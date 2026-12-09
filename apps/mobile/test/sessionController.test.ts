@@ -696,6 +696,58 @@ describe("session controller", () => {
     expect(storage.items.has(sessionKeyOf(bram.id))).toBe(false);
   });
 
+  it("does not let a sign-in save already writing to Keychain overwrite a newer account switch or sign-out", async () => {
+    const server = fakeServer();
+    const cora = { id: "user-cora", name: "Cora", email: "cora@example.com" };
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    server.workspacesOf.set(bram.id, [designWorkspace]);
+    server.workspacesOf.set(cora.id, [designWorkspace]);
+
+    const backing = memoryStorage();
+    let holdKey: string | null = null;
+    let releaseSave: (() => void) | undefined;
+    const controlled = {
+      ...backing,
+      setItem: async (key: string, value: string) => {
+        if (key === holdKey) {
+          holdKey = null;
+          await new Promise<void>((resolve) => {
+            releaseSave = resolve;
+          });
+        }
+        await backing.setItem(key, value);
+      },
+    };
+    const storage = Object.assign(controlled, { items: backing.items });
+    const run = await setup({ server, storage });
+
+    // Sign in Ada, then Cora, then switch back to Ada.
+    await run.controller.signInWithGoogle();
+    server.signInAs(cora);
+    await run.controller.signInWithGoogle();
+    await run.controller.switchAccount(ada.id);
+    expect(run.controller.getSnapshot().account?.id).toBe(ada.id);
+
+    // Start adding Bram, pause mid-Keychain write of Bram's token, then switch to Cora.
+    holdKey = sessionKeyOf(bram.id);
+    server.signInAs(bram);
+    const addingBram = run.controller.signInWithGoogle();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const switching = run.controller.switchAccount(cora.id);
+    releaseSave?.();
+    await Promise.all([addingBram, switching]);
+
+    expect(run.controller.getSnapshot().account?.id).toBe(cora.id);
+    expect(backing.items.has(sessionKeyOf(bram.id))).toBe(false);
+    // Restarting preserves Cora as the active account, not the aborted Bram sign-in.
+    const restarted = await setup({ server, storage });
+    expect(restarted.controller.getSnapshot().account?.id).toBe(cora.id);
+    expect(restarted.controller.getSnapshot().accounts.map(({ profile }) => profile.id)).toEqual([
+      ada.id,
+      cora.id,
+    ]);
+  });
+
   it("refetches when an older refreshWorkspaces response lands after a create, keeping both new and existing workspaces", async () => {
     const server = fakeServer();
     server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);

@@ -41,7 +41,7 @@ describe("authStore", () => {
       user: { ...ada, name: "Ada L." },
       token: "new",
     });
-    expect(snapshot.accounts).toEqual([{ ...ada, name: "Ada L.", addedAt: 1 }]);
+    expect(snapshot?.accounts).toEqual([{ ...ada, name: "Ada L.", addedAt: 1 }]);
     expect((await store.getActiveSession())?.token).toBe("new");
   });
 
@@ -94,5 +94,42 @@ describe("authStore", () => {
     await expect(
       store.saveAccountSession({ user: { ...ada, id: "bad id/1" }, token: "t" }),
     ).rejects.toThrow(/cannot keep/);
+  });
+
+  it("serializes writes and rolls back an invalidated saveAccountSession without overwriting a newer choice", async () => {
+    const backing = memoryStorage();
+    let holdKey: string | null = null;
+    let releaseWrite: (() => void) | undefined;
+    const controlled = {
+      ...backing,
+      setItem: async (key: string, value: string) => {
+        if (key === holdKey) {
+          holdKey = null;
+          await new Promise<void>((resolve) => {
+            releaseWrite = resolve;
+          });
+        }
+        await backing.setItem(key, value);
+      },
+    };
+    const store = createAuthStore(controlled);
+    await store.saveAccountSession({ user: ada, token: "token-ada" });
+
+    // Hold the index write of a new sign-in (bram), invalidate it, and remove ada meanwhile.
+    let current = true;
+    holdKey = accountsKey;
+    const saving = store.saveAccountSession(
+      { user: bram, token: "token-bram" },
+      { isCurrent: () => current },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    current = false;
+    const removing = store.removeAccount(ada.id);
+    releaseWrite?.();
+
+    await expect(saving).resolves.toBeNull();
+    await expect(removing).resolves.toEqual({ accounts: [], activeAccountId: null });
+    await expect(store.getActiveSession()).resolves.toBeNull();
+    expect(backing.items.has(sessionKeyOf(bram.id))).toBe(false);
   });
 });

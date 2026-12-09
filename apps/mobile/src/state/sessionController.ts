@@ -338,7 +338,11 @@ export const createSessionController = (services: SessionServices) => {
       });
       return false;
     }
-    const saved = await authStore.saveAccountSession(result.value).catch(() => undefined);
+    const saved = await authStore
+      .saveAccountSession(result.value, {
+        isCurrent: () => started === generation && attempt === signInAttempt,
+      })
+      .catch(() => undefined);
     if (started !== generation || attempt !== signInAttempt) {
       if (attempt === signInAttempt && currentSnapshot().signIn.status === "exchanging") {
         update({ signIn: idleSignIn });

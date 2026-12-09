@@ -117,6 +117,17 @@ export const createAuthStore = (storage: SecureStorage, now: () => number = Date
     return token === null || token === "" ? null : token;
   };
 
+  /** Serializes Keychain mutations so read-modify-writes on `accountsKey` never clobber each other. */
+  let writeChain: Promise<void> = Promise.resolve();
+  const serialize = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = writeChain.then(work, work);
+    writeChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
   /** The first other account that still has a token, to make active after one leaves. */
   const nextSignedIn = async (snapshot: AuthSnapshot, leaving: string) => {
     for (const account of snapshot.accounts) {
@@ -127,71 +138,117 @@ export const createAuthStore = (storage: SecureStorage, now: () => number = Date
     return null;
   };
 
+  const restoreToken = async (accountId: string, previousToken: string | null) => {
+    if (previousToken === null) {
+      await storage.deleteItem(sessionKeyOf(accountId)).catch(() => undefined);
+    } else {
+      await storage.setItem(sessionKeyOf(accountId), previousToken).catch(() => undefined);
+    }
+  };
+
   return {
-    load: readSnapshot,
+    load: async () => {
+      await writeChain;
+      return readSnapshot();
+    },
 
     /** Whether `accountId` has a token on this phone. */
-    hasSession: async (accountId: string) => (await tokenOf(accountId)) !== null,
+    hasSession: async (accountId: string) => {
+      await writeChain;
+      return (await tokenOf(accountId)) !== null;
+    },
 
     /**
      * Keeps a new session: the token in its own entry, the profile added or
-     * updated, and the account made active.
+     * updated, and the account made active. When `options.isCurrent` turns
+     * false while the Keychain writes are in flight, restores the prior state
+     * before releasing the write lock and returns `null`.
      */
-    saveAccountSession: async ({ user, token }: NewAccountSession): Promise<AuthSnapshot> => {
-      if (!isAccountId(user.id)) {
-        throw new Error("The server answered an account id the app cannot keep.");
-      }
-      if (token === "") {
-        throw new Error("The server answered an empty session.");
-      }
-      const snapshot = await readSnapshot();
-      const existing = snapshot.accounts.find((account) => account.id === user.id);
-      const profile: AccountProfile = {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        addedAt: existing?.addedAt ?? now(),
-      };
-      await storage.setItem(sessionKeyOf(user.id), token);
-      return writeSnapshot({
-        accounts: existing
-          ? snapshot.accounts.map((account) => (account.id === user.id ? profile : account))
-          : [...snapshot.accounts, profile],
-        activeAccountId: user.id,
+    saveAccountSession: (
+      { user, token }: NewAccountSession,
+      options?: { readonly isCurrent?: () => boolean },
+    ): Promise<AuthSnapshot | null> => {
+      const stillCurrent = () => options?.isCurrent?.() ?? true;
+      return serialize(async () => {
+        if (!isAccountId(user.id)) {
+          throw new Error("The server answered an account id the app cannot keep.");
+        }
+        if (token === "") {
+          throw new Error("The server answered an empty session.");
+        }
+        if (!stillCurrent()) {
+          return null;
+        }
+        const previous = await readSnapshot();
+        if (!stillCurrent()) {
+          return null;
+        }
+        const existing = previous.accounts.find((account) => account.id === user.id);
+        const previousToken = existing === undefined ? null : await tokenOf(user.id);
+        if (!stillCurrent()) {
+          return null;
+        }
+        const profile: AccountProfile = {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          addedAt: existing?.addedAt ?? now(),
+        };
+        await storage.setItem(sessionKeyOf(user.id), token);
+        if (!stillCurrent()) {
+          await restoreToken(user.id, previousToken);
+          return null;
+        }
+        const saved = await writeSnapshot({
+          accounts: existing
+            ? previous.accounts.map((account) => (account.id === user.id ? profile : account))
+            : [...previous.accounts, profile],
+          activeAccountId: user.id,
+        });
+        if (!stillCurrent()) {
+          await writeSnapshot(previous).catch(() => undefined);
+          await restoreToken(user.id, previousToken);
+          return null;
+        }
+        return saved;
       });
     },
 
     /** Makes a known account active. An unknown id leaves everything as it was. */
-    setActiveAccount: async (accountId: string): Promise<AuthSnapshot> => {
-      const snapshot = await readSnapshot();
-      if (!snapshot.accounts.some((account) => account.id === accountId)) {
-        return snapshot;
-      }
-      return writeSnapshot({ ...snapshot, activeAccountId: accountId });
-    },
+    setActiveAccount: (accountId: string): Promise<AuthSnapshot> =>
+      serialize(async () => {
+        const snapshot = await readSnapshot();
+        if (!snapshot.accounts.some((account) => account.id === accountId)) {
+          return snapshot;
+        }
+        return writeSnapshot({ ...snapshot, activeAccountId: accountId });
+      }),
 
     /** Forgets an account and its token; another signed-in account becomes active if it was. */
-    removeAccount: async (accountId: string): Promise<AuthSnapshot> => {
-      const snapshot = await readSnapshot();
-      const accounts = snapshot.accounts.filter((account) => account.id !== accountId);
-      const activeAccountId =
-        snapshot.activeAccountId === accountId
-          ? await nextSignedIn({ ...snapshot, accounts }, accountId)
-          : snapshot.activeAccountId;
-      // Write the updated index before deleting the token so a failed delete
-      // can never restore the removed account on the next launch.
-      const updated = await writeSnapshot({ accounts, activeAccountId });
-      await storage.deleteItem(sessionKeyOf(accountId));
-      return updated;
-    },
+    removeAccount: (accountId: string): Promise<AuthSnapshot> =>
+      serialize(async () => {
+        const snapshot = await readSnapshot();
+        const accounts = snapshot.accounts.filter((account) => account.id !== accountId);
+        const activeAccountId =
+          snapshot.activeAccountId === accountId
+            ? await nextSignedIn({ ...snapshot, accounts }, accountId)
+            : snapshot.activeAccountId;
+        // Write the updated index before deleting the token so a failed delete
+        // can never restore the removed account on the next launch.
+        const updated = await writeSnapshot({ accounts, activeAccountId });
+        await storage.deleteItem(sessionKeyOf(accountId));
+        return updated;
+      }),
 
     /** Forgets an account's token but keeps its profile, after a 401 for example. */
-    clearSessionToken: async (accountId: string): Promise<void> => {
-      await storage.deleteItem(sessionKeyOf(accountId));
-    },
+    clearSessionToken: (accountId: string): Promise<void> =>
+      serialize(async () => {
+        await storage.deleteItem(sessionKeyOf(accountId));
+      }),
 
     /** The active account and its token, or `null` when none is signed in. */
     getActiveSession: async (): Promise<ActiveSession | null> => {
+      await writeChain;
       const snapshot = await readSnapshot();
       const account = snapshot.accounts.find(({ id }) => id === snapshot.activeAccountId);
       if (account === undefined) {
