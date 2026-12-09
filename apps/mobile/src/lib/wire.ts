@@ -768,6 +768,8 @@ export interface LinkPreview {
   readonly siteName?: string;
   readonly title?: string;
   readonly description?: string;
+  readonly hasImage: boolean;
+  readonly hasIcon: boolean;
 }
 
 export interface Message {
@@ -1184,6 +1186,8 @@ const readLinkPreview = (value: unknown): LinkPreview | undefined => {
     ...(siteName === undefined ? {} : { siteName }),
     ...(title === undefined ? {} : { title }),
     ...(description === undefined ? {} : { description }),
+    hasImage,
+    hasIcon,
   };
 };
 

@@ -998,13 +998,19 @@ describe("message and thread wire contracts", () => {
         app: true,
       });
     }
-    expect(readMessage(parent)).toMatchObject({
+    const decodedParent = readMessage(parent);
+    expect(decodedParent).toMatchObject({
       position: 1,
       mentions: { channel: true, people: [{ userId: "adaUser01" }, { userId: "S1", slack: true }] },
       files: [{ name: "plan.pdf" }],
-      linkPreviews: [{ title: "Zeke", siteName: "Zeke" }],
+      linkPreviews: [{ title: "Zeke", siteName: "Zeke", hasImage: false, hasIcon: true }],
       slackNotSentReason: "unavailable",
     });
+    // Cached SQLite rows store JSON.stringify(decoded): every decoded message must re-read cleanly.
+    for (const decoded of [decodedParent, readMessage(reply), readMessage(event)]) {
+      expect(decoded).toBeDefined();
+      expect(readMessage(JSON.parse(JSON.stringify(decoded)))).toEqual(decoded);
+    }
     expect(readMessage(reply)?.slackAuthor).toMatchObject({ company: "Globex" });
   });
 
