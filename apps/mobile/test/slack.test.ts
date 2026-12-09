@@ -802,6 +802,73 @@ describe("Zeke Sync controller", () => {
     close();
   });
 
+  it("clears old rows/cursor on a new search, blocks loadMore during first-page loads, and restarts a search replaced by a link write", async () => {
+    const setup = slackSetup({ open: false });
+    setup.answer(`GET ${setup.path("/slack/channels")}`, page([linkedRow], "cursor-1"));
+    setup.slack.open();
+    await settle();
+    expect(setup.slack.getSnapshot().channels).toMatchObject({
+      status: "ready",
+      rows: [linkedRow],
+      nextCursor: "cursor-1",
+    });
+
+    // Starting a new search clears old rows/cursor immediately and blocks loadMore.
+    setup.hold(`GET ${setup.path("/slack/channels?query=plans")}`);
+    setup.answer(`GET ${setup.path("/slack/channels?query=plans")}`, page([unlinkedRow]));
+    const searching = setup.slack.searchChannels("plans");
+    expect(setup.slack.getSnapshot().channels).toMatchObject({
+      status: "loading",
+      query: "plans",
+      rows: [],
+      nextCursor: null,
+    });
+    await setup.slack.loadMoreChannels();
+    expect(setup.asked()).not.toContain(
+      `GET ${setup.path("/slack/channels?query=plans&cursor=cursor-1")}`,
+    );
+
+    // A link write answering while the search is in flight restarts the search cleanly.
+    const nowLinked: SlackChannel = {
+      ...unlinkedRow,
+      link: {
+        id: "link-2",
+        channel: { id: zekeChannelId, name: "plans", visibility: "private" },
+        attention: null,
+      },
+    };
+    setup.answer(`POST ${setup.path("/slack/links")}`, {
+      _tag: "SlackChannelLinked",
+      linkId: "link-2",
+      channelId: zekeChannelId,
+      created: false,
+      channel: nowLinked,
+    });
+    expect((await setup.slack.link("row-2", { kind: "new" })).ok).toBe(true);
+    setup.answer(`GET ${setup.path("/slack/channels?query=plans")}`, page([nowLinked]));
+    setup.release(`GET ${setup.path("/slack/channels?query=plans")}`);
+    await searching;
+    await settle();
+    expect(setup.slack.getSnapshot().channels).toMatchObject({
+      status: "ready",
+      query: "plans",
+      rows: [nowLinked],
+      loadingMore: false,
+    });
+
+    // Even during a same-query reload (status stays "ready"), loadMore is blocked until page 1 finishes.
+    setup.answer(`GET ${setup.path("/slack/channels?query=plans")}`, page([nowLinked], "cursor-2"));
+    await setup.slack.searchChannels("plans");
+    setup.hold(`GET ${setup.path("/slack/channels?query=plans")}`);
+    const reloading = setup.slack.searchChannels("plans");
+    await setup.slack.loadMoreChannels();
+    expect(setup.asked()).not.toContain(
+      `GET ${setup.path("/slack/channels?query=plans&cursor=cursor-2")}`,
+    );
+    setup.release(`GET ${setup.path("/slack/channels?query=plans")}`);
+    await reloading;
+  });
+
   it("never leaves the Slack channels loading when a link answers mid-load", async () => {
     const setup = slackSetup({ open: false });
     setup.hold(`GET ${setup.path("/slack/channels")}`);

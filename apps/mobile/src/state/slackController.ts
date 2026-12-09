@@ -215,9 +215,11 @@ export const createSlackController = (services: SlackServices) => {
     const started = generation;
     const controller = new AbortController();
     channelsAbort = controller;
+    const queryChanged = query !== snapshot.channels.query;
     updateChannels({
-      status: snapshot.channels.status === "ready" ? "ready" : "loading",
+      status: !queryChanged && snapshot.channels.status === "ready" ? "ready" : "loading",
       query,
+      ...(queryChanged ? { rows: [], nextCursor: null } : {}),
       problem: null,
       loadingMore: false,
     });
@@ -227,10 +229,12 @@ export const createSlackController = (services: SlackServices) => {
       { query },
       controller.signal,
     );
+    if (channelsAbort === controller) {
+      channelsAbort = null;
+    }
     if (current(started) === null || serial !== channelsVersion) {
       return;
     }
-    channelsAbort = null;
     if (!result.ok) {
       updateChannels({ status: "error", problem: fail(bound, result.error) });
       return;
@@ -272,12 +276,16 @@ export const createSlackController = (services: SlackServices) => {
 
   /**
    * The row a link or unlink answered. Any search or page in flight is
-   * older and dropped, so one still loading starts again rather than
-   * staying stuck, and a page loading on stops.
+   * older and dropped, so a first-page load or search in flight starts
+   * again rather than staying stuck or showing stale rows, and a page
+   * loading on stops.
    */
   const takeRow = (rowId: string, row: SlackChannel | null | undefined) => {
+    const firstPageInFlight = channelsAbort !== null;
+    channelsAbort?.abort();
+    channelsAbort = null;
     channelsVersion += 1;
-    if (row === undefined || snapshot.channels.status === "loading") {
+    if (row === undefined || snapshot.channels.status === "loading" || firstPageInFlight) {
       void loadChannels(snapshot.channels.query);
       return;
     }
@@ -684,6 +692,7 @@ export const createSlackController = (services: SlackServices) => {
       const view = snapshot.channels;
       if (
         bound === null ||
+        channelsAbort !== null ||
         view.nextCursor === null ||
         view.loadingMore ||
         view.status !== "ready"
