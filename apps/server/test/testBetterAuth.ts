@@ -29,7 +29,7 @@ import { Inbox } from "../src/Inbox.ts";
 import { Search } from "../src/Search.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
 import { Push } from "../src/Push.ts";
-import type { PushJob, PushWork } from "../src/push/pushJobs.ts";
+import type { DelayedPushJob, PushJob, PushWork } from "../src/push/pushJobs.ts";
 import { PushDevices } from "../src/PushDevices.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
@@ -166,13 +166,22 @@ export const makeTestFetch = (
   return (path: string, init?: RequestInit) => Effect.promise(() => handler(path, init));
 };
 
-/** A push queue that keeps every job sent to it (`jobs`), for a test to hand the consumer. */
+/** A push queue that keeps every job sent to it (`jobs`, `retries`), for a test to hand the consumer. */
 export const makeRecordingPushWork = () => {
   const jobs: Array<PushJob> = [];
+  const retries: Array<DelayedPushJob> = [];
   const work: PushWork = {
     enqueue: (sent) => Effect.sync(() => void jobs.push(...sent)),
+    enqueueRetries: (sent) =>
+      Effect.sync(() => {
+        for (const item of sent) {
+          retries.push(item);
+          jobs.push(item.job);
+        }
+        return true;
+      }),
   };
-  return { work, jobs };
+  return { work, jobs, retries };
 };
 
 /**

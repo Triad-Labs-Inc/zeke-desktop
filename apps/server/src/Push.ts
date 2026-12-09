@@ -18,15 +18,16 @@ interface PushPlace {
 }
 
 /**
- * The job of a message just saved, when it is new: the channel's latest
- * and not deleted, as the room's notice says (`tellChannelMessage`), so a
- * client's retry answered with an older message pushes nothing again.
+ * The job of a message just saved, when it was newly inserted and not
+ * deleted: an idempotent retry answered with an already-saved row
+ * (`inserted: false`) pushes nothing again, even when no newer message
+ * arrived in the channel.
  */
 export const messagePushJobOf = (
   place: PushPlace,
   sent: SentMessage,
 ): MessagePushJob | undefined =>
-  sent.message.sequence === sent.latestSequence && sent.message.deletedAt === null
+  sent.inserted && sent.message.deletedAt === null
     ? {
         kind: "message",
         workspaceId: place.workspaceId,

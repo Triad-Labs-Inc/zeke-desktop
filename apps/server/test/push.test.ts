@@ -22,6 +22,7 @@ import { Effect, Logger, Schema } from "effect";
 import { Auth } from "../src/Auth.ts";
 import { makeApnsClient } from "../src/push/apnsClient.ts";
 import type { PushJob } from "../src/push/pushJobs.ts";
+import { pushQueueMaxBatchMessages, sendPushRetries } from "../src/push/pushQueue.ts";
 import { makePushDelivery } from "../src/push/pushService.ts";
 import { makeTestApnsSetUp, newApnsToken, requestJsonOf, requestUrlOf } from "./apnsTestKeys.ts";
 import { fakeSignedInAuth, makeTestFetch, type TestSession } from "./testBetterAuth.ts";
@@ -166,6 +167,7 @@ const makeConsumer = (
     readonly answer?: (token: string) => Response;
     readonly apnsSetUp?: boolean;
     readonly bundleId?: string;
+    readonly failRetryHandoff?: boolean;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -187,7 +189,10 @@ const makeConsumer = (
           ? undefined
           : makeApnsClient(setUp, { fetch, tokens: new Map() }),
       rooms: team.recordedRooms.rooms,
-      enqueue: team.pushWork.work.enqueue,
+      enqueueRetries:
+        options.failRetryHandoff === true
+          ? () => Effect.succeed(false)
+          : team.pushWork.work.enqueueRetries,
     });
     const collect = Logger.make((logOptions) => {
       logLines.push(JSON.stringify(Logger.formatStructured.log(logOptions)));
@@ -545,7 +550,14 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
               () =>
                 new Response(JSON.stringify({ reason: "DeviceTokenNotForTopic" }), { status: 400 }),
             ],
-            [busy, () => new Response(null, { status: 503 })],
+            [
+              busy,
+              () =>
+                new Response(JSON.stringify({ reason: "TooManyRequests" }), {
+                  status: 429,
+                  headers: { "retry-after": "120" },
+                }),
+            ],
           ]);
           const consumer = yield* makeConsumer(team, {
             answer: (token) => answers.get(token)?.() ?? new Response(null),
@@ -564,6 +576,8 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
           const busyId = left.find((device) => device.token === busy)?.id;
           assert.strictEqual(team.pushJobs.length, 1);
           assert.strictEqual(team.pushJobs[0]?.targetDeviceId, busyId);
+          assert.strictEqual(team.pushWork.retries.length, 1);
+          assert.strictEqual(team.pushWork.retries[0]?.delaySeconds, 120);
 
           // The gateway is back: the retry reaches the busy device alone.
           answers.delete(busy);
@@ -627,5 +641,82 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
           );
         }),
       ),
+  );
+
+  it.live("retries the original job when handing off per-device retries fails", () =>
+    withTeam((team) =>
+      Effect.gen(function* () {
+        const general = yield* generalOf(team);
+        yield* registerNew(team, team.linus);
+        const busy = yield* registerNew(team, team.linus);
+        const consumer = yield* makeConsumer(team, {
+          failRetryHandoff: true,
+          answer: (token) =>
+            token === busy
+              ? new Response(JSON.stringify({ reason: "TooManyRequests" }), {
+                  status: 429,
+                  headers: { "retry-after": "90" },
+                })
+              : new Response(null),
+        });
+        yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} retry-handoff`);
+        assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: 90 }]);
+        assert.deepStrictEqual(team.pushJobs, []);
+      }),
+    ),
+  );
+
+  it.live("does not queue another push when retrying the channel's latest message", () =>
+    withTeam((team) =>
+      Effect.gen(function* () {
+        const general = yield* generalOf(team);
+        const clientMessageId = crypto.randomUUID();
+        const firstId = yield* send(team, team.ada, general, "hello once", { clientMessageId });
+        assert.strictEqual(team.pushJobs.length, 1);
+        team.pushJobs.splice(0);
+        // Same clientMessageId with no intervening message: returns the saved
+        // row (still the latest sequence) and must not push again.
+        const retriedId = yield* send(team, team.ada, general, "hello once", { clientMessageId });
+        assert.strictEqual(retriedId, firstId);
+        assert.deepStrictEqual(team.pushJobs, []);
+      }),
+    ),
+  );
+
+  it.effect("chunks per-device retries to Cloudflare's 100-message sendBatch limit", () =>
+    Effect.gen(function* () {
+      const retries = Array.from({ length: pushQueueMaxBatchMessages * 2 + 5 }, (_, index) => ({
+        job: {
+          kind: "message" as const,
+          workspaceId: "w1",
+          channelId: "c1",
+          messageId: "m1",
+          targetDeviceId: `device-${index}`,
+        },
+        delaySeconds: index === 0 ? 120 : 30,
+      }));
+      const batches: Array<
+        ReadonlyArray<{ readonly body: PushJob; readonly delaySeconds: number }>
+      > = [];
+      const ok = yield* sendPushRetries(retries, (chunk) => {
+        batches.push(chunk);
+        return Promise.resolve();
+      });
+      assert.isTrue(ok);
+      assert.deepStrictEqual(
+        batches.map((batch) => batch.length),
+        [pushQueueMaxBatchMessages, pushQueueMaxBatchMessages, 5],
+      );
+      assert.strictEqual(batches[0]?.[0]?.delaySeconds, 121);
+      assert.strictEqual(batches[2]?.[4]?.body.targetDeviceId, "device-204");
+
+      let calls = 0;
+      const failed = yield* sendPushRetries(retries, () => {
+        calls += 1;
+        return calls === 2 ? Promise.reject(new Error("queue down")) : Promise.resolve();
+      });
+      assert.isFalse(failed);
+      assert.strictEqual(calls, 2);
+    }),
   );
 });

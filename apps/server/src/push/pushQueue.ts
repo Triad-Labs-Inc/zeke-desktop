@@ -2,7 +2,7 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import { RuntimeContext } from "alchemy";
 import { Effect, Option, Stream } from "effect";
 import { queueRetryDelay } from "../slack/slackLiveQueue.ts";
-import { decodePushJob, type PushJob, type PushWork } from "./pushJobs.ts";
+import { decodePushJob, type DelayedPushJob, type PushJob, type PushWork } from "./pushJobs.ts";
 import type { PushResult } from "./pushService.ts";
 
 /**
@@ -18,6 +18,41 @@ import type { PushResult } from "./pushService.ts";
  *   `maxRetries` the queue drops it: a push hours late is worse than none.
  */
 const pushQueueName = "zeke-desktop-push";
+
+/** Cloudflare Queues `sendBatch` cap: at most 100 messages per call. */
+export const pushQueueMaxBatchMessages = 100;
+
+/**
+ * Sends delayed per-device retry jobs in chunks of at most
+ * {@link pushQueueMaxBatchMessages}, returning `false` if any chunk fails
+ * (if an earlier chunk landed before a later one failed, the caller's
+ * whole-job retry trades a possible duplicate—softened by the collapse
+ * ID—for never dropping pending devices).
+ */
+export const sendPushRetries = (
+  retries: ReadonlyArray<DelayedPushJob>,
+  sendBatch: (
+    messages: ReadonlyArray<{ readonly body: PushJob; readonly delaySeconds: number }>,
+  ) => Promise<unknown>,
+): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    for (let start = 0; start < retries.length; start += pushQueueMaxBatchMessages) {
+      const chunk = retries
+        .slice(start, start + pushQueueMaxBatchMessages)
+        .map(({ job, delaySeconds }) => ({
+          body: job,
+          delaySeconds: queueRetryDelay(delaySeconds),
+        }));
+      yield* Effect.tryPromise(() => sendBatch(chunk));
+    }
+    return true;
+  }).pipe(
+    Effect.catch(() =>
+      Effect.logWarning("Push retry jobs could not be sent to the queue; retrying batch.").pipe(
+        Effect.as(false),
+      ),
+    ),
+  );
 
 const pushQueueSettings = {
   batchSize: 10,
@@ -37,6 +72,15 @@ export const connectPushQueue = Effect.gen(function* () {
         : writer.sendBatch(jobs.map((body) => ({ body }))).pipe(
             Effect.provide(RuntimeContext.phantom),
             Effect.catch(() => Effect.logWarning("Push jobs could not be sent to the queue.")),
+          ),
+    enqueueRetries: (retries) =>
+      retries.length === 0
+        ? Effect.succeed(true)
+        : writer.raw.pipe(
+            Effect.flatMap((rawQueue) =>
+              sendPushRetries(retries, (messages) => rawQueue.sendBatch(messages)),
+            ),
+            Effect.provide(RuntimeContext.phantom),
           ),
   };
   return { queue, work };

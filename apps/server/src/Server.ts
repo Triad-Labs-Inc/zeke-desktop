@@ -171,7 +171,7 @@ const makeDatabaseServices = (
             : // Called as a plain function, never as a method of another object.
               makeApnsClient(apnsSetUp, { fetch: (input, init) => fetch(input, init) }),
         rooms,
-        enqueue: pushWork.enqueue,
+        enqueueRetries: pushWork.enqueueRetries,
       }).deliver,
       inbox: Inbox.fromDatabase(database),
       search: Search.fromDatabase(database),

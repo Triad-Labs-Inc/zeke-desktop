@@ -38,8 +38,10 @@ import type { PushJob, PushWork } from "./pushJobs.ts";
  *    rules with that person's "Show the message".
  * 5. A token APNs says is dead is deleted. When every alert should be
  *    tried again, the whole job is retried; when only some should, each of
- *    those devices gets a job of its own, so the devices already reached
- *    are never alerted twice.
+ *    those devices gets a delayed job of its own so devices already reached
+ *    are normally not alerted twice. If handing off those jobs fails, the
+ *    whole job is retried instead (trading a possible duplicate, softened
+ *    by the collapse ID, for never dropping pending phones).
  *
  * Nothing here logs an id, a token or a message's words.
  */
@@ -56,8 +58,8 @@ export interface PushDeliveryDeps {
   /** `undefined` when APNs is not set up. */
   readonly apns: ApnsClient | undefined;
   readonly rooms: Rooms["Service"];
-  /** Queues the retries of single devices. */
-  readonly enqueue: PushWork["enqueue"];
+  /** Queues per-device retries with their delays; `false` retries the original job. */
+  readonly enqueueRetries: PushWork["enqueueRetries"];
 }
 
 /** One alert planned for one device. */
@@ -229,14 +231,20 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
       if (retries.length === 0) {
         return done;
       }
+      const maxRetrySeconds = Math.max(...retries.map((retry) => retry.seconds));
       if (retries.length === outcomes.length) {
         // Nobody was reached: trying the whole job again alerts nobody twice.
-        return { retryInSeconds: Math.max(...retries.map((retry) => retry.seconds)) };
+        return { retryInSeconds: maxRetrySeconds };
       }
-      // Alchemy's sendBatch takes no per-message delay; subsequent retries on
-      // the narrowed per-device job use message.retry with Apple's delay.
-      yield* deps.enqueue(retries.map(({ device }) => ({ ...job, targetDeviceId: device.id })));
-      return done;
+      const handedOff = yield* deps.enqueueRetries(
+        retries.map(({ device, seconds }) => ({
+          job: { ...job, targetDeviceId: device.id },
+          delaySeconds: seconds,
+        })),
+      );
+      // Preserve unfinished work when the retry handoff fails so the queue
+      // never acknowledges and drops the pending devices.
+      return handedOff ? done : { retryInSeconds: maxRetrySeconds };
     });
 
   return { deliver };
