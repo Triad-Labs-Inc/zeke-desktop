@@ -1,0 +1,706 @@
+import type { ApiClient } from "../lib/apiClient.ts";
+import type { AppConfig } from "../lib/appConfig.ts";
+import type { AccountProfile, AuthStore } from "../lib/authStore.ts";
+import { type CacheDb, metaKeys } from "../lib/cacheDb.ts";
+import { readAppLink } from "../lib/deepLinks.ts";
+import { codeCheckSentence, failureSentence } from "../lib/failureCopy.ts";
+import type { CryptoProvider } from "../lib/pkce.ts";
+import {
+  checkPastedSignInCode,
+  checkReturnedLink,
+  checkSignInCode,
+  type CodeCheck,
+  type OpenAuthSession,
+  type PendingSignIn,
+  signInPageUrl,
+  signInRedirectUrl,
+  startPendingSignIn,
+} from "../lib/signIn.ts";
+import type { SignInCodeContents } from "../lib/signInCode.ts";
+import { isWorkspaceRole, type InvitePreview, type Workspace } from "../lib/wire.ts";
+import { workspaceNameProblem } from "../lib/workspaceName.ts";
+import type { J1State, SessionPhase } from "./j1Router.ts";
+
+/**
+ * The app's session: who is signed in, their workspaces, the one they are
+ * in, a waiting invite, and a sign-in in progress. Plain TypeScript with no
+ * React Native import, so the J1 flows run in Vitest against fakes; the
+ * React provider (`AppSessionProvider.tsx`) only subscribes to it.
+ *
+ * The session token lives in this object's memory and the Keychain, never
+ * in its snapshot: screens never see it.
+ */
+
+export interface SessionServices {
+  readonly config: AppConfig;
+  readonly api: ApiClient;
+  readonly authStore: AuthStore;
+  /** Opens the local cache; the app works without it if it fails. */
+  readonly openCache: () => Promise<CacheDb>;
+  readonly crypto: CryptoProvider;
+  readonly openAuthSession: OpenAuthSession;
+  /** The link that opened the app, and later links, from `expo-linking`. */
+  readonly links: {
+    readonly initialUrl: () => Promise<string | null>;
+    readonly subscribe: (onUrl: (url: string) => void) => () => void;
+  };
+  readonly now: () => number;
+}
+
+export interface AccountEntry {
+  readonly profile: AccountProfile;
+  /** Whether this phone still has a session for it. */
+  readonly signedIn: boolean;
+}
+
+export type WorkspacesView =
+  | { readonly status: "idle" }
+  | { readonly status: "loading" }
+  | {
+      readonly status: "loaded";
+      readonly workspaces: ReadonlyArray<Workspace>;
+      /** Why the list may be out of date (shown from the cache), or `null`. */
+      readonly problem: string | null;
+    }
+  | { readonly status: "failed"; readonly problem: string };
+
+export type InviteView =
+  | { readonly status: "loading" }
+  | {
+      readonly status: "ready";
+      readonly preview: InvitePreview;
+      readonly accepting: boolean;
+      readonly problem: string | null;
+    }
+  /** Unknown, expired, revoked or used up: one state for all. */
+  | { readonly status: "invalid" }
+  /** The preview could not be fetched (offline, server down); it can be tried again. */
+  | { readonly status: "unavailable"; readonly problem: string }
+  | { readonly status: "already-member"; readonly workspace: Workspace };
+
+export interface PendingInvite {
+  readonly code: string;
+  readonly view: InviteView;
+}
+
+export interface SignInView {
+  readonly status: "idle" | "browser" | "exchanging";
+  readonly problem: string | null;
+  /**
+   * The browser closed without handing a code back: the screen offers
+   * "Paste sign-in code" for the code the page showed.
+   */
+  readonly canPasteCode: boolean;
+}
+
+export interface SessionSnapshot {
+  readonly phase: SessionPhase;
+  readonly account: AccountProfile | null;
+  readonly accounts: ReadonlyArray<AccountEntry>;
+  readonly workspaces: WorkspacesView;
+  readonly enteredWorkspaceId: string | null;
+  readonly pendingInvite: PendingInvite | null;
+  readonly signIn: SignInView;
+  readonly signingOut: boolean;
+  readonly serverProblem: string | null;
+}
+
+export type CreateWorkspaceResult =
+  | { readonly ok: true; readonly workspace: Workspace }
+  | { readonly ok: false; readonly problem: string };
+
+const idleSignIn: SignInView = { status: "idle", problem: null, canPasteCode: false };
+
+export const initialSnapshot: SessionSnapshot = {
+  phase: "checking",
+  account: null,
+  accounts: [],
+  workspaces: { status: "idle" },
+  enteredWorkspaceId: null,
+  pendingInvite: null,
+  signIn: idleSignIn,
+  signingOut: false,
+  serverProblem: null,
+};
+
+/** The router's view of a snapshot (`j1Router.ts`). */
+export const j1StateOf = (snapshot: SessionSnapshot): J1State => ({
+  session: snapshot.phase,
+  workspaces:
+    snapshot.workspaces.status === "loaded"
+      ? { status: "loaded", workspaceIds: snapshot.workspaces.workspaces.map(({ id }) => id) }
+      : snapshot.workspaces.status === "failed"
+        ? { status: "failed" }
+        : { status: "loading" },
+  hasPendingInvite: snapshot.pendingInvite !== null,
+  enteredWorkspaceId: snapshot.enteredWorkspaceId,
+});
+
+export const createSessionController = (services: SessionServices) => {
+  const { api, authStore, config } = services;
+
+  let snapshot: SessionSnapshot = {
+    ...initialSnapshot,
+    serverProblem: config.serverProblem ?? null,
+  };
+  const listeners = new Set<() => void>();
+  let token: string | null = null;
+  let cache: CacheDb | null = null;
+  let pendingSignIn: PendingSignIn | undefined;
+  /** Grows with every change of account, so late answers for an older one are dropped. */
+  let generation = 0;
+  let stopped = false;
+  let stopLinks: (() => void) | undefined;
+
+  /** Read through a call, so TypeScript does not keep a narrowing across an `await`. */
+  const currentSnapshot = () => snapshot;
+
+  const update = (change: Partial<SessionSnapshot>) => {
+    snapshot = { ...snapshot, ...change };
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+
+  const updateInvite = (code: string, view: InviteView) => {
+    if (snapshot.pendingInvite?.code === code) {
+      update({ pendingInvite: { code, view } });
+    }
+  };
+
+  const loadAccounts = async (): Promise<ReadonlyArray<AccountEntry>> => {
+    const stored = await authStore.load();
+    const accounts: Array<AccountEntry> = [];
+    for (const profile of stored.accounts) {
+      accounts.push({ profile, signedIn: await authStore.hasSession(profile.id) });
+    }
+    return accounts;
+  };
+
+  const cachedWorkspaces = async (accountId: string): Promise<ReadonlyArray<Workspace>> => {
+    if (cache === null) {
+      return [];
+    }
+    const rows = await cache.listWorkspaces(accountId).catch(() => []);
+    return rows.flatMap((row) =>
+      isWorkspaceRole(row.role)
+        ? [
+            {
+              _tag: "Workspace",
+              id: row.id,
+              name: row.name,
+              role: row.role,
+              iconVersion: row.iconVersion,
+            },
+          ]
+        : [],
+    );
+  };
+
+  const saveWorkspaces = async (accountId: string, workspaces: ReadonlyArray<Workspace>) => {
+    await cache
+      ?.replaceWorkspaces(
+        accountId,
+        workspaces.map(({ id, name, role, iconVersion }) => ({
+          id,
+          name,
+          role,
+          iconVersion: iconVersion ?? null,
+        })),
+      )
+      .catch(() => undefined);
+  };
+
+  /** Forgets the token of a session the server says has ended; the profile stays. */
+  const sessionEnded = async (expectedGeneration: number, accountId: string) => {
+    if (expectedGeneration !== generation) {
+      return;
+    }
+    generation += 1;
+    const endedGen = generation;
+    token = null;
+    await authStore.clearSessionToken(accountId).catch(() => undefined);
+    const accounts = await loadAccounts().catch(() => snapshot.accounts);
+    if (endedGen !== generation) {
+      return;
+    }
+    update({
+      phase: "signed-out",
+      account: null,
+      accounts,
+      workspaces: { status: "idle" },
+      enteredWorkspaceId: null,
+      signIn: { ...idleSignIn, problem: failureSentence({ kind: "unauthorized" }) },
+    });
+  };
+
+  const refreshWorkspaces = async (): Promise<void> => {
+    const account = snapshot.account;
+    const activeToken = token;
+    if (account === null || activeToken === null) {
+      return;
+    }
+    const started = generation;
+    const result = await api.listWorkspaces(activeToken);
+    if (started !== generation) {
+      return;
+    }
+    if (result.ok) {
+      update({
+        workspaces: { status: "loaded", workspaces: result.value.workspaces, problem: null },
+      });
+      await saveWorkspaces(account.id, result.value.workspaces);
+      return;
+    }
+    if (result.error.kind === "unauthorized") {
+      await sessionEnded(started, account.id);
+      return;
+    }
+    const problem = failureSentence(result.error);
+    const current = snapshot.workspaces;
+    update({
+      workspaces:
+        current.status === "loaded" ? { ...current, problem } : { status: "failed", problem },
+    });
+  };
+
+  /** Shows the signed-in account from what the phone has, then asks the server. */
+  const enterSession = async (account: AccountProfile, sessionToken: string) => {
+    generation += 1;
+    const started = generation;
+    token = sessionToken;
+    const [cached, lastWorkspaceId, accounts] = await Promise.all([
+      cachedWorkspaces(account.id),
+      cache?.getMeta(account.id, metaKeys.lastWorkspaceId).catch(() => undefined) ??
+        Promise.resolve(undefined),
+      loadAccounts().catch(() => snapshot.accounts),
+    ]);
+    if (started !== generation) {
+      return;
+    }
+    update({
+      phase: "signed-in",
+      account,
+      accounts,
+      workspaces:
+        cached.length > 0
+          ? { status: "loaded", workspaces: cached, problem: null }
+          : { status: "loading" },
+      enteredWorkspaceId: lastWorkspaceId ?? null,
+      signIn: idleSignIn,
+    });
+    await refreshWorkspaces();
+  };
+
+  const showSignedOut = async (problem: string | null = null) => {
+    generation += 1;
+    const started = generation;
+    token = null;
+    const accounts = await loadAccounts().catch(() => []);
+    if (started !== generation) {
+      return;
+    }
+    update({
+      phase: "signed-out",
+      account: null,
+      accounts,
+      workspaces: { status: "idle" },
+      enteredWorkspaceId: null,
+      signIn: { ...idleSignIn, problem },
+    });
+  };
+
+  const finishSignIn = async (code: SignInCodeContents, codeVerifier: string) => {
+    update({ signIn: { status: "exchanging", problem: null, canPasteCode: false } });
+    const result = await api.exchangeSignInCode(code, codeVerifier);
+    if (!result.ok) {
+      update({
+        signIn: { status: "idle", problem: failureSentence(result.error), canPasteCode: false },
+      });
+      return false;
+    }
+    const saved = await authStore.saveAccountSession(result.value).catch(() => undefined);
+    const account = saved?.accounts.find(({ id }) => id === result.value.user.id);
+    if (account === undefined) {
+      update({
+        signIn: {
+          ...idleSignIn,
+          problem: "Zeke couldn't keep your sign-in on this phone. Try again.",
+        },
+      });
+      return false;
+    }
+    await enterSession(account, result.value.token);
+    return true;
+  };
+
+  /**
+   * Finishes the waiting sign-in with a checked code. The waiting sign-in is
+   * forgotten first, so a code that arrives twice (from the browser session
+   * and from a link) is exchanged once.
+   */
+  const applyCodeCheck = async (check: CodeCheck, quietWithoutPending: boolean) => {
+    if (!check.ok) {
+      if (quietWithoutPending && check.reason === "no-pending") {
+        return false;
+      }
+      update({ signIn: { ...snapshot.signIn, status: "idle", problem: codeCheckSentence(check) } });
+      return false;
+    }
+    pendingSignIn = undefined;
+    return finishSignIn(check.code, check.codeVerifier);
+  };
+
+  /** Shows what the invite `code` is for; the same code twice is fetched once, unless `again`. */
+  const openInvite = async (code: string, again = false) => {
+    if (!again && snapshot.pendingInvite?.code === code) {
+      return;
+    }
+    update({ pendingInvite: { code, view: { status: "loading" } } });
+    const result = await api.previewInvite(code);
+    if (result.ok) {
+      updateInvite(code, {
+        status: "ready",
+        preview: result.value,
+        accepting: false,
+        problem: null,
+      });
+    } else if (result.error.kind === "refused" && result.error.tag === "InviteNotFound") {
+      updateInvite(code, { status: "invalid" });
+    } else {
+      updateInvite(code, { status: "unavailable", problem: failureSentence(result.error) });
+    }
+  };
+
+  const enterWorkspaceFor = async (
+    expectedGeneration: number,
+    accountId: string | undefined,
+    workspaceId: string,
+  ) => {
+    if (expectedGeneration !== generation) {
+      return;
+    }
+    update({ enteredWorkspaceId: workspaceId });
+    if (accountId !== undefined) {
+      await cache?.setMeta(accountId, metaKeys.lastWorkspaceId, workspaceId).catch(() => undefined);
+    }
+  };
+
+  /** Adds `workspace` to the list if it is new, and enters it, only for `expectedGeneration`. */
+  const joinedWorkspace = async (
+    expectedGeneration: number,
+    accountId: string,
+    workspace: Workspace,
+  ) => {
+    if (expectedGeneration !== generation) {
+      return;
+    }
+    const current = snapshot.workspaces;
+    const workspaces = current.status === "loaded" ? current.workspaces : [];
+    const next = workspaces.some(({ id }) => id === workspace.id)
+      ? workspaces.map((item) => (item.id === workspace.id ? workspace : item))
+      : [...workspaces, workspace];
+    update({ workspaces: { status: "loaded", workspaces: next, problem: null } });
+    await saveWorkspaces(accountId, next);
+    await enterWorkspaceFor(expectedGeneration, accountId, workspace.id);
+  };
+
+  const receiveLink = async (url: string) => {
+    const link = readAppLink(url, config);
+    if (link === undefined) {
+      return;
+    }
+    if (link.kind === "invite") {
+      await openInvite(link.code);
+      return;
+    }
+    await applyCodeCheck(checkSignInCode(pendingSignIn, link.code, services.now()), true);
+  };
+
+  return {
+    getSnapshot: () => snapshot,
+
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    /**
+     * Listens for links, opens the cache and the Keychain, and shows the
+     * session. An invite link that opened the app is read at once: its
+     * preview needs no sign-in. A sign-in link that opened it belongs to no
+     * sign-in of this run and is ignored.
+     */
+    start: async () => {
+      stopped = false;
+      stopLinks?.();
+      stopLinks = services.links.subscribe((url) => {
+        void receiveLink(url);
+      });
+      const initial = await services.links.initialUrl().catch(() => null);
+      const initialLink = initial === null ? Promise.resolve() : receiveLink(initial);
+      const openedCache = await services.openCache().catch(() => null);
+      if (stopped) {
+        await openedCache?.close().catch(() => undefined);
+        return;
+      }
+      cache = openedCache;
+      const active = await authStore.getActiveSession().catch(() => null);
+      if (stopped) {
+        return;
+      }
+      try {
+        if (active === null) {
+          await showSignedOut();
+        } else {
+          await enterSession(active.account, active.token);
+        }
+      } catch {
+        // The Keychain could not be read: never stay on the splash.
+        update({
+          ...initialSnapshot,
+          serverProblem: config.serverProblem ?? null,
+          phase: "signed-out",
+          pendingInvite: snapshot.pendingInvite,
+        });
+      }
+      await initialLink.catch(() => undefined);
+    },
+
+    stop: async () => {
+      stopped = true;
+      stopLinks?.();
+      stopLinks = undefined;
+      const opened = cache;
+      cache = null;
+      await opened?.close().catch(() => undefined);
+    },
+
+    receiveLink,
+
+    /** Opens the server's sign-in page in the browser and finishes with the code it hands back. */
+    signInWithGoogle: async () => {
+      if (snapshot.signIn.status !== "idle" || snapshot.signingOut) {
+        return;
+      }
+      update({ signIn: { status: "browser", problem: null, canPasteCode: false } });
+      let pending: PendingSignIn;
+      try {
+        pending = await startPendingSignIn(services.crypto, services.now());
+      } catch {
+        update({
+          signIn: {
+            status: "idle",
+            problem: "Couldn't start sign-in on this phone. Try again.",
+            canPasteCode: false,
+          },
+        });
+        return;
+      }
+      pendingSignIn = pending;
+      const url = signInPageUrl(config.serverOrigin, config.build, pending.secrets);
+      const result = await services
+        .openAuthSession(url, signInRedirectUrl(config.build))
+        .catch(() => ({ type: "closed" }) as const);
+      if (result.type === "returned") {
+        await applyCodeCheck(
+          checkReturnedLink(pendingSignIn, result.url, config.build, services.now()),
+          true,
+        );
+        return;
+      }
+      // A code from a link may have finished the sign-in meanwhile.
+      if (currentSnapshot().signIn.status === "browser") {
+        update({
+          signIn: { status: "idle", problem: null, canPasteCode: pendingSignIn !== undefined },
+        });
+      }
+    },
+
+    /** Finishes the waiting sign-in with the code pasted from the browser page. */
+    submitSignInCode: (text: string) =>
+      applyCodeCheck(checkPastedSignInCode(pendingSignIn, text, services.now()), false),
+
+    dismissSignInProblem: () => {
+      update({ signIn: { ...snapshot.signIn, problem: null } });
+    },
+
+    openInvite: (code: string) => openInvite(code),
+
+    retryInvite: async () => {
+      const pending = snapshot.pendingInvite;
+      if (pending !== null) {
+        await openInvite(pending.code, true);
+      }
+    },
+
+    /** Joins the waiting invite's workspace and enters it. */
+    acceptInvite: async () => {
+      const pending = snapshot.pendingInvite;
+      const account = snapshot.account;
+      const activeToken = token;
+      if (
+        pending === null ||
+        pending.view.status !== "ready" ||
+        pending.view.accepting ||
+        account === null ||
+        activeToken === null
+      ) {
+        return;
+      }
+      const started = generation;
+      const { code } = pending;
+      const ready = pending.view;
+      updateInvite(code, { ...ready, accepting: true, problem: null });
+      const result = await api.acceptInvite(activeToken, code);
+      if (started !== generation) {
+        updateInvite(code, { ...ready, accepting: false, problem: null });
+        return;
+      }
+      if (result.ok) {
+        if (result.value.alreadyMember) {
+          updateInvite(code, { status: "already-member", workspace: result.value.workspace });
+          return;
+        }
+        if (currentSnapshot().pendingInvite?.code === code) {
+          update({ pendingInvite: null });
+        }
+        await joinedWorkspace(started, account.id, result.value.workspace);
+        return;
+      }
+      if (result.error.kind === "unauthorized") {
+        updateInvite(code, { ...ready, accepting: false, problem: null });
+        await sessionEnded(started, account.id);
+        return;
+      }
+      if (result.error.kind === "refused" && result.error.tag === "InviteNotFound") {
+        updateInvite(code, { status: "invalid" });
+        return;
+      }
+      updateInvite(code, { ...ready, accepting: false, problem: failureSentence(result.error) });
+    },
+
+    /** For an invite to a workspace the person is in already: enter it. */
+    openInvitedWorkspace: async () => {
+      const pending = snapshot.pendingInvite;
+      const account = snapshot.account;
+      if (pending?.view.status !== "already-member" || account === null) {
+        return;
+      }
+      const started = generation;
+      const { code } = pending;
+      const { workspace } = pending.view;
+      if (currentSnapshot().pendingInvite?.code === code) {
+        update({ pendingInvite: null });
+      }
+      await joinedWorkspace(started, account.id, workspace);
+    },
+
+    dismissInvite: () => {
+      update({ pendingInvite: null });
+    },
+
+    refreshWorkspaces,
+
+    createWorkspace: async (name: string): Promise<CreateWorkspaceResult> => {
+      const problem = workspaceNameProblem(name);
+      if (problem !== undefined) {
+        return { ok: false, problem };
+      }
+      const account = snapshot.account;
+      const activeToken = token;
+      if (account === null || activeToken === null) {
+        return { ok: false, problem: failureSentence({ kind: "unauthorized" }) };
+      }
+      const started = generation;
+      const result = await api.createWorkspace(activeToken, name.trim());
+      if (started !== generation) {
+        return {
+          ok: false,
+          problem: "Your active account changed before the workspace was saved.",
+        };
+      }
+      if (!result.ok) {
+        if (result.error.kind === "unauthorized") {
+          await sessionEnded(started, account.id);
+        }
+        return { ok: false, problem: failureSentence(result.error) };
+      }
+      await joinedWorkspace(started, account.id, result.value);
+      return { ok: true, workspace: result.value };
+    },
+
+    enterWorkspace: (workspaceId: string) =>
+      enterWorkspaceFor(generation, snapshot.account?.id, workspaceId),
+
+    /** Leaves the workspace, for the picker. */
+    leaveWorkspace: () => {
+      update({ enteredWorkspaceId: null });
+    },
+
+    /**
+     * Signs the active account out: the server ends the session, and the
+     * phone forgets its token, its profile and every cached row of it. The
+     * next signed-in account, if any, becomes active.
+     */
+    signOut: async () => {
+      if (snapshot.signingOut) {
+        return;
+      }
+      const accountId = snapshot.account?.id;
+      const ending = token;
+      generation += 1;
+      const started = generation;
+      token = null;
+      update({ signingOut: true });
+      try {
+        if (ending !== null) {
+          // Forgotten whatever the server answers: offline, the session then
+          // ends when it expires.
+          await api.signOut(ending).catch(() => undefined);
+        }
+        if (accountId !== undefined) {
+          await authStore.removeAccount(accountId).catch(() => undefined);
+          await cache?.clearAccountData(accountId).catch(() => undefined);
+        }
+        if (started !== generation) {
+          return;
+        }
+        const next = await authStore.getActiveSession().catch(() => null);
+        if (started !== generation) {
+          return;
+        }
+        if (next === null) {
+          await showSignedOut();
+        } else {
+          await enterSession(next.account, next.token);
+        }
+      } finally {
+        if (currentSnapshot().signingOut) {
+          update({ signingOut: false });
+        }
+      }
+    },
+
+    /** Makes another signed-in account active. */
+    switchAccount: async (accountId: string) => {
+      if (snapshot.signingOut || accountId === snapshot.account?.id) {
+        return;
+      }
+      generation += 1;
+      const started = generation;
+      await authStore.setActiveAccount(accountId).catch(() => undefined);
+      const next = await authStore.getActiveSession().catch(() => null);
+      if (started !== generation) {
+        return;
+      }
+      if (next !== null && next.account.id === accountId) {
+        await enterSession(next.account, next.token);
+      }
+    },
+  };
+};
+
+export type SessionController = ReturnType<typeof createSessionController>;

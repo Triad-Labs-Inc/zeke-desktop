@@ -8,6 +8,13 @@ dist/
 # Generated from icon.svg by apps/desktop/scripts/make-icon.ts
 apps/desktop/build/icon.icns
 
+# Expo's local state, and the native projects `expo prebuild` and
+# `expo run:ios` generate from apps/mobile/app.config.ts
+apps/mobile/.expo/
+apps/mobile/ios/
+apps/mobile/android/
+apps/mobile/expo-env.d.ts
+
 # Alchemy and Cloudflare local state
 .alchemy/
 .wrangler/

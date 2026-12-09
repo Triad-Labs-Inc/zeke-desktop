@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // React Native has `fetch`, `URL`, `AbortController` and `TextEncoder`
+    // as globals; the DOM lib types them. Nothing here touches the document.
+    "lib": ["ES2024", "DOM"],
+    "jsx": "react-jsx"
+  },
+  "include": ["app", "src"]
+}

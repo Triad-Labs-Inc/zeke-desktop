@@ -89,6 +89,7 @@ Most code changes do not need a documentation change. Agents can read the code.
 ## Where code lives
 
 - `apps/desktop`: Electron app (`src/main` Effect services + `node:sqlite` cache, `src/preload` IPC bridge, `src/renderer` plain React + Tailwind + UI SDK, `src/runner` agent process).
+- `apps/mobile`: Expo iOS app (`app/` Expo Router screens, `src/lib` plain-TypeScript client, `src/state` session controller). It imports only Effect-free `@zeke/shared/<module>` subpaths (`.oxlintrc.json` enforces it) and keeps session tokens in the Keychain only.
 - `apps/server`: Cloudflare Worker (`Server.ts`), Better Auth, Durable Object `Room`, R2 message files & custom emoji, PostHog email invites, and the Zeke Sync Slack bridge.
 - `packages/db`: Drizzle schema, migrations, and all Postgres operations (tables stay private; subpath `@zeke/db/testing` is test-only).
 - `packages/shared`: Effect `Schema` wire contracts and pure Effect-free helpers (`lowercase` filenames) safe for the renderer bundle.

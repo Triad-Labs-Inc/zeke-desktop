@@ -1,0 +1,627 @@
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it } from "vitest";
+import { createApiClient } from "../src/lib/apiClient.ts";
+import { createAuthStore, sessionKeyOf } from "../src/lib/authStore.ts";
+import { metaKeys, openCacheDb } from "../src/lib/cacheDb.ts";
+import type { BrowserResult } from "../src/lib/signIn.ts";
+import type { Workspace } from "../src/lib/wire.ts";
+import { j1Destination } from "../src/state/j1Router.ts";
+import { createSessionController, j1StateOf } from "../src/state/sessionController.ts";
+import {
+  acmeWorkspace,
+  ada,
+  bram,
+  designWorkspace,
+  fakeFetch,
+  json,
+  memoryStorage,
+  nodeCrypto,
+  nodeSqliteDriver,
+  noWait,
+  type RecordedRequest,
+  signInCodeFor,
+} from "./fakes.ts";
+
+const serverOrigin = "https://work.zeke.so";
+
+/**
+ * A server that behaves like ours for the J1 routes: it binds each sign-in
+ * code to the page's state and PKCE challenge, as Better Auth's Electron
+ * plugin does, and answers per bearer token.
+ */
+const fakeServer = () => {
+  const challenges = new Map<string, { readonly challenge: string; readonly user: typeof ada }>();
+  const tokens = new Map<string, typeof ada>();
+  const workspacesOf = new Map<string, Array<Workspace>>();
+  const invites = new Map<string, { readonly workspace: Workspace; readonly role: "member" }>();
+  let offline = false;
+  let nextUser = ada;
+  let sessions = 0;
+
+  const route = (request: RecordedRequest): Response => {
+    if (offline) {
+      throw new TypeError("Network request failed");
+    }
+    const path = request.url.slice(serverOrigin.length);
+    const body: unknown = request.body === undefined ? undefined : JSON.parse(request.body);
+    const fields = new Map<string, string>(
+      typeof body === "object" && body !== null
+        ? Object.entries(body).flatMap(([key, value]) =>
+            typeof value === "string" ? [[key, value] as const] : [],
+          )
+        : [],
+    );
+    const user = tokens.get(request.headers["authorization"]?.replace("Bearer ", "") ?? "");
+    switch (`${request.method} ${path}`) {
+      case "POST /api/auth/electron/token": {
+        const bound = challenges.get(`${fields.get("token")}:${fields.get("state")}`);
+        if (bound === undefined) {
+          return json(404, {});
+        }
+        const challenge = createHash("sha256")
+          .update(fields.get("code_verifier") ?? "")
+          .digest("base64url");
+        if (challenge !== bound.challenge) {
+          return json(400, {});
+        }
+        challenges.delete(`${fields.get("token")}:${fields.get("state")}`);
+        sessions += 1;
+        const token = `session-${sessions}`;
+        tokens.set(token, bound.user);
+        return json(200, { token, user: bound.user });
+      }
+      case "GET /api/workspaces":
+        return user === undefined
+          ? json(401, {})
+          : json(200, { _tag: "WorkspaceList", workspaces: workspacesOf.get(user.id) ?? [] });
+      case "POST /api/workspaces": {
+        if (user === undefined) {
+          return json(401, {});
+        }
+        const created: Workspace = {
+          _tag: "Workspace",
+          id: "2d8b0c1a-5e3f-4a7b-9c9d-3e4f5a6b7c8d",
+          name: fields.get("name") ?? "",
+          role: "owner",
+        };
+        workspacesOf.set(user.id, [...(workspacesOf.get(user.id) ?? []), created]);
+        return json(200, created);
+      }
+      case "POST /api/invites/preview": {
+        const invite = invites.get(fields.get("code") ?? "");
+        return invite === undefined
+          ? json(404, { _tag: "InviteNotFound", message: "No such invite." })
+          : json(200, {
+              _tag: "InvitePreview",
+              workspaceName: invite.workspace.name,
+              role: invite.role,
+            });
+      }
+      case "POST /api/invites/accept": {
+        if (user === undefined) {
+          return json(401, {});
+        }
+        const invite = invites.get(fields.get("code") ?? "");
+        if (invite === undefined) {
+          return json(404, { _tag: "InviteNotFound", message: "No such invite." });
+        }
+        const own = workspacesOf.get(user.id) ?? [];
+        const alreadyMember = own.some(({ id }) => id === invite.workspace.id);
+        if (!alreadyMember) {
+          workspacesOf.set(user.id, [...own, { ...invite.workspace, role: invite.role }]);
+        }
+        return json(200, {
+          _tag: "AcceptedInvite",
+          workspace: { ...invite.workspace, role: invite.role },
+          alreadyMember,
+        });
+      }
+      case "POST /api/auth/sign-out":
+        tokens.delete(request.headers["authorization"]?.replace("Bearer ", "") ?? "");
+        return json(200, {});
+      default:
+        return json(404, {});
+    }
+  };
+
+  /** The browser: the sign-in page with Google, ending at the app's callback link. */
+  const browser = (url: string): BrowserResult => {
+    const page = new URL(url);
+    const state = page.searchParams.get("state") ?? "";
+    const identifier = `Ident${challenges.size + sessions + 1}`;
+    challenges.set(`${identifier}:${state}`, {
+      challenge: page.searchParams.get("code_challenge") ?? "",
+      user: nextUser,
+    });
+    return {
+      type: "returned",
+      url: `zeke-mobile://auth/callback#token=${signInCodeFor(identifier, state)}`,
+    };
+  };
+
+  return {
+    route,
+    browser,
+    workspacesOf,
+    invites,
+    tokens,
+    setOffline: (value: boolean) => {
+      offline = value;
+    },
+    signInAs: (user: typeof ada) => {
+      nextUser = user;
+    },
+  };
+};
+
+const setup = async (
+  options: {
+    readonly initialUrl?: string;
+    readonly browser?: (url: string) => BrowserResult;
+    readonly storage?: ReturnType<typeof memoryStorage>;
+    readonly database?: DatabaseSync;
+    readonly server?: ReturnType<typeof fakeServer>;
+  } = {},
+) => {
+  const server = options.server ?? fakeServer();
+  const storage = options.storage ?? memoryStorage();
+  const database = options.database ?? new DatabaseSync(":memory:");
+  const { fetch, requests } = fakeFetch(server.route);
+  const browserUrls: Array<string> = [];
+  let onLink: ((url: string) => void) | undefined;
+  const controller = createSessionController({
+    config: { build: "installed", scheme: "zeke-mobile", serverOrigin },
+    api: createApiClient({ serverOrigin, scheme: "zeke-mobile", fetch, sleep: noWait }),
+    authStore: createAuthStore(storage),
+    openCache: () => openCacheDb(nodeSqliteDriver(database)),
+    crypto: nodeCrypto,
+    openAuthSession: (url) => {
+      browserUrls.push(url);
+      return Promise.resolve((options.browser ?? server.browser)(url));
+    },
+    links: {
+      initialUrl: () => Promise.resolve(options.initialUrl ?? null),
+      subscribe: (callback) => {
+        onLink = callback;
+        return () => {
+          onLink = undefined;
+        };
+      },
+    },
+    now: () => 1_000_000,
+  });
+  await controller.start();
+  const destination = () => j1Destination(j1StateOf(controller.getSnapshot()));
+  /** A link from iOS, through the subscription, then waited on. */
+  const sendLink = async (url: string) => {
+    expect(onLink).toBeDefined();
+    await controller.receiveLink(url);
+  };
+  return { controller, server, storage, database, requests, browserUrls, destination, sendLink };
+};
+
+describe("session controller", () => {
+  it("starts signed out on a new phone", async () => {
+    const { controller, destination } = await setup();
+    expect(controller.getSnapshot().phase).toBe("signed-out");
+    expect(destination()).toEqual({ screen: "sign-in" });
+  });
+
+  it("signs in through the browser with PKCE and enters the only workspace", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    const { controller, storage, browserUrls, destination } = await setup({ server });
+    await controller.signInWithGoogle();
+    const snapshot = controller.getSnapshot();
+    expect(snapshot.phase).toBe("signed-in");
+    expect(snapshot.account?.email).toBe(ada.email);
+    expect(storage.items.get(sessionKeyOf(ada.id))).toBe("session-1");
+    expect(JSON.stringify(snapshot)).not.toContain("session-1");
+    expect(new URL(browserUrls[0] ?? "").searchParams.get("app_build")).toBe("mobile");
+    expect(destination()).toEqual({ screen: "workspace", workspaceId: acmeWorkspace.id });
+  });
+
+  it("sends a new account with no workspace to create one, and enters what it creates", async () => {
+    const { controller, destination } = await setup();
+    await controller.signInWithGoogle();
+    expect(destination()).toEqual({ screen: "create-workspace" });
+    expect(await controller.createWorkspace("   ")).toEqual({
+      ok: false,
+      problem: "Give the workspace a name.",
+    });
+    const created = await controller.createWorkspace("  Acme  ");
+    expect(created.ok && created.workspace.name).toBe("Acme");
+    expect(destination()).toMatchObject({ screen: "workspace" });
+  });
+
+  it("shows the picker for two workspaces and remembers the one entered", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
+    const database = new DatabaseSync(":memory:");
+    const storage = memoryStorage();
+    const first = await setup({ server, database, storage });
+    await first.controller.signInWithGoogle();
+    expect(first.destination()).toEqual({ screen: "workspace-picker" });
+    await first.controller.enterWorkspace(designWorkspace.id);
+    expect(first.destination()).toEqual({ screen: "workspace", workspaceId: designWorkspace.id });
+
+    // Next launch: straight back into it, from the Keychain and the cache.
+    const second = await setup({ server, database, storage });
+    expect(second.controller.getSnapshot().phase).toBe("signed-in");
+    expect(second.destination()).toEqual({ screen: "workspace", workspaceId: designWorkspace.id });
+  });
+
+  it("offers to paste the code when the browser closes without one", async () => {
+    let pageState = "";
+    const { controller } = await setup({
+      browser: (url) => {
+        pageState = new URL(url).searchParams.get("state") ?? "";
+        return { type: "closed" };
+      },
+    });
+    await controller.signInWithGoogle();
+    expect(controller.getSnapshot().signIn).toEqual({
+      status: "idle",
+      problem: null,
+      canPasteCode: true,
+    });
+    expect(await controller.submitSignInCode(signInCodeFor("Ident1", "another-state"))).toBe(false);
+    expect(controller.getSnapshot().signIn.problem).toMatch(/different sign-in/);
+    // The server never bound this code, so the exchange is refused as spent.
+    expect(await controller.submitSignInCode(signInCodeFor("Ident1", pageState))).toBe(false);
+    expect(controller.getSnapshot().signIn.problem).toMatch(/expired or was already used/);
+  });
+
+  it("finishes a pasted sign-in when the server bound the code", async () => {
+    const server = fakeServer();
+    let returned = "";
+    const { controller } = await setup({
+      server,
+      browser: (url) => {
+        const result = server.browser(url);
+        returned = result.type === "returned" ? result.url : "";
+        return { type: "closed" };
+      },
+    });
+    await controller.signInWithGoogle();
+    const code = returned.slice(returned.indexOf("#token=") + "#token=".length);
+    expect(await controller.submitSignInCode(` ${code} `)).toBe(true);
+    expect(controller.getSnapshot().phase).toBe("signed-in");
+  });
+
+  it("exchanges a code once when it arrives from both a link and the browser", async () => {
+    const server = fakeServer();
+    let link = "";
+    const run = await setup({
+      server,
+      browser: (url) => {
+        const result = server.browser(url);
+        link = result.type === "returned" ? result.url : "";
+        return result;
+      },
+    });
+    await run.controller.signInWithGoogle();
+    await run.sendLink(link);
+    const exchanges = run.requests.filter(({ url }) => url.endsWith("/api/auth/electron/token"));
+    expect(exchanges).toHaveLength(1);
+    expect(run.controller.getSnapshot().signIn.problem).toBeNull();
+  });
+
+  it("keeps an invite that opened the app through sign-in, then joins it", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    server.invites.set("invite-1", { workspace: designWorkspace, role: "member" });
+    const { controller, destination } = await setup({
+      server,
+      initialUrl: "https://work.zeke.so/invite#invite-1",
+    });
+    expect(controller.getSnapshot().phase).toBe("signed-out");
+    expect(controller.getSnapshot().pendingInvite).toEqual({
+      code: "invite-1",
+      view: {
+        status: "ready",
+        preview: { _tag: "InvitePreview", workspaceName: "Acme Design", role: "member" },
+        accepting: false,
+        problem: null,
+      },
+    });
+    expect(destination()).toEqual({ screen: "invite" });
+
+    await controller.signInWithGoogle();
+    expect(controller.getSnapshot().phase).toBe("signed-in");
+    expect(destination()).toEqual({ screen: "invite" });
+
+    await controller.acceptInvite();
+    expect(controller.getSnapshot().pendingInvite).toBeNull();
+    expect(destination()).toEqual({ screen: "workspace", workspaceId: designWorkspace.id });
+  });
+
+  it("reads an invite link that arrives while signed in", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    server.invites.set("invite-2", { workspace: acmeWorkspace, role: "member" });
+    const run = await setup({ server });
+    await run.controller.signInWithGoogle();
+    await run.sendLink("zeke-mobile://invite#code=invite-2");
+    expect(run.destination()).toEqual({ screen: "invite" });
+    await run.controller.acceptInvite();
+    expect(run.controller.getSnapshot().pendingInvite?.view).toMatchObject({
+      status: "already-member",
+    });
+    await run.controller.openInvitedWorkspace();
+    expect(run.destination()).toEqual({ screen: "workspace", workspaceId: acmeWorkspace.id });
+  });
+
+  it("shows one state for a dead invite, and lets it go", async () => {
+    const { controller, destination } = await setup({
+      initialUrl: "zeke-mobile://invite#code=gone",
+    });
+    expect(controller.getSnapshot().pendingInvite?.view).toEqual({ status: "invalid" });
+    controller.dismissInvite();
+    expect(destination()).toEqual({ screen: "sign-in" });
+  });
+
+  it("ignores links of other schemes and origins", async () => {
+    const { controller } = await setup({ initialUrl: "zeke-desktop://invite#code=invite-1" });
+    expect(controller.getSnapshot().pendingInvite).toBeNull();
+    await controller.receiveLink("https://evil.example/invite#invite-1");
+    expect(controller.getSnapshot().pendingInvite).toBeNull();
+  });
+
+  it("offers a retry when the invite cannot be read offline", async () => {
+    const server = fakeServer();
+    server.invites.set("invite-1", { workspace: designWorkspace, role: "member" });
+    server.setOffline(true);
+    const { controller } = await setup({
+      server,
+      initialUrl: "zeke-mobile://invite#code=invite-1",
+    });
+    expect(controller.getSnapshot().pendingInvite?.view).toMatchObject({ status: "unavailable" });
+    server.setOffline(false);
+    await controller.retryInvite();
+    expect(controller.getSnapshot().pendingInvite?.view).toMatchObject({ status: "ready" });
+  });
+
+  it("shows cached workspaces offline, with why they may be out of date", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
+    const database = new DatabaseSync(":memory:");
+    const storage = memoryStorage();
+    await (await setup({ server, database, storage })).controller.signInWithGoogle();
+    server.setOffline(true);
+    const { controller } = await setup({ server, database, storage });
+    const { workspaces } = controller.getSnapshot();
+    expect(workspaces.status === "loaded" && workspaces.workspaces.map(({ id }) => id)).toEqual([
+      acmeWorkspace.id,
+      designWorkspace.id,
+    ]);
+    expect(workspaces.status === "loaded" && workspaces.problem).toMatch(/offline/);
+  });
+
+  it("signs out when the server says the session ended, keeping the profile", async () => {
+    const server = fakeServer();
+    const storage = memoryStorage();
+    await (await setup({ server, storage })).controller.signInWithGoogle();
+    server.tokens.clear();
+    const { controller } = await setup({ server, storage });
+    const snapshot = controller.getSnapshot();
+    expect(snapshot.phase).toBe("signed-out");
+    expect(snapshot.signIn.problem).toMatch(/Sign in again/);
+    expect(snapshot.accounts).toEqual([expect.objectContaining({ signedIn: false })]);
+    expect(storage.items.has(sessionKeyOf(ada.id))).toBe(false);
+  });
+
+  it("signs out of the server and clears the account from the Keychain and the cache", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    server.workspacesOf.set(bram.id, [designWorkspace]);
+    const run = await setup({ server });
+    await run.controller.signInWithGoogle();
+    server.signInAs(bram);
+    await run.controller.signInWithGoogle();
+    expect(run.controller.getSnapshot().account?.id).toBe(bram.id);
+    await run.controller.enterWorkspace(designWorkspace.id);
+
+    await run.controller.signOut();
+    expect(run.requests.at(-2)).toMatchObject({ url: `${serverOrigin}/api/auth/sign-out` });
+    expect(run.storage.items.has(sessionKeyOf(bram.id))).toBe(false);
+    const leftover = run.database
+      .prepare("SELECT account_id FROM workspaces UNION SELECT account_id FROM kv_meta")
+      .all()
+      .map((row) => row["account_id"]);
+    expect(leftover).toEqual([ada.id]);
+    // Ada is still signed in on this phone, so she becomes active.
+    expect(run.controller.getSnapshot().account?.id).toBe(ada.id);
+    expect(run.destination()).toEqual({ screen: "workspace", workspaceId: acmeWorkspace.id });
+
+    await run.controller.signOut();
+    expect(run.controller.getSnapshot().phase).toBe("signed-out");
+    expect(run.destination()).toEqual({ screen: "sign-in" });
+  });
+
+  it("switches between signed-in accounts with each one's own last workspace", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
+    server.workspacesOf.set(bram.id, [designWorkspace]);
+    const run = await setup({ server });
+    await run.controller.signInWithGoogle();
+    await run.controller.enterWorkspace(designWorkspace.id);
+    server.signInAs(bram);
+    await run.controller.signInWithGoogle();
+    expect(run.destination()).toEqual({ screen: "workspace", workspaceId: designWorkspace.id });
+    await run.controller.switchAccount(ada.id);
+    expect(run.controller.getSnapshot().account?.id).toBe(ada.id);
+    const cache = await openCacheDb(nodeSqliteDriver(run.database));
+    expect(await cache.getMeta(ada.id, metaKeys.lastWorkspaceId)).toBe(designWorkspace.id);
+    expect(run.destination()).toEqual({ screen: "workspace", workspaceId: designWorkspace.id });
+  });
+
+  it("ignores a second sign-out tap while one is running so the next account stays signed in", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    server.workspacesOf.set(bram.id, [designWorkspace]);
+    let releaseSignOut: (() => void) | undefined;
+    const baseRoute = server.route;
+    const heldFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : "";
+      if (url.endsWith("/api/auth/sign-out")) {
+        await new Promise<void>((resolve) => {
+          releaseSignOut = resolve;
+        });
+      }
+      return baseRoute({
+        url,
+        method: init?.method ?? "GET",
+        headers: Object.fromEntries(new Headers(init?.headers).entries()),
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+    };
+    const storage = memoryStorage();
+    const database = new DatabaseSync(":memory:");
+    const controller = createSessionController({
+      config: { build: "installed", scheme: "zeke-mobile", serverOrigin },
+      api: createApiClient({
+        serverOrigin,
+        scheme: "zeke-mobile",
+        fetch: heldFetch,
+        sleep: noWait,
+      }),
+      authStore: createAuthStore(storage),
+      openCache: () => openCacheDb(nodeSqliteDriver(database)),
+      crypto: nodeCrypto,
+      openAuthSession: (url) => Promise.resolve(server.browser(url)),
+      links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
+      now: () => 1_700_000_000_000,
+    });
+    await controller.start();
+    await controller.signInWithGoogle();
+    server.signInAs(bram);
+    await controller.signInWithGoogle();
+    expect(controller.getSnapshot().account?.id).toBe(bram.id);
+
+    const first = controller.signOut();
+    expect(controller.getSnapshot().signingOut).toBe(true);
+    const second = controller.signOut();
+    releaseSignOut?.();
+    await Promise.all([first, second]);
+
+    expect(controller.getSnapshot().signingOut).toBe(false);
+    expect(controller.getSnapshot().account?.id).toBe(ada.id);
+    expect(storage.items.has(sessionKeyOf(ada.id))).toBe(true);
+    expect(storage.items.has(sessionKeyOf(bram.id))).toBe(false);
+  });
+
+  it("drops late createWorkspace and acceptInvite answers after switching accounts", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    server.workspacesOf.set(bram.id, [designWorkspace]);
+    server.invites.set("late-invite", { workspace: acmeWorkspace, role: "member" });
+
+    let releaseCreate: ((response: Response) => void) | undefined;
+    let releaseAccept: ((response: Response) => void) | undefined;
+    const baseRoute = server.route;
+    const heldFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : "";
+      const method = init?.method ?? "GET";
+      if (method === "POST" && url.endsWith("/api/workspaces")) {
+        return await new Promise<Response>((resolve) => {
+          releaseCreate = resolve;
+        });
+      }
+      if (method === "POST" && url.endsWith("/api/invites/accept")) {
+        return await new Promise<Response>((resolve) => {
+          releaseAccept = resolve;
+        });
+      }
+      return baseRoute({
+        url,
+        method,
+        headers: Object.fromEntries(new Headers(init?.headers).entries()),
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+    };
+    const storage = memoryStorage();
+    const database = new DatabaseSync(":memory:");
+    const controller = createSessionController({
+      config: { build: "installed", scheme: "zeke-mobile", serverOrigin },
+      api: createApiClient({
+        serverOrigin,
+        scheme: "zeke-mobile",
+        fetch: heldFetch,
+        sleep: noWait,
+      }),
+      authStore: createAuthStore(storage),
+      openCache: () => openCacheDb(nodeSqliteDriver(database)),
+      crypto: nodeCrypto,
+      openAuthSession: (url) => Promise.resolve(server.browser(url)),
+      links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
+      now: () => 1_700_000_000_000,
+    });
+    await controller.start();
+    await controller.signInWithGoogle();
+    server.signInAs(bram);
+    await controller.signInWithGoogle();
+    await controller.switchAccount(ada.id);
+
+    // 1. Late 200 on createWorkspace after switching from Ada to Bram must not touch Bram's cache.
+    const createOk = controller.createWorkspace("AdaOnly");
+    await controller.switchAccount(bram.id);
+    releaseCreate?.(
+      json(200, {
+        _tag: "Workspace",
+        id: "99999999-5e3f-4a7b-9c9d-3e4f5a6b7c8d",
+        name: "AdaOnly",
+        role: "owner",
+      }),
+    );
+    expect((await createOk).ok).toBe(false);
+    expect(controller.getSnapshot().account?.id).toBe(bram.id);
+    expect(controller.getSnapshot().workspaces).toMatchObject({
+      status: "loaded",
+      workspaces: [designWorkspace],
+    });
+    const bramRows = database
+      .prepare("SELECT name FROM workspaces WHERE account_id = ?")
+      .all(bram.id)
+      .map((row) => row["name"]);
+    expect(bramRows).toEqual([designWorkspace.name]);
+
+    // 2. Late 401 on createWorkspace after switching from Bram to Ada must not sign out Ada.
+    const create401 = controller.createWorkspace("BramOnly");
+    await controller.switchAccount(ada.id);
+    releaseCreate?.(json(401, {}));
+    await create401;
+    expect(controller.getSnapshot().phase).toBe("signed-in");
+    expect(controller.getSnapshot().account?.id).toBe(ada.id);
+    expect(storage.items.has(sessionKeyOf(ada.id))).toBe(true);
+
+    // 3. Late 401 on acceptInvite after switching from Ada to Bram must not sign out Bram.
+    await controller.openInvite("late-invite");
+    const accept401 = controller.acceptInvite();
+    await controller.switchAccount(bram.id);
+    releaseAccept?.(json(401, {}));
+    await accept401;
+    expect(controller.getSnapshot().phase).toBe("signed-in");
+    expect(controller.getSnapshot().account?.id).toBe(bram.id);
+    expect(storage.items.has(sessionKeyOf(bram.id))).toBe(true);
+  });
+});
+
+describe("session controller without a working Keychain", () => {
+  it("shows sign-in instead of staying on the splash, and says why a sign-in could not be kept", async () => {
+    const broken = memoryStorage();
+    const failing = {
+      ...broken,
+      getItem: () => Promise.reject(new Error("Keychain locked")),
+      setItem: () => Promise.reject(new Error("Keychain locked")),
+    };
+    const { controller } = await setup({
+      storage: Object.assign(failing, { items: broken.items }),
+    });
+    expect(controller.getSnapshot().phase).toBe("signed-out");
+    await controller.signInWithGoogle();
+    expect(controller.getSnapshot().phase).toBe("signed-out");
+    expect(controller.getSnapshot().signIn.problem).toMatch(/couldn't keep your sign-in/);
+  });
+});

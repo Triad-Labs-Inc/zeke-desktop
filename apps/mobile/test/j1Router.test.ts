@@ -1,0 +1,129 @@
+import { describe, expect, it } from "vitest";
+import {
+  currentWorkspaceId,
+  guardRedirect,
+  type J1State,
+  j1Destination,
+  screenOfSegments,
+} from "../src/state/j1Router.ts";
+
+const signedIn = (
+  workspaceIds: ReadonlyArray<string>,
+  overrides: Partial<J1State> = {},
+): J1State => ({
+  session: "signed-in",
+  workspaces: { status: "loaded", workspaceIds },
+  hasPendingInvite: false,
+  enteredWorkspaceId: null,
+  ...overrides,
+});
+
+const signedOut: J1State = {
+  session: "signed-out",
+  workspaces: { status: "loading" },
+  hasPendingInvite: false,
+  enteredWorkspaceId: null,
+};
+
+describe("j1Destination", () => {
+  it("waits on the splash while the session is checked or workspaces load", () => {
+    expect(j1Destination({ ...signedOut, session: "checking" })).toEqual({ screen: "splash" });
+    expect(j1Destination({ ...signedIn([]), workspaces: { status: "loading" } })).toEqual({
+      screen: "splash",
+    });
+  });
+
+  it("sends a signed-out person to sign in", () => {
+    expect(j1Destination(signedOut)).toEqual({ screen: "sign-in" });
+  });
+
+  it("sends 0 workspaces to create, 1 straight in, 2 or more to the picker", () => {
+    expect(j1Destination(signedIn([]))).toEqual({ screen: "create-workspace" });
+    expect(j1Destination(signedIn(["w1"]))).toEqual({ screen: "workspace", workspaceId: "w1" });
+    expect(j1Destination(signedIn(["w1", "w2"]))).toEqual({ screen: "workspace-picker" });
+  });
+
+  it("opens the workspace entered last while it is still in the list", () => {
+    expect(j1Destination(signedIn(["w1", "w2"], { enteredWorkspaceId: "w2" }))).toEqual({
+      screen: "workspace",
+      workspaceId: "w2",
+    });
+    expect(j1Destination(signedIn(["w1", "w2"], { enteredWorkspaceId: "gone" }))).toEqual({
+      screen: "workspace-picker",
+    });
+    expect(currentWorkspaceId(signedIn(["w1"], { enteredWorkspaceId: "gone" }))).toBe("w1");
+  });
+
+  it("shows the picker, with its retry, when workspaces could not be fetched", () => {
+    expect(j1Destination({ ...signedIn([]), workspaces: { status: "failed" } })).toEqual({
+      screen: "workspace-picker",
+    });
+  });
+
+  it("puts a waiting invite first, before and after sign-in", () => {
+    expect(j1Destination({ ...signedOut, hasPendingInvite: true })).toEqual({ screen: "invite" });
+    expect(j1Destination(signedIn(["w1"], { hasPendingInvite: true }))).toEqual({
+      screen: "invite",
+    });
+    expect(j1Destination(signedIn([], { hasPendingInvite: true }))).toEqual({ screen: "invite" });
+  });
+});
+
+describe("guardRedirect", () => {
+  it("leaves every screen alone while the session is checked", () => {
+    for (const screen of ["splash", "invite", "sign-in"] as const) {
+      expect(guardRedirect({ ...signedOut, session: "checking" }, screen)).toBeNull();
+    }
+  });
+
+  it("keeps a signed-out person on sign-in, or on the invite while one waits", () => {
+    expect(guardRedirect(signedOut, "sign-in")).toBeNull();
+    expect(guardRedirect(signedOut, "workspace")).toEqual({ screen: "sign-in" });
+    expect(guardRedirect(signedOut, "invite")).toEqual({ screen: "sign-in" });
+    const withInvite = { ...signedOut, hasPendingInvite: true };
+    expect(guardRedirect(withInvite, "invite")).toBeNull();
+    expect(guardRedirect(withInvite, "sign-in")).toEqual({ screen: "invite" });
+  });
+
+  it("keeps the invite through sign-in, then moves on once it is dealt with", () => {
+    const afterSignIn = signedIn(["w1", "w2"], { hasPendingInvite: true });
+    expect(guardRedirect(afterSignIn, "invite")).toBeNull();
+    expect(guardRedirect(afterSignIn, "workspace-picker")).toEqual({ screen: "invite" });
+    const accepted = signedIn(["w1", "w2", "w3"], { enteredWorkspaceId: "w3" });
+    expect(guardRedirect(accepted, "invite")).toEqual({ screen: "workspace", workspaceId: "w3" });
+  });
+
+  it("moves a person who just signed in off the sign-in screen", () => {
+    expect(guardRedirect(signedIn(["w1"]), "sign-in")).toEqual({
+      screen: "workspace",
+      workspaceId: "w1",
+    });
+    expect(guardRedirect(signedIn([]), "splash")).toEqual({ screen: "create-workspace" });
+    expect(
+      guardRedirect({ ...signedIn([]), workspaces: { status: "loading" } }, "sign-in"),
+    ).toEqual({
+      screen: "splash",
+    });
+  });
+
+  it("lets a signed-in person open the picker or create a workspace themselves", () => {
+    expect(guardRedirect(signedIn(["w1"]), "workspace-picker")).toBeNull();
+    expect(guardRedirect(signedIn(["w1"]), "create-workspace")).toBeNull();
+  });
+
+  it("takes a person out of a workspace they are no longer in", () => {
+    expect(guardRedirect(signedIn(["w1", "w2"]), "workspace")).toEqual({
+      screen: "workspace-picker",
+    });
+    expect(guardRedirect(signedIn([]), "workspace")).toEqual({ screen: "create-workspace" });
+  });
+});
+
+describe("screenOfSegments", () => {
+  it("names the screen of a route and leaves unknown ones unguarded", () => {
+    expect(screenOfSegments([])).toBe("splash");
+    expect(screenOfSegments(["invite", "[code]"])).toBe("invite");
+    expect(screenOfSegments(["(tabs)", "home"])).toBe("workspace");
+    expect(screenOfSegments(["+not-found"])).toBeUndefined();
+  });
+});
