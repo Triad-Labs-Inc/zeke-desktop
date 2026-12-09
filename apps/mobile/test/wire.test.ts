@@ -144,6 +144,32 @@ import {
   workspaceInviteRegeneratePath,
   workspaceInviteResendPath,
   workspaceInvitesPath,
+  DisconnectOwnSlackRequest,
+  FinishSlackConnectRequest,
+  LinkSlackChannelRequest,
+  SlackChannel as SharedSlackChannel,
+  SlackChannelLinked as SharedSlackChannelLinked,
+  SlackChannelsPage as SharedSlackChannelsPage,
+  SlackChannelUnlinked as SharedSlackChannelUnlinked,
+  SlackConnection as SharedSlackConnection,
+  SlackConnectFinished as SharedSlackConnectFinished,
+  SlackConnectStarted as SharedSlackConnectStarted,
+  SlackHistory as SharedSlackHistory,
+  SlackLinkChoices as SharedSlackLinkChoices,
+  SlackSharedInvite as SharedSlackSharedInvite,
+  StartSlackConnectRequest,
+  StopSlackDmSyncRequest,
+  slackConnectFinishPath,
+  workspaceSlackAccountDisconnectPath,
+  workspaceSlackChannelsPath,
+  workspaceSlackConnectPath,
+  workspaceSlackDmsStartPath,
+  workspaceSlackDmsStopPath,
+  workspaceSlackLinkChoicesPath,
+  workspaceSlackLinkPath,
+  workspaceSlackLinksPath,
+  workspaceSlackPath,
+  workspaceSlackRefreshPath,
 } from "@zeke/shared";
 import { isReactionEmoji } from "@zeke/shared/reactionEmoji";
 import { Option, Schema } from "effect";
@@ -272,6 +298,26 @@ import {
   readInvite,
   readInviteList,
   readInviteResent,
+  readSlackChannel,
+  readSlackChannelLinked,
+  readSlackChannelsPage,
+  readSlackChannelUnlinked,
+  readSlackConnectFinished,
+  readSlackConnection,
+  readSlackConnectStarted,
+  readSlackHistory,
+  readSlackLinkChoices,
+  readSlackSharedInvite,
+  type SlackChannel,
+  type SlackChannelLinked,
+  type SlackChannelsPage,
+  type SlackChannelUnlinked,
+  type SlackConnectFinished,
+  type SlackConnection,
+  type SlackConnectStarted,
+  type SlackHistory,
+  type SlackLinkChoices,
+  type SlackSharedInvite,
 } from "../src/lib/wire.ts";
 import { fileTypeBlockedSentence } from "../src/lib/failureCopy.ts";
 import { maxKeptUploads } from "../src/state/uploadController.ts";
@@ -2503,5 +2549,586 @@ describe("channel management and invite wire contracts", () => {
         app: undefined,
       });
     }
+  });
+});
+
+describe("Zeke Sync wire contracts", () => {
+  const workspaceId = acmeWorkspace.id;
+  const attemptId = "7b4a2c1e-9d3f-4e5a-8b6c-1d2e3f4a5b6c";
+  const zekeChannelId = "4e9f0a1b-2c3d-4e4f-9a5b-8c9d0e1f2a3b";
+
+  const connection = {
+    _tag: "SlackConnection",
+    available: true,
+    workspace: {
+      teamName: "Acme",
+      status: "connected",
+      connectedByName: "Ada",
+      connectedAt: "2026-11-01T09:00:00.000Z",
+      disconnectedBy: null,
+      bot: { state: "ready", approvedByName: "Ada" },
+      canApproveBot: true,
+      autoSync: { on: true, canChange: true },
+      dmSync: { allowed: true, canChange: true },
+      sharedChannels: { enabled: false, hasScopes: false, canChange: true },
+    },
+    account: {
+      status: "connected",
+      revokedReason: null,
+      connectedAt: "2026-11-02T09:00:00.000Z",
+      readMarks: "on",
+      invitesBot: true,
+    },
+    people: {
+      readAt: "2026-12-01T00:00:00.000Z",
+      count: 12,
+      members: 10,
+      apps: 2,
+      ownPersonFound: true,
+    },
+    channels: { count: 30 },
+    dmSync: {
+      state: "active",
+      revokedReason: null,
+      hasScopes: true,
+      discovering: false,
+      totalConversations: 4,
+      syncedConversations: 4,
+      removingConversations: 0,
+    },
+  } as const;
+
+  /** A guest's view from a server before the bot, people, channels and DM sync. */
+  const olderConnection = {
+    _tag: "SlackConnection",
+    available: true,
+    workspace: {
+      teamName: "Acme",
+      status: "disconnected",
+      connectedByName: null,
+      connectedAt: "2026-11-01T09:00:00.000Z",
+      disconnectedBy: "slack",
+    },
+    account: null,
+  } as const;
+
+  const history = {
+    state: "copying",
+    percent: 62,
+    since: "2026-06-01T00:00:00.000Z",
+    waiting: "rate-limited",
+  } as const;
+
+  const invite = {
+    recipientEmail: "lin@globex.example",
+    status: "pending",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    resolvedAt: null,
+  } as const;
+
+  const linkedRow = {
+    id: "row-1",
+    name: "general",
+    isPrivate: false,
+    isShared: true,
+    isArchived: false,
+    memberCount: 14,
+    link: {
+      id: "link-1",
+      channel: { id: zekeChannelId, name: "general", visibility: "public" },
+      attention: null,
+      history,
+      bot: "in",
+      canAddBot: true,
+      sharedInvite: invite,
+    },
+    unlinkedReason: null,
+  } as const;
+
+  const unlinkedRow = {
+    id: "row-2",
+    name: "plans",
+    isPrivate: true,
+    isShared: false,
+    isArchived: false,
+    memberCount: null,
+    link: null,
+    unlinkedReason: "now-private",
+  } as const;
+
+  it("has types every server answer fits, both ways", () => {
+    expectTypeOf<typeof SharedSlackConnection.Encoded>().toExtend<SlackConnection>();
+    expectTypeOf<SlackConnection>().toExtend<typeof SharedSlackConnection.Encoded>();
+    expectTypeOf<typeof SharedSlackConnectStarted.Encoded>().toExtend<SlackConnectStarted>();
+    expectTypeOf<SlackConnectStarted>().toExtend<typeof SharedSlackConnectStarted.Encoded>();
+    expectTypeOf<typeof SharedSlackConnectFinished.Encoded>().toExtend<SlackConnectFinished>();
+    expectTypeOf<SlackConnectFinished>().toExtend<typeof SharedSlackConnectFinished.Encoded>();
+    expectTypeOf<typeof SharedSlackChannel.Encoded>().toExtend<SlackChannel>();
+    expectTypeOf<SlackChannel>().toExtend<typeof SharedSlackChannel.Encoded>();
+    expectTypeOf<typeof SharedSlackChannelsPage.Encoded>().toExtend<SlackChannelsPage>();
+    expectTypeOf<SlackChannelsPage>().toExtend<typeof SharedSlackChannelsPage.Encoded>();
+    expectTypeOf<typeof SharedSlackLinkChoices.Encoded>().toExtend<SlackLinkChoices>();
+    expectTypeOf<SlackLinkChoices>().toExtend<typeof SharedSlackLinkChoices.Encoded>();
+    expectTypeOf<typeof SharedSlackChannelLinked.Encoded>().toExtend<SlackChannelLinked>();
+    expectTypeOf<SlackChannelLinked>().toExtend<typeof SharedSlackChannelLinked.Encoded>();
+    expectTypeOf<typeof SharedSlackChannelUnlinked.Encoded>().toExtend<SlackChannelUnlinked>();
+    expectTypeOf<SlackChannelUnlinked>().toExtend<typeof SharedSlackChannelUnlinked.Encoded>();
+    expectTypeOf<typeof SharedSlackHistory.Encoded>().toExtend<SlackHistory>();
+    expectTypeOf<SlackHistory>().toExtend<typeof SharedSlackHistory.Encoded>();
+    expectTypeOf<typeof SharedSlackSharedInvite.Encoded>().toExtend<SlackSharedInvite>();
+    expectTypeOf<SlackSharedInvite>().toExtend<typeof SharedSlackSharedInvite.Encoded>();
+    type SharedChannelSlack = NonNullable<(typeof SharedChannel.Encoded)["slack"]>;
+    type AppChannelSlack = NonNullable<Channel["slack"]>;
+    expectTypeOf<SharedChannelSlack>().toExtend<AppChannelSlack>();
+    expectTypeOf<AppChannelSlack>().toExtend<SharedChannelSlack>();
+  });
+
+  it("calls the shared paths, every id in its own encoded segment", () => {
+    for (const [workspace, other] of [
+      [workspaceId, "link-1"],
+      ["w/1?x", "l#2 3"],
+    ] as const) {
+      expect(apiPaths.slack(workspace)).toBe(workspaceSlackPath(workspace));
+      expect(apiPaths.slackConnect(workspace)).toBe(workspaceSlackConnectPath(workspace));
+      expect(apiPaths.slackAccountDisconnect(workspace)).toBe(
+        workspaceSlackAccountDisconnectPath(workspace),
+      );
+      expect(apiPaths.slackRefresh(workspace)).toBe(workspaceSlackRefreshPath(workspace));
+      expect(apiPaths.slackChannels(workspace)).toBe(workspaceSlackChannelsPath(workspace));
+      expect(apiPaths.slackLinks(workspace)).toBe(workspaceSlackLinksPath(workspace));
+      expect(apiPaths.slackLink(workspace, other)).toBe(workspaceSlackLinkPath(workspace, other));
+      expect(apiPaths.slackLinkChoices(workspace, other)).toBe(
+        workspaceSlackLinkChoicesPath(workspace, other),
+      );
+      expect(apiPaths.slackDmsStart(workspace)).toBe(workspaceSlackDmsStartPath(workspace));
+      expect(apiPaths.slackDmsStop(workspace)).toBe(workspaceSlackDmsStopPath(workspace));
+    }
+    expect(apiPaths.slackConnectFinish).toBe(slackConnectFinishPath);
+    expect(apiPaths.slackChannels(workspaceId, { query: "gen eral", cursor: "c&1" })).toBe(
+      `${workspaceSlackChannelsPath(workspaceId)}?query=gen+eral&cursor=c%261`,
+    );
+    expect(apiPaths.slackChannels(workspaceId, { query: "", cursor: null })).toBe(
+      workspaceSlackChannelsPath(workspaceId),
+    );
+  });
+
+  it("sends each call with the route's method and a body the shared request Schemas accept", async () => {
+    const sent: Array<{ method: string; path: string; body: unknown; type: string | undefined }> =
+      [];
+    const { fetch } = fakeFetch((request) => {
+      sent.push({
+        method: request.method,
+        path: request.url.slice("https://work.zeke.so".length),
+        body: request.body === undefined ? undefined : JSON.parse(request.body),
+        type: request.headers["content-type"],
+      });
+      return json(500, {});
+    });
+    const api = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch,
+      getRetries: 0,
+    });
+    await api.startSlackConnect("t", workspaceId, { purpose: "own", desktopBuild: "mobile" });
+    await api.startSlackConnect("t", workspaceId, {
+      purpose: "own",
+      desktopBuild: "mobile-development",
+      dms: true,
+    });
+    await api.finishSlackConnect("t", "Zk3_q-9VhQm2Lw8xYtRb4NcPa7EuDs1FgHjKoIp6Ue0");
+    await api.linkSlackChannel("t", workspaceId, "row-1", { kind: "new" });
+    await api.linkSlackChannel("t", workspaceId, "row-1", {
+      kind: "existing",
+      channelId: zekeChannelId,
+    });
+    await api.stopSlackDmSync("t", workspaceId, true);
+    await api.disconnectSlackAccount("t", workspaceId);
+    await api.disconnectSlackAccount("t", workspaceId, { removeCopies: true });
+    const schemas = [
+      StartSlackConnectRequest,
+      StartSlackConnectRequest,
+      FinishSlackConnectRequest,
+      LinkSlackChannelRequest,
+      LinkSlackChannelRequest,
+      StopSlackDmSyncRequest,
+      DisconnectOwnSlackRequest,
+      DisconnectOwnSlackRequest,
+    ] as const;
+    expect(sent).toHaveLength(schemas.length);
+    for (const [index, schema] of schemas.entries()) {
+      expect({ index, accepted: sharedDecodes(schema, sent[index]?.body) }).toEqual({
+        index,
+        accepted: true,
+      });
+    }
+    expect(sent.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `POST ${workspaceSlackConnectPath(workspaceId)}`,
+      `POST ${workspaceSlackConnectPath(workspaceId)}`,
+      `POST ${slackConnectFinishPath}`,
+      `POST ${workspaceSlackLinksPath(workspaceId)}`,
+      `POST ${workspaceSlackLinksPath(workspaceId)}`,
+      `POST ${workspaceSlackDmsStopPath(workspaceId)}`,
+      `POST ${workspaceSlackAccountDisconnectPath(workspaceId)}`,
+      `POST ${workspaceSlackAccountDisconnectPath(workspaceId)}`,
+    ]);
+    expect(sent[0]?.body).toEqual({ purpose: "own", desktopBuild: "mobile" });
+    expect(sent[1]?.body).toEqual({
+      purpose: "own",
+      desktopBuild: "mobile-development",
+      dms: true,
+    });
+    for (const request of sent) {
+      expect(request.type).toBe("application/json");
+    }
+  });
+
+  it("sends the calls without a body to their routes", async () => {
+    const { fetch, requests } = fakeFetch(() => json(500, {}));
+    const api = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch,
+      getRetries: 0,
+    });
+    await api.getSlackConnection("t", workspaceId);
+    await api.refreshSlack("t", workspaceId);
+    await api.listSlackChannels("t", workspaceId, { query: "gen" });
+    await api.listSlackLinkChoices("t", workspaceId, "row-1");
+    await api.unlinkSlackChannel("t", workspaceId, "link-1");
+    await api.startSlackDmSync("t", workspaceId);
+    expect(
+      requests.map(
+        (request) => `${request.method} ${request.url.slice("https://work.zeke.so".length)}`,
+      ),
+    ).toEqual([
+      `GET ${workspaceSlackPath(workspaceId)}`,
+      `POST ${workspaceSlackRefreshPath(workspaceId)}`,
+      `GET ${workspaceSlackChannelsPath(workspaceId)}?query=gen`,
+      `GET ${workspaceSlackLinkChoicesPath(workspaceId, "row-1")}`,
+      `DELETE ${workspaceSlackLinkPath(workspaceId, "link-1")}`,
+      `POST ${workspaceSlackDmsStartPath(workspaceId)}`,
+    ]);
+    for (const request of requests) {
+      expect(request.headers["authorization"]).toBe("Bearer t");
+    }
+  });
+
+  it("reads every answer the server writes, as the shared Schemas decode it", () => {
+    const samples: ReadonlyArray<
+      readonly [Schema.Decoder<unknown>, (body: unknown) => unknown, unknown]
+    > = [
+      [SharedSlackConnection, readSlackConnection, connection],
+      [SharedSlackConnection, readSlackConnection, olderConnection],
+      [
+        SharedSlackConnection,
+        readSlackConnection,
+        { ...olderConnection, people: null, channels: { count: null }, dmSync: null },
+      ],
+      [
+        SharedSlackConnectStarted,
+        readSlackConnectStarted,
+        {
+          _tag: "SlackConnectStarted",
+          authorizeUrl: "https://slack.com/oauth/v2/authorize?client_id=1&state=s",
+          attemptId,
+        },
+      ],
+      [
+        SharedSlackConnectFinished,
+        readSlackConnectFinished,
+        { _tag: "SlackConnectFinished", workspaceId, connection },
+      ],
+      [SharedSlackChannel, readSlackChannel, linkedRow],
+      [SharedSlackChannel, readSlackChannel, unlinkedRow],
+      [
+        SharedSlackChannel,
+        readSlackChannel,
+        { ...linkedRow, link: { id: "link-2", channel: null, attention: "no-member" } },
+      ],
+      [
+        SharedSlackChannelsPage,
+        readSlackChannelsPage,
+        { _tag: "SlackChannelsPage", channels: [linkedRow, unlinkedRow], nextCursor: "next" },
+      ],
+      [
+        SharedSlackLinkChoices,
+        readSlackLinkChoices,
+        {
+          _tag: "SlackLinkChoices",
+          channels: [{ id: zekeChannelId, name: "general", visibility: "public", memberCount: 3 }],
+        },
+      ],
+      [
+        SharedSlackChannelLinked,
+        readSlackChannelLinked,
+        {
+          _tag: "SlackChannelLinked",
+          linkId: "link-1",
+          channelId: zekeChannelId,
+          created: true,
+          channel: linkedRow,
+        },
+      ],
+      [
+        SharedSlackChannelLinked,
+        readSlackChannelLinked,
+        { _tag: "SlackChannelLinked", linkId: "link-1", channelId: zekeChannelId, created: false },
+      ],
+      [
+        SharedSlackChannelUnlinked,
+        readSlackChannelUnlinked,
+        { _tag: "SlackChannelUnlinked", channelId: null, channel: null },
+      ],
+      [
+        SharedSlackChannelUnlinked,
+        readSlackChannelUnlinked,
+        { _tag: "SlackChannelUnlinked", channelId: zekeChannelId, channel: unlinkedRow },
+      ],
+      [SharedSlackHistory, readSlackHistory, history],
+      [
+        SharedSlackHistory,
+        readSlackHistory,
+        { state: "failed", percent: 10, since: null, failure: "no-room" },
+      ],
+      [SharedSlackSharedInvite, readSlackSharedInvite, invite],
+    ];
+    for (const [schema, read, sample] of samples) {
+      expect({ sample, shared: sharedDecodes(schema, sample), app: read(sample) }).toEqual({
+        sample,
+        shared: true,
+        app: sample,
+      });
+    }
+    // Fields the app does not use are ignored, as a Schema decode does.
+    const withAutoSync = {
+      ...unlinkedRow,
+      autoSync: { state: "synced", at: "2026-12-01T00:00:00.000Z", canUndo: true },
+    };
+    expect(sharedDecodes(SharedSlackChannel, withAutoSync)).toBe(true);
+    expect(readSlackChannel(withAutoSync)).toEqual(unlinkedRow);
+  });
+
+  it("refuses what the shared Schemas refuse", () => {
+    const samples: ReadonlyArray<
+      readonly [Schema.Decoder<unknown>, (body: unknown) => unknown, unknown]
+    > = [
+      [SharedSlackConnection, readSlackConnection, { ...connection, available: "yes" }],
+      [SharedSlackConnection, readSlackConnection, { ...connection, _tag: "SlackConnected" }],
+      [
+        SharedSlackConnection,
+        readSlackConnection,
+        { ...connection, workspace: { ...connection.workspace, status: "paused" } },
+      ],
+      [
+        SharedSlackConnection,
+        readSlackConnection,
+        { ...connection, workspace: { ...connection.workspace, connectedAt: "yesterday" } },
+      ],
+      [
+        SharedSlackConnection,
+        readSlackConnection,
+        { ...connection, workspace: { ...connection.workspace, canApproveBot: false } },
+      ],
+      [
+        SharedSlackConnection,
+        readSlackConnection,
+        { ...connection, workspace: { ...connection.workspace, dmSync: { allowed: "yes" } } },
+      ],
+      [
+        SharedSlackConnection,
+        readSlackConnection,
+        { ...connection, dmSync: { ...connection.dmSync, totalConversations: -1 } },
+      ],
+      [
+        SharedSlackConnection,
+        readSlackConnection,
+        { ...connection, people: { ...connection.people, ownPersonFound: null } },
+      ],
+      [
+        SharedSlackConnectStarted,
+        readSlackConnectStarted,
+        {
+          _tag: "SlackConnectStarted",
+          authorizeUrl: "https://evil.example/oauth/v2/authorize?x=1",
+          attemptId,
+        },
+      ],
+      [
+        SharedSlackConnectStarted,
+        readSlackConnectStarted,
+        {
+          _tag: "SlackConnectStarted",
+          authorizeUrl: "https://slack.com/oauth/v2/authorize",
+          attemptId,
+        },
+      ],
+      [
+        SharedSlackConnectStarted,
+        readSlackConnectStarted,
+        {
+          _tag: "SlackConnectStarted",
+          authorizeUrl: "https://slack.com/oauth/v2/authorize?x=1#frag",
+          attemptId,
+        },
+      ],
+      [
+        SharedSlackConnectStarted,
+        readSlackConnectStarted,
+        {
+          _tag: "SlackConnectStarted",
+          authorizeUrl: "https://slack.com/oauth/v2/authorize?x=1",
+          attemptId: "attempt-1",
+        },
+      ],
+      [
+        SharedSlackConnectFinished,
+        readSlackConnectFinished,
+        { _tag: "SlackConnectFinished", workspaceId: "acme", connection },
+      ],
+      [SharedSlackChannel, readSlackChannel, { ...linkedRow, isShared: "no" }],
+      [SharedSlackChannel, readSlackChannel, { ...linkedRow, memberCount: 1.5 }],
+      [
+        SharedSlackChannel,
+        readSlackChannel,
+        {
+          ...linkedRow,
+          link: { ...linkedRow.link, channel: { id: "c", name: "x", visibility: "public" } },
+        },
+      ],
+      [
+        SharedSlackChannelsPage,
+        readSlackChannelsPage,
+        { _tag: "SlackChannelsPage", channels: [linkedRow], nextCursor: 3 },
+      ],
+      [
+        SharedSlackLinkChoices,
+        readSlackLinkChoices,
+        {
+          _tag: "SlackLinkChoices",
+          channels: [{ id: zekeChannelId, name: "general", visibility: "secret", memberCount: 3 }],
+        },
+      ],
+      [
+        SharedSlackChannelLinked,
+        readSlackChannelLinked,
+        { _tag: "SlackChannelLinked", linkId: "link-1", channelId: zekeChannelId, created: "yes" },
+      ],
+      [
+        SharedSlackChannelUnlinked,
+        readSlackChannelUnlinked,
+        { _tag: "SlackChannelUnlinked", channelId: "not-a-uuid" },
+      ],
+      [SharedSlackHistory, readSlackHistory, { ...history, percent: 101 }],
+      [SharedSlackHistory, readSlackHistory, { ...history, state: "paused" }],
+      [SharedSlackHistory, readSlackHistory, { ...history, waiting: "later" }],
+      [SharedSlackSharedInvite, readSlackSharedInvite, { ...invite, status: "maybe" }],
+    ];
+    for (const [schema, read, sample] of samples) {
+      expect({ sample, shared: sharedDecodes(schema, sample), app: read(sample) }).toEqual({
+        sample,
+        shared: false,
+        app: undefined,
+      });
+    }
+  });
+
+  it("reads a newer server's unknown Slack enums without failing the answer", () => {
+    const { bot: _bot, ...workspaceWithoutBot } = connection.workspace;
+    const { readMarks: _readMarks, ...accountWithoutReadMarks } = connection.account;
+    const { dmSync: _dmSync, ...connectionWithoutDmSync } = connection;
+    expect(
+      readSlackConnection({
+        ...connection,
+        workspace: { ...connection.workspace, bot: { state: "maybe" } },
+        account: { ...connection.account, revokedReason: "admin", readMarks: "sometimes" },
+      }),
+    ).toEqual({
+      ...connection,
+      workspace: workspaceWithoutBot,
+      account: { ...accountWithoutReadMarks, revokedReason: null },
+    });
+    expect(
+      readSlackConnection({ ...connection, dmSync: { ...connection.dmSync, state: "paused" } }),
+    ).toEqual(connectionWithoutDmSync);
+    expect(
+      readSlackConnection({
+        ...connection,
+        dmSync: { ...connection.dmSync, state: "revoked", revokedReason: "expired" },
+      }),
+    ).toEqual({
+      ...connection,
+      dmSync: { ...connection.dmSync, state: "revoked", revokedReason: null },
+    });
+    // A struct that is wrong, not just newer, still fails.
+    expect(
+      readSlackConnection({ ...connection, dmSync: { ...connection.dmSync, hasScopes: "yes" } }),
+    ).toBeUndefined();
+
+    const { bot: _linkBot, ...linkWithoutBot } = linkedRow.link;
+    const newerLinked = {
+      ...linkedRow,
+      link: { ...linkedRow.link, attention: "sleepy", bot: "napping" },
+    };
+    const newerUnlinked = { ...unlinkedRow, unlinkedReason: "admin" };
+    expect(readSlackChannel(newerLinked)).toEqual({
+      ...linkedRow,
+      link: { ...linkWithoutBot, attention: null },
+    });
+    expect(readSlackChannel(newerUnlinked)).toEqual({ ...unlinkedRow, unlinkedReason: null });
+    expect(
+      readSlackChannelsPage({
+        _tag: "SlackChannelsPage",
+        channels: [newerLinked, newerUnlinked],
+        nextCursor: null,
+      })?.channels,
+    ).toHaveLength(2);
+  });
+
+  it("reads a channel's Slack history, bot posts and Slack Connect invite, and again from the cache", () => {
+    const linked = {
+      ...generalChannel,
+      isInChannel: true,
+      isCreator: false,
+      slack: {
+        channelName: "general",
+        shared: true,
+        synced: true,
+        history,
+        botPosts: true,
+        sharedInvite: invite,
+      },
+    };
+    expect(sharedDecodes(SharedChannel, linked)).toBe(true);
+    expect(readChannel(linked)).toEqual(linked);
+    expect(readChannel(JSON.parse(JSON.stringify(linked)))).toEqual(linked);
+    const none = {
+      ...generalChannel,
+      isInChannel: true,
+      isCreator: false,
+      slack: { channelName: "general", history: null, sharedInvite: null },
+    };
+    expect(sharedDecodes(SharedChannel, none)).toBe(true);
+    expect(readChannel(none)).toEqual(none);
+  });
+
+  it("still reads a Slack-linked channel cached before history, bot posts and invites were kept", () => {
+    const cached = { ...generalChannel, slack: { channelName: "general", shared: false } };
+    expect(readChannel(JSON.parse(JSON.stringify(cached)))).toEqual(cached);
+  });
+
+  it("keeps a channel whose history or invite a newer server describes, without them", () => {
+    const newer = {
+      ...generalChannel,
+      slack: {
+        channelName: "general",
+        history: { ...history, state: "rewinding" },
+        sharedInvite: { ...invite, status: "expired" },
+      },
+    };
+    expect(readChannel(newer)).toEqual({ ...generalChannel, slack: { channelName: "general" } });
+    expect(
+      readChannel({ ...generalChannel, slack: { channelName: "general", botPosts: "yes" } }),
+    ).toBeUndefined();
   });
 });

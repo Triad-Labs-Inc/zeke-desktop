@@ -39,6 +39,7 @@ import {
 } from "./notificationSettingsController.ts";
 import { createPushController, noPushPlatform, type PushPlatform } from "./pushController.ts";
 import { createSendQueue } from "./sendQueue.ts";
+import { createSlackController } from "./slackController.ts";
 import { createUploadController, type UploadPlatform } from "./uploadController.ts";
 import { createWorkspaceController, type WorkspaceBinding } from "./workspaceController.ts";
 
@@ -362,6 +363,15 @@ export const createSessionController = (services: SessionServices) => {
     now: services.now,
     onSessionEnded: chat.onSessionEnded,
   };
+
+  /** Zeke Sync for the workspace on screen; beside the session so a Slack link finds its attempt. */
+  const slack = createSlackController({
+    ...management,
+    openAuthSession: services.openAuthSession,
+    build: config.build,
+    scheme: config.scheme,
+  });
+  slack.start();
 
   /**
    * A waiting push's tap, once the account's workspaces are known: entered
@@ -741,6 +751,10 @@ export const createSessionController = (services: SessionServices) => {
       await openInvite(link.code);
       return;
     }
+    if (link.kind === "slack") {
+      await slack.receiveLink(link.code);
+      return;
+    }
     await applyCodeCheck(checkSignInCode(pendingSignIn, link.code, services.now()), true);
   };
 
@@ -762,6 +776,7 @@ export const createSessionController = (services: SessionServices) => {
      */
     start: async () => {
       stopped = false;
+      slack.start();
       stopLinks?.();
       stopLinks = services.links.subscribe((url) => {
         void receiveLink(url);
@@ -811,6 +826,7 @@ export const createSessionController = (services: SessionServices) => {
       stopped = true;
       bindControllers();
       push.stop();
+      slack.stop();
       stopLinks?.();
       stopLinks = undefined;
       const opened = cache;
@@ -831,6 +847,9 @@ export const createSessionController = (services: SessionServices) => {
 
     /** The Inbox of the workspace the person is in, and the tab's badge. */
     inbox,
+
+    /** Zeke Sync for the workspace the person is in: their Slack account, DM sync and links. */
+    slack,
 
     /** The account's notification settings. */
     notificationSettings,

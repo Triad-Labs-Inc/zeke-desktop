@@ -5,6 +5,12 @@ import {
   inviteCodeMaxLength,
   invitePagePath,
 } from "@zeke/shared/desktopInvites";
+import {
+  desktopSlackAttemptParameter,
+  desktopSlackCodeParameter,
+  desktopSlackLinkPath,
+  slackFinishCodeMaxLength,
+} from "@zeke/shared/desktopSlackLinks";
 import { readSignInCode, type SignInCodeContents } from "./signInCode.ts";
 
 /**
@@ -13,6 +19,8 @@ import { readSignInCode, type SignInCodeContents } from "./signInCode.ts";
  *
  * - `<scheme>://auth/callback#token=<code>`, from the sign-in page;
  * - `<scheme>://invite#code=<code>`, from the invite page;
+ * - `<scheme>://slack#code=<code>&attempt=<id>`, from the server's Slack
+ *   page once Slack approved a connection (`desktopSlackLinks.ts`);
  * - the Universal Links people share, `<server>/invite#<code>` and
  *   `<server>/invite/<code>`, only on the server the app talks to.
  *
@@ -22,7 +30,15 @@ import { readSignInCode, type SignInCodeContents } from "./signInCode.ts";
  */
 export type AppLink =
   | { readonly kind: "sign-in"; readonly code: SignInCodeContents }
-  | { readonly kind: "invite"; readonly code: string };
+  | { readonly kind: "invite"; readonly code: string }
+  | { readonly kind: "slack"; readonly code: SlackFinishCode };
+
+/** A Slack finish code, and the attempt it belongs to when the link said. */
+export interface SlackFinishCode {
+  readonly code: string;
+  /** `undefined` for a link from a server before the attempt's id was added. */
+  readonly attemptId: string | undefined;
+}
 
 /** The schemes the mobile app may read links for. */
 const mobileSchemes: ReadonlyArray<string> = Object.values(mobileLinkScheme);
@@ -94,6 +110,44 @@ export const readInviteSchemeLink = (link: string, scheme: string): string | und
   return readInviteCode(only[1]);
 };
 
+/** A finish code as the server makes them: base64url, 16 to `slackFinishCodeMaxLength` long. */
+const slackCodePattern = new RegExp(`^[A-Za-z0-9_-]{16,${String(slackFinishCodeMaxLength)}}$`);
+
+/** An attempt's id: a UUID, as the server answers it. */
+const slackAttemptPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The code (and attempt) in `<scheme>://slack#code=<code>&attempt=<id>`,
+ * or `undefined` for anything else: another scheme or path, a query, a
+ * user or port, or a fragment that is not exactly `code`, optionally
+ * followed by `attempt` (`readSlackLink` in the desktop app's
+ * `slackCode.ts`). A `/` after the host is read too.
+ */
+export const readSlackSchemeLink = (link: string, scheme: string): SlackFinishCode | undefined => {
+  const url = parseSchemeLink(link, scheme);
+  if (
+    url === null ||
+    `/${url.hostname}` !== desktopSlackLinkPath ||
+    (url.pathname !== "" && url.pathname !== "/")
+  ) {
+    return undefined;
+  }
+  const fragment = [...new URLSearchParams(url.hash.slice(1))];
+  const [first, second, ...rest] = fragment;
+  if (first === undefined || first[0] !== desktopSlackCodeParameter || rest.length > 0) {
+    return undefined;
+  }
+  if (!slackCodePattern.test(first[1])) {
+    return undefined;
+  }
+  if (second === undefined) {
+    return { code: first[1], attemptId: undefined };
+  }
+  return second[0] === desktopSlackAttemptParameter && slackAttemptPattern.test(second[1])
+    ? { code: first[1], attemptId: second[1].toLowerCase() }
+    : undefined;
+};
+
 /**
  * The code in a Universal Link on `serverOrigin`: `<origin>/invite#<code>`
  * or `<origin>/invite/<code>`, or `undefined`. A query is allowed and
@@ -141,6 +195,10 @@ export const readAppLink = (link: string, context: AppLinkContext): AppLink | un
   const signInCode = readSignInLink(link, context.scheme);
   if (signInCode !== undefined) {
     return { kind: "sign-in", code: signInCode };
+  }
+  const slackCode = readSlackSchemeLink(link, context.scheme);
+  if (slackCode !== undefined) {
+    return { kind: "slack", code: slackCode };
   }
   const inviteCode =
     readInviteSchemeLink(link, context.scheme) ??

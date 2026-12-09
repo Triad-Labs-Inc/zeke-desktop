@@ -89,7 +89,7 @@ export const messageFailureSentence = (failure: ApiFailure): string => {
     case "ConversationPersonGone":
       return "This person is no longer in the workspace.";
     case "SlackAccountNeeded":
-      return "Connect your Slack account in Zeke on your computer to write here.";
+      return "Connect your Slack account in You › Zeke Sync to write here.";
     case "SlackTextTooLong":
       return "This is too long for Slack. Shorten it and try again.";
     case "TooManyReactions":
@@ -186,6 +186,55 @@ export const inviteFailureSentence = (failure: ApiFailure): string => {
       return "Zeke couldn't send that email. Try again later.";
     case "InvalidWorkspaceRequest":
       return "Zeke couldn't take that. Check the addresses and the end date, then try again.";
+    default:
+      return failureSentence(failure);
+  }
+};
+
+/**
+ * The sentence of a failed Zeke Sync action (connecting, disconnecting, DM
+ * sync, linking, unlinking, reading from Slack again), in the server's
+ * words where they help the person.
+ */
+export const slackFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind !== "refused") {
+    return failureSentence(failure);
+  }
+  switch (failure.tag) {
+    case "SlackNotSetUp":
+      return "Slack is not set up on this server.";
+    case "SlackNotConnected":
+      return "Slack is not connected to this workspace yet.";
+    case "SlackTooManyAttempts":
+      return "You have Slack connections waiting to finish. Finish one, or wait ten minutes and try again.";
+    case "SlackConnectNotFound":
+      return "That Slack connection expired or was already used. Connect again.";
+    case "SlackTeamTaken":
+      return "That Slack workspace is connected to another Zeke workspace.";
+    case "SlackAlreadyConnected":
+      return "This workspace is connected to another Slack workspace.";
+    case "SlackOtherTeam":
+      return "That Slack account is in another Slack workspace than the one connected here. Connect with an account of that workspace.";
+    case "SlackDmSyncDisabled":
+      return "An admin turned off direct message sync for this workspace.";
+    case "SlackDmScopesMissing":
+      return "Zeke needs one more permission from Slack to read your direct messages.";
+    case "SlackDmSyncRemoving":
+      return "Your earlier copies are still being removed. Try again once that finishes.";
+    case "SlackChannelNotFound":
+      return "That Slack channel isn't available to link.";
+    case "SlackLinkTaken":
+      return "That channel is linked already. Turn that link off first.";
+    case "SlackLinkNotPrivate":
+      return "A private Slack channel can only be linked to a private channel.";
+    case "SlackLinkNotPublic":
+      return "A public Slack channel can only be linked to a public channel here.";
+    case "SlackLinkNotFound":
+      return "That link was already turned off.";
+    case "ChannelNotFound":
+      return "That channel isn't available any more.";
+    case "InvalidWorkspaceRequest":
+      return "Zeke couldn't take that. Try again.";
     default:
       return failureSentence(failure);
   }

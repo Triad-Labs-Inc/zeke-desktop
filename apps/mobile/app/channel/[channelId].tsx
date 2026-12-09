@@ -6,6 +6,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { toTypedText } from "../../src/lib/mentionPicker.ts";
 import { copiedText, messageMenu, streamRows, targetNotice } from "../../src/lib/messageModel.ts";
 import { messageTargetOf } from "../../src/lib/searchModel.ts";
+import { channelAccessibilityName, historyTitle } from "../../src/lib/slackModel.ts";
 import type { Message } from "../../src/lib/wire.ts";
 import { ChannelNotifySheet } from "../../src/screens/ChannelNotifySheet.tsx";
 import { ChatStream } from "../../src/screens/ChatStream.tsx";
@@ -118,6 +119,26 @@ function ChannelChat({
   const canJoin =
     !isMember && !archived && place.channel !== undefined && place.channel.visibility === "public";
 
+  // A linked channel's copy still running says so, calmly, under its name.
+  const copying = place.channel?.slack?.history;
+  const headerCaption =
+    place.typing ?? row?.company ?? (copying?.state === "copying" ? historyTitle(copying) : null);
+  // The button reads in place of its children, so it names the caption too.
+  const detailsLabel =
+    row === undefined
+      ? null
+      : [
+          place.channel === undefined
+            ? [
+                `#${row.title}`,
+                ...(row.slack ? ["synced with Slack"] : []),
+                ...(row.external ? ["shared with another company"] : []),
+              ].join(", ")
+            : channelAccessibilityName(place.channel),
+          ...(headerCaption === null ? [] : [headerCaption]),
+          "channel details",
+        ].join(", ");
+
   const headerTitle =
     row === undefined ? null : (
       <>
@@ -132,11 +153,11 @@ function ChannelChat({
               <QuietLabel label="EXT" accessibilityLabel="Shared with another company" />
             ) : null}
           </View>
-          {place.typing !== null || row.company !== null ? (
+          {headerCaption === null ? null : (
             <AppText variant="caption" color="secondary" numberOfLines={1}>
-              {place.typing ?? row.company}
+              {headerCaption}
             </AppText>
-          ) : null}
+          )}
         </View>
       </>
     );
@@ -166,7 +187,7 @@ function ChannelChat({
             {row.kind === "channel" ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`#${row.title}, channel details`}
+                accessibilityLabel={detailsLabel ?? undefined}
                 accessibilityHint="Opens channel details"
                 onPress={() => router.push(`/channel/${encodeURIComponent(channelId)}/details`)}
                 style={[styles.title, styles.fill, { gap: spacing.md }]}

@@ -11,7 +11,12 @@ export function redirectSystemPath({ path }: { readonly path: string; readonly i
   try {
     const link = readAppLink(path, appConfig);
     if (link !== undefined) {
-      return link.kind === "invite" ? invitePagePath : "/sign-in";
+      // The session takes the code from the link; the route never carries it.
+      return link.kind === "invite"
+        ? invitePagePath
+        : link.kind === "slack"
+          ? "/slack-settings"
+          : "/sign-in";
     }
     return path.startsWith("/") ? path : "/";
   } catch {

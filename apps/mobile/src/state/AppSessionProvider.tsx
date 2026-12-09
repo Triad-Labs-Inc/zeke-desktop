@@ -21,6 +21,7 @@ import type {
 } from "./notificationSettingsController.ts";
 import type { Workspace, WorkspaceRole } from "../lib/wire.ts";
 import type { PushController, PushSnapshot } from "./pushController.ts";
+import type { SlackController, SlackSnapshot } from "./slackController.ts";
 import type { WorkspaceController, WorkspaceSnapshot } from "./workspaceController.ts";
 
 const SessionContext = createContext<SessionController | null>(null);
@@ -124,4 +125,26 @@ export const usePush = (): { readonly push: PushSnapshot; readonly actions: Push
   const { push } = useController();
   const snapshot = useSyncExternalStore(push.subscribe, push.getSnapshot);
   return { push: snapshot, actions: push };
+};
+
+/**
+ * Zeke Sync for the workspace the person is in, loaded while the calling
+ * screen shows, re-rendered on every change, and its actions. With
+ * `loadChannels: false` only the connection loads, not the Slack channels.
+ */
+export const useSlack = (
+  options: { readonly loadChannels?: boolean } = {},
+): {
+  readonly slack: SlackSnapshot;
+  readonly actions: SlackController;
+} => {
+  const { slack } = useController();
+  const role = useWorkspaceRole();
+  const channels = options.loadChannels !== false;
+  useEffect(() => slack.open({ channels }), [slack, channels]);
+  useEffect(() => {
+    slack.roleChanged(role);
+  }, [slack, role]);
+  const snapshot = useSyncExternalStore(slack.subscribe, slack.getSnapshot);
+  return { slack: snapshot, actions: slack };
 };

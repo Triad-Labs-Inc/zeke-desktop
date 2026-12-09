@@ -88,6 +88,13 @@ import {
   readOpenedConversation,
   readPublicChannelList,
   readSearchResults,
+  readSlackChannelLinked,
+  readSlackChannelsPage,
+  readSlackChannelUnlinked,
+  readSlackConnectFinished,
+  readSlackConnection,
+  readSlackConnectStarted,
+  readSlackLinkChoices,
   readSlackSyncRetried,
   readTagOnly,
   readUnsentUploadsRemoved,
@@ -98,6 +105,13 @@ import {
   readWorkspaceList,
   type SearchCursor,
   type SearchResults,
+  type SlackChannelLinked,
+  type SlackChannelsPage,
+  type SlackChannelUnlinked,
+  type SlackConnectFinished,
+  type SlackConnection,
+  type SlackConnectStarted,
+  type SlackLinkChoices,
   type SlackSyncRetried,
   type TagOnly,
   type ThreadFollowState,
@@ -235,6 +249,42 @@ export const apiPaths = {
   /** `workspaceInviteRegeneratePath` in `Invites.ts`. */
   inviteRegenerate: (workspaceId: string, inviteId: string) =>
     `${workspacePath(workspaceId)}/invites/${encodeURIComponent(inviteId)}/regenerate`,
+  /** `workspaceSlackPath` in `Slack.ts`: `GET` answers the connection. */
+  slack: (workspaceId: string) => `${workspacePath(workspaceId)}/slack`,
+  /** `workspaceSlackConnectPath` in `Slack.ts`. */
+  slackConnect: (workspaceId: string) => `${workspacePath(workspaceId)}/slack/connect`,
+  /** `workspaceSlackAccountDisconnectPath` in `Slack.ts`. */
+  slackAccountDisconnect: (workspaceId: string) =>
+    `${workspacePath(workspaceId)}/slack/account/disconnect`,
+  /** `workspaceSlackRefreshPath` in `Slack.ts`. */
+  slackRefresh: (workspaceId: string) => `${workspacePath(workspaceId)}/slack/refresh`,
+  /** `workspaceSlackChannelsPath` in `Slack.ts`, with `query` and `cursor` left out when empty. */
+  slackChannels: (workspaceId: string, page: SlackChannelsQuery = {}) => {
+    const query = new URLSearchParams();
+    if (page.query !== undefined && page.query !== "") {
+      query.set("query", page.query);
+    }
+    if (page.cursor !== undefined && page.cursor !== null) {
+      query.set("cursor", page.cursor);
+    }
+    const text = query.toString();
+    const path = `${workspacePath(workspaceId)}/slack/channels`;
+    return text === "" ? path : `${path}?${text}`;
+  },
+  /** `workspaceSlackLinksPath` in `Slack.ts`. */
+  slackLinks: (workspaceId: string) => `${workspacePath(workspaceId)}/slack/links`,
+  /** `workspaceSlackLinkPath` in `Slack.ts`. */
+  slackLink: (workspaceId: string, linkId: string) =>
+    `${workspacePath(workspaceId)}/slack/links/${encodeURIComponent(linkId)}`,
+  /** `workspaceSlackLinkChoicesPath` in `Slack.ts`. */
+  slackLinkChoices: (workspaceId: string, slackChannelId: string) =>
+    `${workspacePath(workspaceId)}/slack/link-choices?${new URLSearchParams({ slackChannelId }).toString()}`,
+  /** `workspaceSlackDmsStartPath` in `Slack.ts`. */
+  slackDmsStart: (workspaceId: string) => `${workspacePath(workspaceId)}/slack/dms/start`,
+  /** `workspaceSlackDmsStopPath` in `Slack.ts`. */
+  slackDmsStop: (workspaceId: string) => `${workspacePath(workspaceId)}/slack/dms/stop`,
+  /** `slackConnectFinishPath` in `Slack.ts`. */
+  slackConnectFinish: "/api/slack/connect/finish",
   /** `publicChannelsPath` in `Channels.ts`. */
   publicChannels: (workspaceId: string) => `${workspacePath(workspaceId)}/public-channels`,
   /** `joinChannelPath` in `Channels.ts`. */
@@ -482,6 +532,27 @@ export interface PushDevice {
 export const liveSocketUrl = (serverOrigin: string, workspaceId: string) =>
   `${serverOrigin.replace(/^http/, "ws")}${apiPaths.liveSocket(workspaceId)}`;
 
+/** A page of the Slack channels Zeke read: part of a name, and the last page's `nextCursor`. */
+export interface SlackChannelsQuery {
+  readonly query?: string;
+  readonly cursor?: string | null;
+}
+
+/**
+ * `StartSlackConnectRequest` in `Slack.ts`. `desktopBuild` names which app
+ * the server's page opens at the end (`mobile` or `mobile-development`);
+ * `dms` also asks Slack for the person's own DM scopes.
+ */
+export interface StartSlackConnect {
+  readonly purpose: "workspace" | "own";
+  readonly desktopBuild: "mobile" | "mobile-development";
+  readonly dms?: boolean;
+}
+
+/** `SlackLinkTarget` in `Slack.ts`: a new Zeke channel named after it, or one that exists. */
+export type SlackLinkTarget =
+  { readonly kind: "new" } | { readonly kind: "existing"; readonly channelId: string };
+
 /** `CreateChannelRequest` in `Channels.ts`; a blank description is left out. */
 export interface NewChannel {
   readonly name: string;
@@ -652,6 +723,38 @@ const workspaceInviteRefusals: ReadonlyArray<RefusalTag> = [
   "EmailInvitesDisabled",
   "TooManyEmailInvites",
   "EmailInviteSendFailed",
+];
+
+/**
+ * The Slack routes of a workspace (`slackRoutes.ts`): also Slack not set
+ * up or not connected, too many connections waiting, the DM sync rules,
+ * and the link rules.
+ */
+const slackRefusals: ReadonlyArray<RefusalTag> = [
+  ...workspaceItemRefusals,
+  "SlackNotSetUp",
+  "SlackNotConnected",
+  "SlackTooManyAttempts",
+  "SlackDmSyncDisabled",
+  "SlackDmScopesMissing",
+  "SlackDmSyncRemoving",
+  "SlackChannelNotFound",
+  "SlackLinkTaken",
+  "SlackLinkNotPrivate",
+  "SlackLinkNotPublic",
+  "SlackLinkNotFound",
+];
+
+/** Finishing a connection with its code (`POST slackConnectFinishPath`). */
+const slackFinishRefusals: ReadonlyArray<RefusalTag> = [
+  "InvalidWorkspaceRequest",
+  "WorkspaceActionNotAllowed",
+  "SlackNotSetUp",
+  "SlackConnectNotFound",
+  "SlackTeamTaken",
+  "SlackAlreadyConnected",
+  "SlackNotConnected",
+  "SlackOtherTeam",
 ];
 
 /** How long a piece may take: up to 8 MiB on a phone's connection. */
@@ -1793,6 +1896,168 @@ export const createApiClient = (options: ApiClientOptions) => {
       }`,
       headers: { origin, authorization: `Bearer ${token}` },
     }),
+
+    /** The workspace's Slack connection as this member sees it. Never a token. */
+    getSlackConnection: (token: string, workspaceId: string): Promise<ApiResult<SlackConnection>> =>
+      call(
+        { method: "GET", path: apiPaths.slack(workspaceId), token },
+        slackRefusals,
+        readSlackConnection,
+      ),
+
+    /** Starts a connection: Slack's authorize address to open, and the attempt's id. */
+    startSlackConnect: (
+      token: string,
+      workspaceId: string,
+      request: StartSlackConnect,
+    ): Promise<ApiResult<SlackConnectStarted>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.slackConnect(workspaceId),
+          token,
+          body: JSON.stringify({
+            purpose: request.purpose,
+            desktopBuild: request.desktopBuild,
+            ...(request.dms === true ? { dms: true } : {}),
+          }),
+        },
+        slackRefusals,
+        readSlackConnectStarted,
+      ),
+
+    /**
+     * Finishes a connection with the one-time code Slack's page handed back.
+     * Only the person who started may finish; for anyone else the code is
+     * "not found". The answer names the workspace it connected.
+     */
+    finishSlackConnect: (token: string, code: string): Promise<ApiResult<SlackConnectFinished>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.slackConnectFinish,
+          token,
+          body: JSON.stringify({ code }),
+        },
+        slackFinishRefusals,
+        readSlackConnectFinished,
+      ),
+
+    /** Disconnects the person's own Slack account here; answers the connection. */
+    disconnectSlackAccount: (
+      token: string,
+      workspaceId: string,
+      choice: { readonly removeCopies?: boolean } = {},
+    ): Promise<ApiResult<SlackConnection>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.slackAccountDisconnect(workspaceId),
+          token,
+          body: JSON.stringify(choice.removeCopies === true ? { removeCopies: true } : {}),
+        },
+        slackRefusals,
+        readSlackConnection,
+      ),
+
+    /** Reads the people and channels from Slack again (owners and admins); answers the connection. */
+    refreshSlack: (token: string, workspaceId: string): Promise<ApiResult<SlackConnection>> =>
+      call(
+        { method: "POST", path: apiPaths.slackRefresh(workspaceId), token },
+        slackRefusals,
+        readSlackConnection,
+      ),
+
+    /** One page of the Slack channels Zeke read, by name, with their links (everyone but guests). */
+    listSlackChannels: (
+      token: string,
+      workspaceId: string,
+      page: SlackChannelsQuery = {},
+      signal?: AbortSignal,
+    ): Promise<ApiResult<SlackChannelsPage>> =>
+      call(
+        {
+          method: "GET",
+          path: apiPaths.slackChannels(workspaceId, page),
+          token,
+          ...(signal === undefined ? {} : { signal }),
+        },
+        slackRefusals,
+        readSlackChannelsPage,
+      ),
+
+    /** The Zeke channels an owner or admin may link the Slack channel `slackChannelId` to. */
+    listSlackLinkChoices: (
+      token: string,
+      workspaceId: string,
+      slackChannelId: string,
+    ): Promise<ApiResult<SlackLinkChoices>> =>
+      call(
+        { method: "GET", path: apiPaths.slackLinkChoices(workspaceId, slackChannelId), token },
+        slackRefusals,
+        readSlackLinkChoices,
+      ),
+
+    /** Links a Slack channel (Zeke's own `id` for it) to a new or an existing channel. */
+    linkSlackChannel: (
+      token: string,
+      workspaceId: string,
+      slackChannelId: string,
+      target: SlackLinkTarget,
+    ): Promise<ApiResult<SlackChannelLinked>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.slackLinks(workspaceId),
+          token,
+          body: JSON.stringify({
+            slackChannelId,
+            target:
+              target.kind === "new"
+                ? { kind: "new" }
+                : { kind: "existing", channelId: target.channelId },
+          }),
+        },
+        slackRefusals,
+        readSlackChannelLinked,
+      ),
+
+    /** Turns one link off; the channel and its messages stay. */
+    unlinkSlackChannel: (
+      token: string,
+      workspaceId: string,
+      linkId: string,
+    ): Promise<ApiResult<SlackChannelUnlinked>> =>
+      call(
+        { method: "DELETE", path: apiPaths.slackLink(workspaceId, linkId), token },
+        slackRefusals,
+        readSlackChannelUnlinked,
+      ),
+
+    /** Turns DM sync on for the signed-in person alone, with their own Slack account. */
+    startSlackDmSync: (token: string, workspaceId: string): Promise<ApiResult<SlackConnection>> =>
+      call(
+        { method: "POST", path: apiPaths.slackDmsStart(workspaceId), token },
+        slackRefusals,
+        readSlackConnection,
+      ),
+
+    /** Turns DM sync off for the signed-in person alone, keeping or removing the copies. */
+    stopSlackDmSync: (
+      token: string,
+      workspaceId: string,
+      removeCopies: boolean,
+    ): Promise<ApiResult<SlackConnection>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.slackDmsStop(workspaceId),
+          token,
+          body: JSON.stringify({ removeCopies }),
+        },
+        slackRefusals,
+        readSlackConnection,
+      ),
 
     /** The regular check that keeps a live connection (`liveCheckPath`). */
     checkLive: (token: string, workspaceId: string): Promise<ApiResult<TagOnly<"LiveChecked">>> =>

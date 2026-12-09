@@ -20,7 +20,11 @@ import { Card } from "../../src/ui/Card.tsx";
 import { ScreenContainer } from "../../src/ui/ScreenContainer.tsx";
 import { SegmentedControl } from "../../src/ui/SegmentedControl.tsx";
 
-/** You: the account, its workspaces and other accounts, appearance, notifications, and signing out. */
+/**
+ * You: the account, its workspaces and other accounts, appearance, Zeke
+ * Sync, notifications, and signing out. Zeke Sync is for every role: a
+ * guest connects their own Slack account to write in synced channels.
+ */
 export default function You() {
   const router = useRouter();
   const { session, actions } = useAppSession();
@@ -113,6 +117,18 @@ export default function You() {
             <AppText color="secondary">›</AppText>
           </Pressable>
         ) : null}
+        {current === undefined ? null : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Zeke Sync"
+            accessibilityHint={`Your Slack account, your direct messages, and channels synced with Slack in ${current.name}`}
+            onPress={() => router.push("/slack-settings")}
+            style={rowStyle}
+          >
+            <AppText style={styles.text}>Zeke Sync</AppText>
+            <AppText color="secondary">Slack ›</AppText>
+          </Pressable>
+        )}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Notifications"
