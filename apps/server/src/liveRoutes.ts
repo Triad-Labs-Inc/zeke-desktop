@@ -5,6 +5,7 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
 import { answerFailures, privateResponse, requireJsonContentType } from "./jsonRoutes.ts";
+import { liveClientHeader } from "./live/roomProtocol.ts";
 import { Rooms } from "./Rooms.ts";
 import { RoutingNotes } from "./RoutingNotes.ts";
 import { Workspaces } from "./Workspaces.ts";
@@ -62,12 +63,15 @@ const openLiveConnection = (rawWorkspaceId: string) =>
         headers: { ...privateResponse.headers, upgrade: "websocket" },
       });
     }
+    const client =
+      (request.headers[liveClientHeader] ?? "").toLowerCase() === "mobile" ? "mobile" : "desktop";
     const note = yield* (yield* RoutingNotes).forMember(member);
     return yield* (yield* Rooms).connect({
       workspaceId: member.workspaceId,
       note,
       sessionId: session.sessionId,
       sessionExpiresAt: session.expiresAt.getTime(),
+      client,
     });
   });
 

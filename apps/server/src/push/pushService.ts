@@ -31,8 +31,10 @@ import type { PushJob, PushWork } from "./pushJobs.ts";
  * 2. Who it notifies, read from Postgres by the shared rules
  *    (`listPushRecipientsForMessage` / `listPushRecipientsForReaction`):
  *    every membership, setting and device as they are now.
- * 3. Someone with the desktop app open in that workspace (online in its
- *    room, `Rooms.onlineUsers`) gets no push: the computer shows it.
+ * 3. Someone with the desktop app open in that workspace (online on desktop
+ *    in its room, `Rooms.desktopOnlineUsers`) gets no push: the computer
+ *    shows it. Someone open only on a phone still gets APNs alerts so iOS
+ *    can present banners for other channels while keeping the open one quiet.
  * 4. One alert to each of the others' iOS devices of a bundle APNs is set
  *    up for, to that bundle's topic (only the job's
  *    `targetDeviceId` for a retry of one device), worded by the shared
@@ -117,13 +119,13 @@ const alertsFor = (
 export const makePushDelivery = (deps: PushDeliveryDeps) => {
   const { apns, rooms, run } = deps;
 
-  /** Who is online in the workspace, asked only when someone would get a push. */
+  /** Who is online on desktop in the workspace, asked only when someone would get a push. */
   const offline = (workspaceId: string, recipients: ReadonlyArray<PushRecipient>) =>
     Effect.gen(function* () {
       if (recipients.length === 0) {
         return recipients;
       }
-      const online = new Set(yield* rooms.onlineUsers(workspaceId));
+      const online = new Set(yield* rooms.desktopOnlineUsers(workspaceId));
       return recipients.filter((recipient) => !online.has(recipient.userId));
     });
 

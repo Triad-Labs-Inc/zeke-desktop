@@ -13,10 +13,11 @@ import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts"
 export class PushDevices extends Context.Service<
   PushDevices,
   {
-    /** Registers the device for `userId`, moving it from any other account. */
+    /** Registers the device for `userId`'s `sessionId`, moving it from any other account or session. */
     readonly register: (
       userId: string,
       input: {
+        readonly sessionId: string;
         readonly platform: PushPlatform;
         readonly token: string;
         readonly environment: PushEnvironment;

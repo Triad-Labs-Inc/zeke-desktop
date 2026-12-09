@@ -38,6 +38,8 @@ export interface RecordedRooms {
   readonly onlineAsks: Array<string>;
   /** Who the rooms answer is online; empty unless a test sets it. */
   readonly online: Array<string>;
+  /** Who the rooms answer is online on desktop; defaults to `online` when unset. */
+  readonly desktopOnline: { current: Array<string> | undefined };
   /** The workspace and user of every reaction a route asked a room to count. */
   readonly reactionAsks: Array<{ readonly workspaceId: string; readonly userId: string }>;
   /** Every link preview fetch the server asked a room to count. */
@@ -90,6 +92,7 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
   const connects: RecordedRooms["connects"] = [];
   const onlineAsks: Array<string> = [];
   const online: Array<string> = [];
+  const desktopOnline: RecordedRooms["desktopOnline"] = { current: undefined };
   const reactionAsks: RecordedRooms["reactionAsks"] = [];
   const linkPreviewAsks: RecordedRooms["linkPreviewAsks"] = [];
   const background: RecordedRooms["background"] = { hold: false, held: [] };
@@ -127,6 +130,11 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
       Effect.sync(() => {
         onlineAsks.push(workspaceId);
         return [...online];
+      }),
+    desktopOnline: (workspaceId) =>
+      Effect.sync(() => {
+        onlineAsks.push(workspaceId);
+        return [...(desktopOnline.current ?? online)];
       }),
     admitReaction: (workspaceId, userId) =>
       Effect.sync(() => {
@@ -182,6 +190,7 @@ export const makeRecordingRooms = (transport: Partial<RoomTransport> = {}): Reco
     connects,
     onlineAsks,
     online,
+    desktopOnline,
     reactionAsks,
     linkPreviewAsks,
     slackDownloads,

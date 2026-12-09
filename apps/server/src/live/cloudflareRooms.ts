@@ -80,6 +80,17 @@ export const roomsFromNamespace = (rooms: Cloudflare.DurableObject<Room>) =>
     check: (workspaceId, input) => rooms.getByName(workspaceId).check(input).pipe(inWorker),
     tell: (workspaceId, command) => rooms.getByName(workspaceId).tell(command).pipe(inWorker),
     online: (workspaceId) => rooms.getByName(workspaceId).onlineUsers().pipe(inWorker),
+    desktopOnline: (workspaceId) =>
+      rooms
+        .getByName(workspaceId)
+        .desktopOnlineUsers()
+        .pipe(
+          inWorker,
+          Effect.catchCauseIf(
+            (cause) => isMissingRoomMethod("desktopOnlineUsers")(Cause.squash(cause)),
+            () => rooms.getByName(workspaceId).onlineUsers().pipe(inWorker),
+          ),
+        ),
     admitReaction: (workspaceId, userId) =>
       admitUnlessOlderRoom(
         rooms.getByName(workspaceId).admitReaction(userId),

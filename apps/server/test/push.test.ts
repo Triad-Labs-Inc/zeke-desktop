@@ -546,20 +546,40 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
     ),
   );
 
-  it.live("someone online on the desktop in that workspace gets no push", () =>
-    withTeam((team) =>
-      Effect.gen(function* () {
-        const general = yield* generalOf(team);
-        yield* registerNew(team, team.linus);
-        const consumer = yield* makeConsumer(team);
-        team.recordedRooms.online.push(team.linus.user.id);
-        yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} ping`);
-        team.recordedRooms.onlineAsks.splice(0);
-        assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: null }]);
-        assert.deepStrictEqual(consumer.requests, []);
-        assert.deepStrictEqual(team.recordedRooms.onlineAsks, [team.workspaceId]);
-      }),
-    ),
+  it.live(
+    "someone online on the desktop in that workspace gets no push, but mobile-only still does",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const general = yield* generalOf(team);
+          const linusToken = yield* registerNew(team, team.linus);
+          const consumer = yield* makeConsumer(team);
+          team.recordedRooms.online.push(team.linus.user.id);
+          team.recordedRooms.desktopOnline.current = [team.linus.user.id];
+          yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} ping`);
+          team.recordedRooms.onlineAsks.splice(0);
+          assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: null }]);
+          assert.deepStrictEqual(consumer.requests, []);
+          assert.deepStrictEqual(team.recordedRooms.onlineAsks, [team.workspaceId]);
+
+          // Online only on mobile: still receives APNs alerts so iOS can show banners for other channels.
+          team.recordedRooms.desktopOnline.current = [];
+          yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} mobile ping`);
+          assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: null }]);
+          assert.deepStrictEqual(
+            consumer.requests.map((request) => request.token),
+            [linusToken],
+          );
+
+          // Signing out the session removes its push device even without DELETE /api/push/devices.
+          const signOut = yield* team.fetch(
+            "/api/auth/sign-out",
+            jsonRequest("POST", team.linus.token, {}),
+          );
+          assert.strictEqual(signOut.status, 200);
+          assert.deepStrictEqual(yield* devicesOf(team, team.linus), []);
+        }),
+      ),
   );
 
   it.live(

@@ -26,7 +26,7 @@ import {
   startConversation,
   unregisterPushDevice,
 } from "../src/index.ts";
-import { pushDevices, type WorkspaceRole } from "../src/schema.ts";
+import { pushDevices, sessions, type WorkspaceRole } from "../src/schema.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
@@ -43,15 +43,36 @@ const newToken = () =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
 
+const insertSession = (userId: string, expiresAt = new Date(Date.now() + 24 * 60 * 60_000)) =>
+  Effect.gen(function* () {
+    const id = `sess_${crypto.randomUUID()}`;
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle.insert(sessions).values({
+      id,
+      userId,
+      token: `tok_${crypto.randomUUID()}`,
+      expiresAt,
+    });
+    return id;
+  });
+
 const register = (
   userId: string,
   token = newToken(),
   environment: PushEnvironment = "production",
+  sessionId?: string,
 ) =>
-  Effect.as(
-    registerPushDevice(userId, { platform: "ios", token, environment, bundleId: mobileBundleId }),
-    token,
-  );
+  Effect.gen(function* () {
+    const activeSessionId = sessionId ?? (yield* insertSession(userId));
+    yield* registerPushDevice(userId, {
+      sessionId: activeSessionId,
+      platform: "ios",
+      token,
+      environment,
+      bundleId: mobileBundleId,
+    });
+    return token;
+  });
 
 /** The rows of `push_devices` holding one of `tokens`, oldest seen first. */
 const rowsOf = (tokens: ReadonlyArray<string>) =>
@@ -161,6 +182,71 @@ describe("removing a push device", () => {
         assert.isFalse(yield* deletePushDeviceByToken(deadInput));
       }),
     ),
+  );
+
+  it.live(
+    "cascades when a session ends, skips expired sessions, and ignores ended sessions on register",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const drizzle = drizzleOf(yield* Database);
+
+          // Two sessions for Ada: deleting one cascades only its device.
+          const firstSession = yield* insertSession(team.ada);
+          const secondSession = yield* insertSession(team.ada);
+          const firstToken = yield* register(team.ada, newToken(), "production", firstSession);
+          const secondToken = yield* register(team.ada, newToken(), "production", secondSession);
+          yield* drizzle.delete(sessions).where(eq(sessions.id, firstSession));
+          assert.deepStrictEqual(
+            (yield* rowsOf([firstToken, secondToken])).map((row) => row.token),
+            [secondToken],
+          );
+
+          // Registering with a deleted or expired session inserts nothing and does not throw.
+          const ghostToken = newToken();
+          yield* register(team.ada, ghostToken, "production", firstSession);
+          const expiredSession = yield* insertSession(team.ada, new Date(Date.now() - 60_000));
+          const expiredRegisterToken = newToken();
+          yield* register(team.ada, expiredRegisterToken, "production", expiredSession);
+          assert.strictEqual((yield* rowsOf([ghostToken, expiredRegisterToken])).length, 0);
+
+          // A device whose session expires later stops receiving pushes immediately.
+          const expiringSession = yield* insertSession(team.bram);
+          const expiringToken = yield* register(
+            team.bram,
+            newToken(),
+            "production",
+            expiringSession,
+          );
+          const messageId = yield* team.send(
+            team.linus,
+            team.generalId,
+            `${personToken(team.bram)} hello`,
+          );
+          const before = yield* listPushRecipientsForMessage({
+            workspaceId: team.workspaceId,
+            channelId: team.generalId,
+            messageId,
+          });
+          assert.include(
+            before?.recipients.flatMap((r) => r.devices.map((d) => d.token)) ?? [],
+            expiringToken,
+          );
+          yield* drizzle.execute(
+            sql`update sessions set expires_at = now() - interval '1 minute' where id = ${expiringSession}`,
+          );
+          const after = yield* listPushRecipientsForMessage({
+            workspaceId: team.workspaceId,
+            channelId: team.generalId,
+            messageId,
+          });
+          assert.notInclude(
+            after?.recipients.flatMap((r) => r.devices.map((d) => d.token)) ?? [],
+            expiringToken,
+          );
+        }),
+      ),
   );
 });
 

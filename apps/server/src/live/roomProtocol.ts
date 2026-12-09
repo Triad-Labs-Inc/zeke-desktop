@@ -53,6 +53,13 @@ export const RoomMember = Schema.Struct({
 
 export type RoomMember = typeof RoomMember.Type;
 
+/** Which client holds a live WebSocket: desktop suppresses APNs pushes, mobile does not. */
+export const liveClientKinds = ["desktop", "mobile"] as const;
+export type LiveClientKind = (typeof liveClientKinds)[number];
+
+/** The client header the mobile app sends on WebSocket upgrades (`liveRoutes.ts` strips it). */
+export const liveClientHeader = "x-zeke-client";
+
 /**
  * One open WebSocket, kept as its attachment (`setAttachment`) so it
  * survives hibernation. Times are epoch milliseconds by the room's clock. Everything about the
@@ -74,6 +81,13 @@ export const RoomConnection = Schema.Struct({
   /** The channel the app says is on screen. */
   viewing: Schema.NullOr(Schema.String),
   presence: Schema.Literals(["online", "away"]),
+  /**
+   * Whether this connection is from the desktop app or a phone. Attachments
+   * stored before this field existed decode as `"desktop"`.
+   */
+  client: Schema.Literals(liveClientKinds).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed("desktop" as const)),
+  ),
 });
 
 export type RoomConnection = typeof RoomConnection.Type;
@@ -126,6 +140,9 @@ export const RoomConnectRequest = Schema.Struct({
   note: RoomMember,
   sessionId: Schema.String,
   sessionExpiresAt: Schema.Finite,
+  client: Schema.Literals(liveClientKinds).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed("desktop" as const)),
+  ),
 });
 
 export type RoomConnectRequest = typeof RoomConnectRequest.Type;

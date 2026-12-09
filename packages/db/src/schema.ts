@@ -869,6 +869,13 @@ export const pushDevices = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    /**
+     * The session that registered this device (`sessions.id`): signing out or
+     * revoking that session cascades and removes the row, and push delivery
+     * requires the session to be unexpired, so a signed-out phone stops getting
+     * pushes even if `DELETE /api/push/devices` failed or timed out.
+     */
+    sessionId: text("session_id").references(() => sessions.id, { onDelete: "cascade" }),
     platform: text("platform", { enum: pushPlatforms }).notNull(),
     token: text("token").notNull(),
     environment: text("environment", { enum: pushEnvironments }).notNull(),
@@ -886,6 +893,8 @@ export const pushDevices = pgTable(
     // One person's devices, newest first, for the pushes and the prune. It
     // also serves the foreign key to `users` when a user is deleted.
     index("push_devices_user_id_last_seen_at_idx").on(table.userId, table.lastSeenAt),
+    // Serves the foreign key to `sessions` when a session signs out or expires.
+    index("push_devices_session_id_idx").on(table.sessionId),
     // The same lists as `pushPlatforms` and `pushEnvironments` in `@zeke/shared/PushDevices`.
     check("push_devices_platform_check", sql`${table.platform} in ${valueList(pushPlatforms)}`),
     check(

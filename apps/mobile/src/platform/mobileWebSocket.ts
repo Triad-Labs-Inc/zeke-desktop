@@ -25,7 +25,7 @@ export const webSocketFactoryOf =
   (NativeWebSocket: ReactNativeWebSocketConstructor): WebSocketFactory =>
   (url, token, handlers) => {
     const socket = new NativeWebSocket(url, null, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${token}`, "X-Zeke-Client": "mobile" },
     });
     let ended = false;
     const endOnce = (code: number) => {

@@ -537,10 +537,12 @@ describe("inbox controller", () => {
 
     const markingAll = inbox.markAllRead();
     await settle();
-    net
-      .next(`POST ${inboxPath}/mark-all-read`)
-      .answer(200, { _tag: "InboxAllRead", unreadCount: 0 });
-    await markingAll;
+    net.next(`POST ${inboxPath}/mark-all-read`).answer(200, {
+      _tag: "InboxMarkedAllRead",
+      markedAllReadAt: "2026-04-12T10:00:00.000Z",
+      unreadCount: 0,
+    });
+    expect(await markingAll).toEqual({ ok: true, value: undefined });
 
     // Older page 2 arrives with unread: true from before markAllRead finished.
     page2.answer(200, page(range(6, 10), { hasMore: false, unreadCount: 10 }));

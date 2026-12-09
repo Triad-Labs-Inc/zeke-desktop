@@ -41,9 +41,10 @@ const encodeUnregistered = HttpServerResponse.schemaJson(PushDeviceUnregistered)
 
 /** `POST /api/push/devices`. */
 const registerDevice = Effect.gen(function* () {
-  const user = yield* (yield* Auth).currentUser;
+  const session = yield* (yield* Auth).currentSession;
   const body = yield* decodeJsonBody(RegisterPushDeviceRequest, invalidDeviceRequest);
-  yield* (yield* PushDevices).register(user.id, {
+  yield* (yield* PushDevices).register(session.user.id, {
+    sessionId: session.sessionId,
     platform: body.platform,
     token: normalizedPushToken(body.token),
     environment: body.environment,

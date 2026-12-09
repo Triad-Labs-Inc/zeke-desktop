@@ -514,21 +514,53 @@ describe("a channel's own notification setting", () => {
     expect(controller.getSnapshot().notify.get(generalChannel.id)).toBe("nothing");
   });
 
-  it("rolls back two consecutive failed changes to the last server-confirmed setting", async () => {
+  it("serializes quick changes per channel, coalescing middle taps, and rolls back on failure", async () => {
     const { net, controller } = await workspaceSetup();
     expect(controller.getSnapshot().notify.get(generalChannel.id)).toBe("mentions");
 
-    const first = controller.setChannelNotify(generalChannel.id, "all");
-    const second = controller.setChannelNotify(generalChannel.id, "nothing");
+    // Three quick taps send strictly one PUT at a time: "all", then "nothing" (skipping "usual").
+    const tap1 = controller.setChannelNotify(generalChannel.id, "all");
+    const tap2 = controller.setChannelNotify(generalChannel.id, "usual");
+    const tap3 = controller.setChannelNotify(generalChannel.id, "nothing");
     await settle();
     expect(controller.getSnapshot().notify.get(generalChannel.id)).toBe("nothing");
-    const putFirst = net.next(`PUT ${generalNotifyPath}`);
-    putFirst.answer(503, {});
-    await first;
+    expect(net.held(`PUT ${generalNotifyPath}`)).toHaveLength(1);
+    const putAll = net.next(`PUT ${generalNotifyPath}`);
+    expect(putAll.body).toEqual({ setting: "all" });
+    putAll.answer(200, {
+      _tag: "ChannelNotifySaved",
+      channelId: generalChannel.id,
+      setting: "all",
+    });
+    await settle();
+    expect(net.held(`PUT ${generalNotifyPath}`)).toHaveLength(1);
+    const putNothing = net.next(`PUT ${generalNotifyPath}`);
+    expect(putNothing.body).toEqual({ setting: "nothing" });
+    putNothing.answer(200, {
+      _tag: "ChannelNotifySaved",
+      channelId: generalChannel.id,
+      setting: "nothing",
+    });
+    expect(await Promise.all([tap1, tap2, tap3])).toEqual([
+      { ok: true, value: undefined },
+      { ok: true, value: undefined },
+      { ok: true, value: undefined },
+    ]);
     expect(controller.getSnapshot().notify.get(generalChannel.id)).toBe("nothing");
-    const putSecond = net.next(`PUT ${generalNotifyPath}`);
-    putSecond.answer(503, {});
-    await second;
+
+    // Two consecutive failed changes roll back to the last server-confirmed setting ("nothing").
+    const fail1 = controller.setChannelNotify(generalChannel.id, "all");
+    const fail2 = controller.setChannelNotify(generalChannel.id, "mentions");
+    await settle();
     expect(controller.getSnapshot().notify.get(generalChannel.id)).toBe("mentions");
+    expect(net.held(`PUT ${generalNotifyPath}`)).toHaveLength(1);
+    net.next(`PUT ${generalNotifyPath}`).answer(503, {});
+    await settle();
+    expect(controller.getSnapshot().notify.get(generalChannel.id)).toBe("mentions");
+    net.next(`PUT ${generalNotifyPath}`).answer(503, {});
+    const [r1, r2] = await Promise.all([fail1, fail2]);
+    expect(r1.ok).toBe(false);
+    expect(r2.ok).toBe(false);
+    expect(controller.getSnapshot().notify.get(generalChannel.id)).toBe("nothing");
   });
 });

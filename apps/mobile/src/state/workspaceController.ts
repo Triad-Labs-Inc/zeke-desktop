@@ -155,8 +155,18 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
    */
   let notifyVersion = 0;
   const notifyVersions = new Map<string, number>();
-  /** Settings sent and not yet answered, per channel: a sequences answer leaves those channels alone. */
-  const pendingNotify = new Map<string, number>();
+  /**
+   * Serialized per-channel notification save queue: at most one `PUT` in
+   * flight per channel, coalescing rapid taps to the latest waiting choice so
+   * an earlier request can never land on the server after a later one.
+   */
+  const notifyQueues = new Map<
+    string,
+    {
+      queued: { readonly setting: ChannelNotify; readonly version: number } | null;
+      waiters: Array<(result: ActionResult) => void>;
+    }
+  >();
   /** The last notification setting the server (or cache) confirmed, for rollback on failed saves. */
   const confirmedNotify = new Map<
     string,
@@ -385,7 +395,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       const { channelId, notifySetting } = sequence;
       // A setting changed here or heard live while this was in flight wins.
       const newer = (notifyVersions.get(channelId) ?? 0) > notifyBefore;
-      if (notifySetting !== undefined && !newer && !pendingNotify.has(channelId)) {
+      if (notifySetting !== undefined && !newer && !notifyQueues.has(channelId)) {
         notify.set(channelId, notifySetting);
         confirmedNotify.set(channelId, { setting: notifySetting, version: notifyVersion });
       }
@@ -608,11 +618,20 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         void refreshChannels();
         return;
       case "ChannelNotifyChanged":
-        setNotify(notice.channelId, notice.setting);
-        confirmedNotify.set(notice.channelId, {
-          setting: notice.setting,
-          version: notifyVersion,
-        });
+        if (notifyQueues.has(notice.channelId)) {
+          // A local save is in flight or queued: remember the server's value for rollback
+          // without flickering the UI back to an earlier echo.
+          confirmedNotify.set(notice.channelId, {
+            setting: notice.setting,
+            version: notifyVersion,
+          });
+        } else {
+          setNotify(notice.channelId, notice.setting);
+          confirmedNotify.set(notice.channelId, {
+            setting: notice.setting,
+            version: notifyVersion,
+          });
+        }
         return;
       case "SlackChanged":
         if (notice.linksChanged !== false) {
@@ -778,7 +797,12 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       readStateVersions.clear();
       favoriteVersions.clear();
       notifyVersions.clear();
-      pendingNotify.clear();
+      for (const queue of notifyQueues.values()) {
+        for (const resolve of queue.waiters) {
+          resolve({ ok: false, problem: switchedProblem });
+        }
+      }
+      notifyQueues.clear();
       confirmedNotify.clear();
       pendingHides.clear();
       pendingFavorites.clear();
@@ -938,48 +962,95 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
 
     /**
      * Sets the person's own notification setting for a channel or
-     * conversation at once; it goes back if the server refuses. A later
-     * change, here or heard live, is never undone by this one's answer.
+     * conversation at once; it goes back if the server refuses. Changes for
+     * one channel go to the server one at a time, coalescing quick taps into
+     * the latest choice, so an earlier choice can never overwrite a later one.
      */
-    setChannelNotify: async (channelId: string, setting: ChannelNotify): Promise<ActionResult> => {
+    setChannelNotify: (channelId: string, setting: ChannelNotify): Promise<ActionResult> => {
       const bound = binding;
       if (bound === null) {
-        return { ok: false, problem: switchedProblem };
+        return Promise.resolve({ ok: false, problem: switchedProblem });
       }
       const started = generation;
-      pendingNotify.set(channelId, (pendingNotify.get(channelId) ?? 0) + 1);
       setNotify(channelId, setting);
       const version = notifyVersion;
-      const result = await api.setChannelNotify(bound.token, bound.workspaceId, channelId, setting);
-      if (current(started) === null) {
-        return { ok: false, problem: switchedProblem };
+      const existing = notifyQueues.get(channelId);
+      if (existing !== undefined) {
+        existing.queued = { setting, version };
+        return new Promise<ActionResult>((resolve) => {
+          existing.waiters.push(resolve);
+        });
       }
-      const latest = (notifyVersions.get(channelId) ?? 0) === version;
-      const stillPending = (pendingNotify.get(channelId) ?? 1) - 1;
-      if (stillPending > 0) {
-        pendingNotify.set(channelId, stillPending);
-      } else {
-        pendingNotify.delete(channelId);
-      }
-      if (!result.ok) {
-        if (latest) {
-          setNotify(channelId, confirmedNotify.get(channelId)?.setting ?? "usual");
-        } else if (stillPending === 0) {
-          void refreshSequences();
+      const queue: {
+        queued: { readonly setting: ChannelNotify; readonly version: number } | null;
+        waiters: Array<(result: ActionResult) => void>;
+      } = { queued: null, waiters: [] };
+      notifyQueues.set(channelId, queue);
+      return (async (): Promise<ActionResult> => {
+        let next: { readonly setting: ChannelNotify; readonly version: number } = {
+          setting,
+          version,
+        };
+        try {
+          for (;;) {
+            const result = await api.setChannelNotify(
+              bound.token,
+              bound.workspaceId,
+              channelId,
+              next.setting,
+            );
+            if (current(started) === null) {
+              for (const resolve of queue.waiters) {
+                resolve({ ok: false, problem: switchedProblem });
+              }
+              return { ok: false, problem: switchedProblem };
+            }
+            if (result.ok) {
+              if (next.version >= (confirmedNotify.get(channelId)?.version ?? 0)) {
+                confirmedNotify.set(channelId, {
+                  setting: result.value.setting,
+                  version: next.version,
+                });
+              }
+            } else {
+              failed(started, result.error);
+              if (current(started) === null) {
+                for (const resolve of queue.waiters) {
+                  resolve({ ok: false, problem: switchedProblem });
+                }
+                return { ok: false, problem: switchedProblem };
+              }
+            }
+            if (queue.queued !== null) {
+              next = queue.queued;
+              queue.queued = null;
+              continue;
+            }
+            if (notifyQueues.get(channelId) === queue) {
+              notifyQueues.delete(channelId);
+            }
+            const latest = (notifyVersions.get(channelId) ?? 0) === next.version;
+            const outcome: ActionResult = result.ok
+              ? { ok: true, value: undefined }
+              : { ok: false, problem: failureSentence(result.error) };
+            if (!result.ok) {
+              if (latest) {
+                setNotify(channelId, confirmedNotify.get(channelId)?.setting ?? "usual");
+              }
+            } else if (latest) {
+              setNotify(channelId, result.value.setting);
+            }
+            for (const resolve of queue.waiters) {
+              resolve(outcome);
+            }
+            return outcome;
+          }
+        } finally {
+          if (notifyQueues.get(channelId) === queue) {
+            notifyQueues.delete(channelId);
+          }
         }
-        failed(started, result.error);
-        return { ok: false, problem: failureSentence(result.error) };
-      }
-      if (version >= (confirmedNotify.get(channelId)?.version ?? 0)) {
-        confirmedNotify.set(channelId, { setting: result.value.setting, version });
-      }
-      if (latest) {
-        setNotify(channelId, result.value.setting);
-      } else if (stillPending === 0) {
-        // An older change answered after a newer one finished: reconcile with the server.
-        void refreshSequences();
-      }
-      return { ok: true, value: undefined };
+      })();
     },
 
     /** The people the person may start a conversation with. */

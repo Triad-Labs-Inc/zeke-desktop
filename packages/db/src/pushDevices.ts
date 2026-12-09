@@ -11,7 +11,7 @@ import {
   type NotificationSettingsValues,
 } from "@zeke/shared/notifySettings";
 import type { PushEnvironment, PushPlatform } from "@zeke/shared/PushDevices";
-import { and, desc, eq, exists, inArray, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, exists, gt, inArray, notInArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
@@ -29,6 +29,7 @@ import {
   messages,
   notificationSettings,
   pushDevices,
+  sessions,
   slackPeople,
   type StoredMentions,
   users,
@@ -76,6 +77,7 @@ export interface PushDeviceTarget {
 export const registerPushDevice = (
   userId: string,
   input: {
+    readonly sessionId: string;
     readonly platform: PushPlatform;
     readonly token: string;
     readonly environment: PushEnvironment;
@@ -91,6 +93,21 @@ export const registerPushDevice = (
           .from(users)
           .where(eq(users.id, userId))
           .for("no key update");
+        const [liveSession] = yield* tx
+          .select({ id: sessions.id })
+          .from(sessions)
+          .where(
+            and(
+              eq(sessions.id, input.sessionId),
+              eq(sessions.userId, userId),
+              gt(sessions.expiresAt, sql`now()`),
+            ),
+          )
+          .for("key share");
+        if (liveSession === undefined) {
+          // The session signed out or expired meanwhile: never leave an orphaned device.
+          return;
+        }
         yield* tx
           .insert(pushDevices)
           .values({ userId, ...input })
@@ -98,6 +115,7 @@ export const registerPushDevice = (
             target: [pushDevices.platform, pushDevices.environment, pushDevices.token],
             set: {
               userId,
+              sessionId: input.sessionId,
               bundleId: input.bundleId,
               updatedAt: sql`now()`,
               lastSeenAt: sql`now()`,
@@ -346,6 +364,14 @@ const readCandidates = (
       drizzle
         .select({ id: pushDevices.id })
         .from(pushDevices)
+        .innerJoin(
+          sessions,
+          and(
+            eq(sessions.id, pushDevices.sessionId),
+            eq(sessions.userId, pushDevices.userId),
+            gt(sessions.expiresAt, sql`now()`),
+          ),
+        )
         .where(eq(pushDevices.userId, channelMembers.userId)),
     );
     return yield* drizzle
@@ -429,6 +455,14 @@ const readDevices = (userIds: ReadonlyArray<string>) =>
         bundleId: pushDevices.bundleId,
       })
       .from(pushDevices)
+      .innerJoin(
+        sessions,
+        and(
+          eq(sessions.id, pushDevices.sessionId),
+          eq(sessions.userId, pushDevices.userId),
+          gt(sessions.expiresAt, sql`now()`),
+        ),
+      )
       .where(inArray(pushDevices.userId, [...userIds]))
       .orderBy(desc(pushDevices.lastSeenAt), desc(pushDevices.id))
       .pipe(Effect.mapError(toDatabaseError));
