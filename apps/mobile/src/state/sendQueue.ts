@@ -298,19 +298,50 @@ export const createSendQueue = (services: SendQueueServices) => {
         createdAt: services.now(),
         attempts: 0,
       };
-      if (cache !== null) {
-        try {
-          await cache.enqueueMessage(bound.accountId, entry);
-        } catch {
-          return { ok: false, problem: "Couldn't save your message on this device. Try again." };
-        }
+      if (cache === null) {
+        // Without a local cache, keeping an unsent message only in memory would
+        // lose it on app close or workspace switch once the composer clears its
+        // draft. Send directly and report success only after delivery succeeds.
+        const sent = await services.api.sendMessage(
+          bound.token,
+          bound.workspaceId,
+          entry.channelId,
+          {
+            clientMessageId: entry.clientMessageId,
+            text: entry.body,
+            parentMessageId: entry.parentMessageId,
+            alsoInChannel: entry.broadcastToChannel,
+          },
+        );
         if (current(started) === null) {
-          // Undo the row written before the switch so returning never sends it alongside the draft.
-          await cache
-            .removeQueuedMessage(bound.accountId, entry.clientMessageId)
-            .catch(() => undefined);
           return { ok: false, problem: switchedProblem };
         }
+        if (!sent.ok) {
+          if (sent.error.kind === "unauthorized") {
+            services.onSessionEnded(bound.accountId);
+          }
+          return { ok: false, problem: messageFailureSentence(sent.error) };
+        }
+        const delivered: SentMessage = {
+          clientMessageId: entry.clientMessageId,
+          message: sent.value.message,
+        };
+        for (const listener of sentListeners) {
+          listener(delivered);
+        }
+        return { ok: true, value: entry };
+      }
+      try {
+        await cache.enqueueMessage(bound.accountId, entry);
+      } catch {
+        return { ok: false, problem: "Couldn't save your message on this device. Try again." };
+      }
+      if (current(started) === null) {
+        // Undo the row written before the switch so returning never sends it alongside the draft.
+        await cache
+          .removeQueuedMessage(bound.accountId, entry.clientMessageId)
+          .catch(() => undefined);
+        return { ok: false, problem: switchedProblem };
       }
       publish([...snapshot.entries, entry]);
       void flush();

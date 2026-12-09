@@ -54,6 +54,12 @@ const touchesThreads = (notice: LiveNotice) => {
   }
 };
 
+/** Whether a notice can change already-loaded older pages (read/unfollow/delete/edit). */
+const mayChangeOlderPages = (notice: LiveNotice) => notice["_tag"] !== "ChannelMessage";
+
+/** Maximum loaded pages re-fetched on read/unfollow/change/reconnect notices. */
+const maxRefreshPages = 5;
+
 const isOlderOrEqual = (item: FollowedThreadItem, cursor: FollowedThreadsCursor) =>
   item.lastReplyAt < cursor.lastReplyAt ||
   (item.lastReplyAt === cursor.lastReplyAt && item.parentMessageId <= cursor.parentMessageId);
@@ -65,7 +71,9 @@ export const createThreadsController = (services: ChatServices) => {
   let generation = 0;
   let listVersion = 0;
   let paged = false;
+  let loadedPages = 1;
   let pendingReset = true;
+  let pendingFullRefresh = false;
   let nextBefore: FollowedThreadsCursor | null = null;
   let detach: (() => void) | null = null;
   const listeners = new Set<() => void>();
@@ -81,42 +89,106 @@ export const createThreadsController = (services: ChatServices) => {
 
   const loadFirst = async () => {
     const started = generation;
+    const version = listVersion;
     const bound = binding;
     if (bound === null) {
       return;
     }
     const shouldReset = pendingReset;
     pendingReset = false;
+    const shouldRefreshPages = pendingFullRefresh;
+    pendingFullRefresh = false;
     const unreadsOnly = snapshot.unreadsOnly;
     const result = await api.listThreads(bound.token, bound.workspaceId, { unreadsOnly });
-    if (current(started) === null || unreadsOnly !== snapshot.unreadsOnly) {
+    if (
+      current(started) === null ||
+      unreadsOnly !== snapshot.unreadsOnly ||
+      version !== listVersion
+    ) {
       return;
     }
     if (!result.ok) {
+      if (shouldReset) {
+        pendingReset = true;
+      }
+      if (shouldRefreshPages) {
+        pendingFullRefresh = true;
+      }
       if (result.error.kind === "unauthorized") {
         services.onSessionEnded(bound.accountId);
       }
       update({ status: "ready", problem: failureSentence(result.error) });
       return;
     }
-    if (shouldReset || !paged || !result.value.hasMore) {
+    const page = result.value;
+    if (shouldReset || !paged || !page.hasMore) {
       paged = false;
-      nextBefore = result.value.nextBefore;
+      loadedPages = 1;
+      nextBefore = page.nextBefore;
       update({
         status: "ready",
-        threads: result.value.threads,
-        hasUnread: result.value.hasUnread,
-        hasMore: result.value.hasMore,
+        threads: page.threads,
+        hasUnread: page.hasUnread,
+        hasMore: page.hasMore,
         problem: null,
       });
       return;
     }
-    // Live refresh while older pages are loaded: update the head window without wiping older pages.
-    const fresh = result.value.threads;
+    if (shouldRefreshPages) {
+      const targetPages = Math.min(loadedPages, maxRefreshPages);
+      const collected: Array<FollowedThreadItem> = [...page.threads];
+      const known = new Set(page.threads.map(({ parentMessageId }) => parentMessageId));
+      let cursor = page.nextBefore;
+      let hasMore: boolean = page.hasMore;
+      let fetched = 1;
+      while (fetched < targetPages && hasMore && cursor !== null) {
+        const nextPage = await api.listThreads(bound.token, bound.workspaceId, {
+          unreadsOnly,
+          before: cursor,
+        });
+        if (
+          current(started) === null ||
+          unreadsOnly !== snapshot.unreadsOnly ||
+          version !== listVersion
+        ) {
+          return;
+        }
+        if (!nextPage.ok) {
+          pendingFullRefresh = true;
+          if (nextPage.error.kind === "unauthorized") {
+            services.onSessionEnded(bound.accountId);
+          }
+          update({ status: "ready", problem: failureSentence(nextPage.error) });
+          return;
+        }
+        for (const entry of nextPage.value.threads) {
+          if (!known.has(entry.parentMessageId)) {
+            known.add(entry.parentMessageId);
+            collected.push(entry);
+          }
+        }
+        cursor = nextPage.value.nextBefore;
+        hasMore = nextPage.value.hasMore;
+        fetched += 1;
+      }
+      loadedPages = fetched;
+      paged = fetched > 1;
+      nextBefore = cursor;
+      update({
+        status: "ready",
+        threads: collected,
+        hasUnread: page.hasUnread,
+        hasMore,
+        problem: null,
+      });
+      return;
+    }
+    // Live reply while older pages are loaded: update the head window without wiping older pages.
+    const fresh = page.threads;
     const freshIds = new Set(fresh.map(({ parentMessageId }) => parentMessageId));
     const lastFresh = fresh.at(-1);
     const boundary =
-      result.value.nextBefore ??
+      page.nextBefore ??
       (lastFresh === undefined
         ? null
         : { lastReplyAt: lastFresh.lastReplyAt, parentMessageId: lastFresh.parentMessageId });
@@ -129,7 +201,7 @@ export const createThreadsController = (services: ChatServices) => {
     update({
       status: "ready",
       threads: [...fresh, ...tail],
-      hasUnread: result.value.hasUnread,
+      hasUnread: page.hasUnread,
       problem: null,
     });
   };
@@ -151,15 +223,22 @@ export const createThreadsController = (services: ChatServices) => {
     binding = next;
     if (!sameWorkspace) {
       paged = false;
+      loadedPages = 1;
       pendingReset = true;
+      pendingFullRefresh = false;
       nextBefore = null;
       update({
         ...initialSnapshot,
         unreadsOnly: snapshot.unreadsOnly,
         connected: snapshot.connected,
       });
-    } else if (snapshot.loadingMore) {
-      update({ loadingMore: false });
+    } else {
+      if (paged) {
+        pendingFullRefresh = true;
+      }
+      if (snapshot.loadingMore) {
+        update({ loadingMore: false });
+      }
     }
     if (next !== null) {
       update({ status: snapshot.status === "ready" ? "ready" : "loading" });
@@ -169,6 +248,9 @@ export const createThreadsController = (services: ChatServices) => {
 
   const heard = (notice: LiveNotice) => {
     if (binding !== null && touchesThreads(notice)) {
+      if (mayChangeOlderPages(notice)) {
+        pendingFullRefresh = true;
+      }
       void refresh();
     }
   };
@@ -177,6 +259,7 @@ export const createThreadsController = (services: ChatServices) => {
     const reconnected = status === "connected" && !snapshot.connected;
     update({ connected: status === "connected" });
     if (reconnected && binding !== null && snapshot.status === "ready") {
+      pendingFullRefresh = true;
       void refresh();
     }
   };
@@ -218,7 +301,9 @@ export const createThreadsController = (services: ChatServices) => {
       }
       listVersion += 1;
       paged = false;
+      loadedPages = 1;
       pendingReset = true;
+      pendingFullRefresh = false;
       update({ unreadsOnly, threads: [], hasMore: false, loadingMore: false, status: "loading" });
       nextBefore = null;
       void refresh();
@@ -239,7 +324,8 @@ export const createThreadsController = (services: ChatServices) => {
       if (
         current(started) === null ||
         unreadsOnly !== snapshot.unreadsOnly ||
-        version !== listVersion
+        version !== listVersion ||
+        nextBefore !== before
       ) {
         if (current(started) !== null && snapshot.loadingMore) {
           update({ loadingMore: false });
@@ -251,6 +337,7 @@ export const createThreadsController = (services: ChatServices) => {
         return;
       }
       paged = true;
+      loadedPages += 1;
       nextBefore = result.value.nextBefore;
       const known = new Set(snapshot.threads.map(({ parentMessageId }) => parentMessageId));
       update({

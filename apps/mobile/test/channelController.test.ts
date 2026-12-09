@@ -611,7 +611,8 @@ describe("channel controller", () => {
     expect(controller.getSnapshot().draft).toBe("Important note");
     expect(controller.getSnapshot().unsent).toEqual([]);
 
-    // Without any SQLite cache at all, online sending falls back to the in-memory queue.
+    // Without any SQLite cache at all, online sending sends directly and clears draft only once delivered,
+    // while offline sending fails and keeps the draft rather than losing it in memory.
     const memoryQueue = createSendQueue({
       api: setup.services.api,
       cache: () => null,
@@ -629,6 +630,13 @@ describe("channel controller", () => {
     expect((await online.send("Sent without cache")).ok).toBe(true);
     await settle();
     expect(texts(online)).toEqual(["Sent without cache"]);
+
+    server.setOffline(true);
+    await online.saveDraft("Keep me offline");
+    const offlineSend = await online.send("Keep me offline");
+    expect(offlineSend.ok).toBe(false);
+    expect(online.getSnapshot().draft).toBe("Keep me offline");
+    expect(online.getSnapshot().unsent).toEqual([]);
   });
 
   it("does not scan changedAfter=0 before loadLatest baselines, and still caches plain replies", async () => {
@@ -662,5 +670,33 @@ describe("channel controller", () => {
     expect(texts(controller)).toEqual(["Message 1", "Message 2"]);
     const cachedReplies = await setup.cache.listReplies(place, parent?.id ?? "");
     expect(cachedReplies.map(({ messageId }) => messageId)).toEqual([reply.id]);
+  });
+
+  it("fetches MessagesChanged notices that arrive while the initial page is still loading", async () => {
+    const server = serverWith(2);
+    const first = server.listOf(general)[0];
+    if (first === undefined) {
+      throw new Error("Expected first message");
+    }
+    const setup = await chatSetup({ server });
+    server.holdAnswer(`GET ${generalPath}/messages?positions=1&limit=50`);
+    const controller = createChannelController(setup.services, general);
+    setup.hub.bind(adaInAcme);
+    controller.start();
+    await settle();
+
+    // Server already built page 1; before the phone receives it, message 1 is edited and MessagesChanged arrives.
+    server.touch(general, first, {
+      text: "Edited during open",
+      editedAt: "2026-12-09T12:00:00.000Z",
+    });
+    setup.hub.emit({ _tag: "MessagesChanged", channelId: general, change: 1 });
+    await settle();
+
+    server.releaseAnswer(`GET ${generalPath}/messages?positions=1&limit=50`);
+    await settle();
+    expect(controller.getSnapshot().messages.find(({ id }) => id === first.id)?.text).toBe(
+      "Edited during open",
+    );
   });
 });

@@ -181,6 +181,57 @@ describe("threads list", () => {
     ]);
     expect(threads.getSnapshot().loadingMore).toBe(false);
   });
+
+  it("refreshes loaded older pages when a thread on page 2 is read or unfollowed on another device", async () => {
+    const server = chatServer();
+    const t4 = followedThread(4, { lastReplyAt: localTime(10, 40) });
+    const t3 = followedThread(3, { lastReplyAt: localTime(10, 30) });
+    const t2 = followedThread(2, { lastReplyAt: localTime(10, 20), hasNew: true });
+    const t1 = followedThread(1, { lastReplyAt: localTime(10, 10), hasNew: true });
+    const cursor1 = { lastReplyAt: localTime(10, 30), parentMessageId: uuidOf(3, 3) };
+    server.threadsLists.set("all", {
+      _tag: "FollowedThreadList",
+      threads: [t4, t3],
+      hasMore: true,
+      hasUnread: true,
+      nextBefore: cursor1,
+    });
+    server.threadsLists.set(`all:${uuidOf(3, 3)}`, {
+      _tag: "FollowedThreadList",
+      threads: [t2, t1],
+      hasMore: false,
+      hasUnread: true,
+      nextBefore: null,
+    });
+    const setup = await chatSetup({ server });
+    const threads = createThreadsController(setup.services);
+    setup.hub.bind(adaInAcme);
+    threads.start();
+    await settle();
+    await threads.loadMore();
+    expect(threads.getSnapshot().threads).toHaveLength(4);
+
+    // Another device reads Parent 2 and unfollows Parent 1 on page 2.
+    server.threadsLists.set(`all:${uuidOf(3, 3)}`, {
+      _tag: "FollowedThreadList",
+      threads: [followedThread(2, { lastReplyAt: localTime(10, 20), hasNew: false })],
+      hasMore: false,
+      hasUnread: true,
+      nextBefore: null,
+    });
+    setup.hub.emit({ _tag: "ThreadFollow", channelId: general, parentMessageId: uuidOf(1, 3) });
+    await settle();
+
+    expect(threads.getSnapshot().threads.map(({ parentExcerpt }) => parentExcerpt)).toEqual([
+      "Parent 4",
+      "Parent 3",
+      "Parent 2",
+    ]);
+    expect(
+      threads.getSnapshot().threads.find(({ parentMessageId }) => parentMessageId === uuidOf(2, 3))
+        ?.hasNew,
+    ).toBe(false);
+  });
 });
 
 /** A server with a parent by Bram and two replies, the first by Ada. */
@@ -401,5 +452,31 @@ describe("thread controller", () => {
       replyCount: 1,
       lastReplySequence: 2,
     });
+  });
+
+  it("fetches MessagesChanged notices that arrive while the initial thread page is still loading", async () => {
+    const { server, parent } = threadServer();
+    const firstReply = server.listOf(general).find((m) => m["text"] === "Picnic");
+    if (firstReply === undefined) {
+      throw new Error("Expected first reply");
+    }
+    const setup = await chatSetup({ server });
+    server.holdAnswer(`GET ${generalPath}/threads/${parent.id}/replies`);
+    const thread = createThreadController(setup.services, general, parent.id);
+    setup.hub.bind(adaInAcme);
+    thread.start();
+    await settle();
+
+    // Server already built the initial page; before it arrives, the reply is edited and MessagesChanged fires.
+    server.touch(general, firstReply, { text: "Picnic moved indoors", editedAt: localTime(12) });
+    setup.hub.emit({ _tag: "MessagesChanged", channelId: general, change: 1 });
+    await settle();
+
+    server.releaseAnswer(`GET ${generalPath}/threads/${parent.id}/replies`);
+    await settle();
+    expect(thread.getSnapshot().replies.map(({ text }) => text)).toEqual([
+      "Picnic moved indoors",
+      "Rain says no",
+    ]);
   });
 });

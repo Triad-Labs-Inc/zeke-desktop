@@ -107,6 +107,8 @@ export const createChannelController = (services: ChatServices, channelId: strin
   let syncedChange = 0;
   /** Whether `loadLatest` has established the change baseline for this binding. */
   let baselined = false;
+  /** Whether a change notice arrived while `loadLatest` was still establishing the baseline. */
+  let pendingChanges = false;
   /** Furthest position for which every channel message up to it has been fetched contiguously. */
   let catchUpPosition = 0;
   /** Messages confirmed deleted (with their deletion change), so delayed pages never restore them. */
@@ -309,6 +311,10 @@ export const createChannelController = (services: ChatServices, channelId: strin
     setMessages(next);
     update({ status: "ready", hasOlder: page.hasMore, problem: null });
     await saveMessages(services.cache(), placeOf(bound), next, gone);
+    if (pendingChanges) {
+      pendingChanges = false;
+      void readChanges();
+    }
     await markRead();
   };
 
@@ -365,11 +371,20 @@ export const createChannelController = (services: ChatServices, channelId: strin
   const loadChanges = async () => {
     const started = generation;
     const bound = binding;
-    if (bound === null || !baselined || snapshot.status === "gone") {
+    if (bound === null || snapshot.status === "gone") {
       return;
     }
+    if (!baselined) {
+      pendingChanges = true;
+      return;
+    }
+    pendingChanges = false;
     const result = await changesSince(api, bound, channelId, syncedChange);
-    if (current(started) === null || !result.ok) {
+    if (current(started) === null) {
+      return;
+    }
+    if (!result.ok) {
+      pendingChanges = true;
       return;
     }
     syncedChange = Math.max(syncedChange, result.value.latest);
@@ -486,6 +501,7 @@ export const createChannelController = (services: ChatServices, channelId: strin
     generation += 1;
     const started = generation;
     baselined = false;
+    pendingChanges = false;
     runCatchUp = coalesced(catchUp);
     readChanges = coalesced(loadChanges);
     if (snapshot.loadingOlder) {

@@ -86,6 +86,8 @@ export const createThreadController = (
   let syncedChange = 0;
   /** Whether the first newest-page fetch has baselined the thread against the server. */
   let baselined = false;
+  /** Whether a change notice arrived while `loadLatest` was still establishing the baseline. */
+  let pendingChanges = false;
   /** Messages confirmed deleted (with their deletion change), so delayed pages never restore them. */
   const dropped = new Map<string, number>();
   let typingSentAt = Number.NEGATIVE_INFINITY;
@@ -308,6 +310,10 @@ export const createThreadController = (
     }
     update({ status: "ready", problem: null });
     readPage(started, result.value, true);
+    if (pendingChanges) {
+      pendingChanges = false;
+      void readChanges();
+    }
     if (snapshot.status === "ready") {
       await markSeen();
     }
@@ -316,11 +322,20 @@ export const createThreadController = (
   const loadChanges = async () => {
     const started = generation;
     const bound = binding;
-    if (bound === null || !baselined || snapshot.status === "gone") {
+    if (bound === null || snapshot.status === "gone") {
       return;
     }
+    if (!baselined) {
+      pendingChanges = true;
+      return;
+    }
+    pendingChanges = false;
     const result = await changesSince(api, bound, channelId, syncedChange);
-    if (current(started) === null || !result.ok) {
+    if (current(started) === null) {
+      return;
+    }
+    if (!result.ok) {
+      pendingChanges = true;
       return;
     }
     syncedChange = Math.max(syncedChange, result.value.latest);
@@ -445,6 +460,7 @@ export const createThreadController = (
     generation += 1;
     const started = generation;
     baselined = false;
+    pendingChanges = false;
     refreshLatest = coalesced(loadLatest);
     readChanges = coalesced(loadChanges);
     if (snapshot.loadingOlder) {
