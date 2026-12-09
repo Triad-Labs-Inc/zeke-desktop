@@ -5,15 +5,17 @@ import type {
   MessageReaction,
   UnreadView,
 } from "@zeke/shared";
-import { spacedChannelName } from "@zeke/shared/channelNames";
-import { plainMessageText } from "@zeke/shared/mentionClaims";
 import {
-  type ChannelNotify,
-  defaultChannelNotify,
-  defaultNotificationSettings,
-  isMutedSetting,
-  type NotifyAbout,
-} from "@zeke/shared/notifySettings";
+  effectiveRule,
+  type NotificationContent,
+  type NotifyPlace,
+  type NotifyRule,
+  reactionNotificationContent,
+  shouldNotifyForMessage,
+  shouldNotifyForReaction,
+  takesWithoutMention,
+} from "@zeke/shared/notificationRules";
+import { isMutedSetting } from "@zeke/shared/notifySettings";
 import { unreadCountLabel } from "@zeke/shared/unreadCounts";
 import { type ChannelKey, channelKeyText } from "../channelKey.ts";
 
@@ -22,29 +24,12 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  * functions. `Notifications.ts` gathers the facts, runs these, and makes
  * the calls they ask for.
  *
- * Whether a message notifies is one decision, {@link notifyDecision}, over
- * the facts and the person's two settings ({@link NotifyRule}): the
- * account's "Notify me about" and the channel's own setting, which wins
- * over the account's in both directions ({@link effectiveRule}):
- *
- * | Channel's setting | Account's setting            | Notifies for                         |
- * | ----------------- | ---------------------------- | ------------------------------------ |
- * | Nothing (mute)    | any                          | nothing                              |
- * | All new messages  | any                          | every main-list message, a mention   |
- * | Mentions only     | any                          | a mention                            |
- * | My usual setting  | All new messages             | every main-list message, a mention   |
- * | My usual setting  | Direct messages and mentions | a direct message, a mention          |
- * | My usual setting  | Nothing                      | nothing                              |
- *
- * A mention is what the server says mentions the person
- * (`mentionsReader`), `@channel` and `@here` included. A plain reply in a
- * thread (not also sent to the main list) notifies only as a mention,
- * under every setting: the person follows threads in their panel, not by
- * notifications. "Mentions only" is not offered for a direct message, but
- * means the same there if the server holds it.
- *
- * The decision is made in stages, each as cheap as the facts it needs,
- * so most notices end at the first:
+ * The message and reaction notification tables and wording live in
+ * `@zeke/shared/notificationRules` (`shouldNotifyForMessage`,
+ * `shouldNotifyForReaction`, `effectiveRule`, `takesWithoutMention`),
+ * shared with the server's mobile pushes so a phone and this computer
+ * decide alike. This file adds the cheap early stages, memory and badge
+ * counting a live desktop needs:
  *
  * 1. From the live `ChannelMessage` notice alone, with no request: someone
  *    else wrote it (a notice that does not say who, a history line's or a
@@ -62,34 +47,13 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  *    a direct message under "direct messages and mentions") goes on; any
  *    other only when the notice's `mentions` may concern the person: their
  *    id listed, `channel`, or `here`. The person's notes never notify.
- * 3. The message itself, read through the ordinary route, for its text: a
- *    message that went on only as a possible mention notifies only if the
- *    server says it counts as a mention for the person (`mentionsReader`),
- *    which alone knows whether an `@here` reached them. A history line
- *    never notifies.
+ * 3. The message itself, read through the ordinary route, for its text:
+ *    decided by `shouldNotifyForMessage` / `shouldNotifyForReaction`.
  *
- * A reaction someone else added to a message the person wrote (the live
- * `MessageReacted`, which only the author's connections hear) is a fact
- * of its own (`reactorUserId`), decided by the same stages with a rule of
- * its own, never as a message:
- *
- * | Reactions to my messages | Channel's setting  | Account's setting | Notifies |
- * | ------------------------ | ------------------ | ----------------- | -------- |
- * | off                      | any                | any               | no       |
- * | on                       | Nothing (mute)     | any               | no       |
- * | on                       | any other          | Nothing           | no       |
- * | on                       | any other          | any other         | yes      |
- *
- * So a reaction to the person's own message notifies under "All new
- * messages", "Mentions only" and "My usual setting" alike: it is about
- * them, as a mention is. The account's Nothing silences it even in a
- * channel set to notify, unlike a message: "Nothing" is what the person
- * asked for every workspace, and the switch is the account's too. The
- * reactor must not be the person (their own reaction, from another
- * computer, never notifies), the person must not be looking at the
- * channel. Then what the service remembers of reactions to that message
- * decides ({@link ReactionMemoryFacts}, gathered under the one lock the
- * notification is then shown under, so nothing changes between them):
+ * For a reaction (`MessageReacted`, which only the author's connections
+ * hear), what the service remembers of reactions to that message decides
+ * before reading ({@link ReactionMemoryFacts}, gathered under the one lock
+ * the notification is then shown under, so nothing changes between them):
  *
  * | What is remembered of the message                  | Then                            |
  * | -------------------------------------------------- | ------------------------------- |
@@ -151,50 +115,6 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  * mention count of a muted conversation, which the sidebar badges the same
  * way.
  */
-
-/** The person's two settings for one channel: see the table at the top of this file. */
-export interface NotifyRule {
-  /** The account's "Notify me about". */
-  readonly notifyAbout: NotifyAbout;
-  /**
-   * The channel's own setting; `usual` defers to the account's.
-   * `not-in-channel`: a channel the person is not known to be in, which
-   * has none (see the top of this file).
-   */
-  readonly channel: ChannelNotify | "not-in-channel";
-  /** The account's "Reactions to my messages". */
-  readonly reactions: boolean;
-  /** Whether the account's notifications are paused now (`isNotificationsPaused`). */
-  readonly paused: boolean;
-}
-
-/** The rule of someone who never changed a setting. */
-export const defaultNotifyRule: NotifyRule = {
-  notifyAbout: defaultNotificationSettings.notifyAbout,
-  channel: defaultChannelNotify,
-  reactions: defaultNotificationSettings.notifyReactions,
-  paused: false,
-};
-
-/** What a rule comes down to: the channel's setting, or the account's for `usual`. */
-export type EffectiveRule = NotifyAbout | Exclude<ChannelNotify, typeof defaultChannelNotify>;
-
-/**
- * The setting that decides, by the table at the top of this file. A
- * channel the person is not known to be in follows the account's, but
- * never "All new messages": only a direct message or a mention.
- */
-export const effectiveRule = (rule: NotifyRule): EffectiveRule => {
-  if (rule.channel === "not-in-channel") {
-    return rule.notifyAbout === "all" ? "direct-and-mentions" : rule.notifyAbout;
-  }
-  return rule.channel === defaultChannelNotify ? rule.notifyAbout : rule.channel;
-};
-
-/** What kind of place a message is in, as far as notifications care. */
-export type NotifyPlace =
-  | { readonly kind: "channel"; readonly name: string }
-  | { readonly kind: "conversation"; readonly isNotes: boolean };
 
 /** The place of a channel as the channel lists hold it. */
 export const placeOfChannel = (channel: ChannelView): NotifyPlace =>
@@ -283,21 +203,6 @@ const mayMention = (mentions: LiveMentionNotice | undefined, ownUserId: string) 
   mentions !== undefined &&
   (mentions.userIds.includes(ownUserId) || mentions.channel || mentions.here);
 
-/**
- * Whether `rule` takes a message whatever it says, before any mention: a
- * main-list message under "all", one in a direct message under "direct
- * messages and mentions". A plain reply never is (see the top of this file).
- */
-const takesWithoutMention = (rule: EffectiveRule, place: NotifyPlace, inMainList: boolean) => {
-  if (!inMainList) {
-    return false;
-  }
-  if (rule === "all") {
-    return true;
-  }
-  return rule === "direct-and-mentions" && place.kind === "conversation";
-};
-
 /** The decision: what to do next with a notice, by `rule`, in the stages at the top of this file. */
 export const notifyDecision = (rule: NotifyRule, facts: NotifyFacts): NotifyAnswer => {
   if (rule.paused) {
@@ -335,9 +240,15 @@ export const notifyDecision = (rule: NotifyRule, facts: NotifyFacts): NotifyAnsw
       return "no";
     }
     if (message !== undefined) {
-      return !message.isHistoryLine &&
-        message.authorUserId === facts.ownUserId &&
-        message.reactionStillThere === true
+      return message.reactionStillThere === true &&
+        shouldNotifyForReaction({
+          rule,
+          recipientUserId: facts.ownUserId,
+          authorUserId: message.authorUserId,
+          reactorUserId,
+          place,
+          isHistoryLine: message.isHistoryLine,
+        })
         ? "notify"
         : "no";
     }
@@ -351,13 +262,20 @@ export const notifyDecision = (rule: NotifyRule, facts: NotifyFacts): NotifyAnsw
   if (message === undefined) {
     return "read-it";
   }
-  if (message.isHistoryLine || message.authorUserId === facts.ownUserId) {
-    return "no";
-  }
-  if (isEdit) {
-    return message.mentionsReader && message.mentionChange === facts.editChange ? "notify" : "no";
-  }
-  return takenAnyway || message.mentionsReader ? "notify" : "no";
+  return shouldNotifyForMessage({
+    rule,
+    recipientUserId: facts.ownUserId,
+    authorUserId: message.authorUserId,
+    place,
+    inMainList: facts.inMainList ?? false,
+    isHistoryLine: message.isHistoryLine,
+    isEdit,
+    mentionsRecipient: isEdit
+      ? message.mentionsReader && message.mentionChange === facts.editChange
+      : message.mentionsReader,
+  })
+    ? "notify"
+    : "no";
 };
 
 /**
@@ -437,46 +355,6 @@ export const channelsToAsk = (
   );
 };
 
-/** The longest body a notification shows, in characters; longer is cut with "…". */
-export const bodyMaxLength = 200;
-
-/** What a notification shows. */
-export interface NotificationContent {
-  readonly title: string;
-  readonly subtitle: string;
-  readonly body: string;
-}
-
-/** What the content is made from. */
-export interface ContentFacts {
-  /** The account's "Show the message in each notification": off, the text is left out. */
-  readonly showMessage: boolean;
-  /** Whether the server says the message mentions the person, for the words in the text's place. */
-  readonly mentionsReader: boolean;
-  readonly place: NotifyPlace;
-  readonly workspaceName: string;
-  /** `null` for an account that no longer exists. */
-  readonly authorName: string | null;
-  readonly text: string;
-  readonly mentions: MessageMentions | null;
-}
-
-/**
- * `name` as it may stand in a title: without control characters, line
- * breaks and the invisible format characters (bidirectional overrides,
- * zero-width marks), so a person's or a channel's name cannot fake or hide
- * the "in # channel" part. One left empty reads `fallback`.
- */
-export const plainName = (name: string, fallback: string) => {
-  const plain = name
-    // Line breaks and tabs read as a space; other controls and format characters go.
-    .replace(/[\t\n\r\p{Zl}\p{Zp}]/gu, " ")
-    .replace(/[\p{Cc}\p{Cf}]/gu, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return plain === "" ? fallback : plain;
-};
-
 /**
  * `text` with `&`, `<` and `>` written as entities. For Linux only: its
  * notification servers may read a body as markup, where a message's `<b>`
@@ -485,77 +363,6 @@ export const plainName = (name: string, fallback: string) => {
  */
 export const escapedForMarkup = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-
-/** `text` cut to at most `max` characters, a cut one ending with "…"; never splits a character. */
-const cut = (text: string, max: number) => {
-  const characters = Array.from(text);
-  return characters.length <= max
-    ? text
-    : `${characters
-        .slice(0, max - 1)
-        .join("")
-        .trimEnd()}…`;
-};
-
-/**
- * A notification's title: `who` (already a plain name, maybe with words
- * after it), then "in # channel" for a channel; nothing more for any
- * conversation, one-to-one or group.
- */
-const titleIn = (who: string, place: NotifyPlace) =>
-  place.kind === "channel"
-    ? `${who} in ${spacedChannelName(plainName(place.name, "channel"))}`
-    : who;
-
-/**
- * A message's `text` as a notification's body shows it: plain, each
- * mention by the name `mentions` gives it ("@unknown" for one it does not
- * name), trimmed.
- */
-const plainTextOf = (text: string, mentions: MessageMentions | null) => {
-  const people = mentions?.people ?? [];
-  return plainMessageText(
-    text,
-    (userId) => people.find((person) => person.userId === userId)?.name,
-  ).trim();
-};
-
-/** The body in the text's place, with "Show the message" off: see {@link notificationContent}. */
-const hiddenBodyOf = (facts: ContentFacts) => {
-  if (facts.mentionsReader) {
-    return "Mentioned you";
-  }
-  return facts.place.kind === "conversation" ? "Sent you a message" : "New message";
-};
-
-/**
- * The notification of a message: "Grace in # design" (a direct message:
- * "Grace"), the workspace's name below it, and the text, plain: its
- * formatting markers left out (`plainMessageText`: `**bold**` is `bold`, a
- * link its label, a list item `• item`), and each mention written as
- * people read it ("@Ada", "@channel", "@here"; a person the message does
- * not name, "@unknown", as the window shows it), cut to
- * {@link bodyMaxLength}. With "Show the message" off, the text is never
- * read: the body says only "Mentioned you" for a mention, "Sent you a
- * message" for a direct message, and "New message" for anything else (a
- * channel's message under "All new messages"); the title and subtitle
- * stay as they are.
- */
-export const notificationContent = (facts: ContentFacts): NotificationContent => {
-  const title = titleIn(plainName(facts.authorName ?? "", "Deleted account"), facts.place);
-  if (!facts.showMessage) {
-    return {
-      title,
-      subtitle: facts.workspaceName,
-      body: hiddenBodyOf(facts),
-    };
-  }
-  return {
-    title,
-    subtitle: facts.workspaceName,
-    body: cut(plainTextOf(facts.text, facts.mentions), bodyMaxLength),
-  };
-};
 
 /**
  * Whether `reactorUserId`'s `emoji` is still on a message whose reactions
@@ -593,9 +400,6 @@ export const reactorNameIn = (reactions: ReadonlyArray<MessageReaction>, userId:
 
 /** How long reactions to one message make one notification, from the first. */
 export const reactionGroupMillis = 60_000;
-
-/** The most emoji a combined notification shows; more end with "…". */
-export const maxReactionEmojiShown = 5;
 
 /**
  * What a reaction's notification shows of the person's message, and where
@@ -840,34 +644,23 @@ export interface ReactionContentFacts {
 }
 
 /**
- * The notification of reactions to the person's message, worded as a
- * message's is ({@link notificationContent}: "in # channel" for a
- * channel, nothing more for any conversation, one-to-one or group), with
- * the emoji (each once, at most {@link maxReactionEmojiShown}, then "…")
- * in the title: "Priya reacted 🎉 in # general", or, counting people,
- * "Priya and 3 others reacted 🎉 👍 in # general". The first to react is
- * named; one the app could not name is "Someone". The workspace's name
- * below, and the body "To your message: " and the text, plain, cut to
- * {@link bodyMaxLength}; with "Show the message" off, the body is empty.
+ * The notification of reactions to the person's message: the group's
+ * first reactor, how many reacted and their emoji, worded by the shared
+ * rule (`reactionNotificationContent` in `@zeke/shared/notificationRules`):
+ * "Priya and 3 others reacted 🎉 👍 in # general"; with "Show the message"
+ * off, the body is empty.
  */
-export const reactionContent = (facts: ReactionContentFacts): NotificationContent => {
-  const { group } = facts;
-  const name = plainName(group.firstReactorName ?? "", "Someone");
-  const others = group.reactors.length - 1;
-  const who =
-    others <= 0 ? name : `${name} and ${String(others)} ${others === 1 ? "other" : "others"}`;
-  const emoji = `${group.emoji.slice(0, maxReactionEmojiShown).join(" ")}${
-    group.emoji.length > maxReactionEmojiShown ? " …" : ""
-  }`;
-  const title = titleIn(`${who} reacted ${emoji}`, facts.place);
-  const body = facts.showMessage
-    ? cut(
-        `To your message: ${plainTextOf(group.message.text, group.message.mentions)}`,
-        bodyMaxLength,
-      )
-    : "";
-  return { title, subtitle: facts.workspaceName, body };
-};
+export const reactionContent = (facts: ReactionContentFacts): NotificationContent =>
+  reactionNotificationContent({
+    showMessage: facts.showMessage,
+    place: facts.place,
+    workspaceName: facts.workspaceName,
+    firstReactorName: facts.group.firstReactorName,
+    reactorCount: facts.group.reactors.length,
+    emoji: facts.group.emoji,
+    text: facts.group.message.text,
+    mentions: facts.group.message.mentions,
+  });
 
 /** Where a notification's click takes the person. */
 export interface NotificationTarget {

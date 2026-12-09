@@ -1,6 +1,6 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { makeAuthDatabase, makeDatabase } from "@zeke/db";
-import { Config, Effect } from "effect";
+import { Config, Context, Effect } from "effect";
 import { AppleAppSiteAssociation, readAppleAppSiteAssociation } from "./appleAppSiteAssociation.ts";
 import { Auth } from "./Auth.ts";
 import { authFromBetterAuth, makeBetterAuth } from "./betterAuth.ts";
@@ -29,6 +29,13 @@ import { Inbox } from "./Inbox.ts";
 import { Search } from "./Search.ts";
 import { NotificationSettings } from "./NotificationSettings.ts";
 import { readPublicOrigin } from "./publicOrigin.ts";
+import { Push } from "./Push.ts";
+import { makeApnsClient } from "./push/apnsClient.ts";
+import { readApnsSetUp } from "./push/apnsSetUp.ts";
+import { noPushWork, type PushWork } from "./push/pushJobs.ts";
+import { connectPushQueue, consumePushQueue } from "./push/pushQueue.ts";
+import { makePushDelivery, type PushResult } from "./push/pushService.ts";
+import { PushDevices } from "./PushDevices.ts";
 import { Rooms } from "./Rooms.ts";
 import { RoutingNotes } from "./RoutingNotes.ts";
 import { tellSlackChange } from "./tellRooms.ts";
@@ -47,7 +54,7 @@ import { makeRetentionSweep, noRetentionSweep } from "./messageRetentionSweep.ts
 import { dnsOverHttpsResolver } from "./linkPreviews/dnsOverHttps.ts";
 import { readSlackSetUp } from "./slack/slackSetUp.ts";
 import { noSlackWork, type SlackWork } from "./slack/slackWork.ts";
-import { Workspaces } from "./Workspaces.ts";
+import { runOn, Workspaces } from "./Workspaces.ts";
 
 /**
  * The sign-in secrets, from Infisical (see `alchemy.run.ts`). Reading a
@@ -100,8 +107,10 @@ const defaultCache = (): PictureCache | undefined => {
  * health check, sign-in, workspaces, members, invites, channels,
  * conversations, messages, message files, notification settings, the
  * routing notes of live delivery and the Slack bridge (whose secrets are
- * optional: `slack/slackSetUp.ts`), and the optional Apple team ID of the
- * mobile app's Universal Links (`appleAppSiteAssociation.ts`).
+ * optional: `slack/slackSetUp.ts`), the optional Apple team ID of the
+ * mobile app's Universal Links (`appleAppSiteAssociation.ts`), and push
+ * devices with the push queue's consumer, which sends to APNs only when
+ * its optional credentials are set (`push/apnsSetUp.ts`).
  *
  * The public origin (see `publicOrigin.ts`) is read here only, so a stage
  * without a database never binds it.
@@ -111,6 +120,7 @@ const makeDatabaseServices = (
   rooms: Rooms["Service"],
   slackWork: SlackWork,
   fileStore: FileStore["Service"],
+  pushWork: PushWork,
 ) =>
   Effect.gen(function* () {
     const database = yield* makeDatabase(connectionString);
@@ -119,6 +129,7 @@ const makeDatabaseServices = (
     const slackSetUp = yield* readSlackSetUp;
     const emailSetUp = yield* readEmailSetUp;
     const appleAppSiteAssociation = yield* readAppleAppSiteAssociation;
+    const apnsSetUp = yield* readApnsSetUp;
     const email =
       emailSetUp === undefined
         ? Email.disabled
@@ -150,6 +161,18 @@ const makeDatabaseServices = (
       messageFiles: MessageFiles.fromDatabase(database),
       customEmoji: CustomEmoji.fromDatabase(database, fileStore),
       notificationSettings: NotificationSettings.fromDatabase(database),
+      pushDevices: PushDevices.fromDatabase(database),
+      push: Push.make(pushWork, rooms.inBackground),
+      deliverPush: makePushDelivery({
+        run: runOn(database),
+        apns:
+          apnsSetUp === undefined
+            ? undefined
+            : // Called as a plain function, never as a method of another object.
+              makeApnsClient(apnsSetUp, { fetch: (input, init) => fetch(input, init) }),
+        rooms,
+        enqueue: pushWork.enqueue,
+      }).deliver,
       inbox: Inbox.fromDatabase(database),
       search: Search.fromDatabase(database),
       routingNotes: RoutingNotes.fromDatabase(database),
@@ -160,6 +183,7 @@ const makeDatabaseServices = (
         fetch: (input, init) => fetch(input, init),
         rooms,
         work: slackWork,
+        push: pushWork,
         fileStore,
         iconCache: cloudflarePictureCache,
         linkPreviews,
@@ -182,6 +206,9 @@ const servicesWithoutDatabase = {
   messageFiles: MessageFiles.unavailable,
   customEmoji: CustomEmoji.unavailable,
   notificationSettings: NotificationSettings.unavailable,
+  pushDevices: PushDevices.unavailable,
+  push: Push.none,
+  deliverPush: (): Effect.Effect<PushResult> => Effect.succeed({ retryInSeconds: null }),
   inbox: Inbox.unavailable,
   search: Search.unavailable,
   routingNotes: RoutingNotes.unavailable,
@@ -238,6 +265,10 @@ export default class Server extends Cloudflare.Worker<Server>()(
     // same way: the steps of history copies, apart from live messages.
     const slackHistory =
       serverDatabase.kind === "none" ? undefined : yield* connectSlackHistoryQueue;
+    // The push queue (`push/pushQueue.ts`), decided the same way: the jobs
+    // of mobile pushes the writes leave, consumed by this Worker.
+    const pushQueue = serverDatabase.kind === "none" ? undefined : yield* connectPushQueue;
+    const pushWork = pushQueue?.work ?? noPushWork;
     const slackWork: SlackWork =
       slackLive === undefined || slackHistory === undefined
         ? noSlackWork
@@ -272,6 +303,9 @@ export default class Server extends Cloudflare.Worker<Server>()(
       messageFiles,
       customEmoji,
       notificationSettings,
+      pushDevices,
+      push,
+      deliverPush,
       inbox,
       search,
       routingNotes,
@@ -281,7 +315,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
     } =
       serverDatabase.kind === "none"
         ? servicesWithoutDatabase
-        : yield* makeDatabaseServices(serverDatabase, rooms, slackWork, fileStore);
+        : yield* makeDatabaseServices(serverDatabase, rooms, slackWork, fileStore, pushWork);
     if (slackLive !== undefined) {
       yield* consumeSlackLiveQueue(
         slackLive.queue,
@@ -305,6 +339,10 @@ export default class Server extends Cloudflare.Worker<Server>()(
         dmPromotion: slack.takeDmPromotionStep,
         sendDmPromotion: slackHistory.sendDmPromotion,
       });
+    }
+
+    if (pushQueue !== undefined) {
+      yield* consumePushQueue(pushQueue.queue, deliverPush);
     }
 
     // The message files' hourly sweep (`files/fileRemoval.ts`), for exactly
@@ -371,7 +409,13 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(MessageFiles, messageFiles),
         Effect.provideService(FileStore, fileStore),
         Effect.provideService(CustomEmoji, customEmoji),
-        Effect.provideService(NotificationSettings, notificationSettings),
+        // One provide for the account's services: a pipe takes at most 20 steps.
+        Effect.provide(
+          Context.make(NotificationSettings, notificationSettings).pipe(
+            Context.add(PushDevices, pushDevices),
+            Context.add(Push, push),
+          ),
+        ),
         Effect.provideService(Inbox, inbox),
         Effect.provideService(Search, search),
         Effect.provideService(RoutingNotes, routingNotes),

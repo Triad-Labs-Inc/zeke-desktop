@@ -23,6 +23,7 @@ import { pageFontResponse } from "./pageFonts/pageFonts.ts";
 import { pageIconPath, pageIconResponse } from "./pageIcon.ts";
 import { pageStylePath, pageStyleResponse, pageThemeResponse } from "./pages.ts";
 import { pageThemePath } from "./pageTheme.ts";
+import { isPushDevicesPath, routePushDevices } from "./push/pushRoutes.ts";
 import { signInPageResponse } from "./signInPage/signInPage.ts";
 import { handleSlackRequest, isSlackPath } from "./slack/slackRoutes.ts";
 import { tellSessionEnded } from "./tellRooms.ts";
@@ -118,6 +119,13 @@ export const handleRequest = Effect.gen(function* () {
 
   if (isAccountPath(pathname)) {
     const route = routeAccount(request.method, pathname);
+    if (route !== undefined) {
+      return yield* route;
+    }
+  }
+
+  if (isPushDevicesPath(pathname)) {
+    const route = routePushDevices(request.method);
     if (route !== undefined) {
       return yield* route;
     }

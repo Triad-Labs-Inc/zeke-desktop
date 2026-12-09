@@ -23,13 +23,16 @@ Slack webhook — treat external IDs strictly as lookup keys against our own row
 A narrow set of operations act without a session `WorkspaceMember` because they belong to an account
 across workspaces or run in background sweeps/queues:
 
-- **Account-scoped:** `notification_settings`, `link_preview_user_reads`, and removing a user's own
-  unsent uploads for one `installation_id` (`POST /api/me/unsent-uploads/remove`) take only the
-  verified session `userId`.
+- **Account-scoped:** `notification_settings`, `link_preview_user_reads`, `push_devices`
+  (`POST`/`DELETE /api/push/devices`), and removing a user's own unsent uploads for one
+  `installation_id` (`POST /api/me/unsent-uploads/remove`) take only the verified session `userId`.
+  A push token another account registered moves to the registering account, so a phone signed into
+  someone else stops getting the first account's pushes.
 - **Capability-scoped:** Slack OAuth state/finish codes, invite preview/accept codes, and public
   bot-post icon tokens authorize only the single row matched by their unguessable hash/token.
 - **Background queues and sweeps:** Inbound/outbound Slack jobs, history copies, DM discovery/removal,
-  link preview fetches, custom emoji imports, retention sweeps, and file/token revocation sweeps run
+  link preview fetches, custom emoji imports, mobile push jobs (ids only; recipients, settings and
+  devices re-read from Postgres at delivery), retention sweeps, and file/token revocation sweeps run
   strictly on IDs read from our own Postgres rows and re-verify state (connected workspace, active
   link, active DM sync, cutoff clock) inside locked transactions.
 

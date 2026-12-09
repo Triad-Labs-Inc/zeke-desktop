@@ -11,7 +11,8 @@
  *   channel or conversation, which wins over the account's in both
  *   directions; "usual" defers to the account's.
  *
- * The rules themselves are the desktop app's (`notificationRules.ts`).
+ * The rules themselves are in `notificationRules.ts`, shared by the desktop
+ * app's notifications and the server's mobile pushes.
  */
 
 /** The account's "Notify me about": every new message, direct messages and mentions, or nothing. */

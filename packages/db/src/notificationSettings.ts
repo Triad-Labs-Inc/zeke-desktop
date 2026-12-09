@@ -13,9 +13,10 @@ import { activeMember, WorkspaceRoleNotAllowed } from "./workspaces.ts";
 /**
  * Notification settings: the account's (`notification_settings`, one row
  * per person, for every workspace of theirs), and each channel's own
- * (`channel_members.notify`, per person and channel). The server only
- * stores them; what they decide is the desktop app's
- * (`notificationRules.ts`), and sending a message never reads them.
+ * (`channel_members.notify`, per person and channel). What they decide is
+ * `@zeke/shared/notificationRules`, shared by the desktop app and the
+ * server's mobile pushes (`pushDevices.ts` reads them for those, after the
+ * send); sending a message never reads them.
  *
  * The account's settings belong to the signed-in person, not to a
  * workspace, so they take the person's user id from the session, as

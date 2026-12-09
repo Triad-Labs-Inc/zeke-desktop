@@ -44,6 +44,7 @@ import {
 } from "./jsonRoutes.ts";
 import { Messages, moderatorDeleteRefusals } from "./Messages.ts";
 import { readAnswerByPosition, readQueryNames, toMessage } from "./messageWire.ts";
+import { Push } from "./Push.ts";
 import { Rooms } from "./Rooms.ts";
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import {
@@ -478,6 +479,7 @@ const sendMessage = (rawWorkspaceId: string, rawChannelId: string) =>
       fileIds: body.fileIds ?? [],
     });
     yield* tellMessageSent(access, sent);
+    yield* (yield* Push).messageSent(access, sent);
     yield* sendToSlack(sent.slackJobId);
     if (sent.slackJobId !== undefined) {
       // In a channel auto-sync made, this may end its Undo (the tab's `canUndo`).
@@ -604,7 +606,9 @@ const setReaction = (
     }
     const set = yield* (yield* Messages).react(access, { messageId: rawMessageId, emoji, on });
     if (set.change !== null) {
-      yield* tellReactionChanged(access, set.change, { emoji, added: on, message: set.message });
+      const reaction = { emoji, added: on, message: set.message };
+      yield* tellReactionChanged(access, set.change, reaction);
+      yield* (yield* Push).reactionChanged(access, reaction);
     }
     yield* sendToSlack(set.slackJobId);
     return yield* encodeMessageReactionChanged(

@@ -55,6 +55,8 @@ import { Data, Effect, Option, Predicate, type Redacted, Result, Schema } from "
 import type { TimeoutError } from "effect/Cause";
 import { slackLinkPreviewsOf } from "../linkPreviews/slackUnfurls.ts";
 import { type LinkPreviews, pagesToReadOf } from "../LinkPreviews.ts";
+import { messagePushJobOf, reactionPushJobOf } from "../Push.ts";
+import type { PushWork } from "../push/pushJobs.ts";
 import { Rooms } from "../Rooms.ts";
 import {
   tellChannelMessage,
@@ -657,6 +659,11 @@ export interface SlackInboundDeps {
   readonly removeFiles: (objects: ReadonlyArray<FileObjects>) => Effect.Effect<void>;
   /** Reads a message's pages for its link previews (`LinkPreviews.readPages`). */
   readonly linkPreviews: LinkPreviews["Service"];
+  /**
+   * Queues the mobile push jobs of live messages and reactions
+   * (`PushWork.enqueue`); never the history copy's. Never fails.
+   */
+  readonly enqueuePush: PushWork["enqueue"];
 }
 
 /**
@@ -1241,8 +1248,12 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         attempts,
       );
       switch (outcome.kind) {
-        case "sent":
+        case "sent": {
           yield* tellOf(tellChannelMessage(outcome.place, outcome.sent));
+          const pushJob = messagePushJobOf(outcome.place, outcome.sent);
+          if (pushJob !== undefined) {
+            yield* deps.enqueuePush([pushJob]);
+          }
           if (outcome.parentShownChange !== null) {
             // Its parent, a hidden tombstone until this reply, shows again.
             yield* tellOf(tellSlackSyncChanged(outcome.place, outcome.parentShownChange));
@@ -1251,6 +1262,7 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
             yield* deps.enqueueFiles([outcome.sent.message.id]);
           }
           return;
+        }
         case "parent-missing":
           yield* waitForParent(linked, message, threadTs, attempts, origin, parentFetched);
           return;
@@ -1756,13 +1768,14 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         yield* Effect.logInfo("A Slack reaction past Zeke's limit of emoji was not kept.");
       }
       if (outcome.kind === "changed") {
-        yield* tellOf(
-          tellReactionChanged({ ...outcome.place, userId: outcome.reactorUserId }, outcome.change, {
-            emoji,
-            added: outcome.added,
-            message: outcome.message,
-          }),
-        );
+        const place = { ...outcome.place, userId: outcome.reactorUserId };
+        const changed = { emoji, added: outcome.added, message: outcome.message };
+        yield* tellOf(tellReactionChanged(place, outcome.change, changed));
+        // Only the event's own reaction pushes: the others were already on the message.
+        const pushJob = reactionPushJobOf(place, changed);
+        if (pushJob !== undefined) {
+          yield* deps.enqueuePush([pushJob]);
+        }
       } else if (othersChanged !== undefined) {
         // The event's own reaction changed nothing: the apps still read the others.
         yield* tellOf(

@@ -15,6 +15,12 @@ import { fromChannelList } from "../channels/channelLists.ts";
 import { Channels } from "../channels/Channels.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import {
+  type NotificationContent,
+  notificationContent,
+  type NotifyPlace,
+  type NotifyRule,
+} from "@zeke/shared/notificationRules";
+import {
   isNotificationsPaused,
   type NotificationSettingsValues,
 } from "@zeke/shared/notifySettings";
@@ -30,17 +36,13 @@ import {
   badgeText,
   channelsToAsk,
   isNoted,
-  type NotificationContent,
   hasReactorNotified,
   type NotificationTarget,
   type NotifiedReactors,
   nothingInRead,
-  notificationContent,
   type Noted,
   type NotifyFacts,
   notifyDecision,
-  type NotifyPlace,
-  type NotifyRule,
   noPlacesLoads,
   type PlacesLoads,
   placeOfChannel,

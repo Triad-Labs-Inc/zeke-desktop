@@ -8,7 +8,7 @@ import {
 import { localServerOrigin } from "@zeke/shared";
 import { RuntimeContext } from "alchemy";
 import { makeSignature } from "better-auth/crypto";
-import { Effect, Logger, Redacted } from "effect";
+import { Context, Effect, Logger, Redacted } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
@@ -28,6 +28,9 @@ import { Messages } from "../src/Messages.ts";
 import { Inbox } from "../src/Inbox.ts";
 import { Search } from "../src/Search.ts";
 import { NotificationSettings } from "../src/NotificationSettings.ts";
+import { Push } from "../src/Push.ts";
+import type { PushJob, PushWork } from "../src/push/pushJobs.ts";
+import { PushDevices } from "../src/PushDevices.ts";
 import { Rooms } from "../src/Rooms.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import { Slack } from "../src/Slack.ts";
@@ -86,6 +89,8 @@ export interface TestServices {
   readonly fileStore?: FileStore["Service"];
   readonly customEmoji?: CustomEmoji["Service"];
   readonly notificationSettings?: NotificationSettings["Service"];
+  readonly pushDevices?: PushDevices["Service"];
+  readonly push?: Push["Service"];
   readonly inbox?: Inbox["Service"];
   readonly search?: Search["Service"];
   readonly routingNotes?: RoutingNotes["Service"];
@@ -124,9 +129,15 @@ export const makeTestHandler = (
       Effect.provideService(MessageFiles, services.messageFiles ?? MessageFiles.unavailable),
       Effect.provideService(FileStore, services.fileStore ?? FileStore.unavailable),
       Effect.provideService(CustomEmoji, services.customEmoji ?? CustomEmoji.unavailable),
-      Effect.provideService(
-        NotificationSettings,
-        services.notificationSettings ?? NotificationSettings.unavailable,
+      // One provide for the account's services: a pipe takes at most 20 steps.
+      Effect.provide(
+        Context.make(
+          NotificationSettings,
+          services.notificationSettings ?? NotificationSettings.unavailable,
+        ).pipe(
+          Context.add(PushDevices, services.pushDevices ?? PushDevices.unavailable),
+          Context.add(Push, services.push ?? Push.none),
+        ),
       ),
       Effect.provideService(Inbox, services.inbox ?? Inbox.unavailable),
       Effect.provideService(Search, services.search ?? Search.unavailable),
@@ -155,10 +166,20 @@ export const makeTestFetch = (
   return (path: string, init?: RequestInit) => Effect.promise(() => handler(path, init));
 };
 
+/** A push queue that keeps every job sent to it (`jobs`), for a test to hand the consumer. */
+export const makeRecordingPushWork = () => {
+  const jobs: Array<PushJob> = [];
+  const work: PushWork = {
+    enqueue: (sent) => Effect.sync(() => void jobs.push(...sent)),
+  };
+  return { work, jobs };
+};
+
 /**
- * Builds Better Auth, the workspace, member, invite, channel, conversation, message and
- * routing note services and a `fetch` to the Worker over them, all on the
- * test database, with rooms that record what they are told (`roomsTold`).
+ * Builds Better Auth, the workspace, member, invite, channel, conversation, message,
+ * push device and routing note services and a `fetch` to the Worker over
+ * them, all on the test database, with rooms that record what they are
+ * told (`roomsTold`) and a push queue that keeps its jobs (`pushJobs`).
  * `database` is for `@zeke/db/testing`.
  */
 export const makeSignInServer = Effect.gen(function* () {
@@ -175,6 +196,7 @@ export const makeSignInServer = Effect.gen(function* () {
   const recordedRooms = makeRecordingRooms();
   const fileStore = makeMemoryFileStore();
   const fakeEmail = makeFakeEmail();
+  const pushWork = makeRecordingPushWork();
   const services = {
     workspaces: Workspaces.fromDatabase(database, fileStore.store),
     members: Members.fromDatabase(database),
@@ -186,6 +208,8 @@ export const makeSignInServer = Effect.gen(function* () {
     fileStore: fileStore.store,
     customEmoji: CustomEmoji.fromDatabase(database, fileStore.store),
     notificationSettings: NotificationSettings.fromDatabase(database),
+    pushDevices: PushDevices.fromDatabase(database),
+    push: Push.make(pushWork.work, recordedRooms.rooms.inBackground),
     inbox: Inbox.fromDatabase(database),
     search: Search.fromDatabase(database),
     routingNotes: RoutingNotes.fromDatabase(database),
@@ -197,6 +221,8 @@ export const makeSignInServer = Effect.gen(function* () {
     recordedRooms,
     memoryFiles: fileStore,
     fakeEmail,
+    pushWork,
+    pushJobs: pushWork.jobs,
     ...services,
     fetch: makeTestFetch(auth, services),
     handler: makeTestHandler(auth, services),

@@ -26,7 +26,7 @@ import {
   NotificationSettings,
   NotificationSettingsListener,
 } from "../src/main/notificationSettings/NotificationSettings.ts";
-import type { NotificationContent } from "../src/main/notifications/notificationRules.ts";
+import type { NotificationContent } from "@zeke/shared/notificationRules";
 import { Notifications, Notifier } from "../src/main/notifications/Notifications.ts";
 import { CustomEmoji } from "../src/main/customEmoji/CustomEmoji.ts";
 import {

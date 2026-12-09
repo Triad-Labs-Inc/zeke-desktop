@@ -291,6 +291,15 @@ describe("Slack's messages in a linked channel", () => {
           assert.isTrue(rows.every((row) => row.state === "done"));
           assert.isTrue(rows.every((row) => JSON.stringify(row.payload) === "{}"));
           assert.strictEqual(rows.length, 1);
+          // Its mobile push job, ids only, once.
+          assert.deepStrictEqual(team.pushJobs, [
+            {
+              kind: "message",
+              workspaceId: team.workspaceId,
+              channelId: linked.channelId,
+              messageId: saved.id,
+            },
+          ]);
         }),
       ),
     timeout,
@@ -2325,6 +2334,7 @@ describe("live sync's safe side: privacy, order and failures", () => {
               rooms: team.rooms,
               channelMadePrivate: () => Effect.void,
               enqueueFiles: () => Effect.void,
+              enqueuePush: () => Effect.void,
               removeFiles: () => Effect.void,
               linkPreviews: LinkPreviews.none,
             });

@@ -68,6 +68,13 @@
 // the person's `ChannelAccess`; the connected accounts whose tokens read
 // it are chosen from our rows through that file's own active link.
 //
+// A person's push devices (`pushDevices.ts`) are registered and removed
+// with the user id of the session, like the account's notification
+// settings. The push consumer removes a dead token, and reads who a
+// message or a reaction notifies, for nobody, by the ids its own routes
+// queued after a committed write, reading every membership, setting and
+// device again from our rows.
+//
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
 // invites, channels or messages asks: a write inside its transaction,
@@ -87,6 +94,17 @@ export {
   saveNotificationSettings,
   setChannelNotify,
 } from "./notificationSettings.ts";
+export {
+  deletePushDeviceByToken,
+  listPushRecipientsForMessage,
+  listPushRecipientsForReaction,
+  maxPushDevicesPerUser,
+  type PushDeviceTarget,
+  type PushMessage,
+  type PushRecipient,
+  registerPushDevice,
+  unregisterPushDevice,
+} from "./pushDevices.ts";
 export { makeAuthDatabase } from "./authDatabase.ts";
 export {
   addChannelMember,

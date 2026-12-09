@@ -1,3 +1,4 @@
+import type { PushWork } from "../push/pushJobs.ts";
 import type { Database } from "@zeke/db";
 import type { AppBuild } from "@zeke/shared";
 import { Duration, type Effect, type Redacted } from "effect";
@@ -113,6 +114,11 @@ export interface SlackFromDatabaseOptions {
   readonly rooms: Rooms["Service"];
   /** Where stored events go: the live queue (`slack/slackWork.ts`). */
   readonly work: SlackWork;
+  /**
+   * Where live Slack messages and reactions leave their mobile push jobs
+   * (`push/pushJobs.ts`); none when left out.
+   */
+  readonly push?: PushWork;
   readonly peopleRead?: PeopleReadSettings;
   /** The most rows one pass of the authors' rewrite changes (tests make it small). */
   readonly authorsPassRows?: number;

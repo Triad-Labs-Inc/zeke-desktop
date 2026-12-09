@@ -262,6 +262,22 @@ A second OAuth client, in the same Google Cloud project as the local one.
    `so.zeke.mobile`; without it that path is a 404. Any other shape of value
    stops the start.
 
+   Optionally, for the iOS app's push notifications, add all three of:
+   - `APNS_KEY_P8`: an APNs authentication key, made in Apple's developer
+     portal (**Certificates, Identifiers & Profiles** > **Keys**, with
+     **Apple Push Notifications service** enabled): the whole `.p8` file,
+     `-----BEGIN PRIVATE KEY-----` to `-----END PRIVATE KEY-----`. Its line
+     breaks may be pasted as they are or written as `\n`.
+   - `APNS_KEY_ID`: that key's 10-character Key ID.
+   - `APNS_TEAM_ID`: the same Team ID as `APPLE_TEAM_ID`.
+
+   `APNS_BUNDLE_ID` is optional and defaults to `so.zeke.mobile`. With none
+   of the three set, phones still register but no push is sent; setting
+   only some of them, or a malformed one, stops the start without printing
+   the key. One key serves both of Apple's gateways: each device says
+   whether it is a `production` (TestFlight, App Store) or `sandbox`
+   (development) build.
+
 2. A machine identity for GitHub Actions: **Organization** > **Access
    Control** > **Identities** > **Create identity**, name
    `zeke-desktop-github-deploy`. On the identity, remove **Universal Auth**
