@@ -67,3 +67,36 @@ export const codeCheckSentence = (check: Extract<CodeCheck, { ok: false }>): str
       return "That code is from a different sign-in. Start again with Continue with Google.";
   }
 };
+
+/**
+ * The sentence of a failed write about messages (a send, an edit, a
+ * reaction, a mark): the refusals only these routes answer, in their own
+ * words, and every other failure as `failureSentence` says it.
+ */
+export const messageFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind !== "refused") {
+    return failureSentence(failure);
+  }
+  switch (failure.tag) {
+    case "MessageNotFound":
+      return "That message isn't available any more.";
+    case "ReplyNotAllowed":
+      return "This message can't have replies.";
+    case "ChannelArchived":
+      return "This channel is archived, so nothing new can be posted.";
+    case "ConversationPersonGone":
+      return "This person is no longer in the workspace.";
+    case "SlackAccountNeeded":
+      return "Connect your Slack account in Zeke on your computer to write here.";
+    case "SlackTextTooLong":
+      return "This is too long for Slack. Shorten it and try again.";
+    case "TooManyReactions":
+      return "This message has as many different reactions as it can hold.";
+    case "ReactingTooFast":
+      return "You're reacting too fast. Try again in a moment.";
+    case "InvalidWorkspaceRequest":
+      return "Zeke couldn't take that message. Check it and try again.";
+    default:
+      return failureSentence(failure);
+  }
+};

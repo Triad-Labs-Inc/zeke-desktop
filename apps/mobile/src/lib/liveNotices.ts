@@ -28,6 +28,12 @@ export const liveCheckIntervalSeconds = 10 * 60;
 /** `liveTypingExpirySeconds`: how long someone shows as typing without a new notice. */
 export const liveTypingExpirySeconds = 6;
 
+/** `liveStateChangeIntervalSeconds`: the room applies at most one `Viewing` per connection in this time. */
+export const liveStateChangeIntervalSeconds = 2;
+
+/** `liveTypingRepeatSeconds`: while the person types, `typing: true` goes at most this often. */
+export const liveTypingRepeatSeconds = 3;
+
 /** `liveCloseCodes`: the room's close codes; `Live.ts` says what each asks of the app. */
 export const liveCloseCodes = {
   accessEnded: 4001,
@@ -61,6 +67,7 @@ export type LiveNotice =
       readonly sequence: number;
       readonly authorUserId?: string | null;
       readonly inMainList?: boolean;
+      readonly isReply?: boolean;
       readonly mentions?: LiveMentionNotice;
     }
   | {
@@ -83,8 +90,12 @@ export type LiveNotice =
       readonly unreadCount: number;
       readonly mentionCount: number;
     }
-  | { readonly _tag: "ThreadRead"; readonly channelId: string }
-  | { readonly _tag: "ThreadFollow"; readonly channelId: string }
+  | { readonly _tag: "ThreadRead"; readonly channelId: string; readonly parentMessageId: string }
+  | {
+      readonly _tag: "ThreadFollow";
+      readonly channelId: string;
+      readonly parentMessageId: string;
+    }
   | { readonly _tag: "ChannelNotifyChanged"; readonly channelId: string }
   | { readonly _tag: "NotificationSettingsChanged" }
   | { readonly _tag: "InboxChanged" }
@@ -172,6 +183,7 @@ const readChannelMessage = (body: Record<string, unknown>): LiveNotice | undefin
     sequence,
     ...(authorUserId === undefined ? {} : { authorUserId }),
     ...(inMainList === undefined ? {} : { inMainList }),
+    ...(isReply === undefined ? {} : { isReply }),
     ...(mentions === null ? {} : { mentions }),
   };
 };
@@ -227,13 +239,19 @@ const readChannelUnread = (body: Record<string, unknown>): LiveNotice | undefine
   };
 };
 
-/** A notice of a channel's thread (`ThreadRead`, `ThreadFollow`): read for its channel only. */
+/** A notice of one thread (`ThreadRead`, `ThreadFollow`), by its channel and parent. */
 const readThreadNotice = (
   tag: "ThreadRead" | "ThreadFollow",
   body: Record<string, unknown>,
 ): LiveNotice | undefined => {
-  const { channelId, parentMessageId } = body;
-  return isUuid(channelId) && isUuid(parentMessageId) ? { _tag: tag, channelId } : undefined;
+  const { channelId, parentMessageId, lastSeenSequence } = body;
+  if (!isUuid(channelId) || !isUuid(parentMessageId) || !isIntAtLeast(lastSeenSequence, 0)) {
+    return undefined;
+  }
+  if (tag === "ThreadFollow" && typeof body["following"] !== "boolean") {
+    return undefined;
+  }
+  return { _tag: tag, channelId, parentMessageId };
 };
 
 const readTyping = (body: Record<string, unknown>): LiveNotice | undefined => {
@@ -326,3 +344,22 @@ export const readLiveNotice = (text: string): LiveNotice | undefined => {
   }
   return isRecord(body) ? readNotice(body) : undefined;
 };
+
+/**
+ * The messages the phone sends to the room (`LiveClientMessage` in
+ * `Live.ts`): the channel on screen, and typing in a channel or a thread.
+ * Presence (`Active`, `Away`) is not sent: the connection closes in the
+ * background instead.
+ */
+export type LiveClientMessage =
+  | { readonly _tag: "Viewing"; readonly channelId: string | null }
+  | { readonly _tag: "Typing"; readonly channelId: string; readonly typing: boolean }
+  | {
+      readonly _tag: "ThreadTyping";
+      readonly channelId: string;
+      readonly parentMessageId: string;
+      readonly typing: boolean;
+    };
+
+/** A client message as the JSON text the room reads (`writeLiveClientMessage`). */
+export const writeLiveClientMessage = (message: LiveClientMessage) => JSON.stringify(message);

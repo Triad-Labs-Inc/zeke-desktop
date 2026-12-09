@@ -54,6 +54,10 @@ function ThemedStack() {
       >
         <Stack.Screen name="create-workspace" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="channel/[channelId]" options={{ animation: "slide_from_right" }} />
+        <Stack.Screen
+          name="channel/[channelId]/thread/[parentMessageId]"
+          options={{ animation: "slide_from_right" }}
+        />
       </Stack>
       <RouteGuard />
     </>

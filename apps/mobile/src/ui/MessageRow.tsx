@@ -1,0 +1,403 @@
+import { slackNotSentSentence, slackRetryHelps } from "@zeke/shared/slackNotSent";
+import { memo } from "react";
+import { type AccessibilityActionEvent, Pressable, StyleSheet, View } from "react-native";
+import type { QueuedMessage } from "../lib/cacheDb.ts";
+import {
+  authorNameOf,
+  eventText,
+  isDeleted,
+  type MentionNames,
+  reactionAccessibilityLabel,
+  replierNames,
+  replyCountLabel,
+  timeLabel,
+  unsentLabel,
+} from "../lib/messageModel.ts";
+import { relativeTimeLabel } from "../lib/sidebarModel.ts";
+import type { LinkPreview, Message } from "../lib/wire.ts";
+import { openLink } from "../platform/openLink.ts";
+import { useTheme } from "../theme/ThemeProvider.tsx";
+import { AppText } from "./AppText.tsx";
+import { Avatar } from "./Avatar.tsx";
+import { MessageBody } from "./MessageBody.tsx";
+
+const avatarSize = 36;
+const messageAccessibilityActions = [{ name: "longpress", label: "Message actions" }];
+
+/** A day separator, or the clay line above the first unread message. */
+export function StreamDivider({
+  label,
+  unread,
+}: {
+  readonly label: string;
+  readonly unread: boolean;
+}) {
+  const { colors, spacing } = useTheme();
+  const ink = unread ? colors.tertiary : colors.secondary;
+  return (
+    <View
+      accessibilityRole="header"
+      style={[
+        styles.divider,
+        { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, gap: spacing.sm },
+      ]}
+    >
+      <View style={[styles.rule, { backgroundColor: unread ? colors.tertiary : colors.border }]} />
+      <AppText variant="caption" style={{ color: ink }}>
+        {label}
+      </AppText>
+      <View style={[styles.rule, { backgroundColor: unread ? colors.tertiary : colors.border }]} />
+    </View>
+  );
+}
+
+function PreviewCard({ preview }: { readonly preview: LinkPreview }) {
+  const { colors, radii, spacing } = useTheme();
+  if (preview.state === "loading") {
+    return (
+      <View
+        style={[
+          styles.card,
+          {
+            borderColor: colors.border,
+            borderRadius: radii.md,
+            padding: spacing.md,
+            backgroundColor: colors.surface,
+          },
+        ]}
+      >
+        <AppText variant="footnote" color="secondary">
+          Loading preview…
+        </AppText>
+      </View>
+    );
+  }
+  return (
+    <Pressable
+      accessibilityRole="link"
+      onPress={() => openLink(preview.url)}
+      style={[
+        styles.card,
+        {
+          borderColor: colors.border,
+          borderRadius: radii.md,
+          padding: spacing.md,
+          gap: spacing.xs,
+          backgroundColor: colors.surface,
+        },
+      ]}
+    >
+      <AppText variant="caption" color="secondary" numberOfLines={1}>
+        {preview.source === "slack"
+          ? preview.siteName
+            ? `Preview from Slack · ${preview.siteName}`
+            : "Preview from Slack"
+          : (preview.siteName ?? preview.url)}
+      </AppText>
+      {preview.title === undefined ? null : (
+        <AppText variant="callout" numberOfLines={2}>
+          {preview.title}
+        </AppText>
+      )}
+      {preview.description === undefined ? null : (
+        <AppText variant="footnote" color="secondary" numberOfLines={3}>
+          {preview.description}
+        </AppText>
+      )}
+    </Pressable>
+  );
+}
+
+/**
+ * One message of a list: its author and time (unless it continues a run),
+ * its text or the tombstone, its previews, reactions, thread line and
+ * Slack state. A history line is one quiet sentence.
+ */
+export const MessageRow = memo(function MessageRow({
+  message,
+  grouped,
+  names,
+  now,
+  canReact,
+  onLongPress,
+  onOpenThread,
+  onToggleReaction,
+  onRetrySlack,
+}: {
+  readonly message: Message;
+  readonly grouped: boolean;
+  readonly names: MentionNames;
+  readonly now: number;
+  readonly canReact: boolean;
+  readonly onLongPress: (message: Message) => void;
+  /** Opens the message's thread; missing in a thread, where replies have none. */
+  readonly onOpenThread?: (message: Message) => void;
+  readonly onToggleReaction: (message: Message, emoji: string) => void;
+  readonly onRetrySlack: (message: Message) => void;
+}) {
+  const { colors, radii, spacing } = useTheme();
+  const author = authorNameOf(message);
+  if (message.event !== null) {
+    return (
+      <View style={{ paddingHorizontal: spacing.lg, paddingVertical: spacing.xs }}>
+        <AppText variant="footnote" color="secondary" align="center">
+          {eventText(message.event, author)}
+        </AppText>
+      </View>
+    );
+  }
+  const deleted = isDeleted(message);
+  const company = message.slackAuthor?.company ?? null;
+  const reactions = message.reactions ?? [];
+  const thread = message.thread;
+  const fileCount = message.files?.length ?? 0;
+  const createdTime = timeLabel(Date.parse(message.createdAt));
+  const openActions = () => onLongPress(message);
+  const handleAccessibilityAction = (event: AccessibilityActionEvent) => {
+    if (event.nativeEvent.actionName === "longpress") {
+      openActions();
+    }
+  };
+  const headerLabel = [
+    author,
+    ...(message.slackAuthor !== undefined && message.slackAuthor !== null
+      ? [company === null ? "Slack" : `Slack, ${company}`]
+      : []),
+    createdTime,
+  ].join(", ");
+  return (
+    <Pressable
+      accessible={false}
+      onLongPress={openActions}
+      delayLongPress={300}
+      style={({ pressed }) => [
+        styles.row,
+        {
+          paddingHorizontal: spacing.lg,
+          paddingTop: grouped ? 2 : spacing.sm,
+          paddingBottom: 2,
+          gap: spacing.md,
+          backgroundColor: pressed ? colors.hover : "transparent",
+        },
+      ]}
+    >
+      <View style={{ width: avatarSize }} importantForAccessibility="no-hide-descendants">
+        {grouped ? null : <Avatar name={author} size={avatarSize} />}
+      </View>
+      <View style={[styles.content, { gap: spacing.xs }]}>
+        {grouped ? null : (
+          <View
+            accessible
+            accessibilityLabel={headerLabel}
+            accessibilityActions={messageAccessibilityActions}
+            onAccessibilityAction={handleAccessibilityAction}
+            style={[styles.header, { gap: spacing.sm }]}
+          >
+            <AppText variant="callout" numberOfLines={1} style={styles.shrink}>
+              {author}
+            </AppText>
+            {message.slackAuthor === undefined || message.slackAuthor === null ? null : (
+              <AppText variant="caption" color="secondary">
+                {company === null ? "Slack" : `Slack · ${company}`}
+              </AppText>
+            )}
+            <AppText variant="caption" color="secondary">
+              {createdTime}
+            </AppText>
+          </View>
+        )}
+        {message.reply !== null && message.reply.alsoInChannel ? (
+          <AppText variant="footnote" color="secondary" numberOfLines={1}>
+            {message.reply.parentExcerpt === ""
+              ? "Replied to a thread"
+              : `Replied to a thread: ${message.reply.parentExcerpt}${message.reply.parentExcerptCut ? "…" : ""}`}
+          </AppText>
+        ) : null}
+        {deleted ? (
+          <View
+            accessible
+            accessibilityLabel="This message was deleted."
+            accessibilityActions={messageAccessibilityActions}
+            onAccessibilityAction={handleAccessibilityAction}
+          >
+            <AppText color="secondary" style={styles.italic}>
+              This message was deleted.
+            </AppText>
+          </View>
+        ) : message.text === "" ? null : (
+          <MessageBody text={message.text} names={names} onMessageActions={openActions} />
+        )}
+        {!deleted && message.editedAt !== undefined && message.editedAt !== null ? (
+          <AppText variant="caption" color="secondary">
+            (edited)
+          </AppText>
+        ) : null}
+        {fileCount > 0 || (message.filesNotCopied ?? 0) > 0 ? (
+          <AppText variant="footnote" color="secondary">
+            {fileCount > 0
+              ? `${fileCount === 1 ? "1 file" : `${fileCount} files`}: open Zeke on your computer to see ${fileCount === 1 ? "it" : "them"}.`
+              : `${message.filesNotCopied === 1 ? "1 file was" : `${message.filesNotCopied ?? 0} files were`} not carried over.`}
+          </AppText>
+        ) : null}
+        {(message.linkPreviews ?? []).map((preview) => (
+          <PreviewCard key={String(preview.position)} preview={preview} />
+        ))}
+        {reactions.length === 0 ? null : (
+          <View style={[styles.reactions, { gap: spacing.xs }]}>
+            {reactions.map((reaction) => (
+              <Pressable
+                key={reaction.emoji}
+                accessibilityRole="button"
+                accessibilityLabel={reactionAccessibilityLabel(reaction)}
+                accessibilityState={{ selected: reaction.reacted, disabled: !canReact }}
+                disabled={!canReact}
+                onPress={() => onToggleReaction(message, reaction.emoji)}
+                style={[
+                  styles.pill,
+                  {
+                    borderRadius: radii.lg,
+                    borderColor: reaction.reacted ? colors.tertiary : colors.border,
+                    backgroundColor: reaction.reacted ? colors.highlight : colors.surface,
+                    gap: spacing.xs,
+                  },
+                ]}
+              >
+                <AppText variant="footnote">{reaction.emoji}</AppText>
+                <AppText variant="caption" color={reaction.reacted ? "tertiaryInk" : "secondary"}>
+                  {String(reaction.count)}
+                </AppText>
+              </Pressable>
+            ))}
+          </View>
+        )}
+        {thread !== null && onOpenThread !== undefined ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${replyCountLabel(thread.replyCount)}, open thread`}
+            onPress={() => onOpenThread(message)}
+            style={[styles.thread, { gap: spacing.sm, paddingVertical: spacing.xs }]}
+          >
+            <View style={styles.repliers}>
+              {replierNames(thread.recentRepliers ?? []).map((name, index) => (
+                <View key={`${name}-${String(index)}`} style={index === 0 ? null : styles.stacked}>
+                  <Avatar name={name} size={20} shape="circle" />
+                </View>
+              ))}
+            </View>
+            <AppText variant="footnote" color="tertiaryInk" style={styles.bold}>
+              {replyCountLabel(thread.replyCount)}
+            </AppText>
+            <AppText variant="caption" color="secondary">
+              {`Last reply ${relativeTimeLabel(Date.parse(thread.lastReplyAt), now)}`}
+            </AppText>
+          </Pressable>
+        ) : null}
+        {message.slackNotSent === true ? (
+          <View style={[styles.header, { gap: spacing.sm }]}>
+            <AppText variant="footnote" color="problem" style={styles.shrink}>
+              {message.slackPending === true
+                ? "Sending to Slack…"
+                : `Not sent to Slack. ${slackNotSentSentence(message.slackNotSentReason ?? null)}`}
+            </AppText>
+            {message.slackPending !== true &&
+            slackRetryHelps(message.slackNotSentReason ?? null) ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => onRetrySlack(message)}
+                hitSlop={8}
+              >
+                <AppText variant="footnote" color="problem" style={styles.action}>
+                  Try again
+                </AppText>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    </Pressable>
+  );
+});
+
+/** A message written here and not saved yet: "Waiting to send", "Sending…", or "Not sent" with Retry and Discard. */
+export function UnsentRow({
+  entry,
+  names,
+  connected,
+  onRetry,
+  onDiscard,
+}: {
+  readonly entry: QueuedMessage;
+  readonly names: MentionNames;
+  readonly connected: boolean;
+  readonly onRetry: (clientMessageId: string) => void;
+  readonly onDiscard: (clientMessageId: string) => void;
+}) {
+  const { spacing } = useTheme();
+  const failed = entry.status === "failed";
+  return (
+    <View
+      style={[
+        styles.row,
+        { paddingHorizontal: spacing.lg, paddingVertical: spacing.xs, gap: spacing.md },
+      ]}
+    >
+      <View style={{ width: avatarSize }} />
+      <View style={[styles.content, { gap: spacing.xs }]}>
+        <MessageBody text={entry.body} names={names} muted />
+        <View style={[styles.header, { gap: spacing.md }]}>
+          <AppText variant="caption" color={failed ? "problem" : "secondary"} style={styles.shrink}>
+            {failed && entry.error !== null
+              ? `${unsentLabel(entry, connected)}. ${entry.error}`
+              : unsentLabel(entry, connected)}
+          </AppText>
+          {failed ? (
+            <>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => onRetry(entry.clientMessageId)}
+                hitSlop={8}
+              >
+                <AppText variant="caption" color="problem" style={styles.action}>
+                  Retry
+                </AppText>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => onDiscard(entry.clientMessageId)}
+                hitSlop={8}
+              >
+                <AppText variant="caption" color="secondary" style={styles.action}>
+                  Discard
+                </AppText>
+              </Pressable>
+            </>
+          ) : null}
+        </View>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  row: { flexDirection: "row", alignItems: "flex-start" },
+  content: { flex: 1, minWidth: 0 },
+  header: { flexDirection: "row", alignItems: "center", flexWrap: "wrap" },
+  shrink: { flexShrink: 1 },
+  italic: { fontStyle: "italic" },
+  bold: { fontWeight: "600" },
+  action: { fontWeight: "600", textDecorationLine: "underline" },
+  divider: { flexDirection: "row", alignItems: "center" },
+  rule: { flex: 1, height: StyleSheet.hairlineWidth },
+  card: { borderWidth: StyleSheet.hairlineWidth },
+  reactions: { flexDirection: "row", flexWrap: "wrap" },
+  pill: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderWidth: StyleSheet.hairlineWidth * 2,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  thread: { flexDirection: "row", alignItems: "center" },
+  repliers: { flexDirection: "row" },
+  stacked: { marginLeft: -6 },
+});

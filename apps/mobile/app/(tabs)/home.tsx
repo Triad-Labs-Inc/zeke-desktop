@@ -15,6 +15,7 @@ import {
   type SectionKey,
   type ViewOptions,
 } from "../../src/lib/sidebarModel.ts";
+import { ThreadsListView } from "../../src/screens/ThreadsListView.tsx";
 import { useRowActions } from "../../src/screens/useRowActions.ts";
 import { ViewOptionsSheet } from "../../src/screens/ViewOptionsSheet.tsx";
 import { WorkspaceSwitcherSheet } from "../../src/screens/WorkspaceSwitcherSheet.tsx";
@@ -115,12 +116,7 @@ export default function Home() {
       </View>
 
       {tab === "threads" ? (
-        <View style={[styles.empty, { padding: spacing.xl, gap: spacing.sm }]}>
-          <AppText variant="headline">Threads</AppText>
-          <AppText color="secondary" align="center">
-            Threads you start, reply to, or follow are not yet shown here.
-          </AppText>
-        </View>
+        <ThreadsListView />
       ) : (
         <ScrollView
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pullToRefresh} />}

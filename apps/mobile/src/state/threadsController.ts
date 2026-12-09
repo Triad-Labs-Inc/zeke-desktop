@@ -1,0 +1,223 @@
+import { failureSentence } from "../lib/failureCopy.ts";
+import type { LiveNotice } from "../lib/liveNotices.ts";
+import type { LiveStatus } from "../lib/liveRoom.ts";
+import type { FollowedThreadItem, FollowedThreadsCursor } from "../lib/wire.ts";
+import type { ChatServices } from "./chatServices.ts";
+import { coalesced } from "./coalesced.ts";
+import { type WorkspaceBinding, sameBinding } from "./workspaceController.ts";
+
+/**
+ * Home › Threads: the threads the person follows across the workspace,
+ * newest last reply first, all of them or only those with news. Bound
+ * with the workspace (any binding, since the list is the workspace's
+ * own), every answer checked against the generation it started in. It
+ * reads the first page again when a reply arrives, a message changes, or
+ * the person reads or follows a thread on another device, and after a
+ * reconnect.
+ */
+
+export interface ThreadsSnapshot {
+  readonly status: "idle" | "loading" | "ready";
+  readonly threads: ReadonlyArray<FollowedThreadItem>;
+  /** Whether any thread the person follows has news, whatever the filter. */
+  readonly hasUnread: boolean;
+  readonly unreadsOnly: boolean;
+  readonly hasMore: boolean;
+  readonly loadingMore: boolean;
+  readonly connected: boolean;
+  readonly problem: string | null;
+}
+
+const initialSnapshot: ThreadsSnapshot = {
+  status: "idle",
+  threads: [],
+  hasUnread: false,
+  unreadsOnly: false,
+  hasMore: false,
+  loadingMore: false,
+  connected: false,
+  problem: null,
+};
+
+/** Whether a notice can change the list: a reply, a changed message, a thread read or followed. */
+const touchesThreads = (notice: LiveNotice) => {
+  switch (notice["_tag"]) {
+    case "ChannelMessage":
+      // A server before `isReply` says nothing: look again.
+      return notice.isReply !== false;
+    case "MessagesChanged":
+    case "ThreadRead":
+    case "ThreadFollow":
+      return true;
+    default:
+      return false;
+  }
+};
+
+export const createThreadsController = (services: ChatServices) => {
+  const { api, workspace } = services;
+  let snapshot: ThreadsSnapshot = initialSnapshot;
+  let binding: WorkspaceBinding | null = null;
+  let generation = 0;
+  let nextBefore: FollowedThreadsCursor | null = null;
+  let detach: (() => void) | null = null;
+  const listeners = new Set<() => void>();
+
+  const update = (change: Partial<ThreadsSnapshot>) => {
+    snapshot = { ...snapshot, ...change };
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+
+  const current = (started: number) => (started === generation ? binding : null);
+
+  const loadFirst = async () => {
+    const started = generation;
+    const bound = binding;
+    if (bound === null) {
+      return;
+    }
+    const unreadsOnly = snapshot.unreadsOnly;
+    const result = await api.listThreads(bound.token, bound.workspaceId, { unreadsOnly });
+    if (current(started) === null || unreadsOnly !== snapshot.unreadsOnly) {
+      return;
+    }
+    if (!result.ok) {
+      if (result.error.kind === "unauthorized") {
+        services.onSessionEnded(bound.accountId);
+      }
+      update({ status: "ready", problem: failureSentence(result.error) });
+      return;
+    }
+    nextBefore = result.value.nextBefore;
+    update({
+      status: "ready",
+      threads: result.value.threads,
+      hasUnread: result.value.hasUnread,
+      hasMore: result.value.hasMore,
+      problem: null,
+    });
+  };
+
+  let refresh = coalesced(loadFirst);
+
+  const bind = (next: WorkspaceBinding | null) => {
+    if (sameBinding(binding, next)) {
+      return;
+    }
+    generation += 1;
+    refresh = coalesced(loadFirst);
+    const sameWorkspace =
+      binding !== null &&
+      next !== null &&
+      binding.accountId === next.accountId &&
+      binding.workspaceId === next.workspaceId;
+    binding = next;
+    nextBefore = null;
+    if (!sameWorkspace) {
+      update({
+        ...initialSnapshot,
+        unreadsOnly: snapshot.unreadsOnly,
+        connected: snapshot.connected,
+      });
+    } else if (snapshot.loadingMore) {
+      update({ loadingMore: false });
+    }
+    if (next !== null) {
+      update({ status: snapshot.status === "ready" ? "ready" : "loading" });
+      void refresh();
+    }
+  };
+
+  const heard = (notice: LiveNotice) => {
+    if (binding !== null && touchesThreads(notice)) {
+      void refresh();
+    }
+  };
+
+  const liveStatus = (status: LiveStatus) => {
+    const reconnected = status === "connected" && !snapshot.connected;
+    update({ connected: status === "connected" });
+    if (reconnected && binding !== null && snapshot.status === "ready") {
+      void refresh();
+    }
+  };
+
+  return {
+    getSnapshot: () => snapshot,
+
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    start: () => {
+      if (detach === null) {
+        detach = workspace.attach({ bind, heard, liveStatus });
+      }
+    },
+
+    stop: () => {
+      detach?.();
+      detach = null;
+      generation += 1;
+      binding = null;
+    },
+
+    /** Reads the first page again: pull to refresh. */
+    refresh: () => refresh(),
+
+    /** Shows all followed threads, or only those with news. */
+    setUnreadsOnly: (unreadsOnly: boolean) => {
+      if (unreadsOnly === snapshot.unreadsOnly) {
+        return;
+      }
+      update({ unreadsOnly, threads: [], hasMore: false, loadingMore: false, status: "loading" });
+      nextBefore = null;
+      void refresh();
+    },
+
+    /** Reads the next page, from where the last one ended. */
+    loadMore: async () => {
+      const started = generation;
+      const bound = binding;
+      const before = nextBefore;
+      if (bound === null || before === null || snapshot.loadingMore) {
+        return;
+      }
+      const unreadsOnly = snapshot.unreadsOnly;
+      update({ loadingMore: true });
+      const result = await api.listThreads(bound.token, bound.workspaceId, { unreadsOnly, before });
+      if (current(started) === null || unreadsOnly !== snapshot.unreadsOnly) {
+        return;
+      }
+      if (!result.ok) {
+        update({ loadingMore: false, problem: failureSentence(result.error) });
+        return;
+      }
+      nextBefore = result.value.nextBefore;
+      const known = new Set(snapshot.threads.map(({ parentMessageId }) => parentMessageId));
+      update({
+        loadingMore: false,
+        threads: [
+          ...snapshot.threads,
+          ...result.value.threads.filter(({ parentMessageId }) => !known.has(parentMessageId)),
+        ],
+        hasMore: result.value.hasMore,
+        hasUnread: result.value.hasUnread,
+      });
+    },
+
+    /** The person opened a thread: its dot goes at once; the server's `ThreadRead` follows. */
+    markOpened: (parentMessageId: string) => {
+      update({
+        threads: snapshot.threads.map((thread) =>
+          thread.parentMessageId === parentMessageId ? { ...thread, hasNew: false } : thread,
+        ),
+      });
+    },
+  };
+};

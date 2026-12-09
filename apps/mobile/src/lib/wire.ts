@@ -5,7 +5,7 @@ import { uuidPattern } from "@zeke/shared/uuids";
  * The server answers the app reads, as plain types with hand-written
  * checks. The server writes them from the Effect Schemas in `@zeke/shared`
  * (`CurrentUser.ts`, `Workspaces.ts`, `Invites.ts`, `Channels.ts`,
- * `Conversations.ts`, `Messages.ts`, `WorkspaceMembers.ts`), which the app
+ * `Conversations.ts`, `Messages.ts`, `Threads.ts`, `WorkspaceMembers.ts`), which the app
  * does not bundle: React Native screens stay free of Effect.
  * `test/wire.test.ts` checks these types against the Schemas' encoded
  * types, so a change on either side fails `pnpm typecheck`.
@@ -193,6 +193,8 @@ export interface Channel {
   readonly name: string;
   readonly visibility: "public" | "private";
   readonly isGeneral: boolean;
+  /** Whether the person is in it, not only able to see it. Missing (a row cached before it was kept) reads as in it. */
+  readonly isInChannel?: boolean;
   readonly memberCount: number;
   readonly isFavorite?: boolean;
   readonly slack?: ChannelSlackLink | null;
@@ -211,6 +213,8 @@ export interface ConversationSlackPerson {
   readonly name: string;
   readonly external: boolean;
   readonly company: string | null;
+  /** A deactivated or forgotten Slack account: kept for names, never offered by the `@` picker. */
+  readonly inactive?: true;
 }
 
 export interface ConversationSlack {
@@ -386,8 +390,12 @@ export const readChannel = (body: unknown): Channel | undefined => {
   if (!isRecord(body) || body["_tag"] !== "Channel") {
     return undefined;
   }
-  const { id, name, visibility, isGeneral, memberCount, isFavorite, description } = body;
+  const { id, name, visibility, isGeneral, isInChannel, memberCount, isFavorite, description } =
+    body;
   if (!isUuid(id) || typeof name !== "string" || typeof isGeneral !== "boolean") {
+    return undefined;
+  }
+  if (!isAbsentOr(isInChannel, isBoolean)) {
     return undefined;
   }
   if (visibility !== "public" && visibility !== "private") {
@@ -412,6 +420,7 @@ export const readChannel = (body: unknown): Channel | undefined => {
     name,
     visibility,
     isGeneral,
+    ...(isInChannel === undefined ? {} : { isInChannel }),
     memberCount,
     ...(isFavorite === undefined ? {} : { isFavorite }),
     ...(slack === undefined ? {} : { slack }),
@@ -434,11 +443,16 @@ const readConversationSlackPerson = (value: unknown): ConversationSlackPerson | 
   if (!isRecord(value)) {
     return undefined;
   }
-  const { id, name, external, company } = value;
+  const { id, name, external, company, inactive } = value;
   if (typeof id !== "string" || typeof name !== "string" || typeof external !== "boolean") {
     return undefined;
   }
-  return isStringOrNull(company) ? { id, name, external, company } : undefined;
+  if (!isStringOrNull(company) || (inactive !== undefined && inactive !== true)) {
+    return undefined;
+  }
+  return inactive === true
+    ? { id, name, external, company, inactive }
+    : { id, name, external, company };
 };
 
 const readConversationSlack = (value: unknown): ConversationSlack | null | undefined => {
@@ -667,3 +681,962 @@ export const readTagOnly =
   <Tag extends string>(tag: Tag) =>
   (body: unknown): TagOnly<Tag> | undefined =>
     isRecord(body) && body["_tag"] === tag ? { _tag: tag } : undefined;
+
+/*
+ * Messages and threads (`Messages.ts`, `Threads.ts`, `LinkPreviews.ts`)
+ * and a channel's people (`Channels.ts`). As above, each type names only
+ * the fields the app reads, and a field the server may leave out stays
+ * optional. Messages are always asked for by position (`positions=1`), so
+ * every message the app reads carries its `position`.
+ */
+
+export interface MessageAuthor {
+  readonly _tag: "Person";
+  readonly userId: string;
+  readonly name: string;
+  readonly image: string | null;
+}
+
+/** The author of a message from Slack who is matched to no member. */
+export interface SlackAuthor {
+  readonly slackPersonId: string;
+  readonly name: string;
+  readonly kind: "person" | "app";
+  readonly company: string | null;
+  readonly hasPicture: boolean;
+}
+
+/** One of a thread's recent repliers; `slack:<id>` for someone only in Slack. */
+export interface ThreadReplier {
+  readonly userId: string;
+  readonly name: string | null;
+}
+
+/** A thread's state on its parent; the last three are missing from a server before them. */
+export interface ThreadSummary {
+  readonly replyCount: number;
+  readonly lastReplyAt: string;
+  readonly lastReplySequence: number;
+  readonly recentRepliers?: ReadonlyArray<ThreadReplier>;
+  readonly following?: boolean;
+  readonly lastSeenSequence?: number;
+}
+
+export interface MessageReply {
+  readonly parentMessageId: string;
+  readonly parentSequence: number;
+  readonly parentExcerpt: string;
+  readonly parentExcerptCut: boolean;
+  readonly alsoInChannel: boolean;
+  readonly thread: ThreadSummary;
+}
+
+export interface MessageMentionPerson {
+  readonly userId: string;
+  readonly name: string;
+  /** Someone only in Slack, by their Slack person's id. */
+  readonly slack?: true;
+}
+
+export interface MessageMentions {
+  readonly people: ReadonlyArray<MessageMentionPerson>;
+  readonly channel: boolean;
+  readonly here: boolean;
+}
+
+export interface MessageReaction {
+  readonly emoji: string;
+  readonly count: number;
+  readonly reacted: boolean;
+  readonly people: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
+}
+
+/** A history line: people added to a conversation, or a channel linked to Slack. */
+export type MessageEvent =
+  | {
+      readonly _tag: "PeopleAdded";
+      readonly people: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
+      readonly sharedHistory: boolean;
+    }
+  | { readonly _tag: "SlackLinked"; readonly slackChannelName: string; readonly automatic?: true };
+
+export interface LinkPreview {
+  readonly position: number;
+  readonly url: string;
+  readonly state: "loading" | "ready";
+  readonly source: "page" | "slack";
+  readonly siteName?: string;
+  readonly title?: string;
+  readonly description?: string;
+}
+
+export interface Message {
+  readonly _tag: "Message";
+  readonly id: string;
+  readonly channelId: string;
+  readonly sequence: number;
+  /** Its place by time; every answer the app asks for carries it. */
+  readonly position?: number;
+  readonly clientMessageId: string;
+  readonly author: MessageAuthor | null;
+  readonly text: string;
+  readonly createdAt: string;
+  readonly event: MessageEvent | null;
+  readonly thread: ThreadSummary | null;
+  readonly reply: MessageReply | null;
+  readonly mentions?: MessageMentions | null;
+  readonly mentionsReader?: boolean;
+  readonly editedAt?: string | null;
+  readonly change?: number | null;
+  readonly deletedAt?: string | null;
+  readonly reactions?: ReadonlyArray<MessageReaction>;
+  readonly files?: ReadonlyArray<{ readonly name: string }>;
+  readonly filesNotCopied?: number;
+  readonly slackAuthor?: SlackAuthor | null;
+  readonly fromSlack?: boolean;
+  readonly slackNotSent?: boolean;
+  readonly slackNotSentReason?: string;
+  readonly slackPending?: boolean;
+  readonly linkPreviews?: ReadonlyArray<LinkPreview>;
+}
+
+export interface MessagePage {
+  readonly _tag: "MessagePage";
+  readonly messages: ReadonlyArray<Message>;
+  readonly latestSequence: number;
+  readonly latestChange?: number;
+  readonly latestPosition?: number;
+  readonly hasMore: boolean;
+}
+
+export interface ThreadPage {
+  readonly _tag: "ThreadPage";
+  readonly parent: Message;
+  readonly replies: ReadonlyArray<Message>;
+  readonly latestSequence: number;
+  readonly latestChange?: number;
+  readonly hasMore: boolean;
+}
+
+export interface MessageChanges {
+  readonly _tag: "MessageChanges";
+  readonly messages: ReadonlyArray<Message>;
+  readonly latestChange: number;
+  readonly hasMore: boolean;
+}
+
+export interface MessageSent {
+  readonly _tag: "MessageSent";
+  readonly message: Message;
+  readonly latestSequence: number;
+}
+
+/** The answer to an edit, a reaction, or a change of link previews: the message now. */
+export interface MessageAnswer<Tag extends "MessageEdited" | "MessageReactionChanged"> {
+  readonly _tag: Tag;
+  readonly message: Message;
+}
+
+export interface MessageDeleted {
+  readonly _tag: "MessageDeleted";
+  readonly messages: ReadonlyArray<Message>;
+  readonly change: number;
+}
+
+export interface SlackSyncRetried {
+  readonly _tag: "SlackSyncRetried";
+  readonly queued: number;
+}
+
+export interface ChannelReadPosition {
+  readonly _tag: "ChannelReadPosition";
+  readonly channelId: string;
+  readonly lastReadSequence: number;
+}
+
+export interface ChannelUnreadPosition {
+  readonly _tag: "ChannelUnreadPosition";
+  readonly channelId: string;
+  readonly markId: string;
+  readonly lastReadSequence: number;
+  readonly latestSequence: number;
+  readonly unreadCount: number;
+  readonly mentionCount: number;
+}
+
+export interface ThreadReadPosition {
+  readonly _tag: "ThreadReadPosition";
+  readonly channelId: string;
+  readonly parentMessageId: string;
+  readonly lastSeenSequence: number;
+}
+
+export interface ThreadFollowState {
+  readonly _tag: "ThreadFollowState";
+  readonly channelId: string;
+  readonly parentMessageId: string;
+  readonly following: boolean;
+  readonly lastSeenSequence: number;
+}
+
+export interface FollowedThreadLatestReply {
+  readonly messageId: string;
+  readonly sequence: number;
+  readonly author: MessageAuthor | null;
+  readonly slackAuthor: SlackAuthor | null;
+  readonly excerpt: string;
+  readonly excerptCut: boolean;
+  readonly createdAt: string;
+  readonly fileCount: number;
+}
+
+/** One thread the person follows, with where it is, for Home › Threads. */
+export interface FollowedThreadItem {
+  readonly channelId: string;
+  readonly channelKind: "channel" | "conversation";
+  readonly channelName: string | null;
+  readonly channelVisibility: "public" | "private";
+  readonly people: ReadonlyArray<ConversationPerson>;
+  readonly slackPeople: ReadonlyArray<ConversationSlackPerson>;
+  readonly parentMessageId: string;
+  readonly parentSequence: number;
+  readonly parentAuthor: MessageAuthor | null;
+  readonly parentSlackAuthor: SlackAuthor | null;
+  readonly parentExcerpt: string;
+  readonly parentExcerptCut: boolean;
+  readonly parentCreatedAt: string;
+  readonly parentFileCount: number;
+  readonly replyCount: number;
+  readonly lastReplyAt: string;
+  readonly lastReplySequence: number;
+  readonly lastSeenSequence: number;
+  readonly recentRepliers: ReadonlyArray<ThreadReplier>;
+  readonly latestReply: FollowedThreadLatestReply | null;
+  readonly following: boolean;
+  readonly hasNew: boolean;
+}
+
+export interface FollowedThreadsCursor {
+  readonly lastReplyAt: string;
+  readonly parentMessageId: string;
+}
+
+export interface FollowedThreadList {
+  readonly _tag: "FollowedThreadList";
+  readonly threads: ReadonlyArray<FollowedThreadItem>;
+  readonly hasMore: boolean;
+  readonly hasUnread: boolean;
+  readonly nextBefore: FollowedThreadsCursor | null;
+}
+
+export interface ChannelMember {
+  readonly _tag: "ChannelMember";
+  readonly userId: string;
+  readonly name: string;
+  readonly image: string | null;
+  readonly role: WorkspaceRole;
+}
+
+/** Someone only in Slack whom a Slack-linked channel's messages may mention. */
+export interface ChannelSlackPerson extends ConversationSlackPerson {
+  readonly inChannel: boolean;
+}
+
+export interface ChannelMemberList {
+  readonly _tag: "ChannelMemberList";
+  readonly members: ReadonlyArray<ChannelMember>;
+  readonly slackPeople?: ReadonlyArray<ChannelSlackPerson>;
+  /** More Slack-only people than the list holds: search them as the person types. */
+  readonly slackPeopleHasMore?: true;
+}
+
+export interface ChannelSlackPeopleList {
+  readonly _tag: "ChannelSlackPeopleList";
+  readonly slackPeople: ReadonlyArray<ChannelSlackPerson>;
+}
+
+export interface PublicChannelList {
+  readonly _tag: "PublicChannelList";
+  readonly channels: ReadonlyArray<Channel>;
+}
+
+const isPositive = (value: unknown): value is number => isIntAtLeast(value, 1);
+
+const isCountFrom0 = (value: unknown): value is number => isIntAtLeast(value, 0);
+
+const isStringValue = (value: unknown): value is string => typeof value === "string";
+
+const readMessageAuthor = (value: unknown): MessageAuthor | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value) || value["_tag"] !== "Person") {
+    return undefined;
+  }
+  const { userId, name, image } = value;
+  return typeof userId === "string" && typeof name === "string" && isStringOrNull(image)
+    ? { _tag: "Person", userId, name, image }
+    : undefined;
+};
+
+const readSlackAuthor = (value: unknown): SlackAuthor | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { slackPersonId, name, kind, company, hasPicture } = value;
+  if (typeof slackPersonId !== "string" || typeof name !== "string") {
+    return undefined;
+  }
+  if ((kind !== "person" && kind !== "app") || !isStringOrNull(company)) {
+    return undefined;
+  }
+  return typeof hasPicture === "boolean"
+    ? { slackPersonId, name, kind, company, hasPicture }
+    : undefined;
+};
+
+const readReplier = (value: unknown): ThreadReplier | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { userId, name, hasPicture } = value;
+  if (typeof userId !== "string" || !isStringOrNull(name) || !isAbsentOr(hasPicture, isBoolean)) {
+    return undefined;
+  }
+  return { userId, name };
+};
+
+/** `maxRecentRepliers` in `threadSummaries.ts`. */
+const maxRepliers = 3;
+
+const readRepliers = (value: unknown): Array<ThreadReplier> | undefined => {
+  const repliers = readEach(value, readReplier);
+  return repliers !== undefined && repliers.length <= maxRepliers ? repliers : undefined;
+};
+
+const readThreadSummary = (value: unknown): ThreadSummary | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { replyCount, lastReplyAt, lastReplySequence, following, lastSeenSequence } = value;
+  if (!isPositive(replyCount) || !isDateTimeText(lastReplyAt) || !isPositive(lastReplySequence)) {
+    return undefined;
+  }
+  if (!isAbsentOr(following, isBoolean) || !isAbsentOr(lastSeenSequence, isCountFrom0)) {
+    return undefined;
+  }
+  const repliers =
+    value["recentRepliers"] === undefined ? undefined : readRepliers(value["recentRepliers"]);
+  if (value["recentRepliers"] !== undefined && repliers === undefined) {
+    return undefined;
+  }
+  return {
+    replyCount,
+    lastReplyAt,
+    lastReplySequence,
+    ...(repliers === undefined ? {} : { recentRepliers: repliers }),
+    ...(following === undefined ? {} : { following }),
+    ...(lastSeenSequence === undefined ? {} : { lastSeenSequence }),
+  };
+};
+
+const readReply = (value: unknown): MessageReply | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { parentMessageId, parentSequence, parentPosition, parentExcerpt } = value;
+  const { parentExcerptCut, alsoInChannel } = value;
+  if (!isUuid(parentMessageId) || !isPositive(parentSequence)) {
+    return undefined;
+  }
+  if (!isAbsentOr(parentPosition, isPositive) || typeof parentExcerpt !== "string") {
+    return undefined;
+  }
+  if (typeof parentExcerptCut !== "boolean" || typeof alsoInChannel !== "boolean") {
+    return undefined;
+  }
+  const thread = readThreadSummary(value["thread"]);
+  if (thread === undefined || thread === null) {
+    return undefined;
+  }
+  return {
+    parentMessageId,
+    parentSequence,
+    parentExcerpt,
+    parentExcerptCut,
+    alsoInChannel,
+    thread,
+  };
+};
+
+const readNamedPerson = (
+  value: unknown,
+): { readonly userId: string; readonly name: string } | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { userId, name } = value;
+  return typeof userId === "string" && typeof name === "string" ? { userId, name } : undefined;
+};
+
+const readMentionPerson = (value: unknown): MessageMentionPerson | undefined => {
+  const person = readNamedPerson(value);
+  if (person === undefined || !isRecord(value)) {
+    return undefined;
+  }
+  const { slack } = value;
+  if (slack === undefined) {
+    return person;
+  }
+  return slack === true ? { ...person, slack } : undefined;
+};
+
+const readMentions = (value: unknown): MessageMentions | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const people = readEach(value["people"], readMentionPerson);
+  const { channel, here } = value;
+  return people !== undefined && typeof channel === "boolean" && typeof here === "boolean"
+    ? { people, channel, here }
+    : undefined;
+};
+
+const readReaction = (value: unknown): MessageReaction | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { emoji, count, reacted } = value;
+  const people = readEach(value["people"], readNamedPerson);
+  // `ShownEmoji`: only its shape, so an emoji newer than this phone still reads.
+  if (typeof emoji !== "string" || emoji.length === 0 || emoji.length > 64) {
+    return undefined;
+  }
+  return isCountFrom0(count) && typeof reacted === "boolean" && people !== undefined
+    ? { emoji, count, reacted, people }
+    : undefined;
+};
+
+const readEvent = (value: unknown): MessageEvent | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  if (value["_tag"] === "PeopleAdded") {
+    const people = readEach(value["people"], readNamedPerson);
+    const { sharedHistory } = value;
+    return people !== undefined && typeof sharedHistory === "boolean"
+      ? { _tag: "PeopleAdded", people, sharedHistory }
+      : undefined;
+  }
+  if (value["_tag"] === "SlackLinked") {
+    const { slackChannelName, automatic } = value;
+    if (typeof slackChannelName !== "string" || (automatic !== undefined && automatic !== true)) {
+      return undefined;
+    }
+    return automatic === true
+      ? { _tag: "SlackLinked", slackChannelName, automatic }
+      : { _tag: "SlackLinked", slackChannelName };
+  }
+  return undefined;
+};
+
+const readLinkPreview = (value: unknown): LinkPreview | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { position, url, state, source, siteName, title, description, hasImage, hasIcon } = value;
+  if (!isCountFrom0(position) || typeof url !== "string") {
+    return undefined;
+  }
+  if ((state !== "loading" && state !== "ready") || (source !== "page" && source !== "slack")) {
+    return undefined;
+  }
+  if (typeof hasImage !== "boolean" || typeof hasIcon !== "boolean") {
+    return undefined;
+  }
+  if (
+    !isAbsentOr(siteName, isStringValue) ||
+    !isAbsentOr(title, isStringValue) ||
+    !isAbsentOr(description, isStringValue)
+  ) {
+    return undefined;
+  }
+  return {
+    position,
+    url,
+    state,
+    source,
+    ...(siteName === undefined ? {} : { siteName }),
+    ...(title === undefined ? {} : { title }),
+    ...(description === undefined ? {} : { description }),
+  };
+};
+
+const readFileName = (value: unknown): { readonly name: string } | undefined =>
+  isRecord(value) && typeof value["name"] === "string" ? { name: value["name"] } : undefined;
+
+/** An optional field read by `read`: absent, or the value `read` gives; `false` when it cannot be read. */
+const optionalField = <A>(value: unknown, read: (item: unknown) => A | undefined) => {
+  if (value === undefined) {
+    return { present: false as const };
+  }
+  const found = read(value);
+  return found === undefined ? false : { present: true as const, value: found };
+};
+
+const isDateTimeOrNull = (value: unknown): value is string | null =>
+  value === null || isDateTimeText(value);
+
+const isPositiveOrNull = (value: unknown): value is number | null =>
+  value === null || isPositive(value);
+
+/** The optional flags and short fields of a message, checked and copied when present. */
+const messageExtras = (body: Record<string, unknown>) => {
+  const checks: ReadonlyArray<readonly [string, (value: unknown) => boolean]> = [
+    ["mentionsReader", isBoolean],
+    ["editedAt", isDateTimeOrNull],
+    ["change", isPositiveOrNull],
+    ["deletedAt", isDateTimeOrNull],
+    ["filesNotCopied", isCountFrom0],
+    ["fromSlack", isBoolean],
+    ["slackNotSent", isBoolean],
+    ["slackNotSentReason", isStringValue],
+    ["slackPending", isBoolean],
+  ];
+  const extras: Record<string, unknown> = {};
+  for (const [key, check] of checks) {
+    const value = body[key];
+    if (value === undefined) {
+      continue;
+    }
+    if (!check(value)) {
+      return undefined;
+    }
+    extras[key] = value;
+  }
+  return extras;
+};
+
+export const readMessage = (body: unknown): Message | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "Message") {
+    return undefined;
+  }
+  const { id, channelId, sequence, position, clientMessageId, text, createdAt } = body;
+  if (!isUuid(id) || !isUuid(channelId) || !isPositive(sequence) || !isUuid(clientMessageId)) {
+    return undefined;
+  }
+  if (!isAbsentOr(position, isPositive) || typeof text !== "string") {
+    return undefined;
+  }
+  if (!isDateTimeText(createdAt)) {
+    return undefined;
+  }
+  const author = readMessageAuthor(body["author"]);
+  const event = readEvent(body["event"]);
+  const thread = readThreadSummary(body["thread"]);
+  const reply = readReply(body["reply"]);
+  const extras = messageExtras(body);
+  const mentions = optionalField(body["mentions"], readMentions);
+  const reactions = optionalField(body["reactions"], (value) => readEach(value, readReaction));
+  const files = optionalField(body["files"], (value) => readEach(value, readFileName));
+  const slackAuthor = optionalField(body["slackAuthor"], readSlackAuthor);
+  const previews = optionalField(body["linkPreviews"], (value) => readEach(value, readLinkPreview));
+  if (
+    author === undefined ||
+    event === undefined ||
+    thread === undefined ||
+    reply === undefined ||
+    extras === undefined ||
+    mentions === false ||
+    reactions === false ||
+    files === false ||
+    slackAuthor === false ||
+    previews === false
+  ) {
+    return undefined;
+  }
+  return {
+    _tag: "Message",
+    id,
+    channelId,
+    sequence,
+    ...(position === undefined ? {} : { position }),
+    clientMessageId,
+    author,
+    text,
+    createdAt,
+    event,
+    thread,
+    reply,
+    ...(mentions.present ? { mentions: mentions.value } : {}),
+    ...(reactions.present ? { reactions: reactions.value } : {}),
+    ...(files.present ? { files: files.value } : {}),
+    ...(slackAuthor.present ? { slackAuthor: slackAuthor.value } : {}),
+    ...(previews.present ? { linkPreviews: previews.value } : {}),
+    ...extras,
+  };
+};
+
+const readMessages = (value: unknown) => readEach(value, readMessage);
+
+export const readMessagePage = (body: unknown): MessagePage | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "MessagePage") {
+    return undefined;
+  }
+  const messages = readMessages(body["messages"]);
+  const { latestSequence, latestChange, latestPosition, hasMore } = body;
+  if (messages === undefined || !isCountFrom0(latestSequence) || typeof hasMore !== "boolean") {
+    return undefined;
+  }
+  if (!isAbsentOr(latestChange, isCountFrom0) || !isAbsentOr(latestPosition, isCountFrom0)) {
+    return undefined;
+  }
+  return {
+    _tag: "MessagePage",
+    messages,
+    latestSequence,
+    ...(latestChange === undefined ? {} : { latestChange }),
+    ...(latestPosition === undefined ? {} : { latestPosition }),
+    hasMore,
+  };
+};
+
+export const readThreadPage = (body: unknown): ThreadPage | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "ThreadPage") {
+    return undefined;
+  }
+  const parent = readMessage(body["parent"]);
+  const replies = readMessages(body["replies"]);
+  const { latestSequence, latestChange, latestPosition, hasMore } = body;
+  if (parent === undefined || replies === undefined || !isPositive(latestSequence)) {
+    return undefined;
+  }
+  if (!isAbsentOr(latestChange, isCountFrom0) || !isAbsentOr(latestPosition, isCountFrom0)) {
+    return undefined;
+  }
+  return typeof hasMore === "boolean"
+    ? {
+        _tag: "ThreadPage",
+        parent,
+        replies,
+        latestSequence,
+        ...(latestChange === undefined ? {} : { latestChange }),
+        hasMore,
+      }
+    : undefined;
+};
+
+export const readMessageChanges = (body: unknown): MessageChanges | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "MessageChanges") {
+    return undefined;
+  }
+  const messages = readMessages(body["messages"]);
+  const { latestChange, hasMore } = body;
+  return messages !== undefined && isCountFrom0(latestChange) && typeof hasMore === "boolean"
+    ? { _tag: "MessageChanges", messages, latestChange, hasMore }
+    : undefined;
+};
+
+export const readMessageSent = (body: unknown): MessageSent | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "MessageSent") {
+    return undefined;
+  }
+  const message = readMessage(body["message"]);
+  const { latestSequence, latestPosition } = body;
+  if (message === undefined || !isCountFrom0(latestSequence)) {
+    return undefined;
+  }
+  return isAbsentOr(latestPosition, isCountFrom0)
+    ? { _tag: "MessageSent", message, latestSequence }
+    : undefined;
+};
+
+/** A reader for an answer that is a tag and one message. */
+export const readMessageAnswer =
+  <Tag extends "MessageEdited" | "MessageReactionChanged">(tag: Tag) =>
+  (body: unknown): MessageAnswer<Tag> | undefined => {
+    if (!isRecord(body) || body["_tag"] !== tag) {
+      return undefined;
+    }
+    const message = readMessage(body["message"]);
+    return message === undefined ? undefined : { _tag: tag, message };
+  };
+
+export const readMessageDeleted = (body: unknown): MessageDeleted | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "MessageDeleted") {
+    return undefined;
+  }
+  const messages = readMessages(body["messages"]);
+  const { change } = body;
+  return messages !== undefined && isPositive(change)
+    ? { _tag: "MessageDeleted", messages, change }
+    : undefined;
+};
+
+export const readSlackSyncRetried = (body: unknown): SlackSyncRetried | undefined =>
+  isRecord(body) && body["_tag"] === "SlackSyncRetried" && isCountFrom0(body["queued"])
+    ? { _tag: "SlackSyncRetried", queued: body["queued"] }
+    : undefined;
+
+export const readChannelReadPosition = (body: unknown): ChannelReadPosition | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "ChannelReadPosition") {
+    return undefined;
+  }
+  const { channelId, lastReadSequence } = body;
+  return isUuid(channelId) && isCountFrom0(lastReadSequence)
+    ? { _tag: "ChannelReadPosition", channelId, lastReadSequence }
+    : undefined;
+};
+
+export const readChannelUnreadPosition = (body: unknown): ChannelUnreadPosition | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "ChannelUnreadPosition") {
+    return undefined;
+  }
+  const { channelId, markId, lastReadSequence, latestSequence, unreadCount, mentionCount } = body;
+  if (!isUuid(channelId) || !isUuid(markId)) {
+    return undefined;
+  }
+  if (!isCountFrom0(lastReadSequence) || !isCountFrom0(latestSequence)) {
+    return undefined;
+  }
+  return isCount(unreadCount) && isCount(mentionCount)
+    ? {
+        _tag: "ChannelUnreadPosition",
+        channelId,
+        markId,
+        lastReadSequence,
+        latestSequence,
+        unreadCount,
+        mentionCount,
+      }
+    : undefined;
+};
+
+export const readThreadReadPosition = (body: unknown): ThreadReadPosition | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "ThreadReadPosition") {
+    return undefined;
+  }
+  const { channelId, parentMessageId, lastSeenSequence } = body;
+  return isUuid(channelId) && isUuid(parentMessageId) && isCountFrom0(lastSeenSequence)
+    ? { _tag: "ThreadReadPosition", channelId, parentMessageId, lastSeenSequence }
+    : undefined;
+};
+
+export const readThreadFollowState = (body: unknown): ThreadFollowState | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "ThreadFollowState") {
+    return undefined;
+  }
+  const { channelId, parentMessageId, following, lastSeenSequence } = body;
+  if (!isUuid(channelId) || !isUuid(parentMessageId)) {
+    return undefined;
+  }
+  return typeof following === "boolean" && isCountFrom0(lastSeenSequence)
+    ? { _tag: "ThreadFollowState", channelId, parentMessageId, following, lastSeenSequence }
+    : undefined;
+};
+
+const readLatestReply = (value: unknown): FollowedThreadLatestReply | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { messageId, sequence, excerpt, excerptCut, createdAt, fileCount } = value;
+  const author = readMessageAuthor(value["author"]);
+  const slackAuthor = readSlackAuthor(value["slackAuthor"]);
+  if (!isUuid(messageId) || !isPositive(sequence) || author === undefined) {
+    return undefined;
+  }
+  if (slackAuthor === undefined || typeof excerpt !== "string") {
+    return undefined;
+  }
+  if (typeof excerptCut !== "boolean" || !isDateTimeText(createdAt) || !isCountFrom0(fileCount)) {
+    return undefined;
+  }
+  return { messageId, sequence, author, slackAuthor, excerpt, excerptCut, createdAt, fileCount };
+};
+
+/** The place fields of a followed thread (`placeFields` in `Threads.ts`). */
+const readThreadPlace = (
+  value: Record<string, unknown>,
+):
+  | Pick<
+      FollowedThreadItem,
+      "channelId" | "channelKind" | "channelName" | "channelVisibility" | "people" | "slackPeople"
+    >
+  | undefined => {
+  const { channelId, channelKind, channelName, channelVisibility } = value;
+  if (!isUuid(channelId) || (channelKind !== "channel" && channelKind !== "conversation")) {
+    return undefined;
+  }
+  if (!isStringOrNull(channelName)) {
+    return undefined;
+  }
+  if (channelVisibility !== "public" && channelVisibility !== "private") {
+    return undefined;
+  }
+  const people = readEach(value["people"], readConversationPerson);
+  const slackPeople = readEach(value["slackPeople"], readConversationSlackPerson);
+  return people === undefined || slackPeople === undefined
+    ? undefined
+    : { channelId, channelKind, channelName, channelVisibility, people, slackPeople };
+};
+
+const readFollowedThread = (value: unknown): FollowedThreadItem | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const place = readThreadPlace(value);
+  const { parentMessageId, parentSequence, parentExcerpt, parentExcerptCut } = value;
+  const { parentCreatedAt, parentFileCount, replyCount, lastReplyAt, lastReplySequence } = value;
+  const { lastSeenSequence, following, hasNew } = value;
+  const parentAuthor = readMessageAuthor(value["parentAuthor"]);
+  const parentSlackAuthor = readSlackAuthor(value["parentSlackAuthor"]);
+  const recentRepliers = readRepliers(value["recentRepliers"]);
+  const latestReply = readLatestReply(value["latestReply"]);
+  if (place === undefined || !isUuid(parentMessageId) || !isPositive(parentSequence)) {
+    return undefined;
+  }
+  if (parentAuthor === undefined || parentSlackAuthor === undefined) {
+    return undefined;
+  }
+  if (typeof parentExcerpt !== "string" || typeof parentExcerptCut !== "boolean") {
+    return undefined;
+  }
+  if (!isDateTimeText(parentCreatedAt) || !isCountFrom0(parentFileCount)) {
+    return undefined;
+  }
+  if (!isPositive(replyCount) || !isDateTimeText(lastReplyAt) || !isPositive(lastReplySequence)) {
+    return undefined;
+  }
+  if (!isCountFrom0(lastSeenSequence) || recentRepliers === undefined) {
+    return undefined;
+  }
+  if (latestReply === undefined || typeof following !== "boolean" || typeof hasNew !== "boolean") {
+    return undefined;
+  }
+  return {
+    ...place,
+    parentMessageId,
+    parentSequence,
+    parentAuthor,
+    parentSlackAuthor,
+    parentExcerpt,
+    parentExcerptCut,
+    parentCreatedAt,
+    parentFileCount,
+    replyCount,
+    lastReplyAt,
+    lastReplySequence,
+    lastSeenSequence,
+    recentRepliers,
+    latestReply,
+    following,
+    hasNew,
+  };
+};
+
+const readThreadsCursor = (value: unknown): FollowedThreadsCursor | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { lastReplyAt, parentMessageId } = value;
+  return typeof lastReplyAt === "string" && isUuid(parentMessageId)
+    ? { lastReplyAt, parentMessageId }
+    : undefined;
+};
+
+export const readFollowedThreadList = (body: unknown): FollowedThreadList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "FollowedThreadList") {
+    return undefined;
+  }
+  const threads = readEach(body["threads"], readFollowedThread);
+  const nextBefore = readThreadsCursor(body["nextBefore"]);
+  const { hasMore, hasUnread } = body;
+  if (threads === undefined || nextBefore === undefined) {
+    return undefined;
+  }
+  return typeof hasMore === "boolean" && typeof hasUnread === "boolean"
+    ? { _tag: "FollowedThreadList", threads, hasMore, hasUnread, nextBefore }
+    : undefined;
+};
+
+const readChannelMember = (value: unknown): ChannelMember | undefined => {
+  if (!isRecord(value) || value["_tag"] !== "ChannelMember") {
+    return undefined;
+  }
+  const { userId, name, image, role, joinedAt } = value;
+  if (typeof userId !== "string" || typeof name !== "string" || !isStringOrNull(image)) {
+    return undefined;
+  }
+  return isWorkspaceRole(role) && isDateTimeText(joinedAt)
+    ? { _tag: "ChannelMember", userId, name, image, role }
+    : undefined;
+};
+
+const readChannelSlackPerson = (value: unknown): ChannelSlackPerson | undefined => {
+  const person = readConversationSlackPerson(value);
+  if (person === undefined || !isRecord(value)) {
+    return undefined;
+  }
+  const { inChannel } = value;
+  return typeof inChannel === "boolean" ? { ...person, inChannel } : undefined;
+};
+
+export const readChannelMemberList = (body: unknown): ChannelMemberList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "ChannelMemberList") {
+    return undefined;
+  }
+  const members = readEach(body["members"], readChannelMember);
+  const slackPeople = optionalField(body["slackPeople"], (value) =>
+    readEach(value, readChannelSlackPerson),
+  );
+  const { slackPeopleHasMore } = body;
+  if (members === undefined || slackPeople === false) {
+    return undefined;
+  }
+  if (slackPeopleHasMore !== undefined && slackPeopleHasMore !== true) {
+    return undefined;
+  }
+  return {
+    _tag: "ChannelMemberList",
+    members,
+    ...(slackPeople.present ? { slackPeople: slackPeople.value } : {}),
+    ...(slackPeopleHasMore === true ? { slackPeopleHasMore } : {}),
+  };
+};
+
+export const readChannelSlackPeopleList = (body: unknown): ChannelSlackPeopleList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "ChannelSlackPeopleList") {
+    return undefined;
+  }
+  const slackPeople = readEach(body["slackPeople"], readChannelSlackPerson);
+  return slackPeople === undefined ? undefined : { _tag: "ChannelSlackPeopleList", slackPeople };
+};
+
+export const readPublicChannelList = (body: unknown): PublicChannelList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "PublicChannelList") {
+    return undefined;
+  }
+  const channels = readEach(body["channels"], readChannel);
+  return channels === undefined ? undefined : { _tag: "PublicChannelList", channels };
+};
