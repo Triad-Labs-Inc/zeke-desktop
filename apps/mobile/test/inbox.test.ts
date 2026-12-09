@@ -193,6 +193,44 @@ describe("inbox", () => {
     expect(inbox.getSnapshot()).toMatchObject({ filter: "threads", loadingMore: false, items: [] });
   });
 
+  it("keeps newly loaded rows when loadMore finishes while a multi-page live refresh is running", async () => {
+    const setup = inboxSetup();
+    const cursor5 = cursorOf(mentionItem(5));
+    const cursor3 = cursorOf(mentionItem(3));
+    const page2Query = queryOf({ before: cursor5 });
+    const page3Query = queryOf({ before: cursor3 });
+    setup.server.pages.set("", inboxPage([mentionItem(6), mentionItem(5)], 6, cursor5));
+    setup.server.pages.set(page2Query, inboxPage([mentionItem(4), mentionItem(3)], 6, cursor3));
+    setup.server.pages.set(page3Query, inboxPage([mentionItem(2), mentionItem(1)], 6));
+    const inbox = started(setup);
+    setup.hub.bind(setup.binding);
+    await settle();
+    await inbox.loadMore();
+    expect(inbox.getSnapshot().items).toHaveLength(4);
+
+    // Start a multi-page live refresh (InboxChanged) and pause on page 2.
+    setup.server.hold(`GET ${inboxPath}?${page2Query}`);
+    setup.hub.emit({ _tag: "InboxChanged" });
+    await settle();
+
+    // While the refresh is waiting on page 2, the user scrolls and loads page 3.
+    await inbox.loadMore();
+    expect(inbox.getSnapshot().items).toHaveLength(6);
+
+    // Release page 2 of the refresh: the refresh dynamically includes page 3 so rows 2 and 1 stay visible.
+    setup.server.release(`GET ${inboxPath}?${page2Query}`);
+    await settle();
+    expect(inbox.getSnapshot().items.map(({ itemKey }) => itemKey)).toEqual([
+      String(mentionItem(6)["itemKey"]),
+      String(mentionItem(5)["itemKey"]),
+      String(mentionItem(4)["itemKey"]),
+      String(mentionItem(3)["itemKey"]),
+      String(mentionItem(2)["itemKey"]),
+      String(mentionItem(1)["itemKey"]),
+    ]);
+    expect(inbox.getSnapshot().hasMore).toBe(false);
+  });
+
   it("marks one item read at once, sends a thread's last reply, and rolls back a refusal", async () => {
     const setup = inboxSetup();
     setup.server.setUnreadCount(2);

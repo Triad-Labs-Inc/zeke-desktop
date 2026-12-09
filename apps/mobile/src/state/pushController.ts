@@ -113,6 +113,8 @@ export const createPushController = (services: PushServices) => {
   let stops: Array<() => void> = [];
   /** Serializes all POST/DELETE /api/push/devices writes so the final server write always matches the active account. */
   let deviceWrite: Promise<void> = Promise.resolve();
+  /** Session token whose stale registration was just cleaned up by `register`, avoiding a duplicate DELETE in `unregister`. */
+  let cleanedSessionToken: string | null = null;
   const listeners = new Set<() => void>();
 
   const serializeWrite = <T>(work: () => Promise<T>): Promise<T> => {
@@ -172,9 +174,23 @@ export const createPushController = (services: PushServices) => {
       if (registeredFor === key) {
         return { ok: true as const };
       }
+      cleanedSessionToken = null;
       const response = await api.registerPushDevice(active.token, { token, environment });
-      if (response.ok && current(started) !== null) {
-        registeredFor = key;
+      if (response.ok) {
+        if (current(started) !== null) {
+          registeredFor = key;
+        } else if (account === null || account.accountId !== active.accountId) {
+          // Account signed out or switched while POST was in flight: clean up the stale
+          // registration before releasing the write queue so a delayed POST never leaves
+          // pushes attached to a signed-out or inactive account.
+          registeredFor = null;
+          const cleanup = await api
+            .unregisterPushDevice(active.token, { token, environment })
+            .catch(() => undefined);
+          if (cleanup?.ok) {
+            cleanedSessionToken = active.token;
+          }
+        }
       }
       return response;
     });
@@ -323,6 +339,9 @@ export const createPushController = (services: PushServices) => {
     unregister: (sessionToken: string): Promise<void> | null => {
       generation += 1;
       registeredFor = null;
+      if (account?.token === sessionToken) {
+        account = null;
+      }
       if (platform === noPushPlatform) {
         return null;
       }
@@ -351,18 +370,15 @@ export const createPushController = (services: PushServices) => {
         cancelTotal = services.setTimer(finish, unregisterTimeoutMs);
         // Wait up to half the sign-out window for an in-flight write to finish so
         // POST -> DELETE stays serialized; if the queue is still blocked then, send
-        // DELETE directly while this session token is still valid so sign-out never
-        // abandons device removal.
+        // DELETE directly while this session token is still valid, while still
+        // waiting (up to unregisterTimeoutMs) so a late POST finishing before
+        // sign-out is also cleaned up before the session is revoked.
         cancelFallback = services.setTimer(
           () => {
             if (settled || queuedStarted) {
               return;
             }
-            void removeDevice().finally(() => {
-              if (!queuedStarted) {
-                finish();
-              }
-            });
+            void removeDevice();
           },
           Math.floor(unregisterTimeoutMs / 2),
         );
@@ -372,6 +388,10 @@ export const createPushController = (services: PushServices) => {
           }
           queuedStarted = true;
           cancelFallback?.();
+          if (cleanedSessionToken === sessionToken) {
+            cleanedSessionToken = null;
+            return;
+          }
           await removeDevice();
         }).finally(() => {
           if (queuedStarted) {

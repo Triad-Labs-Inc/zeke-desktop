@@ -502,6 +502,7 @@ describe("a channel's own notification setting", () => {
     controller.bind(adaInAcme);
     await settle();
     socket().open();
+    await settle();
     server.hold(`GET ${workspacePath}/channel-sequences`);
     const refreshing = controller.refresh();
     await settle();

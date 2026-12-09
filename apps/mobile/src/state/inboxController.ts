@@ -183,13 +183,14 @@ export const createInboxController = (services: InboxServices) => {
       return;
     }
     if (shouldRefreshPages) {
-      const targetPages = Math.min(loadedPages, maxRefreshPages);
       const collected: Array<InboxItem> = [...page.items];
       const known = new Set(page.items.map(({ itemKey }) => itemKey));
       let cursor = page.nextBefore;
       let hasMore: boolean = page.hasMore;
       let fetched = 1;
-      while (fetched < targetPages && hasMore && cursor !== null) {
+      // Re-read `loadedPages` on every iteration so a page appended by `loadMore`
+      // while this refresh runs is refreshed too rather than dropped.
+      while (fetched < Math.min(loadedPages, maxRefreshPages) && hasMore && cursor !== null) {
         const nextPage = await api.listInbox(bound.token, bound.workspaceId, {
           filter,
           unreadsOnly,
@@ -213,6 +214,22 @@ export const createInboxController = (services: InboxServices) => {
         cursor = nextPage.value.nextBefore;
         hasMore = nextPage.value.hasMore;
         fetched += 1;
+      }
+      // If the user paged past `maxRefreshPages` (including during this refresh),
+      // keep those deeper rows and their cursor rather than truncating them away.
+      if (hasMore && cursor !== null && loadedPages > fetched) {
+        const merged = mergedInboxHead(snapshot.items, collected, cursor);
+        const stillUnread = merged.filter(
+          ({ itemKey, isUnread }) => isUnread && pendingReads.has(itemKey),
+        ).length;
+        const unreadCount = markAllPending ? 0 : Math.max(0, page.unreadCount - stillUnread);
+        update({
+          status: "ready",
+          items: withPending(merged),
+          unreadCount,
+          problem: null,
+        });
+        return;
       }
       loadedPages = fetched;
       paged = fetched > 1;

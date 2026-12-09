@@ -147,6 +147,7 @@ const pushServer = () => {
   const workspacesOf = new Map<string, Array<Workspace>>();
   const held = new Map<string, Array<() => void>>();
   const holding = new Set<string>();
+  const failOnce = new Map<string, Response>();
   const route = async (request: RecordedRequest): Promise<Response> => {
     const path = request.url.slice(serverOrigin.length);
     const key = `${request.method} ${path}`;
@@ -154,6 +155,11 @@ const pushServer = () => {
       await new Promise<void>((resolve) => {
         held.set(key, [...(held.get(key) ?? []), resolve]);
       });
+    }
+    const failed = failOnce.get(key);
+    if (failed !== undefined) {
+      failOnce.delete(key);
+      return failed;
     }
     const user = tokens.get(request.headers["authorization"]?.replace("Bearer ", "") ?? "");
     if (user === undefined) {
@@ -177,6 +183,9 @@ const pushServer = () => {
     workspacesOf,
     hold: (key: string) => {
       holding.add(key);
+    },
+    failNext: (key: string, response: Response) => {
+      failOnce.set(key, response);
     },
     release: (key: string) => {
       holding.delete(key);
@@ -368,6 +377,7 @@ describe("push controller", () => {
     await settle();
     expect(deviceCalls(setup.requests).map((c) => `${c.method} ${c.session}`)).toEqual([
       "POST Bearer ada-token",
+      "DELETE Bearer ada-token",
       "POST Bearer bram-token",
     ]);
 
@@ -390,7 +400,7 @@ describe("push controller", () => {
     ).toEqual(["POST Bearer bram-token", "DELETE Bearer bram-token"]);
   });
 
-  it("still sends DELETE before sign-out resolves when a prior POST stalls past the queue wait", async () => {
+  it("cleans up a delayed POST after sign-out and sends fallback DELETE while the session is still valid", async () => {
     const setup = pushSetup(fakePlatform({ permission: "granted" }));
     setup.server.hold(`POST ${devicesPath}`);
     setup.push.bindAccount({ accountId: ada.id, token: "ada-token" });
@@ -406,20 +416,28 @@ describe("push controller", () => {
     expect(done).toBe(false);
     expect(deviceCalls(setup.requests).map((c) => c.method)).toEqual(["POST"]);
 
-    // Halfway through the unregister window, fallback sends DELETE directly while the session is valid.
+    // Halfway through the unregister window, fallback sends DELETE directly while the session is valid,
+    // and keeps waiting up to unregisterTimeoutMs in case the stalled POST resolves before sign-out.
     await setup.clock.advance(Math.floor(unregisterTimeoutMs / 2));
     await settle();
-    expect(done).toBe(true);
+    expect(done).toBe(false);
     expect(deviceCalls(setup.requests).map((c) => `${c.method} ${c.session}`)).toEqual([
       "POST Bearer ada-token",
       "DELETE Bearer ada-token",
     ]);
 
-    // When the stalled POST finally resolves past unregisterTimeoutMs, no stray second DELETE runs.
-    await setup.clock.advance(unregisterTimeoutMs);
+    // At unregisterTimeoutMs, sign-out finishes without hanging.
+    await setup.clock.advance(unregisterTimeoutMs - Math.floor(unregisterTimeoutMs / 2));
+    expect(done).toBe(true);
+
+    // If the delayed POST still returns ok after timeout, register still attempts cleanup DELETE.
     setup.server.release(`POST ${devicesPath}`);
     await settle();
-    expect(deviceCalls(setup.requests).map((c) => c.method)).toEqual(["POST", "DELETE"]);
+    expect(deviceCalls(setup.requests).map((c) => `${c.method} ${c.session}`)).toEqual([
+      "POST Bearer ada-token",
+      "DELETE Bearer ada-token",
+      "DELETE Bearer ada-token",
+    ]);
 
     // If both a stalled POST and the fallback DELETE hang (offline), sign-out still caps at unregisterTimeoutMs.
     const offline = pushSetup(fakePlatform({ permission: "granted" }));
@@ -438,6 +456,46 @@ describe("push controller", () => {
     expect(deviceCalls(offline.requests).map((c) => c.method)).toEqual(["POST", "DELETE"]);
     await offline.clock.advance(unregisterTimeoutMs - Math.floor(unregisterTimeoutMs / 2));
     expect(offlineDone).toBe(true);
+
+    // If a stale POST's cleanup DELETE fails transiently, the queued unregister still retries DELETE.
+    const retry = pushSetup(fakePlatform({ permission: "granted" }));
+    retry.server.hold(`POST ${devicesPath}`);
+    retry.push.bindAccount({ accountId: ada.id, token: "ada-token" });
+    await settle();
+    retry.server.failNext(`DELETE ${devicesPath}`, new Response(null, { status: 500 }));
+    const retrying = retry.push.unregister("ada-token");
+    await settle();
+    retry.server.release(`POST ${devicesPath}`);
+    await retrying;
+    await settle();
+    expect(deviceCalls(retry.requests).map((c) => `${c.method} ${c.session}`)).toEqual([
+      "POST Bearer ada-token",
+      "DELETE Bearer ada-token",
+      "DELETE Bearer ada-token",
+    ]);
+
+    // If a stalled POST resolves after the fallback timer but before unregisterTimeoutMs,
+    // it is cleaned up before unregister resolves and sign-out finishes immediately.
+    const late = pushSetup(fakePlatform({ permission: "granted" }));
+    late.server.hold(`POST ${devicesPath}`);
+    late.push.bindAccount({ accountId: ada.id, token: "ada-token" });
+    await settle();
+    let lateDone = false;
+    void late.push.unregister("ada-token")?.then(() => {
+      lateDone = true;
+    });
+    await settle();
+    await late.clock.advance(Math.floor(unregisterTimeoutMs / 2));
+    await settle();
+    expect(lateDone).toBe(false);
+    late.server.release(`POST ${devicesPath}`);
+    await settle();
+    expect(lateDone).toBe(true);
+    expect(deviceCalls(late.requests).map((c) => `${c.method} ${c.session}`)).toEqual([
+      "POST Bearer ada-token",
+      "DELETE Bearer ada-token",
+      "DELETE Bearer ada-token",
+    ]);
   });
 
   it("unregisters with the signing-out session (even when permission was turned off), and never waits past its time", async () => {
