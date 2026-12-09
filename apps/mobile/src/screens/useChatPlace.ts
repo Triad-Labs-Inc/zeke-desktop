@@ -10,7 +10,8 @@ import {
 } from "../lib/messageModel.ts";
 import { channelRow, conversationRow } from "../lib/sidebarModel.ts";
 import type { Channel, ChannelSlackPerson, Message, WorkspaceRole } from "../lib/wire.ts";
-import { useWorkspace, useWorkspaceRole } from "../state/AppSessionProvider.tsx";
+import { linkPreviewsOn } from "../lib/workspaceSettingsModel.ts";
+import { useCurrentWorkspace, useWorkspace } from "../state/AppSessionProvider.tsx";
 import type { ChannelPeople } from "../state/chatServices.ts";
 import { sidebarInputOf } from "../state/workspaceController.ts";
 
@@ -47,7 +48,9 @@ export const useChatPlace = (
     conversation !== undefined ||
     (listedChannel !== undefined && listedChannel.isInChannel !== false) ||
     chat.viewedChannel?.isInChannel === true;
-  const role: WorkspaceRole = useWorkspaceRole() ?? "member";
+  const currentWorkspace = useCurrentWorkspace();
+  const role: WorkspaceRole = currentWorkspace?.role ?? "member";
+  const showLinkPreviews = currentWorkspace === undefined ? true : linkPreviewsOn(currentWorkspace);
   /** An archived channel stays readable; nobody posts, reacts or edits in it. */
   const isArchived = channel !== undefined && isArchivedChannel(channel);
   const canPost = canPostInChannel({ isInChannel: isMember, isArchived });
@@ -110,6 +113,7 @@ export const useChatPlace = (
     isMember,
     isArchived,
     canPost,
+    showLinkPreviews,
     role,
     peopleInChannel,
     namesOf,

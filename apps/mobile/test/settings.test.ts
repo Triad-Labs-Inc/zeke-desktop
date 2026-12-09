@@ -15,7 +15,15 @@ import {
   memberSectionsOf,
   removeMemberConfirmation,
 } from "../src/lib/membersModel.ts";
-import type { Channel, Member, Workspace, WorkspaceList, WorkspaceRole } from "../src/lib/wire.ts";
+import { visibleLinkPreviewsOf } from "../src/lib/messageModel.ts";
+import type {
+  Channel,
+  LinkPreview,
+  Member,
+  Workspace,
+  WorkspaceList,
+  WorkspaceRole,
+} from "../src/lib/wire.ts";
 import {
   canSetChannelRetention,
   channelKeepOf,
@@ -128,6 +136,32 @@ describe("workspace settings model", () => {
     expect(linkPreviewsOn({ linkPreviews: false })).toBe(false);
     expect(workspaceKeepOf(older)).toBe("forever");
     expect(workspaceKeepOf({ messageRetention: "30d" })).toBe("30d");
+  });
+
+  it("hides link preview cards when workspace previews are off or the message is deleted", () => {
+    const preview: LinkPreview = {
+      position: 0,
+      source: "page",
+      url: "https://example.com/notes",
+      state: "ready",
+      siteName: "Example",
+      title: "Notes",
+      hasImage: false,
+      hasIcon: false,
+    };
+    const cachedMessage = { linkPreviews: [preview], deletedAt: null };
+    expect(visibleLinkPreviewsOf(cachedMessage, linkPreviewsOn({ linkPreviews: true }))).toEqual([
+      preview,
+    ]);
+    expect(visibleLinkPreviewsOf(cachedMessage, linkPreviewsOn({ linkPreviews: false }))).toEqual(
+      [],
+    );
+    expect(
+      visibleLinkPreviewsOf(
+        { linkPreviews: [preview], deletedAt: "2026-12-09T00:00:00.000Z" },
+        true,
+      ),
+    ).toEqual([]);
   });
 
   it("asks first only for a shorter time, in the desktop app's words", () => {

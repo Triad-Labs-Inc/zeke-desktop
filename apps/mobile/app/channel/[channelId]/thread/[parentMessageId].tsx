@@ -137,6 +137,7 @@ function ThreadChat({
             names={place.namesOf(parent)}
             now={now}
             canReact={canPost}
+            showLinkPreviews={place.showLinkPreviews}
             onLongPress={setSelected}
             onToggleReaction={(message, emoji) => report(actions.toggleReaction(message.id, emoji))}
             onRetrySlack={(message) => report(actions.retrySlack(message.id))}
@@ -300,6 +301,7 @@ function ThreadChat({
             connected={thread.connected}
             now={now}
             canReact={canPost}
+            showLinkPreviews={place.showLinkPreviews}
             onLoadOlder={() => {
               void actions.loadOlder();
             }}

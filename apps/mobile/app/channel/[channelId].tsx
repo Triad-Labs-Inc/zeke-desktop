@@ -284,6 +284,7 @@ function ChannelChat({
             connected={chat.connected}
             now={now}
             canReact={canPost}
+            showLinkPreviews={place.showLinkPreviews}
             onLoadOlder={() => {
               void actions.loadOlder();
             }}
