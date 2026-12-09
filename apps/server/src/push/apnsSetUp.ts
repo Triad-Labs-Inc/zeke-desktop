@@ -1,4 +1,4 @@
-import { mobileBundleId, pushBundleIdMaxLength } from "@zeke/shared";
+import { mobileBundleId, mobileBundleIds, pushBundleIdMaxLength } from "@zeke/shared";
 import { Config, Effect, Option, Redacted } from "effect";
 
 /**
@@ -9,8 +9,11 @@ import { Config, Effect, Option, Redacted } from "effect";
  *   of an ES256 key). Its line breaks may be real or written as `\n`.
  * - `APNS_KEY_ID`: the key's 10-character ID.
  * - `APNS_TEAM_ID`: the Apple developer team's 10-character ID.
- * - `APNS_BUNDLE_ID`: optional, the app's bundle ID, the `apns-topic`;
- *   `mobileBundleId` when unset.
+ * - `APNS_BUNDLE_ID`: optional, the app's bundle ID. Unset, or set to
+ *   `mobileBundleId`, pushes go to the App Store build's and the
+ *   development build's devices (`mobileBundleIds`), each to its own
+ *   bundle's `apns-topic`; one key signs for every app of the team. Any
+ *   other value (a fork's own app) is the only topic sent to.
  *
  * With none of the three set, mobile pushes are off (a self-hosted stage,
  * or development): devices still register, and the push consumer acks
@@ -37,7 +40,11 @@ export interface ApnsSetUp {
   readonly privateKey: SigningKey;
   readonly keyId: string;
   readonly teamId: string;
-  readonly bundleId: string;
+  /**
+   * The bundle IDs pushes may go to, each the `apns-topic` of the devices
+   * registered for it; devices of any other bundle are skipped.
+   */
+  readonly bundleIds: ReadonlyArray<string>;
   /**
    * A SHA-256 digest of the key and its IDs, in hex: the signed token's
    * cache key (`apnsClient.ts`), so a new key or ID never reuses one
@@ -108,6 +115,8 @@ export const apnsSetUpOf = (input: {
         `${apnsBundleIdConfigName} must be a reverse-DNS bundle ID, like the app's own.`,
       );
     }
+    const bundleIds: ReadonlyArray<string> =
+      bundleId === mobileBundleId ? [...mobileBundleIds] : [bundleId];
     const pem = Option.getOrElse(key, () => "");
     const der = pkcs8Bytes(pem);
     const refusedKey = `${apnsKeyConfigName} must be an Apple .p8 signing key (PKCS#8 PEM of an ES256 key).`;
@@ -122,10 +131,10 @@ export const apnsSetUpOf = (input: {
     const digest = yield* Effect.promise(() =>
       crypto.subtle.digest(
         "SHA-256",
-        new TextEncoder().encode(`${keyId}\n${teamId}\n${bundleId}\n${hex(der.buffer)}`),
+        new TextEncoder().encode(`${keyId}\n${teamId}\n${bundleIds.join(",")}\n${hex(der.buffer)}`),
       ),
     );
-    return { privateKey, keyId, teamId, bundleId, fingerprint: hex(digest) };
+    return { privateKey, keyId, teamId, bundleIds, fingerprint: hex(digest) };
   });
 
 /** Reads the optional APNs credentials from Config / Infisical. */

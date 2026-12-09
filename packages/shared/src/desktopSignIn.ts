@@ -45,6 +45,17 @@ export const desktopTrustedOrigins = [
 export const mobileBundleId = "so.zeke.mobile";
 
 /**
+ * A development build's bundle ID, so it installs beside the App Store
+ * copy on one phone. Its pushes go through APNs' sandbox gateway.
+ */
+export const mobileDevelopmentBundleId = `${mobileBundleId}.dev`;
+
+/** Every bundle ID the iOS app ships under; the server takes push devices for these only. */
+export const mobileBundleIds = [mobileBundleId, mobileDevelopmentBundleId] as const;
+
+export type MobileBundleId = (typeof mobileBundleIds)[number];
+
+/**
  * The link schemes the mobile app claims, like {@link desktopLinkScheme}: a
  * development build uses its own scheme so it never takes links away from an
  * installed copy.
