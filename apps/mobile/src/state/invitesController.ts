@@ -175,6 +175,11 @@ export const createInvitesController = (services: ManagementServices) => {
     // Any list still loading started before this write: its answer is older.
     lists += 1;
     apply(result.value);
+    if (snapshot.status !== "ready") {
+      // If a write answered while the first list was still loading, reload so
+      // existing invites and `emailEnabled` finish loading instead of staying stuck.
+      void load();
+    }
     return { ok: true, value: result.value };
   };
 

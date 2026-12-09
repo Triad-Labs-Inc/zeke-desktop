@@ -1,9 +1,15 @@
+import { canBrowseChannels } from "@zeke/shared/workspacePermissions";
 import { Tabs } from "expo-router";
 import { createContext, useContext } from "react";
 import { type ColorValue, StyleSheet, View } from "react-native";
 import { inboxTabAccessibilityLabel } from "../../src/lib/inboxModel.ts";
 import { rollupAccessibilityLabel, tabBadges, type TabBadges } from "../../src/lib/sidebarModel.ts";
-import { useAppSession, useInbox, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
+import {
+  useAppSession,
+  useCurrentWorkspace,
+  useInbox,
+  useWorkspace,
+} from "../../src/state/AppSessionProvider.tsx";
 import { sidebarInputOf } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { AppText } from "../../src/ui/AppText.tsx";
@@ -71,10 +77,13 @@ export default function WorkspaceTabs() {
   const { colors } = useTheme();
   const { workspace } = useWorkspace();
   const { inbox } = useInbox();
+  const current = useCurrentWorkspace();
+  const includeArchived = current !== undefined && !canBrowseChannels(current.role);
   const badges = tabBadges(
     sidebarInputOf(workspace),
     workspace.hiddenConversations,
     inbox.unreadCount,
+    includeArchived,
   );
 
   return (

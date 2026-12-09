@@ -880,17 +880,47 @@ describe("workspace controller", () => {
       createdByName: ada.name,
     });
 
-    controller.applyChannelList({
-      _tag: "ChannelList",
-      channels: [generalChannel],
-      conversations: [notesConversation],
-      unlistedConversationIds: [],
-    });
+    controller.applyChannelList(
+      {
+        _tag: "ChannelList",
+        channels: [generalChannel],
+        conversations: [notesConversation],
+        unlistedConversationIds: [],
+      },
+      controller.favoriteVersion(),
+    );
     expect(names(controller)).toEqual({
       channels: ["general"],
       conversations: [notesConversation.id],
       hidden: [],
     });
+  });
+
+  it("preserves a newer star when applyChannelList delivers an older list from a join or leave", async () => {
+    const { controller } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    const favBefore = controller.favoriteVersion();
+    expect(await controller.toggleFavorite(generalChannel.id)).toEqual({
+      ok: true,
+      value: undefined,
+    });
+    expect(
+      controller.getSnapshot().channels.find(({ id }) => id === generalChannel.id)?.isFavorite,
+    ).toBe(true);
+    // An older list captured before the star arrived must not clear the saved star.
+    controller.applyChannelList(
+      {
+        _tag: "ChannelList",
+        channels: [{ ...generalChannel, isFavorite: false }],
+        conversations: [notesConversation],
+        unlistedConversationIds: [],
+      },
+      favBefore,
+    );
+    expect(
+      controller.getSnapshot().channels.find(({ id }) => id === generalChannel.id)?.isFavorite,
+    ).toBe(true);
   });
 
   it("still opens from channels an older app cached without the newer fields", async () => {

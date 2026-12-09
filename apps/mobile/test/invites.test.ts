@@ -438,6 +438,37 @@ describe("invites controller", () => {
     expect(invites.getSnapshot().invites.map(({ id }) => id)).toEqual([guestEmail.id]);
   });
 
+  it("finishes loading existing invites and emailEnabled when a link is created before the first load answers", async () => {
+    const setup = managementSetup({ role: "admin" });
+    const listKey = `GET ${setup.path("/invites")}`;
+    setup.answer(listKey, list([memberLink, guestEmail], true));
+    setup.hold(listKey);
+    const invites = createInvitesController(setup.services);
+    setup.hub.bind(adaInAcme);
+    invites.start();
+    expect(invites.getSnapshot().status).toBe("loading");
+
+    const madeInvite = { ...memberLink, id: "0e5f6a7b-8c9d-4e0f-9a1b-4c5d6e7f8a9b" };
+    const made = created(madeInvite);
+    setup.answer(`POST ${setup.path("/invites")}`, made);
+    const createdResult = await invites.create("member", "none");
+    expect(createdResult.ok).toBe(true);
+    // Releasing the original held load and the follow-up reload settles status to ready with emailEnabled.
+    setup.answer(listKey, list([madeInvite, memberLink, guestEmail], true));
+    setup.release(listKey);
+    await settle();
+    expect(invites.getSnapshot()).toMatchObject({
+      status: "ready",
+      emailEnabled: true,
+      created: made,
+    });
+    expect(invites.getSnapshot().invites.map(({ id }) => id)).toEqual([
+      madeInvite.id,
+      memberLink.id,
+      guestEmail.id,
+    ]);
+  });
+
   it("tells the session a dead token was seen", async () => {
     const setup = managementSetup({ role: "owner" });
     setup.answer(`GET ${setup.path("/invites")}`, {}, 401);

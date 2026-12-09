@@ -75,6 +75,8 @@ export const createChannelDetailsController = (services: ManagementServices, cha
   let place: WorkspaceBinding | null = null;
   let binding: WorkspaceBinding | null = null;
   let generation = 0;
+  /** Grows with every member load or member write so older loads never overwrite newer writes. */
+  let membersVersion = 0;
   /** A public channel the person sees without being in it, as Browse listed it. */
   let viewed: Channel | null = null;
   let detach: (() => void) | null = null;
@@ -133,8 +135,10 @@ export const createChannelDetailsController = (services: ManagementServices, cha
     if (bound === null) {
       return;
     }
+    membersVersion += 1;
+    const serial = membersVersion;
     const result = await api.listChannelMembers(bound.token, bound.workspaceId, channelId);
-    if (current(started) === null) {
+    if (current(started) === null || serial !== membersVersion) {
       return;
     }
     if (!result.ok) {
@@ -232,7 +236,8 @@ export const createChannelDetailsController = (services: ManagementServices, cha
   };
 
   const applyMembers = (list: ChannelMemberList) => {
-    update({ members: list.members });
+    membersVersion += 1;
+    update({ members: list.members, membersProblem: null });
     const channel = snapshot.channel;
     if (channel !== null && channel.memberCount !== list.members.length) {
       applyChannel({ ...channel, memberCount: list.members.length });
@@ -351,11 +356,12 @@ export const createChannelDetailsController = (services: ManagementServices, cha
       if (allowed === null || !allowed.can.leave) {
         return Promise.resolve(refused);
       }
+      const favBefore = workspace.favoriteVersion();
       return write(
         "leave",
         (bound) => api.leaveChannel(bound.token, bound.workspaceId, channelId),
         (list) => {
-          workspace.applyChannelList(list);
+          workspace.applyChannelList(list, favBefore);
           update({ status: "left" });
         },
       );

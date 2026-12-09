@@ -44,6 +44,8 @@ export const managementSetup = (
   const put: Array<Channel> = [];
   const hub = {
     ...base,
+    favoriteVersion: () => 0,
+
     applyChannelList: (list: ChannelList) => {
       applied.push(list);
       base.setSnapshot({ channels: list.channels });

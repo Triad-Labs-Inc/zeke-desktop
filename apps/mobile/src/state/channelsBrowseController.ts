@@ -176,6 +176,7 @@ export const createChannelsBrowseController = (services: ManagementServices) => 
         return { ok: false, problem: busyProblem };
       }
       const started = generation;
+      const favBefore = workspace.favoriteVersion();
       update({ joiningId: channelId });
       const result = await api.joinChannel(bound.token, bound.workspaceId, channelId);
       if (current(started) === null) {
@@ -186,7 +187,7 @@ export const createChannelsBrowseController = (services: ManagementServices) => 
         noteFailure(services, bound, result.error);
         return { ok: false, problem: channelFailureSentence(result.error) };
       }
-      workspace.applyChannelList(result.value);
+      workspace.applyChannelList(result.value, favBefore);
       return { ok: true, value: undefined };
     },
 

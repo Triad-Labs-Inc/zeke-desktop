@@ -48,9 +48,11 @@ export default function Home() {
   const [refreshing, setRefreshing] = useState(false);
 
   const current = useCurrentWorkspace();
-  const sections = homeSections(sidebarInputOf(workspace), view);
   const mayBrowse = current !== undefined && canBrowseChannels(current.role);
   const mayCreate = current !== undefined && canCreateChannels(current.role);
+  // Guests cannot open Browse channels, so their archived channels stay listed on Home.
+  const includeArchived = current !== undefined && !mayBrowse;
+  const sections = homeSections(sidebarInputOf(workspace), view, includeArchived);
 
   const toggleSection = (key: SectionKey) => {
     const collapsed = new Set(view.collapsed);

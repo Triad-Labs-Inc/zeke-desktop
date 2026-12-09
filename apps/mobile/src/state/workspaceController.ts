@@ -1067,19 +1067,18 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       })();
     },
 
+    /** Current monotonic favorite-change version; capture before a channel-list write so newer stars stay kept. */
+    favoriteVersion: () => favoriteVersion,
+
     /**
      * Shows the person's lists a channel route answered (joining or leaving
      * one), as a refresh would, then reads the counts again. The caller
-     * drops a list answered for an earlier binding.
+     * drops a list answered for an earlier binding and passes `favBefore`
+     * captured before the request so newer stars survive delayed answers.
      */
-    applyChannelList: (list: ChannelList) => {
+    applyChannelList: (list: ChannelList, favBefore: number) => {
       update({ status: "ready" });
-      applyLists(
-        list.channels,
-        list.conversations,
-        list.hiddenConversations ?? [],
-        favoriteVersion,
-      );
+      applyLists(list.channels, list.conversations, list.hiddenConversations ?? [], favBefore);
       void scheduleSaveLists();
       void refreshSequences();
     },

@@ -771,6 +771,35 @@ describe("channel details controller", () => {
     expect(details.getSnapshot()).toMatchObject({ status: "ready", channel: lobby, problem: null });
   });
 
+  it("keeps members added during an older loadMembers request", async () => {
+    const mine = { ...launch, isCreator: true };
+    const setup = managementSetup({
+      role: "member",
+      snapshot: {
+        channels: [general, mine],
+        members: [member(ada.id, ada.name, "member"), member(bram.id, bram.name, "member")],
+      },
+    });
+    const membersKey = `GET ${setup.path(`/channels/${mine.id}/members`)}`;
+    setup.answer(membersKey, membersBody([adaIn]));
+    setup.hold(membersKey);
+    const details = createChannelDetailsController(setup.services, mine.id);
+    setup.hub.bind(adaInAcme);
+    details.start();
+
+    setup.answer(
+      `POST ${setup.path(`/channels/${mine.id}/members`)}`,
+      membersBody([adaIn, bramIn]),
+    );
+    expect(await details.addMember(bram.id)).toEqual({ ok: true, value: undefined });
+    expect(details.getSnapshot().members?.map(({ userId }) => userId)).toEqual([ada.id, bram.id]);
+
+    // The earlier GET members response arrives late: it must not overwrite the added member.
+    setup.release(membersKey);
+    await settle();
+    expect(details.getSnapshot().members?.map(({ userId }) => userId)).toEqual([ada.id, bram.id]);
+  });
+
   it("closes after another workspace, dropping a write answered late, and tells the session of a dead token", async () => {
     const mine = { ...launch, isCreator: true };
     const { details, answer, channelPath, hold, release, hub, put } = detailsSetup(mine);

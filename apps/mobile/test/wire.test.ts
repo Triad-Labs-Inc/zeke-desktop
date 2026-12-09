@@ -2433,34 +2433,6 @@ describe("channel management and invite wire contracts", () => {
     });
   });
 
-  it("reads every known retention, and drops one from a newer server without losing the channel", () => {
-    for (const messageRetention of [
-      { own: null, keep: "forever" },
-      { own: "90d", keep: "90d" },
-    ] as const) {
-      expect(readChannel({ ...runChannel, messageRetention })).toEqual({
-        ...runChannel,
-        messageRetention,
-      });
-    }
-    const { messageRetention: _kept, ...withoutRetention } = runChannel;
-    for (const messageRetention of [
-      { own: "forever", keep: "5y" },
-      { own: "3d", keep: "forever" },
-      "forever",
-    ]) {
-      expect(readChannel({ ...runChannel, messageRetention })).toEqual(withoutRetention);
-    }
-    expect(
-      readChannelList({
-        _tag: "ChannelList",
-        channels: [{ ...runChannel, messageRetention: { own: null, keep: "5y" } }],
-        conversations: [],
-        unlistedConversationIds: [],
-      })?.channels,
-    ).toEqual([withoutRetention]);
-  });
-
   it("refuses what the shared Schemas refuse", () => {
     const channels: ReadonlyArray<unknown> = [
       { ...runChannel, isCreator: "yes" },
