@@ -303,7 +303,8 @@ export const createLiveRoom = (options: LiveRoomOptions) => {
         ? 0
         : reconnectDelayMillis(attempt, services.random());
     attempt += 1;
-    catchUpOnOpen = everOpened;
+    // Catch up whenever a connection recovers, including after an offline launch.
+    catchUpOnOpen = true;
     publish({ status: "reconnecting" });
     if (pause === 0) {
       connect("reconnecting");
@@ -448,8 +449,9 @@ export const createLiveRoom = (options: LiveRoomOptions) => {
     if (halted !== null) {
       return;
     }
+    const shouldCatchUp = everOpened || attempt > 0;
     attempt = 0;
-    if (everOpened) {
+    if (shouldCatchUp) {
       // Load what was missed at once, without waiting for the socket.
       options.onCatchUp();
     }

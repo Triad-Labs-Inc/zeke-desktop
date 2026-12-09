@@ -271,7 +271,14 @@ describe("workspace shell wire contracts", () => {
       conversations: [groupConversation],
       unlistedConversationIds: [slackDm.id],
       hiddenConversations: [
-        { ...slackDm, slack: { kind: slackDm.slack.kind, external: slackDm.slack.external } },
+        {
+          ...slackDm,
+          slack: {
+            kind: slackDm.slack.kind,
+            external: slackDm.slack.external,
+            linkedAt: slackDm.slack.linkedAt,
+          },
+        },
       ],
     });
     const sequences = {

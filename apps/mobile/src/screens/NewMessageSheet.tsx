@@ -50,6 +50,8 @@ export function NewMessageSheet({
   const [problem, setProblem] = useState<string | null>(null);
   /** Grows with every load, so an older answer never replaces a newer one. */
   const loads = useRef(0);
+  /** Grows with every open/close, so a dismissed sheet never opens a chat. */
+  const opens = useRef(0);
 
   const load = () => {
     loads.current += 1;
@@ -68,6 +70,8 @@ export function NewMessageSheet({
 
   const close = () => {
     loads.current += 1;
+    opens.current += 1;
+    setOpening(false);
     setQuery("");
     setPicked([]);
     setProblem(null);
@@ -85,9 +89,14 @@ export function NewMessageSheet({
   };
 
   const open = () => {
+    opens.current += 1;
+    const mine = opens.current;
     setOpening(true);
     setProblem(null);
     void actions.openConversation(picked).then((result) => {
+      if (mine !== opens.current) {
+        return;
+      }
       setOpening(false);
       if (result.ok) {
         close();

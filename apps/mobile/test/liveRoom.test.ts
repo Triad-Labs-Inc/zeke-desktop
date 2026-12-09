@@ -317,4 +317,16 @@ describe("live room", () => {
     expect(room.getSnapshot().status).toBe("connecting");
     await clock.advance(0);
   });
+
+  it("catches up on the first open after launching offline", async () => {
+    const { socket, sockets, clock, events } = setup();
+    // Initial socket never opens (offline launch).
+    socket().drop(1006);
+    await Promise.resolve();
+    await clock.advance(1000);
+    expect(sockets.sockets).toHaveLength(2);
+    // Network returns and the first successful socket opens.
+    socket().open();
+    expect(events.catchUps).toBe(1);
+  });
 });

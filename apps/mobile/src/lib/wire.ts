@@ -216,6 +216,7 @@ export interface ConversationSlackPerson {
 export interface ConversationSlack {
   readonly kind: "im" | "mpim";
   readonly external: boolean;
+  readonly linkedAt: string;
 }
 
 export interface ConversationLastEntryPreview {
@@ -451,7 +452,7 @@ const readConversationSlack = (value: unknown): ConversationSlack | null | undef
   if ((kind !== "im" && kind !== "mpim") || typeof external !== "boolean") {
     return undefined;
   }
-  return isDateTimeText(linkedAt) ? { kind, external } : undefined;
+  return isDateTimeText(linkedAt) ? { kind, external, linkedAt } : undefined;
 };
 
 const readLastEntryPreview = (value: unknown): ConversationLastEntryPreview | null | undefined => {

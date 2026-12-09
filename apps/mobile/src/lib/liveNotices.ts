@@ -71,6 +71,7 @@ export type LiveNotice =
       readonly mentionsRemoved?: boolean;
       readonly countsChanged?: boolean;
       readonly deletedSequence?: number;
+      readonly reactionOnly?: boolean;
     }
   | { readonly _tag: "MessageReacted"; readonly channelId: string }
   | { readonly _tag: "ChannelRead"; readonly channelId: string; readonly lastReadSequence: number }
@@ -201,6 +202,7 @@ const readMessagesChanged = (body: Record<string, unknown>): LiveNotice | undefi
     ...(mentionsRemoved === undefined ? {} : { mentionsRemoved }),
     ...(countsChanged === undefined ? {} : { countsChanged }),
     ...(deletedSequence === undefined ? {} : { deletedSequence }),
+    ...(body["reactionOnly"] === undefined ? {} : { reactionOnly: body["reactionOnly"] }),
   };
 };
 

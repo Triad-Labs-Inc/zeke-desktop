@@ -143,6 +143,9 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   let snapshot: WorkspaceSnapshot = idleSnapshot;
   let binding: WorkspaceBinding | null = null;
   let generation = 0;
+  /** Monotonic counter + per-channel versions so older sequences answers never clobber newer live counts. */
+  let readStateVersion = 0;
+  const readStateVersions = new Map<string, number>();
   let room: LiveRoom | null = null;
   /** Hides and stars sent and not yet answered: a list from the server keeps showing them. */
   const pendingHides = new Set<string>();
@@ -308,6 +311,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
 
   const loadSequences = async () => {
     const started = generation;
+    const seqVersion = readStateVersion;
     const bound = binding;
     if (bound === null) {
       return;
@@ -317,16 +321,30 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       return;
     }
     if (!result.ok) {
+      update({ problem: failureSentence(result.error) });
       failed(started, result.error);
       return;
     }
     const readState = new Map<string, ReadState>();
     for (const sequence of result.value.channels) {
       const known = snapshot.readState.get(sequence.channelId);
-      readState.set(sequence.channelId, readStateOf(sequence, known?.activityAt ?? null));
+      const channelVersion = readStateVersions.get(sequence.channelId) ?? 0;
+      if (known !== undefined && channelVersion > seqVersion) {
+        // Keep the newer live state received while this fetch was in flight.
+        readState.set(sequence.channelId, known);
+      } else {
+        readState.set(sequence.channelId, readStateOf(sequence, known?.activityAt ?? null));
+      }
     }
-    update({ readState });
-    await saveLists(started);
+    for (const [channelId, known] of snapshot.readState) {
+      if (!readState.has(channelId) && (readStateVersions.get(channelId) ?? 0) > seqVersion) {
+        readState.set(channelId, known);
+      }
+    }
+    update({ readState, problem: null });
+    if (snapshot.status === "ready") {
+      await scheduleSaveLists();
+    }
   };
 
   let refreshSequences = coalesced(loadSequences);
@@ -352,6 +370,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       result.value.conversations,
       result.value.hiddenConversations ?? [],
     );
+    await scheduleSaveLists();
     await refreshSequences();
   };
 
@@ -373,10 +392,13 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     await saveMembers(started, result.value.members);
   };
 
+  let scheduleSaveLists = coalesced(() => saveLists(generation));
   let refreshChannels = coalesced(loadChannels);
   let refreshMembers = coalesced(loadMembers);
 
   const resetRunners = () => {
+    const boundGen = generation;
+    scheduleSaveLists = coalesced(() => saveLists(boundGen));
     refreshSequences = coalesced(loadSequences);
     refreshChannels = coalesced(loadChannels);
     refreshMembers = coalesced(loadMembers);
@@ -387,6 +409,8 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   };
 
   const setReadState = (channelId: string, change: (state: ReadState) => ReadState) => {
+    readStateVersion += 1;
+    readStateVersions.set(channelId, readStateVersion);
     const known = snapshot.readState.get(channelId) ?? {
       latestSequence: 0,
       lastReadSequence: null,
@@ -397,6 +421,9 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     const readState = new Map(snapshot.readState);
     readState.set(channelId, change(known));
     update({ readState });
+    if (snapshot.status === "ready") {
+      void scheduleSaveLists();
+    }
   };
 
   const isListed = (channelId: string) =>
@@ -406,18 +433,24 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
   /**
    * A new message: counted at once when the notice says enough (who wrote
    * it, whether it is in the main list, whom it mentions), as the desktop
-   * app does; anything it cannot count is asked of the server.
+   * app does; anything it cannot count (missing fields, skipped or out-of-order
+   * sequences, `@here`) is asked of the server.
    */
   const heardMessage = (notice: Extract<LiveNotice, { _tag: "ChannelMessage" }>) => {
     const viewerId = snapshot.accountId;
-    const fromOther =
-      notice.authorUserId !== undefined &&
-      notice.authorUserId !== null &&
-      notice.authorUserId !== viewerId;
+    const hasAuthor = notice.authorUserId !== undefined;
+    // `authorUserId: null` is a Slack-only author: someone other than the viewer.
+    const fromOther = hasAuthor && notice.authorUserId !== viewerId;
     const mentionsMe =
       fromOther &&
       notice.mentions !== undefined &&
       (notice.mentions.channel || notice.mentions.userIds.some((id) => id === viewerId));
+    const known = snapshot.readState.get(notice.channelId);
+    const hasGapOrOutOfOrder =
+      known !== undefined &&
+      known.latestSequence > 0 &&
+      (notice.sequence > known.latestSequence + 1 || notice.sequence < known.latestSequence);
+    const missingCountingFields = !hasAuthor || notice.inMainList === undefined;
     setReadState(notice.channelId, (state) =>
       notice.sequence <= state.latestSequence
         ? state
@@ -434,8 +467,11 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
             activityAt: services.now(),
           },
     );
-    if (notice.mentions?.here === true && fromOther) {
-      // Whether the person counted as online then is the server's to say.
+    if (
+      (notice.mentions?.here === true && fromOther) ||
+      hasGapOrOutOfOrder ||
+      missingCountingFields
+    ) {
       void refreshSequences();
     }
     const isConversation = !snapshot.channels.some(({ id }) => id === notice.channelId);
@@ -464,6 +500,13 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
           (notice.countsChanged === true && !readPast)
         ) {
           void refreshSequences();
+        }
+        // Editing or deleting a DM's message can change its `lastEntryPreview`.
+        if (
+          notice.reactionOnly !== true &&
+          !snapshot.channels.some(({ id }) => id === notice.channelId)
+        ) {
+          void refreshChannels();
         }
         return;
       }
@@ -615,6 +658,7 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       binding = next;
       closeRoom();
       resetRunners();
+      readStateVersions.clear();
       pendingHides.clear();
       pendingFavorites.clear();
       if (next === null) {
@@ -754,7 +798,26 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
         return { ok: false, problem: switchedProblem };
       }
       if (found.ok && found.value.conversation !== null) {
-        return { ok: true, value: found.value.conversation.id };
+        const { conversation } = found.value;
+        // Keep the found conversation in local state so ChannelScreen can render
+        // it immediately even if lists were stale, without changing hidden status.
+        if (snapshot.conversations.some(({ id }) => id === conversation.id)) {
+          update({
+            conversations: snapshot.conversations.map((item) =>
+              item.id === conversation.id ? conversation : item,
+            ),
+          });
+        } else if (snapshot.hiddenConversations.some(({ id }) => id === conversation.id)) {
+          update({
+            hiddenConversations: snapshot.hiddenConversations.map((item) =>
+              item.id === conversation.id ? conversation : item,
+            ),
+          });
+        } else {
+          update({ conversations: [conversation, ...snapshot.conversations] });
+        }
+        void scheduleSaveLists();
+        return { ok: true, value: conversation.id };
       }
       if (!found.ok) {
         failed(started, found.error);

@@ -607,4 +607,120 @@ describe("workspace controller", () => {
     await clock.advance(1_500);
     expect(sockets.sockets).toHaveLength(2);
   });
+
+  it("restores cached Slack conversations offline, counts null-author Slack messages, and persists live read state", async () => {
+    const first = await setup();
+    first.controller.bind(adaInAcme);
+    await settle();
+    first.socket().open();
+    // Slack-only author (`authorUserId: null`) must count as unread and be saved to cache.
+    first.socket().receive({
+      _tag: "ChannelMessage",
+      channelId: generalChannel.id,
+      sequence: 6,
+      authorUserId: null,
+      inMainList: true,
+      mentions: { userIds: [ada.id], channel: false, here: false },
+    });
+    await settle();
+    expect(first.controller.getSnapshot().readState.get(generalChannel.id)).toMatchObject({
+      latestSequence: 6,
+      unreadCount: 3,
+      mentionCount: 1,
+    });
+    first.controller.bind(null);
+
+    // Reopen offline from the same cache: Slack DM (`slackDm`) and live unread state survive.
+    const offlineServer = fakeServer();
+    offlineServer.setOffline(true);
+    const second = await setup({ server: offlineServer, cache: first.cache });
+    second.controller.bind(adaInAcme);
+    await settle();
+    expect(names(second.controller).hidden).toContain(slackDm.id);
+    expect(second.controller.getSnapshot().readState.get(generalChannel.id)).toMatchObject({
+      latestSequence: 6,
+      unreadCount: 3,
+      mentionCount: 1,
+    });
+  });
+
+  it("refreshes sequences on skipped message sequences and refreshes DM lists on MessagesChanged", async () => {
+    const { controller, socket, requests } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    socket().open();
+
+    const seqBefore = requests.filter(({ url }) => url.endsWith("/channel-sequences")).length;
+    socket().receive({
+      _tag: "ChannelMessage",
+      channelId: generalChannel.id,
+      sequence: 8,
+      authorUserId: bram.id,
+      inMainList: true,
+    });
+    await settle();
+    expect(requests.filter(({ url }) => url.endsWith("/channel-sequences")).length).toBeGreaterThan(
+      seqBefore,
+    );
+
+    const channelsBefore = requests.filter(({ url }) => url.endsWith("/channels")).length;
+    socket().receive({
+      _tag: "MessagesChanged",
+      channelId: bramDm.id,
+      change: 2,
+      countsChanged: false,
+    });
+    await settle();
+    expect(requests.filter(({ url }) => url.endsWith("/channels")).length).toBeGreaterThan(
+      channelsBefore,
+    );
+  });
+
+  it("keeps a found conversation in local state when lists were stale", async () => {
+    const { controller, server } = await setup();
+    server.setOffline(true);
+    controller.bind(adaInAcme);
+    await settle();
+    expect(names(controller).conversations).toEqual([]);
+
+    server.setOffline(false);
+    const result = await controller.openConversation([bram.id]);
+    expect(result).toEqual({ ok: true, value: bramDm.id });
+    expect(names(controller).conversations).toContain(bramDm.id);
+  });
+
+  it("merges sequence refreshes per channel without clobbering newer live counts or looping", async () => {
+    const { controller, server, socket, requests } = await setup();
+    controller.bind(adaInAcme);
+    await settle();
+    socket().open();
+
+    // Hold the next /channel-sequences fetch while a live message arrives on #general.
+    const key = `GET /api/workspaces/${acmeWorkspace.id}/channel-sequences`;
+    server.hold(key);
+    const seqBefore = requests.filter(({ url }) => url.endsWith("/channel-sequences")).length;
+    const refresh = controller.refresh();
+    await settle();
+    socket().receive({
+      _tag: "ChannelMessage",
+      channelId: generalChannel.id,
+      sequence: 6,
+      authorUserId: bram.id,
+      inMainList: true,
+    });
+
+    // Release the older HTTP sequences (which still say #general is at sequence 5).
+    server.release(key);
+    await refresh;
+    await settle();
+
+    // #general keeps its newer live sequence 6 without looping additional sequence fetches.
+    expect(controller.getSnapshot().readState.get(generalChannel.id)).toMatchObject({
+      latestSequence: 6,
+      unreadCount: 3,
+    });
+    expect(requests.filter(({ url }) => url.endsWith("/channel-sequences")).length).toBe(
+      seqBefore + 1,
+    );
+  });
 });
