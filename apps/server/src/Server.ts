@@ -1,6 +1,7 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { makeAuthDatabase, makeDatabase } from "@zeke/db";
 import { Config, Effect } from "effect";
+import { AppleAppSiteAssociation, readAppleAppSiteAssociation } from "./appleAppSiteAssociation.ts";
 import { Auth } from "./Auth.ts";
 import { authFromBetterAuth, makeBetterAuth } from "./betterAuth.ts";
 import { Channels } from "./Channels.ts";
@@ -99,7 +100,8 @@ const defaultCache = (): PictureCache | undefined => {
  * health check, sign-in, workspaces, members, invites, channels,
  * conversations, messages, message files, notification settings, the
  * routing notes of live delivery and the Slack bridge (whose secrets are
- * optional: `slack/slackSetUp.ts`).
+ * optional: `slack/slackSetUp.ts`), and the optional Apple team ID of the
+ * mobile app's Universal Links (`appleAppSiteAssociation.ts`).
  *
  * The public origin (see `publicOrigin.ts`) is read here only, so a stage
  * without a database never binds it.
@@ -116,6 +118,7 @@ const makeDatabaseServices = (
     const publicOrigin = yield* readPublicOrigin(kind);
     const slackSetUp = yield* readSlackSetUp;
     const emailSetUp = yield* readEmailSetUp;
+    const appleAppSiteAssociation = yield* readAppleAppSiteAssociation;
     const email =
       emailSetUp === undefined
         ? Email.disabled
@@ -133,6 +136,7 @@ const makeDatabaseServices = (
       publicOrigin,
     });
     return {
+      appleAppSiteAssociation,
       databaseHealth: DatabaseHealth.fromDatabase(database),
       retentionSweep: makeRetentionSweep(database),
       linkPreviews,
@@ -165,6 +169,7 @@ const makeDatabaseServices = (
 
 /** The services of a stage without a database: each one says it is unavailable. */
 const servicesWithoutDatabase = {
+  appleAppSiteAssociation: AppleAppSiteAssociation.none,
   databaseHealth: DatabaseHealth.none,
   retentionSweep: noRetentionSweep,
   auth: Auth.unavailable,
@@ -255,6 +260,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         ? FileStore.unavailable
         : yield* connectMessageFiles(serverDatabase.kind);
     const {
+      appleAppSiteAssociation,
       databaseHealth,
       auth,
       workspaces,
@@ -371,6 +377,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         Effect.provideService(RoutingNotes, routingNotes),
         Effect.provideService(Rooms, rooms),
         Effect.provideService(Downloads, downloads),
+        Effect.provideService(AppleAppSiteAssociation, appleAppSiteAssociation),
         Effect.provideService(Slack, slack),
         Effect.provideService(LinkPreviews, linkPreviews),
       ),

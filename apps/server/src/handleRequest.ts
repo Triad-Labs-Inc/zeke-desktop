@@ -10,6 +10,10 @@ import { DateTime, Effect, Option } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { isAccountPath, routeAccount } from "./accountRoutes.ts";
+import {
+  appleAppSiteAssociationPath,
+  appleAppSiteAssociationResponse,
+} from "./appleAppSiteAssociation.ts";
 import { Auth, isAuthPath } from "./Auth.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
 import { handleDownloadsRequest, isDownloadsPath } from "./downloads/downloadRoutes.ts";
@@ -142,6 +146,9 @@ export const handleRequest = Effect.gen(function* () {
     }
     if (pathname === pageIconPath) {
       return pageIconResponse();
+    }
+    if (pathname === appleAppSiteAssociationPath) {
+      return yield* appleAppSiteAssociationResponse;
     }
     const pageFont = pageFontResponse(pathname);
     if (pageFont !== undefined) {

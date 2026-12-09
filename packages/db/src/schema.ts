@@ -1,5 +1,6 @@
 import { channelDescriptionMaxLength, generalChannelName } from "@zeke/shared/channelNames";
 import { inviteLifetimeDays } from "@zeke/shared/desktopInvites";
+import { appBuilds } from "@zeke/shared/desktopSignIn";
 import {
   channelNotifyValues,
   defaultChannelNotify,
@@ -115,8 +116,8 @@ export const slackRevokedReasons = ["slack", "unreadable"] as const;
 /** What a Slack connection attempt is for (`slack_oauth_attempts.purpose`). */
 export const slackConnectPurposes = ["workspace", "own"] as const;
 
-/** Which desktop app a Slack connection attempt returns to. */
-export const slackDesktopBuilds = ["installed", "development"] as const;
+/** Which app a Slack connection attempt returns to, by its name in `appLinkScheme`. */
+export const slackDesktopBuilds = appBuilds;
 
 /** How long each one-time value of a Slack connection attempt works. */
 export const slackAttemptLifetimeMinutes = 10;

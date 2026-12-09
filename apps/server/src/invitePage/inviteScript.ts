@@ -1,4 +1,6 @@
 import {
+  appBuildQueryParameter,
+  appLinkScheme,
   desktopBuildQueryParameter,
   desktopInviteCodeParameter,
   desktopInviteLinkPath,
@@ -10,11 +12,13 @@ import { deadInviteSentence } from "../inviteCodes.ts";
 
 /**
  * Everything the script needs from the server, written into it as one JSON
- * value. Only these two schemes can ever be opened: the script picks one by
- * name and never takes a scheme from the address.
+ * value. Only the schemes in `appSchemes` can ever be opened: the script
+ * picks one by name and never takes a scheme from the address.
  */
 const scriptConfig = {
-  desktopSchemes: desktopLinkScheme,
+  appSchemes: appLinkScheme,
+  fallbackScheme: desktopLinkScheme.installed,
+  appBuildQueryParameter,
   desktopBuildQueryParameter,
   desktopInviteLinkPath,
   desktopInviteCodeParameter,
@@ -32,7 +36,7 @@ const scriptConfig = {
  * The invite link is `/invite#<code>`. The script reads the code from the
  * fragment, which never reaches the server's logs, and sends it in a POST
  * body to the preview route. It then says what the invite is for and offers
- * to open the desktop app at `<scheme>:/invite#code=<code>`, with the code
+ * to open the app at `<scheme>:/invite#code=<code>`, with the code
  * shown for pasting when the app does not open.
  *
  * A missing, unknown, expired, revoked or used-up code gets one message
@@ -66,15 +70,20 @@ export const inviteScript = `"use strict";
   // invite can give.
   const rolePhrases = { admin: "an admin", member: "a member", guest: "a guest" };
 
-  // Only the two known schemes. Anything else in the address means the
-  // installed app, as on the sign-in page.
-  const desktopScheme = () =>
-    query.get(config.desktopBuildQueryParameter) === "development"
-      ? config.desktopSchemes.development
-      : config.desktopSchemes.installed;
+  // Only a known build's scheme, named by app_build, or else by the older
+  // desktop_build. Anything else means the installed desktop app, as on the
+  // sign-in page.
+  const appScheme = () => {
+    const build = query.has(config.appBuildQueryParameter)
+      ? query.get(config.appBuildQueryParameter)
+      : query.get(config.desktopBuildQueryParameter);
+    return build !== null && Object.hasOwn(config.appSchemes, build)
+      ? config.appSchemes[build]
+      : config.fallbackScheme;
+  };
 
   const appLink = (code) =>
-    desktopScheme() +
+    appScheme() +
     ":/" +
     config.desktopInviteLinkPath +
     "#" +

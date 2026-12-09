@@ -181,7 +181,7 @@ const invalidLinkRequest = new InvalidWorkspaceRequest({
 
 const invalidStartRequest = new InvalidWorkspaceRequest({
   message:
-    'Send JSON like { "purpose": "workspace" | "own", "desktopBuild": "installed" | "development" }.',
+    'Send JSON like { "purpose": "workspace" | "own", "desktopBuild": "installed" | "development" | "mobile" | "mobile-development" }.',
 });
 
 const invalidMatchRequest = new InvalidWorkspaceRequest({

@@ -10,6 +10,7 @@ import {
 } from "@zeke/shared";
 import { Effect, Option } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
+import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth } from "../src/Auth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
@@ -147,6 +148,7 @@ const fetchWith = (downloads: Downloads["Service"], path: string, init?: Request
         Effect.provideService(RoutingNotes, RoutingNotes.unavailable),
         Effect.provideService(Rooms, Rooms.unavailable),
         Effect.provideService(Downloads, downloads),
+        Effect.provideService(AppleAppSiteAssociation, AppleAppSiteAssociation.none),
         Effect.provideService(Slack, Slack.unavailable),
         Effect.provideService(LinkPreviews, LinkPreviews.none),
       ),

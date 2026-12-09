@@ -6,11 +6,12 @@ import {
   SignInUnavailable,
   desktopLinkScheme,
   localServerOrigin,
+  mobileLinkScheme,
 } from "@zeke/shared";
 import { Effect, Logger, Redacted, Schema } from "effect";
 import { createHash, randomBytes } from "node:crypto";
 import { afterEach, vi } from "vitest";
-import { authFromBetterAuth } from "../src/betterAuth.ts";
+import { authFromBetterAuth, type BetterAuthServer } from "../src/betterAuth.ts";
 import { desktopCodeCookieName } from "../src/signInPage/signInScript.ts";
 import {
   createSignedInUser,
@@ -333,6 +334,152 @@ describe("Desktop sign-in through the Electron plugin", () => {
 
         const second = yield* exchange();
         assert.strictEqual(second.status, 404);
+
+        yield* deleteUser(betterAuth, ada.user.id);
+      }),
+    timeout,
+  );
+});
+
+/**
+ * A one-time code for `user`'s browser session, as the Electron plugin
+ * leaves it for the sign-in page, decoded into the parts an app sends.
+ */
+const handOffCode = (
+  betterAuth: BetterAuthServer,
+  cookie: string,
+  state: string,
+  challenge: string,
+) =>
+  Effect.gen(function* () {
+    const handOff = yield* withBetterAuth(betterAuth, (auth) =>
+      auth.api.electronTransferUser({
+        query: { client_id: "electron", state, code_challenge: challenge },
+        body: {},
+        headers: new Headers({ cookie }),
+        asResponse: true,
+      }),
+    );
+    assert.strictEqual(handOff.status, 200);
+    const codeCookie =
+      handOff.headers
+        .getSetCookie()
+        .find((setCookie) => setCookie.startsWith(`${desktopCodeCookieName}=`)) ?? "";
+    const code = decodeURIComponent(
+      codeCookie.slice(desktopCodeCookieName.length + 1).split(";")[0] ?? "",
+    );
+    return yield* Schema.decodeUnknownEffect(
+      Schema.Struct({ identifier: Schema.String, state: Schema.String }),
+    )(JSON.parse(Buffer.from(code, "base64url").toString("utf8")));
+  });
+
+// Better Auth checks the Origin only of a request that carries a cookie,
+// so these requests carry an unrelated one to make it check.
+const checkedOrigin = (origin: string) => ({ origin, cookie: "unrelated=1" });
+
+describe("App origins", () => {
+  it.live(
+    "lets the mobile app exchange a code and sign out from its own schemes",
+    () =>
+      Effect.gen(function* () {
+        const { betterAuth, fetch } = yield* makeSignInServer;
+        const ada = yield* createSignedInUser(betterAuth, "Ada");
+
+        for (const scheme of [mobileLinkScheme.installed, mobileLinkScheme.development]) {
+          const origin = `${scheme}:/`;
+          const pkce = makePkce();
+          const decoded = yield* handOffCode(
+            betterAuth,
+            ada.cookie,
+            `mobile-state-${scheme}`,
+            pkce.challenge,
+          );
+
+          const exchange = yield* fetch("/api/auth/electron/token", {
+            method: "POST",
+            headers: { ...checkedOrigin(origin), "content-type": "application/json" },
+            body: JSON.stringify({
+              token: decoded.identifier,
+              state: decoded.state,
+              code_verifier: pkce.verifier,
+            }),
+          });
+          assert.strictEqual(exchange.status, 200, origin);
+          const session = yield* Schema.decodeUnknownEffect(
+            Schema.Struct({ token: Schema.String, user: Schema.Struct({ id: Schema.String }) }),
+          )(yield* readJson(exchange));
+          assert.strictEqual(session.user.id, ada.user.id);
+
+          const signOut = yield* fetch("/api/auth/sign-out", {
+            method: "POST",
+            headers: {
+              ...bearer(session.token),
+              ...checkedOrigin(origin),
+              "content-type": "application/json",
+            },
+            body: "{}",
+          });
+          assert.strictEqual(signOut.status, 200, origin);
+          const me = yield* fetch("/api/me", { headers: bearer(session.token) });
+          assert.strictEqual(me.status, 401, origin);
+        }
+
+        yield* deleteUser(betterAuth, ada.user.id);
+      }),
+    timeout,
+  );
+
+  it.live(
+    "refuses a code exchange and a sign-out from any other origin",
+    () =>
+      Effect.gen(function* () {
+        const { betterAuth, fetch } = yield* makeSignInServer;
+        const ada = yield* createSignedInUser(betterAuth, "Ada");
+        const pkce = makePkce();
+        const decoded = yield* handOffCode(
+          betterAuth,
+          ada.cookie,
+          "untrusted-state",
+          pkce.challenge,
+        );
+        const exchangeBody = JSON.stringify({
+          token: decoded.identifier,
+          state: decoded.state,
+          code_verifier: pkce.verifier,
+        });
+
+        for (const origin of ["evil-app:/", "https://evil.example", "zeke-mobile-evil:/"]) {
+          const exchange = yield* fetch("/api/auth/electron/token", {
+            method: "POST",
+            headers: { ...checkedOrigin(origin), "content-type": "application/json" },
+            body: exchangeBody,
+          });
+          assert.strictEqual(exchange.status, 403, origin);
+
+          const signOut = yield* fetch("/api/auth/sign-out", {
+            method: "POST",
+            headers: {
+              ...bearer(ada.token),
+              ...checkedOrigin(origin),
+              "content-type": "application/json",
+            },
+            body: "{}",
+          });
+          assert.strictEqual(signOut.status, 403, origin);
+        }
+
+        // Nothing was spent or signed out.
+        const me = yield* fetch("/api/me", { headers: bearer(ada.token) });
+        assert.strictEqual(me.status, 200);
+        const exchange = yield* fetch("/api/auth/electron/token", {
+          method: "POST",
+          headers: {
+            ...checkedOrigin(`${mobileLinkScheme.installed}:/`),
+            "content-type": "application/json",
+          },
+          body: exchangeBody,
+        });
+        assert.strictEqual(exchange.status, 200);
 
         yield* deleteUser(betterAuth, ada.user.id);
       }),

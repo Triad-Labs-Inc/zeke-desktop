@@ -32,6 +32,7 @@ import {
   callback,
   connectUntilCode,
   finish,
+  pageCode,
   redirectUri,
   slackChangedFor,
   startConnect,
@@ -882,6 +883,59 @@ describe("the callback page", () => {
           );
           assert.include(html, "&lt;b&gt;Acme&lt;/b&gt; &amp; &quot;Co&quot;");
           assert.notInclude(html, "<b>Acme</b>");
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the app the callback page opens", () => {
+  it.live(
+    "is the mobile app the attempt named, and nothing a request names outside the list",
+    () =>
+      withSlackTeam((team) =>
+        Effect.gen(function* () {
+          const cases = [
+            ["mobile", "zeke-mobile"],
+            ["mobile-development", "zeke-mobile-dev"],
+          ] as const;
+          for (const [desktopBuild, scheme] of cases) {
+            const started = yield* expectJson(
+              yield* team.fetchSlack(
+                workspaceSlackConnectPath(team.workspaceId),
+                jsonRequest("POST", team.ada.token, { purpose: "workspace", desktopBuild }),
+              ),
+              200,
+              SlackConnectStarted,
+            );
+            const state = new URL(started.authorizeUrl).searchParams.get("state") ?? "";
+            const page = yield* callback(team, {
+              code: team.slack.approve(team.slack.people.ada, redirectUri),
+              state,
+            });
+            assert.strictEqual(page.status, 200);
+            const shown = pageCode(yield* bodyText(page));
+            assert.match(shown.code, /^[A-Za-z0-9_-]{43}$/);
+            assert.strictEqual(
+              shown.link,
+              `${scheme}://slack#code=${shown.code}&amp;attempt=${started.attemptId}`,
+            );
+          }
+
+          for (const desktopBuild of [
+            "zeke-mobile",
+            "javascript",
+            "__proto__",
+            "toString",
+            "https://evil.example",
+            "",
+          ]) {
+            const refused = yield* team.fetchSlack(
+              workspaceSlackConnectPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, { purpose: "workspace", desktopBuild }),
+            );
+            assert.strictEqual(refused.status, 400, desktopBuild);
+          }
         }),
       ),
     timeout,

@@ -31,6 +31,7 @@ import { RpcCallError } from "alchemy/Rpc";
 import { channelRowsForTests } from "@zeke/db/testing";
 import { Effect, Logger, Option } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
+import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
@@ -727,28 +728,30 @@ const fetchWithRooms = (
     logLines.push(JSON.stringify(Logger.formatStructured.log(options)));
   });
   const handler = HttpEffect.toWebHandler(
-    handleRequest.pipe(
-      Effect.provideService(DatabaseHealth, DatabaseHealth.none),
-      Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
-      Effect.provideService(Workspaces, team.workspaces),
-      Effect.provideService(Members, team.members),
-      Effect.provideService(Invites, Invites.unavailable),
-      Effect.provideService(Channels, team.channels),
-      Effect.provideService(Conversations, team.conversations),
-      Effect.provideService(Messages, team.messages),
-      Effect.provideService(MessageFiles, MessageFiles.unavailable),
-      Effect.provideService(FileStore, FileStore.unavailable),
-      Effect.provideService(CustomEmoji, CustomEmoji.unavailable),
-      Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
-      Effect.provideService(Inbox, Inbox.unavailable),
-      Effect.provideService(Search, Search.unavailable),
-      Effect.provideService(RoutingNotes, routingNotes),
-      Effect.provideService(Rooms, rooms),
-      Effect.provideService(Downloads, Downloads.none),
-      Effect.provideService(Slack, Slack.unavailable),
-      Effect.provideService(LinkPreviews, LinkPreviews.none),
-      Effect.provide(Logger.layer([collectLogs])),
-    ),
+    handleRequest
+      .pipe(Effect.provideService(AppleAppSiteAssociation, AppleAppSiteAssociation.none))
+      .pipe(
+        Effect.provideService(DatabaseHealth, DatabaseHealth.none),
+        Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
+        Effect.provideService(Workspaces, team.workspaces),
+        Effect.provideService(Members, team.members),
+        Effect.provideService(Invites, Invites.unavailable),
+        Effect.provideService(Channels, team.channels),
+        Effect.provideService(Conversations, team.conversations),
+        Effect.provideService(Messages, team.messages),
+        Effect.provideService(MessageFiles, MessageFiles.unavailable),
+        Effect.provideService(FileStore, FileStore.unavailable),
+        Effect.provideService(CustomEmoji, CustomEmoji.unavailable),
+        Effect.provideService(NotificationSettings, NotificationSettings.unavailable),
+        Effect.provideService(Inbox, Inbox.unavailable),
+        Effect.provideService(Search, Search.unavailable),
+        Effect.provideService(RoutingNotes, routingNotes),
+        Effect.provideService(Rooms, rooms),
+        Effect.provideService(Downloads, Downloads.none),
+        Effect.provideService(Slack, Slack.unavailable),
+        Effect.provideService(LinkPreviews, LinkPreviews.none),
+        Effect.provide(Logger.layer([collectLogs])),
+      ),
   );
   return (path: string, init: RequestInit) =>
     Effect.promise(() => handler(new Request(new URL(path, "http://localhost:1337"), init)));

@@ -1,0 +1,1 @@
+ALTER TABLE "slack_oauth_attempts" DROP CONSTRAINT "slack_oauth_attempts_desktop_build_check", ADD CONSTRAINT "slack_oauth_attempts_desktop_build_check" CHECK ("desktop_build" in ('installed', 'development', 'mobile', 'mobile-development'));

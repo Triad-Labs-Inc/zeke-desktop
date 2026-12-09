@@ -480,6 +480,11 @@ export {
   quickReactionCount,
 } from "./DesktopComposer.ts";
 export {
+  type AppBuild,
+  appBuildQueryParameter,
+  appBuilds,
+  appLinkScheme,
+  appTrustedOrigins,
   type DesktopBuild,
   desktopBuildQueryParameter,
   desktopCallbackPath,
@@ -488,6 +493,9 @@ export {
   desktopLinkScheme,
   desktopTrustedOrigins,
   maxPastedCodeLength,
+  type MobileBuild,
+  mobileBundleId,
+  mobileLinkScheme,
   signInPagePath,
   signOutPath,
 } from "./desktopSignIn.ts";

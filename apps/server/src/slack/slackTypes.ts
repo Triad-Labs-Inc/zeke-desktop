@@ -1,5 +1,5 @@
 import type { Database } from "@zeke/db";
-import type { DesktopBuild } from "@zeke/shared";
+import type { AppBuild } from "@zeke/shared";
 import { Duration, type Effect, type Redacted } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import type { FileStore } from "../FileStore.ts";
@@ -62,7 +62,7 @@ export type SlackCallbackOutcome =
       readonly kind: "ready";
       readonly finishCode: string;
       readonly attemptId: string;
-      readonly desktopBuild: DesktopBuild;
+      readonly desktopBuild: AppBuild;
       /** The Zeke workspace the code connects, so a person can tell it is not theirs. */
       readonly workspaceName: string;
       /** What the code connects: the workspace, or the reader's own Slack account in it. */
