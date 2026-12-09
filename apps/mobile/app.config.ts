@@ -22,7 +22,8 @@ export const expoConfigFor = (variant: string | undefined): ExpoConfig => {
   return {
     name: isDevelopment ? "Zeke Dev" : "Zeke",
     slug: "zeke-mobile",
-    version: "0.0.0",
+    version: "0.1.0",
+    icon: "./assets/icon.png",
     platforms: ["ios"],
     orientation: "portrait",
     userInterfaceStyle: "automatic",
@@ -30,6 +31,7 @@ export const expoConfigFor = (variant: string | undefined): ExpoConfig => {
     ios: {
       // The server takes push devices of both bundle IDs and sends each to its own topic.
       bundleIdentifier: isDevelopment ? mobileDevelopmentBundleId : mobileBundleId,
+      buildNumber: "1",
       supportsTablet: false,
       ...(isDevelopment ? {} : { associatedDomains: [`applinks:${universalLinkHost}`] }),
       infoPlist: {
