@@ -12,7 +12,7 @@ import {
 } from "@zeke/shared/notifySettings";
 import type { PushEnvironment, PushPlatform } from "@zeke/shared/PushDevices";
 import { and, desc, eq, exists, gt, inArray, notInArray, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Duration, Effect, Option } from "effect";
 import {
   Database,
   type DatabaseError,
@@ -20,6 +20,7 @@ import {
   inTransaction,
   toDatabaseError,
 } from "./Database.ts";
+import { listBadgeCounts } from "./badgeCounts.ts";
 import { decodeMentionPeople, slackMentionPeopleOf } from "./messageRowParts.ts";
 import {
   channelMembers,
@@ -214,6 +215,12 @@ export interface PushRecipient {
   readonly mentionsRecipient: boolean;
   readonly showMessage: boolean;
   readonly playSound: boolean;
+  /**
+   * Their app badge now (`listBadgeCounts`), this message counted: the
+   * push's `aps.badge`. `null` when it could not be read: the push goes
+   * without it, leaving the icon as it is.
+   */
+  readonly badgeCount: number | null;
   /** Their devices, seen most recently first. */
   readonly devices: ReadonlyArray<PushDeviceTarget>;
 }
@@ -475,26 +482,40 @@ const readDevices = (userIds: ReadonlyArray<string>) =>
     return byUser;
   });
 
-/** `candidates` as recipients with their devices; one without a device left now is left out. */
+/**
+ * The longest the badges of a push may take: well inside the server's
+ * timeout of the whole read, so a slow count drops the badge, never the push.
+ */
+const badgeReadTimeout = Duration.seconds(3);
+
+/**
+ * `candidates` as recipients with their devices and badges; one without a
+ * device left now is left out, and is not counted. The badges are extra:
+ * failing to read them never holds back the pushes.
+ */
 const withDevices = (candidates: ReadonlyArray<Candidate>) =>
   Effect.gen(function* () {
     const devices = yield* readDevices(candidates.map((candidate) => candidate.userId));
-    const recipients: Array<PushRecipient> = [];
-    for (const candidate of candidates) {
+    const withOwn = candidates.flatMap((candidate) => {
       const own = devices.get(candidate.userId) ?? [];
-      if (own.length === 0) {
-        continue;
-      }
+      return own.length === 0 ? [] : [{ candidate, own }];
+    });
+    const badges = yield* listBadgeCounts(withOwn.map(({ candidate }) => candidate.userId)).pipe(
+      Effect.timeoutOption(badgeReadTimeout),
+      Effect.map(Option.getOrElse(() => new Map<string, number>())),
+      Effect.catchTag("DatabaseError", () => Effect.succeed(new Map<string, number>())),
+    );
+    return withOwn.map(({ candidate, own }): PushRecipient => {
       const settings = settingsOf(candidate);
-      recipients.push({
+      return {
         userId: candidate.userId,
         mentionsRecipient: candidate.mentioned,
         showMessage: settings.showMessage,
         playSound: settings.playSound,
+        badgeCount: badges.get(candidate.userId) ?? null,
         devices: own,
-      });
-    }
-    return recipients;
+      };
+    });
   });
 
 /**

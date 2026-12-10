@@ -2,7 +2,7 @@ import { mentionClaimsOf, mentionsNothing } from "@zeke/shared/mentionClaims";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { messageChangesMaxLimit } from "@zeke/shared";
 import { canPostInChannel, canPostInConversation } from "@zeke/shared/workspacePermissions";
-import { and, asc, eq, gt, inArray, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lt, lte, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
@@ -20,7 +20,12 @@ import {
   lockChannel,
   type NoChannelAccess,
 } from "./channels.ts";
-import { isListedFor } from "./conversationLists.ts";
+import {
+  isListedMembershipFor,
+  membershipChannel,
+  membershipConversationPeople,
+  membershipWorkspaceMember,
+} from "./conversationLists.ts";
 import { latestChangeOf, latestPositionOf, latestSequenceOf } from "./latestSequence.ts";
 import { checkedLatestPosition, checkedPosition, livePositionNow } from "./messagePositions.ts";
 import { attachFiles, type MessageFileNotFound, type MessageFileNotReady } from "./messageFiles.ts";
@@ -889,38 +894,14 @@ export const channelSequencesQuery = (
           : sql<string | null>`null::text`,
     })
     .from(channelMembers)
-    .innerJoin(
-      workspaceMembers,
-      and(
-        eq(workspaceMembers.workspaceId, channelMembers.workspaceId),
-        eq(workspaceMembers.userId, channelMembers.userId),
-      ),
-    )
-    .innerJoin(
-      channels,
-      and(
-        eq(channels.id, channelMembers.channelId),
-        eq(channels.workspaceId, channelMembers.workspaceId),
-      ),
-    )
-    // Only a conversation has a row here.
-    .leftJoin(
-      conversationPeople,
-      and(
-        eq(conversationPeople.channelId, channelMembers.channelId),
-        eq(conversationPeople.workspaceId, channelMembers.workspaceId),
-        eq(conversationPeople.userId, channelMembers.userId),
-      ),
-    )
+    .innerJoin(workspaceMembers, membershipWorkspaceMember)
+    .innerJoin(channels, membershipChannel)
+    .leftJoin(conversationPeople, membershipConversationPeople)
     .where(
       and(
         eq(channelMembers.workspaceId, member.workspaceId),
         eq(channelMembers.userId, member.userId),
-        activeMember,
-        or(
-          eq(channels.kind, "channel"),
-          and(eq(channels.kind, "conversation"), isListedFor(member.userId)),
-        ),
+        isListedMembershipFor(member.userId),
       ),
     )
     .orderBy(asc(channelMembers.channelId));

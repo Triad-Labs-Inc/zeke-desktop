@@ -56,6 +56,7 @@ const alertOf = (overrides: Partial<ApnsAlert> = {}): ApnsAlert => ({
   body: "Ship it",
   threadId: "channel-1",
   playSound: true,
+  badge: 3,
   collapseId: "msg:message-1",
   target: {
     workspaceId: "workspace-1",
@@ -171,6 +172,7 @@ describe("the request to APNs", () => {
           environment: "sandbox",
           body: "",
           playSound: false,
+          badge: 0,
           collapseId: "react:message-1",
           target: {
             workspaceId: "workspace-1",
@@ -203,17 +205,20 @@ describe("the request to APNs", () => {
         aps: {
           alert: { title: "Grace in # design", subtitle: "Acme", body: "Ship it" },
           "thread-id": "channel-1",
+          badge: 3,
           sound: "default",
         },
         workspaceId: "workspace-1",
         channelId: "channel-1",
         messageId: "message-1",
       });
-      // No sound when it is off, no empty body, and the thread's parent for a reply.
+      // No sound when it is off, no empty body, a badge of 0 that clears the icon, and the
+      // thread's parent for a reply.
       assert.deepStrictEqual(sandbox?.body, {
         aps: {
           alert: { title: "Grace in # design", subtitle: "Acme" },
           "thread-id": "channel-1",
+          badge: 0,
         },
         workspaceId: "workspace-1",
         channelId: "channel-1",
@@ -221,6 +226,10 @@ describe("the request to APNs", () => {
         parentMessageId: "message-1",
       });
       assert.strictEqual(sandbox?.headers["apns-collapse-id"], "react:message-1");
+
+      // A badge that could not be read leaves the key out, and the icon as it is.
+      yield* client.send(alertOf({ token, badge: null }));
+      assert.notInclude(JSON.stringify(apple.requests[2]?.body), '"badge"');
     }),
   );
 

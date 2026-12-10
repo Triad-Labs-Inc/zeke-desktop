@@ -2,6 +2,8 @@ import { assert, describe, it } from "@effect/vitest";
 import { findWorkspaceMember, startConversation } from "@zeke/db";
 import { pushDevicesForTests } from "@zeke/db/testing";
 import {
+  AppBadge,
+  appBadgePath,
   ChannelList,
   channelMessagesPath,
   InvalidWorkspaceRequest,
@@ -145,6 +147,7 @@ const ApnsBody = Schema.Struct({
       body: Schema.optionalKey(Schema.String),
     }),
     "thread-id": Schema.String,
+    badge: Schema.Number,
     sound: Schema.optionalKey(Schema.String),
   }),
   workspaceId: Schema.String,
@@ -369,6 +372,39 @@ describe("POST and DELETE /api/push/devices", () => {
   );
 });
 
+describe("GET /api/push/badge", () => {
+  it.live("answers the signed-in person's own app badge, and needs sign-in", () =>
+    withTeam((team) =>
+      Effect.gen(function* () {
+        const general = yield* generalOf(team);
+        const badgeOf = (session: TestSession) =>
+          Effect.flatMap(team.fetch(appBadgePath, { headers: bearer(session.token) }), (response) =>
+            expectJson(response, 200, AppBadge),
+          );
+        assert.deepStrictEqual(yield* badgeOf(team.linus), { _tag: "AppBadge", count: 0 });
+        yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} look`);
+        assert.deepStrictEqual(yield* badgeOf(team.linus), { _tag: "AppBadge", count: 1 });
+        // The mention is Linus's alone.
+        assert.deepStrictEqual(yield* badgeOf(team.grace), { _tag: "AppBadge", count: 0 });
+
+        yield* expectJson(yield* team.fetch(appBadgePath), 401, NotSignedIn);
+        const noDatabase = makeTestFetch(fakeSignedInAuth);
+        yield* expectJson(
+          yield* noDatabase(appBadgePath, { headers: bearer("t") }),
+          503,
+          WorkspacesUnavailable,
+        );
+        const put = yield* team.fetch(appBadgePath, {
+          method: "PUT",
+          headers: bearer(team.linus.token),
+        });
+        assert.strictEqual(put.status, 404);
+        yield* bodyText(put);
+      }),
+    ),
+  );
+});
+
 describe("the jobs the writes queue, and what the consumer sends", () => {
   it.live(
     "a mention, a direct message and a thread reply push to the people the rules pick",
@@ -405,6 +441,8 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
             aps: {
               alert: { title: "Ada in # general", subtitle: "Team", body: "ship it @Linus" },
               "thread-id": general,
+              // Linus's app badge: this one unread mention.
+              badge: 1,
               sound: "default",
             },
             workspaceId: team.workspaceId,
@@ -430,6 +468,8 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
             [[graceToken, { title: "Ada", subtitle: "Team", body: "lunch?" }]],
           );
           assert.strictEqual(consumer.requests[0]?.body.messageId, direct);
+          // Grace's badge counts the direct message; Ada's mention of Linus is not hers.
+          assert.strictEqual(consumer.requests[0]?.body.aps.badge, 1);
           consumer.requests.splice(0);
 
           const reply = yield* send(
@@ -446,6 +486,8 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
           );
           assert.strictEqual(consumer.requests[0]?.body.messageId, reply);
           assert.strictEqual(consumer.requests[0]?.body.parentMessageId, mention);
+          // A mention in a plain reply counts, as on the desktop Dock.
+          assert.strictEqual(consumer.requests[0]?.body.aps.badge, 1);
           consumer.requests.splice(0);
 
           // A client's retry of an older message queues nothing again.
@@ -507,9 +549,11 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
           yield* react(team, team.grace, general, messageId, "🚀");
           const { logLines } = consumer;
           yield* consumer.deliverQueued;
+          // A reaction never counts on the badge: Ada has nothing unread.
           assert.deepStrictEqual(consumer.requests[0]?.body.aps, {
             alert: { title: "Grace reacted 🚀 in # general", subtitle: "Team" },
             "thread-id": general,
+            badge: 0,
           });
           assert.notInclude(JSON.stringify(consumer.requests), "shipped the release");
           assert.notInclude(logLines.join("\n"), adaToken);

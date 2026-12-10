@@ -73,7 +73,8 @@
 // settings. The push consumer removes a dead token, and reads who a
 // message or a reaction notifies, for nobody, by the ids its own routes
 // queued after a committed write, reading every membership, setting and
-// device again from our rows.
+// device again from our rows. A person's app badge (`badgeCounts.ts`) is
+// read for the session's user, or for the recipients those reads found.
 //
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
@@ -94,6 +95,7 @@ export {
   saveNotificationSettings,
   setChannelNotify,
 } from "./notificationSettings.ts";
+export { listBadgeCounts } from "./badgeCounts.ts";
 export {
   deletePushDeviceByToken,
   listPushRecipientsForMessage,

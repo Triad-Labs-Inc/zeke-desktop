@@ -85,3 +85,19 @@ export type PushDeviceRegistered = typeof PushDeviceRegistered.Type;
 export const PushDeviceUnregistered = Schema.TaggedStruct("PushDeviceUnregistered", {});
 
 export type PushDeviceUnregistered = typeof PushDeviceUnregistered.Type;
+
+/**
+ * The signed-in person's app badge, for the phone's icon while the app is
+ * open: `GET` answers {@link AppBadge}. Like the devices, it is the
+ * session's person's, never a workspace's. The same number every push carries
+ * as `aps.badge` and the desktop Dock shows: unread direct messages and
+ * unread mentions in channels over all of the person's workspaces
+ * (`badgeCountOfChannel` in `unreadCounts.ts`).
+ */
+export const appBadgePath = "/api/push/badge";
+
+export const AppBadge = Schema.TaggedStruct("AppBadge", {
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
+export type AppBadge = typeof AppBadge.Type;

@@ -1019,6 +1019,8 @@ export {
   type MessageRetentionSaveAnswerEncoded,
 } from "./DesktopMessageRetention.ts";
 export {
+  AppBadge,
+  appBadgePath,
   normalizedPushToken,
   pushBundleIdMaxLength,
   PushDeviceRegistered,

@@ -558,9 +558,11 @@ describe("session controller", () => {
     await run.controller.enterWorkspace(designWorkspace.id);
 
     await run.controller.signOut();
-    // The Inbox and Threads of the next workspace are read as it opens, beside the workspace list.
+    // The Inbox and Threads of the next workspace are read as it opens, beside the workspace list,
+    // and the next account's app badge.
     const beyondLists = run.requests.filter(
-      ({ url }) => !url.endsWith("/inbox") && !url.endsWith("/threads"),
+      ({ url }) =>
+        !url.endsWith("/inbox") && !url.endsWith("/threads") && !url.endsWith("/api/push/badge"),
     );
     expect(beyondLists.at(-2)).toMatchObject({ url: `${serverOrigin}/api/auth/sign-out` });
     expect(run.storage.items.has(sessionKeyOf(bram.id))).toBe(false);

@@ -9,6 +9,7 @@ import { readInviteCode } from "./deepLinks.ts";
 import type { SignInCodeContents } from "./signInCode.ts";
 import {
   type AcceptedInvite,
+  type AppBadge,
   type Channel,
   type ChannelFavoriteSaved,
   type ChannelList,
@@ -54,6 +55,7 @@ import {
   type ServerNotificationSettings,
   type PublicChannelList,
   readAcceptedInvite,
+  readAppBadge,
   readChannel,
   readChannelFavoriteSaved,
   readChannelList,
@@ -416,6 +418,8 @@ export const apiPaths = {
   notificationSettings: "/api/me/notification-settings",
   /** `pushDevicesPath` in `PushDevices.ts`. */
   pushDevices: "/api/push/devices",
+  /** `appBadgePath` in `PushDevices.ts`. */
+  appBadge: "/api/push/badge",
   /** `channelFilesPath` in `MessageFiles.ts`: `POST` starts an upload. */
   channelFiles: channelFilesPath,
   /** `channelFilePath` in `MessageFiles.ts`: `GET` reads a file, `DELETE` removes an unsent upload. */
@@ -1882,6 +1886,13 @@ export const createApiClient = (options: ApiClientOptions) => {
         workspaceRefusals,
         readTagOnly("PushDeviceRegistered"),
       ),
+
+    /**
+     * The person's app badge now, the number every push carries: unread
+     * direct messages and mentions over all their workspaces.
+     */
+    getAppBadge: (token: string): Promise<ApiResult<AppBadge>> =>
+      call({ method: "GET", path: apiPaths.appBadge, token }, workspaceRefusals, readAppBadge),
 
     /** Stops pushes to this phone for the person whose session `token` is. */
     unregisterPushDevice: (

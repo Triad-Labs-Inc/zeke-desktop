@@ -1,7 +1,13 @@
-import { or, sql } from "drizzle-orm";
+import { and, type AnyColumn, eq, or, sql } from "drizzle-orm";
 import { latestSequenceOf } from "./latestSequence.ts";
-import { channels, conversationPeople, messages } from "./schema.ts";
-import { peopleKey } from "./workspaces.ts";
+import {
+  channelMembers,
+  channels,
+  conversationPeople,
+  messages,
+  workspaceMembers,
+} from "./schema.ts";
+import { activeMember, peopleKey, peopleKeyOfOne } from "./workspaces.ts";
 
 /**
  * The one rule for which conversations show in a person's list, shared by
@@ -38,10 +44,46 @@ import { peopleKey } from "./workspaces.ts";
  * `userId`'s list, with their `conversation_people` row joined (see the
  * top of this file).
  */
-export const isListedFor = (userId: string) =>
+export const isListedFor = (userId: string | AnyColumn) =>
   or(
-    sql`${channels.peopleKey} = ${peopleKey([userId])}`,
+    sql`${channels.peopleKey} = ${typeof userId === "string" ? peopleKey([userId]) : peopleKeyOfOne(userId)}`,
     sql`${latestSequenceOf(channels.workspaceId, channels.id)} > ${conversationPeople.hiddenAfterSequence}`,
+  );
+
+/*
+ * A person's listed memberships: a query from `channel_members` joins
+ * `workspace_members` on {@link membershipWorkspaceMember}, `channels` on
+ * {@link membershipChannel}, left joins `conversation_people` on
+ * {@link membershipConversationPeople} (only a conversation has a row),
+ * and keeps the rows of {@link isListedMembershipFor}. These are the rows
+ * `listChannelSequences` counts unread in, and the app badge
+ * (`badgeCounts.ts`) with them, so the two never disagree.
+ */
+
+export const membershipWorkspaceMember = and(
+  eq(workspaceMembers.workspaceId, channelMembers.workspaceId),
+  eq(workspaceMembers.userId, channelMembers.userId),
+);
+
+export const membershipChannel = and(
+  eq(channels.id, channelMembers.channelId),
+  eq(channels.workspaceId, channelMembers.workspaceId),
+);
+
+export const membershipConversationPeople = and(
+  eq(conversationPeople.channelId, channelMembers.channelId),
+  eq(conversationPeople.workspaceId, channelMembers.workspaceId),
+  eq(conversationPeople.userId, channelMembers.userId),
+);
+
+/**
+ * An active membership (a guest's end date not passed) of any channel, or
+ * of a conversation {@link isListedFor} the person.
+ */
+export const isListedMembershipFor = (userId: string | AnyColumn) =>
+  and(
+    activeMember,
+    or(eq(channels.kind, "channel"), and(eq(channels.kind, "conversation"), isListedFor(userId))),
   );
 
 /**
