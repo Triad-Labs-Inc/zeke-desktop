@@ -2,7 +2,7 @@ import { type RetentionChoice, retentionForever } from "@zeke/shared/messageRete
 import { uuidPattern } from "@zeke/shared/uuids";
 import { generalChannelName } from "@zeke/shared/channelNames";
 import { canRenameWorkspace } from "@zeke/shared/workspacePermissions";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, type AnyColumn, asc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
@@ -424,10 +424,15 @@ export const sortedUserIds = (userIds: ReadonlyArray<string>) =>
  * The people key of a conversation: the user ids of its people, sorted
  * ({@link sortedUserIds}) and written as a JSON array, which no id can make
  * ambiguous. The unique index on `(workspace_id, people_key)` holds one
- * conversation per set. The backfill migration of notes writes the same
- * text for one id (`array_to_json`); keep the two in step.
+ * conversation per set. The backfill migration of notes and
+ * {@link peopleKeyOfOne} write the same text for one id (`array_to_json`);
+ * keep them in step.
  */
 export const peopleKey = (userIds: ReadonlyArray<string>) => JSON.stringify(sortedUserIds(userIds));
+
+/** {@link peopleKey} of the one id in `userId`, written in SQL, as the backfill of notes does. */
+export const peopleKeyOfOne = (userId: AnyColumn | SQL) =>
+  sql`array_to_json(array[${userId}])::text`;
 
 const slackPersonKeyPrefix = "slack:";
 

@@ -58,6 +58,7 @@ const setup = (
   const taps: Array<unknown> = [];
   const sessionEnded: Array<string> = [];
   let promptDismissals = 0;
+  let pushesArrived = 0;
   const push = createPushController({
     api,
     bundleId: options.bundleId ?? "so.zeke.mobile",
@@ -66,6 +67,9 @@ const setup = (
     appActivity: activity.activity,
     onSessionEnded: (accountId) => sessionEnded.push(accountId),
     onTap: (target) => taps.push(target),
+    onPushArrived: () => {
+      pushesArrived += 1;
+    },
     rememberPromptDismissed: () => {
       promptDismissals += 1;
     },
@@ -79,6 +83,7 @@ const setup = (
     taps,
     sessionEnded,
     promptDismissals: () => promptDismissals,
+    pushesArrived: () => pushesArrived,
   };
 };
 
@@ -325,6 +330,7 @@ describe("push controller", () => {
       appActivity: fakeAppActivity().activity,
       onSessionEnded: () => undefined,
       onTap: () => undefined,
+      onPushArrived: () => undefined,
       rememberPromptDismissed: () => undefined,
     });
     push.bindAccount(ada);
@@ -333,7 +339,7 @@ describe("push controller", () => {
   });
 
   it("keeps banners quiet for the screen in front, hears each tap once, and keeps the badge", async () => {
-    const { push, device, taps } = setup();
+    const { push, device, taps, pushesArrived } = setup();
     device.setFirstTap({ id: "cold", data: { workspaceId, channelId, messageId } });
     push.start();
     await settle();
@@ -359,10 +365,16 @@ describe("push controller", () => {
     releaseChannel();
     expect(device.presents(inChannel)).toBe(true);
 
+    // A push that arrives while the app is open asks for the badge again.
+    const arrivedBefore = pushesArrived();
+    device.presents(inChannel);
+    expect(pushesArrived()).toBe(arrivedBefore + 1);
+
+    // Always set: pushes may have changed the icon since the last count.
     push.syncBadge(3);
     push.syncBadge(3);
     push.syncBadge(0);
-    expect(device.badges).toEqual([3, 0]);
+    expect(device.badges).toEqual([3, 3, 0]);
   });
 
   it("registers when the person comes back from turning notifications on in iOS Settings", async () => {
@@ -421,6 +433,7 @@ describe("push controller", () => {
       appActivity: fakeAppActivity().activity,
       onSessionEnded: () => undefined,
       onTap: () => undefined,
+      onPushArrived: () => undefined,
       rememberPromptDismissed: () => undefined,
     });
     push.bindAccount(ada);

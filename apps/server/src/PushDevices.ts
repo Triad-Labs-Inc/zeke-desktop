@@ -1,10 +1,10 @@
-import { type Database, registerPushDevice, unregisterPushDevice } from "@zeke/db";
+import { type Database, listBadgeCounts, registerPushDevice, unregisterPushDevice } from "@zeke/db";
 import type { PushEnvironment, PushPlatform, WorkspacesUnavailable } from "@zeke/shared";
 import { Context, Effect } from "effect";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
 
 /**
- * The signed-in person's push devices, for the routes in
+ * The signed-in person's push devices and app badge, for the routes in
  * `push/pushRoutes.ts` after sign-in: the user id is always the session's.
  * `Server.ts` picks the implementation, and tests provide their own. A
  * failed query is logged only by its category (`databaseFailures`), never
@@ -34,12 +34,16 @@ export class PushDevices extends Context.Service<
         readonly environment: PushEnvironment;
       },
     ) => Effect.Effect<boolean, WorkspacesUnavailable>;
+
+    /** `userId`'s app badge now (`listBadgeCounts`), as every push carries it. */
+    readonly badgeCount: (userId: string) => Effect.Effect<number, WorkspacesUnavailable>;
   }
 >()("@zeke/server/PushDevices") {
   /** For a server without a database: every call answers 503. */
   static readonly unavailable = PushDevices.of({
     register: () => Effect.fail(workspacesUnavailable),
     unregister: () => Effect.fail(workspacesUnavailable),
+    badgeCount: () => Effect.fail(workspacesUnavailable),
   });
 
   /** For a server with a database. */
@@ -50,6 +54,11 @@ export class PushDevices extends Context.Service<
         run(registerPushDevice(userId, input)).pipe(Effect.catchTags(databaseFailures)),
       unregister: (userId, input) =>
         run(unregisterPushDevice(userId, input)).pipe(Effect.catchTags(databaseFailures)),
+      badgeCount: (userId) =>
+        run(listBadgeCounts([userId])).pipe(
+          Effect.map((counts) => counts.get(userId) ?? 0),
+          Effect.catchTags(databaseFailures),
+        ),
     });
   };
 }

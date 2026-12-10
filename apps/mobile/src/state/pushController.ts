@@ -10,7 +10,7 @@ import {
   pushTargetOf,
   shouldPresent,
 } from "../lib/pushNotifications.ts";
-import type { AccountBinding } from "./notificationSettingsController.ts";
+import { type AccountBinding, sameAccountBinding } from "./notificationSettingsController.ts";
 
 /**
  * This phone's pushes, sent by the server straight through APNs: its
@@ -86,6 +86,8 @@ export interface PushServices {
   readonly onSessionEnded: (accountId: string) => void;
   /** A tap on a push this app can read: the session checks it is the active account's. */
   readonly onTap: (target: PushTarget) => void;
+  /** A push arrived while the app is open: the badge is read again. */
+  readonly onPushArrived: () => void;
   /** Keeps "Not now" on the push prompt, on this phone. */
   readonly rememberPromptDismissed: () => void;
 }
@@ -102,9 +104,6 @@ export interface PushSnapshot {
 }
 
 const pushSetUpProblem = "Zeke couldn't set up push notifications on this iPhone.";
-
-const sameAccount = (a: AccountBinding | null, b: AccountBinding | null) =>
-  a === b || (a !== null && b !== null && a.accountId === b.accountId && a.token === b.token);
 
 export const createPushController = (services: PushServices) => {
   const { api, platform } = services;
@@ -127,7 +126,6 @@ export const createPushController = (services: PushServices) => {
   const cleanedSessions = new Set<string>();
   let focusClaims: ReadonlyArray<{ readonly id: number; readonly focus: PushFocus }> = [];
   let nextClaim = 0;
-  let lastBadge: number | null = null;
   const handledTaps = new Set<string>();
   let stopTaps: (() => void) | null = null;
   let stopActivity: (() => void) | null = null;
@@ -184,10 +182,6 @@ export const createPushController = (services: PushServices) => {
       return;
     }
     if (permission !== snapshot.permission) {
-      if (permission === "granted") {
-        // The badge may not have been allowed before: set it again.
-        lastBadge = null;
-      }
       update({ permission });
     }
     if (permission !== "granted") {
@@ -273,9 +267,10 @@ export const createPushController = (services: PushServices) => {
       if (!platform.available || stopTaps !== null) {
         return;
       }
-      platform.setPresenter((data) =>
-        shouldPresent(pushTargetOf(data), focusClaims.at(-1)?.focus ?? null),
-      );
+      platform.setPresenter((data) => {
+        services.onPushArrived();
+        return shouldPresent(pushTargetOf(data), focusClaims.at(-1)?.focus ?? null);
+      });
       stopTaps = platform.subscribeTaps(handleTap);
       void platform
         .lastTap()
@@ -302,7 +297,7 @@ export const createPushController = (services: PushServices) => {
      * phone for the new one, when iOS allows notifications.
      */
     bindAccount: (next: AccountBinding | null) => {
-      if (sameAccount(account, next)) {
+      if (sameAccountBinding(account, next)) {
         return;
       }
       abortPost();
@@ -441,13 +436,14 @@ export const createPushController = (services: PushServices) => {
       };
     },
 
-    /** Keeps the app icon's badge at the Inbox's unread count. */
+    /**
+     * Sets the app icon's badge to the server's count (`badgeController.ts`).
+     * Never skipped as unchanged: pushes set the icon while the app was away.
+     */
     syncBadge: (count: number) => {
-      if (!platform.available || count === lastBadge) {
-        return;
+      if (platform.available) {
+        void platform.setBadge(count).catch(() => undefined);
       }
-      lastBadge = count;
-      void platform.setBadge(count).catch(() => undefined);
     },
   };
 };

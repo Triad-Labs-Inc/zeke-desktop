@@ -56,7 +56,8 @@ const initialSnapshot: NotificationSettingsSnapshot = {
   problem: null,
 };
 
-const sameAccountBinding = (a: AccountBinding | null, b: AccountBinding | null) =>
+/** Whether two bindings are the same account with the same session. */
+export const sameAccountBinding = (a: AccountBinding | null, b: AccountBinding | null) =>
   a === b || (a !== null && b !== null && a.accountId === b.accountId && a.token === b.token);
 
 export const saveProblem = "Couldn't save your notification settings. Try again.";

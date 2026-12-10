@@ -125,7 +125,7 @@ export const handleRequest = Effect.gen(function* () {
   }
 
   if (isPushDevicesPath(pathname)) {
-    const route = routePushDevices(request.method);
+    const route = routePushDevices(request.method, pathname);
     if (route !== undefined) {
       return yield* route;
     }

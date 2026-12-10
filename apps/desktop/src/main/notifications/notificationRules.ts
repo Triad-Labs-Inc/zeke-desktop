@@ -16,7 +16,7 @@ import {
   takesWithoutMention,
 } from "@zeke/shared/notificationRules";
 import { isMutedSetting } from "@zeke/shared/notifySettings";
-import { unreadCountLabel } from "@zeke/shared/unreadCounts";
+import { badgeCountOfChannel, unreadCountLabel } from "@zeke/shared/unreadCounts";
 import { type ChannelKey, channelKeyText } from "../channelKey.ts";
 
 /**
@@ -110,10 +110,9 @@ import { type ChannelKey, channelKeyText } from "../channelKey.ts";
  *
  * The Dock's badge is the number of unread direct messages and unread
  * mentions in channels, over every workspace `Unread` knows
- * ({@link badgeCount}), as the sidebar's badges show them: the unread
- * count of a conversation and the mention count of a channel, and only the
- * mention count of a muted conversation, which the sidebar badges the same
- * way.
+ * ({@link badgeCount}), by `badgeCountOfChannel` in
+ * `@zeke/shared/unreadCounts`: the rule a phone's icon badge, counted by
+ * the server, follows too.
  */
 
 /** The place of a channel as the channel lists hold it. */
@@ -710,10 +709,12 @@ export const badgeCount = (
       if (place === undefined) {
         lacksOne = true;
       } else {
-        count +=
-          place.kind === "conversation" && !muted.has(channel.channelId)
-            ? channel.unreadCount
-            : channel.mentionCount;
+        count += badgeCountOfChannel({
+          isConversation: place.kind === "conversation",
+          muted: muted.has(channel.channelId),
+          unreadCount: channel.unreadCount,
+          mentionCount: channel.mentionCount,
+        });
       }
     }
     if (lacksOne) {

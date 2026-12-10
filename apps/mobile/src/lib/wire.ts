@@ -899,6 +899,17 @@ export const readChannelFavoriteSaved = (body: unknown): ChannelFavoriteSaved | 
     : undefined;
 };
 
+/** `AppBadge` in `PushDevices.ts`: the person's app badge, the icon's number. */
+export interface AppBadge {
+  readonly _tag: "AppBadge";
+  readonly count: number;
+}
+
+export const readAppBadge = (body: unknown): AppBadge | undefined =>
+  isRecord(body) && body["_tag"] === "AppBadge" && isCountFrom0(body["count"])
+    ? { _tag: "AppBadge", count: body["count"] }
+    : undefined;
+
 /** A reader for an answer that is only its tag. */
 export const readTagOnly =
   <Tag extends string>(tag: Tag) =>

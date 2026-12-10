@@ -19,3 +19,22 @@ export const unreadCountLabel = (count: number) => (count > 99 ? "99+" : String(
  */
 export const unreadCountWords = (count: number, singular: string, plural: string) =>
   `${count > 99 ? "more than 99" : count} ${count === 1 ? singular : plural}`;
+
+/** What one channel or conversation knows of its unread messages, for the badge. */
+export interface BadgeChannel {
+  readonly isConversation: boolean;
+  /** Its own notification setting is "nothing" (`isMutedSetting`). */
+  readonly muted: boolean;
+  readonly unreadCount: number;
+  readonly mentionCount: number;
+}
+
+/**
+ * What one channel or conversation adds to the app badge, the Dock's on a
+ * Mac and the icon's on a phone: a conversation its unread messages, a
+ * channel only its unread mentions, and a muted conversation only its
+ * mentions too, as the sidebar badges them. The badge is the sum over
+ * every workspace of the person.
+ */
+export const badgeCountOfChannel = (channel: BadgeChannel) =>
+  channel.isConversation && !channel.muted ? channel.unreadCount : channel.mentionCount;

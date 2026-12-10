@@ -47,6 +47,13 @@ export interface ApnsAlert {
   /** Groups the alerts of one channel on the phone (`thread-id`). */
   readonly threadId: string;
   readonly playSound: boolean;
+  /**
+   * The app icon's badge once this alert arrives (`aps.badge`): the
+   * person's count at send time (`listBadgeCounts`), 0 clearing it. iOS
+   * sets it even while the app is closed, as the app cannot. `null` leaves
+   * the key out and the icon as it is.
+   */
+  readonly badge: number | null;
   /** Replaces an earlier alert with the same id (`apns-collapse-id`, at most 64 bytes). */
   readonly collapseId: string;
   /** Where a tap goes, read by the app. */
@@ -133,6 +140,7 @@ const apnsPayloadOf = (alert: ApnsAlert) => ({
       ...(alert.body === "" ? {} : { body: alert.body }),
     },
     "thread-id": alert.threadId,
+    ...(alert.badge === null ? {} : { badge: alert.badge }),
     ...(alert.playSound ? { sound: "default" } : {}),
   },
   workspaceId: alert.target.workspaceId,

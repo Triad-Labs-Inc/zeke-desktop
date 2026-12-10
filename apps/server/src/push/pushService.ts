@@ -33,7 +33,8 @@ import type { PushJob, PushWork } from "./pushJobs.ts";
  * 3. One alert to each of the others' iOS devices of a bundle APNs is set
  *    up for, to that bundle's topic (only the job's
  *    `targetDeviceId` for a retry of one device), worded by the shared
- *    rules with that person's "Show the message".
+ *    rules with that person's "Show the message", carrying their app
+ *    badge as it is now (`aps.badge`, `listBadgeCounts`).
  * 4. A token APNs says is dead is deleted. When every alert should be
  *    tried again, the whole job is retried; when only some should, each of
  *    those devices gets a delayed job of its own so devices already reached
@@ -106,6 +107,7 @@ const alertsFor = (
         body: content.body,
         threadId: message.channelId,
         playSound: recipient.playSound,
+        badge: recipient.badgeCount,
         collapseId,
         target: {
           workspaceId: message.workspaceId,

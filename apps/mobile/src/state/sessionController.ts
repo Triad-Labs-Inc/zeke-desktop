@@ -44,6 +44,7 @@ import {
   type AccountBinding,
   createNotificationSettingsController,
 } from "./notificationSettingsController.ts";
+import { createBadgeController } from "./badgeController.ts";
 import { createPushController, noPushPlatform, type PushPlatform } from "./pushController.ts";
 import { createSendQueue } from "./sendQueue.ts";
 import { createSlackController } from "./slackController.ts";
@@ -339,12 +340,29 @@ export const createSessionController = (services: SessionServices) => {
       queuedPush = target;
       update({});
     },
+    onPushArrived: () => {
+      badge.pushArrived();
+    },
     rememberPromptDismissed: () => {
       void cache?.setDeviceMeta(deviceMetaKeys.pushPromptDismissed, "1").catch(() => undefined);
     },
   });
-  inbox.subscribe(() => {
-    push.syncBadge(inbox.getSnapshot().unreadCount);
+  const badge = createBadgeController({
+    api,
+    setTimer: services.live.setTimer,
+    appActivity: services.live.appActivity,
+    setBadge: push.syncBadge,
+    onSessionEnded: (accountId) => {
+      void verifySession(accountId);
+    },
+    isChannel: (channelId) =>
+      workspaceController.getSnapshot().channels.some(({ id }) => id === channelId),
+  });
+  // The open workspace's room tells of reads and messages that move the badge.
+  workspaceController.attach({
+    bind: () => undefined,
+    heard: badge.heard,
+    liveStatus: badge.liveStatus,
   });
 
   /** What the conversation, thread, Threads and Search controllers are made with. */
@@ -510,6 +528,7 @@ export const createSessionController = (services: SessionServices) => {
     const account = accountBinding();
     notificationSettings.bind(account);
     push.bindAccount(account);
+    badge.bindAccount(account);
   };
 
   const update = (change: Partial<SessionSnapshot>) => {
@@ -899,6 +918,7 @@ export const createSessionController = (services: SessionServices) => {
         .catch(() => undefined);
       push.restorePromptDismissed(promptDismissed === "1");
       push.start();
+      badge.start();
       const active = await authStore.getActiveSession().catch(() => null);
       if (stopped) {
         return;
@@ -923,6 +943,7 @@ export const createSessionController = (services: SessionServices) => {
 
     stop: async () => {
       stopped = true;
+      badge.stop();
       bindControllers();
       push.stop();
       slack.stop();
