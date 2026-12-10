@@ -555,9 +555,8 @@ export const reactionAccessibilityLabel = (reaction: MessageReaction) =>
 /** "1 reply", "4 replies". */
 export const replyCountLabel = (count: number) => (count === 1 ? "1 reply" : `${count} replies`);
 
-/** The names of a thread's recent repliers for its stacked avatars, newest first. */
 /**
- * A thread's recent repliers as their avatars show them: the initial's name
+ * A thread's recent repliers, newest first, as their stacked avatars show them: the initial's name
  * and the tint's key, as Zeke Desktop draws them (a Slack person by their
  * Slack id; a deleted account as the neutral "?").
  */

@@ -165,7 +165,7 @@ function ThreadChat({
       <View
         style={[
           styles.header,
-          { paddingHorizontal: spacing.lg, gap: spacing.md, borderBottomColor: colors.border },
+          { paddingHorizontal: spacing.lg, gap: spacing.sm, borderBottomColor: colors.border },
         ]}
       >
         <BackButton />

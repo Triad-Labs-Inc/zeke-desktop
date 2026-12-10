@@ -45,7 +45,7 @@ function TabIcon({
       <Glyph
         size={22}
         color={color}
-        strokeWidth={focused ? iconStroke.active : iconStroke.regular}
+        strokeWidth={focused ? iconStroke.strong : iconStroke.regular}
       />
       <View style={styles.mark}>
         <UnreadMarks

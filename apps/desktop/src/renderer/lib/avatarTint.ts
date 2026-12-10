@@ -1,3 +1,5 @@
+import { avatarTintIndex } from "@zeke/shared/avatarTints";
+
 /**
  * The colour behind a person's initial. Each person gets one of six tints
  * (`--avatar-1` to `--avatar-6` in styles.css), chosen from their user id
@@ -19,18 +21,11 @@ const noTint = "bg-muted";
 
 /**
  * The background class for the person with `userId`, or a neutral one when
- * there is no id. The tint is FNV-1a (32 bits) over the id's UTF-16 code
- * units, modulo six: cheap, and the same in every run.
+ * there is no id (`avatarTintIndex`, shared with the iOS app).
  */
 export function avatarTint(userId: string | null): string {
   if (userId === null) {
     return noTint;
   }
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < userId.length; index += 1) {
-    hash ^= userId.charCodeAt(index);
-    // Math.imul keeps the multiplication in 32 bits; `>>> 0` reads it unsigned.
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return tints[hash % tints.length] ?? noTint;
+  return tints[avatarTintIndex(userId)] ?? noTint;
 }

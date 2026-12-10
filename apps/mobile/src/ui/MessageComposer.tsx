@@ -16,6 +16,7 @@ import {
 import type { StagedUpload } from "../state/uploadController.ts";
 import type { ActionResult } from "../state/workspaceController.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
+import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "./AppText.tsx";
 import { AttachmentChips } from "./AttachmentChips.tsx";
 import { Check } from "./icons.ts";
@@ -344,7 +345,7 @@ export function MessageComposer({
             ]}
           >
             {alsoSend ? (
-              <Check size={12} color={colors.primaryForeground} strokeWidth={2.5} />
+              <Check size={12} color={colors.primaryForeground} strokeWidth={iconStroke.checkbox} />
             ) : null}
           </View>
           <AppText variant="footnote" color="secondary">

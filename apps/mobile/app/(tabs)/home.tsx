@@ -20,15 +20,20 @@ import {
 import { useRowActions } from "../../src/screens/useRowActions.ts";
 import { ViewOptionsSheet } from "../../src/screens/ViewOptionsSheet.tsx";
 import { WorkspaceSwitcherSheet } from "../../src/screens/WorkspaceSwitcherSheet.tsx";
-import { useCurrentWorkspace, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
-import { useThreadsList } from "../../src/state/useChat.ts";
+import {
+  useCurrentWorkspace,
+  useThreadsList,
+  useWorkspace,
+} from "../../src/state/AppSessionProvider.tsx";
 import { sidebarInputOf } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { iconStroke } from "../../src/theme/tokens.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
 import { Avatar } from "../../src/ui/Avatar.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
+import { Disclosure } from "../../src/ui/Disclosure.tsx";
 import { Divider } from "../../src/ui/Divider.tsx";
+import { IconButton } from "../../src/ui/IconButton.tsx";
 import {
   ChevronDown,
   ChevronRight,
@@ -86,24 +91,15 @@ export default function Home() {
           <AppText variant="headline" numberOfLines={1} style={styles.shrink}>
             {current?.name ?? ""}
           </AppText>
-          <View style={styles.workspaceChevron}>
+          <View style={styles.chevronSlot}>
             <ChevronDown size={14} color={colors.secondary} strokeWidth={iconStroke.chevron} />
           </View>
         </Pressable>
         <View style={styles.headerActions}>
           <SearchButton />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="View options"
-            onPress={() => setChoosingView(true)}
-            hitSlop={4}
-            style={({ pressed }) => [
-              styles.headerAction,
-              { borderRadius: radii.lg, backgroundColor: pressed ? colors.hover : "transparent" },
-            ]}
-          >
+          <IconButton accessibilityLabel="View options" onPress={() => setChoosingView(true)}>
             <Ellipsis size={20} color={colors.onSurface} strokeWidth={iconStroke.regular} />
-          </Pressable>
+          </IconButton>
         </View>
       </View>
 
@@ -157,7 +153,7 @@ export default function Home() {
                 onPress={() => toggleSection(section.key)}
                 style={[styles.sectionToggle, { paddingLeft: spacing.lg, gap: 6 }]}
               >
-                <View style={styles.sectionChevron}>
+                <View style={styles.chevronSlot}>
                   {section.collapsed ? (
                     <ChevronRight
                       size={12}
@@ -172,7 +168,12 @@ export default function Home() {
                     />
                   )}
                 </View>
-                <AppText color="secondary" numberOfLines={1} style={styles.sectionTitle}>
+                <AppText
+                  variant="label"
+                  color="secondary"
+                  numberOfLines={1}
+                  style={styles.sectionTitle}
+                >
                   {section.title}
                 </AppText>
                 {section.collapsed ? (
@@ -265,9 +266,7 @@ function ThreadsRow({ onPress }: { readonly onPress: () => void }) {
         Threads
       </AppText>
       <UnreadMarks unread={threads.hasUnread} mentionCount={0} />
-      <View style={styles.trailingChevron}>
-        <ChevronRight size={14} color={colors.secondary} strokeWidth={iconStroke.chevron} />
-      </View>
+      <Disclosure />
     </Pressable>
   );
 }
@@ -297,7 +296,7 @@ function BrowseChannelsButton({ onPress }: { readonly onPress: () => void }) {
         <AppText variant="callout" style={[styles.fill, styles.browseLabel]}>
           Browse channels
         </AppText>
-        <ChevronRight size={14} color={colors.secondary} strokeWidth={iconStroke.chevron} />
+        <Disclosure />
       </Pressable>
     </View>
   );
@@ -307,24 +306,14 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   header: { flexDirection: "row", alignItems: "center", height: 52 },
   workspace: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10 },
-  workspaceChevron: { width: 16, height: 22, alignItems: "center", justifyContent: "center" },
+  chevronSlot: { width: 16, height: 16, alignItems: "center", justifyContent: "center" },
   shrink: { flexShrink: 1 },
   headerActions: { flexDirection: "row", alignItems: "center", gap: 2 },
-  headerAction: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
   threadsRow: { flexDirection: "row", alignItems: "center", paddingVertical: 10 },
   threadsTile: { width: 32, height: 32, alignItems: "center", justifyContent: "center" },
-  trailingChevron: { width: 16, height: 16, alignItems: "center", justifyContent: "center" },
   sectionHeader: { flexDirection: "row", alignItems: "center", height: 32 },
   sectionToggle: { flex: 1, flexDirection: "row", alignItems: "center", height: 32 },
-  sectionChevron: { width: 16, height: 16, alignItems: "center", justifyContent: "center" },
-  sectionTitle: {
-    flexShrink: 1,
-    fontSize: 11,
-    lineHeight: 16,
-    fontWeight: "600",
-    letterSpacing: 0.66,
-    textTransform: "uppercase",
-  },
+  sectionTitle: { flexShrink: 1, textTransform: "uppercase" },
   sectionAction: { width: 28, height: 28, alignItems: "center", justifyContent: "center" },
   browse: {
     flexDirection: "row",

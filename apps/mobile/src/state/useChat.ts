@@ -4,7 +4,6 @@ import { useChatServices } from "./AppSessionProvider.tsx";
 import { createChannelController } from "./channelController.ts";
 import { createSearchController } from "./searchController.ts";
 import { createThreadController } from "./threadController.ts";
-import { createThreadsController } from "./threadsController.ts";
 
 /**
  * The chat controllers for a screen: made once for the screen's place
@@ -51,17 +50,6 @@ export const useThreadChat = (
   }, [controller]);
   const thread = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   return { thread, actions: controller };
-};
-
-export const useThreadsList = () => {
-  const services = useChatServices();
-  const [controller] = useState(() => createThreadsController(services));
-  useEffect(() => {
-    controller.start();
-    return () => controller.stop();
-  }, [controller]);
-  const threads = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
-  return { threads, actions: controller };
 };
 
 /** The Search screen's controller: fresh for each Search screen, reset with the workspace. */

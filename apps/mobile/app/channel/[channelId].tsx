@@ -23,6 +23,7 @@ import { AppText } from "../../src/ui/AppText.tsx";
 import { BackButton } from "../../src/ui/BackButton.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
 import { Button } from "../../src/ui/Button.tsx";
+import { IconButton } from "../../src/ui/IconButton.tsx";
 import { Bell, BellOff, Star } from "../../src/ui/icons.ts";
 import { QuietLabel } from "../../src/ui/Marks.tsx";
 import { type ComposerEdit, MessageComposer } from "../../src/ui/MessageComposer.tsx";
@@ -170,7 +171,7 @@ function ChannelChat({
       <View
         style={[
           styles.header,
-          { paddingHorizontal: spacing.lg, gap: spacing.md, borderBottomColor: colors.border },
+          { paddingHorizontal: spacing.lg, gap: spacing.sm, borderBottomColor: colors.border },
         ]}
       >
         <BackButton />
@@ -192,8 +193,7 @@ function ChannelChat({
               <View style={[styles.title, styles.fill, { gap: spacing.md }]}>{headerTitle}</View>
             )}
             {isMember ? (
-              <Pressable
-                accessibilityRole="button"
+              <IconButton
                 accessibilityLabel={
                   row.muted
                     ? "Notifications, muted"
@@ -202,24 +202,19 @@ function ChannelChat({
                       : "Notifications for this conversation"
                 }
                 onPress={() => setChoosingNotify(true)}
-                hitSlop={4}
-                style={styles.headerAction}
               >
                 {row.muted ? (
                   <BellOff size={20} color={colors.tertiary} strokeWidth={iconStroke.regular} />
                 ) : (
                   <Bell size={20} color={colors.secondary} strokeWidth={iconStroke.regular} />
                 )}
-              </Pressable>
+              </IconButton>
             ) : null}
             {isMember ? (
-              <Pressable
-                accessibilityRole="button"
+              <IconButton
                 accessibilityLabel={row.isFavorite ? "Remove from Favorites" : "Add to Favorites"}
-                accessibilityState={{ selected: row.isFavorite }}
+                selected={row.isFavorite}
                 onPress={() => report(place.toggleFavorite(row.id))}
-                hitSlop={4}
-                style={styles.headerAction}
               >
                 <Star
                   size={20}
@@ -227,7 +222,7 @@ function ChannelChat({
                   fill={row.isFavorite ? colors.tertiary : "none"}
                   strokeWidth={iconStroke.regular}
                 />
-              </Pressable>
+              </IconButton>
             ) : null}
           </>
         )}
@@ -396,7 +391,6 @@ const styles = StyleSheet.create({
   },
   title: { flexDirection: "row", alignItems: "center" },
   shrink: { flexShrink: 1 },
-  headerAction: { width: 32, height: 32, alignItems: "center", justifyContent: "center" },
   center: { flex: 1, alignItems: "center", justifyContent: "center" },
   join: { borderTopWidth: StyleSheet.hairlineWidth },
 });

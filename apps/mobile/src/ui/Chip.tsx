@@ -5,7 +5,7 @@ import { AppText } from "./AppText.tsx";
 import { X } from "./icons.ts";
 
 /**
- * A small rounded pill: a filter that is on (`selected`, with an ✕ when
+ * A small rounded pill: a filter that is on (`selected`, with an X when
  * tapping takes it off), or one to turn on.
  */
 export function Chip({

@@ -10,8 +10,7 @@ import {
 } from "react-native";
 import { replyCountLabel, threadPlaceLabel, threadPreviewLines } from "../lib/messageModel.ts";
 import { relativeTimeLabel } from "../lib/sidebarModel.ts";
-import { useWorkspace } from "../state/AppSessionProvider.tsx";
-import { useThreadsList } from "../state/useChat.ts";
+import { useThreadsList, useWorkspace } from "../state/AppSessionProvider.tsx";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "../ui/AppText.tsx";
 import { Banner } from "../ui/Banner.tsx";

@@ -5,12 +5,10 @@ import { avatarTintOf } from "./avatarTint.ts";
 import { initialOf } from "./initials.ts";
 
 /**
- * A rounded square with a workspace's initial, or a circle with a person's.
- *
- * A person's circle sits on their tint (`avatarTint.ts`), the colour Zeke
- * Desktop gives them: from `tintKey` (their user id or Slack person id), or
- * from `name` when no key is passed. `tintKey={null}` draws the neutral
- * fill, for a workspace tile or an author whose account was deleted.
+ * A rounded square or a circle with a workspace's or person's initial. A
+ * person sits on their tint (`avatarTint.ts`), from `tintKey`: their user id
+ * or Slack person id. `null` draws the neutral fill, for a workspace tile, a
+ * Slack app or an author whose account was deleted.
  */
 export function Avatar({
   name,
@@ -21,11 +19,10 @@ export function Avatar({
   readonly name: string;
   readonly size?: number;
   readonly shape?: "rounded" | "circle";
-  readonly tintKey?: string | null;
+  readonly tintKey: string | null;
 }) {
   const { colors, avatarTints, radii } = useTheme();
-  const key = tintKey === undefined ? (shape === "circle" ? name : null) : tintKey;
-  const tint = avatarTintOf(key, avatarTints);
+  const tint = avatarTintOf(tintKey, avatarTints);
   return (
     <View
       accessibilityElementsHidden
@@ -41,6 +38,7 @@ export function Avatar({
         },
       ]}
     >
+      {/* Below 24 points the footnote initial would crowd the circle, so it scales with it. */}
       <AppText
         variant={size >= 40 ? "headline" : "footnote"}
         color="onSurface"

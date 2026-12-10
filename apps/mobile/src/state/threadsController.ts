@@ -7,7 +7,7 @@ import { coalesced } from "./coalesced.ts";
 import { type WorkspaceBinding, sameBinding } from "./workspaceController.ts";
 
 /**
- * Home › Threads: the threads the person follows across the workspace,
+ * Threads: the threads the person follows across the workspace,
  * newest last reply first, all of them or only those with news. Bound
  * with the workspace (any binding, since the list is the workspace's
  * own), every answer checked against the generation it started in. It
@@ -361,3 +361,5 @@ export const createThreadsController = (services: ChatServices) => {
     },
   };
 };
+
+export type ThreadsController = ReturnType<typeof createThreadsController>;

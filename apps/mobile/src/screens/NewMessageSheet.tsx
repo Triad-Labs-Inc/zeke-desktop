@@ -5,6 +5,7 @@ import { roleLabel } from "../lib/roleNames.ts";
 import type { ConversationCandidate } from "../lib/wire.ts";
 import { useWorkspace } from "../state/AppSessionProvider.tsx";
 import { useTheme } from "../theme/ThemeProvider.tsx";
+import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "../ui/AppText.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Banner } from "../ui/Banner.tsx";
@@ -189,7 +190,11 @@ export function NewMessageSheet({
                   ]}
                 >
                   {selected ? (
-                    <Check size={14} color={colors.primaryForeground} strokeWidth={2.5} />
+                    <Check
+                      size={14}
+                      color={colors.primaryForeground}
+                      strokeWidth={iconStroke.checkbox}
+                    />
                   ) : null}
                 </View>
               </Pressable>

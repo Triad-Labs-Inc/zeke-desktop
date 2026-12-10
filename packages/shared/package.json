@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./avatarTints": "./src/avatarTints.ts",
     "./channelNames": "./src/channelNames.ts",
     "./conversationPreviews": "./src/conversationPreviews.ts",
     "./conversationTitles": "./src/conversationTitles.ts",

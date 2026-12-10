@@ -4,13 +4,12 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { roleLabel } from "../lib/roleNames.ts";
 import { useAppSession } from "../state/AppSessionProvider.tsx";
 import { useTheme } from "../theme/ThemeProvider.tsx";
-import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "../ui/AppText.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Banner } from "../ui/Banner.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
-import { Check } from "../ui/icons.ts";
+import { CheckMark } from "../ui/CheckMark.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
 import { PasteCodeSheet } from "./PasteCodeSheet.tsx";
 
@@ -71,9 +70,7 @@ export function WorkspaceSwitcherSheet({
                   {roleLabel(workspace.role)}
                 </AppText>
               </View>
-              {workspace.id === activeWorkspaceId ? (
-                <Check size={18} color={colors.tertiaryInk} strokeWidth={iconStroke.active} />
-              ) : null}
+              <CheckMark checked={workspace.id === activeWorkspaceId} />
             </Pressable>
           ))}
         </Card>

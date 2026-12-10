@@ -10,9 +10,14 @@ export function Disclosure({ detail }: { readonly detail?: string }) {
   return (
     <View style={[styles.row, { gap: spacing.xs }]}>
       {detail === undefined ? null : <AppText color="secondary">{detail}</AppText>}
-      <ChevronRight size={16} color={colors.secondary} strokeWidth={iconStroke.chevron} />
+      <View style={styles.slot}>
+        <ChevronRight size={14} color={colors.secondary} strokeWidth={iconStroke.chevron} />
+      </View>
     </View>
   );
 }
 
-const styles = StyleSheet.create({ row: { flexDirection: "row", alignItems: "center" } });
+const styles = StyleSheet.create({
+  row: { flexDirection: "row", alignItems: "center" },
+  slot: { width: 16, height: 16, alignItems: "center", justifyContent: "center" },
+});

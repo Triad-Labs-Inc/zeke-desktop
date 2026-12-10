@@ -105,11 +105,25 @@ export const darkAvatarTints = [
 export type AvatarTints = typeof lightAvatarTints | typeof darkAvatarTints;
 
 /**
- * Lucide stroke widths: every icon, a selected tab's, and the small
- * disclosure chevrons, drawn heavier so they stay crisp at 12 to 14 points
- * (Paper `Polish · iOS Nav, Threads & Browse`).
+ * Lucide stroke widths: every icon; a stronger one for a selected tab, Back
+ * and check marks; the small disclosure chevrons, heavier so they stay crisp
+ * at 12 to 14 points; and the tick inside a filled checkbox (Paper
+ * `Polish · iOS Nav, Threads & Browse`).
  */
-export const iconStroke = { regular: 1.75, active: 1.85, chevron: 2, smallChevron: 2.25 } as const;
+export const iconStroke = {
+  regular: 1.75,
+  strong: 1.85,
+  chevron: 2,
+  smallChevron: 2.25,
+  checkbox: 2.5,
+} as const;
+
+/**
+ * The Zeke mark's width on the launch screen and the splash that follows it
+ * (`splashScreen` in `app.config.ts`, `app/index.tsx`), so the hand-over
+ * shows no jump.
+ */
+export const splashMarkSize = 68;
 
 export const radii = { sm: 6, md: 8, lg: 10 } as const;
 
@@ -141,6 +155,8 @@ export const typography = {
   callout: { fontSize: 15, lineHeight: 20, fontWeight: "500" },
   footnote: { fontSize: 13, lineHeight: 18, fontWeight: "400" },
   caption: { fontSize: 12, lineHeight: 16, fontWeight: "500", letterSpacing: 0.2 },
+  /** A section's heading on Home, set in capitals. */
+  label: { fontSize: 11, lineHeight: 16, fontWeight: "600", letterSpacing: 0.66 },
 } as const satisfies Record<string, TextStyleToken>;
 
 export type TextVariant = keyof typeof typography;

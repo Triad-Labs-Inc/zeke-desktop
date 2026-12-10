@@ -47,6 +47,7 @@ import {
 import { createPushController, noPushPlatform, type PushPlatform } from "./pushController.ts";
 import { createSendQueue } from "./sendQueue.ts";
 import { createSlackController } from "./slackController.ts";
+import { createThreadsController } from "./threadsController.ts";
 import { createUploadController, type UploadPlatform } from "./uploadController.ts";
 import {
   type ActionResult,
@@ -367,6 +368,10 @@ export const createSessionController = (services: SessionServices) => {
     },
     setTimer: services.live.setTimer,
   };
+
+  // One list for Home's Threads row and the Threads screen: one fetch and one live listener.
+  const threads = createThreadsController(chat);
+  threads.start();
 
   /** What Browse channels, a channel's details and Invite people are made with. */
   const management: ManagementServices = {
@@ -979,6 +984,9 @@ export const createSessionController = (services: SessionServices) => {
 
     /** The Inbox of the workspace the person is in, and the tab's badge. */
     inbox,
+
+    /** The threads the person follows in the workspace they are in, for Home and Threads. */
+    threads,
 
     /** Zeke Sync for the workspace the person is in: their Slack account, DM sync and links. */
     slack,

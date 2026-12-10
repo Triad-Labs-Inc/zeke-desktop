@@ -7,13 +7,12 @@ import {
   expoConfigFor,
   photoLibraryAddUsage,
   photoLibraryUsage,
-  splashMarkSize,
   splashScreen,
 } from "../app.config.ts";
 import easConfig from "../eas.json" with { type: "json" };
 import { resolveAppConfig } from "../src/lib/appConfig.ts";
 import { failureSentence } from "../src/lib/failureCopy.ts";
-import { darkColors, lightColors } from "../src/theme/tokens.ts";
+import { darkColors, lightColors, splashMarkSize } from "../src/theme/tokens.ts";
 import { initialOf } from "../src/ui/initials.ts";
 
 describe("resolveAppConfig", () => {

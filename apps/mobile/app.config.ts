@@ -5,6 +5,7 @@ import {
   mobileLinkScheme,
 } from "@zeke/shared/desktopSignIn";
 import { productionServerOrigin } from "@zeke/shared/serverOrigins";
+import { darkColors, lightColors, splashMarkSize } from "./src/theme/tokens.ts";
 
 /**
  * `APP_VARIANT=development` builds the development app: its own name and
@@ -27,18 +28,16 @@ export const photoLibraryAddUsage = "Zeke saves the pictures you choose to your 
 
 /**
  * The native launch screen iOS shows before the app's JavaScript runs: the
- * "Two of us" mark on the paper of each appearance, the same size and place
- * as the JavaScript splash (`app/index.tsx`), so one hands over to the other
- * without a jump. `assets/splash-icon-*.png` are `src/ui/ZekeMark.tsx` drawn
- * at 1024 pixels on a transparent canvas.
+ * "Two of us" mark on the paper of each appearance, centred like the
+ * JavaScript splash (`app/index.tsx`). `assets/splash-icon-*.png` are
+ * `src/ui/ZekeMark.tsx` drawn at 1024 pixels on a transparent canvas.
  */
-export const splashMarkSize = 68;
 export const splashScreen = {
   image: "./assets/splash-icon-light.png",
   imageWidth: splashMarkSize,
   resizeMode: "contain",
-  backgroundColor: "#F7F6F3",
-  dark: { image: "./assets/splash-icon-dark.png", backgroundColor: "#22211F" },
+  backgroundColor: lightColors.surfacePaper,
+  dark: { image: "./assets/splash-icon-dark.png", backgroundColor: darkColors.surfacePaper },
 } as const;
 
 /** The Expo config of one variant; `APP_VARIANT` picks the one built. */
