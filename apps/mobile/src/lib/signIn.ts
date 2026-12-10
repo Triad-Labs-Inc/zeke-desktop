@@ -18,8 +18,12 @@ import { readSignInCode, type SignInCodeContents } from "./signInCode.ts";
  * (`apiClient.exchangeSignInCode`).
  */
 
-/** The `app_build` value the sign-in page reads to pick this build's scheme. */
-const appBuildOf = (build: MobileBuild) =>
+/**
+ * This build's name in `appLinkScheme`: the `app_build` value the sign-in
+ * page reads, and the `desktopBuild` a Slack connection names, so each
+ * server page opens this build and never another copy.
+ */
+export const appBuildOf = (build: MobileBuild): "mobile" | "mobile-development" =>
   build === "development" ? "mobile-development" : "mobile";
 
 /** The address the sign-in page sends the browser back to, for `build`. */

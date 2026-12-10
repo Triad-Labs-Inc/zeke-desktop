@@ -1,7 +1,7 @@
 import { channelNameMaxLength } from "@zeke/shared/channelNames";
-import { syncedChannelArchiveRefusal } from "@zeke/shared/workspacePermissions";
+import { canManageSlack, syncedChannelArchiveRefusal } from "@zeke/shared/workspacePermissions";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -29,8 +29,19 @@ import {
   toChannelName,
 } from "../../../src/lib/channelManagementModel.ts";
 import { roleLabel } from "../../../src/lib/roleNames.ts";
+import {
+  botPostsLine,
+  channelSyncLine,
+  historyDetail,
+  historyTitle,
+  sharedInviteLine,
+} from "../../../src/lib/slackModel.ts";
 import type { Channel, ChannelMember, WorkspaceRole } from "../../../src/lib/wire.ts";
-import { useWorkspace, useWorkspaceRole } from "../../../src/state/AppSessionProvider.tsx";
+import {
+  useSlack,
+  useWorkspace,
+  useWorkspaceRole,
+} from "../../../src/state/AppSessionProvider.tsx";
 import type { ChannelDetailsController } from "../../../src/state/channelDetailsController.ts";
 import { useChannelDetails } from "../../../src/state/useManagement.ts";
 import type { ActionResult } from "../../../src/state/workspaceController.ts";
@@ -191,6 +202,9 @@ function ChannelDetails({ channelId }: { readonly channelId: string }) {
         actions={actions}
         busy={details.busy}
       />
+      {channel.slack === undefined || channel.slack === null ? null : (
+        <ZekeSyncSection channel={channel} role={role} />
+      )}
 
       <View style={{ gap: spacing.sm }}>
         <View style={[styles.row, { gap: spacing.md }]}>
@@ -306,6 +320,117 @@ function ChannelDetails({ channelId }: { readonly channelId: string }) {
         onClose={() => setAdding(false)}
       />
     </SafeAreaView>
+  );
+}
+
+/**
+ * A Slack-linked channel's Zeke Sync: its Slack channel, the history
+ * copy's progress or why it stopped, whether Zeke Sync posts for people
+ * without their own Slack, a Slack Connect invite, and for owners and
+ * admins, Stop syncing and the way to Zeke Sync.
+ */
+function ZekeSyncSection({
+  channel,
+  role,
+}: {
+  readonly channel: Channel;
+  readonly role: WorkspaceRole;
+}) {
+  const router = useRouter();
+  const { spacing } = useTheme();
+  const { slack, actions } = useSlack({ loadChannels: false });
+  const [problem, setProblem] = useState<string | null>(null);
+  /** Whether this section still shows: a late answer then sets nothing. */
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  const link = channel.slack;
+  if (link === undefined || link === null) {
+    return null;
+  }
+  const history = link.history ?? null;
+  const detail = history === null ? null : historyDetail(history);
+  const invite = sharedInviteLine(link.sharedInvite);
+  const bot = botPostsLine(link, slack.connection);
+  const manage = canManageSlack(role);
+
+  const confirmStop = () => {
+    Alert.alert(
+      `Stop syncing #${channel.name} with Slack?`,
+      "New messages stop going between Slack and Zeke. What is here stays.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Stop syncing",
+          style: "destructive",
+          onPress: () => {
+            void actions.unlinkChannel(channel.id, link.channelName).then((result) => {
+              if (live.current) {
+                setProblem(result.ok ? null : result.problem);
+              }
+            });
+          },
+        },
+      ],
+    );
+  };
+
+  return (
+    <View style={{ gap: spacing.xs }}>
+      <AppText variant="footnote" color="secondary" accessibilityRole="header">
+        Zeke Sync
+      </AppText>
+      <AppText>{channelSyncLine(link)}</AppText>
+      {link.shared === true ? (
+        <AppText variant="footnote" color="secondary">
+          Shared with another company through Slack Connect.
+        </AppText>
+      ) : null}
+      {invite === null ? null : (
+        <AppText variant="footnote" color="secondary" selectable>
+          {invite}
+        </AppText>
+      )}
+      {history === null ? null : (
+        <AppText variant="footnote" color="secondary">
+          {detail === null ? historyTitle(history) : `${historyTitle(history)}. ${detail}`}
+        </AppText>
+      )}
+      {bot === null ? null : (
+        <AppText variant="footnote" color="secondary">
+          {bot}
+        </AppText>
+      )}
+      {problem === null ? null : (
+        <Banner
+          tone="problem"
+          message={problem}
+          actionLabel="Dismiss"
+          onAction={() => setProblem(null)}
+        />
+      )}
+      <View style={[styles.row, { gap: spacing.sm, paddingTop: spacing.xs }]}>
+        <SmallButton
+          label={manage ? "Manage in Zeke Sync" : "Zeke Sync"}
+          accessibilityLabel="Open Zeke Sync settings"
+          onPress={() => router.push("/slack-settings")}
+        />
+        {manage ? (
+          <SmallButton
+            label="Stop syncing"
+            accessibilityLabel={`Stop syncing #${channel.name} with Slack`}
+            tone="problem"
+            busy={slack.busy === "unlink"}
+            disabled={slack.busy !== null}
+            onPress={confirmStop}
+          />
+        ) : null}
+      </View>
+    </View>
   );
 }
 

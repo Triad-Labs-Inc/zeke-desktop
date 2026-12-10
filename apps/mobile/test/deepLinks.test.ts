@@ -1,10 +1,13 @@
 import { desktopInviteLink, invitePageLink } from "@zeke/shared/desktopInvites";
+import { appLinkScheme } from "@zeke/shared/desktopSignIn";
+import { desktopSlackLink } from "@zeke/shared/desktopSlackLinks";
 import { describe, expect, it } from "vitest";
 import {
   readAppLink,
   readInviteSchemeLink,
   readInviteUniversalLink,
   readSignInLink,
+  readSlackSchemeLink,
 } from "../src/lib/deepLinks.ts";
 import { signInCodeFor } from "./fakes.ts";
 
@@ -113,5 +116,58 @@ describe("invite links", () => {
     ]) {
       expect({ link, read: readAppLink(link, context) }).toEqual({ link, read: undefined });
     }
+  });
+});
+
+describe("Slack finish links", () => {
+  const finishCode = "Zk3_q-9VhQm2Lw8xYtRb4NcPa7EuDs1FgHjKoIp6Ue0";
+  const attemptId = "7b4a2c1e-9d3f-4e5a-8b6c-1d2e3f4a5b6c";
+
+  it("reads the link the server's Slack page opens, for this build's scheme", () => {
+    const link = desktopSlackLink(appLinkScheme.mobile, finishCode, attemptId);
+    expect(readAppLink(link, context)).toEqual({
+      kind: "slack",
+      code: { code: finishCode, attemptId },
+    });
+    const dev = desktopSlackLink(appLinkScheme["mobile-development"], finishCode, attemptId);
+    expect(readSlackSchemeLink(dev, "zeke-mobile-dev")).toEqual({ code: finishCode, attemptId });
+    // A server before the attempt's id, a trailing slash, and an upper-case id.
+    expect(readSlackSchemeLink(`zeke-mobile://slack#code=${finishCode}`, "zeke-mobile")).toEqual({
+      code: finishCode,
+      attemptId: undefined,
+    });
+    expect(
+      readSlackSchemeLink(
+        `zeke-mobile://slack/#code=${finishCode}&attempt=${attemptId.toUpperCase()}`,
+        "zeke-mobile",
+      ),
+    ).toEqual({ code: finishCode, attemptId });
+  });
+
+  it("refuses other schemes, paths, queries, users, ports and fragments", () => {
+    for (const link of [
+      desktopSlackLink(appLinkScheme.installed, finishCode, attemptId),
+      desktopSlackLink(appLinkScheme["mobile-development"], finishCode, attemptId),
+      `zeke-mobile://slack/more#code=${finishCode}&attempt=${attemptId}`,
+      `zeke-mobile://slacks#code=${finishCode}`,
+      `zeke-mobile://slack?x=1#code=${finishCode}`,
+      `zeke-mobile://user@slack#code=${finishCode}`,
+      `zeke-mobile://slack:9#code=${finishCode}`,
+      `zeke-mobile://slack#token=${finishCode}`,
+      `zeke-mobile://slack#code=short`,
+      `zeke-mobile://slack#code=${finishCode}!`,
+      `zeke-mobile://slack#code=${"A".repeat(300)}`,
+      `zeke-mobile://slack#code=${finishCode}&attempt=not-a-uuid`,
+      `zeke-mobile://slack#code=${finishCode}&state=${attemptId}`,
+      `zeke-mobile://slack#code=${finishCode}&attempt=${attemptId}&more=1`,
+      `zeke-mobile://slack#attempt=${attemptId}&code=${finishCode}`,
+    ]) {
+      expect({ link, read: readAppLink(link, context) }).toEqual({ link, read: undefined });
+    }
+  });
+
+  it("reads Slack links only for the two mobile schemes, whatever the build is told", () => {
+    const link = desktopSlackLink(appLinkScheme.installed, finishCode, attemptId);
+    expect(readSlackSchemeLink(link, appLinkScheme.installed)).toBeUndefined();
   });
 });

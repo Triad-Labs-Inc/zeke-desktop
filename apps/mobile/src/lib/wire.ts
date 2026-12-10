@@ -23,6 +23,25 @@ import {
   slackFileStates,
   slackFilesPerMessage,
 } from "@zeke/shared/slackFiles";
+import { type SlackBotChannelState, slackBotChannelStates } from "@zeke/shared/slackBot";
+import {
+  type SlackLinkAttention,
+  slackLinkAttentions,
+  type SlackUnlinkReason,
+  slackUnlinkReasons,
+} from "@zeke/shared/slackChannelLimits";
+import {
+  type SlackDmRevokedReason,
+  slackDmRevokedReasons,
+  type SlackDmSyncState,
+  slackDmSyncStates,
+} from "@zeke/shared/slackDms";
+import { slackHistoryFailures, slackHistoryWaitings } from "@zeke/shared/slackHistoryFailures";
+import { type SlackReadMarkState, slackReadMarkStates } from "@zeke/shared/slackReadMarks";
+import {
+  type SlackSharedInviteStatus,
+  slackSharedInviteStatuses,
+} from "@zeke/shared/slackSharedChannels";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { isUtcInstantText } from "@zeke/shared/utcInstants";
 import { uuidPattern } from "@zeke/shared/uuids";
@@ -32,7 +51,8 @@ import { uuidPattern } from "@zeke/shared/uuids";
  * checks. The server writes them from the Effect Schemas in `@zeke/shared`
  * (`CurrentUser.ts`, `Workspaces.ts`, `Invites.ts`, `Channels.ts`,
  * `Conversations.ts`, `Messages.ts`, `Threads.ts`, `WorkspaceMembers.ts`,
- * `Inbox.ts`, `NotificationSettings.ts`, `PushDevices.ts`, `Search.ts`, `MessageFiles.ts`), which the app
+ * `Inbox.ts`, `NotificationSettings.ts`, `PushDevices.ts`, `Search.ts`, `MessageFiles.ts`,
+ * `Slack.ts`), which the app
  * does not bundle: React Native screens stay free of Effect.
  * `test/wire.test.ts` checks these types against the Schemas' encoded
  * types, so a change on either side fails `pnpm typecheck`.
@@ -212,6 +232,12 @@ export interface ChannelSlackLink {
   readonly shared?: boolean;
   /** Whether writes there reach Slack now. Missing reads as synced. */
   readonly synced?: boolean;
+  /** How its Slack history copy stands; missing (a row cached before it, or an older server) or `null` for none. */
+  readonly history?: SlackHistory | null;
+  /** Whether Zeke Sync may post there for someone with no connected Slack account. Missing reads as no. */
+  readonly botPosts?: boolean;
+  /** The latest Slack Connect invite sent from Zeke for it, or `null`; missing from an older server. */
+  readonly sharedInvite?: SlackSharedInvite | null;
 }
 
 export interface Channel {
@@ -427,6 +453,81 @@ export const readEach = <A>(
 const readUuids = (value: unknown): Array<string> | undefined =>
   readEach(value, (item) => (isUuid(item) ? item : undefined));
 
+/** A value one of `values` names. */
+const isOneOf =
+  <T extends string>(values: ReadonlyArray<T>) =>
+  (value: unknown): value is T =>
+    values.some((item) => item === value);
+
+/** An optional, nullable field read leniently: absent or unreadable is `undefined`. */
+const readNullable = <A>(value: unknown, read: (item: unknown) => A | undefined) =>
+  value === null ? null : value === undefined ? undefined : read(value);
+
+/** How a linked channel's Slack history copy stands (`SlackHistory` in `Channels.ts`). */
+export interface SlackHistory {
+  readonly state: "copying" | "done" | "failed";
+  /** 0 to 100: the share of the time back to where the copy stops that is copied. */
+  readonly percent: number;
+  /** When the oldest message copied so far was sent, or `null` before the first. */
+  readonly since: string | null;
+  readonly failure?: SlackHistoryFailure;
+  readonly waiting?: SlackHistoryWaiting;
+}
+
+export type SlackHistoryFailure = (typeof slackHistoryFailures)[number];
+export type SlackHistoryWaiting = (typeof slackHistoryWaitings)[number];
+
+/** The latest Slack Connect invite sent from Zeke (`SlackSharedInvite` in `Channels.ts`). */
+export interface SlackSharedInvite {
+  readonly recipientEmail: string;
+  readonly status: SlackSharedInviteStatus;
+  /** ISO 8601. */
+  readonly createdAt: string;
+  /** ISO 8601, or `null` while pending. */
+  readonly resolvedAt: string | null;
+}
+
+const isHistoryState = isOneOf(["copying", "done", "failed"] as const);
+const isHistoryFailure = isOneOf(slackHistoryFailures);
+const isHistoryWaiting = isOneOf(slackHistoryWaitings);
+const isSharedInviteStatus = isOneOf(slackSharedInviteStatuses);
+
+export const readSlackHistory = (value: unknown): SlackHistory | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { state, percent, since, failure, waiting } = value;
+  if (!isHistoryState(state) || !isIntAtLeast(percent, 0) || percent > 100) {
+    return undefined;
+  }
+  if (!isStringOrNull(since) || !isAbsentOr(failure, isHistoryFailure)) {
+    return undefined;
+  }
+  if (!isAbsentOr(waiting, isHistoryWaiting)) {
+    return undefined;
+  }
+  return {
+    state,
+    percent,
+    since,
+    ...(failure === undefined ? {} : { failure }),
+    ...(waiting === undefined ? {} : { waiting }),
+  };
+};
+
+export const readSlackSharedInvite = (value: unknown): SlackSharedInvite | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { recipientEmail, status, createdAt, resolvedAt } = value;
+  if (typeof recipientEmail !== "string" || !isSharedInviteStatus(status)) {
+    return undefined;
+  }
+  return typeof createdAt === "string" && isStringOrNull(resolvedAt)
+    ? { recipientEmail, status, createdAt, resolvedAt }
+    : undefined;
+};
+
 const readSlackLink = (value: unknown): ChannelSlackLink | null | undefined => {
   if (value === null) {
     return null;
@@ -434,17 +535,24 @@ const readSlackLink = (value: unknown): ChannelSlackLink | null | undefined => {
   if (!isRecord(value)) {
     return undefined;
   }
-  const { channelName, shared, synced } = value;
+  const { channelName, shared, synced, botPosts } = value;
   if (typeof channelName !== "string" || !isAbsentOr(shared, isBoolean)) {
     return undefined;
   }
-  if (!isAbsentOr(synced, isBoolean)) {
+  if (!isAbsentOr(synced, isBoolean) || !isAbsentOr(botPosts, isBoolean)) {
     return undefined;
   }
+  // A newer server may name a copy state or invite status this app does not
+  // know yet: the channel still reads, without it, rather than failing its list.
+  const history = readNullable(value["history"], readSlackHistory);
+  const sharedInvite = readNullable(value["sharedInvite"], readSlackSharedInvite);
   return {
     channelName,
     ...(shared === undefined ? {} : { shared }),
     ...(synced === undefined ? {} : { synced }),
+    ...(history === undefined ? {} : { history }),
+    ...(botPosts === undefined ? {} : { botPosts }),
+    ...(sharedInvite === undefined ? {} : { sharedInvite }),
   };
 };
 
@@ -2761,4 +2869,559 @@ export const readInviteResent = (body: unknown): InviteResent | undefined => {
   return invite === undefined || invites === undefined
     ? undefined
     : { _tag: "InviteResent", invite, invites };
+};
+
+/*
+ * Zeke Sync, the Slack bridge (`Slack.ts`): the workspace's connection as
+ * this member sees it, connecting their own account, and the Slack
+ * channels Zeke read with their links. No answer carries a token or a
+ * Slack id.
+ */
+
+export type SlackBotState = "none" | "ready" | "revoked";
+
+export interface SlackWorkspaceInfo {
+  readonly teamName: string;
+  readonly status: "connected" | "disconnected";
+  readonly connectedByName: string | null;
+  /** ISO 8601. */
+  readonly connectedAt: string;
+  readonly disconnectedBy: "admin" | "slack" | null;
+  /** Left out by a server with `SLACK_BOT=off`: nothing may promise the bot then. */
+  readonly bot?: { readonly state: SlackBotState; readonly approvedByName?: string };
+  readonly canApproveBot?: true;
+  readonly autoSync?: { readonly on: boolean; readonly canChange?: true };
+  /** "Let people sync their Slack DMs", while connected. */
+  readonly dmSync?: { readonly allowed: boolean; readonly canChange?: true };
+  readonly sharedChannels?: {
+    readonly enabled: boolean;
+    readonly hasScopes: boolean;
+    readonly canChange?: true;
+  };
+}
+
+export interface SlackAccountInfo {
+  readonly status: "connected" | "revoked";
+  readonly revokedReason: "slack" | "unreadable" | null;
+  /** ISO 8601. */
+  readonly connectedAt: string;
+  readonly readMarks?: SlackReadMarkState;
+  readonly invitesBot?: true;
+}
+
+export interface SlackPeopleSummary {
+  /** ISO 8601, or `null` before the first read finished. */
+  readonly readAt: string | null;
+  readonly count: number | null;
+  readonly members?: number | null;
+  readonly apps?: number | null;
+  readonly ownPersonFound: boolean;
+}
+
+export interface SlackDmSyncInfo {
+  readonly state: SlackDmSyncState;
+  readonly revokedReason: SlackDmRevokedReason | null;
+  readonly hasScopes: boolean;
+  readonly discovering: boolean;
+  readonly totalConversations: number;
+  readonly syncedConversations: number;
+  readonly removingConversations: number;
+}
+
+export interface SlackConnection {
+  readonly _tag: "SlackConnection";
+  /** Whether this server has the Slack app set up. */
+  readonly available: boolean;
+  readonly workspace: SlackWorkspaceInfo | null;
+  /** The person's own Slack account here, or `null` for none. */
+  readonly account: SlackAccountInfo | null;
+  readonly people?: SlackPeopleSummary | null;
+  /** How many Slack channels the list holds; `count` is `null` for a guest. */
+  readonly channels?: { readonly count: number | null } | null;
+  /** The person's own DM sync, `null` while the workspace is not connected. */
+  readonly dmSync?: SlackDmSyncInfo | null;
+}
+
+export interface SlackConnectStarted {
+  readonly _tag: "SlackConnectStarted";
+  /** Slack's authorize address, checked to be nothing else. */
+  readonly authorizeUrl: string;
+  readonly attemptId: string;
+}
+
+export interface SlackConnectFinished {
+  readonly _tag: "SlackConnectFinished";
+  readonly workspaceId: string;
+  readonly connection: SlackConnection;
+}
+
+export interface SlackChannelLink {
+  readonly id: string;
+  /** The Zeke channel, or `null` when the person cannot see it. */
+  readonly channel: {
+    readonly id: string;
+    readonly name: string;
+    readonly visibility: "public" | "private";
+  } | null;
+  readonly attention: SlackLinkAttention | null;
+  readonly history?: SlackHistory | null;
+  readonly bot?: SlackBotChannelState;
+  readonly canAddBot?: true;
+  readonly sharedInvite?: SlackSharedInvite | null;
+}
+
+/** One Slack channel Zeke read: `id` is Zeke's own, never Slack's. */
+export interface SlackChannel {
+  readonly id: string;
+  readonly name: string;
+  readonly isPrivate: boolean;
+  readonly isShared: boolean;
+  readonly isArchived: boolean;
+  readonly memberCount: number | null;
+  readonly link: SlackChannelLink | null;
+  readonly unlinkedReason: SlackUnlinkReason | null;
+}
+
+export interface SlackChannelsPage {
+  readonly _tag: "SlackChannelsPage";
+  readonly channels: ReadonlyArray<SlackChannel>;
+  readonly nextCursor: string | null;
+}
+
+export interface SlackLinkChoice {
+  readonly id: string;
+  readonly name: string;
+  readonly visibility: "public" | "private";
+  readonly memberCount: number;
+}
+
+export interface SlackLinkChoices {
+  readonly _tag: "SlackLinkChoices";
+  readonly channels: ReadonlyArray<SlackLinkChoice>;
+}
+
+export interface SlackChannelLinked {
+  readonly _tag: "SlackChannelLinked";
+  readonly linkId: string;
+  readonly channelId: string;
+  readonly created: boolean;
+  /** The row after the link, `null` when the list no longer shows it; missing from an older server. */
+  readonly channel?: SlackChannel | null;
+}
+
+export interface SlackChannelUnlinked {
+  readonly _tag: "SlackChannelUnlinked";
+  /** `null` when the person cannot see the channel. */
+  readonly channelId: string | null;
+  readonly channel?: SlackChannel | null;
+}
+
+/** An optional `true`: absent, or exactly `true`. */
+const isAbsentOrTrue = (value: unknown): value is true | undefined =>
+  value === undefined || value === true;
+
+const isNonNegativeInt = (value: unknown): value is number => isIntAtLeast(value, 0);
+
+const isIntValueOrNull = (value: unknown): value is number | null =>
+  value === null || (typeof value === "number" && Number.isInteger(value));
+
+const isVisibility = isOneOf(["public", "private"] as const);
+const isBotState = isOneOf(["none", "ready", "revoked"] as const);
+const isReadMarkState = isOneOf(slackReadMarkStates);
+const isAccountRevokedReason = isOneOf(["slack", "unreadable"] as const);
+const isDmSyncState = isOneOf(slackDmSyncStates);
+const isDmRevokedReason = isOneOf(slackDmRevokedReasons);
+const isLinkAttention = isOneOf(slackLinkAttentions);
+const isUnlinkReason = isOneOf(slackUnlinkReasons);
+const isBotChannelState = isOneOf(slackBotChannelStates);
+
+/*
+ * Enum fields a newer server may grow are read leniently, so an older App
+ * Store build still shows Zeke Sync: an unknown value drops an optional
+ * field, reads as `null` where `null` already means "nothing to say", and
+ * drops the struct it decides (`dmSync`) rather than failing the answer.
+ */
+
+/** `value` when `is` knows it, else `undefined`: an unknown optional enum drops its field. */
+const knownOrAbsent = <T>(value: unknown, is: (item: unknown) => item is T): T | undefined =>
+  is(value) ? value : undefined;
+
+/** `value` when `is` knows it, else `null`: an unknown nullable enum reads as none. */
+const knownOrNull = <T>(value: unknown, is: (item: unknown) => item is T): T | null =>
+  is(value) ? value : null;
+
+/** An optional nested struct: absent, or one `read` reads; `false` when it cannot be read. */
+const optionalStruct = <A>(
+  value: unknown,
+  read: (item: Record<string, unknown>) => A | undefined,
+) => optionalField(value, (item) => (isRecord(item) ? read(item) : undefined));
+
+const readSlackBot = (value: Record<string, unknown>) => {
+  const { state, approvedByName } = value;
+  if (!isBotState(state) || !isAbsentOr(approvedByName, isStringValue)) {
+    return undefined;
+  }
+  return { state, ...(approvedByName === undefined ? {} : { approvedByName }) };
+};
+
+const readAutoSync = (value: Record<string, unknown>) => {
+  const { on, canChange } = value;
+  if (typeof on !== "boolean" || !isAbsentOrTrue(canChange)) {
+    return undefined;
+  }
+  return { on, ...(canChange === undefined ? {} : { canChange }) };
+};
+
+const readDmPolicy = (value: Record<string, unknown>) => {
+  const { allowed, canChange } = value;
+  if (typeof allowed !== "boolean" || !isAbsentOrTrue(canChange)) {
+    return undefined;
+  }
+  return { allowed, ...(canChange === undefined ? {} : { canChange }) };
+};
+
+const readSharedChannels = (value: Record<string, unknown>) => {
+  const { enabled, hasScopes, canChange } = value;
+  if (typeof enabled !== "boolean" || typeof hasScopes !== "boolean") {
+    return undefined;
+  }
+  return isAbsentOrTrue(canChange)
+    ? { enabled, hasScopes, ...(canChange === undefined ? {} : { canChange }) }
+    : undefined;
+};
+
+const readSlackWorkspace = (value: unknown): SlackWorkspaceInfo | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { teamName, status, connectedByName, connectedAt, disconnectedBy, canApproveBot } = value;
+  if (typeof teamName !== "string" || (status !== "connected" && status !== "disconnected")) {
+    return undefined;
+  }
+  if (!isStringOrNull(connectedByName) || !isDateTimeText(connectedAt)) {
+    return undefined;
+  }
+  if (disconnectedBy !== null && disconnectedBy !== "admin" && disconnectedBy !== "slack") {
+    return undefined;
+  }
+  if (!isAbsentOrTrue(canApproveBot)) {
+    return undefined;
+  }
+  // An unknown bot state leaves `bot` out, as a server without the bot does.
+  const bot = isRecord(value["bot"]) ? readSlackBot(value["bot"]) : undefined;
+  const autoSync = optionalStruct(value["autoSync"], readAutoSync);
+  const dmSync = optionalStruct(value["dmSync"], readDmPolicy);
+  const sharedChannels = optionalStruct(value["sharedChannels"], readSharedChannels);
+  if (autoSync === false || dmSync === false || sharedChannels === false) {
+    return undefined;
+  }
+  return {
+    teamName,
+    status,
+    connectedByName,
+    connectedAt,
+    disconnectedBy,
+    ...(bot === undefined ? {} : { bot }),
+    ...(canApproveBot === undefined ? {} : { canApproveBot }),
+    ...(autoSync.present ? { autoSync: autoSync.value } : {}),
+    ...(dmSync.present ? { dmSync: dmSync.value } : {}),
+    ...(sharedChannels.present ? { sharedChannels: sharedChannels.value } : {}),
+  };
+};
+
+const readSlackAccount = (value: unknown): SlackAccountInfo | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { status, connectedAt, invitesBot } = value;
+  if (status !== "connected" && status !== "revoked") {
+    return undefined;
+  }
+  if (!isDateTimeText(connectedAt)) {
+    return undefined;
+  }
+  const revokedReason = knownOrNull(value["revokedReason"], isAccountRevokedReason);
+  const readMarks = knownOrAbsent(value["readMarks"], isReadMarkState);
+  if (!isAbsentOrTrue(invitesBot)) {
+    return undefined;
+  }
+  return {
+    status,
+    revokedReason,
+    connectedAt,
+    ...(readMarks === undefined ? {} : { readMarks }),
+    ...(invitesBot === undefined ? {} : { invitesBot }),
+  };
+};
+
+const readPeopleSummary = (value: Record<string, unknown>): SlackPeopleSummary | undefined => {
+  const { readAt, count, members, apps, ownPersonFound } = value;
+  if (
+    !isDateTimeOrNull(readAt) ||
+    !isIntValueOrNull(count) ||
+    typeof ownPersonFound !== "boolean"
+  ) {
+    return undefined;
+  }
+  if (!isAbsentOr(members, isIntValueOrNull) || !isAbsentOr(apps, isIntValueOrNull)) {
+    return undefined;
+  }
+  return {
+    readAt,
+    count,
+    ...(members === undefined ? {} : { members }),
+    ...(apps === undefined ? {} : { apps }),
+    ownPersonFound,
+  };
+};
+
+const readDmSyncInfo = (value: Record<string, unknown>): SlackDmSyncInfo | undefined => {
+  const { state, hasScopes, discovering } = value;
+  const { totalConversations, syncedConversations, removingConversations } = value;
+  if (!isDmSyncState(state)) {
+    return undefined;
+  }
+  const revokedReason = knownOrNull(value["revokedReason"], isDmRevokedReason);
+  if (typeof hasScopes !== "boolean" || typeof discovering !== "boolean") {
+    return undefined;
+  }
+  if (
+    !isNonNegativeInt(totalConversations) ||
+    !isNonNegativeInt(syncedConversations) ||
+    !isNonNegativeInt(removingConversations)
+  ) {
+    return undefined;
+  }
+  return {
+    state,
+    revokedReason,
+    hasScopes,
+    discovering,
+    totalConversations,
+    syncedConversations,
+    removingConversations,
+  };
+};
+
+/** An optional, nullable struct read strictly: absent, `null`, or what `read` reads. */
+const optionalNullableStruct = <A>(
+  value: unknown,
+  read: (item: Record<string, unknown>) => A | undefined,
+) =>
+  optionalField(value, (item) => (item === null ? null : isRecord(item) ? read(item) : undefined));
+
+export const readSlackConnection = (body: unknown): SlackConnection | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SlackConnection" || !isBoolean(body["available"])) {
+    return undefined;
+  }
+  const workspace = readSlackWorkspace(body["workspace"]);
+  const account = readSlackAccount(body["account"]);
+  if (workspace === undefined || account === undefined) {
+    return undefined;
+  }
+  const people = optionalNullableStruct(body["people"], readPeopleSummary);
+  const channels = optionalNullableStruct(body["channels"], (item) =>
+    isIntValueOrNull(item["count"]) ? { count: item["count"] } : undefined,
+  );
+  // A DM sync state this build does not know reads as absent: the screen then
+  // offers nothing about DMs rather than failing Zeke Sync as a whole.
+  const dmSyncValue = body["dmSync"];
+  const dmSync = optionalNullableStruct(
+    isRecord(dmSyncValue) && !isDmSyncState(dmSyncValue["state"]) ? undefined : dmSyncValue,
+    readDmSyncInfo,
+  );
+  if (people === false || channels === false || dmSync === false) {
+    return undefined;
+  }
+  return {
+    _tag: "SlackConnection",
+    available: body["available"],
+    workspace,
+    account,
+    ...(people.present ? { people: people.value } : {}),
+    ...(channels.present ? { channels: channels.value } : {}),
+    ...(dmSync.present ? { dmSync: dmSync.value } : {}),
+  };
+};
+
+/**
+ * Slack's authorize address with a query (`isSlackAuthorizeUrl` in
+ * `Slack.ts`): the only address a started connection may open, whatever a
+ * server answers.
+ */
+export const isSlackAuthorizeUrl = (value: string) => {
+  const url = URL.parse(value);
+  return (
+    url !== null &&
+    `${url.origin}${url.pathname}` === "https://slack.com/oauth/v2/authorize" &&
+    url.username === "" &&
+    url.password === "" &&
+    url.hash === "" &&
+    url.search !== ""
+  );
+};
+
+export const readSlackConnectStarted = (body: unknown): SlackConnectStarted | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SlackConnectStarted") {
+    return undefined;
+  }
+  const { authorizeUrl, attemptId } = body;
+  return typeof authorizeUrl === "string" && isSlackAuthorizeUrl(authorizeUrl) && isUuid(attemptId)
+    ? { _tag: "SlackConnectStarted", authorizeUrl, attemptId }
+    : undefined;
+};
+
+export const readSlackConnectFinished = (body: unknown): SlackConnectFinished | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SlackConnectFinished" || !isUuid(body["workspaceId"])) {
+    return undefined;
+  }
+  const connection = readSlackConnection(body["connection"]);
+  return connection === undefined
+    ? undefined
+    : { _tag: "SlackConnectFinished", workspaceId: body["workspaceId"], connection };
+};
+
+const readLinkedZekeChannel = (value: unknown): SlackChannelLink["channel"] | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { id, name, visibility } = value;
+  return isUuid(id) && typeof name === "string" && isVisibility(visibility)
+    ? { id, name, visibility }
+    : undefined;
+};
+
+const readSlackChannelLink = (value: unknown): SlackChannelLink | null | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { id, canAddBot } = value;
+  const channel = readLinkedZekeChannel(value["channel"]);
+  if (typeof id !== "string" || channel === undefined || !isAbsentOrTrue(canAddBot)) {
+    return undefined;
+  }
+  // No line fits an attention this build does not know, so the row shows none.
+  const attention = knownOrNull(value["attention"], isLinkAttention);
+  const bot = knownOrAbsent(value["bot"], isBotChannelState);
+  // Read leniently, as on a channel: a newer server's state drops the field, not the row.
+  const history = readNullable(value["history"], readSlackHistory);
+  const sharedInvite = readNullable(value["sharedInvite"], readSlackSharedInvite);
+  return {
+    id,
+    channel,
+    attention,
+    ...(history === undefined ? {} : { history }),
+    ...(bot === undefined ? {} : { bot }),
+    ...(canAddBot === undefined ? {} : { canAddBot }),
+    ...(sharedInvite === undefined ? {} : { sharedInvite }),
+  };
+};
+
+export const readSlackChannel = (value: unknown): SlackChannel | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { id, name, isPrivate, isShared, isArchived, memberCount } = value;
+  if (typeof id !== "string" || typeof name !== "string") {
+    return undefined;
+  }
+  if (!isBoolean(isPrivate) || !isBoolean(isShared) || !isBoolean(isArchived)) {
+    return undefined;
+  }
+  if (!isIntValueOrNull(memberCount)) {
+    return undefined;
+  }
+  const unlinkedReason = knownOrNull(value["unlinkedReason"], isUnlinkReason);
+  const link = readSlackChannelLink(value["link"]);
+  if (link === undefined) {
+    return undefined;
+  }
+  return { id, name, isPrivate, isShared, isArchived, memberCount, link, unlinkedReason };
+};
+
+export const readSlackChannelsPage = (body: unknown): SlackChannelsPage | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SlackChannelsPage") {
+    return undefined;
+  }
+  const channels = readEach(body["channels"], readSlackChannel);
+  const { nextCursor } = body;
+  return channels !== undefined && isStringOrNull(nextCursor)
+    ? { _tag: "SlackChannelsPage", channels, nextCursor }
+    : undefined;
+};
+
+const readLinkChoice = (value: unknown): SlackLinkChoice | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { id, name, visibility, memberCount } = value;
+  return isUuid(id) &&
+    typeof name === "string" &&
+    isVisibility(visibility) &&
+    typeof memberCount === "number"
+    ? { id, name, visibility, memberCount }
+    : undefined;
+};
+
+export const readSlackLinkChoices = (body: unknown): SlackLinkChoices | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SlackLinkChoices") {
+    return undefined;
+  }
+  const channels = readEach(body["channels"], readLinkChoice);
+  return channels === undefined ? undefined : { _tag: "SlackLinkChoices", channels };
+};
+
+/** The row an answer may carry: absent, `null`, or a channel; `false` when it cannot be read. */
+const optionalSlackRow = (value: unknown) =>
+  optionalField(value, (item) => (item === null ? null : readSlackChannel(item)));
+
+export const readSlackChannelLinked = (body: unknown): SlackChannelLinked | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SlackChannelLinked") {
+    return undefined;
+  }
+  const { linkId, channelId, created } = body;
+  const channel = optionalSlackRow(body["channel"]);
+  if (
+    typeof linkId !== "string" ||
+    !isUuid(channelId) ||
+    !isBoolean(created) ||
+    channel === false
+  ) {
+    return undefined;
+  }
+  return {
+    _tag: "SlackChannelLinked",
+    linkId,
+    channelId,
+    created,
+    ...(channel.present ? { channel: channel.value } : {}),
+  };
+};
+
+export const readSlackChannelUnlinked = (body: unknown): SlackChannelUnlinked | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SlackChannelUnlinked") {
+    return undefined;
+  }
+  const { channelId } = body;
+  const channel = optionalSlackRow(body["channel"]);
+  if ((channelId !== null && !isUuid(channelId)) || channel === false) {
+    return undefined;
+  }
+  return {
+    _tag: "SlackChannelUnlinked",
+    channelId,
+    ...(channel.present ? { channel: channel.value } : {}),
+  };
 };

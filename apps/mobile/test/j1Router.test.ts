@@ -144,8 +144,13 @@ describe("screenOfSegments", () => {
     expect(screenOfSegments(["+not-found"])).toBeUndefined();
   });
 
-  it("guards Browse channels, a channel's details and Invite people as the workspace", () => {
-    const routes = [["channels"], ["channel", "[channelId]", "details"], ["invites"]] as const;
+  it("guards Browse channels, a channel's details, Invite people and Zeke Sync as the workspace", () => {
+    const routes = [
+      ["channels"],
+      ["channel", "[channelId]", "details"],
+      ["invites"],
+      ["slack-settings"],
+    ] as const;
     for (const segments of routes) {
       const screen = screenOfSegments(segments);
       expect({ segments, screen }).toEqual({ segments, screen: "workspace" });

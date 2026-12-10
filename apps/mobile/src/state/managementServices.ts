@@ -12,7 +12,13 @@ export interface ManagementServices {
   readonly api: ApiClient;
   readonly workspace: Pick<
     WorkspaceController,
-    "attach" | "getSnapshot" | "subscribe" | "favoriteVersion" | "applyChannelList" | "putChannel"
+    | "attach"
+    | "getSnapshot"
+    | "subscribe"
+    | "favoriteVersion"
+    | "applyChannelList"
+    | "putChannel"
+    | "refresh"
   >;
   /** The person's role in the bound workspace, or `null` while unknown. */
   readonly workspaceRole: () => WorkspaceRole | null;
