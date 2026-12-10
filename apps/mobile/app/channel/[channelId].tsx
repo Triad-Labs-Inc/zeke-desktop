@@ -9,6 +9,7 @@ import type { Message } from "../../src/lib/wire.ts";
 import { ChannelNotifySheet } from "../../src/screens/ChannelNotifySheet.tsx";
 import { ChatStream } from "../../src/screens/ChatStream.tsx";
 import { MessageActionSheet } from "../../src/screens/MessageActionSheet.tsx";
+import { useAttachments } from "../../src/screens/useAttachments.ts";
 import { useChatPlace } from "../../src/screens/useChatPlace.ts";
 import { usePushFocus } from "../../src/screens/usePushFocus.ts";
 import { useWorkspace } from "../../src/state/AppSessionProvider.tsx";
@@ -54,6 +55,7 @@ function ChannelChat({
   const { workspace, actions: workspaceActions } = useWorkspace();
   const [choosingNotify, setChoosingNotify] = useState(false);
   usePushFocus(channelId);
+  const { attachments, sendWith } = useAttachments(channelId, null);
   const notify = workspace.notify.get(channelId) ?? "usual";
   const [selected, setSelected] = useState<Message | null>(null);
   const [editing, setEditing] = useState<ComposerEdit | null>(null);
@@ -293,10 +295,11 @@ function ChannelChat({
             channelName={place.channel?.name ?? ""}
             peopleInChannel={place.peopleInChannel}
             editing={editing}
+            attachments={attachments}
             onChangeDraft={(text) => {
               void actions.saveDraft(text);
             }}
-            onSend={(text) => actions.send(text)}
+            onSend={(text) => sendWith((files) => actions.send(text, files))}
             onSaveEdit={async (messageId, text) => {
               const result = await actions.editMessage(messageId, text);
               if (result.ok) {

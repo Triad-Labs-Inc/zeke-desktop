@@ -10,7 +10,9 @@ import {
   readMessage,
   type WorkspaceRole,
 } from "../lib/wire.ts";
+import type { FileAccess } from "./fileAccess.ts";
 import type { SendQueue } from "./sendQueue.ts";
+import type { UploadController } from "./uploadController.ts";
 import {
   type ActionResult,
   type WorkspaceBinding,
@@ -46,6 +48,10 @@ export interface ChatServices {
   readonly newId: () => string;
   readonly workspace: WorkspaceHub;
   readonly queue: SendQueue;
+  /** The files attached in the message boxes, and their uploads. */
+  readonly uploads: UploadController;
+  /** The files of messages, read onto the phone. */
+  readonly files: FileAccess;
   readonly onSessionEnded: (accountId: string) => void;
   /** The person's role in the workspace they are in, or `null` while unknown (Search's `in:`). */
   readonly workspaceRole: () => WorkspaceRole | null;

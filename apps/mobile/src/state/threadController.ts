@@ -9,7 +9,7 @@ import {
   newerCopy,
   stillUnsent,
 } from "../lib/messageModel.ts";
-import type { ChannelSlackPerson, Message, ThreadPage } from "../lib/wire.ts";
+import type { ChannelSlackPerson, Message, MessageFile, ThreadPage } from "../lib/wire.ts";
 import {
   type ChannelPeople,
   type ChatServices,
@@ -705,14 +705,27 @@ export const createThreadController = (
       await saveDraftText(text);
     },
 
-    /** Sends a reply (as sent: tokens included), also to the channel with `alsoInChannel`. */
-    reply: async (text: string, alsoInChannel: boolean): Promise<ActionResult> => {
+    /**
+     * Sends a reply (as sent: tokens included) with its completed `files`,
+     * also to the channel with `alsoInChannel`. With files the text may be empty.
+     */
+    reply: async (
+      text: string,
+      alsoInChannel: boolean,
+      files: ReadonlyArray<MessageFile> = [],
+    ): Promise<ActionResult> => {
       if (snapshot.status === "gone") {
         return { ok: false, problem: "This thread isn't available any more." };
       }
       stopTyping();
       const draftBefore = snapshot.draft;
-      const result = await queue.enqueue({ channelId, text, parentMessageId, alsoInChannel });
+      const result = await queue.enqueue({
+        channelId,
+        text,
+        parentMessageId,
+        alsoInChannel,
+        files,
+      });
       if (!result.ok) {
         return result;
       }

@@ -1,3 +1,4 @@
+import { maxOpenUploads } from "@zeke/shared/messageFileRules";
 import type { ApiFailure } from "./apiClient.ts";
 import type { CodeCheck } from "./signIn.ts";
 
@@ -96,7 +97,49 @@ export const messageFailureSentence = (failure: ApiFailure): string => {
       return "You're reacting too fast. Try again in a moment.";
     case "InvalidWorkspaceRequest":
       return "Zeke couldn't take that message. Check it and try again.";
+    case "FileNotFound":
+      return "A file in this message isn't available any more. Discard it and attach the file again.";
+    case "FileNotReady":
+      return "A file in this message hasn't finished uploading. Try again.";
     default:
       return failureSentence(failure);
+  }
+};
+
+/**
+ * The words of `FileTypeBlocked` (`fileTypeBlockedSentence` in
+ * `MessageFiles.ts`, which brings Effect): the desktop app shows the same.
+ */
+export const fileTypeBlockedSentence = "Programs can't be sent.";
+
+/** An attachment's problem when the workspace's storage is full. */
+export const storageFullSentence = "This workspace's file storage is full.";
+
+/** What a failed upload says on its chip, in the desktop tray's words where it has them. */
+export const uploadFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind === "offline") {
+    return "Upload paused. You're offline.";
+  }
+  if (failure.kind !== "refused") {
+    return failure.kind === "unauthorized" ? failureSentence(failure) : "Upload failed.";
+  }
+  switch (failure.tag) {
+    case "FileTypeBlocked":
+      return fileTypeBlockedSentence;
+    case "TooManyUploads":
+      return "You're adding files too fast. Try again in a moment.";
+    case "TooManyOpenUploads":
+      return `You have ${String(maxOpenUploads)} files waiting to be sent. Send or remove some, then try again.`;
+    case "StoragePoolFull":
+      return storageFullSentence;
+    case "WorkspaceActionNotAllowed":
+    case "ChannelArchived":
+    case "ConversationPersonGone":
+      return "You can't add files here.";
+    case "ChannelNotFound":
+    case "WorkspaceNotFound":
+      return failureSentence(failure);
+    default:
+      return "Upload failed.";
   }
 };

@@ -1,7 +1,12 @@
 import { mobileBundleId, mobileDevelopmentBundleId } from "@zeke/shared/desktopSignIn";
 import { describe, expect, it } from "vitest";
 import rootPackageJson from "../../../package.json" with { type: "json" };
-import { expoConfigFor } from "../app.config.ts";
+import {
+  cameraUsage,
+  expoConfigFor,
+  photoLibraryAddUsage,
+  photoLibraryUsage,
+} from "../app.config.ts";
 import easConfig from "../eas.json" with { type: "json" };
 import { resolveAppConfig } from "../src/lib/appConfig.ts";
 import { failureSentence } from "../src/lib/failureCopy.ts";
@@ -61,6 +66,32 @@ describe("resolveAppConfig", () => {
     expect(
       resolveAppConfig({ scheme: installed.scheme ?? "", serverUrl: undefined }).bundleId,
     ).toBe(mobileBundleId);
+  });
+
+  it("says why it asks for photos and the camera, and never asks for the microphone", () => {
+    for (const config of [expoConfigFor("development"), expoConfigFor(undefined)]) {
+      const infoPlist = config.ios?.infoPlist ?? {};
+      expect(infoPlist["NSPhotoLibraryUsageDescription"]).toBe(photoLibraryUsage);
+      expect(infoPlist["NSCameraUsageDescription"]).toBe(cameraUsage);
+      // Save Image in the share sheet adds to the library: iOS ends the app without this.
+      expect(infoPlist["NSPhotoLibraryAddUsageDescription"]).toBe(photoLibraryAddUsage);
+      expect(infoPlist["NSMicrophoneUsageDescription"]).toBeUndefined();
+      expect(config.plugins).toContainEqual([
+        "expo-image-picker",
+        {
+          photosPermission: photoLibraryUsage,
+          cameraPermission: cameraUsage,
+          microphonePermission: false,
+        },
+      ]);
+      // No iCloud entitlement or share extension rides along with the pickers.
+      expect(config.plugins).not.toContain("expo-document-picker");
+      expect(config.plugins).not.toContain("expo-sharing");
+      expect(config.ios?.usesIcloudStorage).toBeUndefined();
+    }
+    for (const sentence of [photoLibraryUsage, cameraUsage, photoLibraryAddUsage]) {
+      expect(sentence).toMatch(/^Zeke .+\.$/);
+    }
   });
 
   it("treats an unknown scheme as the installed build", () => {

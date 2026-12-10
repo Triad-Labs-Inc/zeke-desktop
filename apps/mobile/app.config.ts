@@ -16,6 +16,15 @@ import { productionServerOrigin } from "@zeke/shared/serverOrigins";
  */
 const universalLinkHost = new URL(productionServerOrigin).host;
 
+/**
+ * Why Zeke asks for the photo library and the camera, as iOS shows it the
+ * first time. Only photos are taken, so the microphone is never asked for.
+ */
+export const photoLibraryUsage = "Zeke opens your photos so you can send them in messages.";
+export const cameraUsage = "Zeke uses the camera so you can take a photo and send it in a message.";
+/** Why the share sheet's Save Image may add to the photo library; iOS ends the app without it. */
+export const photoLibraryAddUsage = "Zeke saves the pictures you choose to your photo library.";
+
 /** The Expo config of one variant; `APP_VARIANT` picks the one built. */
 export const expoConfigFor = (variant: string | undefined): ExpoConfig => {
   const isDevelopment = variant === "development";
@@ -40,6 +49,9 @@ export const expoConfigFor = (variant: string | undefined): ExpoConfig => {
         // the server through APNs (`apps/server/src/push`).
         UIBackgroundModes: ["remote-notification"],
         ITSAppUsesNonExemptEncryption: false,
+        NSPhotoLibraryUsageDescription: photoLibraryUsage,
+        NSPhotoLibraryAddUsageDescription: photoLibraryAddUsage,
+        NSCameraUsageDescription: cameraUsage,
       },
     },
     extra: {
@@ -47,7 +59,21 @@ export const expoConfigFor = (variant: string | undefined): ExpoConfig => {
         projectId: "e165316b-95f8-405f-8174-8b71150b87ef",
       },
     },
-    plugins: ["expo-router", "expo-sqlite", "expo-secure-store", "expo-notifications"],
+    plugins: [
+      "expo-router",
+      "expo-sqlite",
+      "expo-secure-store",
+      "expo-notifications",
+      // The same words as `infoPlist`, and no microphone: Zeke takes photos only.
+      [
+        "expo-image-picker",
+        {
+          photosPermission: photoLibraryUsage,
+          cameraPermission: cameraUsage,
+          microphonePermission: false,
+        },
+      ],
+    ],
     experiments: {
       typedRoutes: false,
     },

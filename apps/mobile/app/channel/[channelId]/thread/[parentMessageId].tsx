@@ -16,6 +16,7 @@ import { type MessageJump, messageTargetOf } from "../../../../src/lib/searchMod
 import type { Message } from "../../../../src/lib/wire.ts";
 import { ChatStream } from "../../../../src/screens/ChatStream.tsx";
 import { MessageActionSheet } from "../../../../src/screens/MessageActionSheet.tsx";
+import { useAttachments } from "../../../../src/screens/useAttachments.ts";
 import { useChatPlace } from "../../../../src/screens/useChatPlace.ts";
 import { usePushFocus } from "../../../../src/screens/usePushFocus.ts";
 import { useThreadChat } from "../../../../src/state/useChat.ts";
@@ -65,6 +66,7 @@ function ThreadChat({
   const { thread, actions } = useThreadChat(channelId, parentMessageId, target);
   const place = useChatPlace(channelId, thread);
   usePushFocus(channelId, parentMessageId);
+  const { attachments, sendWith } = useAttachments(channelId, parentMessageId);
   const [selected, setSelected] = useState<Message | null>(null);
   const [editing, setEditing] = useState<ComposerEdit | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -326,10 +328,13 @@ function ThreadChat({
                 : "Also send to the conversation"
             }
             editing={editing}
+            attachments={attachments}
             onChangeDraft={(text) => {
               void actions.saveDraft(text);
             }}
-            onSend={(text, alsoInChannel) => actions.reply(text, alsoInChannel)}
+            onSend={(text, alsoInChannel) =>
+              sendWith((files) => actions.reply(text, alsoInChannel, files))
+            }
             onSaveEdit={async (messageId, text) => {
               const result = await actions.editMessage(messageId, text);
               if (result.ok) {

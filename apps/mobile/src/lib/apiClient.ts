@@ -18,6 +18,11 @@ import {
   type ChannelUnreadPosition,
   type ConversationCandidateList,
   type CurrentUser,
+  type FilePieceStored,
+  type FilePreviewStored,
+  type FileUploadCompleted,
+  type FileUploadRemoved,
+  type FileUploadStarted,
   type FollowedThreadList,
   type FollowedThreadsCursor,
   type FoundConversation,
@@ -51,6 +56,11 @@ import {
   readChannelUnreadPosition,
   readConversationCandidateList,
   readCurrentUser,
+  readFilePieceStored,
+  readFilePreviewStored,
+  readFileUploadCompleted,
+  readFileUploadRemoved,
+  readFileUploadStarted,
   readFollowedThreadList,
   readFoundConversation,
   readInboxItemRead,
@@ -69,6 +79,7 @@ import {
   readSearchResults,
   readSlackSyncRetried,
   readTagOnly,
+  readUnsentUploadsRemoved,
   readThreadFollowState,
   readThreadPage,
   readThreadReadPosition,
@@ -81,6 +92,7 @@ import {
   type ThreadFollowState,
   type ThreadPage,
   type ThreadReadPosition,
+  type UnsentUploadsRemoved,
   type Workspace,
   type WorkspaceList,
 } from "./wire.ts";
@@ -117,6 +129,13 @@ const messagesPath = (workspaceId: string, channelId: string) =>
 
 const oneMessagePath = (workspaceId: string, channelId: string, messageId: string) =>
   `${messagesPath(workspaceId, channelId)}/${encodeURIComponent(messageId)}`;
+
+/** `channelFilesPath` and `channelFilePath` in `MessageFiles.ts`. */
+const channelFilesPath = (workspaceId: string, channelId: string) =>
+  `${channelPath(workspaceId, channelId)}/files`;
+
+const oneFilePath = (workspaceId: string, channelId: string, fileId: string) =>
+  `${channelFilesPath(workspaceId, channelId)}/${encodeURIComponent(fileId)}`;
 
 /**
  * `path` with the query `parameters` hold, in their order, leaving out the
@@ -287,6 +306,24 @@ export const apiPaths = {
   notificationSettings: "/api/me/notification-settings",
   /** `pushDevicesPath` in `PushDevices.ts`. */
   pushDevices: "/api/push/devices",
+  /** `channelFilesPath` in `MessageFiles.ts`: `POST` starts an upload. */
+  channelFiles: channelFilesPath,
+  /** `channelFilePath` in `MessageFiles.ts`: `GET` reads a file, `DELETE` removes an unsent upload. */
+  channelFile: oneFilePath,
+  /** `channelFilePath` with `fileMediaQuery`: a media kind answers its own `content-type`. */
+  fileContent: (workspaceId: string, channelId: string, fileId: string) =>
+    `${oneFilePath(workspaceId, channelId, fileId)}?media=1`,
+  /** `filePiecePath` in `MessageFiles.ts`, pieces numbered from 1. */
+  filePiece: (workspaceId: string, channelId: string, fileId: string, piece: number) =>
+    `${oneFilePath(workspaceId, channelId, fileId)}/pieces/${String(piece)}`,
+  /** `fileCompletePath` in `MessageFiles.ts`. */
+  fileComplete: (workspaceId: string, channelId: string, fileId: string) =>
+    `${oneFilePath(workspaceId, channelId, fileId)}/complete`,
+  /** `filePreviewPath` in `MessageFiles.ts`. */
+  filePreview: (workspaceId: string, channelId: string, fileId: string) =>
+    `${oneFilePath(workspaceId, channelId, fileId)}/preview`,
+  /** `unsentUploadsRemovePath` in `MessageFiles.ts`. */
+  unsentUploadsRemove: "/api/me/unsent-uploads/remove",
   /** `workspaceSearchPath` in `Search.ts`: defaults left out, as the server reads them. */
   search: (workspaceId: string, options: WorkspaceSearchOptions = {}) => {
     const query = new URLSearchParams();
@@ -346,6 +383,22 @@ export interface WorkspaceSearchOptions {
   readonly limit?: number | undefined;
   /** The `nextCursor` of the page before, unchanged, with the same search. */
   readonly cursor?: SearchCursor | undefined;
+}
+
+/** The body of `POST …/files` (`StartFileUploadRequest`): `width` and `height` go together. */
+export interface StartFileUpload {
+  /** The name as `cleanFileName` leaves it. */
+  readonly name: string;
+  readonly size: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly installationId: string;
+}
+
+/** A file read as the phone's downloader makes it: never a token in `url`. */
+export interface FileReadRequest {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
 }
 
 /** A page of the Inbox: one kind or all, unread only or not, after the page before. */
@@ -505,6 +558,37 @@ const messageRefusals: ReadonlyArray<RefusalTag> = [
   "ReactingTooFast",
 ];
 
+/**
+ * The refusals of a file route (`fileRoutes.ts`): the channel's, a file the
+ * person may not act on, an upload at the wrong step, the upload limits,
+ * a program, and a full storage pool.
+ */
+const fileRefusals: ReadonlyArray<RefusalTag> = [
+  ...workspaceItemRefusals,
+  "ChannelArchived",
+  "ConversationPersonGone",
+  "FileNotFound",
+  "FileNotReady",
+  "TooManyUploads",
+  "TooManyOpenUploads",
+  "TooManyFileWrites",
+  "FileTypeBlocked",
+  "StoragePoolFull",
+];
+
+/** A send names its files: one gone or not complete is refused too. */
+const sendRefusals: ReadonlyArray<RefusalTag> = [
+  ...messageRefusals,
+  "FileNotFound",
+  "FileNotReady",
+];
+
+/** How long a piece may take: up to 8 MiB on a phone's connection. */
+const pieceTimeoutMs = 5 * 60_000;
+
+/** How long completing an upload or storing a preview may take: the server joins the pieces first. */
+const fileStepTimeoutMs = 60_000;
+
 /** What an invite route can refuse: a dead code, or a body the server could not read. */
 const inviteRefusals: ReadonlyArray<RefusalTag> = ["InviteNotFound", "InvalidWorkspaceRequest"];
 
@@ -530,8 +614,13 @@ interface RequestSpec {
   readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   readonly path: string;
   readonly token?: string;
-  /** JSON text; a `POST` without one still says `content-type: application/json`. */
-  readonly body?: string;
+  /**
+   * JSON text, or a file's raw bytes (sent as `application/octet-stream`);
+   * a `POST` without one still says `content-type: application/json`.
+   */
+  readonly body?: string | Uint8Array<ArrayBuffer>;
+  /** How long this attempt may take, when not the client's own timeout. */
+  readonly timeoutMs?: number;
   /** Cancels the request from outside, beside the client's own timeout. */
   readonly signal?: AbortSignal;
 }
@@ -550,7 +639,9 @@ export const createApiClient = (options: ApiClientOptions) => {
   const attempt = async (spec: RequestSpec): Promise<ApiResult<Answer>> => {
     const headers: Record<string, string> = { accept: "application/json", origin };
     if (spec.method !== "GET") {
-      headers["content-type"] = "application/json";
+      // Raw bytes need `application/octet-stream`, the file routes' CSRF rule.
+      headers["content-type"] =
+        spec.body instanceof Uint8Array ? "application/octet-stream" : "application/json";
     }
     if (spec.token !== undefined) {
       headers["authorization"] = `Bearer ${spec.token}`;
@@ -560,7 +651,7 @@ export const createApiClient = (options: ApiClientOptions) => {
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, timeoutMs);
+    }, spec.timeoutMs ?? timeoutMs);
     // The caller's signal and the timeout end the same request.
     const abortFromCaller = () => controller.abort();
     if (spec.signal?.aborted === true) {
@@ -943,6 +1034,8 @@ export const createApiClient = (options: ApiClientOptions) => {
         readonly text: string;
         readonly parentMessageId: string | null;
         readonly alsoInChannel: boolean;
+        /** Completed uploads to attach, in order; with one, `text` may be empty. */
+        readonly fileIds?: ReadonlyArray<string>;
       },
     ): Promise<ApiResult<MessageSent>> =>
       call(
@@ -959,9 +1052,12 @@ export const createApiClient = (options: ApiClientOptions) => {
             ...(message.parentMessageId !== null && message.alsoInChannel
               ? { alsoInChannel: true }
               : {}),
+            ...(message.fileIds === undefined || message.fileIds.length === 0
+              ? {}
+              : { fileIds: message.fileIds }),
           }),
         },
-        messageRefusals,
+        sendRefusals,
         readMessageSent,
       ),
 
@@ -1284,6 +1380,157 @@ export const createApiClient = (options: ApiClientOptions) => {
         workspaceItemRefusals,
         readSearchResults,
       ),
+
+    /**
+     * Starts the upload of a file to a channel (step 1 of `MessageFiles.ts`):
+     * the answer gives its id, the size of a piece and how many to send.
+     * `installationId` lets the removal of unsent uploads find it later.
+     */
+    startFileUpload: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      request: StartFileUpload,
+    ): Promise<ApiResult<FileUploadStarted>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.channelFiles(workspaceId, channelId),
+          token,
+          body: JSON.stringify({
+            name: request.name,
+            size: request.size,
+            ...(request.width === undefined || request.height === undefined
+              ? {}
+              : { width: request.width, height: request.height }),
+            installationId: request.installationId,
+          }),
+        },
+        fileRefusals,
+        readFileUploadStarted,
+      ),
+
+    /**
+     * Stores piece `piece` (from 1) of an upload, its raw bytes as the body.
+     * A piece sent again replaces the one before; `signal` cancels it.
+     */
+    putFilePiece: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      fileId: string,
+      piece: number,
+      bytes: Uint8Array<ArrayBuffer>,
+      signal?: AbortSignal,
+    ): Promise<ApiResult<FilePieceStored>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.filePiece(workspaceId, channelId, fileId, piece),
+          token,
+          body: bytes,
+          timeoutMs: pieceTimeoutMs,
+          ...(signal === undefined ? {} : { signal }),
+        },
+        fileRefusals,
+        readFilePieceStored,
+      ),
+
+    /** Stores the app's own small preview of an image, after piece 1 and before completing. */
+    putFilePreview: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      fileId: string,
+      bytes: Uint8Array<ArrayBuffer>,
+      signal?: AbortSignal,
+    ): Promise<ApiResult<FilePreviewStored>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.filePreview(workspaceId, channelId, fileId),
+          token,
+          body: bytes,
+          timeoutMs: fileStepTimeoutMs,
+          ...(signal === undefined ? {} : { signal }),
+        },
+        fileRefusals,
+        readFilePreviewStored,
+      ),
+
+    /** Completes an upload whose pieces are all stored: the file is then ready to send. */
+    completeFileUpload: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      fileId: string,
+      signal?: AbortSignal,
+    ): Promise<ApiResult<FileUploadCompleted>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.fileComplete(workspaceId, channelId, fileId),
+          token,
+          timeoutMs: fileStepTimeoutMs,
+          ...(signal === undefined ? {} : { signal }),
+        },
+        fileRefusals,
+        readFileUploadCompleted,
+      ),
+
+    /** Removes the person's own upload not sent, giving back its open-upload slot. */
+    deleteUnsentUpload: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      fileId: string,
+    ): Promise<ApiResult<FileUploadRemoved>> =>
+      call(
+        { method: "DELETE", path: apiPaths.channelFile(workspaceId, channelId, fileId), token },
+        fileRefusals,
+        readFileUploadRemoved,
+      ),
+
+    /**
+     * Removes every unsent upload this installation started for the person,
+     * in every workspace, except `keep` (at most `maxKeptUploads`): what a
+     * crash or a force-quit left behind.
+     */
+    removeUnsentUploads: (
+      token: string,
+      installationId: string,
+      keep: ReadonlyArray<string>,
+    ): Promise<ApiResult<UnsentUploadsRemoved>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.unsentUploadsRemove,
+          token,
+          body: JSON.stringify({ installationId, keep }),
+        },
+        ["InvalidWorkspaceRequest"],
+        readUnsentUploadsRemoved,
+      ),
+
+    /**
+     * The request that reads a file's bytes (`part: "file"`) or its preview,
+     * for the phone's downloader: the session goes in a header, never in the
+     * address, with the same `origin` every call sends.
+     */
+    fileReadRequest: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      fileId: string,
+      part: "file" | "preview",
+    ): FileReadRequest => ({
+      url: `${options.serverOrigin}${
+        part === "file"
+          ? apiPaths.fileContent(workspaceId, channelId, fileId)
+          : apiPaths.filePreview(workspaceId, channelId, fileId)
+      }`,
+      headers: { origin, authorization: `Bearer ${token}` },
+    }),
 
     /** The regular check that keeps a live connection (`liveCheckPath`). */
     checkLive: (token: string, workspaceId: string): Promise<ApiResult<TagOnly<"LiveChecked">>> =>

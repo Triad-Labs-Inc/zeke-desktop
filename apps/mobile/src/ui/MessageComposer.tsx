@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Pressable, StyleSheet, TextInput, View } from "react-native";
+import { ActionSheetIOS, Alert, Pressable, StyleSheet, TextInput, View } from "react-native";
 import {
   activeMention,
   broadcastQuestion,
@@ -13,9 +13,11 @@ import {
   restoreDraftPicks,
   toSentText,
 } from "../lib/mentionPicker.ts";
+import type { StagedUpload } from "../state/uploadController.ts";
 import type { ActionResult } from "../state/workspaceController.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "./AppText.tsx";
+import { AttachmentChips } from "./AttachmentChips.tsx";
 import { MentionPicker } from "./MentionPicker.tsx";
 
 /** A message being edited in the box: its text as typed, with its mentions as picked names. */
@@ -27,6 +29,26 @@ export interface ComposerEdit {
   readonly savedText: string;
 }
 
+/** Where a file is attached from. */
+export type AttachSource = "library" | "camera" | "files";
+
+/** The files of the box (`useAttachments`): what is attached, and what the box can do with them. */
+export interface ComposerAttachments {
+  readonly staged: ReadonlyArray<StagedUpload>;
+  /** Why the last pick or attach did not take every file, or `null`. */
+  readonly problem: string | null;
+  readonly onAttach: (source: AttachSource) => void;
+  readonly onRemove: (id: string) => void;
+  readonly onRetry: (id: string) => void;
+  readonly onDismissProblem: () => void;
+}
+
+const attachChoices: ReadonlyArray<{ readonly label: string; readonly source: AttachSource }> = [
+  { label: "Photo library", source: "library" },
+  { label: "Take photo", source: "camera" },
+  { label: "Choose file", source: "files" },
+];
+
 /** How long the picker waits after a key before it searches Slack's people. */
 const slackSearchDelayMillis = 250;
 
@@ -34,7 +56,10 @@ const slackSearchDelayMillis = 250;
  * The message box: a growing text field that keeps its draft, the `@`
  * picker above it, the Editing banner, and in a thread the "Also send to
  * #channel" choice. What it sends is `toSentText`'s: each picked name as
- * its person's token, nothing else changed.
+ * its person's token, nothing else changed. With `attachments`, a `+`
+ * opens Photo library, Take photo and Choose file; the files ride above
+ * the field while they upload, and a message may be files alone. Send
+ * waits until every file is ready.
  */
 export function MessageComposer({
   draft,
@@ -45,6 +70,7 @@ export function MessageComposer({
   peopleInChannel,
   alsoSendLabel,
   editing,
+  attachments,
   onChangeDraft,
   onSend,
   onSaveEdit,
@@ -62,6 +88,8 @@ export function MessageComposer({
   /** In a thread: the words of the "Also send to the channel" choice. */
   readonly alsoSendLabel?: string;
   readonly editing: ComposerEdit | null;
+  /** The box's files; missing where files cannot be attached. */
+  readonly attachments?: ComposerAttachments;
   readonly onChangeDraft: (text: string) => void;
   readonly onSend: (sentText: string, alsoInChannel: boolean) => Promise<ActionResult>;
   readonly onSaveEdit: (messageId: string, sentText: string) => Promise<ActionResult>;
@@ -80,6 +108,7 @@ export function MessageComposer({
   const [problem, setProblem] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const latestText = useRef(text);
+  const sending = useRef(false);
 
   // The draft read from the cache fills the box once.
   if (!restored && draft !== null) {
@@ -152,9 +181,16 @@ export function MessageComposer({
     setForcedCaret(inserted.caret);
   };
 
-  const finish = async (work: Promise<ActionResult>, submittedText: string) => {
+  const finish = async (work: () => Promise<ActionResult>, submittedText: string) => {
+    // `busy` lands on the next render: two taps in one frame must not send twice.
+    if (sending.current) {
+      return;
+    }
+    sending.current = true;
     setBusy(true);
-    const result = await work;
+    const result = await work().finally(() => {
+      sending.current = false;
+    });
     setBusy(false);
     if (!result.ok) {
       setProblem(result.problem);
@@ -170,8 +206,12 @@ export function MessageComposer({
     }
   };
 
+  const staged = editing === null ? (attachments?.staged ?? []) : [];
+  const filesReady = staged.every((upload) => upload.status === "ready");
+  const hasContent = text.trim() !== "" || (staged.length > 0 && editing === null);
+
   const submit = () => {
-    if (text.trim() === "" || busy) {
+    if (!hasContent || !filesReady || busy || sending.current) {
       return;
     }
     const submittedText = text;
@@ -180,7 +220,8 @@ export function MessageComposer({
     const isPlainReply = alsoSendLabel !== undefined && !alsoSend;
     const go = () => {
       void finish(
-        editing === null ? onSend(sentText, alsoSend) : onSaveEdit(editing.messageId, sentText),
+        () =>
+          editing === null ? onSend(sentText, alsoSend) : onSaveEdit(editing.messageId, sentText),
         submittedText,
       );
     };
@@ -200,7 +241,27 @@ export function MessageComposer({
     ]);
   };
 
-  const canSubmit = text.trim() !== "" && !busy;
+  const canSubmit = hasContent && filesReady && !busy;
+  const waitingOnFiles = staged.length > 0 && !filesReady;
+
+  const chooseAttachment = () => {
+    if (attachments === undefined) {
+      return;
+    }
+    ActionSheetIOS.showActionSheetWithOptions(
+      {
+        options: [...attachChoices.map(({ label }) => label), "Cancel"],
+        cancelButtonIndex: attachChoices.length,
+        title: "Attach",
+      },
+      (index) => {
+        const choice = attachChoices[index];
+        if (choice !== undefined) {
+          attachments.onAttach(choice.source);
+        }
+      },
+    );
+  };
   return (
     <View style={{ gap: spacing.xs, paddingBottom: spacing.sm }}>
       <MentionPicker
@@ -234,6 +295,35 @@ export function MessageComposer({
           </AppText>
         </View>
       )}
+      {attachments === undefined || attachments.problem === null || editing !== null ? null : (
+        <View
+          accessibilityRole="alert"
+          style={[styles.row, { paddingHorizontal: spacing.lg, gap: spacing.md }]}
+        >
+          <AppText variant="footnote" color="problem" style={styles.fill}>
+            {attachments.problem}
+          </AppText>
+          <Pressable accessibilityRole="button" onPress={attachments.onDismissProblem} hitSlop={8}>
+            <AppText variant="footnote" color="secondary">
+              Dismiss
+            </AppText>
+          </Pressable>
+        </View>
+      )}
+      {attachments === undefined || editing !== null ? null : (
+        <AttachmentChips
+          uploads={attachments.staged}
+          onRemove={attachments.onRemove}
+          onRetry={attachments.onRetry}
+        />
+      )}
+      {waitingOnFiles && staged.some((upload) => upload.status === "uploading") ? (
+        <View style={{ paddingHorizontal: spacing.lg }}>
+          <AppText variant="caption" color="secondary">
+            Send is ready once your files finish uploading.
+          </AppText>
+        </View>
+      ) : null}
       {alsoSendLabel === undefined || editing !== null ? null : (
         <Pressable
           accessibilityRole="checkbox"
@@ -264,6 +354,28 @@ export function MessageComposer({
         </Pressable>
       )}
       <View style={[styles.row, styles.bottom, { paddingHorizontal: spacing.sm, gap: spacing.sm }]}>
+        {attachments === undefined || editing !== null ? null : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Attach"
+            accessibilityHint="Adds a photo, takes one, or chooses a file"
+            accessibilityState={{ disabled: busy }}
+            disabled={busy}
+            onPress={chooseAttachment}
+            style={[
+              styles.attach,
+              {
+                borderRadius: radii.lg,
+                borderColor: colors.border,
+                backgroundColor: colors.surface,
+              },
+            ]}
+          >
+            <AppText variant="headline" color="secondary">
+              +
+            </AppText>
+          </Pressable>
+        )}
         <TextInput
           accessibilityLabel={placeholder}
           value={text}
@@ -330,6 +442,13 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth * 2,
   },
   send: { minHeight: 40, justifyContent: "center" },
+  attach: {
+    width: 40,
+    height: 40,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: StyleSheet.hairlineWidth * 2,
+  },
   box: {
     width: 18,
     height: 18,

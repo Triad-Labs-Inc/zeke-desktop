@@ -63,6 +63,10 @@ export interface RecordedRequest {
   readonly method: string;
   readonly headers: Record<string, string>;
   readonly body: string | undefined;
+  /** A raw body (a file's piece), copied as it was sent. */
+  readonly bytes?: Uint8Array;
+  /** The request's own cancel signal. */
+  readonly signal?: AbortSignal;
 }
 
 export type FakeRoute = (request: RecordedRequest) => Response | Promise<Response>;
@@ -83,6 +87,8 @@ export const fakeFetch = (route: FakeRoute) => {
       method: init.method ?? "GET",
       headers,
       body: typeof init.body === "string" ? init.body : undefined,
+      ...(init.body instanceof Uint8Array ? { bytes: Uint8Array.from(init.body) } : {}),
+      ...(init.signal === undefined || init.signal === null ? {} : { signal: init.signal }),
     };
     requests.push(request);
     return route(request);

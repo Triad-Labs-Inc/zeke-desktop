@@ -1,5 +1,10 @@
 import { inboxItemKinds, inboxReactorsNamed } from "@zeke/shared/inboxFilters";
-import { type FileKind, fileKinds } from "@zeke/shared/messageFileRules";
+import {
+  type FileKind,
+  fileKinds,
+  fileNameMaxLength,
+  maxFilesPerMessage,
+} from "@zeke/shared/messageFileRules";
 import {
   type ChannelNotify,
   channelNotifyValues,
@@ -11,6 +16,12 @@ import {
   searchFileTypes,
   searchTabs,
 } from "@zeke/shared/searchQuery";
+import {
+  type SlackFileState,
+  slackFileLinkMaxLength,
+  slackFileStates,
+  slackFilesPerMessage,
+} from "@zeke/shared/slackFiles";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { isUtcInstantText } from "@zeke/shared/utcInstants";
 import { uuidPattern } from "@zeke/shared/uuids";
@@ -20,7 +31,7 @@ import { uuidPattern } from "@zeke/shared/uuids";
  * checks. The server writes them from the Effect Schemas in `@zeke/shared`
  * (`CurrentUser.ts`, `Workspaces.ts`, `Invites.ts`, `Channels.ts`,
  * `Conversations.ts`, `Messages.ts`, `Threads.ts`, `WorkspaceMembers.ts`,
- * `Inbox.ts`, `NotificationSettings.ts`, `PushDevices.ts`, `Search.ts`), which the app
+ * `Inbox.ts`, `NotificationSettings.ts`, `PushDevices.ts`, `Search.ts`, `MessageFiles.ts`), which the app
  * does not bundle: React Native screens stay free of Effect.
  * `test/wire.test.ts` checks these types against the Schemas' encoded
  * types, so a change on either side fails `pnpm typecheck`.
@@ -797,6 +808,50 @@ export interface LinkPreview {
   readonly hasIcon: boolean;
 }
 
+/**
+ * What a file of a media kind is (`MessageFileMedia` in `MessageFiles.ts`):
+ * `kind` is read loosely, as any string, so a kind a later server adds
+ * never breaks a page; `durationMillis` and `pages` are the uploader's
+ * claims, for showing only.
+ */
+export interface MessageFileMedia {
+  readonly kind: string;
+  readonly durationMillis?: number;
+  readonly pages?: number;
+}
+
+/**
+ * A file as a message carries it (`MessageFile` in `MessageFiles.ts`).
+ * `kind` is decided by the server from the bytes: only these four are ever
+ * drawn as pictures. `width` and `height` are the uploader's claim, for
+ * layout only, and are clamped before use (`fileModel.ts`).
+ */
+export interface MessageFile {
+  readonly id: string;
+  readonly name: string;
+  readonly size: number;
+  readonly kind: FileKind | null;
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly hasPreview: boolean;
+  readonly media?: MessageFileMedia;
+}
+
+/**
+ * A file of a message from Slack that is not one of its Zeke files
+ * (`SlackFile` in `Messages.ts`): being copied into Zeke (`copying`), or
+ * left in Slack (`in-slack`) with its Slack link when Slack gave one.
+ */
+export interface SlackFile {
+  readonly position: number;
+  readonly name: string;
+  readonly size: number | null;
+  readonly state: SlackFileState;
+  readonly link: string | null;
+  readonly downloadable?: boolean;
+  readonly reason?: string;
+}
+
 export interface Message {
   readonly _tag: "Message";
   readonly id: string;
@@ -817,8 +872,10 @@ export interface Message {
   readonly change?: number | null;
   readonly deletedAt?: string | null;
   readonly reactions?: ReadonlyArray<MessageReaction>;
-  readonly files?: ReadonlyArray<{ readonly name: string }>;
+  readonly files?: ReadonlyArray<MessageFile>;
   readonly filesNotCopied?: number;
+  /** A Slack message's files still on their way into Zeke, or left in Slack. */
+  readonly slackFiles?: ReadonlyArray<SlackFile>;
   readonly slackAuthor?: SlackAuthor | null;
   readonly fromSlack?: boolean;
   readonly slackNotSent?: boolean;
@@ -1216,9 +1273,6 @@ const readLinkPreview = (value: unknown): LinkPreview | undefined => {
   };
 };
 
-const readFileName = (value: unknown): { readonly name: string } | undefined =>
-  isRecord(value) && typeof value["name"] === "string" ? { name: value["name"] } : undefined;
-
 /** An optional field read by `read`: absent, or the value `read` gives; `false` when it cannot be read. */
 const optionalField = <A>(value: unknown, read: (item: unknown) => A | undefined) => {
   if (value === undefined) {
@@ -1226,6 +1280,114 @@ const optionalField = <A>(value: unknown, read: (item: unknown) => A | undefined
   }
   const found = read(value);
   return found === undefined ? false : { present: true as const, value: found };
+};
+
+const isIntOrNull = (value: unknown): value is number | null =>
+  value === null || (typeof value === "number" && Number.isInteger(value));
+
+const isFileKindValue = (value: unknown): value is FileKind | null =>
+  value === null || fileKinds.some((kind) => kind === value);
+
+const isInt = (item: unknown): item is number => typeof item === "number" && Number.isInteger(item);
+
+const readFileMedia = (value: unknown): MessageFileMedia | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { kind, durationMillis, pages } = value;
+  if (typeof kind !== "string" || !isAbsentOr(durationMillis, isInt) || !isAbsentOr(pages, isInt)) {
+    return undefined;
+  }
+  return {
+    kind,
+    ...(durationMillis === undefined ? {} : { durationMillis }),
+    ...(pages === undefined ? {} : { pages }),
+  };
+};
+
+/** One file of a message, or of a completed upload's answer. */
+export const readMessageFile = (value: unknown): MessageFile | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { id, name, size, kind, width, height, hasPreview } = value;
+  if (!isUuid(id) || typeof name !== "string" || !isPositive(size)) {
+    return undefined;
+  }
+  if (!isFileKindValue(kind) || !isIntOrNull(width) || !isIntOrNull(height)) {
+    return undefined;
+  }
+  if (typeof hasPreview !== "boolean") {
+    return undefined;
+  }
+  const media = optionalField(value["media"], readFileMedia);
+  if (media === false) {
+    return undefined;
+  }
+  return {
+    id,
+    name,
+    size,
+    kind,
+    width,
+    height,
+    hasPreview,
+    ...(media.present ? { media: media.value } : {}),
+  };
+};
+
+/** The longest `SlackFile.reason` read (`slackFileReasonMaxLength` in `Messages.ts`). */
+const slackFileReasonMaxLength = 64;
+
+const readSlackFile = (value: unknown): SlackFile | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { position, name, size, state, link, downloadable, reason } = value;
+  if (!isCountFrom0(position) || position >= slackFilesPerMessage) {
+    return undefined;
+  }
+  if (typeof name !== "string" || name.length > fileNameMaxLength) {
+    return undefined;
+  }
+  if (size !== null && !isCountFrom0(size)) {
+    return undefined;
+  }
+  if (!slackFileStates.some((known) => known === state)) {
+    return undefined;
+  }
+  if (link !== null && (typeof link !== "string" || link.length > slackFileLinkMaxLength)) {
+    return undefined;
+  }
+  if (!isAbsentOr(downloadable, isBoolean)) {
+    return undefined;
+  }
+  if (
+    reason !== undefined &&
+    (typeof reason !== "string" || reason.length > slackFileReasonMaxLength)
+  ) {
+    return undefined;
+  }
+  return {
+    position,
+    name,
+    size,
+    state: state === "copying" ? "copying" : "in-slack",
+    link,
+    ...(downloadable === undefined ? {} : { downloadable }),
+    ...(reason === undefined ? {} : { reason }),
+  };
+};
+
+const readSlackFiles = (value: unknown): Array<SlackFile> | undefined => {
+  const files = readEach(value, readSlackFile);
+  return files === undefined || files.length > slackFilesPerMessage ? undefined : files;
+};
+
+/** A message's files: at most `maxFilesPerMessage`, each read by {@link readMessageFile}. */
+export const readMessageFiles = (value: unknown): Array<MessageFile> | undefined => {
+  const files = readEach(value, readMessageFile);
+  return files === undefined || files.length > maxFilesPerMessage ? undefined : files;
 };
 
 const isDateTimeOrNull = (value: unknown): value is string | null =>
@@ -1282,7 +1444,8 @@ export const readMessage = (body: unknown): Message | undefined => {
   const extras = messageExtras(body);
   const mentions = optionalField(body["mentions"], readMentions);
   const reactions = optionalField(body["reactions"], (value) => readEach(value, readReaction));
-  const files = optionalField(body["files"], (value) => readEach(value, readFileName));
+  const files = optionalField(body["files"], readMessageFiles);
+  const slackFiles = optionalField(body["slackFiles"], readSlackFiles);
   const slackAuthor = optionalField(body["slackAuthor"], readSlackAuthor);
   const previews = optionalField(body["linkPreviews"], (value) => readEach(value, readLinkPreview));
   if (
@@ -1294,6 +1457,7 @@ export const readMessage = (body: unknown): Message | undefined => {
     mentions === false ||
     reactions === false ||
     files === false ||
+    slackFiles === false ||
     slackAuthor === false ||
     previews === false
   ) {
@@ -1315,6 +1479,7 @@ export const readMessage = (body: unknown): Message | undefined => {
     ...(mentions.present ? { mentions: mentions.value } : {}),
     ...(reactions.present ? { reactions: reactions.value } : {}),
     ...(files.present ? { files: files.value } : {}),
+    ...(slackFiles.present ? { slackFiles: slackFiles.value } : {}),
     ...(slackAuthor.present ? { slackAuthor: slackAuthor.value } : {}),
     ...(previews.present ? { linkPreviews: previews.value } : {}),
     ...extras,
@@ -2287,4 +2452,98 @@ export const readSearchResults = (body: unknown): SearchResults | undefined => {
     return undefined;
   }
   return { _tag: "SearchResults", tab, hits, nextCursor };
+};
+
+/*
+ * The answers of a file's upload (`MessageFiles.ts`): its start, each
+ * piece, its preview, its completion and its removal, and the removal of
+ * the installation's unsent uploads.
+ */
+
+export interface FileUploadStarted {
+  readonly _tag: "FileUploadStarted";
+  readonly fileId: string;
+  readonly pieceSize: number;
+  readonly pieces: number;
+}
+
+export interface FilePieceStored {
+  readonly _tag: "FilePieceStored";
+  readonly piece: number;
+  readonly kind: FileKind | null;
+  /** Read loosely, as any string: a media kind a later server adds never breaks an upload. */
+  readonly media?: string | null;
+}
+
+export interface FilePreviewStored {
+  readonly _tag: "FilePreviewStored";
+  readonly fileId: string;
+}
+
+export interface FileUploadCompleted {
+  readonly _tag: "FileUploadCompleted";
+  readonly file: MessageFile;
+}
+
+export interface FileUploadRemoved {
+  readonly _tag: "FileUploadRemoved";
+  readonly fileId: string;
+}
+
+export interface UnsentUploadsRemoved {
+  readonly _tag: "UnsentUploadsRemoved";
+  readonly removed: number;
+  readonly remaining: number;
+}
+
+export const readFileUploadStarted = (body: unknown): FileUploadStarted | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "FileUploadStarted") {
+    return undefined;
+  }
+  const { fileId, pieceSize, pieces } = body;
+  return isUuid(fileId) && isPositive(pieceSize) && isPositive(pieces)
+    ? { _tag: "FileUploadStarted", fileId, pieceSize, pieces }
+    : undefined;
+};
+
+export const readFilePieceStored = (body: unknown): FilePieceStored | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "FilePieceStored") {
+    return undefined;
+  }
+  const { piece, kind, media } = body;
+  if (!isPositive(piece) || !isFileKindValue(kind)) {
+    return undefined;
+  }
+  if (media !== undefined && media !== null && typeof media !== "string") {
+    return undefined;
+  }
+  return { _tag: "FilePieceStored", piece, kind, ...(media === undefined ? {} : { media }) };
+};
+
+export const readFilePreviewStored = (body: unknown): FilePreviewStored | undefined =>
+  isRecord(body) && body["_tag"] === "FilePreviewStored" && isUuid(body["fileId"])
+    ? { _tag: "FilePreviewStored", fileId: body["fileId"] }
+    : undefined;
+
+export const readFileUploadCompleted = (body: unknown): FileUploadCompleted | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "FileUploadCompleted") {
+    return undefined;
+  }
+  const file = readMessageFile(body["file"]);
+  return file === undefined ? undefined : { _tag: "FileUploadCompleted", file };
+};
+
+export const readFileUploadRemoved = (body: unknown): FileUploadRemoved | undefined =>
+  isRecord(body) && body["_tag"] === "FileUploadRemoved" && isUuid(body["fileId"])
+    ? { _tag: "FileUploadRemoved", fileId: body["fileId"] }
+    : undefined;
+
+export const readUnsentUploadsRemoved = (body: unknown): UnsentUploadsRemoved | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "UnsentUploadsRemoved") {
+    return undefined;
+  }
+  const { removed, remaining } = body;
+  return isCountFrom0(removed) && isCountFrom0(remaining)
+    ? { _tag: "UnsentUploadsRemoved", removed, remaining }
+    : undefined;
 };
