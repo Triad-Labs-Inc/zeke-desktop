@@ -290,7 +290,7 @@ export const createSessionController = (services: SessionServices) => {
     push.syncBadge(inbox.getSnapshot().unreadCount);
   });
 
-  /** What the conversation, thread and Threads controllers are made with. */
+  /** What the conversation, thread, Threads and Search controllers are made with. */
   const chat: ChatServices = {
     api,
     cache: () => cache,
@@ -301,6 +301,13 @@ export const createSessionController = (services: SessionServices) => {
     onSessionEnded: (accountId) => {
       void verifySession(accountId);
     },
+    workspaceRole: () => {
+      const bound = workspaceBinding();
+      return bound === null || snapshot.workspaces.status !== "loaded"
+        ? null
+        : (snapshot.workspaces.workspaces.find(({ id }) => id === bound.workspaceId)?.role ?? null);
+    },
+    setTimer: services.live.setTimer,
   };
 
   /**

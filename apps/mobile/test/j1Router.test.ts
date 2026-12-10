@@ -120,6 +120,17 @@ describe("guardRedirect", () => {
     });
     expect(guardRedirect(signedIn([]), "workspace")).toEqual({ screen: "create-workspace" });
   });
+
+  it("guards Search as a workspace screen: open in a workspace, closed once signed out", () => {
+    const search = screenOfSegments(["search"]);
+    expect(search).toBe("workspace");
+    if (search === undefined) {
+      throw new Error("Search must be guarded.");
+    }
+    expect(guardRedirect(signedIn(["w1"]), search)).toBeNull();
+    expect(guardRedirect(signedOut, search)).toEqual({ screen: "sign-in" });
+    expect(guardRedirect(signedIn(["w1", "w2"]), search)).toEqual({ screen: "workspace-picker" });
+  });
 });
 
 describe("screenOfSegments", () => {
@@ -129,6 +140,7 @@ describe("screenOfSegments", () => {
     expect(screenOfSegments(["(tabs)", "home"])).toBe("workspace");
     expect(screenOfSegments(["channel", "[channelId]"])).toBe("workspace");
     expect(screenOfSegments(["notification-settings"])).toBe("workspace");
+    expect(screenOfSegments(["search"])).toBe("workspace");
     expect(screenOfSegments(["+not-found"])).toBeUndefined();
   });
 });

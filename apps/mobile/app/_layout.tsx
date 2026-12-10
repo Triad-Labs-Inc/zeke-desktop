@@ -101,6 +101,7 @@ function ThemedStack() {
           options={{ animation: "slide_from_right" }}
         />
         <Stack.Screen name="notification-settings" options={{ animation: "slide_from_right" }} />
+        <Stack.Screen name="search" options={{ animation: "fade" }} />
       </Stack>
       <RouteGuard />
       <PushRouter />

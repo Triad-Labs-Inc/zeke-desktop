@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ChannelController, createChannelController } from "../src/state/channelController.ts";
+import { chatPageSize, maxSeekPages } from "../src/state/chatServices.ts";
 import { createSendQueue } from "../src/state/sendQueue.ts";
 import {
   adaInAcme,
@@ -9,7 +10,7 @@ import {
   sentBody,
   workspaceSnapshot,
 } from "./chatServer.ts";
-import { adaAuthor, messageBody } from "./chatSamples.ts";
+import { adaAuthor, messageBody, uuidOf } from "./chatSamples.ts";
 import { acmeWorkspace, ada, designWorkspace, json, settle } from "./fakes.ts";
 import { generalChannel, partnersChannel } from "./shellSamples.ts";
 
@@ -27,12 +28,25 @@ const serverWith = (count: number) => {
   return server;
 };
 
-const open = async (setup: Awaited<ReturnType<typeof chatSetup>>, channelId: string = general) => {
-  const controller = createChannelController(setup.services, channelId);
+const open = async (
+  setup: Awaited<ReturnType<typeof chatSetup>>,
+  channelId: string = general,
+  targetMessageId: string | null = null,
+) => {
+  const controller = createChannelController(setup.services, channelId, { targetMessageId });
   setup.hub.bind(adaInAcme);
   controller.start();
   await settle();
   return controller;
+};
+
+/** The id of the message with `sequence` on `server`. */
+const idOf = (server: ReturnType<typeof chatServer>, sequence: number) => {
+  const message = server.listOf(general).find((each) => each.sequence === sequence);
+  if (message === undefined) {
+    throw new Error(`The server has no message ${sequence}.`);
+  }
+  return message.id;
 };
 
 describe("channel controller", () => {
@@ -698,5 +712,126 @@ describe("channel controller", () => {
     expect(controller.getSnapshot().messages.find(({ id }) => id === first.id)?.text).toBe(
       "Edited during open",
     );
+  });
+
+  describe("opened at a message", () => {
+    const olderPages = `GET ${generalPath}/messages?positions=1&beforePosition=`;
+
+    it("reads older pages back to a message beyond the newest page, and finds it", async () => {
+      const server = serverWith(160);
+      const setup = await chatSetup({ server });
+      const target = idOf(server, 20);
+      const controller = await open(setup, general, target);
+
+      expect(controller.getSnapshot().target).toEqual({ messageId: target, status: "found" });
+      // The newest page held 111–160; two older pages reach 11–110, which holds 20.
+      expect(setup.asked(olderPages)).toHaveLength(2);
+      const sequences = controller.getSnapshot().messages.map(({ sequence }) => sequence);
+      expect(sequences).toHaveLength(150);
+      expect(sequences[0]).toBe(11);
+      expect(new Set(sequences).size).toBe(150);
+      expect(controller.getSnapshot()).toMatchObject({ hasOlder: true, loadingOlder: false });
+      // The pages it read are the ones scrolling reads: contiguous in the cache, and the next
+      // older page carries on from the oldest one held.
+      const place = { accountId: ada.id, workspaceId: acmeWorkspace.id, channelId: general };
+      const cached = await setup.cache.listMessages(place, { limit: 500 });
+      expect(cached.map(({ sequence }) => sequence)).toEqual(sequences.toReversed());
+      await controller.loadOlder();
+      expect(controller.getSnapshot().messages).toHaveLength(160);
+      expect(controller.getSnapshot().hasOlder).toBe(false);
+    });
+
+    it("finds a message on the newest page without reading older ones", async () => {
+      const server = serverWith(60);
+      const setup = await chatSetup({ server });
+      const target = idOf(server, 55);
+      const controller = await open(setup, general, target);
+      expect(controller.getSnapshot().target).toEqual({ messageId: target, status: "found" });
+      expect(setup.asked(olderPages)).toHaveLength(0);
+    });
+
+    it("says a deleted or unknown message is missing once every older page was read", async () => {
+      const server = serverWith(120);
+      const deleted = idOf(server, 5);
+      server.remove(general, deleted);
+      const setup = await chatSetup({ server });
+      const controller = await open(setup, general, deleted);
+      expect(controller.getSnapshot().target).toEqual({ messageId: deleted, status: "missing" });
+      expect(controller.getSnapshot().messages).toHaveLength(119);
+      expect(controller.getSnapshot().hasOlder).toBe(false);
+      expect(setup.asked(olderPages)).toHaveLength(2);
+
+      const unknown = await open(
+        await chatSetup({ server: serverWith(10) }),
+        general,
+        uuidOf(9, 9),
+      );
+      expect(unknown.getSnapshot().target?.status).toBe("missing");
+    });
+
+    it("stops after a bounded number of older pages when the message is further back", async () => {
+      const server = serverWith(chatPageSize * (maxSeekPages + 2));
+      const setup = await chatSetup({ server });
+      const target = idOf(server, 1);
+      const controller = await open(setup, general, target);
+      expect(controller.getSnapshot().target).toEqual({ messageId: target, status: "far" });
+      expect(setup.asked(olderPages)).toHaveLength(maxSeekPages);
+      expect(controller.getSnapshot()).toMatchObject({ hasOlder: true, loadingOlder: false });
+    });
+
+    it("stops when an older page fails, and Try again carries on to the message", async () => {
+      const server = serverWith(120);
+      const setup = await chatSetup({ server });
+      const target = idOf(server, 10);
+      server.refuse(olderPages, json(500, {}));
+      const controller = await open(setup, general, target);
+      expect(controller.getSnapshot().target).toEqual({ messageId: target, status: "failed" });
+      expect(controller.getSnapshot().problem).not.toBeNull();
+
+      server.allow(olderPages);
+      await controller.refresh();
+      await settle();
+      expect(controller.getSnapshot().target).toEqual({ messageId: target, status: "found" });
+      expect(controller.getSnapshot().problem).toBeNull();
+    });
+
+    it("drops an older page that arrives after the workspace changed, and never caches it", async () => {
+      const server = serverWith(160);
+      const setup = await chatSetup({ server });
+      const target = idOf(server, 20);
+      server.hold(olderPages);
+      const controller = await open(setup, general, target);
+      expect(controller.getSnapshot()).toMatchObject({
+        loadingOlder: true,
+        target: { messageId: target, status: "seeking" },
+      });
+
+      setup.hub.bind({ ...adaInAcme, workspaceId: designWorkspace.id });
+      server.release(olderPages);
+      await settle();
+      expect(controller.getSnapshot()).toMatchObject({
+        status: "closed",
+        messages: [],
+        target: null,
+      });
+      const place = { accountId: ada.id, workspaceId: acmeWorkspace.id, channelId: general };
+      expect(await setup.cache.listMessages(place, { limit: 500 })).toHaveLength(50);
+    });
+
+    it("starts the search again after a rebind to the same workspace, and still finds it", async () => {
+      const server = serverWith(160);
+      const setup = await chatSetup({ server });
+      const target = idOf(server, 20);
+      server.hold(olderPages);
+      const controller = await open(setup, general, target);
+      setup.hub.bind({ ...adaInAcme, token: "ada-token-2" });
+      await settle();
+      server.release(olderPages);
+      await settle();
+      expect(controller.getSnapshot().target).toEqual({ messageId: target, status: "found" });
+      const sequences = controller.getSnapshot().messages.map(({ sequence }) => sequence);
+      expect(new Set(sequences).size).toBe(sequences.length);
+      expect(sequences).toContain(20);
+    });
   });
 });

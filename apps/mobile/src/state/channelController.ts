@@ -5,6 +5,7 @@ import type { LiveStatus } from "../lib/liveRoom.ts";
 import {
   isDroppedMessage,
   isMainListMessage,
+  type MessageTarget,
   mergeMessages,
   stillUnsent,
 } from "../lib/messageModel.ts";
@@ -16,6 +17,7 @@ import {
   chatPageSize,
   createChannelPeople,
   createMessageActions,
+  maxSeekPages,
   messagesOfRows,
   samePlace,
   saveMessages,
@@ -44,6 +46,10 @@ import {
  * notices for its channel bring the messages after the newest one held
  * (`afterPosition`) and the changed ones (`changedAfter`), and a
  * reconnect does both.
+ *
+ * Opened at a message (a search hit), it reads older pages after the
+ * newest one until it holds that message, the same contiguous pages the
+ * person scrolls through, so the cache and the paging never skip a gap.
  */
 
 export interface ChannelChatSnapshot {
@@ -72,6 +78,8 @@ export interface ChannelChatSnapshot {
   /** Whether the room is connected: an unsent message says "Sending…" rather than "Waiting to send". */
   readonly connected: boolean;
   readonly problem: string | null;
+  /** The message the screen was opened at, or `null`. */
+  readonly target: MessageTarget | null;
 }
 
 const initialSnapshot: ChannelChatSnapshot = {
@@ -88,6 +96,7 @@ const initialSnapshot: ChannelChatSnapshot = {
   joining: false,
   connected: false,
   problem: null,
+  target: null,
 };
 
 /** How many cached rows the screen opens with: replies among them are left out of the main list. */
@@ -96,9 +105,17 @@ const cachedRowsOnOpen = 200;
 /** How many pages after the newest one held a catch-up reads before it reads the newest page instead. */
 const maxCatchUpPages = 5;
 
-export const createChannelController = (services: ChatServices, channelId: string) => {
+export const createChannelController = (
+  services: ChatServices,
+  channelId: string,
+  options: { readonly targetMessageId?: string | null } = {},
+) => {
   const { api, workspace, queue } = services;
-  let snapshot: ChannelChatSnapshot = initialSnapshot;
+  const targetMessageId = options.targetMessageId ?? null;
+  let snapshot: ChannelChatSnapshot = {
+    ...initialSnapshot,
+    target: targetMessageId === null ? null : { messageId: targetMessageId, status: "seeking" },
+  };
   /** The account and workspace it opened in, fixed by its first binding. */
   let place: WorkspaceBinding | null = null;
   let binding: WorkspaceBinding | null = null;
@@ -122,6 +139,10 @@ export const createChannelController = (services: ChatServices, channelId: strin
   let joined = false;
   let typingSentAt = Number.NEGATIVE_INFINITY;
   let typingSent = false;
+  /** The older page on its way, for the generation that asked: a second ask waits for it. */
+  let olderLoad: { readonly started: number; readonly done: Promise<void> } | null = null;
+  /** The generation whose seek for the target is running, so a second one never starts. */
+  let seekingIn: number | null = null;
   let detach: (() => void) | null = null;
   let stopQueue: (() => void) | null = null;
   let stopSent: (() => void) | null = null;
@@ -259,6 +280,97 @@ export const createChannelController = (services: ChatServices, channelId: strin
     }
   };
 
+  /** Ends a seek for the target that is still running. */
+  const settleTarget = (status: MessageTarget["status"]) => {
+    const target = snapshot.target;
+    if (target !== null && target.status === "seeking") {
+      update({ target: { ...target, status } });
+    }
+  };
+
+  /** Reads the page before the oldest message held, by position. */
+  const readOlder = async (started: number, bound: WorkspaceBinding, oldest: number) => {
+    update({ loadingOlder: true });
+    const result = await api.listMessages(bound.token, bound.workspaceId, channelId, {
+      beforePosition: oldest,
+      limit: chatPageSize,
+    });
+    if (current(started) === null) {
+      return;
+    }
+    if (!result.ok) {
+      update({ loadingOlder: false, problem: failureSentence(result.error) });
+      return;
+    }
+    update({ loadingOlder: false, hasOlder: result.value.hasMore, problem: null });
+    apply(started, result.value.messages);
+  };
+
+  const loadOlder = (): Promise<void> => {
+    const started = generation;
+    if (olderLoad !== null && olderLoad.started === started) {
+      return olderLoad.done;
+    }
+    const bound = binding;
+    const oldest = snapshot.messages[0]?.position;
+    if (bound === null || !snapshot.hasOlder || oldest === undefined) {
+      return Promise.resolve();
+    }
+    const done = readOlder(started, bound, oldest).finally(() => {
+      if (olderLoad?.done === done) {
+        olderLoad = null;
+      }
+    });
+    olderLoad = { started, done };
+    return done;
+  };
+
+  /**
+   * Reads older pages until the target is held, every page is read, or
+   * {@link maxSeekPages} were read; a page that cannot be read ends it.
+   * A rebind (another token, or another place) ends it unfinished: the new
+   * binding's newest page starts it again.
+   */
+  const seekTarget = async (started: number) => {
+    if (seekingIn === started) {
+      return;
+    }
+    seekingIn = started;
+    try {
+      for (let pages = 0; ; pages += 1) {
+        const target = snapshot.target;
+        if (current(started) === null || target === null || target.status !== "seeking") {
+          return;
+        }
+        if (snapshot.messages.some(({ id }) => id === target.messageId)) {
+          settleTarget("found");
+          return;
+        }
+        if (!snapshot.hasOlder) {
+          settleTarget("missing");
+          return;
+        }
+        if (pages === maxSeekPages) {
+          settleTarget("far");
+          return;
+        }
+        const oldest = snapshot.messages[0]?.position;
+        await loadOlder();
+        if (current(started) === null) {
+          return;
+        }
+        if (snapshot.hasOlder && snapshot.messages[0]?.position === oldest) {
+          settleTarget("failed");
+          return;
+        }
+      }
+    } finally {
+      if (seekingIn === started) {
+        seekingIn = null;
+      }
+    }
+  };
+
   /** The newest page by position, which replaces the main list. */
   const loadLatest = async () => {
     const started = generation;
@@ -280,6 +392,7 @@ export const createChannelController = (services: ChatServices, channelId: strin
         error.kind === "refused" && error.tag === "ChannelNotFound",
         error.kind === "unauthorized",
       );
+      settleTarget("failed");
       return;
     }
     const page = result.value;
@@ -310,6 +423,7 @@ export const createChannelController = (services: ChatServices, channelId: strin
     catchUpPosition = Math.max(catchUpPosition, pageCeiling);
     setMessages(next);
     update({ status: "ready", hasOlder: page.hasMore, problem: null });
+    void seekTarget(started);
     await saveMessages(services.cache(), placeOf(bound), next, gone);
     if (pendingChanges) {
       pendingChanges = false;
@@ -597,31 +711,14 @@ export const createChannelController = (services: ChatServices, channelId: strin
     },
 
     /** Reads the page before the oldest message held, by position. */
-    loadOlder: async () => {
-      const started = generation;
-      const bound = binding;
-      const oldest = snapshot.messages[0]?.position;
-      if (bound === null || snapshot.loadingOlder || !snapshot.hasOlder || oldest === undefined) {
-        return;
-      }
-      update({ loadingOlder: true });
-      const result = await api.listMessages(bound.token, bound.workspaceId, channelId, {
-        beforePosition: oldest,
-        limit: chatPageSize,
-      });
-      if (current(started) === null) {
-        return;
-      }
-      if (!result.ok) {
-        update({ loadingOlder: false, problem: failureSentence(result.error) });
-        return;
-      }
-      update({ loadingOlder: false, hasOlder: result.value.hasMore, problem: null });
-      apply(started, result.value.messages);
-    },
+    loadOlder,
 
     /** Loads the newest page again: pull to refresh, or Try again. */
     refresh: async () => {
+      const target = snapshot.target;
+      if (target !== null && target.status === "failed") {
+        update({ target: { ...target, status: "seeking" } });
+      }
       await loadLatest();
       await readChanges();
     },

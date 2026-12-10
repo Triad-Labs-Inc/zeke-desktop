@@ -1,12 +1,14 @@
 import type { ApiClient, ApiFailure, ApiResult } from "../lib/apiClient.ts";
 import type { CacheDb, CachedMessage, ChannelPlace } from "../lib/cacheDb.ts";
 import { messageFailureSentence } from "../lib/failureCopy.ts";
+import type { SetTimer } from "../lib/liveRoom.ts";
 import { isDroppedMessage, toggledReactions } from "../lib/messageModel.ts";
 import {
   type ChannelMember,
   type ChannelSlackPerson,
   type Message,
   readMessage,
+  type WorkspaceRole,
 } from "../lib/wire.ts";
 import type { SendQueue } from "./sendQueue.ts";
 import {
@@ -17,7 +19,7 @@ import {
 } from "./workspaceController.ts";
 
 /**
- * What the conversation, thread and Threads controllers share: their
+ * What the conversation, thread, Threads and Search controllers share: their
  * services, the cache's message rows, the catch-up on changed messages,
  * and the actions on one message (edit, delete, react, Slack retry), each
  * checked against the binding it started in.
@@ -28,6 +30,7 @@ export type WorkspaceHub = Pick<
   WorkspaceController,
   | "attach"
   | "getSnapshot"
+  | "subscribe"
   | "sendLive"
   | "setViewing"
   | "stopViewing"
@@ -44,10 +47,17 @@ export interface ChatServices {
   readonly workspace: WorkspaceHub;
   readonly queue: SendQueue;
   readonly onSessionEnded: (accountId: string) => void;
+  /** The person's role in the workspace they are in, or `null` while unknown (Search's `in:`). */
+  readonly workspaceRole: () => WorkspaceRole | null;
+  /** Search's typing pause. */
+  readonly setTimer: SetTimer;
 }
 
 /** How many messages a page asks for. */
 export const chatPageSize = 50;
+
+/** How many older pages a screen reads looking for its target before it stops. */
+export const maxSeekPages = 20;
 
 /** The account and workspace a controller was opened in: it never shows another's. */
 export const samePlace = (place: WorkspaceBinding | null, binding: WorkspaceBinding) =>

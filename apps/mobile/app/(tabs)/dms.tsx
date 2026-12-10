@@ -9,6 +9,7 @@ import { sidebarInputOf } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { AppText } from "../../src/ui/AppText.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
+import { SearchButton } from "../../src/ui/SearchButton.tsx";
 import { SidebarRowView } from "../../src/ui/SidebarRowView.tsx";
 import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
 
@@ -28,10 +29,11 @@ export default function DirectMessages() {
 
   return (
     <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
-      <View style={[styles.header, { paddingHorizontal: spacing.lg }]}>
+      <View style={[styles.header, { paddingHorizontal: spacing.lg, gap: spacing.sm }]}>
         <AppText variant="title" style={styles.fill}>
           Direct messages
         </AppText>
+        <SearchButton />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="New message"

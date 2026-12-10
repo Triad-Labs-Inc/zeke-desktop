@@ -2,6 +2,7 @@ import { desktopCodeExchangePath, signOutPath } from "@zeke/shared/desktopSignIn
 import type { InboxFilter } from "@zeke/shared/inboxFilters";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { type RefusalTag, refusalStatuses } from "@zeke/shared/refusalStatuses";
+import type { SearchFileType, SearchSort, SearchTab } from "@zeke/shared/searchQuery";
 import { serverOriginProblem } from "@zeke/shared/serverOrigins";
 import { readInviteCode } from "./deepLinks.ts";
 import type { SignInCodeContents } from "./signInCode.ts";
@@ -65,6 +66,7 @@ import {
   readNewSession,
   readOpenedConversation,
   readPublicChannelList,
+  readSearchResults,
   readSlackSyncRetried,
   readTagOnly,
   readThreadFollowState,
@@ -72,6 +74,8 @@ import {
   readThreadReadPosition,
   readWorkspace,
   readWorkspaceList,
+  type SearchCursor,
+  type SearchResults,
   type SlackSyncRetried,
   type TagOnly,
   type ThreadFollowState,
@@ -283,7 +287,66 @@ export const apiPaths = {
   notificationSettings: "/api/me/notification-settings",
   /** `pushDevicesPath` in `PushDevices.ts`. */
   pushDevices: "/api/push/devices",
+  /** `workspaceSearchPath` in `Search.ts`: defaults left out, as the server reads them. */
+  search: (workspaceId: string, options: WorkspaceSearchOptions = {}) => {
+    const query = new URLSearchParams();
+    if (options.q !== undefined && options.q !== "") {
+      query.set("q", options.q);
+    }
+    if (options.tab !== undefined && options.tab !== "messages") {
+      query.set("tab", options.tab);
+    }
+    if (options.channelId !== undefined) {
+      query.set("channelId", options.channelId);
+    }
+    if (options.authorUserId !== undefined) {
+      query.set("authorUserId", options.authorUserId);
+    }
+    if (options.hasFile === true) {
+      query.set("hasFile", "1");
+    }
+    if (options.hasLink === true) {
+      query.set("hasLink", "1");
+    }
+    if (options.fileType !== undefined && options.fileType !== "all") {
+      query.set("fileType", options.fileType);
+    }
+    if (options.sort !== undefined && options.sort !== "newest") {
+      query.set("sort", options.sort);
+    }
+    if (options.limit !== undefined) {
+      query.set("limit", String(options.limit));
+    }
+    if (options.cursor !== undefined) {
+      query.set("afterKey", options.cursor.key);
+      query.set("afterId", options.cursor.id);
+      if (options.cursor.rank !== null) {
+        query.set("afterRank", options.cursor.rank);
+      }
+    }
+    const text = query.toString();
+    const path = `${workspacePath(workspaceId)}/search`;
+    return text === "" ? path : `${path}?${text}`;
+  },
 } as const;
+
+/**
+ * What `GET …/search` is asked (`WorkspaceSearchOptions` in `Search.ts`):
+ * free text in `q` only, `in:` and `from:` already resolved to ids.
+ */
+export interface WorkspaceSearchOptions {
+  readonly q?: string | undefined;
+  readonly tab?: SearchTab | undefined;
+  readonly channelId?: string | undefined;
+  readonly authorUserId?: string | undefined;
+  readonly hasFile?: boolean | undefined;
+  readonly hasLink?: boolean | undefined;
+  readonly fileType?: SearchFileType | undefined;
+  readonly sort?: SearchSort | undefined;
+  readonly limit?: number | undefined;
+  /** The `nextCursor` of the page before, unchanged, with the same search. */
+  readonly cursor?: SearchCursor | undefined;
+}
 
 /** A page of the Inbox: one kind or all, unread only or not, after the page before. */
 export interface InboxQuery {
@@ -786,9 +849,15 @@ export const createApiClient = (options: ApiClientOptions) => {
     listPublicChannels: (
       token: string,
       workspaceId: string,
+      request: { readonly signal?: AbortSignal } = {},
     ): Promise<ApiResult<PublicChannelList>> =>
       call(
-        { method: "GET", path: apiPaths.publicChannels(workspaceId), token },
+        {
+          method: "GET",
+          path: apiPaths.publicChannels(workspaceId),
+          token,
+          ...(request.signal === undefined ? {} : { signal: request.signal }),
+        },
         workspaceItemRefusals,
         readPublicChannelList,
       ),
@@ -1192,6 +1261,28 @@ export const createApiClient = (options: ApiClientOptions) => {
         },
         workspaceRefusals,
         readTagOnly("PushDeviceUnregistered"),
+      ),
+
+    /**
+     * A page of one tab of the workspace's search results. `signal` cancels
+     * it when a newer search, a tab or filter change, or a switch of
+     * workspace or account makes its answer useless.
+     */
+    searchWorkspace: (
+      token: string,
+      workspaceId: string,
+      search: WorkspaceSearchOptions = {},
+      request: { readonly signal?: AbortSignal } = {},
+    ): Promise<ApiResult<SearchResults>> =>
+      call(
+        {
+          method: "GET",
+          path: apiPaths.search(workspaceId, search),
+          token,
+          ...(request.signal === undefined ? {} : { signal: request.signal }),
+        },
+        workspaceItemRefusals,
+        readSearchResults,
       ),
 
     /** The regular check that keeps a live connection (`liveCheckPath`). */

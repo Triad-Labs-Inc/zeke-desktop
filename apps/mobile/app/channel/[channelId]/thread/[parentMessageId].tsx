@@ -10,7 +10,9 @@ import {
   messageMenu,
   replyCountLabel,
   streamRows,
+  targetNotice,
 } from "../../../../src/lib/messageModel.ts";
+import { type MessageJump, messageTargetOf } from "../../../../src/lib/searchModel.ts";
 import type { Message } from "../../../../src/lib/wire.ts";
 import { ChatStream } from "../../../../src/screens/ChatStream.tsx";
 import { MessageActionSheet } from "../../../../src/screens/MessageActionSheet.tsx";
@@ -26,17 +28,25 @@ import { type ComposerEdit, MessageComposer } from "../../../../src/ui/MessageCo
 import { MessageRow } from "../../../../src/ui/MessageRow.tsx";
 import { useMinuteClock } from "../../../../src/ui/useMinuteClock.ts";
 
-/** A thread: its parent (or the tombstone of one deleted), its replies, and the reply box. */
+/**
+ * A thread: its parent (or the tombstone of one deleted), its replies, and
+ * the reply box. `?messageId=&sequence=` (a search hit) opens it at that reply.
+ */
 export default function ThreadScreen() {
-  const { channelId, parentMessageId } = useLocalSearchParams<{
+  const params = useLocalSearchParams<{
     channelId: string;
     parentMessageId: string;
+    messageId?: string;
+    sequence?: string;
   }>();
+  const { channelId, parentMessageId } = params;
+  const target = messageTargetOf(params.messageId, params.sequence);
   return (
     <ThreadChat
-      key={`${channelId} ${parentMessageId}`}
+      key={`${channelId} ${parentMessageId} ${target?.messageId ?? ""}`}
       channelId={channelId}
       parentMessageId={parentMessageId}
+      target={target}
     />
   );
 }
@@ -44,19 +54,23 @@ export default function ThreadScreen() {
 function ThreadChat({
   channelId,
   parentMessageId,
+  target,
 }: {
   readonly channelId: string;
   readonly parentMessageId: string;
+  readonly target: MessageJump | null;
 }) {
   const router = useRouter();
   const { colors, radii, spacing } = useTheme();
-  const { thread, actions } = useThreadChat(channelId, parentMessageId);
+  const { thread, actions } = useThreadChat(channelId, parentMessageId, target);
   const place = useChatPlace(channelId, thread);
   usePushFocus(channelId, parentMessageId);
   const [selected, setSelected] = useState<Message | null>(null);
   const [editing, setEditing] = useState<ComposerEdit | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [targetDismissed, setTargetDismissed] = useState(false);
   const { row, isChannel, isMember, viewerId } = place;
+  const notFound = targetDismissed ? null : targetNotice(thread.target);
   const { parent } = thread;
 
   useEffect(() => {
@@ -256,6 +270,14 @@ function ThreadChat({
               onAction={() => setProblem(null)}
             />
           )}
+          {notFound === null || thread.status === "gone" ? null : (
+            <Banner
+              tone="info"
+              message={notFound}
+              actionLabel="Dismiss"
+              onAction={() => setTargetDismissed(true)}
+            />
+          )}
         </View>
 
         {thread.status === "gone" ? (
@@ -286,6 +308,7 @@ function ThreadChat({
             onDiscardUnsent={(id) => {
               void actions.discardUnsent(id);
             }}
+            focusKey={thread.target?.status === "found" ? thread.target.messageId : null}
           />
         )}
 

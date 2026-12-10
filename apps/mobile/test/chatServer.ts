@@ -510,6 +510,7 @@ export type ChatServer = ReturnType<typeof chatServer>;
 /** The workspace controller as the chat controllers see it, driven by the test. */
 export const fakeHub = (snapshot: WorkspaceSnapshot) => {
   const participants = new Set<WorkspaceParticipant>();
+  const listeners = new Set<() => void>();
   let binding: WorkspaceBinding | null = null;
   let status: LiveStatus = "connected";
   const events = {
@@ -531,6 +532,19 @@ export const fakeHub = (snapshot: WorkspaceSnapshot) => {
       };
     },
     getSnapshot: () => hub.snapshot,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    /** Changes the workspace's lists, as a refresh or a notice would, and tells subscribers. */
+    setSnapshot: (change: Partial<WorkspaceSnapshot>) => {
+      hub.snapshot = { ...hub.snapshot, ...change };
+      for (const listener of listeners) {
+        listener();
+      }
+    },
     sendLive: (message: LiveClientMessage) => {
       if (status !== "connected") {
         return false;
@@ -640,6 +654,11 @@ export const chatSetup = async (
     workspace: hub,
     queue,
     onSessionEnded: (accountId) => sessionEnded.push(accountId),
+    workspaceRole: () => "owner",
+    setTimer: (callback, ms) => {
+      const timer = setTimeout(callback, ms);
+      return () => clearTimeout(timer);
+    },
   };
   return {
     server,

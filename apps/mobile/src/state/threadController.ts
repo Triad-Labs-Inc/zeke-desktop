@@ -2,7 +2,13 @@ import type { QueuedMessage } from "../lib/cacheDb.ts";
 import { failureSentence, messageFailureSentence } from "../lib/failureCopy.ts";
 import { liveTypingRepeatSeconds, type LiveNotice } from "../lib/liveNotices.ts";
 import type { LiveStatus } from "../lib/liveRoom.ts";
-import { isDroppedMessage, mergeMessages, newerCopy, stillUnsent } from "../lib/messageModel.ts";
+import {
+  isDroppedMessage,
+  type MessageTarget,
+  mergeMessages,
+  newerCopy,
+  stillUnsent,
+} from "../lib/messageModel.ts";
 import type { ChannelSlackPerson, Message, ThreadPage } from "../lib/wire.ts";
 import {
   type ChannelPeople,
@@ -10,6 +16,7 @@ import {
   changesSince,
   createChannelPeople,
   createMessageActions,
+  maxSeekPages,
   messagesOfRows,
   samePlace,
   saveMessages,
@@ -33,6 +40,11 @@ import {
  * `MessageNotFound`) can take no reply: if the box held a draft then, it
  * is kept as `rescuedDraft`, for Copy, so what the person typed is never
  * lost without a word.
+ *
+ * Opened at a reply (a search hit), it reads older pages after the newest
+ * one until it holds that reply, as the channel controller does; the
+ * reply's sequence tells it when it has read back past a reply since
+ * deleted.
  */
 
 export interface ThreadChatSnapshot {
@@ -54,6 +66,8 @@ export interface ThreadChatSnapshot {
   readonly slackSearch: ReadonlyArray<ChannelSlackPerson>;
   readonly connected: boolean;
   readonly problem: string | null;
+  /** The reply (or parent) the screen was opened at, or `null`. */
+  readonly target: MessageTarget | null;
 }
 
 const initialSnapshot: ThreadChatSnapshot = {
@@ -70,15 +84,26 @@ const initialSnapshot: ThreadChatSnapshot = {
   slackSearch: [],
   connected: false,
   problem: null,
+  target: null,
 };
 
 export const createThreadController = (
   services: ChatServices,
   channelId: string,
   parentMessageId: string,
+  options: {
+    readonly targetMessageId?: string | null;
+    /** The target reply's sequence, when known. */
+    readonly targetSequence?: number | null;
+  } = {},
 ) => {
   const { api, workspace, queue } = services;
-  let snapshot: ThreadChatSnapshot = initialSnapshot;
+  const targetMessageId = options.targetMessageId ?? null;
+  const targetSequence = options.targetSequence ?? null;
+  let snapshot: ThreadChatSnapshot = {
+    ...initialSnapshot,
+    target: targetMessageId === null ? null : { messageId: targetMessageId, status: "seeking" },
+  };
   let place: WorkspaceBinding | null = null;
   let binding: WorkspaceBinding | null = null;
   let generation = 0;
@@ -92,6 +117,10 @@ export const createThreadController = (
   const dropped = new Map<string, number>();
   let typingSentAt = Number.NEGATIVE_INFINITY;
   let typingSent = false;
+  /** The older page on its way, for the generation that asked: a second ask waits for it. */
+  let olderLoad: { readonly started: number; readonly done: Promise<void> } | null = null;
+  /** The generation whose seek for the target is running, so a second one never starts. */
+  let seekingIn: number | null = null;
   let detach: (() => void) | null = null;
   let stopQueue: (() => void) | null = null;
   let stopSent: (() => void) | null = null;
@@ -277,6 +306,113 @@ export const createThreadController = (
     apply(started, [page.parent, ...page.replies]);
   };
 
+  /** Ends a seek for the target that is still running. */
+  const settleTarget = (status: MessageTarget["status"]) => {
+    const target = snapshot.target;
+    if (target !== null && target.status === "seeking") {
+      update({ target: { ...target, status } });
+    }
+  };
+
+  /** Reads the replies before the oldest one held. */
+  const readOlder = async (started: number, bound: WorkspaceBinding, oldest: number) => {
+    update({ loadingOlder: true });
+    const result = await api.listReplies(
+      bound.token,
+      bound.workspaceId,
+      channelId,
+      parentMessageId,
+      { before: oldest },
+    );
+    if (current(started) === null) {
+      return;
+    }
+    if (!result.ok) {
+      update({ loadingOlder: false, problem: failureSentence(result.error) });
+      return;
+    }
+    update({ loadingOlder: false, hasOlder: result.value.hasMore });
+    readPage(started, result.value, false);
+  };
+
+  const loadOlder = (): Promise<void> => {
+    const started = generation;
+    if (olderLoad !== null && olderLoad.started === started) {
+      return olderLoad.done;
+    }
+    const bound = binding;
+    const oldest = snapshot.replies[0]?.sequence;
+    if (bound === null || !snapshot.hasOlder || oldest === undefined) {
+      return Promise.resolve();
+    }
+    const done = readOlder(started, bound, oldest).finally(() => {
+      if (olderLoad?.done === done) {
+        olderLoad = null;
+      }
+    });
+    olderLoad = { started, done };
+    return done;
+  };
+
+  /** Whether the target is held: the parent, or a reply. */
+  const holdsTarget = (messageId: string) =>
+    messageId === parentMessageId
+      ? snapshot.parent !== null
+      : snapshot.replies.some(({ id }) => id === messageId);
+
+  /**
+   * Reads older replies until the target is held, the replies held reach
+   * back past its sequence (it was deleted), every page is read, or
+   * {@link maxSeekPages} were read; a page that cannot be read ends it.
+   */
+  const seekTarget = async (started: number) => {
+    if (seekingIn === started) {
+      return;
+    }
+    seekingIn = started;
+    try {
+      for (let pages = 0; ; pages += 1) {
+        const target = snapshot.target;
+        if (current(started) === null || target === null || target.status !== "seeking") {
+          return;
+        }
+        if (snapshot.status === "gone") {
+          settleTarget("missing");
+          return;
+        }
+        if (holdsTarget(target.messageId)) {
+          settleTarget("found");
+          return;
+        }
+        const oldest = snapshot.replies[0]?.sequence;
+        if (
+          !snapshot.hasOlder ||
+          target.messageId === parentMessageId ||
+          (targetSequence !== null && oldest !== undefined && oldest <= targetSequence)
+        ) {
+          settleTarget("missing");
+          return;
+        }
+        if (pages === maxSeekPages) {
+          settleTarget("far");
+          return;
+        }
+        await loadOlder();
+        if (current(started) === null) {
+          return;
+        }
+        if (snapshot.hasOlder && snapshot.replies[0]?.sequence === oldest) {
+          settleTarget("failed");
+          return;
+        }
+      }
+    } finally {
+      if (seekingIn === started) {
+        seekingIn = null;
+      }
+    }
+  };
+
   /** The parent and the newest replies. */
   const loadLatest = async () => {
     const started = generation;
@@ -303,13 +439,16 @@ export const createThreadController = (
         (error.tag === "MessageNotFound" || error.tag === "ChannelNotFound")
       ) {
         threadGone();
+        settleTarget("missing");
       } else {
         update({ status: "ready", problem: failureSentence(error) });
+        settleTarget("failed");
       }
       return;
     }
     update({ status: "ready", problem: null });
     readPage(started, result.value, true);
+    void seekTarget(started);
     if (pendingChanges) {
       pendingChanges = false;
       void readChanges();
@@ -540,35 +679,13 @@ export const createThreadController = (
       binding = null;
     },
 
-    loadOlder: async () => {
-      const started = generation;
-      const bound = binding;
-      const oldest = snapshot.replies[0]?.sequence;
-      if (bound === null || snapshot.loadingOlder || !snapshot.hasOlder || oldest === undefined) {
-        return;
-      }
-      update({ loadingOlder: true });
-      const result = await api.listReplies(
-        bound.token,
-        bound.workspaceId,
-        channelId,
-        parentMessageId,
-        {
-          before: oldest,
-        },
-      );
-      if (current(started) === null) {
-        return;
-      }
-      if (!result.ok) {
-        update({ loadingOlder: false, problem: failureSentence(result.error) });
-        return;
-      }
-      update({ loadingOlder: false, hasOlder: result.value.hasMore });
-      readPage(started, result.value, false);
-    },
+    loadOlder,
 
     refresh: async () => {
+      const target = snapshot.target;
+      if (target !== null && target.status === "failed") {
+        update({ target: { ...target, status: "seeking" } });
+      }
       await refreshLatest();
       await readChanges();
     },

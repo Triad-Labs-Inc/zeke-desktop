@@ -3,7 +3,8 @@ import { useCallback, useEffect, useState } from "react";
 import { KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { toTypedText } from "../../src/lib/mentionPicker.ts";
-import { copiedText, messageMenu, streamRows } from "../../src/lib/messageModel.ts";
+import { copiedText, messageMenu, streamRows, targetNotice } from "../../src/lib/messageModel.ts";
+import { messageTargetOf } from "../../src/lib/searchModel.ts";
 import type { Message } from "../../src/lib/wire.ts";
 import { ChannelNotifySheet } from "../../src/screens/ChannelNotifySheet.tsx";
 import { ChatStream } from "../../src/screens/ChatStream.tsx";
@@ -22,16 +23,33 @@ import { type ComposerEdit, MessageComposer } from "../../src/ui/MessageComposer
 import { RowAvatar } from "../../src/ui/RowAvatar.tsx";
 import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
 
-/** A channel or conversation: its messages, and the box to write in it. */
+/**
+ * A channel or conversation: its messages, and the box to write in it.
+ * `?messageId=` (a search hit) opens it at that message.
+ */
 export default function ChannelScreen() {
-  const { channelId } = useLocalSearchParams<{ channelId: string }>();
-  return <ChannelChat key={channelId} channelId={channelId} />;
+  const params = useLocalSearchParams<{ channelId: string; messageId?: string }>();
+  const { channelId } = params;
+  const targetMessageId = messageTargetOf(params.messageId, undefined)?.messageId ?? null;
+  return (
+    <ChannelChat
+      key={`${channelId} ${targetMessageId ?? ""}`}
+      channelId={channelId}
+      targetMessageId={targetMessageId}
+    />
+  );
 }
 
-function ChannelChat({ channelId }: { readonly channelId: string }) {
+function ChannelChat({
+  channelId,
+  targetMessageId,
+}: {
+  readonly channelId: string;
+  readonly targetMessageId: string | null;
+}) {
   const router = useRouter();
   const { colors, spacing } = useTheme();
-  const { chat, actions } = useChannelChat(channelId);
+  const { chat, actions } = useChannelChat(channelId, targetMessageId);
   const place = useChatPlace(channelId, chat);
   const { workspace, actions: workspaceActions } = useWorkspace();
   const [choosingNotify, setChoosingNotify] = useState(false);
@@ -40,7 +58,9 @@ function ChannelChat({ channelId }: { readonly channelId: string }) {
   const [selected, setSelected] = useState<Message | null>(null);
   const [editing, setEditing] = useState<ComposerEdit | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [targetDismissed, setTargetDismissed] = useState(false);
   const { row, isChannel, isMember, viewerId } = place;
+  const notFound = targetDismissed ? null : targetNotice(chat.target);
 
   useEffect(() => {
     if (chat.status === "closed") {
@@ -200,6 +220,14 @@ function ChannelChat({ channelId }: { readonly channelId: string }) {
               onAction={() => setProblem(null)}
             />
           )}
+          {notFound === null ? null : (
+            <Banner
+              tone="info"
+              message={notFound}
+              actionLabel="Dismiss"
+              onAction={() => setTargetDismissed(true)}
+            />
+          )}
         </View>
 
         {chat.status === "gone" ? (
@@ -230,6 +258,7 @@ function ChannelChat({ channelId }: { readonly channelId: string }) {
             onDiscardUnsent={(id) => {
               void actions.discardUnsent(id);
             }}
+            focusKey={chat.target?.status === "found" ? chat.target.messageId : null}
           />
         )}
 
