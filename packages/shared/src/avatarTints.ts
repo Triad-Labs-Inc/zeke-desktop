@@ -3,7 +3,7 @@
  * they have one colour on every screen, on the Mac and on the iPhone.
  * Zeke Desktop maps the index onto `--avatar-1` to `--avatar-6`
  * (`lib/avatarTint.ts`); the iOS app onto the same colours
- * (`avatarTints` in `src/theme/tokens.ts`).
+ * (`lightAvatarTints` and `darkAvatarTints` in `src/theme/tokens.ts`).
  *
  * This file imports nothing, so the desktop window and the iOS app can use
  * it without bundling Effect.

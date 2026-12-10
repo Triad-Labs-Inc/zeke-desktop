@@ -351,7 +351,6 @@ export const createThreadsController = (services: ChatServices) => {
       });
     },
 
-    /** The person opened a thread: its dot goes at once; the server's `ThreadRead` follows. */
     /**
      * Clears the thread's dot at once, and Home's Threads dot when every
      * page is loaded and no other thread has news; the server's
