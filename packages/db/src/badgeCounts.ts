@@ -1,6 +1,6 @@
 import { isMutedSetting } from "@zeke/shared/notifySettings";
 import { badgeCountOfChannel } from "@zeke/shared/unreadCounts";
-import { and, inArray } from "drizzle-orm";
+import { and, inArray, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import {
@@ -33,9 +33,9 @@ import { channelMembers, channels, conversationPeople, workspaceMembers } from "
  * from the session (`GET /api/push/badge`) or from those reads, and only the
  * person's own memberships are read. Someone with no workspace counts 0.
  *
- * One statement for every person; each channel costs one
- * short probe of `messages_unread_idx` and one of
- * `message_mentions_count_idx`, bounded by `unreadCountCap`.
+ * One statement for every person; each channel costs one short probe of
+ * `message_mentions_count_idx`, and each conversation one of
+ * `messages_unread_idx` too, bounded by `unreadCountCap`.
  */
 export const listBadgeCounts = (
   userIds: ReadonlyArray<string>,
@@ -73,7 +73,10 @@ export const badgeRowsQuery = (
       userId: channelMembers.userId,
       kind: channels.kind,
       notify: channelMembers.notify,
-      unreadCount: unreadCountOf(channelMembers),
+      // Only a conversation counts its unread messages (`badgeCountOfChannel`):
+      // a channel's are never walked, however long its history.
+      unreadCount: sql<number>`case when ${channels.kind} = 'conversation'
+        then ${unreadCountOf(channelMembers)} else 0 end`.mapWith(Number),
       mentionCount: mentionCountOf(channelMembers),
     })
     .from(channelMembers)

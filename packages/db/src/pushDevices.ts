@@ -12,7 +12,7 @@ import {
 } from "@zeke/shared/notifySettings";
 import type { PushEnvironment, PushPlatform } from "@zeke/shared/PushDevices";
 import { and, desc, eq, exists, gt, inArray, notInArray, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Duration, Effect, Option } from "effect";
 import {
   Database,
   type DatabaseError,
@@ -483,6 +483,12 @@ const readDevices = (userIds: ReadonlyArray<string>) =>
   });
 
 /**
+ * The longest the badges of a push may take: well inside the server's
+ * timeout of the whole read, so a slow count drops the badge, never the push.
+ */
+const badgeReadTimeout = Duration.seconds(3);
+
+/**
  * `candidates` as recipients with their devices and badges; one without a
  * device left now is left out, and is not counted. The badges are extra:
  * failing to read them never holds back the pushes.
@@ -495,6 +501,8 @@ const withDevices = (candidates: ReadonlyArray<Candidate>) =>
       return own.length === 0 ? [] : [{ candidate, own }];
     });
     const badges = yield* listBadgeCounts(withOwn.map(({ candidate }) => candidate.userId)).pipe(
+      Effect.timeoutOption(badgeReadTimeout),
+      Effect.map(Option.getOrElse(() => new Map<string, number>())),
       Effect.catchTag("DatabaseError", () => Effect.succeed(new Map<string, number>())),
     );
     return withOwn.map(({ candidate, own }): PushRecipient => {
