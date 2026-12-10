@@ -66,8 +66,6 @@ export interface RoomTransport {
   readonly tell: (workspaceId: string, command: RoomCommand) => Effect.Effect<void, unknown>;
   /** The user ids the room says are online now (`onlineUserIds` in `roomRouting.ts`). */
   readonly online: (workspaceId: string) => Effect.Effect<ReadonlyArray<string>, unknown>;
-  /** The user ids online on the desktop app (`desktopOnlineUserIds` in `roomRouting.ts`). */
-  readonly desktopOnline: (workspaceId: string) => Effect.Effect<ReadonlyArray<string>, unknown>;
   /**
    * Counts one reaction request of `userId`; whether it is within their
    * limit. A room still on code from before the limit answers yes: the
@@ -212,12 +210,6 @@ export class Rooms extends Context.Service<
     readonly onlineUsers: (workspaceId: string) => Effect.Effect<ReadonlyArray<string>>;
 
     /**
-     * Who the room says is online on the desktop app now, for suppressing
-     * APNs pushes (`pushService.ts`). Same fail-open bounds as `onlineUsers`.
-     */
-    readonly desktopOnlineUsers: (workspaceId: string) => Effect.Effect<ReadonlyArray<string>>;
-
-    /**
      * Counts one reaction request of `userId` (read from the session) in
      * the workspace's room, before the write, and answers whether it is
      * within `reactionToggleLimit` (`live/windowLimits.ts`). It never
@@ -318,7 +310,6 @@ export class Rooms extends Context.Service<
     check: () => Effect.fail(liveUnavailable),
     tell: () => Effect.void,
     onlineUsers: () => Effect.succeed([]),
-    desktopOnlineUsers: () => Effect.succeed([]),
     admitReaction: () => Effect.succeed(true),
     admitLinkPreview: () => Effect.succeed(false),
     admitSlackDownload: () => Effect.succeed(true),
@@ -388,23 +379,6 @@ export class Rooms extends Context.Service<
           ),
           Effect.catchCause(() =>
             Effect.logWarning("Asking a room who is online failed.").pipe(
-              Effect.as<ReadonlyArray<string>>([]),
-            ),
-          ),
-        ),
-
-      desktopOnlineUsers: (workspaceId) =>
-        transport.desktopOnline(workspaceId).pipe(
-          Effect.timeoutOption(onlineTimeout),
-          Effect.flatMap((answer) =>
-            Option.isNone(answer)
-              ? Effect.logWarning(
-                  "Asking a room who is online on desktop failed: it timed out.",
-                ).pipe(Effect.as<ReadonlyArray<string>>([]))
-              : Effect.succeed(answer.value),
-          ),
-          Effect.catchCause(() =>
-            Effect.logWarning("Asking a room who is online on desktop failed.").pipe(
               Effect.as<ReadonlyArray<string>>([]),
             ),
           ),

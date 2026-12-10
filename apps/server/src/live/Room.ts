@@ -35,7 +35,6 @@ import {
   check,
   closeConnection,
   connect,
-  desktopOnlineUserIds,
   disconnect,
   expire,
   nextAlarmAt,
@@ -334,12 +333,6 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
         onlineUsers: () =>
           Effect.gen(function* () {
             return onlineUserIds(state, yield* Clock.currentTimeMillis);
-          }),
-
-        /** Who is online on desktop now, for push suppression; it changes nothing. */
-        desktopOnlineUsers: () =>
-          Effect.gen(function* () {
-            return desktopOnlineUserIds(state, yield* Clock.currentTimeMillis);
           }),
 
         /**

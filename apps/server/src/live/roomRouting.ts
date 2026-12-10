@@ -1123,22 +1123,6 @@ export const onlineUserIds = (state: RoomState, now: number): ReadonlyArray<stri
   return [...online];
 };
 
-/**
- * Who is online on the desktop app right now, for suppressing APNs pushes
- * (`pushService.ts`). Someone open only on a phone still receives APNs
- * alerts so iOS can present banners for other channels while `shouldPresent`
- * keeps the channel on screen quiet.
- */
-export const desktopOnlineUserIds = (state: RoomState, now: number): ReadonlyArray<string> => {
-  const online = new Set<string>();
-  for (const { connection } of liveConnections(state, now)) {
-    if (connection.presence === "online" && connection.client === "desktop") {
-      online.add(connection.userId);
-    }
-  }
-  return [...online];
-};
-
 /** Someone saw a thread: only their own connections hear it. */
 const threadRead = (
   state: RoomState,
