@@ -196,6 +196,31 @@ describe("sidebar model", () => {
     expect(relativeTimeLabel(Date.parse("2026-03-04T08:00:00Z"), now)).toBe("Mar 4");
   });
 
+  it("omits archived channels by default and keeps them for guests who cannot browse", () => {
+    const archivedChannel = {
+      ...designChannel,
+      archivedAt: "2026-12-08T10:00:00.000Z",
+    };
+    const base = {
+      ...input(),
+      channels: [generalChannel, archivedChannel],
+    };
+    const standard = homeSections(base, defaultViewOptions);
+    const standardIds = standard.flatMap(({ rows }) => rows.map(({ id }) => id));
+    expect(standardIds).not.toContain(archivedChannel.id);
+
+    const guest = homeSections(base, defaultViewOptions, true);
+    const guestIds = guest.flatMap(({ rows }) => rows.map(({ id }) => id));
+    expect(guestIds).toContain(archivedChannel.id);
+
+    const archivedUnread = {
+      ...input([[archivedChannel.id, state({ unreadCount: 1 })]]),
+      channels: [generalChannel, archivedChannel],
+    };
+    expect(tabBadges(archivedUnread, [], 0, false).home.unread).toBe(false);
+    expect(tabBadges(archivedUnread, [], 0, true).home.unread).toBe(true);
+  });
+
   it("writes spoken accessibility labels for rows, tabs, and collapsed sections", () => {
     const sections = homeSections(
       input(

@@ -246,16 +246,26 @@ const rollupOf = (rows: ReadonlyArray<SidebarRow>): Rollup => ({
 const isUnread = (row: SidebarRow) => row.unread || row.mentionCount > 0;
 
 /**
+ * The channels Home lists: archived ones are read-only and wait under
+ * Browse channels › Archived, as the desktop sidebar leaves them out.
+ */
+const activeChannels = (channels: ReadonlyArray<Channel>) =>
+  channels.filter((channel) => channel.archivedAt === undefined || channel.archivedAt === null);
+
+/**
  * Home's sections: Favorites (starred channels and conversations), then
  * Channels and Direct messages without them. With "Unreads only", only
  * rows with a dot or a mention stay, and a section left empty goes. An
- * empty Favorites never shows.
+ * empty Favorites never shows. Archived channels are left out unless
+ * `includeArchived` is true (guests cannot open Browse channels).
  */
 export const homeSections = (
   input: SidebarInput,
   options: ViewOptions,
+  includeArchived = false,
 ): ReadonlyArray<SidebarSection> => {
-  const channelRows = input.channels.map((channel) => channelRow(channel, input));
+  const visibleChannels = includeArchived ? input.channels : activeChannels(input.channels);
+  const channelRows = visibleChannels.map((channel) => channelRow(channel, input));
   const conversationRows = input.conversations.map((conversation) =>
     conversationRow(conversation, input),
   );
@@ -306,8 +316,13 @@ export const tabBadges = (
   input: SidebarInput,
   hiddenConversations: ReadonlyArray<Conversation>,
   inboxUnreadCount = 0,
+  includeArchived = false,
 ): TabBadges => ({
-  home: rollupOf(input.channels.map((channel) => channelRow(channel, input))),
+  home: rollupOf(
+    (includeArchived ? input.channels : activeChannels(input.channels)).map((channel) =>
+      channelRow(channel, input),
+    ),
+  ),
   dms: rollupOf(dmRows(input, [...input.conversations, ...hiddenConversations])),
   inbox: { unread: inboxUnreadCount > 0, mentionCount: inboxUnreadCount },
 });

@@ -100,6 +100,12 @@ function ThemedStack() {
           name="channel/[channelId]/thread/[parentMessageId]"
           options={{ animation: "slide_from_right" }}
         />
+        <Stack.Screen
+          name="channel/[channelId]/details"
+          options={{ animation: "slide_from_right" }}
+        />
+        <Stack.Screen name="channels" options={{ animation: "slide_from_right" }} />
+        <Stack.Screen name="invites" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="notification-settings" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="search" options={{ animation: "fade" }} />
       </Stack>

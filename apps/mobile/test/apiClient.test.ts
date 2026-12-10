@@ -300,4 +300,75 @@ describe("apiClient", () => {
       error: { kind: "refused", tag: "WorkspaceNotFound", status: 404 },
     });
   });
+
+  it("reads the channel writes' own refusals by tag and status, and never retries a write", async () => {
+    const channelId = "4e9f0a1b-2c3d-4e4f-9a5b-8c9d0e1f2a3b";
+    const taken = clientWith(() =>
+      json(409, { _tag: "ChannelNameTaken", message: "Another channel has this name." }),
+    );
+    expect(
+      await taken.api.createChannel("t", acmeWorkspace.id, {
+        name: "design",
+        visibility: "public",
+      }),
+    ).toEqual({ ok: false, error: { kind: "refused", tag: "ChannelNameTaken", status: 409 } });
+    expect(taken.requests).toHaveLength(1);
+    const archived = clientWith(() => json(403, { _tag: "ChannelArchived", message: "Archived." }));
+    expect(
+      await archived.api.addChannelMember("t", acmeWorkspace.id, channelId, "graceUser03"),
+    ).toEqual({ ok: false, error: { kind: "refused", tag: "ChannelArchived", status: 403 } });
+    const synced = clientWith(() =>
+      json(403, { _tag: "WorkspaceActionNotAllowed", message: "Stop syncing it first." }),
+    );
+    expect(await synced.api.setChannelArchived("t", acmeWorkspace.id, channelId, true)).toEqual({
+      ok: false,
+      error: {
+        kind: "refused",
+        tag: "WorkspaceActionNotAllowed",
+        status: 403,
+        message: "Stop syncing it first.",
+      },
+    });
+    const flaky = clientWith(() => json(503, {}));
+    expect(await flaky.api.leaveChannel("t", acmeWorkspace.id, channelId)).toEqual({
+      ok: false,
+      error: { kind: "server", status: 503 },
+    });
+    expect(flaky.requests).toHaveLength(1);
+    // A rename answers the channel, never a list: anything else is not the route's answer.
+    const wrong = clientWith(() => json(200, { _tag: "ChannelList", channels: [] }));
+    expect(await wrong.api.renameChannel("t", acmeWorkspace.id, channelId, "x")).toEqual({
+      ok: false,
+      error: { kind: "invalid_response" },
+    });
+  });
+
+  it("reads the invite routes' email limits and a link no longer live", async () => {
+    const inviteId = "3d8e9f0a-1b2c-4d3e-8f4a-7b8c9d0e1f2a";
+    const cases = [
+      [409, "EmailInvitesDisabled"],
+      [429, "TooManyEmailInvites"],
+      [409, "EmailInviteSendFailed"],
+      [404, "InviteNotFound"],
+    ] as const;
+    for (const [status, tag] of cases) {
+      const { api } = clientWith(() => json(status, { _tag: tag, message: "No." }));
+      expect(await api.resendInvite("t", acmeWorkspace.id, inviteId)).toEqual({
+        ok: false,
+        error: { kind: "refused", tag, status },
+      });
+    }
+    // A 429 without our tag is a proxy's: the server could not answer now.
+    const proxy = clientWith(() => json(429, { error: "slow down" }));
+    expect(
+      await proxy.api.sendEmailInvites("t", acmeWorkspace.id, ["a@acme.example"], {
+        role: "member",
+      }),
+    ).toEqual({ ok: false, error: { kind: "server", status: 429 } });
+    const gone = clientWith(() => json(401, {}));
+    expect(await gone.api.listInvites("t", acmeWorkspace.id)).toEqual({
+      ok: false,
+      error: { kind: "unauthorized" },
+    });
+  });
 });

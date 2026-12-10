@@ -8,6 +8,7 @@ import { readInviteCode } from "./deepLinks.ts";
 import type { SignInCodeContents } from "./signInCode.ts";
 import {
   type AcceptedInvite,
+  type Channel,
   type ChannelFavoriteSaved,
   type ChannelList,
   type ChannelMemberList,
@@ -17,7 +18,9 @@ import {
   type ChannelSlackPeopleList,
   type ChannelUnreadPosition,
   type ConversationCandidateList,
+  type CreatedInvite,
   type CurrentUser,
+  type EmailInvitesSent,
   type FilePieceStored,
   type FilePreviewStored,
   type FileUploadCompleted,
@@ -32,7 +35,10 @@ import {
   type InboxMarkedAllRead,
   type InboxPage,
   isRecord,
+  type InviteList,
   type InvitePreview,
+  type InviteResent,
+  type GrantableRole,
   type MemberList,
   type MessageAnswer,
   type MessageChanges,
@@ -46,6 +52,7 @@ import {
   type ServerNotificationSettings,
   type PublicChannelList,
   readAcceptedInvite,
+  readChannel,
   readChannelFavoriteSaved,
   readChannelList,
   readChannelMemberList,
@@ -55,7 +62,9 @@ import {
   readChannelSlackPeopleList,
   readChannelUnreadPosition,
   readConversationCandidateList,
+  readCreatedInvite,
   readCurrentUser,
+  readEmailInvitesSent,
   readFilePieceStored,
   readFilePreviewStored,
   readFileUploadCompleted,
@@ -66,7 +75,9 @@ import {
   readInboxItemRead,
   readInboxMarkedAllRead,
   readInboxPage,
+  readInviteList,
   readInvitePreview,
+  readInviteResent,
   readMemberList,
   readMessageAnswer,
   readMessageChanges,
@@ -197,6 +208,33 @@ export const apiPaths = {
   liveSocket: (workspaceId: string) => `${workspacePath(workspaceId)}/live`,
   /** `liveCheckPath` in `Live.ts`. */
   liveCheck: (workspaceId: string) => `${workspacePath(workspaceId)}/live/check`,
+  /** `channelPath` in `Channels.ts`: `PATCH` renames the channel. */
+  channel: channelPath,
+  /** `channelDescriptionPath` in `Channels.ts`. */
+  channelDescription: (workspaceId: string, channelId: string) =>
+    `${channelPath(workspaceId, channelId)}/description`,
+  /** `channelArchivePath` in `Channels.ts`. */
+  channelArchive: (workspaceId: string, channelId: string) =>
+    `${channelPath(workspaceId, channelId)}/archive`,
+  /** `leaveChannelPath` in `Channels.ts`. */
+  leaveChannel: (workspaceId: string, channelId: string) =>
+    `${channelPath(workspaceId, channelId)}/leave`,
+  /** `channelMemberPath` in `Channels.ts`. */
+  channelMember: (workspaceId: string, channelId: string, userId: string) =>
+    `${channelPath(workspaceId, channelId)}/members/${encodeURIComponent(userId)}`,
+  /** `workspaceInvitesPath` in `Invites.ts`. */
+  invites: (workspaceId: string) => `${workspacePath(workspaceId)}/invites`,
+  /** `workspaceInvitePath` in `Invites.ts`. */
+  invite: (workspaceId: string, inviteId: string) =>
+    `${workspacePath(workspaceId)}/invites/${encodeURIComponent(inviteId)}`,
+  /** `workspaceEmailInvitesPath` in `Invites.ts`. */
+  emailInvites: (workspaceId: string) => `${workspacePath(workspaceId)}/invites/email`,
+  /** `workspaceInviteResendPath` in `Invites.ts`. */
+  inviteResend: (workspaceId: string, inviteId: string) =>
+    `${workspacePath(workspaceId)}/invites/${encodeURIComponent(inviteId)}/resend`,
+  /** `workspaceInviteRegeneratePath` in `Invites.ts`. */
+  inviteRegenerate: (workspaceId: string, inviteId: string) =>
+    `${workspacePath(workspaceId)}/invites/${encodeURIComponent(inviteId)}/regenerate`,
   /** `publicChannelsPath` in `Channels.ts`. */
   publicChannels: (workspaceId: string) => `${workspacePath(workspaceId)}/public-channels`,
   /** `joinChannelPath` in `Channels.ts`. */
@@ -444,6 +482,22 @@ export interface PushDevice {
 export const liveSocketUrl = (serverOrigin: string, workspaceId: string) =>
   `${serverOrigin.replace(/^http/, "ws")}${apiPaths.liveSocket(workspaceId)}`;
 
+/** `CreateChannelRequest` in `Channels.ts`; a blank description is left out. */
+export interface NewChannel {
+  readonly name: string;
+  readonly visibility: "public" | "private";
+  readonly description?: string;
+}
+
+/**
+ * `CreateInviteRequest` and `SendEmailInvitesRequest` in `Invites.ts`:
+ * `guestAccessEndsAt` (ISO 8601, in the future) only for a guest.
+ */
+export interface InviteChoice {
+  readonly role: GrantableRole;
+  readonly guestAccessEndsAt?: string;
+}
+
 export type ApiFailure =
   /** The token is unknown, expired or signed out: sign in again. */
   | { readonly kind: "unauthorized" }
@@ -581,6 +635,23 @@ const sendRefusals: ReadonlyArray<RefusalTag> = [
   ...messageRefusals,
   "FileNotFound",
   "FileNotReady",
+];
+
+/** A channel write: also a name another channel has, and an archived channel. */
+const channelWriteRefusals: ReadonlyArray<RefusalTag> = [
+  ...workspaceItemRefusals,
+  "ChannelNameTaken",
+  "ChannelArchived",
+];
+
+/** The invite routes of a workspace: also a link no longer live, and the email invite limits. */
+const workspaceInviteRefusals: ReadonlyArray<RefusalTag> = [
+  ...workspaceRefusals,
+  "WorkspaceNotFound",
+  "InviteNotFound",
+  "EmailInvitesDisabled",
+  "TooManyEmailInvites",
+  "EmailInviteSendFailed",
 ];
 
 /** How long a piece may take: up to 8 MiB on a phone's connection. */
@@ -963,6 +1034,197 @@ export const createApiClient = (options: ApiClientOptions) => {
         { method: "POST", path: apiPaths.joinChannel(workspaceId, channelId), token },
         workspaceItemRefusals,
         readChannelList,
+      ),
+
+    /** Creates a channel; answers it, the person in it as its creator. Not for guests. */
+    createChannel: (
+      token: string,
+      workspaceId: string,
+      channel: NewChannel,
+    ): Promise<ApiResult<Channel>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.channels(workspaceId),
+          token,
+          body: JSON.stringify(channel),
+        },
+        channelWriteRefusals,
+        readChannel,
+      ),
+
+    renameChannel: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      name: string,
+    ): Promise<ApiResult<Channel>> =>
+      call(
+        {
+          method: "PATCH",
+          path: apiPaths.channel(workspaceId, channelId),
+          token,
+          body: JSON.stringify({ name }),
+        },
+        channelWriteRefusals,
+        readChannel,
+      ),
+
+    /** Sets what a channel is for; `null` (or blank) for nothing. */
+    setChannelDescription: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      description: string | null,
+    ): Promise<ApiResult<Channel>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.channelDescription(workspaceId, channelId),
+          token,
+          body: JSON.stringify({ description }),
+        },
+        channelWriteRefusals,
+        readChannel,
+      ),
+
+    setChannelArchived: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      archived: boolean,
+    ): Promise<ApiResult<Channel>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.channelArchive(workspaceId, channelId),
+          token,
+          body: JSON.stringify({ archived }),
+        },
+        channelWriteRefusals,
+        readChannel,
+      ),
+
+    /** Leaves a channel; answers the person's channels after the change. */
+    leaveChannel: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+    ): Promise<ApiResult<ChannelList>> =>
+      call(
+        { method: "POST", path: apiPaths.leaveChannel(workspaceId, channelId), token },
+        workspaceItemRefusals,
+        readChannelList,
+      ),
+
+    /** Adds a member of the workspace to a channel; answers its people after the change. */
+    addChannelMember: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      userId: string,
+    ): Promise<ApiResult<ChannelMemberList>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.channelMembers(workspaceId, channelId),
+          token,
+          body: JSON.stringify({ userId }),
+        },
+        channelWriteRefusals,
+        readChannelMemberList,
+      ),
+
+    /** Removes someone from a channel; answers its people after the change. */
+    removeChannelMember: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      userId: string,
+    ): Promise<ApiResult<ChannelMemberList>> =>
+      call(
+        { method: "DELETE", path: apiPaths.channelMember(workspaceId, channelId, userId), token },
+        channelWriteRefusals,
+        readChannelMemberList,
+      ),
+
+    /** The live invite links and email invites, and whether this server sends email. */
+    listInvites: (token: string, workspaceId: string): Promise<ApiResult<InviteList>> =>
+      call(
+        { method: "GET", path: apiPaths.invites(workspaceId), token },
+        workspaceInviteRefusals,
+        readInviteList,
+      ),
+
+    /** Makes an invite link; its whole `link` is in this answer only. */
+    createInvite: (
+      token: string,
+      workspaceId: string,
+      choice: InviteChoice,
+    ): Promise<ApiResult<CreatedInvite>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.invites(workspaceId),
+          token,
+          body: JSON.stringify(choice),
+        },
+        workspaceInviteRefusals,
+        readCreatedInvite,
+      ),
+
+    /** Sends single-use invites to 1 to `maxEmailInvitesPerBatch` addresses. */
+    sendEmailInvites: (
+      token: string,
+      workspaceId: string,
+      emails: ReadonlyArray<string>,
+      choice: InviteChoice,
+    ): Promise<ApiResult<EmailInvitesSent>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.emailInvites(workspaceId),
+          token,
+          body: JSON.stringify({ emails, ...choice }),
+        },
+        workspaceInviteRefusals,
+        readEmailInvitesSent,
+      ),
+
+    /** Sends a live email invite again as a fresh link; the old one stops working. */
+    resendInvite: (
+      token: string,
+      workspaceId: string,
+      inviteId: string,
+    ): Promise<ApiResult<InviteResent>> =>
+      call(
+        { method: "POST", path: apiPaths.inviteResend(workspaceId, inviteId), token },
+        workspaceInviteRefusals,
+        readInviteResent,
+      ),
+
+    /** Swaps a live copyable link for a fresh one like it, in one write. */
+    regenerateInvite: (
+      token: string,
+      workspaceId: string,
+      inviteId: string,
+    ): Promise<ApiResult<CreatedInvite>> =>
+      call(
+        { method: "POST", path: apiPaths.inviteRegenerate(workspaceId, inviteId), token },
+        workspaceInviteRefusals,
+        readCreatedInvite,
+      ),
+
+    /** Stops an invite working; answers the live invites without it. */
+    revokeInvite: (
+      token: string,
+      workspaceId: string,
+      inviteId: string,
+    ): Promise<ApiResult<InviteList>> =>
+      call(
+        { method: "DELETE", path: apiPaths.invite(workspaceId, inviteId), token },
+        workspaceInviteRefusals,
+        readInviteList,
       ),
 
     /** A channel's people, and the Slack-only people its messages may mention. */

@@ -1,10 +1,15 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
+import { canOpenInvites } from "../../src/lib/invitesModel.ts";
 import { roleLabel } from "../../src/lib/roleNames.ts";
 import { PasteCodeSheet } from "../../src/screens/PasteCodeSheet.tsx";
 import { WorkspaceSwitcherSheet } from "../../src/screens/WorkspaceSwitcherSheet.tsx";
-import { useAppSession, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
+import {
+  useAppSession,
+  useCurrentWorkspace,
+  useWorkspace,
+} from "../../src/state/AppSessionProvider.tsx";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import type { ThemePreference } from "../../src/theme/tokens.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
@@ -24,10 +29,7 @@ export default function You() {
   const [switching, setSwitching] = useState(false);
   const [pasting, setPasting] = useState(false);
   const { account, signIn } = session;
-  const current =
-    session.workspaces.status === "loaded"
-      ? session.workspaces.workspaces.find(({ id }) => id === workspace.workspaceId)
-      : undefined;
+  const current = useCurrentWorkspace();
   const otherAccounts = session.accounts.filter(({ profile }) => profile.id !== account?.id);
   const rowStyle = ({ pressed }: { readonly pressed: boolean }) => [
     styles.row,
@@ -99,6 +101,18 @@ export default function You() {
       </View>
 
       <Card>
+        {current !== undefined && canOpenInvites(current.role) ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Invite people"
+            accessibilityHint={`Make invite links and send email invites to ${current.name}`}
+            onPress={() => router.push("/invites")}
+            style={rowStyle}
+          >
+            <AppText style={styles.text}>Invite people</AppText>
+            <AppText color="secondary">›</AppText>
+          </Pressable>
+        ) : null}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Notifications"

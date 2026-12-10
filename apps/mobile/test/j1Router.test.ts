@@ -143,6 +143,25 @@ describe("screenOfSegments", () => {
     expect(screenOfSegments(["search"])).toBe("workspace");
     expect(screenOfSegments(["+not-found"])).toBeUndefined();
   });
+
+  it("guards Browse channels, a channel's details and Invite people as the workspace", () => {
+    const routes = [["channels"], ["channel", "[channelId]", "details"], ["invites"]] as const;
+    for (const segments of routes) {
+      const screen = screenOfSegments(segments);
+      expect({ segments, screen }).toEqual({ segments, screen: "workspace" });
+      if (screen === undefined) {
+        throw new Error("These screens must be guarded.");
+      }
+      expect(guardRedirect(signedIn(["w1"]), screen)).toBeNull();
+      expect(guardRedirect(signedOut, screen)).toEqual({ screen: "sign-in" });
+      expect(guardRedirect(signedIn(["w1", "w2"]), screen)).toEqual({
+        screen: "workspace-picker",
+      });
+      expect(guardRedirect(signedIn([]), screen)).toEqual({ screen: "create-workspace" });
+    }
+    // Accepting an invite link stays its own screen, apart from Invite people.
+    expect(screenOfSegments(["invite"])).toBe("invite");
+  });
 });
 
 describe("pushNavigationAction", () => {

@@ -1,3 +1,5 @@
+import { canBrowseChannels, canCreateChannels } from "@zeke/shared/workspacePermissions";
+import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
   ActivityIndicator,
@@ -19,7 +21,7 @@ import { ThreadsListView } from "../../src/screens/ThreadsListView.tsx";
 import { useRowActions } from "../../src/screens/useRowActions.ts";
 import { ViewOptionsSheet } from "../../src/screens/ViewOptionsSheet.tsx";
 import { WorkspaceSwitcherSheet } from "../../src/screens/WorkspaceSwitcherSheet.tsx";
-import { useAppSession, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
+import { useCurrentWorkspace, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
 import { sidebarInputOf } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { AppText } from "../../src/ui/AppText.tsx";
@@ -35,7 +37,7 @@ type HomeTab = "chats" | "threads";
 
 /** Home: the workspace's Favorites, Channels and Direct messages. */
 export default function Home() {
-  const { session } = useAppSession();
+  const router = useRouter();
   const { workspace, actions } = useWorkspace();
   const { colors, spacing } = useTheme();
   const rows = useRowActions();
@@ -45,11 +47,12 @@ export default function Home() {
   const [choosingView, setChoosingView] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
-  const current =
-    session.workspaces.status === "loaded"
-      ? session.workspaces.workspaces.find(({ id }) => id === workspace.workspaceId)
-      : undefined;
-  const sections = homeSections(sidebarInputOf(workspace), view);
+  const current = useCurrentWorkspace();
+  const mayBrowse = current !== undefined && canBrowseChannels(current.role);
+  const mayCreate = current !== undefined && canCreateChannels(current.role);
+  // Guests cannot open Browse channels, so their archived channels stay listed on Home.
+  const includeArchived = current !== undefined && !mayBrowse;
+  const sections = homeSections(sidebarInputOf(workspace), view, includeArchived);
 
   const toggleSection = (key: SectionKey) => {
     const collapsed = new Set(view.collapsed);
@@ -140,37 +143,53 @@ export default function Home() {
           ) : null}
           {sections.map((section) => (
             <View key={section.key} style={{ marginTop: spacing.md }}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={
-                  section.collapsed
-                    ? rollupAccessibilityLabel(section.title, section.rollup)
-                    : section.title
-                }
-                accessibilityState={{ expanded: !section.collapsed }}
-                onPress={() => toggleSection(section.key)}
-                style={[
-                  styles.sectionHeader,
-                  { paddingHorizontal: spacing.lg, paddingVertical: spacing.xs, gap: spacing.xs },
-                ]}
-              >
-                <AppText variant="caption" color="secondary">
-                  {section.collapsed ? "›" : "⌄"}
-                </AppText>
-                <AppText
-                  variant="caption"
-                  color="secondary"
-                  style={[styles.shrink, styles.sectionTitle]}
+              <View style={styles.sectionHeader}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    section.collapsed
+                      ? rollupAccessibilityLabel(section.title, section.rollup)
+                      : section.title
+                  }
+                  accessibilityState={{ expanded: !section.collapsed }}
+                  onPress={() => toggleSection(section.key)}
+                  style={[
+                    styles.sectionHeader,
+                    styles.fill,
+                    { paddingHorizontal: spacing.lg, paddingVertical: spacing.xs, gap: spacing.xs },
+                  ]}
                 >
-                  {section.title}
-                </AppText>
-                {section.collapsed ? (
-                  <UnreadMarks
-                    unread={section.rollup.unread}
-                    mentionCount={section.rollup.mentionCount}
-                  />
+                  <AppText variant="caption" color="secondary">
+                    {section.collapsed ? "›" : "⌄"}
+                  </AppText>
+                  <AppText
+                    variant="caption"
+                    color="secondary"
+                    style={[styles.shrink, styles.sectionTitle]}
+                  >
+                    {section.title}
+                  </AppText>
+                  {section.collapsed ? (
+                    <UnreadMarks
+                      unread={section.rollup.unread}
+                      mentionCount={section.rollup.mentionCount}
+                    />
+                  ) : null}
+                </Pressable>
+                {section.key === "channels" && mayCreate ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Create channel"
+                    onPress={() => router.push("/channels?create=1")}
+                    hitSlop={12}
+                    style={{ paddingHorizontal: spacing.lg }}
+                  >
+                    <AppText variant="headline" color="secondary">
+                      +
+                    </AppText>
+                  </Pressable>
                 ) : null}
-              </Pressable>
+              </View>
               {section.rows.map((row) => (
                 <SidebarRowView
                   key={row.id}
@@ -182,6 +201,25 @@ export default function Home() {
                     : {})}
                 />
               ))}
+              {section.key === "channels" && !section.collapsed && mayBrowse ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Browse channels"
+                  onPress={() => router.push("/channels")}
+                  style={({ pressed }) => [
+                    styles.sectionHeader,
+                    {
+                      paddingHorizontal: spacing.lg,
+                      paddingVertical: spacing.sm,
+                      gap: spacing.md,
+                    },
+                    pressed && { backgroundColor: colors.hover },
+                  ]}
+                >
+                  <AppText color="secondary">#</AppText>
+                  <AppText color="secondary">Browse channels</AppText>
+                </Pressable>
+              ) : null}
             </View>
           ))}
         </ScrollView>

@@ -19,6 +19,7 @@ import {
 import { conversationKind, type ReadState, type SidebarInput } from "../lib/sidebarModel.ts";
 import {
   type Channel,
+  type ChannelList,
   type ChannelSequence,
   type Conversation,
   type ConversationCandidate,
@@ -1064,6 +1065,49 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
           }
         }
       })();
+    },
+
+    /** Current monotonic favorite-change version; capture before a channel-list write so newer stars stay kept. */
+    favoriteVersion: () => favoriteVersion,
+
+    /**
+     * Shows the person's lists a channel route answered (joining or leaving
+     * one), as a refresh would, then reads the counts again. The caller
+     * drops a list answered for an earlier binding and passes `favBefore`
+     * captured before the request so newer stars survive delayed answers.
+     */
+    applyChannelList: (list: ChannelList, favBefore: number) => {
+      update({ status: "ready" });
+      applyLists(list.channels, list.conversations, list.hiddenConversations ?? [], favBefore);
+      void scheduleSaveLists();
+      void refreshSequences();
+    },
+
+    /**
+     * Shows a channel as a write answered it (created, renamed, described,
+     * archived): it replaces the one with its id, or joins the list in
+     * Home's order when the person is in it.
+     */
+    putChannel: (channel: Channel) => {
+      const kept = withFavorite(channel);
+      const known = snapshot.channels.some(({ id }) => id === channel.id);
+      if (!known && channel.isInChannel === false) {
+        return;
+      }
+      const channels = known
+        ? snapshot.channels.map((item) => (item.id === channel.id ? kept : item))
+        : [...snapshot.channels, kept].sort(
+            (left, right) =>
+              Number(right.isGeneral) - Number(left.isGeneral) ||
+              left.name.localeCompare(right.name),
+          );
+      update({ channels });
+      if (snapshot.status === "ready") {
+        void scheduleSaveLists();
+      }
+      if (!known) {
+        void refreshSequences();
+      }
     },
 
     /** The people the person may start a conversation with. */
