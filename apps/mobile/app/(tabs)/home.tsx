@@ -53,6 +53,7 @@ export default function Home() {
   const { workspace, actions } = useWorkspace();
   const { colors, radii, spacing } = useTheme();
   const rows = useRowActions();
+  const { threads, actions: threadsActions } = useThreadsList();
   const [view, setView] = useState<ViewOptions>(defaultViewOptions);
   const [switching, setSwitching] = useState(false);
   const [choosingView, setChoosingView] = useState(false);
@@ -75,7 +76,9 @@ export default function Home() {
 
   const pullToRefresh = () => {
     setRefreshing(true);
-    void actions.refresh().finally(() => setRefreshing(false));
+    void Promise.all([actions.refresh(), threadsActions.refresh()]).finally(() =>
+      setRefreshing(false),
+    );
   };
 
   return (
@@ -103,28 +106,28 @@ export default function Home() {
         </View>
       </View>
 
-      <ThreadsRow onPress={() => router.push("/threads")} />
+      <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
+        <LiveBanner
+          status={workspace.live.status}
+          problem={workspace.problem}
+          onRetry={actions.reconnect}
+        />
+        {rows.problem === null ? null : (
+          <Banner
+            tone="problem"
+            message={rows.problem}
+            actionLabel="Dismiss"
+            onAction={rows.dismissProblem}
+          />
+        )}
+      </View>
+      <ThreadsRow hasUnread={threads.hasUnread} onPress={() => router.push("/threads")} />
       <Divider />
 
       <ScrollView
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pullToRefresh} />}
-        contentContainerStyle={{ paddingBottom: spacing.xl }}
+        contentContainerStyle={{ paddingTop: spacing.sm, paddingBottom: spacing.xl }}
       >
-        <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm, gap: spacing.sm }}>
-          <LiveBanner
-            status={workspace.live.status}
-            problem={workspace.problem}
-            onRetry={actions.reconnect}
-          />
-          {rows.problem === null ? null : (
-            <Banner
-              tone="problem"
-              message={rows.problem}
-              actionLabel="Dismiss"
-              onAction={rows.dismissProblem}
-            />
-          )}
-        </View>
         {workspace.status === "loading" ? (
           <ActivityIndicator
             accessibilityLabel="Loading channels"
@@ -237,13 +240,18 @@ export default function Home() {
 }
 
 /** The pinned way into Threads, with the clay dot while a followed thread has news. */
-function ThreadsRow({ onPress }: { readonly onPress: () => void }) {
+function ThreadsRow({
+  hasUnread,
+  onPress,
+}: {
+  readonly hasUnread: boolean;
+  readonly onPress: () => void;
+}) {
   const { colors, radii, spacing } = useTheme();
-  const { threads } = useThreadsList();
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={threads.hasUnread ? "Threads, new replies" : "Threads"}
+      accessibilityLabel={hasUnread ? "Threads, new replies" : "Threads"}
       onPress={onPress}
       style={({ pressed }) => [
         styles.threadsRow,
@@ -265,7 +273,7 @@ function ThreadsRow({ onPress }: { readonly onPress: () => void }) {
       <AppText variant="callout" style={styles.fill}>
         Threads
       </AppText>
-      <UnreadMarks unread={threads.hasUnread} mentionCount={0} />
+      <UnreadMarks unread={hasUnread} mentionCount={0} />
       <Disclosure />
     </Pressable>
   );

@@ -88,8 +88,11 @@ describe("threads list", () => {
     await settle();
     expect(setup.asked(`GET ${threadsPath}`).length).toBeGreaterThan(before);
 
+    expect(threads.getSnapshot().hasUnread).toBe(true);
     threads.markOpened(uuidOf(1, 3));
     expect(threads.getSnapshot().threads[0]?.hasNew).toBe(false);
+    // Every page is loaded and nothing else has news: Home's Threads dot goes at once.
+    expect(threads.getSnapshot().hasUnread).toBe(false);
   });
 
   it("clears itself for another workspace and drops the old one's late answer", async () => {

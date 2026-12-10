@@ -352,11 +352,18 @@ export const createThreadsController = (services: ChatServices) => {
     },
 
     /** The person opened a thread: its dot goes at once; the server's `ThreadRead` follows. */
+    /**
+     * Clears the thread's dot at once, and Home's Threads dot when every
+     * page is loaded and no other thread has news; the server's
+     * `ThreadRead` notice confirms it either way.
+     */
     markOpened: (parentMessageId: string) => {
+      const threads = snapshot.threads.map((thread) =>
+        thread.parentMessageId === parentMessageId ? { ...thread, hasNew: false } : thread,
+      );
       update({
-        threads: snapshot.threads.map((thread) =>
-          thread.parentMessageId === parentMessageId ? { ...thread, hasNew: false } : thread,
-        ),
+        threads,
+        hasUnread: snapshot.hasMore ? snapshot.hasUnread : threads.some(({ hasNew }) => hasNew),
       });
     },
   };
