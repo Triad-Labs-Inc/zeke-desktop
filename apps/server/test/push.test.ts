@@ -1,34 +1,37 @@
 import { assert, describe, it } from "@effect/vitest";
 import { findWorkspaceMember, startConversation } from "@zeke/db";
-import { pushDevicesForTests } from "@zeke/db/testing";
 import {
   AppBadge,
   appBadgePath,
-  ChannelList,
-  channelMessagesPath,
   InvalidWorkspaceRequest,
-  MessageSent,
-  messageReactionPath,
   mobileBundleId,
   mobileDevelopmentBundleId,
-  notificationSettingsPath,
   NotSignedIn,
   PushDeviceRegistered,
   pushDevicesPath,
   PushDeviceUnregistered,
   SignInUnavailable,
-  workspaceChannelsPath,
   WorkspacesUnavailable,
 } from "@zeke/shared";
 import { personToken } from "@zeke/shared/mentionTokens";
-import { Effect, Logger, Schema } from "effect";
+import { Effect } from "effect";
 import { Auth } from "../src/Auth.ts";
-import { makeApnsClient } from "../src/push/apnsClient.ts";
 import type { PushJob } from "../src/push/pushJobs.ts";
-import { pushQueueMaxBatchMessages, sendPushRetries } from "../src/push/pushQueue.ts";
-import { makePushDelivery } from "../src/push/pushService.ts";
-import { makeTestApnsSetUp, newApnsToken, requestJsonOf, requestUrlOf } from "./apnsTestKeys.ts";
+import { pushQueueMaxBatchMessages, sendDelayedPushJobs } from "../src/push/pushQueue.ts";
+import { newApnsToken } from "./apnsTestKeys.ts";
 import { fakeSignedInAuth, makeTestFetch, type TestSession } from "./testBetterAuth.ts";
+import {
+  devicesOf,
+  generalOf,
+  iosDevice,
+  makeConsumer,
+  react,
+  register,
+  registerNew,
+  saveSettings,
+  send,
+  unregister,
+} from "./pushTestKit.ts";
 import {
   bearer,
   bodyText,
@@ -36,7 +39,6 @@ import {
   jsonHeaders,
   jsonRequest,
   onDatabase,
-  type Team,
   timeout,
   withTeam,
 } from "./testRoutes.ts";
@@ -44,177 +46,10 @@ import {
 /**
  * Mobile pushes against the real local Postgres with real Better Auth
  * sessions (see `testRoutes.ts`): the device routes, the jobs the writes
- * queue, and the queue's consumer with a fake APNs. The team: Ada owns
+ * queue, and the queue's consumer with a fake APNs (`pushTestKit.ts`;
+ * badges alone are `pushBadge.test.ts`'s). The team: Ada owns
  * it, Grace is an admin, Linus a member, Mary a guest, Eve outside it.
  */
-
-const iosDevice = (
-  token: string,
-  environment: "production" | "sandbox" = "production",
-  bundleId: string = mobileBundleId,
-) => ({
-  platform: "ios",
-  token,
-  environment,
-  bundleId,
-});
-
-const register = (team: Team, session: TestSession, body: unknown) =>
-  team.fetch(pushDevicesPath, jsonRequest("POST", session.token, body));
-
-const unregister = (team: Team, session: TestSession, body: unknown) =>
-  team.fetch(pushDevicesPath, jsonRequest("DELETE", session.token, body));
-
-/** Registers a new device for `session` through the route; answers its token. */
-const registerNew = (team: Team, session: TestSession) =>
-  Effect.gen(function* () {
-    const token = newApnsToken();
-    yield* expectJson(yield* register(team, session, iosDevice(token)), 200, PushDeviceRegistered);
-    return token;
-  });
-
-const devicesOf = (team: Team, session: TestSession) =>
-  onDatabase(team.database, pushDevicesForTests(session.user.id));
-
-const generalOf = (team: Team) =>
-  Effect.gen(function* () {
-    const response = yield* team.fetch(workspaceChannelsPath(team.workspaceId), {
-      headers: bearer(team.ada.token),
-    });
-    const list = yield* expectJson(response, 200, ChannelList);
-    return list.channels.find((channel) => channel.isGeneral)?.id ?? "";
-  });
-
-const send = (
-  team: Team,
-  session: TestSession,
-  channelId: string,
-  text: string,
-  options: { readonly parentMessageId?: string; readonly clientMessageId?: string } = {},
-) =>
-  Effect.gen(function* () {
-    const response = yield* team.fetch(
-      channelMessagesPath(team.workspaceId, channelId),
-      jsonRequest("POST", session.token, {
-        clientMessageId: options.clientMessageId ?? crypto.randomUUID(),
-        text,
-        ...(options.parentMessageId === undefined
-          ? {}
-          : { parentMessageId: options.parentMessageId }),
-      }),
-    );
-    return (yield* expectJson(response, 200, MessageSent)).message.id;
-  });
-
-const react = (
-  team: Team,
-  session: TestSession,
-  channelId: string,
-  messageId: string,
-  emoji: string,
-  on = true,
-) =>
-  Effect.gen(function* () {
-    const response = yield* team.fetch(
-      messageReactionPath(team.workspaceId, channelId, messageId, emoji),
-      { method: on ? "PUT" : "DELETE", headers: jsonHeaders(session.token) },
-    );
-    assert.strictEqual(response.status, 200);
-  });
-
-const saveSettings = (team: Team, session: TestSession, values: Record<string, unknown>) =>
-  Effect.gen(function* () {
-    const response = yield* team.fetch(
-      notificationSettingsPath,
-      jsonRequest("PUT", session.token, {
-        notifyAbout: "direct-and-mentions",
-        showMessage: true,
-        playSound: true,
-        notifyReactions: true,
-        pausedUntil: null,
-        ...values,
-      }),
-    );
-    assert.strictEqual(response.status, 200);
-  });
-
-/** The JSON body APNs gets, as this server writes it. */
-const ApnsBody = Schema.Struct({
-  aps: Schema.Struct({
-    alert: Schema.Struct({
-      title: Schema.String,
-      subtitle: Schema.String,
-      body: Schema.optionalKey(Schema.String),
-    }),
-    "thread-id": Schema.String,
-    badge: Schema.Number,
-    sound: Schema.optionalKey(Schema.String),
-  }),
-  workspaceId: Schema.String,
-  channelId: Schema.String,
-  messageId: Schema.String,
-  parentMessageId: Schema.optionalKey(Schema.String),
-});
-
-const decodeApnsBody = Schema.decodeUnknownSync(ApnsBody);
-
-interface ApnsRequest {
-  readonly url: string;
-  readonly token: string;
-  readonly topic: string | null;
-  readonly body: typeof ApnsBody.Type;
-}
-
-/**
- * The push queue's consumer over the team's database and rooms, with a
- * fake APNs that answers each token by `answer` (200 by default), and
- * `deliverQueued` to hand it every job queued so far.
- */
-const makeConsumer = (
-  team: Team,
-  options: {
-    readonly answer?: (token: string) => Response;
-    readonly apnsSetUp?: boolean;
-    readonly bundleId?: string;
-    readonly failRetryHandoff?: boolean;
-  } = {},
-) =>
-  Effect.gen(function* () {
-    const { setUp } = yield* makeTestApnsSetUp(
-      options.bundleId === undefined ? {} : { bundleId: options.bundleId },
-    );
-    const requests: Array<ApnsRequest> = [];
-    const logLines: Array<string> = [];
-    const fetch: typeof globalThis.fetch = async (input, init) => {
-      const url = requestUrlOf(input);
-      const token = url.split("/").at(-1) ?? "";
-      requests.push({
-        url,
-        token,
-        topic: new Headers(init?.headers).get("apns-topic"),
-        body: decodeApnsBody(requestJsonOf(init)),
-      });
-      return options.answer?.(token) ?? new Response(null);
-    };
-    const delivery = makePushDelivery({
-      run: (query) => onDatabase(team.database, query),
-      apns:
-        options.apnsSetUp === false
-          ? undefined
-          : makeApnsClient(setUp, { fetch, tokens: new Map() }),
-      enqueueRetries:
-        options.failRetryHandoff === true
-          ? () => Effect.succeed(false)
-          : team.pushWork.work.enqueueRetries,
-    });
-    const collect = Logger.make((logOptions) => {
-      logLines.push(JSON.stringify(Logger.formatStructured.log(logOptions)));
-    });
-    const deliverQueued = Effect.suspend(() =>
-      Effect.forEach(team.pushJobs.splice(0), (job: PushJob) => delivery.deliver(job)),
-    ).pipe(Effect.provide(Logger.layer([collect])));
-    return { requests, logLines, deliverQueued };
-  });
 
 describe("POST and DELETE /api/push/devices", () => {
   it.live(
@@ -845,7 +680,7 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
       const batches: Array<
         ReadonlyArray<{ readonly body: PushJob; readonly delaySeconds: number }>
       > = [];
-      const ok = yield* sendPushRetries(retries, (chunk) => {
+      const ok = yield* sendDelayedPushJobs(retries, (chunk) => {
         batches.push(chunk);
         return Promise.resolve();
       });
@@ -858,7 +693,7 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
       assert.strictEqual(batches[2]?.[4]?.body.targetDeviceId, "device-204");
 
       let calls = 0;
-      const failed = yield* sendPushRetries(retries, () => {
+      const failed = yield* sendDelayedPushJobs(retries, () => {
         calls += 1;
         return calls === 2 ? Promise.reject(new Error("queue down")) : Promise.resolve();
       });

@@ -74,8 +74,11 @@ const encodeBadge = HttpServerResponse.schemaJson(AppBadge);
 
 /** `GET /api/push/badge`. */
 const getBadge = Effect.gen(function* () {
-  const user = yield* (yield* Auth).currentUser;
-  const count = yield* (yield* PushDevices).badgeCount(user.id);
+  const session = yield* (yield* Auth).currentSession;
+  const count = yield* (yield* PushDevices).badgeCount({
+    userId: session.user.id,
+    sessionId: session.sessionId,
+  });
   return yield* encodeBadge({ _tag: "AppBadge", count }, privateResponse);
 });
 

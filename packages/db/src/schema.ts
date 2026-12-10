@@ -883,6 +883,12 @@ export const pushDevices = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).defaultNow().notNull(),
+    /**
+     * The app badge last sent to this device, on an alert or on its own
+     * (`recordSentBadges`), or null before any: a read elsewhere sends the
+     * phone a badge-only push only when its count differs from this one.
+     */
+    sentBadge: integer("sent_badge"),
   },
   (table) => [
     unique("push_devices_platform_environment_token_key").on(

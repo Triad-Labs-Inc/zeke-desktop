@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "7dee2476-5f60-4d81-ab6c-d138405d3ba8",
+  "prevIds": [
+    "c14c40f5-86e2-4c64-a9e0-7def791ce1ed"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "push_devices",
+        "sent_badge"
+      ],
+      "writes": [
+        "s|col|public.push_devices.sent_badge",
+        "n|col|public.push_devices.sent_badge",
+        "e|col|public.push_devices.sent_badge"
+      ],
+      "reads": [
+        "n|tbl|public.push_devices",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "push_devices",
+        "name": "sent_badge",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

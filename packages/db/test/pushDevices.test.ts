@@ -12,11 +12,15 @@ import {
   createWorkspace,
   deletePushDeviceByToken,
   findChannelAccess,
+  hasPushDevice,
   findWorkspaceMember,
   listChannelsOf,
   listPushRecipientsForMessage,
   listPushRecipientsForReaction,
+  markChannelRead,
   maxPushDevicesPerUser,
+  readPushBadge,
+  recordSentBadges,
   registerPushDevice,
   removeWorkspaceMember,
   saveNotificationSettings,
@@ -710,5 +714,63 @@ describe("who a reaction pushes to", () => {
         assert.isUndefined(yield* toLinus());
       }),
     ),
+  );
+});
+
+describe("the badge a read elsewhere sends", () => {
+  it.live(
+    "reads the person's badge and devices, notes what each was sent, and costs nothing without one",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* team.send(team.ada, team.generalId, personToken(team.bram));
+          const first = yield* readPushBadge(team.bram);
+          assert.strictEqual(first?.badgeCount, 1);
+          assert.deepStrictEqual(
+            first?.devices.map((device) => device.sentBadge),
+            [null],
+          );
+          const deviceId = first?.devices[0]?.id ?? "";
+          yield* recordSentBadges([{ deviceId, badge: 1 }]);
+          yield* recordSentBadges([]);
+          assert.deepStrictEqual(
+            (yield* readPushBadge(team.bram))?.devices.map((device) => device.sentBadge),
+            [1],
+          );
+
+          // Reading says it moved once (cut down to the latest); reading again moves nothing.
+          const access = yield* team.accessOf(team.bram, team.generalId);
+          assert.isTrue((yield* markChannelRead(access, 1_000_000)).moved);
+          assert.isFalse((yield* markChannelRead(access, 1_000_000)).moved);
+          assert.strictEqual((yield* readPushBadge(team.bram))?.badgeCount, 0);
+
+          // Noah has no phone.
+          assert.isUndefined(yield* readPushBadge(team.noah));
+          assert.isFalse(yield* hasPushDevice(team.noah));
+          assert.isTrue(yield* hasPushDevice(team.bram));
+
+          // Several devices in one statement; one deleted meanwhile is skipped.
+          const second = yield* register(team.bram);
+          const devices = (yield* readPushBadge(team.bram))?.devices ?? [];
+          yield* recordSentBadges([
+            ...devices.map((device) => ({ deviceId: device.id, badge: 4 })),
+            { deviceId: crypto.randomUUID(), badge: 9 },
+          ]);
+          assert.deepStrictEqual(
+            (yield* readPushBadge(team.bram))?.devices.map((device) => device.sentBadge),
+            [4, 4],
+          );
+
+          // The phone signs into Grace: Bram's badge says nothing of hers.
+          yield* register(team.grace, second);
+          const graces = (yield* readPushBadge(team.grace))?.devices ?? [];
+          assert.deepStrictEqual(
+            graces.filter((device) => device.token === second).map((device) => device.sentBadge),
+            [null],
+          );
+        }),
+      ),
+    timeout,
   );
 });

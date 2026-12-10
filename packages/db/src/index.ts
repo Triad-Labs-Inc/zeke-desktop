@@ -98,12 +98,16 @@ export {
 export { listBadgeCounts } from "./badgeCounts.ts";
 export {
   deletePushDeviceByToken,
+  hasPushDevice,
   listPushRecipientsForMessage,
   listPushRecipientsForReaction,
   maxPushDevicesPerUser,
   type PushDeviceTarget,
   type PushMessage,
   type PushRecipient,
+  readPushBadge,
+  readShownBadge,
+  recordSentBadges,
   registerPushDevice,
   unregisterPushDevice,
 } from "./pushDevices.ts";

@@ -166,13 +166,16 @@ export const makeTestFetch = (
   return (path: string, init?: RequestInit) => Effect.promise(() => handler(path, init));
 };
 
-/** A push queue that keeps every job sent to it (`jobs`, `retries`), for a test to hand the consumer. */
+/**
+ * A push queue that keeps every job sent to it (`jobs`, and the delayed
+ * ones in `retries` too), for a test to hand the consumer.
+ */
 export const makeRecordingPushWork = () => {
   const jobs: Array<PushJob> = [];
   const retries: Array<DelayedPushJob> = [];
   const work: PushWork = {
     enqueue: (sent) => Effect.sync(() => void jobs.push(...sent)),
-    enqueueRetries: (sent) =>
+    enqueueDelayed: (sent) =>
       Effect.sync(() => {
         for (const item of sent) {
           retries.push(item);
@@ -218,7 +221,11 @@ export const makeSignInServer = Effect.gen(function* () {
     customEmoji: CustomEmoji.fromDatabase(database, fileStore.store),
     notificationSettings: NotificationSettings.fromDatabase(database),
     pushDevices: PushDevices.fromDatabase(database),
-    push: Push.make(pushWork.work, recordedRooms.rooms.inBackground),
+    push: Push.make(
+      pushWork.work,
+      recordedRooms.rooms.inBackground,
+      PushDevices.fromDatabase(database).hasDevice,
+    ),
     inbox: Inbox.fromDatabase(database),
     search: Search.fromDatabase(database),
     routingNotes: RoutingNotes.fromDatabase(database),

@@ -14,6 +14,7 @@ import type { PushResult } from "./pushService.ts";
  *
  * - A small batch (10) with a 1 second wait: a push waits at most about a
  *   second before it is sent, and a batch's jobs go out side by side.
+ * - A person's badge jobs in one batch go once (`isRepeatedBadge`).
  * - A job tried again is a `retry` of its message with APNs' delay; after
  *   `maxRetries` the queue drops it: a push hours late is worse than none.
  */
@@ -29,7 +30,7 @@ export const pushQueueMaxBatchMessages = 100;
  * whole-job retry trades a possible duplicate—softened by the collapse
  * ID—for never dropping pending devices).
  */
-export const sendPushRetries = (
+export const sendDelayedPushJobs = (
   retries: ReadonlyArray<DelayedPushJob>,
   sendBatch: (
     messages: ReadonlyArray<{ readonly body: PushJob; readonly delaySeconds: number }>,
@@ -48,9 +49,7 @@ export const sendPushRetries = (
     return true;
   }).pipe(
     Effect.catch(() =>
-      Effect.logWarning("Push retry jobs could not be sent to the queue; retrying batch.").pipe(
-        Effect.as(false),
-      ),
+      Effect.logWarning("Delayed push jobs could not be sent to the queue.").pipe(Effect.as(false)),
     ),
   );
 
@@ -73,12 +72,12 @@ export const connectPushQueue = Effect.gen(function* () {
             Effect.provide(RuntimeContext.phantom),
             Effect.catch(() => Effect.logWarning("Push jobs could not be sent to the queue.")),
           ),
-    enqueueRetries: (retries) =>
+    enqueueDelayed: (retries) =>
       retries.length === 0
         ? Effect.succeed(true)
         : writer.raw.pipe(
             Effect.flatMap((rawQueue) =>
-              sendPushRetries(retries, (messages) => rawQueue.sendBatch(messages)),
+              sendDelayedPushJobs(retries, (messages) => rawQueue.sendBatch(messages)),
             ),
             Effect.provide(RuntimeContext.phantom),
           ),
@@ -86,7 +85,23 @@ export const connectPushQueue = Effect.gen(function* () {
   return { queue, work };
 });
 
-/** Consumes the queue with `deliver`, each job of a batch on its own. */
+/**
+ * Whether `job` is a person's badge job after their first in the batch
+ * (`seen` keeps whose came): one count and one push serve them all. A
+ * retry for one device is never repeated.
+ */
+export const isRepeatedBadge = (job: PushJob, seen: Set<string>) => {
+  if (job.kind !== "badge" || job.targetDeviceId !== undefined) {
+    return false;
+  }
+  if (seen.has(job.userId)) {
+    return true;
+  }
+  seen.add(job.userId);
+  return false;
+};
+
+/** Consumes the queue with `deliver`: each job of a batch on its own, a person's badges once. */
 export const consumePushQueue = (
   queue: Cloudflare.Queues.Queue,
   deliver: (job: PushJob) => Effect.Effect<PushResult>,
@@ -94,12 +109,13 @@ export const consumePushQueue = (
   Cloudflare.Queues.consumeQueueMessages(queue, pushQueueSettings, (stream) =>
     Effect.gen(function* () {
       const messages = Array.from(yield* Stream.runCollect(stream));
+      const badgeUsers = new Set<string>();
       yield* Effect.forEach(
         messages,
         (message) =>
           Effect.gen(function* () {
             const job = decodePushJob(message.body);
-            if (Option.isNone(job)) {
+            if (Option.isNone(job) || isRepeatedBadge(job.value, badgeUsers)) {
               message.ack();
               return;
             }
