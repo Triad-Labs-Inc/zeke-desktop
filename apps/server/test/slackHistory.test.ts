@@ -399,7 +399,7 @@ describe("copying a linked Slack channel's history", () => {
             assert.isTrue(told.some((command) => command.kind === "SlackChanged"));
             // Mobile pushes likewise: the live reply's alone, never a copied message's.
             assert.deepStrictEqual(
-              team.pushJobs.map((job) => job.messageId),
+              team.pushJobs.flatMap((job) => (job.kind === "badge" ? [] : [job.messageId])),
               rows.filter((row) => row.text === "live reply").map((row) => row.id),
             );
 

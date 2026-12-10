@@ -718,8 +718,9 @@ const invalidMarkReadRequest = new InvalidWorkspaceRequest({
 });
 
 /**
- * `POST /api/workspaces/<id>/channels/<channelId>/read`. Its one statement
- * also says whether the channel may need a read mark in Slack; only then
+ * `POST /api/workspaces/<id>/channels/<channelId>/read`. A position that
+ * moved sends the person's phones their new badge (`Push.readMoved`). Its
+ * one statement also says whether the channel may need a read mark in Slack; only then
  * one queue message of ids goes (`Slack.markReadInSlack`, which never
  * fails, as a write's job does), which the live queue's consumer checks
  * again and coalesces per person and channel (`slack/slackReadMarks.ts`).
@@ -728,11 +729,14 @@ const markChannelRead = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
     const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
     const body = yield* decodeJsonBody(MarkChannelReadRequest, invalidMarkReadRequest);
-    const { lastReadSequence, slackReadMark } = yield* (yield* Messages).markRead(
+    const { lastReadSequence, moved, slackReadMark } = yield* (yield* Messages).markRead(
       access,
       body.sequence,
     );
     yield* tellChannelRead(access, lastReadSequence);
+    if (moved) {
+      yield* (yield* Push).readMoved(access.userId);
+    }
     if (slackReadMark) {
       yield* (yield* Slack).markReadInSlack({
         workspaceId: access.workspaceId,
@@ -757,6 +761,8 @@ const markChannelUnread = (rawWorkspaceId: string, rawChannelId: string) =>
     const body = yield* decodeJsonBody(MarkChannelUnreadRequest, invalidMarkUnreadRequest);
     const position = yield* (yield* Messages).markUnread(access, body.messageId);
     yield* tellChannelUnread(access, body.markId, position);
+    // A mark from a message always moves the position (back, mostly).
+    yield* (yield* Push).readMoved(access.userId);
     return yield* encodeChannelUnreadPosition(
       {
         _tag: "ChannelUnreadPosition",

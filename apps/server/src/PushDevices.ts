@@ -1,4 +1,10 @@
-import { type Database, listBadgeCounts, registerPushDevice, unregisterPushDevice } from "@zeke/db";
+import {
+  type Database,
+  hasPushDevice,
+  listBadgeCounts,
+  registerPushDevice,
+  unregisterPushDevice,
+} from "@zeke/db";
 import type { PushEnvironment, PushPlatform, WorkspacesUnavailable } from "@zeke/shared";
 import { Context, Effect } from "effect";
 import { databaseFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
@@ -37,6 +43,9 @@ export class PushDevices extends Context.Service<
 
     /** `userId`'s app badge now (`listBadgeCounts`), as every push carries it. */
     readonly badgeCount: (userId: string) => Effect.Effect<number, WorkspacesUnavailable>;
+
+    /** Whether `userId` has a phone that gets pushes now. */
+    readonly hasDevice: (userId: string) => Effect.Effect<boolean, WorkspacesUnavailable>;
   }
 >()("@zeke/server/PushDevices") {
   /** For a server without a database: every call answers 503. */
@@ -44,6 +53,7 @@ export class PushDevices extends Context.Service<
     register: () => Effect.fail(workspacesUnavailable),
     unregister: () => Effect.fail(workspacesUnavailable),
     badgeCount: () => Effect.fail(workspacesUnavailable),
+    hasDevice: () => Effect.fail(workspacesUnavailable),
   });
 
   /** For a server with a database. */
@@ -59,6 +69,7 @@ export class PushDevices extends Context.Service<
           Effect.map((counts) => counts.get(userId) ?? 0),
           Effect.catchTags(databaseFailures),
         ),
+      hasDevice: (userId) => run(hasPushDevice(userId)).pipe(Effect.catchTags(databaseFailures)),
     });
   };
 }

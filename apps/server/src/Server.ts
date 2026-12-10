@@ -162,7 +162,7 @@ const makeDatabaseServices = (
       customEmoji: CustomEmoji.fromDatabase(database, fileStore),
       notificationSettings: NotificationSettings.fromDatabase(database),
       pushDevices: PushDevices.fromDatabase(database),
-      push: Push.make(pushWork, rooms.inBackground),
+      push: Push.make(pushWork, rooms.inBackground, PushDevices.fromDatabase(database).hasDevice),
       deliverPush: makePushDelivery({
         run: runOn(database),
         apns:
@@ -170,7 +170,7 @@ const makeDatabaseServices = (
             ? undefined
             : // Called as a plain function, never as a method of another object.
               makeApnsClient(apnsSetUp, { fetch: (input, init) => fetch(input, init) }),
-        enqueueRetries: pushWork.enqueueRetries,
+        enqueueDelayed: pushWork.enqueueDelayed,
       }).deliver,
       inbox: Inbox.fromDatabase(database),
       search: Search.fromDatabase(database),

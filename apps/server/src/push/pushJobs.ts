@@ -30,13 +30,35 @@ export const ReactionPushJob = Schema.Struct({
 
 export type ReactionPushJob = typeof ReactionPushJob.Type;
 
-export const PushJob = Schema.Union([MessagePushJob, ReactionPushJob]);
+/**
+ * A badge-only push after the person read on some device: their phones get
+ * their app badge as it is when the job runs, only where it differs from
+ * the one last sent there. Queued a little later (`badgeJobDelaySeconds`)
+ * so a burst of reads ends before it is counted.
+ */
+export const BadgePushJob = Schema.Struct({
+  kind: Schema.Literal("badge"),
+  userId: Schema.String,
+  targetDeviceId: Schema.optionalKey(Schema.String),
+});
+
+export type BadgePushJob = typeof BadgePushJob.Type;
+
+/**
+ * How long a badge job waits on the queue (which adds a second,
+ * `queueRetryDelay`): reads a few seconds apart cost one push, as a batch
+ * keeps one badge job per person (`isRepeatedBadge`) and a count the phone
+ * was already sent sends nothing.
+ */
+export const badgeJobDelaySeconds = 3;
+
+export const PushJob = Schema.Union([MessagePushJob, ReactionPushJob, BadgePushJob]);
 
 export type PushJob = typeof PushJob.Type;
 
 export const decodePushJob = Schema.decodeUnknownOption(PushJob);
 
-/** A per-device retry job with the delay Apple (or our backoff) asked for. */
+/** A job that waits `delaySeconds` on the queue first: a device's retry, or a badge job. */
 export interface DelayedPushJob {
   readonly job: PushJob;
   readonly delaySeconds: number;
@@ -51,15 +73,16 @@ export interface PushWork {
   /** Sends the jobs to the queue. Never fails: a job not sent is a push that does not show. */
   readonly enqueue: (jobs: ReadonlyArray<PushJob>) => Effect.Effect<void>;
   /**
-   * Hands off per-device retry jobs with their requested delays. Returns
-   * whether the queue accepted the batch; `false` tells the consumer to retry
-   * the original message rather than acknowledging and losing unfinished work.
+   * Sends jobs that wait their delays first (per-device retries, badge
+   * jobs). Returns whether the queue accepted them; `false` tells the
+   * consumer to retry the original message rather than acknowledging and
+   * losing unfinished work.
    */
-  readonly enqueueRetries: (retries: ReadonlyArray<DelayedPushJob>) => Effect.Effect<boolean>;
+  readonly enqueueDelayed: (jobs: ReadonlyArray<DelayedPushJob>) => Effect.Effect<boolean>;
 }
 
 /** For a server without the queue: nothing is sent. */
 export const noPushWork: PushWork = {
   enqueue: () => Effect.void,
-  enqueueRetries: () => Effect.succeed(false),
+  enqueueDelayed: () => Effect.succeed(false),
 };

@@ -56,6 +56,7 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "../jsonRoutes.ts";
+import { Push } from "../Push.ts";
 import { Rooms } from "../Rooms.ts";
 import { signedInMember } from "../signedInRequests.ts";
 import { type SlackChange, type SlackChannelCreated, Slack } from "../Slack.ts";
@@ -300,7 +301,8 @@ const disconnectOwn = (rawWorkspaceId: string) =>
 /**
  * `POST /api/workspaces/<id>/slack/account/reads`: reads from Slack for
  * the member (`Slack.readFromSlack`), then tells their apps `ChannelRead`
- * for each channel whose read position moved, as a read in Zeke does. It
+ * for each channel whose read position moved, as a read in Zeke does, and
+ * sends their phones the new badge once (`Push.readMoved`). It
  * queues no read mark for Slack: the position came from there. Once
  * there is a channel to ask Slack about, and only then, the room counts
  * the ask (`Rooms.admitSlackReads`, one per `slackReadsRoomWindowSeconds`
@@ -318,6 +320,9 @@ const readsFromSlack = (rawWorkspaceId: string) =>
     );
     for (const { access, lastReadSequence } of read.moved) {
       yield* tellChannelRead(access, lastReadSequence);
+    }
+    if (read.moved.length > 0) {
+      yield* (yield* Push).readMoved(member.userId);
     }
     return yield* encodeReadsChecked(
       { _tag: "SlackReadsChecked", checked: read.checked, moved: read.moved.length },

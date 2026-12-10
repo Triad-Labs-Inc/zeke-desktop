@@ -65,6 +65,8 @@ export interface PushDeviceTarget {
   readonly token: string;
   readonly environment: PushEnvironment;
   readonly bundleId: string;
+  /** The app badge last sent to it (`recordSentBadges`), or `null` before any. */
+  readonly sentBadge: number | null;
 }
 
 /**
@@ -118,6 +120,9 @@ export const registerPushDevice = (
               userId,
               sessionId: input.sessionId,
               bundleId: input.bundleId,
+              // Another account's badge says nothing of this one's.
+              sentBadge: sql`case when ${pushDevices.userId} = ${userId}
+                then ${pushDevices.sentBadge} end`,
               updatedAt: sql`now()`,
               lastSeenAt: sql`now()`,
             },
@@ -460,6 +465,7 @@ const readDevices = (userIds: ReadonlyArray<string>) =>
         token: pushDevices.token,
         environment: pushDevices.environment,
         bundleId: pushDevices.bundleId,
+        sentBadge: pushDevices.sentBadge,
       })
       .from(pushDevices)
       .innerJoin(
@@ -616,3 +622,80 @@ export const listPushRecipientsForReaction = (input: {
       recipient,
     };
   }).pipe(Effect.withSpan("listPushRecipientsForReaction"));
+
+/**
+ * Whether `userId` has a device with a live session: a read with no phone
+ * to tell queues no badge job. One probe of `push_devices_user_id_last_seen_at_idx`.
+ */
+export const hasPushDevice = (userId: string): Effect.Effect<boolean, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({ id: pushDevices.id })
+      .from(pushDevices)
+      .innerJoin(
+        sessions,
+        and(
+          eq(sessions.id, pushDevices.sessionId),
+          eq(sessions.userId, pushDevices.userId),
+          gt(sessions.expiresAt, sql`now()`),
+        ),
+      )
+      .where(eq(pushDevices.userId, userId))
+      .limit(1)
+      .pipe(Effect.mapError(toDatabaseError));
+    return row !== undefined;
+  }).pipe(Effect.withSpan("hasPushDevice"));
+
+/**
+ * What a badge-only push for `userId` reads after a read elsewhere: their
+ * app badge now and their devices (each with the badge last sent to it),
+ * or `undefined` with no device, which costs no count. Like the reads of
+ * recipients it acts for nobody: the id is one the server's own routes
+ * queued after the person's own read.
+ */
+export const readPushBadge = (
+  userId: string,
+): Effect.Effect<
+  { readonly badgeCount: number; readonly devices: ReadonlyArray<PushDeviceTarget> } | undefined,
+  DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const devices = (yield* readDevices([userId])).get(userId) ?? [];
+    if (devices.length === 0) {
+      return undefined;
+    }
+    const counts = yield* listBadgeCounts([userId]);
+    return { badgeCount: counts.get(userId) ?? 0, devices };
+  }).pipe(Effect.withSpan("readPushBadge"));
+
+/**
+ * Notes the badge each device was just sent, in one statement, so a later
+ * badge-only push to it is skipped while the count is the same. A device
+ * deleted meanwhile is skipped.
+ */
+export const recordSentBadges = (
+  sent: ReadonlyArray<{ readonly deviceId: string; readonly badge: number }>,
+): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (sent.length === 0) {
+      return;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const ids = sql.join(
+      sent.map(({ deviceId }) => sql`${deviceId}`),
+      sql`, `,
+    );
+    const badges = sql.join(
+      sent.map(({ badge }) => sql`${badge}`),
+      sql`, `,
+    );
+    yield* drizzle
+      .execute(
+        sql`update ${pushDevices} set sent_badge = sent.badge
+          from unnest(array[${ids}]::uuid[], array[${badges}]::int[]) as sent(id, badge)
+          where ${pushDevices.id} = sent.id`,
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+  }).pipe(Effect.withSpan("recordSentBadges"));

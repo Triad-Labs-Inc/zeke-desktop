@@ -34,12 +34,16 @@ const apnsOrigins: Readonly<Record<PushEnvironment, string>> = {
   sandbox: "https://api.sandbox.push.apple.com",
 };
 
-/** One alert to one device. */
-export interface ApnsAlert {
+/** Where a push goes. */
+export interface ApnsTarget {
   readonly token: string;
   /** The `apns-topic`: the bundle ID the device registered for, one of the client's `bundleIds`. */
   readonly topic: string;
   readonly environment: PushEnvironment;
+}
+
+/** One alert to one device. */
+export interface ApnsAlert extends ApnsTarget {
   readonly title: string;
   readonly subtitle: string;
   /** Left out of the payload when empty. */
@@ -66,7 +70,21 @@ export interface ApnsAlert {
 }
 
 /**
- * What became of an alert: `sent`; `delete-token` when Apple says the
+ * A badge-only push to one device after a read elsewhere: `{"aps":{"badge":n}}`,
+ * no alert and no sound. Apple's `alert` push type covers any push that
+ * touches what the person sees, a badge included (`background` must carry
+ * no badge). It goes at priority 10, as alerts do: Apple may hold back or
+ * drop a priority 5 push, and a badge the phone never got would stay wrong,
+ * since a count already sent is not sent again:
+ * https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns
+ */
+export interface ApnsBadge extends ApnsTarget {
+  /** 0 removes the badge. */
+  readonly badge: number;
+}
+
+/**
+ * What became of an alert or a badge: `sent`; `delete-token` when Apple says the
  * token is dead (the device row goes); `retry` for a busy gateway, a
  * failure on Apple's side or no answer; `drop` for any other refusal,
  * which sending again would not change.
@@ -162,6 +180,7 @@ export interface ApnsClient {
   /** The `apns-topic`s this client sends to; devices for another bundle are skipped. */
   readonly bundleIds: ReadonlyArray<string>;
   readonly send: (alert: ApnsAlert) => Effect.Effect<ApnsOutcome>;
+  readonly sendBadge: (badge: ApnsBadge) => Effect.Effect<ApnsOutcome>;
 }
 
 /**
@@ -192,69 +211,81 @@ export const makeApnsClient = (
     return jwt;
   });
 
+  /** POSTs `payload` to the device of `target`, with the headers that differ between pushes. */
+  const post = (
+    target: ApnsTarget,
+    headers: { readonly "apns-priority": "10"; readonly "apns-collapse-id"?: string },
+    payload: unknown,
+  ) =>
+    Effect.gen(function* () {
+      if (!setUp.bundleIds.includes(target.topic)) {
+        // A topic the key was not set up for would be refused anyway.
+        return { kind: "drop" } satisfies ApnsOutcome;
+      }
+      const jwt = yield* providerToken;
+      const answer = yield* Effect.tryPromise(async () => {
+        const response = await deps.fetch(
+          `${apnsOrigins[target.environment]}/3/device/${target.token}`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `bearer ${jwt}`,
+              "apns-topic": target.topic,
+              "apns-push-type": "alert",
+              ...headers,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(payload),
+          },
+        );
+        return {
+          status: response.status,
+          retryAfter: response.headers.get("retry-after"),
+          text: response.status === 200 ? "" : await response.text(),
+        };
+      }).pipe(Effect.timeoutOption(requestTimeout), Effect.option);
+      const reached = Option.flatten(answer);
+      if (Option.isNone(reached)) {
+        return yield* Effect.logWarning("APNs could not be reached; the push is tried again.").pipe(
+          Effect.as<ApnsOutcome>({ kind: "retry", retryInSeconds: defaultRetrySeconds }),
+        );
+      }
+      const { status, retryAfter, text } = reached.value;
+      if (status === 200) {
+        return { kind: "sent" } satisfies ApnsOutcome;
+      }
+      const reason = reasonOf(text);
+      if (
+        status === 410 ||
+        (status === 400 && (reason === "BadDeviceToken" || reason === "DeviceTokenNotForTopic"))
+      ) {
+        return yield* refused(status, reason, { kind: "delete-token" });
+      }
+      if (status === 403 && reason === "ExpiredProviderToken") {
+        // Apple thinks the token old (a clock apart): sign afresh next time.
+        tokens.delete(setUp.fingerprint);
+        return yield* refused(status, reason, {
+          kind: "retry",
+          retryInSeconds: defaultRetrySeconds,
+        });
+      }
+      if (status === 429 || status >= 500) {
+        return yield* refused(status, reason, {
+          kind: "retry",
+          retryInSeconds: retryAfterOf(retryAfter),
+        });
+      }
+      return yield* refused(status, reason, { kind: "drop" });
+    });
+
   return {
     bundleIds: setUp.bundleIds,
     send: (alert) =>
-      Effect.gen(function* () {
-        if (!setUp.bundleIds.includes(alert.topic)) {
-          // A topic the key was not set up for would be refused anyway.
-          return { kind: "drop" } satisfies ApnsOutcome;
-        }
-        const jwt = yield* providerToken;
-        const answer = yield* Effect.tryPromise(async () => {
-          const response = await deps.fetch(
-            `${apnsOrigins[alert.environment]}/3/device/${alert.token}`,
-            {
-              method: "POST",
-              headers: {
-                authorization: `bearer ${jwt}`,
-                "apns-topic": alert.topic,
-                "apns-push-type": "alert",
-                "apns-priority": "10",
-                "apns-collapse-id": alert.collapseId,
-                "content-type": "application/json",
-              },
-              body: JSON.stringify(apnsPayloadOf(alert)),
-            },
-          );
-          return {
-            status: response.status,
-            retryAfter: response.headers.get("retry-after"),
-            text: response.status === 200 ? "" : await response.text(),
-          };
-        }).pipe(Effect.timeoutOption(requestTimeout), Effect.option);
-        const reached = Option.flatten(answer);
-        if (Option.isNone(reached)) {
-          return yield* Effect.logWarning(
-            "APNs could not be reached; the push is tried again.",
-          ).pipe(Effect.as<ApnsOutcome>({ kind: "retry", retryInSeconds: defaultRetrySeconds }));
-        }
-        const { status, retryAfter, text } = reached.value;
-        if (status === 200) {
-          return { kind: "sent" } satisfies ApnsOutcome;
-        }
-        const reason = reasonOf(text);
-        if (
-          status === 410 ||
-          (status === 400 && (reason === "BadDeviceToken" || reason === "DeviceTokenNotForTopic"))
-        ) {
-          return yield* refused(status, reason, { kind: "delete-token" });
-        }
-        if (status === 403 && reason === "ExpiredProviderToken") {
-          // Apple thinks the token old (a clock apart): sign afresh next time.
-          tokens.delete(setUp.fingerprint);
-          return yield* refused(status, reason, {
-            kind: "retry",
-            retryInSeconds: defaultRetrySeconds,
-          });
-        }
-        if (status === 429 || status >= 500) {
-          return yield* refused(status, reason, {
-            kind: "retry",
-            retryInSeconds: retryAfterOf(retryAfter),
-          });
-        }
-        return yield* refused(status, reason, { kind: "drop" });
-      }),
+      post(
+        alert,
+        { "apns-priority": "10", "apns-collapse-id": alert.collapseId },
+        apnsPayloadOf(alert),
+      ),
+    sendBadge: (badge) => post(badge, { "apns-priority": "10" }, { aps: { badge: badge.badge } }),
   };
 };

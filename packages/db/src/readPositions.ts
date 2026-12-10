@@ -146,7 +146,12 @@ export const markChannelRead = (
   access: ChannelAccess,
   sequence: number,
 ): Effect.Effect<
-  { readonly lastReadSequence: number; readonly slackReadMark: boolean },
+  {
+    readonly lastReadSequence: number;
+    /** Whether the position moved forward: the person's app badge may have changed. */
+    readonly moved: boolean;
+    readonly slackReadMark: boolean;
+  },
   WorkspaceRoleNotAllowed | DatabaseError,
   Database
 > =>
@@ -158,6 +163,7 @@ export const markChannelRead = (
       return yield* new WorkspaceRoleNotAllowed();
     }
     const drizzle = drizzleOf(yield* Database);
+    const positionMoved = sql`${channelMembers.lastReadSequence} > ${before.lastReadSequence}`;
     const [row] = yield* drizzle
       .update(channelMembers)
       .set({
@@ -176,16 +182,20 @@ export const markChannelRead = (
       )
       .returning({
         lastReadSequence: channelMembers.lastReadSequence,
-        slackReadMark:
-          sql<boolean>`(${channelMembers.lastReadSequence} > ${before.lastReadSequence} and ${mayMarkInSlack(access)})`.mapWith(
-            (value: unknown) => value === true,
-          ),
+        moved: sql<boolean>`${positionMoved}`.mapWith((value: unknown) => value === true),
+        slackReadMark: sql<boolean>`(${positionMoved} and ${mayMarkInSlack(access)})`.mapWith(
+          (value: unknown) => value === true,
+        ),
       })
       .pipe(Effect.mapError(toDatabaseError));
     if (row === undefined) {
       return yield* new WorkspaceRoleNotAllowed();
     }
-    return { lastReadSequence: row.lastReadSequence, slackReadMark: row.slackReadMark };
+    return {
+      lastReadSequence: row.lastReadSequence,
+      moved: row.moved,
+      slackReadMark: row.slackReadMark,
+    };
   }).pipe(Effect.withSpan("markChannelRead"));
 
 /** The person's `channel_members` row as the mark found it, before its update. */
