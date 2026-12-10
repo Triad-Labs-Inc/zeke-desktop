@@ -106,6 +106,7 @@ export {
   type PushMessage,
   type PushRecipient,
   readPushBadge,
+  readShownBadge,
   recordSentBadges,
   registerPushDevice,
   unregisterPushDevice,

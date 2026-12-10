@@ -1,11 +1,32 @@
 import { assert, describe, it } from "@effect/vitest";
-import { channelNotifyPath, channelReadPath, channelUnreadPath } from "@zeke/shared";
+import {
+  AppBadge,
+  appBadgePath,
+  channelNotifyPath,
+  channelReadPath,
+  channelUnreadPath,
+} from "@zeke/shared";
 import { personToken } from "@zeke/shared/mentionTokens";
 import { Effect } from "effect";
 import { isRepeatedBadge } from "../src/push/pushQueue.ts";
 import type { TestSession } from "./testBetterAuth.ts";
-import { devicesOf, generalOf, makeConsumer, registerNew, send } from "./pushTestKit.ts";
-import { bodyText, jsonRequest, type Team, timeout, withTeam } from "./testRoutes.ts";
+import {
+  devicesOf,
+  generalOf,
+  makeConsumer,
+  registerNew,
+  saveSettings,
+  send,
+} from "./pushTestKit.ts";
+import {
+  bearer,
+  bodyText,
+  expectJson,
+  jsonRequest,
+  type Team,
+  timeout,
+  withTeam,
+} from "./testRoutes.ts";
 
 /**
  * Badge-only pushes against the real local Postgres: a read elsewhere (or
@@ -126,6 +147,47 @@ describe("badge-only pushes after a read elsewhere", () => {
         assert.strictEqual(consumer.badgeRequests.length, 1);
       }),
     ),
+  );
+
+  it.live(
+    "compare with the count the open app showed, not only the last push's",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const general = yield* generalOf(team);
+          yield* registerNew(team, team.linus);
+          const consumer = yield* makeConsumer(team);
+          yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} look`);
+          yield* consumer.deliverQueued;
+          yield* markRead(team, team.linus, general);
+          yield* consumer.deliverQueued;
+          assert.deepStrictEqual(
+            consumer.badgeRequests.map((request) => request.badge),
+            [0],
+          );
+          consumer.badgeRequests.splice(0);
+
+          // A mention that pushes nothing; the open app reads the badge and shows 1.
+          yield* saveSettings(team, team.linus, { notifyAbout: "nothing" });
+          yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} again`);
+          yield* consumer.deliverQueued;
+          assert.strictEqual(consumer.requests.length, 1);
+          const shown = yield* team.fetch(appBadgePath, { headers: bearer(team.linus.token) });
+          assert.deepStrictEqual(yield* expectJson(shown, 200, AppBadge), {
+            _tag: "AppBadge",
+            count: 1,
+          });
+
+          // Read on the computer: the phone showing 1 is sent 0.
+          yield* markRead(team, team.linus, general);
+          yield* consumer.deliverQueued;
+          assert.deepStrictEqual(
+            consumer.badgeRequests.map((request) => request.badge),
+            [0],
+          );
+        }),
+      ),
+    timeout,
   );
 
   it.live(

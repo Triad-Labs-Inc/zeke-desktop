@@ -671,6 +671,27 @@ export const readPushBadge = (
   }).pipe(Effect.withSpan("readPushBadge"));
 
 /**
+ * The app badge of `userId` for the phone of their session `sessionId`,
+ * which shows it while the app is open (`GET /api/push/badge`): noted as
+ * that session's devices' sent badge too, so a later badge-only push is
+ * compared with what the phone shows, never with an older push's count.
+ */
+export const readShownBadge = (input: {
+  readonly userId: string;
+  readonly sessionId: string;
+}): Effect.Effect<number, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const badge = (yield* listBadgeCounts([input.userId])).get(input.userId) ?? 0;
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(pushDevices)
+      .set({ sentBadge: badge })
+      .where(and(eq(pushDevices.userId, input.userId), eq(pushDevices.sessionId, input.sessionId)))
+      .pipe(Effect.mapError(toDatabaseError));
+    return badge;
+  }).pipe(Effect.withSpan("readShownBadge"));
+
+/**
  * Notes the badge each device was just sent, in one statement, so a later
  * badge-only push to it is skipped while the count is the same. A device
  * deleted meanwhile is skipped.

@@ -325,6 +325,7 @@ describe("@zeke/db exports", () => {
       "pruneSlackJobs",
       "queueSlackTokenRevoke",
       "readPushBadge",
+      "readShownBadge",
       "readSlackJobFacts",
       "readSlackReadMarkFacts",
       "readWorkspaceStorage",

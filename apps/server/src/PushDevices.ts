@@ -1,7 +1,7 @@
 import {
   type Database,
   hasPushDevice,
-  listBadgeCounts,
+  readShownBadge,
   registerPushDevice,
   unregisterPushDevice,
 } from "@zeke/db";
@@ -41,8 +41,14 @@ export class PushDevices extends Context.Service<
       },
     ) => Effect.Effect<boolean, WorkspacesUnavailable>;
 
-    /** `userId`'s app badge now (`listBadgeCounts`), as every push carries it. */
-    readonly badgeCount: (userId: string) => Effect.Effect<number, WorkspacesUnavailable>;
+    /**
+     * The app badge now (`listBadgeCounts`), as every push carries it, for
+     * the phone of the session, which shows it (`readShownBadge`).
+     */
+    readonly badgeCount: (session: {
+      readonly userId: string;
+      readonly sessionId: string;
+    }) => Effect.Effect<number, WorkspacesUnavailable>;
 
     /** Whether `userId` has a phone that gets pushes now. */
     readonly hasDevice: (userId: string) => Effect.Effect<boolean, WorkspacesUnavailable>;
@@ -64,11 +70,8 @@ export class PushDevices extends Context.Service<
         run(registerPushDevice(userId, input)).pipe(Effect.catchTags(databaseFailures)),
       unregister: (userId, input) =>
         run(unregisterPushDevice(userId, input)).pipe(Effect.catchTags(databaseFailures)),
-      badgeCount: (userId) =>
-        run(listBadgeCounts([userId])).pipe(
-          Effect.map((counts) => counts.get(userId) ?? 0),
-          Effect.catchTags(databaseFailures),
-        ),
+      badgeCount: (session) =>
+        run(readShownBadge(session)).pipe(Effect.catchTags(databaseFailures)),
       hasDevice: (userId) => run(hasPushDevice(userId)).pipe(Effect.catchTags(databaseFailures)),
     });
   };
