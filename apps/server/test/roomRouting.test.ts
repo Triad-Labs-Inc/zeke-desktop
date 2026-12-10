@@ -7,7 +7,6 @@ import {
   check,
   closingDue,
   connect,
-  desktopOnlineUserIds,
   disconnect,
   emptyRoom,
   expire,
@@ -797,36 +796,6 @@ describe("who is online", () => {
     // Past the check deadline, no connection is live.
     assert.deepStrictEqual(onlineUserIds(state, now + checkDeadline), []);
     assert.deepStrictEqual(onlineUserIds(emptyRoom, now), []);
-  });
-
-  it("excludes mobile-only connections from desktopOnlineUserIds while keeping them in onlineUserIds", () => {
-    let state = emptyRoom;
-    state = connect(
-      state,
-      { connection: connectionOf("ada", { client: "mobile" }), member: members.ada! },
-      now,
-    ).state;
-    state = connect(
-      state,
-      { connection: connectionOf("linus", { client: "desktop" }), member: members.linus! },
-      now,
-    ).state;
-    // Mary has both desktop and mobile open: still online on desktop.
-    state = connect(
-      state,
-      { connection: connectionOf("mary", { client: "mobile" }), member: members.mary! },
-      now,
-    ).state;
-    state = connect(
-      state,
-      {
-        connection: connectionOf("mary", { connectionId: "mary-2", client: "desktop" }),
-        member: reread("mary"),
-      },
-      now,
-    ).state;
-    assert.deepStrictEqual([...onlineUserIds(state, now)].toSorted(), ["ada", "linus", "mary"]);
-    assert.deepStrictEqual([...desktopOnlineUserIds(state, now)].toSorted(), ["linus", "mary"]);
   });
 });
 

@@ -53,7 +53,7 @@ export const RoomMember = Schema.Struct({
 
 export type RoomMember = typeof RoomMember.Type;
 
-/** Which client holds a live WebSocket: desktop suppresses APNs pushes, mobile does not. */
+/** Which client holds a live WebSocket: the desktop app or the phone. */
 export const liveClientKinds = ["desktop", "mobile"] as const;
 export type LiveClientKind = (typeof liveClientKinds)[number];
 

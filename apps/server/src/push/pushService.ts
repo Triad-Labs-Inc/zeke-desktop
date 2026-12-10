@@ -15,7 +15,6 @@ import {
 } from "@zeke/shared/notificationRules";
 import { Effect } from "effect";
 import type { TimeoutError } from "effect/Cause";
-import type { Rooms } from "../Rooms.ts";
 import {
   type ApnsAlert,
   type ApnsClient,
@@ -31,20 +30,22 @@ import type { PushJob, PushWork } from "./pushJobs.ts";
  * 2. Who it notifies, read from Postgres by the shared rules
  *    (`listPushRecipientsForMessage` / `listPushRecipientsForReaction`):
  *    every membership, setting and device as they are now.
- * 3. Someone with the desktop app open in that workspace (online on desktop
- *    in its room, `Rooms.desktopOnlineUsers`) gets no push: the computer
- *    shows it. Someone open only on a phone still gets APNs alerts so iOS
- *    can present banners for other channels while keeping the open one quiet.
- * 4. One alert to each of the others' iOS devices of a bundle APNs is set
+ * 3. One alert to each of the others' iOS devices of a bundle APNs is set
  *    up for, to that bundle's topic (only the job's
  *    `targetDeviceId` for a retry of one device), worded by the shared
  *    rules with that person's "Show the message".
- * 5. A token APNs says is dead is deleted. When every alert should be
+ * 4. A token APNs says is dead is deleted. When every alert should be
  *    tried again, the whole job is retried; when only some should, each of
  *    those devices gets a delayed job of its own so devices already reached
  *    are normally not alerted twice. If handing off those jobs fails, the
  *    whole job is retried instead (trading a possible duplicate, softened
  *    by the collapse ID, for never dropping pending phones).
+ *
+ * Whether the person has the desktop app open never matters: the phone
+ * gets every push the rules allow. Guessing that someone is at their
+ * computer (a click within minutes, a laptop asleep but not yet timed out)
+ * dropped pushes nobody saw anywhere; a push that also shows on desktop
+ * costs a second buzz, not a missed message.
  *
  * Nothing here logs an id, a token or a message's words.
  */
@@ -60,7 +61,6 @@ export interface PushDeliveryDeps {
   readonly run: <A, E>(query: Effect.Effect<A, E, Database>) => Effect.Effect<A, E | TimeoutError>;
   /** `undefined` when APNs is not set up. */
   readonly apns: ApnsClient | undefined;
-  readonly rooms: Rooms["Service"];
   /** Queues per-device retries with their delays; `false` retries the original job. */
   readonly enqueueRetries: PushWork["enqueueRetries"];
 }
@@ -117,17 +117,7 @@ const alertsFor = (
     }));
 
 export const makePushDelivery = (deps: PushDeliveryDeps) => {
-  const { apns, rooms, run } = deps;
-
-  /** Who is online on desktop in the workspace, asked only when someone would get a push. */
-  const offline = (workspaceId: string, recipients: ReadonlyArray<PushRecipient>) =>
-    Effect.gen(function* () {
-      if (recipients.length === 0) {
-        return recipients;
-      }
-      const online = new Set(yield* rooms.desktopOnlineUsers(workspaceId));
-      return recipients.filter((recipient) => !online.has(recipient.userId));
-    });
+  const { apns, run } = deps;
 
   /** The job's alerts, or `undefined` when its read failed and it should be tried again. */
   const plan = (job: PushJob, apnsBundleIds: ReadonlyArray<string>) =>
@@ -139,8 +129,7 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
         }
         const { message } = found;
         const place = displayPlaceOf(message);
-        const recipients = yield* offline(message.workspaceId, found.recipients);
-        return recipients.flatMap((recipient) =>
+        return found.recipients.flatMap((recipient) =>
           alertsFor(
             job,
             apnsBundleIds,
@@ -164,25 +153,22 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
         return [];
       }
       const { message, recipient } = found;
-      const recipients = yield* offline(message.workspaceId, [recipient]);
-      return recipients.flatMap((reached) =>
-        alertsFor(
-          job,
-          apnsBundleIds,
-          message,
-          reached,
-          reactionNotificationContent({
-            showMessage: reached.showMessage,
-            place: displayPlaceOf(message),
-            workspaceName: message.workspaceName,
-            firstReactorName: found.reactorName,
-            reactorCount: 1,
-            emoji: [found.emoji],
-            text: message.text,
-            mentions: message.mentions,
-          }),
-          `react:${message.messageId}`,
-        ),
+      return alertsFor(
+        job,
+        apnsBundleIds,
+        message,
+        recipient,
+        reactionNotificationContent({
+          showMessage: recipient.showMessage,
+          place: displayPlaceOf(message),
+          workspaceName: message.workspaceName,
+          firstReactorName: found.reactorName,
+          reactorCount: 1,
+          emoji: [found.emoji],
+          text: message.text,
+          mentions: message.mentions,
+        }),
+        `react:${message.messageId}`,
       );
     }).pipe(
       Effect.catch(() =>

@@ -199,7 +199,6 @@ const makeConsumer = (
         options.apnsSetUp === false
           ? undefined
           : makeApnsClient(setUp, { fetch, tokens: new Map() }),
-      rooms: team.recordedRooms.rooms,
       enqueueRetries:
         options.failRetryHandoff === true
           ? () => Effect.succeed(false)
@@ -547,7 +546,7 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
   );
 
   it.live(
-    "someone online on the desktop in that workspace gets no push, but mobile-only still does",
+    "someone online on the desktop still gets the push, and the consumer never asks the room",
     () =>
       withTeam((team) =>
         Effect.gen(function* () {
@@ -555,21 +554,14 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
           const linusToken = yield* registerNew(team, team.linus);
           const consumer = yield* makeConsumer(team);
           team.recordedRooms.online.push(team.linus.user.id);
-          team.recordedRooms.desktopOnline.current = [team.linus.user.id];
           yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} ping`);
           team.recordedRooms.onlineAsks.splice(0);
-          assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: null }]);
-          assert.deepStrictEqual(consumer.requests, []);
-          assert.deepStrictEqual(team.recordedRooms.onlineAsks, [team.workspaceId]);
-
-          // Online only on mobile: still receives APNs alerts so iOS can show banners for other channels.
-          team.recordedRooms.desktopOnline.current = [];
-          yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} mobile ping`);
           assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: null }]);
           assert.deepStrictEqual(
             consumer.requests.map((request) => request.token),
             [linusToken],
           );
+          assert.deepStrictEqual(team.recordedRooms.onlineAsks, []);
 
           // Signing out the session removes its push device even without DELETE /api/push/devices.
           const signOut = yield* team.fetch(
