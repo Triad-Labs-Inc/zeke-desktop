@@ -11,12 +11,15 @@ export function Chip({
   onPress,
   selected = false,
   removable = false,
+  disabled = false,
   accessibilityLabel,
 }: {
   readonly label: string;
   readonly onPress: () => void;
   readonly selected?: boolean;
   readonly removable?: boolean;
+  /** Shown dimmed and ignoring taps, as while a change is saved. */
+  readonly disabled?: boolean;
   readonly accessibilityLabel?: string;
 }) {
   const { colors, spacing } = useTheme();
@@ -24,8 +27,9 @@ export function Chip({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
-      accessibilityState={{ selected }}
+      accessibilityState={{ selected, disabled }}
       onPress={onPress}
+      disabled={disabled}
       hitSlop={4}
       style={({ pressed }) => [
         styles.chip,
@@ -34,6 +38,7 @@ export function Chip({
           gap: spacing.xs,
           borderColor: selected ? colors.secondary : colors.border,
           backgroundColor: pressed ? colors.hover : selected ? colors.selected : colors.surface,
+          opacity: disabled ? 0.45 : 1,
         },
       ]}
     >

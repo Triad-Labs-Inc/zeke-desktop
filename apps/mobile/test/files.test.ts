@@ -279,6 +279,8 @@ const memoryTransfer = () => {
   /** Sizes the file system says, by local address, in place of the bytes' own length. */
   const sizes = new Map<string, number>();
   let wipes = 0;
+  /** What each Clear local cache was told to keep. */
+  const downloadWipes: Array<ReadonlySet<string>> = [];
   let holding = false;
   const held: Array<() => void> = [];
   const platform: FileTransferPlatform = {
@@ -309,6 +311,15 @@ const memoryTransfer = () => {
       saved.clear();
       return Promise.resolve();
     },
+    wipeDownloads: (keep) => {
+      downloadWipes.push(keep);
+      for (const uri of saved.keys()) {
+        if (!keep.has(uri)) {
+          saved.delete(uri);
+        }
+      }
+      return Promise.resolve();
+    },
     exists: (uri) => saved.has(uri),
     size: (uri) => sizes.get(uri) ?? saved.get(uri)?.length ?? 0,
   };
@@ -320,6 +331,7 @@ const memoryTransfer = () => {
     asked,
     removed,
     wipes: () => wipes,
+    downloadWipes,
     hold: () => {
       holding = true;
     },
@@ -1131,6 +1143,50 @@ describe("reading files onto the phone", () => {
     expect(env.transfer.wipes()).toBe(wipesBefore + 2);
     expect(await env.files.download(generalChannel.id, photo)).toMatchObject({ ok: false });
   });
+  it("clears unheld downloads for Clear local cache, keeping held files and the pickers' copies", async () => {
+    const env = await setup();
+    env.hub.bind(adaInAcme);
+    await env.uploads.swept();
+    const [a, b] = [largeFileOf(21, 1), largeFileOf(22, 1)];
+    for (const file of [a, b]) {
+      env.transfer.served.set(`${serverOrigin}${filesPath}/${file.id}?media=1`, Uint8Array.of(1));
+    }
+    const shown = await env.files.download(generalChannel.id, a);
+    const unheld = await env.files.download(generalChannel.id, b);
+    if (!shown.ok || !unheld.ok) {
+      throw new Error("A download failed.");
+    }
+    const release = env.files.hold(shown.uri);
+    const attached = env.memory.pick("notes.txt", "abc");
+    await env.uploads.add(place, [attached]);
+    const wipesBefore = env.transfer.wipes();
+
+    await env.files.clearDownloads();
+
+    expect(env.transfer.downloadWipes.map((keep) => [...keep])).toEqual([[shown.uri]]);
+    expect(env.transfer.wipes()).toBe(wipesBefore);
+    expect([...env.transfer.saved.keys()]).toEqual([shown.uri]);
+    // The attached file's copy stays, and its upload goes on.
+    expect(env.memory.discarded).toEqual([]);
+    expect(env.memory.contents.has(attached.uri)).toBe(true);
+    await until(() => env.staged().every(({ status }) => status === "ready"));
+    // The held file is still read from the phone; the other downloads again.
+    const askedBefore = env.transfer.asked.length;
+    expect(await env.files.download(generalChannel.id, a)).toEqual(shown);
+    expect(env.transfer.asked).toHaveLength(askedBefore);
+    expect(await env.files.download(generalChannel.id, b)).toEqual(unheld);
+    expect(env.transfer.asked).toHaveLength(askedBefore + 1);
+    // The hold still lets go: the file stays while it is still read.
+    release();
+    await afterEviction();
+    expect(env.transfer.saved.has(shown.uri)).toBe(true);
+
+    // A switch still wipes everything.
+    env.hub.bind(null);
+    await settle();
+    expect(env.transfer.wipes()).toBe(wipesBefore + 1);
+    expect(env.transfer.saved.size).toBe(0);
+  });
 });
 
 describe("keeping the phone's memory and cache small", () => {
@@ -1268,9 +1324,8 @@ describe("keeping the phone's memory and cache small", () => {
 
   it("reads cached messages again after the upgrade, and a queued row's unreadable files as none", async () => {
     const database = new DatabaseSync(":memory:");
-    database.exec(
-      `${cacheMigrations.slice(0, -1).join(";\n")}; PRAGMA user_version = ${String(cacheMigrations.length - 1)};`,
-    );
+    // A file from before the upgrade that keeps whole files (version 3).
+    database.exec(`${cacheMigrations.slice(0, 2).join(";\n")}; PRAGMA user_version = 2;`);
     database.exec(
       `INSERT INTO messages (account_id, workspace_id, channel_id, sequence, message_id, position, payload)
        VALUES ('ada', 'w1', 'c1', 1, 'm1', 1, '{"files":[{"name":"old.png"}]}')`,

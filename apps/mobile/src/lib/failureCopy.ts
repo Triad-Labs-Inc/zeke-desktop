@@ -239,3 +239,32 @@ export const slackFailureSentence = (failure: ApiFailure): string => {
       return failureSentence(failure);
   }
 };
+
+/**
+ * The sentence of a failed workspace setting (link previews, "Keep
+ * messages", storage, leaving): a refused body reads as a plain retry, not
+ * as a bad workspace name, which only renaming can send.
+ */
+export const settingsFailureSentence = (failure: ApiFailure): string =>
+  failure.kind === "refused" && failure.tag === "InvalidWorkspaceRequest"
+    ? "Zeke couldn't save that. Try again."
+    : failureSentence(failure);
+
+/**
+ * The sentence of a failed change to a member (their role, a guest's end
+ * date, removing them). The server refuses an end date that is not in the
+ * future, or for someone who is no longer a guest, as a bad request.
+ */
+export const memberFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind !== "refused") {
+    return failureSentence(failure);
+  }
+  switch (failure.tag) {
+    case "MemberNotFound":
+      return "That person is no longer in this workspace.";
+    case "InvalidWorkspaceRequest":
+      return "Zeke couldn't save that. Pick a day after today, for someone who is still a guest.";
+    default:
+      return failureSentence(failure);
+  }
+};

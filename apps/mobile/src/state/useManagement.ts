@@ -1,16 +1,22 @@
 import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useManagementServices, useWorkspaceRole } from "./AppSessionProvider.tsx";
+import {
+  useManagementServices,
+  useSettingsServices,
+  useWorkspaceRole,
+} from "./AppSessionProvider.tsx";
 import { createChannelDetailsController } from "./channelDetailsController.ts";
 import { createChannelsBrowseController } from "./channelsBrowseController.ts";
 import { createInvitesController } from "./invitesController.ts";
+import { createMembersController } from "./membersController.ts";
+import { createWorkspaceSettingsController } from "./workspaceSettingsController.ts";
 
 /**
- * The controllers of Browse channels, a channel's details and Invite
- * people: made once for the screen (callers key a details screen by its
- * channel), started while it shows, re-rendered on every change. Browse
- * and Invite people load once the person's role is known, as it can
- * arrive after the screen opened.
+ * The controllers of Browse channels, a channel's details, Invite people,
+ * Workspace settings and Members: made once for the screen (callers key a
+ * details screen by its channel), started while it shows, re-rendered on
+ * every change. Browse and Invite people load once the person's role is
+ * known, as it can arrive after the screen opened.
  */
 
 export const useChannelsBrowse = () => {
@@ -63,4 +69,32 @@ export const useInvites = () => {
   }, [controller, role]);
   const invites = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   return { invites, actions: controller };
+};
+
+/** Workspace settings' controller: storage loads once the role allows it. */
+export const useWorkspaceSettings = () => {
+  const services = useSettingsServices();
+  const role = useWorkspaceRole();
+  const [controller] = useState(() => createWorkspaceSettingsController(services));
+  useEffect(() => {
+    controller.start();
+    return () => controller.stop();
+  }, [controller]);
+  useEffect(() => {
+    controller.roleChanged(role);
+  }, [controller, role]);
+  const settings = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  return { settings, actions: controller };
+};
+
+/** The Members screen's controller of changes to people. */
+export const useMembers = () => {
+  const services = useManagementServices();
+  const [controller] = useState(() => createMembersController(services));
+  useEffect(() => {
+    controller.start();
+    return () => controller.stop();
+  }, [controller]);
+  const members = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  return { members, actions: controller };
 };

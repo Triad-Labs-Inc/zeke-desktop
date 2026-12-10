@@ -1,5 +1,5 @@
 import { createApiClient } from "../src/lib/apiClient.ts";
-import type { Channel, ChannelList, WorkspaceRole } from "../src/lib/wire.ts";
+import type { Channel, ChannelList, Member, WorkspaceRole } from "../src/lib/wire.ts";
 import type { ManagementServices } from "../src/state/managementServices.ts";
 import type { WorkspaceBinding, WorkspaceSnapshot } from "../src/state/workspaceController.ts";
 import { fakeHub, serverOrigin, workspaceSnapshot } from "./chatServer.ts";
@@ -42,6 +42,7 @@ export const managementSetup = (
   const base = fakeHub(workspaceSnapshot(options.snapshot));
   const applied: Array<ChannelList> = [];
   const put: Array<Channel> = [];
+  const putPeople: Array<Member | ReadonlyArray<Member>> = [];
   const hub = {
     ...base,
     favoriteVersion: () => 0,
@@ -49,6 +50,18 @@ export const managementSetup = (
     applyChannelList: (list: ChannelList) => {
       applied.push(list);
       base.setSnapshot({ channels: list.channels });
+    },
+    putMember: (member: Member) => {
+      putPeople.push(member);
+      base.setSnapshot({
+        members: base.snapshot.members.map((item) =>
+          item.userId === member.userId ? member : item,
+        ),
+      });
+    },
+    putMembers: (members: ReadonlyArray<Member>) => {
+      putPeople.push(members);
+      base.setSnapshot({ members });
     },
     putChannel: (channel: Channel) => {
       put.push(channel);
@@ -76,6 +89,7 @@ export const managementSetup = (
     hub,
     applied,
     put,
+    putPeople,
     ended,
     requests,
     path,

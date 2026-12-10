@@ -7,6 +7,7 @@ import type { QueuedMessage } from "./cacheDb.ts";
 import type {
   ConversationSlackPerson,
   FollowedThreadItem,
+  LinkPreview,
   Message,
   MessageEvent,
   MessageReaction,
@@ -35,8 +36,19 @@ export const quickReactions: ReadonlyArray<string> = ["👍", "❤️", "😂", 
 export const isMainListMessage = (message: Message) =>
   message.reply === null || message.reply.alsoInChannel;
 
-export const isDeleted = (message: Message) =>
+export const isDeleted = (message: Pick<Message, "deletedAt">) =>
   message.deletedAt !== undefined && message.deletedAt !== null;
+
+/**
+ * The link preview cards a row draws: none when the message is deleted or
+ * the workspace's "Show link previews" switch is off (matching `linkPreviewsOf`
+ * in `@zeke/db`, including for messages already cached on the phone).
+ */
+export const visibleLinkPreviewsOf = (
+  message: Pick<Message, "linkPreviews" | "deletedAt">,
+  showLinkPreviews: boolean,
+): ReadonlyArray<LinkPreview> =>
+  showLinkPreviews && !isDeleted(message) ? (message.linkPreviews ?? []) : [];
 
 /**
  * Whether a list drops `message` rather than show it: a deleted message

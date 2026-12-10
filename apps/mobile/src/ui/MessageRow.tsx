@@ -12,6 +12,7 @@ import {
   replyCountLabel,
   timeLabel,
   unsentLabel,
+  visibleLinkPreviewsOf,
 } from "../lib/messageModel.ts";
 import { relativeTimeLabel } from "../lib/sidebarModel.ts";
 import type { LinkPreview, Message } from "../lib/wire.ts";
@@ -120,6 +121,7 @@ export const MessageRow = memo(function MessageRow({
   names,
   now,
   canReact,
+  showLinkPreviews,
   onLongPress,
   onOpenThread,
   onToggleReaction,
@@ -130,6 +132,7 @@ export const MessageRow = memo(function MessageRow({
   readonly names: MentionNames;
   readonly now: number;
   readonly canReact: boolean;
+  readonly showLinkPreviews: boolean;
   readonly onLongPress: (message: Message) => void;
   /** Opens the message's thread; missing in a thread, where replies have none. */
   readonly onOpenThread?: (message: Message) => void;
@@ -245,7 +248,7 @@ export const MessageRow = memo(function MessageRow({
             {`${message.filesNotCopied === 1 ? "1 file was" : `${String(message.filesNotCopied ?? 0)} files were`} not carried over.`}
           </AppText>
         ) : null}
-        {(message.linkPreviews ?? []).map((preview) => (
+        {visibleLinkPreviewsOf(message, showLinkPreviews).map((preview) => (
           <PreviewCard key={String(preview.position)} preview={preview} />
         ))}
         {reactions.length === 0 ? null : (

@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Alert, Pressable, StyleSheet, View } from "react-native";
 import { canOpenInvites } from "../../src/lib/invitesModel.ts";
 import { roleLabel } from "../../src/lib/roleNames.ts";
 import { PasteCodeSheet } from "../../src/screens/PasteCodeSheet.tsx";
@@ -19,11 +19,14 @@ import { Button } from "../../src/ui/Button.tsx";
 import { Card } from "../../src/ui/Card.tsx";
 import { ScreenContainer } from "../../src/ui/ScreenContainer.tsx";
 import { SegmentedControl } from "../../src/ui/SegmentedControl.tsx";
+import { useMounted } from "../../src/ui/useMounted.ts";
 
 /**
- * You: the account, its workspaces and other accounts, appearance, Zeke
- * Sync, notifications, and signing out. Zeke Sync is for every role: a
- * guest connects their own Slack account to write in synced channels.
+ * You: the account, its workspaces and other accounts, appearance, the
+ * workspace's settings, members, invites and Zeke Sync, notifications,
+ * this iPhone's app details and cache, and signing out. Zeke Sync is for
+ * every role: a guest connects their own Slack account to write in synced
+ * channels.
  */
 export default function You() {
   const router = useRouter();
@@ -104,31 +107,63 @@ export default function You() {
         />
       </View>
 
+      {current === undefined ? null : (
+        <View style={{ gap: spacing.sm }}>
+          <AppText variant="footnote" color="secondary" accessibilityRole="header">
+            {current.name}
+          </AppText>
+          <Card>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Workspace settings"
+              accessibilityHint={`Name, link previews, how long messages are kept, and storage of ${current.name}`}
+              onPress={() => router.push("/workspace-settings")}
+              style={rowStyle}
+            >
+              <AppText style={styles.text}>Workspace settings</AppText>
+              <AppText color="secondary">›</AppText>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                workspace.members.length > 0 ? `Members, ${workspace.members.length}` : "Members"
+              }
+              accessibilityHint={`Everyone in ${current.name}`}
+              onPress={() => router.push("/members")}
+              style={rowStyle}
+            >
+              <AppText style={styles.text}>Members</AppText>
+              <AppText color="secondary">
+                {workspace.members.length > 0 ? `${workspace.members.length} ›` : "›"}
+              </AppText>
+            </Pressable>
+            {canOpenInvites(current.role) ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Invite people"
+                accessibilityHint={`Make invite links and send email invites to ${current.name}`}
+                onPress={() => router.push("/invites")}
+                style={rowStyle}
+              >
+                <AppText style={styles.text}>Invite people</AppText>
+                <AppText color="secondary">›</AppText>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Zeke Sync"
+              accessibilityHint={`Your Slack account, your direct messages, and channels synced with Slack in ${current.name}`}
+              onPress={() => router.push("/slack-settings")}
+              style={rowStyle}
+            >
+              <AppText style={styles.text}>Zeke Sync</AppText>
+              <AppText color="secondary">Slack ›</AppText>
+            </Pressable>
+          </Card>
+        </View>
+      )}
+
       <Card>
-        {current !== undefined && canOpenInvites(current.role) ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Invite people"
-            accessibilityHint={`Make invite links and send email invites to ${current.name}`}
-            onPress={() => router.push("/invites")}
-            style={rowStyle}
-          >
-            <AppText style={styles.text}>Invite people</AppText>
-            <AppText color="secondary">›</AppText>
-          </Pressable>
-        ) : null}
-        {current === undefined ? null : (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Zeke Sync"
-            accessibilityHint={`Your Slack account, your direct messages, and channels synced with Slack in ${current.name}`}
-            onPress={() => router.push("/slack-settings")}
-            style={rowStyle}
-          >
-            <AppText style={styles.text}>Zeke Sync</AppText>
-            <AppText color="secondary">Slack ›</AppText>
-          </Pressable>
-        )}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Notifications"
@@ -140,6 +175,8 @@ export default function You() {
           <AppText color="secondary">›</AppText>
         </Pressable>
       </Card>
+
+      <ThisPhoneSection />
 
       <View style={{ gap: spacing.xs }}>
         {signIn.canPasteCode ? (
@@ -186,6 +223,89 @@ export default function You() {
         }}
       />
     </ScreenContainer>
+  );
+}
+
+/**
+ * This iPhone: the app's version, build and server (never a token), and
+ * Clear local cache, which keeps the session, drafts and messages waiting
+ * to send.
+ */
+function ThisPhoneSection() {
+  const { actions } = useAppSession();
+  const { spacing } = useTheme();
+  const [clearing, setClearing] = useState(false);
+  const [outcome, setOutcome] = useState<{
+    readonly tone: "success" | "problem";
+    readonly message: string;
+  } | null>(null);
+  const mounted = useMounted();
+  const rows = actions.diagnostics();
+
+  const clear = () => {
+    setClearing(true);
+    setOutcome(null);
+    void actions.clearLocalCache().then((done) => {
+      if (!mounted.current) {
+        return;
+      }
+      setClearing(false);
+      setOutcome(
+        done.ok
+          ? { tone: "success", message: "Cleared. Zeke is loading your workspace again." }
+          : { tone: "problem", message: done.problem },
+      );
+    });
+  };
+
+  const confirmClear = () => {
+    Alert.alert(
+      "Clear local cache?",
+      "Zeke removes the messages, channels and files it keeps on this iPhone and loads them again from the server. You stay signed in, and drafts and messages waiting to send stay.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Clear", style: "destructive", onPress: clear },
+      ],
+    );
+  };
+
+  return (
+    <View style={{ gap: spacing.sm }}>
+      <AppText variant="footnote" color="secondary" accessibilityRole="header">
+        This iPhone
+      </AppText>
+      <Card>
+        {rows.map((row) => (
+          <View
+            key={row.label}
+            accessible
+            accessibilityLabel={`${row.label}: ${row.value}`}
+            style={[styles.row, { padding: spacing.lg, gap: spacing.md }]}
+          >
+            <AppText style={styles.text}>{row.label}</AppText>
+            <AppText color="secondary" numberOfLines={1} selectable>
+              {row.value}
+            </AppText>
+          </View>
+        ))}
+      </Card>
+      {outcome === null ? null : (
+        <Banner
+          tone={outcome.tone}
+          message={outcome.message}
+          actionLabel="Dismiss"
+          onAction={() => setOutcome(null)}
+        />
+      )}
+      <Button
+        variant="secondary"
+        label="Clear local cache"
+        busy={clearing}
+        disabled={clearing}
+        accessibilityHint="Removes what Zeke keeps on this iPhone and loads it again"
+        onPress={confirmClear}
+      />
+    </View>
   );
 }
 

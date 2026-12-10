@@ -58,6 +58,49 @@ const removeFolder = (folder: Directory) => {
   }
 };
 
+/** A file address compared as text: decoded, so `%20` and a space name one file. */
+const sameFileKey = (uri: string) => {
+  try {
+    return decodeURIComponent(uri);
+  } catch {
+    return uri;
+  }
+};
+
+/**
+ * Removes what `folder` holds but the files at `keep` (by `sameFileKey`),
+ * and each folder left empty; answers whether anything stayed.
+ */
+const removeAllBut = (folder: Directory, keep: ReadonlySet<string>): boolean => {
+  let kept = false;
+  let entries: ReadonlyArray<Directory | File>;
+  try {
+    entries = folder.exists ? folder.list() : [];
+  } catch {
+    return true;
+  }
+  for (const entry of entries) {
+    if (entry instanceof Directory) {
+      if (removeAllBut(entry, keep)) {
+        kept = true;
+      } else {
+        removeFolder(entry);
+      }
+      continue;
+    }
+    if (keep.has(sameFileKey(entry.uri))) {
+      kept = true;
+      continue;
+    }
+    try {
+      entry.delete();
+    } catch {
+      // Whatever is left goes with iOS's own cache cleanup.
+    }
+  }
+  return kept;
+};
+
 const readRange = async (uri: string, offset: number, length: number) => {
   const handle = new File(uri).open();
   try {
@@ -211,6 +254,18 @@ export const expoFilePlatform: FilePlatform = {
       for (const folder of pickerFolders) {
         removeFolder(new Directory(Paths.cache, folder));
       }
+      return Promise.resolve();
+    },
+    wipeDownloads: (keep) => {
+      if (keep.size === 0) {
+        removeFolder(downloadsRoot());
+        return Promise.resolve();
+      }
+      const keepKeys = new Set<string>();
+      for (const uri of keep) {
+        keepKeys.add(sameFileKey(uri));
+      }
+      removeAllBut(downloadsRoot(), keepKeys);
       return Promise.resolve();
     },
     exists: (uri) => {

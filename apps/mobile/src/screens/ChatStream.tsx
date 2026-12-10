@@ -22,6 +22,7 @@ export function ChatStream({
   connected,
   now,
   canReact,
+  showLinkPreviews,
   onLoadOlder,
   onLongPress,
   onOpenThread,
@@ -40,6 +41,7 @@ export function ChatStream({
   readonly connected: boolean;
   readonly now: number;
   readonly canReact: boolean;
+  readonly showLinkPreviews: boolean;
   readonly onLoadOlder: () => void;
   readonly onLongPress: (message: Message) => void;
   readonly onOpenThread?: (message: Message) => void;
@@ -108,7 +110,7 @@ export function ChatStream({
       ref={list}
       inverted
       data={newestFirst}
-      extraData={lit}
+      extraData={`${lit ?? ""}:${showLinkPreviews ? "1" : "0"}`}
       keyExtractor={(row) => row.key}
       onScrollToIndexFailed={({ index, averageItemLength }) => {
         // Rows far from the screen are not measured yet: jump near the row, then try again.
@@ -164,6 +166,7 @@ export function ChatStream({
                 names={namesOf(item.message)}
                 now={now}
                 canReact={canReact}
+                showLinkPreviews={showLinkPreviews}
                 onLongPress={onLongPress}
                 {...(onOpenThread === undefined ? {} : { onOpenThread })}
                 onToggleReaction={onToggleReaction}

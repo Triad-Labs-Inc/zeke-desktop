@@ -146,6 +146,14 @@ export const cacheMigrations: ReadonlyArray<string> = [
   ALTER TABLE offline_queue ADD COLUMN files TEXT NOT NULL DEFAULT '[]';
   DELETE FROM messages;
   `,
+  // A workspace's settings the phone acts on offline: link previews
+  // (1, 0, or NULL for the server's default) and how long its messages
+  // are kept (the server's `RetentionChoice` as text); NULL where the
+  // server did not say.
+  `
+  ALTER TABLE workspaces ADD COLUMN link_previews INTEGER;
+  ALTER TABLE workspaces ADD COLUMN message_retention TEXT;
+  `,
 ];
 
 export interface CachedWorkspace {
@@ -153,6 +161,10 @@ export interface CachedWorkspace {
   readonly name: string;
   readonly role: string;
   readonly iconVersion: number | null;
+  /** `1` on, `0` off, `null` when the server did not say. */
+  readonly linkPreviews?: 0 | 1 | null;
+  /** The server's retention choice as it names it, read back unchecked; `null` when it did not say. */
+  readonly messageRetention?: string | null;
 }
 
 export type ChannelKind = "channel" | "dm" | "group";
@@ -303,6 +315,15 @@ const accountTables = [
 ];
 
 /**
+ * The tables Clear local cache empties: what the server answers again on
+ * the next load (channels with their read state, people, messages). The
+ * workspaces list stays so the app opens offline; drafts, the queue of
+ * unsent messages, `kv_meta` and the phone's own `device_meta` (its
+ * installation id) are the phone's alone and stay.
+ */
+const refetchableTables = ["channels", "members", "messages"];
+
+/**
  * Opens the cache on `driver`: brings the schema up to date, then answers
  * the cache's operations. Writes run one at a time, each in a transaction.
  */
@@ -365,16 +386,21 @@ export const openCacheDb = async (driver: SqliteDriver) => {
     /** The account's workspaces in the server's order. */
     listWorkspaces: async (accountId: string): Promise<ReadonlyArray<CachedWorkspace>> => {
       const rows = await driver.all(
-        `SELECT workspace_id, name, role, icon_version FROM workspaces
-         WHERE account_id = ? ORDER BY position`,
+        `SELECT workspace_id, name, role, icon_version, link_previews, message_retention
+         FROM workspaces WHERE account_id = ? ORDER BY position`,
         [accountId],
       );
-      return rows.map((row) => ({
-        id: text(row, "workspace_id"),
-        name: text(row, "name"),
-        role: text(row, "role"),
-        iconVersion: integerOrNull(row, "icon_version"),
-      }));
+      return rows.map((row) => {
+        const linkPreviews = integerOrNull(row, "link_previews");
+        return {
+          id: text(row, "workspace_id"),
+          name: text(row, "name"),
+          role: text(row, "role"),
+          iconVersion: integerOrNull(row, "icon_version"),
+          linkPreviews: linkPreviews === null ? null : linkPreviews === 0 ? 0 : 1,
+          messageRetention: textOrNull(row, "message_retention"),
+        };
+      });
     },
 
     /** Replaces the account's workspaces with `workspaces`, in their order. */
@@ -383,8 +409,9 @@ export const openCacheDb = async (driver: SqliteDriver) => {
         await driver.run("DELETE FROM workspaces WHERE account_id = ?", [accountId]);
         for (const [position, workspace] of workspaces.entries()) {
           await driver.run(
-            `INSERT INTO workspaces (account_id, workspace_id, position, name, role, icon_version)
-             VALUES (?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO workspaces (account_id, workspace_id, position, name, role, icon_version,
+               link_previews, message_retention)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               accountId,
               workspace.id,
@@ -392,6 +419,8 @@ export const openCacheDb = async (driver: SqliteDriver) => {
               workspace.name,
               workspace.role,
               workspace.iconVersion,
+              workspace.linkPreviews ?? null,
+              workspace.messageRetention ?? null,
             ],
           );
         }
@@ -744,6 +773,38 @@ export const openCacheDb = async (driver: SqliteDriver) => {
         for (const table of accountTables) {
           await driver.run(`DELETE FROM ${table} WHERE account_id = ?`, [accountId]);
         }
+      }),
+
+    /** Clear local cache: drops what the server answers again, for every account (`refetchableTables`). */
+    clearRefetchable: () =>
+      transaction(async () => {
+        for (const table of refetchableTables) {
+          await driver.run(`DELETE FROM ${table}`);
+        }
+      }),
+
+    /**
+     * Drops what the account kept of one workspace it left: its channels,
+     * people, messages, drafts and the messages waiting to be sent there,
+     * which could never be sent now.
+     */
+    clearWorkspaceData: (accountId: string, workspaceId: string) =>
+      transaction(async () => {
+        for (const table of [...refetchableTables, "offline_queue"]) {
+          await driver.run(`DELETE FROM ${table} WHERE account_id = ? AND workspace_id = ?`, [
+            accountId,
+            workspaceId,
+          ]);
+        }
+        // Drafts are keyed by `draftKeyOf`, which starts with the account and
+        // workspace and a space; compared as text, never with LIKE, whose
+        // `_` and `%` an id could hold.
+        const prefix = draftKeyOf({ accountId, workspaceId, channelId: "", parentMessageId: null });
+        await driver.run(
+          `DELETE FROM drafts
+           WHERE account_id = ? AND substr(draft_key, 1, length(?)) = ?`,
+          [accountId, prefix, prefix],
+        );
       }),
 
     close: () => queue.then(() => driver.close()),

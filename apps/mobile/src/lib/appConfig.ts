@@ -24,6 +24,8 @@ export interface AppConfig {
   readonly serverOrigin: string;
   /** Why `serverUrl` was not used, for a development build's banner. */
   readonly serverProblem?: string;
+  /** The app's version (`version` in `app.config.ts`), for the You tab's diagnostics. */
+  readonly version?: string;
 }
 
 /**

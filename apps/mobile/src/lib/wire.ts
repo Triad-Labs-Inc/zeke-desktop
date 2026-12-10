@@ -52,7 +52,7 @@ import { uuidPattern } from "@zeke/shared/uuids";
  * (`CurrentUser.ts`, `Workspaces.ts`, `Invites.ts`, `Channels.ts`,
  * `Conversations.ts`, `Messages.ts`, `Threads.ts`, `WorkspaceMembers.ts`,
  * `Inbox.ts`, `NotificationSettings.ts`, `PushDevices.ts`, `Search.ts`, `MessageFiles.ts`,
- * `Slack.ts`), which the app
+ * `Slack.ts`, `WorkspaceStorage.ts`, `MessageRetentionRoutes.ts`), which the app
  * does not bundle: React Native screens stay free of Effect.
  * `test/wire.test.ts` checks these types against the Schemas' encoded
  * types, so a change on either side fails `pnpm typecheck`.
@@ -76,6 +76,14 @@ export interface Workspace {
   readonly id: string;
   readonly name: string;
   readonly role: WorkspaceRole;
+  /** "Show link previews". Missing (an older server, or a row cached before it was kept) reads as on. */
+  readonly linkPreviews?: boolean;
+  /**
+   * "Keep messages" for the workspace. Missing (an older server, a row
+   * cached before it was kept, or a choice this app does not know yet)
+   * reads as forever.
+   */
+  readonly messageRetention?: RetentionChoice;
   readonly iconVersion?: number | null;
 }
 
@@ -136,17 +144,19 @@ export const readWorkspace = (body: unknown): Workspace | undefined => {
   if (!isRecord(body) || body["_tag"] !== "Workspace") {
     return undefined;
   }
-  const { id, name, role, iconVersion } = body;
+  const { id, name, role, iconVersion, linkPreviews, messageRetention } = body;
   if (typeof id !== "string" || !uuidPattern.test(id) || typeof name !== "string") {
     return undefined;
   }
-  if (!isWorkspaceRole(role)) {
+  if (!isWorkspaceRole(role) || !isAbsentOr(linkPreviews, isBoolean)) {
     return undefined;
   }
-  if (iconVersion === undefined) {
-    return { _tag: "Workspace", id, name, role };
+  if (iconVersion !== undefined && iconVersion !== null && !isIntAtLeast(iconVersion, 1)) {
+    return undefined;
   }
-  if (iconVersion !== null && !(Number.isInteger(iconVersion) && Number(iconVersion) >= 1)) {
+  // A choice is a string; one this app does not know yet (a newer server's)
+  // reads as unknown, never as a failed workspace list.
+  if (messageRetention !== undefined && typeof messageRetention !== "string") {
     return undefined;
   }
   return {
@@ -154,7 +164,9 @@ export const readWorkspace = (body: unknown): Workspace | undefined => {
     id,
     name,
     role,
-    iconVersion: iconVersion === null ? null : Number(iconVersion),
+    ...(linkPreviews === undefined ? {} : { linkPreviews }),
+    ...(isRetentionChoice(messageRetention) ? { messageRetention } : {}),
+    ...(iconVersion === undefined ? {} : { iconVersion }),
   };
 };
 
@@ -817,7 +829,7 @@ const readPersonFields = (value: Record<string, unknown>) => {
     : undefined;
 };
 
-const readMember = (value: unknown): Member | undefined => {
+export const readMember = (value: unknown): Member | undefined => {
   if (!isRecord(value) || value["_tag"] !== "Member") {
     return undefined;
   }
@@ -3424,4 +3436,27 @@ export const readSlackChannelUnlinked = (body: unknown): SlackChannelUnlinked | 
     channelId,
     ...(channel.present ? { channel: channel.value } : {}),
   };
+};
+
+/*
+ * Workspace settings (`WorkspaceStorage.ts`): how much of its file
+ * storage the workspace's files hold, for its owners and admins.
+ */
+
+export interface WorkspaceStorage {
+  readonly _tag: "WorkspaceStorage";
+  readonly usedBytes: number;
+  readonly limitBytes: number;
+  /** Its owners, admins and members: guests add nothing to the pool. */
+  readonly members: number;
+}
+
+export const readWorkspaceStorage = (body: unknown): WorkspaceStorage | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "WorkspaceStorage") {
+    return undefined;
+  }
+  const { usedBytes, limitBytes, members } = body;
+  return isIntAtLeast(usedBytes, 0) && isIntAtLeast(limitBytes, 1) && isIntAtLeast(members, 0)
+    ? { _tag: "WorkspaceStorage", usedBytes, limitBytes, members }
+    : undefined;
 };

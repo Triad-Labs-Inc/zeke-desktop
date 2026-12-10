@@ -62,6 +62,12 @@ export interface FileTransferPlatform {
   readonly remove: (uri: string) => Promise<void>;
   /** Removes every download, and the pickers' copies; never rejects. */
   readonly wipe: () => Promise<void>;
+  /**
+   * Removes every download but the files at `keep`, and never the pickers'
+   * copies (an upload in progress or waiting to be retried reads them);
+   * never rejects.
+   */
+  readonly wipeDownloads: (keep: ReadonlySet<string>) => Promise<void>;
   /** Whether a downloaded file is still on the phone: iOS may empty the cache. */
   readonly exists: (uri: string) => boolean;
   /** A downloaded file's size in bytes, 0 when it cannot be read. */
@@ -319,6 +325,43 @@ export const createFileAccess = (services: FileAccessServices) => {
     };
   };
 
+  /** Forgets every read and wipes the downloads folder; every download starts after the wipe. */
+  const wipeAll = () => {
+    generation += 1;
+    reads.clear();
+    verdicts.clear();
+    // The wipe removes every download: what is still held is let go with it.
+    stored.clear();
+    storedBytes = 0;
+    keysByUri.clear();
+    holds.clear();
+    for (const controller of controllers) {
+      controller.abort();
+    }
+    controllers.clear();
+    wiping = wiping.then(() => platform.wipe()).catch(() => undefined);
+    return wiping;
+  };
+
+  /**
+   * Forgets every read whose file no one holds and removes the downloads
+   * but the held ones, which stay read so a screen showing one keeps it.
+   * Nothing changes binding: a read on its way still lands, and a download
+   * asked for after this starts after the removal.
+   */
+  const clearUnheld = () => {
+    for (const [key, entry] of stored) {
+      if ((holds.get(entry.uri) ?? 0) === 0) {
+        forgetKey(key);
+        keysByUri.delete(entry.uri);
+      }
+    }
+    wiping = wiping
+      .then(() => platform.wipeDownloads(new Set(holds.keys())))
+      .catch(() => undefined);
+    return wiping;
+  };
+
   const participant: WorkspaceParticipant = {
     bind: (next) => {
       if (sameBinding(binding, next)) {
@@ -333,20 +376,8 @@ export const createFileAccess = (services: FileAccessServices) => {
         binding = next;
         return;
       }
-      generation += 1;
       binding = next;
-      reads.clear();
-      verdicts.clear();
-      // The wipe removes every download: what is still held is let go with it.
-      stored.clear();
-      storedBytes = 0;
-      keysByUri.clear();
-      holds.clear();
-      for (const controller of controllers) {
-        controller.abort();
-      }
-      controllers.clear();
-      wiping = wiping.then(() => platform.wipe());
+      void wipeAll();
     },
     heard: () => undefined,
     liveStatus: () => undefined,
@@ -354,6 +385,13 @@ export const createFileAccess = (services: FileAccessServices) => {
 
   return {
     ...participant,
+
+    /**
+     * Clear local cache: forgets the reads no one holds and removes their
+     * downloads; held files and the pickers' copies stay. Resolves once
+     * the removal is done.
+     */
+    clearDownloads: (): Promise<void> => clearUnheld(),
 
     /**
      * A picture of `file` for `use`, kept on the phone: a tile's preview,

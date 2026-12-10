@@ -438,14 +438,19 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     await refreshSequences();
   };
 
+  /** Grows with every members list asked for or written here, so an older answer never paints over a newer one. */
+  let membersVersion = 0;
+
   const loadMembers = async () => {
     const started = generation;
     const bound = binding;
     if (bound === null) {
       return;
     }
+    membersVersion += 1;
+    const serial = membersVersion;
     const result = await api.listMembers(bound.token, bound.workspaceId);
-    if (current(started) === null) {
+    if (current(started) === null || serial !== membersVersion) {
       return;
     }
     if (!result.ok) {
@@ -1108,6 +1113,32 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       if (!known) {
         void refreshSequences();
       }
+    },
+
+    /**
+     * Shows the people a member write answered (a role or end date changed,
+     * someone removed), then loads them again: a list asked for before the
+     * write is dropped, so it never brings back what the write changed.
+     */
+    putMembers: (members: ReadonlyArray<Member>) => {
+      const started = generation;
+      membersVersion += 1;
+      update({ members });
+      void saveMembers(started, members);
+      void refreshMembers();
+    },
+
+    /** Shows one member as a write answered them, as {@link putMembers} does for a whole list. */
+    putMember: (member: Member) => {
+      const known = snapshot.members.some(({ userId }) => userId === member.userId);
+      const started = generation;
+      membersVersion += 1;
+      const members = known
+        ? snapshot.members.map((item) => (item.userId === member.userId ? member : item))
+        : snapshot.members;
+      update({ members });
+      void saveMembers(started, members);
+      void refreshMembers();
     },
 
     /** The people the person may start a conversation with. */

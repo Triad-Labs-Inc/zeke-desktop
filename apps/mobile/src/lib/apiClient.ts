@@ -1,5 +1,6 @@
 import { desktopCodeExchangePath, signOutPath } from "@zeke/shared/desktopSignIn";
 import type { InboxFilter } from "@zeke/shared/inboxFilters";
+import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
 import { type RefusalTag, refusalStatuses } from "@zeke/shared/refusalStatuses";
 import type { SearchFileType, SearchSort, SearchTab } from "@zeke/shared/searchQuery";
@@ -39,6 +40,7 @@ import {
   type InvitePreview,
   type InviteResent,
   type GrantableRole,
+  type Member,
   type MemberList,
   type MessageAnswer,
   type MessageChanges,
@@ -78,6 +80,7 @@ import {
   readInviteList,
   readInvitePreview,
   readInviteResent,
+  readMember,
   readMemberList,
   readMessageAnswer,
   readMessageChanges,
@@ -103,6 +106,7 @@ import {
   readThreadReadPosition,
   readWorkspace,
   readWorkspaceList,
+  readWorkspaceStorage,
   type SearchCursor,
   type SearchResults,
   type SlackChannelLinked,
@@ -120,6 +124,7 @@ import {
   type UnsentUploadsRemoved,
   type Workspace,
   type WorkspaceList,
+  type WorkspaceStorage,
 } from "./wire.ts";
 
 /**
@@ -206,8 +211,25 @@ export const apiPaths = {
   /** `channelFavoritePath` in `Channels.ts`. */
   channelFavorite: (workspaceId: string, channelId: string) =>
     `${channelPath(workspaceId, channelId)}/favorite`,
+  /** `workspacePath` in `Workspaces.ts`: `PATCH` renames the workspace. */
+  workspace: workspacePath,
+  /** `workspaceLinkPreviewsPath` in `Workspaces.ts`. */
+  workspaceLinkPreviews: (workspaceId: string) => `${workspacePath(workspaceId)}/link-previews`,
+  /** `workspaceStoragePath` in `WorkspaceStorage.ts`. */
+  workspaceStorage: (workspaceId: string) => `${workspacePath(workspaceId)}/storage`,
+  /** `workspaceMessageRetentionPath` in `MessageRetentionRoutes.ts`. */
+  workspaceMessageRetention: (workspaceId: string) =>
+    `${workspacePath(workspaceId)}/message-retention`,
+  /** `channelMessageRetentionPath` in `MessageRetentionRoutes.ts`. */
+  channelMessageRetention: (workspaceId: string, channelId: string) =>
+    `${channelPath(workspaceId, channelId)}/message-retention`,
   /** `workspaceMembersPath` in `WorkspaceMembers.ts`. */
   members: (workspaceId: string) => `${workspacePath(workspaceId)}/members`,
+  /** `workspaceMemberPath` in `WorkspaceMembers.ts`: `PATCH` changes one, `DELETE` removes them. */
+  member: (workspaceId: string, userId: string) =>
+    `${workspacePath(workspaceId)}/members/${encodeURIComponent(userId)}`,
+  /** `leaveWorkspacePath` in `WorkspaceMembers.ts`. */
+  leaveWorkspace: (workspaceId: string) => `${workspacePath(workspaceId)}/leave`,
   /** `conversationCandidatesPath` in `Conversations.ts`. */
   conversationCandidates: (workspaceId: string) =>
     `${workspacePath(workspaceId)}/conversation-candidates`,
@@ -654,6 +676,21 @@ const workspaceRefusals: ReadonlyArray<RefusalTag> = [
 ];
 
 /**
+ * The refusals of a route about one workspace itself (its name, settings,
+ * storage, or leaving it): also a workspace the person is no longer in.
+ */
+const workspaceSettingsRefusals: ReadonlyArray<RefusalTag> = [
+  ...workspaceRefusals,
+  "WorkspaceNotFound",
+];
+
+/** A change to one member: also a person no longer in the workspace. */
+const memberWriteRefusals: ReadonlyArray<RefusalTag> = [
+  ...workspaceSettingsRefusals,
+  "MemberNotFound",
+];
+
+/**
  * The refusals of a route about one workspace's channels, people or live
  * room: also a workspace the person is no longer in, a channel they can no
  * longer see, and a person no longer in the workspace.
@@ -1010,6 +1047,148 @@ export const createApiClient = (options: ApiClientOptions) => {
      */
     acceptInvite: (token: string, code: string): Promise<ApiResult<AcceptedInvite>> =>
       callWithInviteCode(apiPaths.acceptInvite, code, token, readAcceptedInvite),
+
+    /** Renames the workspace (the owner alone); answers it with its new name. */
+    renameWorkspace: (
+      token: string,
+      workspaceId: string,
+      name: string,
+    ): Promise<ApiResult<Workspace>> =>
+      call(
+        {
+          method: "PATCH",
+          path: apiPaths.workspace(workspaceId),
+          token,
+          body: JSON.stringify({ name }),
+        },
+        workspaceSettingsRefusals,
+        readWorkspace,
+      ),
+
+    /** Turns "Show link previews" on or off for everyone (owners and admins); answers the workspace. */
+    setWorkspaceLinkPreviews: (
+      token: string,
+      workspaceId: string,
+      on: boolean,
+    ): Promise<ApiResult<Workspace>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.workspaceLinkPreviews(workspaceId),
+          token,
+          body: JSON.stringify({ on }),
+        },
+        workspaceSettingsRefusals,
+        readWorkspace,
+      ),
+
+    /** How much of the workspace's file storage its files hold (owners and admins). */
+    getWorkspaceStorage: (
+      token: string,
+      workspaceId: string,
+      request: { readonly signal?: AbortSignal } = {},
+    ): Promise<ApiResult<WorkspaceStorage>> =>
+      call(
+        {
+          method: "GET",
+          path: apiPaths.workspaceStorage(workspaceId),
+          token,
+          ...(request.signal === undefined ? {} : { signal: request.signal }),
+        },
+        workspaceSettingsRefusals,
+        readWorkspaceStorage,
+      ),
+
+    /** Sets how long the workspace keeps messages (owners and admins); answers the workspace. */
+    setWorkspaceRetention: (
+      token: string,
+      workspaceId: string,
+      keep: RetentionChoice,
+    ): Promise<ApiResult<Workspace>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.workspaceMessageRetention(workspaceId),
+          token,
+          body: JSON.stringify({ keep }),
+        },
+        workspaceSettingsRefusals,
+        readWorkspace,
+      ),
+
+    /** Sets a channel's own "Keep messages", or `null` to follow the workspace; answers the channel. */
+    setChannelRetention: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+      keep: RetentionChoice | null,
+    ): Promise<ApiResult<Channel>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.channelMessageRetention(workspaceId, channelId),
+          token,
+          body: JSON.stringify({ keep }),
+        },
+        workspaceItemRefusals,
+        readChannel,
+      ),
+
+    /** Gives someone another role; answers them as changed. A guest who changes role loses their end date. */
+    changeMemberRole: (
+      token: string,
+      workspaceId: string,
+      userId: string,
+      role: GrantableRole,
+    ): Promise<ApiResult<Member>> =>
+      call(
+        {
+          method: "PATCH",
+          path: apiPaths.member(workspaceId, userId),
+          token,
+          body: JSON.stringify({ role }),
+        },
+        memberWriteRefusals,
+        readMember,
+      ),
+
+    /** Sets a guest's end date (ISO 8601, in the future), or clears it with `null`. */
+    setGuestAccessEndsAt: (
+      token: string,
+      workspaceId: string,
+      userId: string,
+      accessEndsAt: string | null,
+    ): Promise<ApiResult<Member>> =>
+      call(
+        {
+          method: "PATCH",
+          path: apiPaths.member(workspaceId, userId),
+          token,
+          body: JSON.stringify({ accessEndsAt }),
+        },
+        memberWriteRefusals,
+        readMember,
+      ),
+
+    /** Removes someone from the workspace; answers its people without them. */
+    removeMember: (
+      token: string,
+      workspaceId: string,
+      userId: string,
+    ): Promise<ApiResult<MemberList>> =>
+      call(
+        { method: "DELETE", path: apiPaths.member(workspaceId, userId), token },
+        memberWriteRefusals,
+        readMemberList,
+      ),
+
+    /** The signed-in person leaves the workspace (never its owner); answers their workspaces without it. */
+    leaveWorkspace: (token: string, workspaceId: string): Promise<ApiResult<WorkspaceList>> =>
+      call(
+        { method: "POST", path: apiPaths.leaveWorkspace(workspaceId), token },
+        workspaceSettingsRefusals,
+        readWorkspaceList,
+      ),
 
     /** The person's channels and the conversations of their lists. */
     listChannels: (token: string, workspaceId: string): Promise<ApiResult<ChannelList>> =>

@@ -170,7 +170,23 @@ import {
   workspaceSlackLinksPath,
   workspaceSlackPath,
   workspaceSlackRefreshPath,
+  ChangeMemberRequest,
+  channelMessageRetentionPath,
+  leaveWorkspacePath,
+  Member as SharedMember,
+  RenameWorkspaceRequest,
+  SetChannelMessageRetentionRequest,
+  SetWorkspaceLinkPreviewsRequest,
+  SetWorkspaceMessageRetentionRequest,
+  workspaceLinkPreviewsPath,
+  workspaceMemberPath,
+  workspaceMessageRetentionPath,
+  workspacePath,
+  WorkspaceStorage as SharedWorkspaceStorage,
+  workspaceStoragePath,
 } from "@zeke/shared";
+import { refusalStatuses } from "@zeke/shared/refusalStatuses";
+import { retentionChoices } from "@zeke/shared/messageRetention";
 import { isReactionEmoji } from "@zeke/shared/reactionEmoji";
 import { Option, Schema } from "effect";
 import { describe, expect, expectTypeOf, it } from "vitest";
@@ -318,12 +334,16 @@ import {
   type SlackHistory,
   type SlackLinkChoices,
   type SlackSharedInvite,
+  type Member,
+  readMember,
+  readWorkspaceStorage,
+  type WorkspaceStorage,
 } from "../src/lib/wire.ts";
 import { fileTypeBlockedSentence } from "../src/lib/failureCopy.ts";
 import { maxKeptUploads } from "../src/state/uploadController.ts";
 import { workspaceNameProblem } from "../src/lib/workspaceName.ts";
 import { messageBody, uuidOf } from "./chatSamples.ts";
-import { acmeWorkspace, fakeFetch, json, noWait } from "./fakes.ts";
+import { acmeWorkspace, designWorkspace, fakeFetch, json, noWait } from "./fakes.ts";
 import { generalChannel, groupConversation, slackDm } from "./shellSamples.ts";
 import { searchPlanOf } from "../src/lib/searchModel.ts";
 import { parseSearchQuery } from "@zeke/shared/searchQuery";
@@ -359,7 +379,12 @@ describe("wire contracts", () => {
       messageRetention: "forever",
       iconVersion: 2,
     });
-    expect(readWorkspace(workspace)).toEqual({ ...acmeWorkspace, iconVersion: 2 });
+    expect(readWorkspace(workspace)).toEqual({
+      ...acmeWorkspace,
+      linkPreviews: false,
+      messageRetention: "forever",
+      iconVersion: 2,
+    });
     const list = Schema.encodeSync(SharedWorkspaceList)({
       _tag: "WorkspaceList",
       workspaces: [acmeWorkspace],
@@ -3130,5 +3155,294 @@ describe("Zeke Sync wire contracts", () => {
     expect(
       readChannel({ ...generalChannel, slack: { channelName: "general", botPosts: "yes" } }),
     ).toBeUndefined();
+  });
+});
+
+/** A client whose every request is recorded and answered 500. */
+const recordingClient = () => {
+  const sent: Array<{
+    method: string;
+    path: string;
+    body: unknown;
+    headers: Record<string, string>;
+  }> = [];
+  const { fetch } = fakeFetch((request) => {
+    sent.push({
+      method: request.method,
+      path: request.url.slice("https://work.zeke.so".length),
+      body: request.body === undefined ? undefined : JSON.parse(request.body),
+      headers: request.headers,
+    });
+    return json(500, {});
+  });
+  const api = createApiClient({
+    serverOrigin: "https://work.zeke.so",
+    scheme: "zeke-mobile",
+    fetch,
+    getRetries: 0,
+  });
+  return { api, sent };
+};
+
+/** A client every request of which `status` and `body` answer. */
+const answeringClient = (status: number, body: unknown) => {
+  const { fetch } = fakeFetch(() => json(status, body));
+  return createApiClient({
+    serverOrigin: "https://work.zeke.so",
+    scheme: "zeke-mobile",
+    fetch,
+    getRetries: 0,
+  });
+};
+
+describe("workspace settings and member wire contracts", () => {
+  const workspaceId = acmeWorkspace.id;
+  const channelId = generalChannel.id;
+  const userId = "graceUser03";
+
+  const grace: Member = {
+    _tag: "Member",
+    userId,
+    name: "Grace",
+    email: "grace@globex.example",
+    image: null,
+    role: "guest",
+    accessEndsAt: "2027-01-31T23:59:59.999Z",
+    joinedAt: "2026-11-01T09:00:00.000Z",
+  };
+
+  const storage: WorkspaceStorage = {
+    _tag: "WorkspaceStorage",
+    usedBytes: 38_200_000_000,
+    limitBytes: 400_000_000_000,
+    members: 8,
+  };
+
+  it("has types every server answer fits, both ways", () => {
+    expectTypeOf<typeof SharedWorkspace.Encoded>().toExtend<Workspace>();
+    expectTypeOf<Workspace>().toExtend<typeof SharedWorkspace.Encoded>();
+    expectTypeOf<typeof SharedWorkspaceStorage.Encoded>().toExtend<WorkspaceStorage>();
+    expectTypeOf<WorkspaceStorage>().toExtend<typeof SharedWorkspaceStorage.Encoded>();
+    expectTypeOf<typeof SharedMember.Encoded>().toExtend<Member>();
+    expectTypeOf<Member>().toExtend<typeof SharedMember.Encoded>();
+    expectTypeOf<NonNullable<Workspace["messageRetention"]>>().toEqualTypeOf<
+      (typeof retentionChoices)[number]
+    >();
+  });
+
+  it("calls the shared paths, every id in its own encoded segment", () => {
+    for (const [workspace, channel, person] of [
+      [workspaceId, channelId, userId],
+      ["w/1?x", "c#2 3", "u%4/5"],
+    ] as const) {
+      expect(apiPaths.workspace(workspace)).toBe(workspacePath(workspace));
+      expect(apiPaths.workspaceLinkPreviews(workspace)).toBe(workspaceLinkPreviewsPath(workspace));
+      expect(apiPaths.workspaceStorage(workspace)).toBe(workspaceStoragePath(workspace));
+      expect(apiPaths.workspaceMessageRetention(workspace)).toBe(
+        workspaceMessageRetentionPath(workspace),
+      );
+      expect(apiPaths.channelMessageRetention(workspace, channel)).toBe(
+        channelMessageRetentionPath(workspace, channel),
+      );
+      expect(apiPaths.member(workspace, person)).toBe(workspaceMemberPath(workspace, person));
+      expect(apiPaths.leaveWorkspace(workspace)).toBe(leaveWorkspacePath(workspace));
+    }
+  });
+
+  it("sends each write with the route's method and a body the shared request Schemas accept", async () => {
+    const { api, sent } = recordingClient();
+    await api.renameWorkspace("t", workspaceId, "Acme Labs");
+    await api.setWorkspaceLinkPreviews("t", workspaceId, false);
+    await api.setWorkspaceRetention("t", workspaceId, "90d");
+    await api.setChannelRetention("t", workspaceId, channelId, "30d");
+    await api.setChannelRetention("t", workspaceId, channelId, null);
+    await api.changeMemberRole("t", workspaceId, userId, "member");
+    await api.setGuestAccessEndsAt("t", workspaceId, userId, "2027-01-31T23:59:59.999Z");
+    await api.setGuestAccessEndsAt("t", workspaceId, userId, null);
+    const schemas = [
+      RenameWorkspaceRequest,
+      SetWorkspaceLinkPreviewsRequest,
+      SetWorkspaceMessageRetentionRequest,
+      SetChannelMessageRetentionRequest,
+      SetChannelMessageRetentionRequest,
+      ChangeMemberRequest,
+      ChangeMemberRequest,
+      ChangeMemberRequest,
+    ] as const;
+    expect(sent).toHaveLength(schemas.length);
+    for (const [index, schema] of schemas.entries()) {
+      expect({ index, accepted: sharedDecodes(schema, sent[index]?.body) }).toEqual({
+        index,
+        accepted: true,
+      });
+    }
+    expect(sent.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `PATCH ${workspacePath(workspaceId)}`,
+      `PUT ${workspaceLinkPreviewsPath(workspaceId)}`,
+      `PUT ${workspaceMessageRetentionPath(workspaceId)}`,
+      `PUT ${channelMessageRetentionPath(workspaceId, channelId)}`,
+      `PUT ${channelMessageRetentionPath(workspaceId, channelId)}`,
+      `PATCH ${workspaceMemberPath(workspaceId, userId)}`,
+      `PATCH ${workspaceMemberPath(workspaceId, userId)}`,
+      `PATCH ${workspaceMemberPath(workspaceId, userId)}`,
+    ]);
+    // Exactly one change per member write: the server refuses a role and a date together.
+    expect(sent.slice(5).map(({ body }) => body)).toEqual([
+      { role: "member" },
+      { accessEndsAt: "2027-01-31T23:59:59.999Z" },
+      { accessEndsAt: null },
+    ]);
+    expect(sent[4]?.body).toEqual({ keep: null });
+    expect(sharedDecodes(ChangeMemberRequest, { role: "member", accessEndsAt: null })).toBe(false);
+  });
+
+  it("sends the reads and the writes without a body to their routes", async () => {
+    const { api, sent } = recordingClient();
+    await api.getWorkspaceStorage("t", workspaceId);
+    await api.removeMember("t", workspaceId, userId);
+    await api.leaveWorkspace("t", workspaceId);
+    expect(sent.map(({ method, path, body }) => [`${method} ${path}`, body])).toEqual([
+      [`GET ${workspaceStoragePath(workspaceId)}`, undefined],
+      [`DELETE ${workspaceMemberPath(workspaceId, userId)}`, undefined],
+      [`POST ${leaveWorkspacePath(workspaceId)}`, undefined],
+    ]);
+    expect(sent.map(({ headers }) => headers["authorization"])).toEqual([
+      "Bearer t",
+      "Bearer t",
+      "Bearer t",
+    ]);
+    // The server's CSRF rule, even for a write without a body.
+    expect(sent.map(({ headers }) => headers["content-type"])).toEqual([
+      undefined,
+      "application/json",
+      "application/json",
+    ]);
+  });
+
+  it("reads every answer the server writes, as the shared Schemas decode it, and again from the cache", () => {
+    expect(sharedDecodes(SharedWorkspaceStorage, storage)).toBe(true);
+    expect(readWorkspaceStorage(storage)).toEqual(storage);
+    const empty = { ...storage, usedBytes: 0, members: 0 };
+    expect(sharedDecodes(SharedWorkspaceStorage, empty)).toBe(true);
+    expect(readWorkspaceStorage(empty)).toEqual(empty);
+
+    expect(sharedDecodes(SharedMember, grace)).toBe(true);
+    expect(readMember(grace)).toEqual(grace);
+    const member = { ...grace, role: "member", accessEndsAt: null };
+    expect(sharedDecodes(SharedMember, member)).toBe(true);
+    expect(readMember(member)).toEqual(member);
+
+    for (const keep of retentionChoices) {
+      const workspace = { ...acmeWorkspace, linkPreviews: true, messageRetention: keep };
+      expect(sharedDecodes(SharedWorkspace, workspace)).toBe(true);
+      expect(readWorkspace(workspace)).toEqual(workspace);
+      expect(readWorkspace(JSON.parse(JSON.stringify(workspace)))).toEqual(workspace);
+    }
+    // A channel's own retention, as `setChannelRetention` answers it.
+    const retained = { ...generalChannel, messageRetention: { own: "30d", keep: "30d" } };
+    expect(readChannel(retained)).toEqual(retained);
+  });
+
+  it("still reads a workspace from an older server or cached before these fields, and a newer server's retention", () => {
+    expect(readWorkspace({ ...acmeWorkspace })).toEqual(acmeWorkspace);
+    expect(readWorkspace({ ...acmeWorkspace, iconVersion: null })).toEqual({
+      ...acmeWorkspace,
+      iconVersion: null,
+    });
+    // A choice added later: the app drops it and reads the workspace, rather than failing every list.
+    expect(
+      readWorkspace({ ...acmeWorkspace, messageRetention: "5y", linkPreviews: false }),
+    ).toEqual({ ...acmeWorkspace, linkPreviews: false });
+    expect(
+      readWorkspaceList({
+        _tag: "WorkspaceList",
+        workspaces: [{ ...acmeWorkspace, messageRetention: "3d" }, designWorkspace],
+      })?.workspaces,
+    ).toEqual([acmeWorkspace, designWorkspace]);
+  });
+
+  it("refuses what the shared Schemas refuse", () => {
+    const answers: ReadonlyArray<
+      readonly [Schema.Decoder<unknown>, (body: unknown) => unknown, unknown]
+    > = [
+      [SharedWorkspace, readWorkspace, { ...acmeWorkspace, linkPreviews: "yes" }],
+      [SharedWorkspace, readWorkspace, { ...acmeWorkspace, linkPreviews: null }],
+      [SharedWorkspace, readWorkspace, { ...acmeWorkspace, messageRetention: 90 }],
+      [SharedWorkspace, readWorkspace, { ...acmeWorkspace, messageRetention: null }],
+      [SharedWorkspaceStorage, readWorkspaceStorage, { ...storage, usedBytes: -1 }],
+      [SharedWorkspaceStorage, readWorkspaceStorage, { ...storage, limitBytes: 0 }],
+      [SharedWorkspaceStorage, readWorkspaceStorage, { ...storage, members: 1.5 }],
+      [SharedWorkspaceStorage, readWorkspaceStorage, { ...storage, usedBytes: "1" }],
+      [SharedWorkspaceStorage, readWorkspaceStorage, { ...storage, _tag: "Workspace" }],
+      [SharedWorkspaceStorage, readWorkspaceStorage, null],
+      [SharedMember, readMember, { ...grace, role: "superuser" }],
+      [SharedMember, readMember, { ...grace, accessEndsAt: "soon" }],
+      [SharedMember, readMember, { ...grace, joinedAt: null }],
+      [SharedMember, readMember, { ...grace, image: 3 }],
+      [SharedMember, readMember, { ...grace, _tag: "ConversationCandidate" }],
+    ];
+    for (const [schema, read, sample] of answers) {
+      expect({ sample, shared: sharedDecodes(schema, sample), app: read(sample) }).toEqual({
+        sample,
+        shared: false,
+        app: undefined,
+      });
+    }
+  });
+
+  it("counts a refusal only with the tag and status the route can answer", async () => {
+    const refusal = (tag: keyof typeof refusalStatuses) =>
+      answeringClient(refusalStatuses[tag], { _tag: tag, message: "Not for your role." });
+    expect(
+      await refusal("WorkspaceActionNotAllowed").getWorkspaceStorage("t", workspaceId),
+    ).toEqual({
+      ok: false,
+      error: {
+        kind: "refused",
+        tag: "WorkspaceActionNotAllowed",
+        status: 403,
+        message: "Not for your role.",
+      },
+    });
+    expect(await refusal("WorkspaceNotFound").leaveWorkspace("t", workspaceId)).toEqual({
+      ok: false,
+      error: { kind: "refused", tag: "WorkspaceNotFound", status: 404 },
+    });
+    expect(await refusal("MemberNotFound").removeMember("t", workspaceId, userId)).toEqual({
+      ok: false,
+      error: { kind: "refused", tag: "MemberNotFound", status: 404 },
+    });
+    expect(
+      await refusal("InvalidWorkspaceRequest").setGuestAccessEndsAt("t", workspaceId, userId, null),
+    ).toEqual({
+      ok: false,
+      error: { kind: "refused", tag: "InvalidWorkspaceRequest", status: 400 },
+    });
+    expect(
+      await refusal("ChannelNotFound").setChannelRetention("t", workspaceId, channelId, "7d"),
+    ).toEqual({ ok: false, error: { kind: "refused", tag: "ChannelNotFound", status: 404 } });
+    // A member route never answers a channel refusal: one is a proxy's page, not ours.
+    expect(
+      await refusal("ChannelNotFound").changeMemberRole("t", workspaceId, userId, "admin"),
+    ).toEqual({ ok: false, error: { kind: "server", status: 404 } });
+    // The right tag at the wrong status is not ours either.
+    expect(
+      await answeringClient(404, { _tag: "WorkspaceActionNotAllowed" }).renameWorkspace(
+        "t",
+        workspaceId,
+        "A",
+      ),
+    ).toEqual({ ok: false, error: { kind: "server", status: 404 } });
+    expect(await answeringClient(401, {}).setWorkspaceRetention("t", workspaceId, "7d")).toEqual({
+      ok: false,
+      error: { kind: "unauthorized" },
+    });
+    expect(
+      await answeringClient(200, { _tag: "Workspace" }).setWorkspaceLinkPreviews(
+        "t",
+        workspaceId,
+        true,
+      ),
+    ).toEqual({ ok: false, error: { kind: "invalid_response" } });
   });
 });

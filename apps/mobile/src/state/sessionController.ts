@@ -1,8 +1,10 @@
+import { isRetentionChoice } from "@zeke/shared/messageRetention";
 import type { ApiClient } from "../lib/apiClient.ts";
 import type { AppConfig } from "../lib/appConfig.ts";
 import type { AccountProfile, AuthStore } from "../lib/authStore.ts";
 import { type CacheDb, deviceMetaKeys, metaKeys } from "../lib/cacheDb.ts";
 import { readAppLink } from "../lib/deepLinks.ts";
+import { diagnosticsRowsOf } from "../lib/diagnostics.ts";
 import { codeCheckSentence, failureSentence } from "../lib/failureCopy.ts";
 import type { LiveServices } from "../lib/liveRoom.ts";
 import type { CryptoProvider } from "../lib/pkce.ts";
@@ -20,7 +22,12 @@ import {
   startPendingSignIn,
 } from "../lib/signIn.ts";
 import type { SignInCodeContents } from "../lib/signInCode.ts";
-import { isWorkspaceRole, type InvitePreview, type Workspace } from "../lib/wire.ts";
+import {
+  isWorkspaceRole,
+  type InvitePreview,
+  type Workspace,
+  type WorkspaceList,
+} from "../lib/wire.ts";
 import { workspaceNameProblem } from "../lib/workspaceName.ts";
 import type { ThemePreference } from "../theme/tokens.ts";
 import {
@@ -41,7 +48,12 @@ import { createPushController, noPushPlatform, type PushPlatform } from "./pushC
 import { createSendQueue } from "./sendQueue.ts";
 import { createSlackController } from "./slackController.ts";
 import { createUploadController, type UploadPlatform } from "./uploadController.ts";
-import { createWorkspaceController, type WorkspaceBinding } from "./workspaceController.ts";
+import {
+  type ActionResult,
+  createWorkspaceController,
+  type WorkspaceBinding,
+} from "./workspaceController.ts";
+import type { WorkspaceSettingsServices } from "./workspaceSettingsController.ts";
 
 /**
  * The app's session: who is signed in, their workspaces, the one they are
@@ -95,6 +107,7 @@ export const noFilePlatform: FilePlatform = {
     readHead: () => Promise.reject(new Error("No files on this device.")),
     remove: () => Promise.resolve(),
     wipe: () => Promise.resolve(),
+    wipeDownloads: () => Promise.resolve(),
     exists: () => false,
     size: () => 0,
   },
@@ -364,6 +377,79 @@ export const createSessionController = (services: SessionServices) => {
     onSessionEnded: chat.onSessionEnded,
   };
 
+  /**
+   * A workspace a settings write answered: it replaces the session's entry
+   * while the account is still the one it was saved for. A list of
+   * workspaces already on its way started before the write, so it is asked
+   * for again rather than shown.
+   */
+  const savedWorkspace = (bound: WorkspaceBinding, saved: Workspace) => {
+    const account = snapshot.account;
+    const listed = snapshot.workspaces;
+    if (account === null || account.id !== bound.accountId || listed.status !== "loaded") {
+      return;
+    }
+    if (!listed.workspaces.some(({ id }) => id === saved.id)) {
+      return;
+    }
+    workspaceListVersion += 1;
+    const workspaces = listed.workspaces.map((item) => (item.id === saved.id ? saved : item));
+    update({ workspaces: { ...listed, workspaces } });
+    void saveWorkspaces(account.id, workspaces);
+  };
+
+  /**
+   * The person left `bound`'s workspace: the workspaces the server answered
+   * replace the list, the router moves on (into the only one left, the
+   * picker, or creating one), and the phone forgets what it kept of it,
+   * the messages waiting to be sent there included.
+   */
+  const leftWorkspace = async (bound: WorkspaceBinding, remaining: WorkspaceList) => {
+    const account = snapshot.account;
+    if (account === null || account.id !== bound.accountId) {
+      return;
+    }
+    workspaceListVersion += 1;
+    const left = bound.workspaceId;
+    const workspaces = remaining.workspaces.filter(({ id }) => id !== left);
+    update({
+      workspaces: { status: "loaded", workspaces, problem: null },
+      enteredWorkspaceId: snapshot.enteredWorkspaceId === left ? null : snapshot.enteredWorkspaceId,
+    });
+    await saveWorkspaces(account.id, workspaces);
+    const opened = cache;
+    if (opened === null) {
+      return;
+    }
+    const last = await opened.getMeta(account.id, metaKeys.lastWorkspaceId).catch(() => undefined);
+    if (last === left) {
+      await opened.deleteMeta(account.id, metaKeys.lastWorkspaceId).catch(() => undefined);
+    }
+    await opened.clearWorkspaceData(account.id, left).catch(() => undefined);
+  };
+
+  /** What Workspace settings are made with: the management services and the session's entry. */
+  const settings: WorkspaceSettingsServices = {
+    ...management,
+    currentWorkspace: () => {
+      const bound = workspaceBinding();
+      return bound === null || snapshot.workspaces.status !== "loaded"
+        ? null
+        : (snapshot.workspaces.workspaces.find(({ id }) => id === bound.workspaceId) ?? null);
+    },
+    savedWorkspace,
+    leftWorkspace,
+    workspacesChanged: () => {
+      void refreshWorkspaces();
+    },
+    unsentCount: async (bound) => {
+      const queued = (await cache?.listQueuedMessages(bound.accountId)) ?? [];
+      return queued.filter(({ workspaceId }) => workspaceId === bound.workspaceId).length;
+    },
+  };
+
+  let clearingCache = false;
+
   /** Zeke Sync for the workspace on screen; beside the session so a Slack link finds its attempt. */
   const slack = createSlackController({
     ...management,
@@ -463,30 +549,38 @@ export const createSessionController = (services: SessionServices) => {
       return [];
     }
     const rows = await cache.listWorkspaces(accountId).catch(() => []);
-    return rows.flatMap((row) =>
-      isWorkspaceRole(row.role)
-        ? [
-            {
-              _tag: "Workspace",
-              id: row.id,
-              name: row.name,
-              role: row.role,
-              iconVersion: row.iconVersion,
-            },
-          ]
-        : [],
-    );
+    return rows.flatMap((row): ReadonlyArray<Workspace> => {
+      if (!isWorkspaceRole(row.role)) {
+        return [];
+      }
+      const linkPreviews = row.linkPreviews ?? null;
+      // A retention a newer app wrote that this one cannot name is left out, as `readWorkspace` does.
+      const messageRetention = row.messageRetention ?? null;
+      return [
+        {
+          _tag: "Workspace",
+          id: row.id,
+          name: row.name,
+          role: row.role,
+          iconVersion: row.iconVersion,
+          ...(linkPreviews === null ? {} : { linkPreviews: linkPreviews === 1 }),
+          ...(isRetentionChoice(messageRetention) ? { messageRetention } : {}),
+        },
+      ];
+    });
   };
 
   const saveWorkspaces = async (accountId: string, workspaces: ReadonlyArray<Workspace>) => {
     await cache
       ?.replaceWorkspaces(
         accountId,
-        workspaces.map(({ id, name, role, iconVersion }) => ({
+        workspaces.map(({ id, name, role, iconVersion, linkPreviews, messageRetention }) => ({
           id,
           name,
           role,
           iconVersion: iconVersion ?? null,
+          linkPreviews: linkPreviews === undefined ? null : linkPreviews ? 1 : 0,
+          messageRetention: messageRetention ?? null,
         })),
       )
       .catch(() => undefined);
@@ -844,6 +938,44 @@ export const createSessionController = (services: SessionServices) => {
 
     /** The services Browse channels, a channel's details and Invite people are made with. */
     management,
+
+    /** The services Workspace settings are made with. */
+    settings,
+
+    /** The build, its version and the server it talks to, for the You tab: never a token. */
+    diagnostics: () => diagnosticsRowsOf(config),
+
+    /**
+     * Clear local cache: drops the channels, people, messages and
+     * downloaded files this phone keeps, for every account, and loads the
+     * workspace on screen again from the server. The session, drafts,
+     * messages waiting to be sent with their picked files, files open on
+     * a screen and this installation's id stay.
+     */
+    clearLocalCache: async (): Promise<ActionResult> => {
+      if (clearingCache) {
+        return { ok: false, problem: "Zeke is already clearing the cache." };
+      }
+      clearingCache = true;
+      try {
+        const opened = cache;
+        if (opened !== null) {
+          try {
+            await opened.clearRefetchable();
+          } catch {
+            return {
+              ok: false,
+              problem: "Zeke couldn't clear what it keeps on this iPhone. Try again.",
+            };
+          }
+        }
+        await files.clearDownloads();
+        await workspaceController.refresh();
+        return { ok: true, value: undefined };
+      } finally {
+        clearingCache = false;
+      }
+    },
 
     /** The Inbox of the workspace the person is in, and the tab's badge. */
     inbox,

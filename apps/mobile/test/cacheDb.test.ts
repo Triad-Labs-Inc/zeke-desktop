@@ -37,6 +37,38 @@ const message = (sequence: number, position: number) => ({
   payload: JSON.stringify({ text: `hello ${sequence}` }),
 });
 
+/** Every table's rows of each account, for the clears below. */
+const fill = async (cache: Awaited<ReturnType<typeof openCacheDb>>) => {
+  for (const accountId of ["ada", "bram"]) {
+    for (const workspaceId of ["w1", "w2"]) {
+      const own = { accountId, workspaceId, channelId: "c1" };
+      await cache.replaceChannels(accountId, workspaceId, [channel("c1")]);
+      await cache.replaceMembers(accountId, workspaceId, [{ userId: "u1", payload: "{}" }]);
+      await cache.saveMessages(own, [message(workspaceId === "w1" ? 1 : 2, 100)]);
+      await cache.enqueueMessage(accountId, {
+        clientMessageId: `q-${accountId}-${workspaceId}`,
+        workspaceId,
+        channelId: "c1",
+        body: "x",
+        parentMessageId: null,
+        broadcastToChannel: false,
+        createdAt: 1,
+      });
+    }
+    await cache.replaceWorkspaces(accountId, [
+      { id: "w1", name: "Acme", role: "member", iconVersion: null },
+      { id: "w2", name: "Beta", role: "member", iconVersion: null },
+    ]);
+    await cache.saveDraft({ ...place, accountId, parentMessageId: null }, "draft", 1);
+    await cache.setMeta(accountId, metaKeys.lastWorkspaceId, "w1");
+  }
+  await cache.setDeviceMeta(deviceMetaKeys.installationId, "install-1");
+  await cache.setDeviceMeta(deviceMetaKeys.appearance, "dark");
+};
+
+const countRows = (database: DatabaseSync, table: string) =>
+  Number(database.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()?.["n"] ?? -1);
+
 describe("cacheDb", () => {
   it("migrates a new file to the latest version once, and refuses a newer file", async () => {
     const database = new DatabaseSync(":memory:");
@@ -67,12 +99,57 @@ describe("cacheDb", () => {
     ]);
     expect((await cache.listWorkspaces("ada")).map(({ id }) => id)).toEqual(["w2", "w1"]);
     expect(await cache.listWorkspaces("bram")).toEqual([
-      { id: "w1", name: "Acme", role: "guest", iconVersion: 3 },
+      {
+        id: "w1",
+        name: "Acme",
+        role: "guest",
+        iconVersion: 3,
+        linkPreviews: null,
+        messageRetention: null,
+      },
     ]);
     await cache.replaceWorkspaces("ada", [
       { id: "w1", name: "Acme", role: "owner", iconVersion: null },
     ]);
     expect((await cache.listWorkspaces("ada")).map(({ id }) => id)).toEqual(["w1"]);
+  });
+
+  it("keeps a workspace's link previews and message retention, and reads an older row as unsaid", async () => {
+    const database = new DatabaseSync(":memory:");
+    const [first, second, third] = cacheMigrations;
+    database.exec(`${first ?? ""}; ${second ?? ""}; ${third ?? ""}; PRAGMA user_version = 3;`);
+    database.exec(
+      `INSERT INTO workspaces (account_id, workspace_id, position, name, role, icon_version)
+       VALUES ('ada', 'w0', 0, 'Old', 'member', NULL)`,
+    );
+    const cache = await openCacheDb(nodeSqliteDriver(database));
+    expect(await cache.listWorkspaces("ada")).toEqual([
+      {
+        id: "w0",
+        name: "Old",
+        role: "member",
+        iconVersion: null,
+        linkPreviews: null,
+        messageRetention: null,
+      },
+    ]);
+    await cache.replaceWorkspaces("ada", [
+      { id: "w1", name: "Acme", role: "owner", iconVersion: null, linkPreviews: 0 },
+      { id: "w2", name: "Beta", role: "member", iconVersion: null, messageRetention: "30d" },
+      { id: "w3", name: "Gamma", role: "member", iconVersion: null, linkPreviews: 1 },
+    ]);
+    const again = await openCacheDb(nodeSqliteDriver(database));
+    expect(
+      (await again.listWorkspaces("ada")).map(({ id, linkPreviews, messageRetention }) => ({
+        id,
+        linkPreviews,
+        messageRetention,
+      })),
+    ).toEqual([
+      { id: "w1", linkPreviews: 0, messageRetention: null },
+      { id: "w2", linkPreviews: null, messageRetention: "30d" },
+      { id: "w3", linkPreviews: 1, messageRetention: null },
+    ]);
   });
 
   it("replaces a workspace's channels with their fields", async () => {
@@ -281,5 +358,73 @@ describe("cacheDb", () => {
         .map((row) => row["account_id"]);
       expect({ table, accounts }).toEqual({ table, accounts: ["bram"] });
     }
+  });
+
+  it("clears what the server answers again, keeping the queue, drafts, workspaces and the installation id", async () => {
+    const database = new DatabaseSync(":memory:");
+    const cache = await openCacheDb(nodeSqliteDriver(database));
+    await fill(cache);
+    await cache.clearRefetchable();
+    const counts = Object.fromEntries(
+      [
+        "channels",
+        "members",
+        "messages",
+        "offline_queue",
+        "drafts",
+        "workspaces",
+        "kv_meta",
+        "device_meta",
+      ].map((table) => [table, countRows(database, table)]),
+    );
+    expect(counts).toEqual({
+      channels: 0,
+      members: 0,
+      messages: 0,
+      offline_queue: 4,
+      drafts: 2,
+      workspaces: 4,
+      kv_meta: 2,
+      device_meta: 2,
+    });
+    expect(await cache.getDeviceMeta(deviceMetaKeys.installationId)).toBe("install-1");
+    expect(
+      (await cache.listQueuedMessages("ada")).map(({ clientMessageId }) => clientMessageId),
+    ).toEqual(["q-ada-w1", "q-ada-w2"]);
+    // The cache keeps working after it.
+    await cache.replaceChannels("ada", "w1", [channel("c2")]);
+    expect((await cache.listChannels("ada", "w1")).map(({ id }) => id)).toEqual(["c2"]);
+  });
+
+  it("drops one left workspace's rows, drafts and unsent messages, and nothing of another workspace or account", async () => {
+    const database = new DatabaseSync(":memory:");
+    const cache = await openCacheDb(nodeSqliteDriver(database));
+    await fill(cache);
+    // A thread's draft in the left workspace, one in another workspace, and
+    // one in a workspace whose id starts with the left one's.
+    await cache.saveDraft({ ...place, parentMessageId: "m1" }, "reply", 1);
+    await cache.saveDraft({ ...place, workspaceId: "w2", parentMessageId: null }, "other", 1);
+    await cache.saveDraft({ ...place, workspaceId: "w1x", parentMessageId: null }, "near", 1);
+    await cache.clearWorkspaceData("ada", "w1");
+    for (const table of ["channels", "members", "messages", "offline_queue"]) {
+      const places = database
+        .prepare(`SELECT account_id, workspace_id FROM ${table} ORDER BY account_id, workspace_id`)
+        .all()
+        .map((row) => `${String(row["account_id"])}/${String(row["workspace_id"])}`);
+      expect({ table, places }).toEqual({ table, places: ["ada/w2", "bram/w1", "bram/w2"] });
+    }
+    expect(await cache.getDraft({ ...place, parentMessageId: null })).toBeUndefined();
+    expect(await cache.getDraft({ ...place, parentMessageId: "m1" })).toBeUndefined();
+    expect(await cache.getDraft({ ...place, workspaceId: "w2", parentMessageId: null })).toBe(
+      "other",
+    );
+    expect(await cache.getDraft({ ...place, workspaceId: "w1x", parentMessageId: null })).toBe(
+      "near",
+    );
+    expect(await cache.getDraft({ ...place, accountId: "bram", parentMessageId: null })).toBe(
+      "draft",
+    );
+    expect(countRows(database, "drafts")).toBe(3);
+    expect(await cache.getDeviceMeta(deviceMetaKeys.installationId)).toBe("install-1");
   });
 });

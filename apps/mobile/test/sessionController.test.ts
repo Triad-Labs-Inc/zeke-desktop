@@ -4,12 +4,18 @@ import { describe, expect, it } from "vitest";
 import { createApiClient } from "../src/lib/apiClient.ts";
 import { type AppConfig, resolveAppConfig } from "../src/lib/appConfig.ts";
 import { createAuthStore, sessionKeyOf } from "../src/lib/authStore.ts";
-import { metaKeys, openCacheDb } from "../src/lib/cacheDb.ts";
+import { deviceMetaKeys, metaKeys, openCacheDb } from "../src/lib/cacheDb.ts";
 import type { BrowserResult } from "../src/lib/signIn.ts";
 import type { Workspace } from "../src/lib/wire.ts";
 import { j1Destination, pushNavigationAction } from "../src/state/j1Router.ts";
 import type { PushPlatform } from "../src/state/pushController.ts";
-import { createSessionController, j1StateOf } from "../src/state/sessionController.ts";
+import {
+  createSessionController,
+  type FilePlatform,
+  j1StateOf,
+  noFilePlatform,
+} from "../src/state/sessionController.ts";
+import { createWorkspaceSettingsController } from "../src/state/workspaceSettingsController.ts";
 import {
   acmeWorkspace,
   ada,
@@ -45,8 +51,10 @@ const fakeServer = () => {
   let offline = false;
   let nextUser = ada;
   let sessions = 0;
+  /** While set, a workspace list answers what it held when asked, once the gate opens. */
+  let listGate: Promise<void> | null = null;
 
-  const route = (request: RecordedRequest): Response => {
+  const route = (request: RecordedRequest): Response | Promise<Response> => {
     if (offline) {
       throw new TypeError("Network request failed");
     }
@@ -78,10 +86,18 @@ const fakeServer = () => {
         tokens.set(token, bound.user);
         return json(200, { token, user: bound.user });
       }
-      case "GET /api/workspaces":
-        return user === undefined
-          ? json(401, {})
-          : json(200, { _tag: "WorkspaceList", workspaces: workspacesOf.get(user.id) ?? [] });
+      case "GET /api/workspaces": {
+        if (user === undefined) {
+          return json(401, {});
+        }
+        const answer = {
+          _tag: "WorkspaceList",
+          workspaces: [...(workspacesOf.get(user.id) ?? [])],
+        };
+        return listGate === null ? json(200, answer) : listGate.then(() => json(200, answer));
+      }
+      case "GET /api/me":
+        return user === undefined ? json(401, {}) : json(200, { _tag: "CurrentUser", ...user });
       case "POST /api/workspaces": {
         if (user === undefined) {
           return json(401, {});
@@ -124,6 +140,30 @@ const fakeServer = () => {
           alreadyMember,
         });
       }
+      case `PATCH /api/workspaces/${acmeWorkspace.id}`: {
+        if (user === undefined) {
+          return json(401, {});
+        }
+        const own = workspacesOf.get(user.id) ?? [];
+        const renamed = own.map((item) =>
+          item.id === acmeWorkspace.id ? { ...item, name: fields.get("name") ?? "" } : item,
+        );
+        workspacesOf.set(user.id, renamed);
+        return json(
+          200,
+          renamed.find(({ id }) => id === acmeWorkspace.id),
+        );
+      }
+      case `POST /api/workspaces/${acmeWorkspace.id}/leave`: {
+        if (user === undefined) {
+          return json(401, {});
+        }
+        const remaining = (workspacesOf.get(user.id) ?? []).filter(
+          ({ id }) => id !== acmeWorkspace.id,
+        );
+        workspacesOf.set(user.id, remaining);
+        return json(200, { _tag: "WorkspaceList", workspaces: remaining });
+      }
       case "POST /api/push/devices":
         return user === undefined ? json(401, {}) : json(200, { _tag: "PushDeviceRegistered" });
       case "DELETE /api/push/devices":
@@ -163,6 +203,17 @@ const fakeServer = () => {
     signInAs: (user: typeof ada) => {
       nextUser = user;
     },
+    /** Holds every workspace list until the answer's `open` is called. */
+    holdLists: () => {
+      let open: (() => void) | undefined;
+      listGate = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      return () => {
+        listGate = null;
+        open?.();
+      };
+    },
   };
 };
 
@@ -175,6 +226,7 @@ const setup = async (
     readonly server?: ReturnType<typeof fakeServer>;
     readonly push?: PushPlatform;
     readonly config?: AppConfig;
+    readonly files?: FilePlatform;
   } = {},
 ) => {
   const server = options.server ?? fakeServer();
@@ -215,6 +267,7 @@ const setup = async (
     live: inertLive(),
     now: () => 1_000_000,
     ...(options.push === undefined ? {} : { push: options.push }),
+    ...(options.files === undefined ? {} : { files: options.files }),
   });
   await controller.start();
   const destination = () => j1Destination(j1StateOf(controller.getSnapshot()));
@@ -447,6 +500,37 @@ describe("session controller", () => {
       designWorkspace.id,
     ]);
     expect(workspaces.status === "loaded" && workspaces.problem).toMatch(/offline/);
+  });
+
+  it("keeps each workspace's link previews and message retention across a launch offline", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [
+      { ...acmeWorkspace, linkPreviews: false, messageRetention: "30d" },
+      { ...designWorkspace, linkPreviews: true },
+    ]);
+    const database = new DatabaseSync(":memory:");
+    const storage = memoryStorage();
+    await (await setup({ server, database, storage })).controller.signInWithGoogle();
+    // A retention a newer app wrote, which this one cannot name.
+    database
+      .prepare("UPDATE workspaces SET message_retention = '3d' WHERE workspace_id = ?")
+      .run(designWorkspace.id);
+    server.setOffline(true);
+    const { controller } = await setup({ server, database, storage });
+    const { workspaces } = controller.getSnapshot();
+    expect(workspaces.status === "loaded" && workspaces.workspaces).toEqual([
+      expect.objectContaining({
+        id: acmeWorkspace.id,
+        linkPreviews: false,
+        messageRetention: "30d",
+      }),
+      expect.objectContaining({ id: designWorkspace.id, linkPreviews: true }),
+    ]);
+    const design =
+      workspaces.status === "loaded"
+        ? workspaces.workspaces.find(({ id }) => id === designWorkspace.id)
+        : undefined;
+    expect(design !== undefined && "messageRetention" in design).toBe(false);
   });
 
   it("signs out when the server says the session ended, keeping the profile", async () => {
@@ -1079,5 +1163,183 @@ describe("session controller without a working Keychain", () => {
     await controller.signInWithGoogle();
     expect(controller.getSnapshot().phase).toBe("signed-out");
     expect(controller.getSnapshot().signIn.problem).toMatch(/couldn't keep your sign-in/);
+  });
+});
+
+/** Ada signed in, in Acme (the owner) with Design beside it, and Workspace settings open. */
+const settingsRun = async (
+  options: { readonly role?: "owner" | "member"; readonly files?: FilePlatform } = {},
+) => {
+  const server = fakeServer();
+  server.workspacesOf.set(ada.id, [
+    { ...acmeWorkspace, role: options.role ?? "owner" },
+    designWorkspace,
+  ]);
+  const run = await setup({
+    server,
+    ...(options.files === undefined ? {} : { files: options.files }),
+  });
+  await run.controller.signInWithGoogle();
+  await run.controller.enterWorkspace(acmeWorkspace.id);
+  const settings = createWorkspaceSettingsController(run.controller.settings);
+  settings.start();
+  await settle();
+  return { ...run, settings };
+};
+
+const names = (controller: ReturnType<typeof createSessionController>) => {
+  const listed = controller.getSnapshot().workspaces;
+  return listed.status === "loaded" ? listed.workspaces.map(({ name }) => name) : [];
+};
+
+describe("session controller: workspace settings", () => {
+  it("shows a rename everywhere at once, and keeps it in the cache", async () => {
+    const { controller, settings, database } = await settingsRun();
+    expect(await settings.rename("Acme Labs")).toEqual({ ok: true, value: undefined });
+    expect(names(controller)).toEqual(["Acme Labs", "Acme Design"]);
+    const cached = await (await openCacheDb(nodeSqliteDriver(database))).listWorkspaces(ada.id);
+    expect(cached.map(({ name }) => name)).toEqual(["Acme Labs", "Acme Design"]);
+  });
+
+  it("never lets a workspace list asked for before a rename paint the old name back", async () => {
+    const { controller, settings, server } = await settingsRun();
+    const open = server.holdLists();
+    const refreshing = controller.refreshWorkspaces();
+    await settle();
+    expect(await settings.rename("Acme Labs")).toEqual({ ok: true, value: undefined });
+    open();
+    await refreshing;
+    await settle();
+    expect(names(controller)).toEqual(["Acme Labs", "Acme Design"]);
+  });
+
+  it("ends the session when a setting's write finds the token dead", async () => {
+    const { controller, settings, server } = await settingsRun();
+    server.tokens.clear();
+    expect(await settings.rename("Acme Labs")).toMatchObject({ ok: false });
+    await settle();
+    expect(controller.getSnapshot().phase).toBe("signed-out");
+  });
+
+  it("moves into the only workspace left after leaving, and forgets what it kept of the one left", async () => {
+    const { controller, settings, database, destination } = await settingsRun({ role: "member" });
+    const cache = await openCacheDb(nodeSqliteDriver(database));
+    for (const workspaceId of [acmeWorkspace.id, designWorkspace.id]) {
+      await cache.enqueueMessage(ada.id, {
+        clientMessageId: `q-${workspaceId}`,
+        workspaceId,
+        channelId: uuidOf(9),
+        body: "unsent",
+        parentMessageId: null,
+        broadcastToChannel: false,
+        createdAt: 1,
+      });
+    }
+    expect(await settings.unsentCount()).toBe(1);
+    expect(await settings.leave()).toEqual({ ok: true, value: undefined });
+    expect(names(controller)).toEqual(["Acme Design"]);
+    expect(destination()).toEqual({ screen: "workspace", workspaceId: designWorkspace.id });
+    expect(controller.workspace.getSnapshot().workspaceId).toBe(designWorkspace.id);
+    expect((await cache.listQueuedMessages(ada.id)).map(({ workspaceId }) => workspaceId)).toEqual([
+      designWorkspace.id,
+    ]);
+    expect(await cache.getMeta(ada.id, metaKeys.lastWorkspaceId)).toBeUndefined();
+    expect((await cache.listWorkspaces(ada.id)).map(({ id }) => id)).toEqual([designWorkspace.id]);
+  });
+
+  it("sends someone who left their last workspace to create one", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [{ ...acmeWorkspace, role: "member" }]);
+    const run = await setup({ server });
+    await run.controller.signInWithGoogle();
+    const settings = createWorkspaceSettingsController(run.controller.settings);
+    settings.start();
+    await settle();
+    expect(await settings.leave()).toEqual({ ok: true, value: undefined });
+    expect(run.destination()).toEqual({ screen: "create-workspace" });
+    expect(run.controller.workspace.getSnapshot().status).toBe("idle");
+  });
+
+  it("clears the local cache, keeping the session, unsent messages, drafts and the installation id", async () => {
+    const wipes: Array<string> = [];
+    const files: FilePlatform = {
+      ...noFilePlatform,
+      transfer: {
+        ...noFilePlatform.transfer,
+        wipe: () => {
+          wipes.push("everything");
+          return Promise.resolve();
+        },
+        wipeDownloads: () => {
+          wipes.push("downloads");
+          return Promise.resolve();
+        },
+      },
+    };
+    const { controller, database, storage, requests } = await settingsRun({ files });
+    wipes.length = 0;
+    const cache = await openCacheDb(nodeSqliteDriver(database));
+    const place = { accountId: ada.id, workspaceId: acmeWorkspace.id, channelId: uuidOf(9) };
+    await cache.setDeviceMeta(deviceMetaKeys.installationId, "install-1");
+    await cache.replaceChannels(ada.id, acmeWorkspace.id, [
+      {
+        id: uuidOf(9),
+        kind: "channel",
+        name: "general",
+        topic: null,
+        unreadCount: 3,
+        mentionCount: 0,
+        isFavorite: false,
+        isSlackLinked: false,
+        isExternal: false,
+        notify: null,
+        payload: null,
+        latestSequence: 5,
+        lastReadSequence: 2,
+        isHidden: false,
+      },
+    ]);
+    await cache.saveMessages(place, [
+      { messageId: "m1", sequence: 1, position: 1, parentMessageId: null, payload: "{}" },
+    ]);
+    await cache.saveDraft({ ...place, parentMessageId: null }, "half a thought", 1);
+    await cache.enqueueMessage(ada.id, {
+      clientMessageId: "q-1",
+      workspaceId: acmeWorkspace.id,
+      channelId: uuidOf(9),
+      body: "unsent",
+      parentMessageId: null,
+      broadcastToChannel: false,
+      createdAt: 1,
+    });
+    const askedBefore = requests.length;
+
+    expect(await controller.clearLocalCache()).toEqual({ ok: true, value: undefined });
+
+    // Only the downloads: the pickers' copies of files waiting to send stay.
+    expect(wipes).toEqual(["downloads"]);
+    expect(await cache.listChannels(ada.id, acmeWorkspace.id)).toEqual([]);
+    expect(await cache.listMessages(place, { limit: 10 })).toEqual([]);
+    expect(await cache.getDraft({ ...place, parentMessageId: null })).toBe("half a thought");
+    expect(
+      (await cache.listQueuedMessages(ada.id)).map(({ clientMessageId }) => clientMessageId),
+    ).toEqual(["q-1"]);
+    expect(await cache.getDeviceMeta(deviceMetaKeys.installationId)).toBe("install-1");
+    expect(storage.items.get(sessionKeyOf(ada.id))).toBe("session-1");
+    expect(controller.getSnapshot().phase).toBe("signed-in");
+    // The workspace on screen loads again from the server.
+    const reloaded = requests
+      .slice(askedBefore)
+      .map((request) => `${request.method} ${request.url.slice(serverOrigin.length)}`);
+    expect(reloaded).toContain(`GET /api/workspaces/${acmeWorkspace.id}/channels`);
+    expect(reloaded).toContain(`GET /api/workspaces/${acmeWorkspace.id}/members`);
+  });
+
+  it("shows the build and server in diagnostics, never the session token", async () => {
+    const { controller } = await settingsRun();
+    const rows = controller.diagnostics();
+    expect(rows.map(({ label }) => label)).toEqual(["Version", "Build", "Server"]);
+    expect(rows.find(({ label }) => label === "Server")?.value).toBe("work.zeke.so");
+    expect(JSON.stringify(rows)).not.toContain("session-1");
   });
 });
