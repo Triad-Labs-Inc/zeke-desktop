@@ -83,7 +83,12 @@ export function MentionPicker({
                   </AppText>
                 </View>
               ) : (
-                <Avatar name={option.candidate.name} size={28} shape="circle" />
+                <Avatar
+                  name={option.candidate.name}
+                  tintKey={option.candidate.userId}
+                  size={28}
+                  shape="circle"
+                />
               )}
               <View style={styles.text}>
                 <View style={[styles.title, { gap: spacing.xs }]}>

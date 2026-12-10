@@ -10,6 +10,7 @@ import { Avatar } from "../ui/Avatar.tsx";
 import { Banner } from "../ui/Banner.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
+import { Check } from "../ui/icons.ts";
 import { Sheet } from "../ui/Sheet.tsx";
 import { TextInputField } from "../ui/TextInputField.tsx";
 
@@ -167,7 +168,7 @@ export function NewMessageSheet({
                   pressed && { backgroundColor: colors.hover },
                 ]}
               >
-                <Avatar name={person.name} size={32} shape="circle" />
+                <Avatar name={person.name} tintKey={person.userId} size={32} shape="circle" />
                 <View style={styles.text}>
                   <AppText variant="callout" numberOfLines={1}>
                     {person.name}
@@ -188,9 +189,7 @@ export function NewMessageSheet({
                   ]}
                 >
                   {selected ? (
-                    <AppText variant="caption" style={{ color: colors.primaryForeground }}>
-                      ✓
-                    </AppText>
+                    <Check size={14} color={colors.primaryForeground} strokeWidth={2.5} />
                   ) : null}
                 </View>
               </Pressable>

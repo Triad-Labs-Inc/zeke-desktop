@@ -4,11 +4,12 @@ import { type AccessibilityActionEvent, Pressable, StyleSheet, View } from "reac
 import type { QueuedMessage } from "../lib/cacheDb.ts";
 import {
   authorNameOf,
+  authorTintKeyOf,
   eventText,
   isDeleted,
   type MentionNames,
   reactionAccessibilityLabel,
-  replierNames,
+  replierAvatars,
   replyCountLabel,
   timeLabel,
   unsentLabel,
@@ -185,7 +186,9 @@ export const MessageRow = memo(function MessageRow({
       ]}
     >
       <View style={{ width: avatarSize }} importantForAccessibility="no-hide-descendants">
-        {grouped ? null : <Avatar name={author} size={avatarSize} />}
+        {grouped ? null : (
+          <Avatar name={author} tintKey={authorTintKeyOf(message)} size={avatarSize} />
+        )}
       </View>
       <View style={[styles.content, { gap: spacing.xs }]}>
         {grouped ? null : (
@@ -287,9 +290,12 @@ export const MessageRow = memo(function MessageRow({
             style={[styles.thread, { gap: spacing.sm, paddingVertical: spacing.xs }]}
           >
             <View style={styles.repliers}>
-              {replierNames(thread.recentRepliers ?? []).map((name, index) => (
-                <View key={`${name}-${String(index)}`} style={index === 0 ? null : styles.stacked}>
-                  <Avatar name={name} size={20} shape="circle" />
+              {replierAvatars(thread.recentRepliers ?? []).map((replier, index) => (
+                <View
+                  key={`${replier.name}-${String(index)}`}
+                  style={index === 0 ? null : styles.stacked}
+                >
+                  <Avatar name={replier.name} tintKey={replier.tintKey} size={20} shape="circle" />
                 </View>
               ))}
             </View>

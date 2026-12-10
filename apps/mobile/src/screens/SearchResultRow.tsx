@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { authorTintKeyOf } from "../lib/messageModel.ts";
 import { authorOf, fileBadgeOf, type SearchRowView } from "../lib/searchModel.ts";
 import type { SearchHit } from "../lib/wire.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
@@ -85,7 +86,9 @@ function Leading({ hit }: { readonly hit: SearchHit }) {
   const { colors, radii } = useTheme();
   switch (hit["_tag"]) {
     case "SearchMessageHit":
-      return <Avatar name={authorOf(hit)} size={32} shape="circle" />;
+      return (
+        <Avatar name={authorOf(hit)} tintKey={authorTintKeyOf(hit)} size={32} shape="circle" />
+      );
     case "SearchFileHit":
       return (
         <View
@@ -106,9 +109,9 @@ function Leading({ hit }: { readonly hit: SearchHit }) {
         </View>
       );
     case "SearchChannelHit":
-      return <RowAvatar kind="channel" isPrivate={hit.visibility === "private"} names={[]} />;
+      return <RowAvatar kind="channel" isPrivate={hit.visibility === "private"} people={[]} />;
     default:
-      return <Avatar name={hit.name} size={32} shape="circle" />;
+      return <Avatar name={hit.name} tintKey={hit.userId} size={32} shape="circle" />;
   }
 }
 

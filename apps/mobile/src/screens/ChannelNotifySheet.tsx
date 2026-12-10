@@ -5,8 +5,10 @@ import {
 } from "@zeke/shared/notifySettings";
 import { Pressable, StyleSheet, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider.tsx";
+import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "../ui/AppText.tsx";
 import { Card } from "../ui/Card.tsx";
+import { Check } from "../ui/icons.ts";
 import { Sheet } from "../ui/Sheet.tsx";
 
 /** What each choice means, under its name. */
@@ -66,7 +68,9 @@ export function ChannelNotifySheet({
                     {channelNotifyDetails[choice]}
                   </AppText>
                 </View>
-                {selected ? <AppText color="tertiaryInk">✓</AppText> : null}
+                {selected ? (
+                  <Check size={18} color={colors.tertiaryInk} strokeWidth={iconStroke.active} />
+                ) : null}
               </Pressable>
             );
           })}

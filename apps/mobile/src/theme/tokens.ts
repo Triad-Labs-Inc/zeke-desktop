@@ -79,6 +79,38 @@ export const darkColors: ColorTokens = {
   toggleOff: "#4A4744",
 };
 
+/**
+ * The six tints behind a person's initial, the same as Zeke Desktop's
+ * `--avatar-1` to `--avatar-6` (`apps/desktop/src/renderer/styles.css`), so a
+ * teammate has one colour on the phone and the Mac (`ui/avatarTint.ts`).
+ */
+export const lightAvatarTints = [
+  "#E8D2C9",
+  "#C9D3E8",
+  "#D9D4C7",
+  "#CBDBCC",
+  "#D9CFE6",
+  "#C7DDDB",
+] as const;
+
+export const darkAvatarTints = [
+  "#7A5546",
+  "#47567A",
+  "#645C48",
+  "#4A6149",
+  "#5F4F78",
+  "#3F625F",
+] as const;
+
+export type AvatarTints = typeof lightAvatarTints | typeof darkAvatarTints;
+
+/**
+ * Lucide stroke widths: every icon, a selected tab's, and the small
+ * disclosure chevrons, drawn heavier so they stay crisp at 12 to 14 points
+ * (Paper `Polish · iOS Nav, Threads & Browse`).
+ */
+export const iconStroke = { regular: 1.75, active: 1.85, chevron: 2, smallChevron: 2.25 } as const;
+
 export const radii = { sm: 6, md: 8, lg: 10 } as const;
 
 export const spacing = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24 } as const;
@@ -121,6 +153,7 @@ export type ThemePreference = "system" | ColorScheme;
 export interface Theme {
   readonly scheme: ColorScheme;
   readonly colors: ColorTokens;
+  readonly avatarTints: AvatarTints;
   readonly radii: typeof radii;
   readonly spacing: typeof spacing;
   readonly typography: typeof typography;
@@ -129,6 +162,7 @@ export interface Theme {
 export const themeFor = (scheme: ColorScheme): Theme => ({
   scheme,
   colors: scheme === "dark" ? darkColors : lightColors,
+  avatarTints: scheme === "dark" ? darkAvatarTints : lightAvatarTints,
   radii,
   spacing,
   typography,

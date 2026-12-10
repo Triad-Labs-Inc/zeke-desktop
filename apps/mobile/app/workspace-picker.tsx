@@ -9,6 +9,7 @@ import { AppText } from "../src/ui/AppText.tsx";
 import { Avatar } from "../src/ui/Avatar.tsx";
 import { Banner } from "../src/ui/Banner.tsx";
 import { Button } from "../src/ui/Button.tsx";
+import { Disclosure } from "../src/ui/Disclosure.tsx";
 import { Divider } from "../src/ui/Divider.tsx";
 import { ScreenContainer } from "../src/ui/ScreenContainer.tsx";
 
@@ -142,7 +143,7 @@ export default function WorkspacePicker() {
                   pressed && { backgroundColor: colors.hover },
                 ]}
               >
-                <Avatar name={workspace.name} />
+                <Avatar name={workspace.name} tintKey={null} />
                 <View style={styles.rowText}>
                   <AppText variant="headline" numberOfLines={1}>
                     {workspace.name}
@@ -152,7 +153,7 @@ export default function WorkspacePicker() {
                     {workspace.id === session.enteredWorkspaceId ? " · Last opened" : ""}
                   </AppText>
                 </View>
-                <AppText color="secondary">›</AppText>
+                <Disclosure />
               </Pressable>
             </View>
           ))}

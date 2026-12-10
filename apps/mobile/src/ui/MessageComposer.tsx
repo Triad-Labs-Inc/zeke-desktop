@@ -18,6 +18,7 @@ import type { ActionResult } from "../state/workspaceController.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "./AppText.tsx";
 import { AttachmentChips } from "./AttachmentChips.tsx";
+import { Check } from "./icons.ts";
 import { MentionPicker } from "./MentionPicker.tsx";
 
 /** A message being edited in the box: its text as typed, with its mentions as picked names. */
@@ -343,9 +344,7 @@ export function MessageComposer({
             ]}
           >
             {alsoSend ? (
-              <AppText variant="caption" style={{ color: colors.primaryForeground }}>
-                ✓
-              </AppText>
+              <Check size={12} color={colors.primaryForeground} strokeWidth={2.5} />
             ) : null}
           </View>
           <AppText variant="footnote" color="secondary">

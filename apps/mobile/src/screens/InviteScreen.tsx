@@ -87,7 +87,7 @@ export function InviteScreen() {
             />
           }
         >
-          <Avatar name={view.workspace.name} size={56} />
+          <Avatar name={view.workspace.name} tintKey={null} size={56} />
           <AppText variant="title">You're already in {view.workspace.name}</AppText>
           <AppText color="secondary">Nothing changed: your role stays as it is.</AppText>
         </ScreenContainer>
@@ -131,7 +131,7 @@ export function InviteScreen() {
             </>
           }
         >
-          <Avatar name={view.preview.workspaceName} size={56} />
+          <Avatar name={view.preview.workspaceName} tintKey={null} size={56} />
           <View style={{ gap: spacing.xs }}>
             <AppText color="secondary">You're invited to join</AppText>
             <AppText variant="display">{view.preview.workspaceName}</AppText>

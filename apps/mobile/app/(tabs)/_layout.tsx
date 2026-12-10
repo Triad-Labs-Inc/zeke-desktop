@@ -12,8 +12,9 @@ import {
 } from "../../src/state/AppSessionProvider.tsx";
 import { sidebarInputOf } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
-import { AppText } from "../../src/ui/AppText.tsx";
+import { iconStroke } from "../../src/theme/tokens.ts";
 import { Avatar } from "../../src/ui/Avatar.tsx";
+import { House, type Icon, Inbox, MessageCircle } from "../../src/ui/icons.ts";
 import { type CountNoun, UnreadMarks } from "../../src/ui/Marks.tsx";
 
 const emptyRollup = { unread: false, mentionCount: 0 } as const;
@@ -25,26 +26,32 @@ const TabBadgesContext = createContext<TabBadges>({
   inbox: emptyRollup,
 });
 
-/** A tab's glyph with its clay dot or mention count at the corner. */
+/** A tab's icon with its clay dot or count at the corner, cut out of the tab bar. */
 function TabIcon({
   tab,
-  glyph,
+  Glyph,
   color,
+  focused,
 }: {
   readonly tab: keyof TabBadges;
-  readonly glyph: string;
+  readonly Glyph: Icon;
   readonly color: ColorValue;
+  readonly focused: boolean;
 }) {
+  const { colors } = useTheme();
   const rollup = useContext(TabBadgesContext)[tab];
   return (
     <View style={styles.icon}>
-      <AppText variant="headline" style={{ color }}>
-        {glyph}
-      </AppText>
+      <Glyph
+        size={22}
+        color={color}
+        strokeWidth={focused ? iconStroke.active : iconStroke.regular}
+      />
       <View style={styles.mark}>
         <UnreadMarks
           unread={rollup.unread}
           mentionCount={rollup.mentionCount}
+          ringColor={colors.surfacePaper}
           {...(tab === "inbox" ? { countNoun: inboxNoun } : {})}
         />
       </View>
@@ -52,25 +59,40 @@ function TabIcon({
   );
 }
 
-function YouIcon() {
+/** The person's own tinted initial, ringed while You is open. */
+function YouIcon({ focused }: { readonly focused: boolean }) {
   const { session } = useAppSession();
+  const { colors } = useTheme();
+  const account = session.account;
   return (
     <View style={styles.icon}>
-      <Avatar name={session.account?.name ?? "?"} size={24} shape="circle" />
+      <View style={[styles.youRing, { borderColor: focused ? colors.onSurface : "transparent" }]}>
+        <Avatar
+          name={account?.name ?? "?"}
+          tintKey={account?.id ?? null}
+          size={youAvatarSize}
+          shape="circle"
+        />
+      </View>
     </View>
   );
 }
 
-const homeIcon = ({ color }: { readonly color: ColorValue }) => (
-  <TabIcon tab="home" glyph="⌂" color={color} />
+interface TabIconProps {
+  readonly color: ColorValue;
+  readonly focused: boolean;
+}
+
+const homeIcon = ({ color, focused }: TabIconProps) => (
+  <TabIcon tab="home" Glyph={House} color={color} focused={focused} />
 );
-const dmsIcon = ({ color }: { readonly color: ColorValue }) => (
-  <TabIcon tab="dms" glyph="✉︎" color={color} />
+const dmsIcon = ({ color, focused }: TabIconProps) => (
+  <TabIcon tab="dms" Glyph={MessageCircle} color={color} focused={focused} />
 );
-const inboxIcon = ({ color }: { readonly color: ColorValue }) => (
-  <TabIcon tab="inbox" glyph="◎" color={color} />
+const inboxIcon = ({ color, focused }: TabIconProps) => (
+  <TabIcon tab="inbox" Glyph={Inbox} color={color} focused={focused} />
 );
-const youIcon = () => <YouIcon />;
+const youIcon = ({ focused }: TabIconProps) => <YouIcon focused={focused} />;
 
 /** The workspace shell: Home, DMs, Inbox and You. */
 export default function WorkspaceTabs() {
@@ -134,7 +156,18 @@ export default function WorkspaceTabs() {
   );
 }
 
+const youAvatarSize = 24;
+const youRingWidth = 1.5;
+
 const styles = StyleSheet.create({
   icon: { width: 32, height: 28, alignItems: "center", justifyContent: "center" },
-  mark: { position: "absolute", top: -2, right: -8 },
+  mark: { position: "absolute", top: -1, left: 18 },
+  youRing: {
+    width: youAvatarSize + youRingWidth * 2,
+    height: youAvatarSize + youRingWidth * 2,
+    borderRadius: youAvatarSize / 2 + youRingWidth,
+    borderWidth: youRingWidth,
+    alignItems: "center",
+    justifyContent: "center",
+  },
 });

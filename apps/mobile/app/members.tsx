@@ -216,7 +216,7 @@ function Members() {
                   pressed && { opacity: 0.6 },
                 ]}
               >
-                <Avatar name={member.name} size={32} shape="circle" />
+                <Avatar name={member.name} tintKey={member.userId} size={32} shape="circle" />
                 <View style={styles.fill}>
                   <AppText variant="headline" numberOfLines={1}>
                     {name}

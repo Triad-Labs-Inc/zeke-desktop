@@ -140,6 +140,10 @@
               {
                 "name": "@zeke/shared",
                 "message": "@zeke/shared's entry brings Effect. Import the Effect-free module, such as @zeke/shared/desktopSignIn."
+              },
+              {
+                "name": "lucide-react-native",
+                "message": "The barrel bundles every icon (Metro does not tree-shake). Import icons from src/ui/icons.ts."
               }
             ],
             "patterns": [

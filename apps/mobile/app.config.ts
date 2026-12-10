@@ -25,6 +25,22 @@ export const cameraUsage = "Zeke uses the camera so you can take a photo and sen
 /** Why the share sheet's Save Image may add to the photo library; iOS ends the app without it. */
 export const photoLibraryAddUsage = "Zeke saves the pictures you choose to your photo library.";
 
+/**
+ * The native launch screen iOS shows before the app's JavaScript runs: the
+ * "Two of us" mark on the paper of each appearance, the same size and place
+ * as the JavaScript splash (`app/index.tsx`), so one hands over to the other
+ * without a jump. `assets/splash-icon-*.png` are `src/ui/ZekeMark.tsx` drawn
+ * at 1024 pixels on a transparent canvas.
+ */
+export const splashMarkSize = 68;
+export const splashScreen = {
+  image: "./assets/splash-icon-light.png",
+  imageWidth: splashMarkSize,
+  resizeMode: "contain",
+  backgroundColor: "#F7F6F3",
+  dark: { image: "./assets/splash-icon-dark.png", backgroundColor: "#22211F" },
+} as const;
+
 /** The Expo config of one variant; `APP_VARIANT` picks the one built. */
 export const expoConfigFor = (variant: string | undefined): ExpoConfig => {
   const isDevelopment = variant === "development";
@@ -64,6 +80,7 @@ export const expoConfigFor = (variant: string | undefined): ExpoConfig => {
       "expo-sqlite",
       "expo-secure-store",
       "expo-notifications",
+      ["expo-splash-screen", splashScreen],
       // The same words as `infoPlist`, and no microphone: Zeke takes photos only.
       [
         "expo-image-picker",

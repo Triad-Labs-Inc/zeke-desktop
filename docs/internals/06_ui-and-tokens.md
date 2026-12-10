@@ -17,7 +17,9 @@ Zeke Desktop aims for a calm, plain-language interface:
   4 `:root`, `.dark`, and `@theme inline` tokens so themes exported from tweakcn paste cleanly.
   Extra tokens (`--online`, `--away`, `--avatar-1`..`--avatar-6`, `--thread-tint`,
   `--border-strong`, `--clay`) live in `styles.css` so theme pastes never overwrite them. Always
-  pick avatar tints deterministically via `lib/avatarTint.ts`.
+  pick avatar tints deterministically via `lib/avatarTint.ts`. The iOS app copies the same six tints
+  and hash (`apps/mobile/src/ui/avatarTint.ts`, whose test reads `styles.css`) so a teammate has one
+  colour on both; change them together.
 - **UI SDK (`@ui-sdk/react`):** Owned component wrappers live in
   `apps/desktop/src/renderer/components/ui/`. Never import `@ui-sdk/*` outside `components/ui`, and
   never add Radix, Base UI, React Aria, or shadcn CLI primitives.

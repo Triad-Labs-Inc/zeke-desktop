@@ -1,9 +1,11 @@
 import { Pressable, StyleSheet } from "react-native";
 import { useTheme } from "../theme/ThemeProvider.tsx";
+import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "./AppText.tsx";
+import { X } from "./icons.ts";
 
 /**
- * A small rounded pill: a filter that is on (`selected`, with `✕` when
+ * A small rounded pill: a filter that is on (`selected`, with an ✕ when
  * tapping takes it off), or one to turn on.
  */
 export function Chip({
@@ -45,11 +47,7 @@ export function Chip({
       <AppText variant="footnote" numberOfLines={1}>
         {label}
       </AppText>
-      {removable ? (
-        <AppText variant="footnote" color="secondary">
-          ✕
-        </AppText>
-      ) : null}
+      {removable ? <X size={14} color={colors.secondary} strokeWidth={iconStroke.regular} /> : null}
     </Pressable>
   );
 }

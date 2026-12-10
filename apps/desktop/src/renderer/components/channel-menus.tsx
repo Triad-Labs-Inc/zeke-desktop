@@ -1,6 +1,6 @@
 import type { WorkspaceRole } from "@zeke/shared";
 import { canBrowseChannels } from "@zeke/shared/workspacePermissions";
-import { CompassIcon, HashIcon, PlusIcon } from "lucide-react";
+import { CompassIcon, PlusIcon } from "lucide-react";
 import { useContext } from "react";
 import { CreateChannelContext } from "../lib/createChannel.ts";
 import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
@@ -88,29 +88,35 @@ export function ChannelsAddMenu({
 }
 
 /**
- * The Browse channels row under the sidebar's channels, a page button like
- * Members: on screen while Browse channels is (`aria-current="page"`), with
- * a quiet count of the active channels the person is in.
+ * The Browse channels button under the sidebar's channels: a bordered fill,
+ * so it never reads as one more channel, on screen while Browse channels is
+ * (`aria-current="page"`), with a count pill of the active channels the
+ * person is in.
  */
 export function BrowseChannelsRow({
   pages,
   joinedCount,
-  className,
 }: {
   pages: WorkspacePageController;
   joinedCount: number;
-  className: string;
 }) {
   return (
     <button
       type="button"
       aria-current={pages.page === "browse-channels" ? "page" : undefined}
       onClick={() => pages.go("browse-channels")}
-      className={cn(className, "text-muted-foreground aria-[current=page]:text-sidebar-foreground")}
+      className={cn(
+        "flex h-8 w-full items-center gap-2 rounded-lg border border-border/80 bg-muted/40 px-2.5 text-left text-[13px]/[18px] font-medium text-foreground/90",
+        "hover:bg-muted/80 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+        "aria-[current=page]:border-border aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-foreground",
+      )}
     >
-      <HashIcon aria-hidden="true" className="size-3.5!" />
+      <CompassIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate">Browse channels</span>
-      <span aria-hidden="true" className="shrink-0 font-mono text-[11px]/4 text-muted-foreground">
+      <span
+        aria-hidden="true"
+        className="flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full border border-border bg-muted px-1.5 text-[11px]/[14px] text-muted-foreground"
+      >
         {joinedCount}
       </span>
       <span className="sr-only">

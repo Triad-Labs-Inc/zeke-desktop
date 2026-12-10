@@ -1,7 +1,9 @@
 import { Pressable, StyleSheet, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider.tsx";
+import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "./AppText.tsx";
 import { Card } from "./Card.tsx";
+import { Check } from "./icons.ts";
 
 /**
  * One choice among a few, as a card of rows with a check by the chosen
@@ -46,7 +48,11 @@ export function ChoiceRows<Value>({
               {option.label}
             </AppText>
             <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-              <AppText color="primary">{checked ? "✓" : " "}</AppText>
+              {checked ? (
+                <Check size={18} color={colors.primary} strokeWidth={iconStroke.active} />
+              ) : (
+                <View style={styles.checkSlot} />
+              )}
             </View>
           </Pressable>
         );
@@ -56,6 +62,7 @@ export function ChoiceRows<Value>({
 }
 
 const styles = StyleSheet.create({
+  checkSlot: { width: 18, height: 18 },
   row: { flexDirection: "row", alignItems: "center", minHeight: 48 },
   label: { flex: 1 },
 });

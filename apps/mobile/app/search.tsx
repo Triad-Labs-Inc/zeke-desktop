@@ -35,12 +35,13 @@ import { SearchResultRow } from "../src/screens/SearchResultRow.tsx";
 import { useAppSession, useWorkspace } from "../src/state/AppSessionProvider.tsx";
 import { useWorkspaceSearch } from "../src/state/useChat.ts";
 import { useTheme } from "../src/theme/ThemeProvider.tsx";
+import { iconStroke } from "../src/theme/tokens.ts";
 import { AppText } from "../src/ui/AppText.tsx";
 import { Banner } from "../src/ui/Banner.tsx";
 import { Button } from "../src/ui/Button.tsx";
 import { Chip } from "../src/ui/Chip.tsx";
 import { Divider } from "../src/ui/Divider.tsx";
-import { SearchGlyph } from "../src/ui/SearchGlyph.tsx";
+import { Search as SearchIcon, X } from "../src/ui/icons.ts";
 import { SegmentedControl } from "../src/ui/SegmentedControl.tsx";
 import { useMinuteClock } from "../src/ui/useMinuteClock.ts";
 
@@ -325,7 +326,7 @@ export default function Search() {
             },
           ]}
         >
-          <SearchGlyph size={16} />
+          <SearchIcon size={16} color={colors.secondary} strokeWidth={iconStroke.regular} />
           <TextInput
             ref={input}
             accessibilityLabel="Search"
@@ -351,9 +352,7 @@ export default function Search() {
               }}
               hitSlop={10}
             >
-              <AppText variant="footnote" color="secondary">
-                ✕
-              </AppText>
+              <X size={16} color={colors.secondary} strokeWidth={iconStroke.regular} />
             </Pressable>
           )}
         </View>

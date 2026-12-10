@@ -2,7 +2,9 @@ import { Image, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { extensionBadge, fileSizeLabel, uploadProgressLabel } from "../lib/fileModel.ts";
 import type { StagedUpload } from "../state/uploadController.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
+import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "./AppText.tsx";
+import { X } from "./icons.ts";
 
 const chipWidth = 176;
 const thumbSide = 40;
@@ -138,9 +140,7 @@ export function AttachmentChips({
               hitSlop={10}
               style={styles.remove}
             >
-              <AppText variant="callout" color="secondary">
-                ×
-              </AppText>
+              <X size={16} color={colors.secondary} strokeWidth={iconStroke.regular} />
             </Pressable>
           </View>
         );

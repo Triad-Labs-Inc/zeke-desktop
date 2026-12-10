@@ -74,7 +74,12 @@ export function SidebarRowView({
       ]}
     >
       <View>
-        <RowAvatar kind={row.kind} isPrivate={row.isPrivate} names={row.avatarNames} />
+        <RowAvatar
+          kind={row.kind}
+          isPrivate={row.isPrivate}
+          people={row.avatarPeople}
+          emphasized={emphasized && !row.muted}
+        />
         {row.presence === null ? null : (
           <View style={styles.presence}>
             <PresenceDot presence={row.presence} />

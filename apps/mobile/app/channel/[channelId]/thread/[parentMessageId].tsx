@@ -24,6 +24,7 @@ import { useThreadChat } from "../../../../src/state/useChat.ts";
 import type { ActionResult } from "../../../../src/state/workspaceController.ts";
 import { useTheme } from "../../../../src/theme/ThemeProvider.tsx";
 import { AppText } from "../../../../src/ui/AppText.tsx";
+import { BackButton } from "../../../../src/ui/BackButton.tsx";
 import { Banner } from "../../../../src/ui/Banner.tsx";
 import { Divider } from "../../../../src/ui/Divider.tsx";
 import { type ComposerEdit, MessageComposer } from "../../../../src/ui/MessageComposer.tsx";
@@ -167,16 +168,7 @@ function ThreadChat({
           { paddingHorizontal: spacing.lg, gap: spacing.md, borderBottomColor: colors.border },
         ]}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-          onPress={() => router.back()}
-          hitSlop={12}
-        >
-          <AppText variant="title" color="secondary">
-            ‹
-          </AppText>
-        </Pressable>
+        <BackButton />
         <View style={styles.fill}>
           <AppText variant="headline">Thread</AppText>
           {placeName === "" ? null : (

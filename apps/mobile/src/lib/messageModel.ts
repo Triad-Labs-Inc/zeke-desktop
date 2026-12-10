@@ -9,8 +9,10 @@ import type {
   FollowedThreadItem,
   LinkPreview,
   Message,
+  MessageAuthor,
   MessageEvent,
   MessageReaction,
+  SlackAuthor,
   ThreadReplier,
   ThreadSummary,
   WorkspaceRole,
@@ -236,6 +238,22 @@ const authorKeyOf = (message: Message): string | null => {
 /** The name a message shows its author by. */
 export const authorNameOf = (message: Message): string =>
   message.author?.name ?? message.slackAuthor?.name ?? "Unknown person";
+
+/**
+ * Whose tint the author's avatar takes (`ui/avatarTint.ts`), as Zeke Desktop
+ * picks it: a member's user id, a Slack person's Slack id, and none for a
+ * Slack app or an author whose account was deleted.
+ */
+export const authorTintKeyOf = (message: {
+  readonly author?: MessageAuthor | null;
+  readonly slackAuthor?: SlackAuthor | null;
+}): string | null => {
+  if (message.author !== undefined && message.author !== null) {
+    return message.author.userId;
+  }
+  const slack = message.slackAuthor;
+  return slack === undefined || slack === null || slack.kind === "app" ? null : slack.slackPersonId;
+};
 
 export type StreamRow =
   | { readonly kind: "day"; readonly key: string; readonly label: string }
@@ -538,10 +556,23 @@ export const reactionAccessibilityLabel = (reaction: MessageReaction) =>
 export const replyCountLabel = (count: number) => (count === 1 ? "1 reply" : `${count} replies`);
 
 /** The names of a thread's recent repliers for its stacked avatars, newest first. */
-export const replierNames = (repliers: ReadonlyArray<ThreadReplier>): ReadonlyArray<string> =>
-  repliers.map(
-    (replier) => replier.name ?? (slackReplierPersonId(replier.userId) === null ? "?" : "Slack"),
-  );
+/**
+ * A thread's recent repliers as their avatars show them: the initial's name
+ * and the tint's key, as Zeke Desktop draws them (a Slack person by their
+ * Slack id; a deleted account as the neutral "?").
+ */
+export const replierAvatars = (
+  repliers: ReadonlyArray<ThreadReplier>,
+): ReadonlyArray<{ readonly name: string; readonly tintKey: string | null }> =>
+  repliers.map((replier) => {
+    const slackPersonId = slackReplierPersonId(replier.userId);
+    if (slackPersonId !== null) {
+      return { name: replier.name ?? "Slack", tintKey: slackPersonId };
+    }
+    return replier.name === null
+      ? { name: "?", tintKey: null }
+      : { name: replier.name, tintKey: replier.userId };
+  });
 
 /** "Ada, Bram and Grace". */
 const namesList = (names: ReadonlyArray<string>) => {
