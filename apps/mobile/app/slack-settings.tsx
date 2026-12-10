@@ -38,6 +38,7 @@ import { AppText } from "../src/ui/AppText.tsx";
 import { Banner } from "../src/ui/Banner.tsx";
 import { Button } from "../src/ui/Button.tsx";
 import { Card, CardRow } from "../src/ui/Card.tsx";
+import { ChannelName } from "../src/ui/ChannelName.tsx";
 import { QuietLabel } from "../src/ui/Marks.tsx";
 import { ScreenContainer } from "../src/ui/ScreenContainer.tsx";
 import { ScreenHeader } from "../src/ui/ScreenHeader.tsx";
@@ -650,9 +651,7 @@ function LinkChoices({
           <CardRow index={index} count={shown.length} inset={spacing.lg}>
             <View style={[styles.row, { padding: spacing.md, gap: spacing.md }]}>
               <View style={styles.fill}>
-                <AppText numberOfLines={1}>
-                  {choice.visibility === "private" ? `🔒︎ ${choice.name}` : `#${choice.name}`}
-                </AppText>
+                <ChannelName name={choice.name} isPrivate={choice.visibility === "private"} />
                 <AppText variant="footnote" color="secondary">
                   {choice.memberCount === 1 ? "1 person" : `${String(choice.memberCount)} people`}
                 </AppText>

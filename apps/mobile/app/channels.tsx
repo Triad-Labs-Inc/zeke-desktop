@@ -198,7 +198,7 @@ function ChannelsBrowser({ createOnOpen }: { readonly createOnOpen: boolean }) {
                     <RowAvatar
                       kind="channel"
                       isPrivate={channel.visibility === "private"}
-                      names={[channel.name]}
+                      people={[]}
                       size={32}
                     />
                     <View style={styles.fill}>

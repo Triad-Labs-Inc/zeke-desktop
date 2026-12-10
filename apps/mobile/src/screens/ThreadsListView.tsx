@@ -10,8 +10,7 @@ import {
 } from "react-native";
 import { replyCountLabel, threadPlaceLabel, threadPreviewLines } from "../lib/messageModel.ts";
 import { relativeTimeLabel } from "../lib/sidebarModel.ts";
-import { useWorkspace } from "../state/AppSessionProvider.tsx";
-import { useThreadsList } from "../state/useChat.ts";
+import { useThreadsList, useWorkspace } from "../state/AppSessionProvider.tsx";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "../ui/AppText.tsx";
 import { Banner } from "../ui/Banner.tsx";
@@ -26,7 +25,7 @@ function ThreadSeparator() {
 }
 
 /**
- * Home › Threads: the threads the person follows, newest reply first,
+ * Threads: the threads the person follows, newest reply first,
  * with where each is, its parent and newest reply, and the clay dot for
  * one with news. Pull to refresh; tap to open the thread.
  */
@@ -48,7 +47,14 @@ export function ThreadsListView() {
 
   return (
     <View style={styles.fill}>
-      <View style={{ paddingHorizontal: spacing.lg, paddingBottom: spacing.sm, gap: spacing.sm }}>
+      <View
+        style={{
+          paddingHorizontal: spacing.lg,
+          paddingTop: spacing.md,
+          paddingBottom: spacing.sm,
+          gap: spacing.sm,
+        }}
+      >
         <SegmentedControl
           accessibilityLabel="Which threads"
           value={threads.unreadsOnly ? "unreads" : "all"}

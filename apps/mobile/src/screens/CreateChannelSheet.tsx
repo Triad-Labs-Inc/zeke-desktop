@@ -15,6 +15,7 @@ import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "../ui/AppText.tsx";
 import { Banner } from "../ui/Banner.tsx";
 import { Button } from "../ui/Button.tsx";
+import { ChannelName } from "../ui/ChannelName.tsx";
 import { SegmentedControl } from "../ui/SegmentedControl.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
 import { TextInputField } from "../ui/TextInputField.tsx";
@@ -106,9 +107,12 @@ export function CreateChannelSheet({
         returnKeyType="next"
       />
       {name === "" ? null : (
-        <AppText variant="footnote" color="secondary">
-          {visibility === "private" ? `🔒︎ ${name}` : `#${name}`}
-        </AppText>
+        <ChannelName
+          name={name}
+          isPrivate={visibility === "private"}
+          variant="footnote"
+          color="secondary"
+        />
       )}
       <View style={{ gap: spacing.xs }}>
         <TextInputField

@@ -18,6 +18,7 @@ import {
   bramDm,
   designChannel,
   generalChannel,
+  grace,
   groupConversation,
   notesConversation,
   partnersChannel,
@@ -134,7 +135,10 @@ describe("sidebar model", () => {
       isPrivate: false,
     });
     expect(byTitle.get("design")).toMatchObject({ isPrivate: true, isFavorite: true });
-    expect(byTitle.get("Ada (you)")).toMatchObject({ kind: "notes", avatarNames: ["Ada"] });
+    expect(byTitle.get("Ada (you)")).toMatchObject({
+      kind: "notes",
+      avatarPeople: [{ id: ada.id, name: "Ada" }],
+    });
     expect(byTitle.get("Bram")).toMatchObject({
       kind: "dm",
       presence: "away",
@@ -142,7 +146,10 @@ describe("sidebar model", () => {
     });
     expect(byTitle.get("Bram, Grace")).toMatchObject({
       kind: "group",
-      avatarNames: ["Bram", "Grace"],
+      avatarPeople: [
+        { id: bram.id, name: "Bram" },
+        { id: grace.id, name: "Grace" },
+      ],
       presence: null,
       preview: "Grace: Shared a file",
     });
@@ -152,6 +159,7 @@ describe("sidebar model", () => {
       slack: true,
       external: true,
       company: "Globex",
+      avatarPeople: [{ id: "U123", name: "Lin" }],
       presence: null,
       preview: "You: Thanks!",
     });

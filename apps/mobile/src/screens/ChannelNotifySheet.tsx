@@ -7,6 +7,7 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "../ui/AppText.tsx";
 import { Card } from "../ui/Card.tsx";
+import { CheckMark } from "../ui/CheckMark.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
 
 /** What each choice means, under its name. */
@@ -66,7 +67,7 @@ export function ChannelNotifySheet({
                     {channelNotifyDetails[choice]}
                   </AppText>
                 </View>
-                {selected ? <AppText color="tertiaryInk">✓</AppText> : null}
+                <CheckMark checked={selected} />
               </Pressable>
             );
           })}

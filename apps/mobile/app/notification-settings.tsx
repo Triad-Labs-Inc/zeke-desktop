@@ -5,16 +5,17 @@ import {
   pausePresetLabels,
   pausePresetValues,
 } from "@zeke/shared/notifySettings";
-import { useRouter } from "expo-router";
 import { useEffect } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { pauseLabel, pushStatusOf } from "../src/lib/notificationSettingsModel.ts";
 import { useNotificationSettings, usePush } from "../src/state/AppSessionProvider.tsx";
 import { useTheme } from "../src/theme/ThemeProvider.tsx";
 import { AppText } from "../src/ui/AppText.tsx";
+import { BackButton } from "../src/ui/BackButton.tsx";
 import { Banner } from "../src/ui/Banner.tsx";
 import { Button } from "../src/ui/Button.tsx";
 import { Card } from "../src/ui/Card.tsx";
+import { CheckMark } from "../src/ui/CheckMark.tsx";
 import { ScreenContainer } from "../src/ui/ScreenContainer.tsx";
 import { SwitchRow } from "../src/ui/SwitchRow.tsx";
 import { useMinuteClock } from "../src/ui/useMinuteClock.ts";
@@ -38,7 +39,6 @@ function SectionTitle({ children }: { readonly children: string }) {
  * this iPhone gets pushes at all.
  */
 export default function NotificationSettingsScreen() {
-  const router = useRouter();
   const { colors, spacing } = useTheme();
   const { settings, actions } = useNotificationSettings();
   const { push, actions: pushActions } = usePush();
@@ -65,17 +65,8 @@ export default function NotificationSettingsScreen() {
 
   return (
     <ScreenContainer>
-      <View style={[styles.header, { gap: spacing.md }]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-          onPress={() => router.back()}
-          hitSlop={12}
-        >
-          <AppText variant="title" color="secondary">
-            ‹
-          </AppText>
-        </Pressable>
+      <View style={[styles.header, { gap: spacing.sm }]}>
+        <BackButton />
         <AppText variant="title" accessibilityRole="header">
           Notifications
         </AppText>
@@ -164,7 +155,7 @@ export default function NotificationSettingsScreen() {
                       style={rowStyle}
                     >
                       <AppText style={styles.fill}>{notifyAboutLabels[choice]}</AppText>
-                      {selected ? <AppText color="tertiaryInk">✓</AppText> : null}
+                      <CheckMark checked={selected} />
                     </Pressable>
                   );
                 })}

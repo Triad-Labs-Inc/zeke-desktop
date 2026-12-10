@@ -66,6 +66,7 @@ import { Avatar } from "../../../src/ui/Avatar.tsx";
 import { Banner } from "../../../src/ui/Banner.tsx";
 import { Button } from "../../../src/ui/Button.tsx";
 import { CardRow } from "../../../src/ui/Card.tsx";
+import { ChannelName } from "../../../src/ui/ChannelName.tsx";
 import { ChoiceRows } from "../../../src/ui/ChoiceRows.tsx";
 import { QuietLabel } from "../../../src/ui/Marks.tsx";
 import { ScreenContainer } from "../../../src/ui/ScreenContainer.tsx";
@@ -193,9 +194,12 @@ function ChannelDetails({ channelId }: { readonly channelId: string }) {
 
       <View style={{ gap: spacing.xs }}>
         <View style={[styles.row, { gap: spacing.sm }]}>
-          <AppText variant="title" numberOfLines={2} style={styles.shrink}>
-            {channel.visibility === "private" ? `🔒︎ ${channel.name}` : `#${channel.name}`}
-          </AppText>
+          <ChannelName
+            name={channel.name}
+            isPrivate={channel.visibility === "private"}
+            variant="title"
+            numberOfLines={2}
+          />
           {archived ? <QuietLabel label="Archived" accessibilityLabel="Archived" /> : null}
         </View>
         <AppText variant="footnote" color="secondary">
@@ -308,7 +312,7 @@ function ChannelDetails({ channelId }: { readonly channelId: string }) {
           renderItem={({ item: member, index }) => (
             <CardRow index={index} count={shownMembers.length} inset={spacing.lg}>
               <View style={[styles.row, { padding: spacing.md, gap: spacing.md }]}>
-                <Avatar name={member.name} size={32} shape="circle" />
+                <Avatar name={member.name} tintKey={member.userId} size={32} shape="circle" />
                 <View style={styles.fill}>
                   <AppText numberOfLines={1}>
                     {member.userId === viewerId ? `${member.name} (you)` : member.name}
@@ -766,7 +770,7 @@ function AddPeopleSheet({
         renderItem={({ item: member, index }) => (
           <CardRow index={index} count={candidates.length} inset={spacing.lg}>
             <View style={[styles.row, { padding: spacing.md, gap: spacing.md }]}>
-              <Avatar name={member.name} size={32} shape="circle" />
+              <Avatar name={member.name} tintKey={member.userId} size={32} shape="circle" />
               <View style={styles.fill}>
                 <AppText numberOfLines={1}>{member.name}</AppText>
                 <AppText variant="footnote" color="secondary" numberOfLines={1}>

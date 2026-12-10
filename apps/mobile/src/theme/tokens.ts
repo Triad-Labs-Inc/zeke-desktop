@@ -79,6 +79,52 @@ export const darkColors: ColorTokens = {
   toggleOff: "#4A4744",
 };
 
+/**
+ * The six tints behind a person's initial, the same as Zeke Desktop's
+ * `--avatar-1` to `--avatar-6` (`apps/desktop/src/renderer/styles.css`), so a
+ * teammate has one colour on the phone and the Mac (`ui/avatarTint.ts`).
+ */
+export const lightAvatarTints = [
+  "#E8D2C9",
+  "#C9D3E8",
+  "#D9D4C7",
+  "#CBDBCC",
+  "#D9CFE6",
+  "#C7DDDB",
+] as const;
+
+export const darkAvatarTints = [
+  "#7A5546",
+  "#47567A",
+  "#645C48",
+  "#4A6149",
+  "#5F4F78",
+  "#3F625F",
+] as const;
+
+export type AvatarTints = typeof lightAvatarTints | typeof darkAvatarTints;
+
+/**
+ * Lucide stroke widths: every icon; a stronger one for a selected tab, Back
+ * and check marks; the small disclosure chevrons, heavier so they stay crisp
+ * at 12 to 14 points; and the tick inside a filled checkbox (Paper
+ * `Polish · iOS Nav, Threads & Browse`).
+ */
+export const iconStroke = {
+  regular: 1.75,
+  strong: 1.85,
+  chevron: 2,
+  smallChevron: 2.25,
+  checkbox: 2.5,
+} as const;
+
+/**
+ * The Zeke mark's width on the launch screen and the splash that follows it
+ * (`splashScreen` in `app.config.ts`, `app/index.tsx`), so the hand-over
+ * shows no jump.
+ */
+export const splashMarkSize = 68;
+
 export const radii = { sm: 6, md: 8, lg: 10 } as const;
 
 export const spacing = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24 } as const;
@@ -109,6 +155,8 @@ export const typography = {
   callout: { fontSize: 15, lineHeight: 20, fontWeight: "500" },
   footnote: { fontSize: 13, lineHeight: 18, fontWeight: "400" },
   caption: { fontSize: 12, lineHeight: 16, fontWeight: "500", letterSpacing: 0.2 },
+  /** A section's heading on Home, set in capitals. */
+  label: { fontSize: 11, lineHeight: 16, fontWeight: "600", letterSpacing: 0.66 },
 } as const satisfies Record<string, TextStyleToken>;
 
 export type TextVariant = keyof typeof typography;
@@ -121,6 +169,7 @@ export type ThemePreference = "system" | ColorScheme;
 export interface Theme {
   readonly scheme: ColorScheme;
   readonly colors: ColorTokens;
+  readonly avatarTints: AvatarTints;
   readonly radii: typeof radii;
   readonly spacing: typeof spacing;
   readonly typography: typeof typography;
@@ -129,6 +178,7 @@ export interface Theme {
 export const themeFor = (scheme: ColorScheme): Theme => ({
   scheme,
   colors: scheme === "dark" ? darkColors : lightColors,
+  avatarTints: scheme === "dark" ? darkAvatarTints : lightAvatarTints,
   radii,
   spacing,
   typography,

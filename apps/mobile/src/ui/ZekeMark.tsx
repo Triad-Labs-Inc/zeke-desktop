@@ -1,46 +1,34 @@
-import { StyleSheet, View } from "react-native";
+import Svg, { Circle, Rect } from "react-native-svg";
 import { useTheme } from "../theme/ThemeProvider.tsx";
-import { AppText } from "./AppText.tsx";
 
-/** The Zeke mark: a "Z" on an ink tile with a terracotta corner. */
+const ink = "#37352F";
+const paper = "#F7F6F3";
+const clay = "#C2603F";
+
+/**
+ * The Zeke logo, "Two of us": a person (the solid circle) and an agent (the
+ * open clay ring) on a rounded tile, drawn as Zeke Desktop draws it
+ * (`apps/desktop/src/renderer/components/zeke-mark.tsx`): the ink tile in
+ * light mode, the paper tile in dark. The colours are the logo's own, not
+ * theme tokens, so a theme never recolours the logo. The launch screen's
+ * `assets/splash-icon-*.png` are the same drawing.
+ */
 export function ZekeMark({ size = 56 }: { readonly size?: number }) {
-  const { colors, radii } = useTheme();
+  const { scheme } = useTheme();
+  const tile = scheme === "dark" ? paper : ink;
+  const person = scheme === "dark" ? ink : paper;
   return (
-    <View
+    <Svg
+      width={size}
+      height={size}
+      viewBox="0 0 100 100"
+      accessible
       accessibilityRole="image"
       accessibilityLabel="Zeke"
-      style={[
-        styles.tile,
-        {
-          width: size,
-          height: size,
-          borderRadius: radii.lg + size / 8,
-          backgroundColor: colors.primary,
-        },
-      ]}
     >
-      <AppText
-        variant="display"
-        style={{ color: colors.primaryForeground, fontSize: size * 0.52, lineHeight: size * 0.62 }}
-      >
-        Z
-      </AppText>
-      <View
-        style={[
-          styles.corner,
-          {
-            width: size / 5,
-            height: size / 5,
-            borderRadius: size / 10,
-            backgroundColor: colors.tertiary,
-          },
-        ]}
-      />
-    </View>
+      <Rect width="100" height="100" rx="22.6" fill={tile} />
+      <Circle cx="42" cy="57" r="18" fill={person} />
+      <Circle cx="63" cy="38" r="12" fill="none" stroke={clay} strokeWidth="7" />
+    </Svg>
   );
 }
-
-const styles = StyleSheet.create({
-  tile: { alignItems: "center", justifyContent: "center" },
-  corner: { position: "absolute", top: "14%", right: "14%" },
-});

@@ -17,6 +17,7 @@ import { Avatar } from "../../src/ui/Avatar.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
 import { Button } from "../../src/ui/Button.tsx";
 import { Card } from "../../src/ui/Card.tsx";
+import { Disclosure } from "../../src/ui/Disclosure.tsx";
 import { ScreenContainer } from "../../src/ui/ScreenContainer.tsx";
 import { SegmentedControl } from "../../src/ui/SegmentedControl.tsx";
 import { useMounted } from "../../src/ui/useMounted.ts";
@@ -51,7 +52,7 @@ export default function You() {
       {account === null ? null : (
         <Card>
           <View style={[styles.row, { padding: spacing.lg, gap: spacing.md }]}>
-            <Avatar name={account.name} size={48} shape="circle" />
+            <Avatar name={account.name} tintKey={account.id} size={48} shape="circle" />
             <View style={styles.text}>
               <AppText variant="headline" numberOfLines={1}>
                 {account.name}
@@ -73,9 +74,11 @@ export default function You() {
             style={rowStyle}
           >
             <AppText style={styles.text}>Workspaces and accounts</AppText>
-            <AppText color="secondary">
-              {otherAccounts.length > 0 ? `${otherAccounts.length + 1} accounts ›` : "›"}
-            </AppText>
+            <Disclosure
+              {...(otherAccounts.length > 0
+                ? { detail: `${otherAccounts.length + 1} accounts` }
+                : {})}
+            />
           </Pressable>
         </Card>
       )}
@@ -121,7 +124,7 @@ export default function You() {
               style={rowStyle}
             >
               <AppText style={styles.text}>Workspace settings</AppText>
-              <AppText color="secondary">›</AppText>
+              <Disclosure />
             </Pressable>
             <Pressable
               accessibilityRole="button"
@@ -133,9 +136,11 @@ export default function You() {
               style={rowStyle}
             >
               <AppText style={styles.text}>Members</AppText>
-              <AppText color="secondary">
-                {workspace.members.length > 0 ? `${workspace.members.length} ›` : "›"}
-              </AppText>
+              <Disclosure
+                {...(workspace.members.length > 0
+                  ? { detail: String(workspace.members.length) }
+                  : {})}
+              />
             </Pressable>
             {canOpenInvites(current.role) ? (
               <Pressable
@@ -146,7 +151,7 @@ export default function You() {
                 style={rowStyle}
               >
                 <AppText style={styles.text}>Invite people</AppText>
-                <AppText color="secondary">›</AppText>
+                <Disclosure />
               </Pressable>
             ) : null}
             <Pressable
@@ -157,7 +162,7 @@ export default function You() {
               style={rowStyle}
             >
               <AppText style={styles.text}>Zeke Sync</AppText>
-              <AppText color="secondary">Slack ›</AppText>
+              <Disclosure detail="Slack" />
             </Pressable>
           </Card>
         </View>
@@ -172,7 +177,7 @@ export default function You() {
           style={rowStyle}
         >
           <AppText style={styles.text}>Notifications</AppText>
-          <AppText color="secondary">›</AppText>
+          <Disclosure />
         </Pressable>
       </Card>
 

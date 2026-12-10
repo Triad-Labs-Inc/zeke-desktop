@@ -9,18 +9,26 @@ import { AppText } from "./AppText.tsx";
  * count, a person's presence, and the quiet Slack and `EXT` labels.
  */
 
+/** A 2-point ring in the surface behind a mark, so a mark over an icon reads as cut out of it. */
+const ringOf = (ringColor: string | undefined) =>
+  ringColor === undefined ? null : { borderWidth: 2, borderColor: ringColor };
+
 /** The clay dot: something unread, never how much. */
-function UnreadDot({ size = 8 }: { readonly size?: number }) {
+function UnreadDot({ ringColor }: { readonly ringColor: string | undefined }) {
   const { colors } = useTheme();
+  const size = ringColor === undefined ? 8 : 12;
   return (
     <View
       accessibilityLabel="Unread"
-      style={{
-        width: size,
-        height: size,
-        borderRadius: size / 2,
-        backgroundColor: colors.tertiary,
-      }}
+      style={[
+        {
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: colors.tertiary,
+        },
+        ringOf(ringColor),
+      ]}
     />
   );
 }
@@ -30,12 +38,25 @@ export type CountNoun = readonly [singular: string, plural: string];
 
 const mentionNoun: CountNoun = ["mention", "mentions"];
 
-function CountBadge({ count, noun }: { readonly count: number; readonly noun: CountNoun }) {
+function CountBadge({
+  count,
+  noun,
+  ringColor,
+}: {
+  readonly count: number;
+  readonly noun: CountNoun;
+  readonly ringColor: string | undefined;
+}) {
   const { colors } = useTheme();
   return (
     <View
       accessibilityLabel={unreadCountWords(count, noun[0], noun[1])}
-      style={[styles.badge, { backgroundColor: colors.tertiary }]}
+      style={[
+        styles.badge,
+        { backgroundColor: colors.tertiary },
+        ringColor === undefined ? null : styles.ringedBadge,
+        ringOf(ringColor),
+      ]}
     >
       <AppText variant="caption" style={[styles.badgeText, { color: colors.surface }]}>
         {unreadCountLabel(count)}
@@ -49,16 +70,19 @@ export function UnreadMarks({
   unread,
   mentionCount,
   countNoun = mentionNoun,
+  ringColor,
 }: {
   readonly unread: boolean;
   readonly mentionCount: number;
   /** What the count counts, for VoiceOver; mentions unless said. */
   readonly countNoun?: CountNoun;
+  /** The surface behind a mark drawn over an icon, such as a tab's. */
+  readonly ringColor?: string;
 }) {
   if (mentionCount > 0) {
-    return <CountBadge count={mentionCount} noun={countNoun} />;
+    return <CountBadge count={mentionCount} noun={countNoun} ringColor={ringColor} />;
   }
-  return unread ? <UnreadDot /> : null;
+  return unread ? <UnreadDot ringColor={ringColor} /> : null;
 }
 
 export function PresenceDot({ presence }: { readonly presence: LivePresence }) {
@@ -111,6 +135,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  ringedBadge: { minWidth: 24, height: 24, borderRadius: 12 },
   badgeText: { fontWeight: "700", letterSpacing: 0 },
   presence: { width: 10, height: 10, borderRadius: 5, borderWidth: 2 },
   label: { borderWidth: StyleSheet.hairlineWidth * 2, paddingHorizontal: 4 },

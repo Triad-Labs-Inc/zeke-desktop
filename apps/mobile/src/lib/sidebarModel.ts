@@ -58,6 +58,12 @@ export const defaultViewOptions: ViewOptions = {
 
 export type RowKind = "channel" | "dm" | "group" | "notes";
 
+/** Someone drawn in a row's avatar: `id` picks their tint, `name` their initial. */
+export interface AvatarPerson {
+  readonly id: string;
+  readonly name: string;
+}
+
 export interface SidebarRow {
   readonly id: string;
   readonly kind: RowKind;
@@ -76,8 +82,11 @@ export interface SidebarRow {
   readonly external: boolean;
   /** The other companies of a conversation's Slack Connect people, or `null`. */
   readonly company: string | null;
-  /** The names of a conversation's other people, at most two, for its avatar or a group's stack. */
-  readonly avatarNames: ReadonlyArray<string>;
+  /**
+   * A conversation's other people, at most two, for its avatar or a group's
+   * stack: each one's user id (or Slack person id), for their tint, and name.
+   */
+  readonly avatarPeople: ReadonlyArray<AvatarPerson>;
   /** A one-to-one's other person's presence, or `null` when unknown or not a one-to-one. */
   readonly presence: LivePresence | null;
   /** A conversation's last entry as one line, or `null`. */
@@ -172,7 +181,7 @@ export const channelRow = (channel: Channel, input: SidebarInput): SidebarRow =>
     slack: channel.slack !== undefined && channel.slack !== null,
     external: channel.slack?.shared === true,
     company: null,
-    avatarNames: [],
+    avatarPeople: [],
     presence: null,
     preview: null,
     activityAt: state.activityAt,
@@ -187,7 +196,10 @@ export const conversationRow = (
   const kind = conversationKind(conversation, input.viewerId);
   const others = conversation.people.filter(({ userId }) => userId !== input.viewerId);
   const slackPeople = conversation.slackPeople ?? [];
-  const names = [...others.map(({ name }) => name), ...slackPeople.map(({ name }) => name)];
+  const people: ReadonlyArray<AvatarPerson> = [
+    ...others.map(({ userId, name }) => ({ id: userId, name })),
+    ...slackPeople.map(({ id, name }) => ({ id, name })),
+  ];
   const [onlyOther] = others;
   const self = conversation.people.find(({ userId }) => userId === input.viewerId);
   return {
@@ -200,7 +212,10 @@ export const conversationRow = (
     slack: conversation.slack !== undefined && conversation.slack !== null,
     external: conversation.slack?.external === true || slackPeople.some(({ external }) => external),
     company: conversationCompanyOf(slackPeople),
-    avatarNames: kind === "notes" && self !== undefined ? [self.name] : names.slice(0, 2),
+    avatarPeople:
+      kind === "notes" && self !== undefined
+        ? [{ id: self.userId, name: self.name }]
+        : people.slice(0, 2),
     presence:
       kind === "dm" && onlyOther !== undefined && slackPeople.length === 0
         ? (input.presence.get(onlyOther.userId) ?? null)

@@ -15,6 +15,7 @@ import {
   writtenName,
 } from "../src/lib/mentionPicker.ts";
 import {
+  authorTintKeyOf,
   copiedText,
   dayLabel,
   eventText,
@@ -24,6 +25,7 @@ import {
   mergeMessages,
   messageMenu,
   newerCopy,
+  replierAvatars,
   stillUnsent,
   streamRows,
   threadPlaceLabel,
@@ -669,5 +671,35 @@ describe("mention picker", () => {
     expect(toSentText("Hey @Lin, check this @Grace", restored, true)).toBe(
       `Hey ${personToken("S1")}, check this @Grace`,
     );
+  });
+});
+
+describe("avatar tints", () => {
+  it("tints a member by user id, a Slack person by Slack id, and no app or deleted author", () => {
+    expect(authorTintKeyOf(message(1, { author: adaAuthor }))).toBe(ada.id);
+    const slackAuthor = { slackPersonId: "U9", name: "Lin", company: null, hasPicture: false };
+    expect(
+      authorTintKeyOf(
+        message(1, { author: null, slackAuthor: { ...slackAuthor, kind: "person" } }),
+      ),
+    ).toBe("U9");
+    expect(
+      authorTintKeyOf(message(1, { author: null, slackAuthor: { ...slackAuthor, kind: "app" } })),
+    ).toBeNull();
+    expect(authorTintKeyOf(message(1, { author: null, slackAuthor: null }))).toBeNull();
+  });
+
+  it("draws repliers as Zeke Desktop does", () => {
+    expect(
+      replierAvatars([
+        { userId: bram.id, name: bram.name },
+        { userId: "slack:U9", name: null },
+        { userId: "gone", name: null },
+      ]),
+    ).toEqual([
+      { name: bram.name, tintKey: bram.id },
+      { name: "Slack", tintKey: "U9" },
+      { name: "?", tintKey: null },
+    ]);
   });
 });

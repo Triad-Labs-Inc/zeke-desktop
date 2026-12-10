@@ -497,12 +497,11 @@ function HomeChatsNav({
                     </div>
                   ) : null}
                   {section.key === "channels" && canBrowseChannels(role) ? (
-                    <ul className="mt-0.5 flex flex-col">
+                    <ul className="mt-1.5 flex flex-col">
                       <li>
                         <BrowseChannelsRow
                           pages={pages}
                           joinedCount={joinedChannelCount(shown?.channels ?? [])}
-                          className={pageButtonClass}
                         />
                       </li>
                     </ul>

@@ -1,8 +1,8 @@
-import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "./AppText.tsx";
+import { BackButton } from "./BackButton.tsx";
 
 /**
  * A pushed screen's top bar: Back, the title, and an optional action at
@@ -19,29 +19,19 @@ export function ScreenHeader({
   readonly trailing?: ReactNode;
   readonly variant?: "bar" | "inline";
 }) {
-  const router = useRouter();
   const { colors, spacing } = useTheme();
   return (
     <View
       style={[
         styles.header,
-        { gap: spacing.md },
+        { gap: spacing.sm },
         variant === "bar" && [
           styles.bar,
           { paddingHorizontal: spacing.lg, borderBottomColor: colors.border },
         ],
       ]}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Back"
-        onPress={() => router.back()}
-        hitSlop={12}
-      >
-        <AppText variant="title" color="secondary">
-          ‹
-        </AppText>
-      </Pressable>
+      <BackButton />
       <AppText
         variant={variant === "bar" ? "headline" : "title"}
         numberOfLines={1}

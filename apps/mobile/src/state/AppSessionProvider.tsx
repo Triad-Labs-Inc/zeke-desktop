@@ -22,6 +22,7 @@ import type {
 import type { Workspace, WorkspaceRole } from "../lib/wire.ts";
 import type { PushController, PushSnapshot } from "./pushController.ts";
 import type { SlackController, SlackSnapshot } from "./slackController.ts";
+import type { ThreadsController, ThreadsSnapshot } from "./threadsController.ts";
 import type { WorkspaceController, WorkspaceSnapshot } from "./workspaceController.ts";
 import type { WorkspaceSettingsServices } from "./workspaceSettingsController.ts";
 
@@ -92,7 +93,7 @@ export const useCurrentWorkspace = (): Workspace | undefined => {
 /** The person's role in the workspace they are in, or `null` while unknown. */
 export const useWorkspaceRole = (): WorkspaceRole | null => useCurrentWorkspace()?.role ?? null;
 
-/** The services a conversation, a thread or the Threads list is made with. */
+/** The services a conversation, a thread, the Threads list or Search is made with. */
 export const useChatServices = (): ChatServices => useController().chat;
 
 /** The services Browse channels, a channel's details and Invite people are made with. */
@@ -109,6 +110,20 @@ export const useInbox = (): {
   const { inbox } = useController();
   const snapshot = useSyncExternalStore(inbox.subscribe, inbox.getSnapshot);
   return { inbox: snapshot, actions: inbox };
+};
+
+/**
+ * The threads the person follows in the workspace they are in, re-rendered
+ * on every change, and their actions. The session keeps one list, so Home's
+ * Threads row and the Threads screen share its fetch and its live listener.
+ */
+export const useThreadsList = (): {
+  readonly threads: ThreadsSnapshot;
+  readonly actions: ThreadsController;
+} => {
+  const { threads } = useController();
+  const snapshot = useSyncExternalStore(threads.subscribe, threads.getSnapshot);
+  return { threads: snapshot, actions: threads };
 };
 
 /** The account's notification settings, re-rendered on every change, and their actions. */

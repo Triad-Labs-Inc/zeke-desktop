@@ -9,6 +9,7 @@ import { Avatar } from "../ui/Avatar.tsx";
 import { Banner } from "../ui/Banner.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
+import { CheckMark } from "../ui/CheckMark.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
 import { PasteCodeSheet } from "./PasteCodeSheet.tsx";
 
@@ -60,7 +61,7 @@ export function WorkspaceSwitcherSheet({
               }}
               style={rowStyle}
             >
-              <Avatar name={workspace.name} size={36} />
+              <Avatar name={workspace.name} tintKey={null} size={36} />
               <View style={styles.text}>
                 <AppText variant="callout" numberOfLines={1}>
                   {workspace.name}
@@ -69,7 +70,7 @@ export function WorkspaceSwitcherSheet({
                   {roleLabel(workspace.role)}
                 </AppText>
               </View>
-              {workspace.id === activeWorkspaceId ? <AppText color="tertiaryInk">✓</AppText> : null}
+              <CheckMark checked={workspace.id === activeWorkspaceId} />
             </Pressable>
           ))}
         </Card>
@@ -105,7 +106,7 @@ export function WorkspaceSwitcherSheet({
                 }}
                 style={rowStyle}
               >
-                <Avatar name={profile.name} size={36} shape="circle" />
+                <Avatar name={profile.name} tintKey={profile.id} size={36} shape="circle" />
                 <View style={styles.text}>
                   <AppText variant="callout" numberOfLines={1}>
                     {profile.name}

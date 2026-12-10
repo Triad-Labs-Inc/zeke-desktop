@@ -1,4 +1,5 @@
 import { mobileBundleId, mobileDevelopmentBundleId } from "@zeke/shared/desktopSignIn";
+import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import rootPackageJson from "../../../package.json" with { type: "json" };
 import {
@@ -6,10 +7,12 @@ import {
   expoConfigFor,
   photoLibraryAddUsage,
   photoLibraryUsage,
+  splashScreen,
 } from "../app.config.ts";
 import easConfig from "../eas.json" with { type: "json" };
 import { resolveAppConfig } from "../src/lib/appConfig.ts";
 import { failureSentence } from "../src/lib/failureCopy.ts";
+import { darkColors, lightColors, splashMarkSize } from "../src/theme/tokens.ts";
 import { initialOf } from "../src/ui/initials.ts";
 
 describe("resolveAppConfig", () => {
@@ -91,6 +94,22 @@ describe("resolveAppConfig", () => {
     }
     for (const sentence of [photoLibraryUsage, cameraUsage, photoLibraryAddUsage]) {
       expect(sentence).toMatch(/^Zeke .+\.$/);
+    }
+  });
+
+  it("shows the Zeke mark on each appearance's paper before the JavaScript runs", () => {
+    for (const config of [expoConfigFor("development"), expoConfigFor(undefined)]) {
+      expect(config.plugins).toContainEqual(["expo-splash-screen", splashScreen]);
+    }
+    expect(splashScreen).toEqual({
+      image: "./assets/splash-icon-light.png",
+      imageWidth: splashMarkSize,
+      resizeMode: "contain",
+      backgroundColor: lightColors.surfacePaper,
+      dark: { image: "./assets/splash-icon-dark.png", backgroundColor: darkColors.surfacePaper },
+    });
+    for (const image of [splashScreen.image, splashScreen.dark.image]) {
+      expect(existsSync(new URL(`.${image}`, import.meta.url))).toBe(true);
     }
   });
 

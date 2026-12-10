@@ -558,9 +558,11 @@ describe("session controller", () => {
     await run.controller.enterWorkspace(designWorkspace.id);
 
     await run.controller.signOut();
-    // The Inbox of the next workspace is read as it opens, beside the workspace list.
-    const beyondInbox = run.requests.filter(({ url }) => !url.endsWith("/inbox"));
-    expect(beyondInbox.at(-2)).toMatchObject({ url: `${serverOrigin}/api/auth/sign-out` });
+    // The Inbox and Threads of the next workspace are read as it opens, beside the workspace list.
+    const beyondLists = run.requests.filter(
+      ({ url }) => !url.endsWith("/inbox") && !url.endsWith("/threads"),
+    );
+    expect(beyondLists.at(-2)).toMatchObject({ url: `${serverOrigin}/api/auth/sign-out` });
     expect(run.storage.items.has(sessionKeyOf(bram.id))).toBe(false);
     const leftover = run.database
       .prepare("SELECT account_id FROM workspaces UNION SELECT account_id FROM kv_meta")

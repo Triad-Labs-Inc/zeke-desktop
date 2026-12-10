@@ -2,6 +2,7 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "./AppText.tsx";
 import { Card } from "./Card.tsx";
+import { CheckMark } from "./CheckMark.tsx";
 
 /**
  * One choice among a few, as a card of rows with a check by the chosen
@@ -46,7 +47,7 @@ export function ChoiceRows<Value>({
               {option.label}
             </AppText>
             <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-              <AppText color="primary">{checked ? "✓" : " "}</AppText>
+              <CheckMark checked={checked} color="primary" />
             </View>
           </Pressable>
         );

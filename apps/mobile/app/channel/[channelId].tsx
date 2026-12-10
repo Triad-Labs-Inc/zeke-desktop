@@ -18,9 +18,13 @@ import { useWorkspace } from "../../src/state/AppSessionProvider.tsx";
 import { useChannelChat } from "../../src/state/useChat.ts";
 import type { ActionResult } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
+import { iconStroke } from "../../src/theme/tokens.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
+import { BackButton } from "../../src/ui/BackButton.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
 import { Button } from "../../src/ui/Button.tsx";
+import { IconButton } from "../../src/ui/IconButton.tsx";
+import { Bell, BellOff, Star } from "../../src/ui/icons.ts";
 import { QuietLabel } from "../../src/ui/Marks.tsx";
 import { type ComposerEdit, MessageComposer } from "../../src/ui/MessageComposer.tsx";
 import { RowAvatar } from "../../src/ui/RowAvatar.tsx";
@@ -142,7 +146,7 @@ function ChannelChat({
   const headerTitle =
     row === undefined ? null : (
       <>
-        <RowAvatar kind={row.kind} isPrivate={row.isPrivate} names={row.avatarNames} size={28} />
+        <RowAvatar kind={row.kind} isPrivate={row.isPrivate} people={row.avatarPeople} size={28} />
         <View style={styles.fill}>
           <View style={[styles.title, { gap: spacing.xs }]}>
             <AppText variant="headline" numberOfLines={1} style={styles.shrink}>
@@ -167,19 +171,10 @@ function ChannelChat({
       <View
         style={[
           styles.header,
-          { paddingHorizontal: spacing.lg, gap: spacing.md, borderBottomColor: colors.border },
+          { paddingHorizontal: spacing.lg, gap: spacing.sm, borderBottomColor: colors.border },
         ]}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-          onPress={() => router.back()}
-          hitSlop={12}
-        >
-          <AppText variant="title" color="secondary">
-            ‹
-          </AppText>
-        </Pressable>
+        <BackButton />
         {row === undefined ? (
           <View style={styles.fill} />
         ) : (
@@ -198,8 +193,7 @@ function ChannelChat({
               <View style={[styles.title, styles.fill, { gap: spacing.md }]}>{headerTitle}</View>
             )}
             {isMember ? (
-              <Pressable
-                accessibilityRole="button"
+              <IconButton
                 accessibilityLabel={
                   row.muted
                     ? "Notifications, muted"
@@ -208,25 +202,27 @@ function ChannelChat({
                       : "Notifications for this conversation"
                 }
                 onPress={() => setChoosingNotify(true)}
-                hitSlop={12}
               >
-                <AppText variant="headline" color={row.muted ? "tertiary" : "secondary"}>
-                  {row.muted ? "🔕\uFE0E" : "🔔\uFE0E"}
-                </AppText>
-              </Pressable>
+                {row.muted ? (
+                  <BellOff size={20} color={colors.tertiary} strokeWidth={iconStroke.regular} />
+                ) : (
+                  <Bell size={20} color={colors.secondary} strokeWidth={iconStroke.regular} />
+                )}
+              </IconButton>
             ) : null}
             {isMember ? (
-              <Pressable
-                accessibilityRole="button"
+              <IconButton
                 accessibilityLabel={row.isFavorite ? "Remove from Favorites" : "Add to Favorites"}
-                accessibilityState={{ selected: row.isFavorite }}
+                selected={row.isFavorite}
                 onPress={() => report(place.toggleFavorite(row.id))}
-                hitSlop={12}
               >
-                <AppText variant="headline" color={row.isFavorite ? "tertiary" : "secondary"}>
-                  {row.isFavorite ? "★" : "☆"}
-                </AppText>
-              </Pressable>
+                <Star
+                  size={20}
+                  color={row.isFavorite ? colors.tertiary : colors.secondary}
+                  fill={row.isFavorite ? colors.tertiary : "none"}
+                  strokeWidth={iconStroke.regular}
+                />
+              </IconButton>
             ) : null}
           </>
         )}
