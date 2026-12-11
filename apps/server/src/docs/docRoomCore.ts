@@ -40,8 +40,10 @@ import { type DocRoomStorage, readYjsUpdate } from "./docRoomStorage.ts";
  *   clock, so the Worker's and the room's clocks never matter). Connects,
  *   checks and a write's notices (`accessChanged`) reach the room in any
  *   order, and a read no newer than one the room already has is stale: it
- *   could hand back a role a write took away. A connection holds the read
- *   time of its role and takes only newer ones; the room also remembers
+ *   could hand back a role a write took away. A role is the person's, so
+ *   each read of it goes to all their connections, whatever the session.
+ *   A connection holds the read time of its role and takes only newer
+ *   ones; the room also remembers
  *   the newest read of each person's role it heard of from a check or a
  *   notice, for a while. A stale check or notice is ignored; a stale
  *   connect closes `checkAgain` at once, so the app reads again.
@@ -203,6 +205,24 @@ export const makeDocRoomCore = (input: {
     }
   };
 
+  /**
+   * Sets a role read at `readAtMicros` on every connection of `userId`: a
+   * role is the person's, not one session's, so a read of it holds for
+   * all their sessions. `changes` adds what one connection takes along.
+   */
+  const applyUserRole = (
+    userId: string,
+    role: DocAccessRole | null,
+    readAtMicros: number,
+    changes: (open: OpenSocket) => Partial<DocRoomAttachment> = () => ({}),
+  ) => {
+    for (const open of openSockets()) {
+      if (open.attachment.userId === userId) {
+        applyRole(open, role, readAtMicros, changes(open));
+      }
+    }
+  };
+
   /** Counts one frame of `connectionId`; whether it is within its window. */
   const admitFrame = (connectionId: string, now: number) => {
     const window = windows.get(connectionId);
@@ -327,9 +347,24 @@ export const makeDocRoomCore = (input: {
      * A WebSocket accepted for an admitted connection: keeps its attachment
      * and sends `Hello`, then the room's state vector, so the app answers
      * with what the room lacks. The app's own `SyncStep1` gets what it lacks.
-     * A stale connect closes `checkAgain` at once instead.
+     * A stale connect closes `checkAgain` at once instead. Otherwise the
+     * newest read among the connect's and the person's other connections'
+     * goes to all of them. A connect is not remembered as the newest read:
+     * that would close a concurrent connect of theirs read a moment
+     * earlier, for nothing.
      */
     open: (socket: DocSocket, request: DocRoomConnectRequest, now: number) => {
+      let role = request.role;
+      let roleReadAtMicros = request.readAtMicros;
+      for (const other of openSockets()) {
+        if (
+          other.attachment.userId === request.userId &&
+          other.attachment.roleReadAtMicros > roleReadAtMicros
+        ) {
+          role = other.attachment.role;
+          roleReadAtMicros = other.attachment.roleReadAtMicros;
+        }
+      }
       const attachment: DocRoomAttachment = {
         connectionId: crypto.randomUUID(),
         workspaceId: request.workspaceId,
@@ -337,17 +372,18 @@ export const makeDocRoomCore = (input: {
         userId: request.userId,
         sessionId: request.sessionId,
         sessionExpiresAt: request.sessionExpiresAt,
-        role: request.role,
+        role,
         formatVersion: request.formatVersion,
         connectedAt: now,
         checkedAt: now,
-        roleReadAtMicros: request.readAtMicros,
+        roleReadAtMicros,
       };
       socket.setAttachment(attachment);
       if (isStale(request.userId, request.readAtMicros, now)) {
         close({ socket, attachment }, docSyncCloseCodes.checkAgain, "check again");
         return attachment;
       }
+      applyUserRole(request.userId, role, roleReadAtMicros);
       send(socket, hello(attachment));
       send(socket, {
         kind: "SyncStep1",
@@ -421,39 +457,30 @@ export const makeDocRoomCore = (input: {
       }
     },
 
-    /** The check route's fresh read of one person's access, for their connections of that session. */
+    /**
+     * The check route's fresh read of one person's access: its role holds
+     * for all their connections, its session's expiry and check time for
+     * that session's only.
+     */
     check: (check: DocRoomCheck, now: number) => {
       if (isStale(check.userId, check.readAtMicros, now)) {
         return;
       }
       heardRead(check.userId, check.readAtMicros, now);
-      for (const open of openSockets()) {
-        if (
-          open.attachment.userId === check.userId &&
-          open.attachment.sessionId === check.sessionId
-        ) {
-          applyRole(open, check.role, check.readAtMicros, {
-            checkedAt: now,
-            sessionExpiresAt: check.sessionExpiresAt,
-          });
-        }
-      }
+      applyUserRole(check.userId, check.role, check.readAtMicros, (open) =>
+        open.attachment.sessionId === check.sessionId
+          ? { checkedAt: now, sessionExpiresAt: check.sessionExpiresAt }
+          : {},
+      );
     },
 
     /** A write changed who has the doc: each person's role, read after it. */
     accessChanged: (changes: DocRolesRead<DocRoleNow>, now: number) => {
       const { readAtMicros } = changes;
-      const roles = new Map<string, DocAccessRole | null>();
       for (const change of changes.roles) {
         if (!isStale(change.userId, readAtMicros, now)) {
           heardRead(change.userId, readAtMicros, now);
-          roles.set(change.userId, change.role);
-        }
-      }
-      for (const open of openSockets()) {
-        const role = roles.get(open.attachment.userId);
-        if (role !== undefined) {
-          applyRole(open, role, readAtMicros, {});
+          applyUserRole(change.userId, change.role, readAtMicros);
         }
       }
     },

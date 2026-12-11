@@ -393,7 +393,7 @@ describe("access changes", () => {
     expect(bram.closedWith).toBeUndefined();
   });
 
-  it("apply a check to that session only, and close it when access ended", () => {
+  it("apply a check's role to every session, its deadline to that session only", () => {
     const room = makeRoom();
     const desktop = room.connect("comment", { userId: "ada", sessionId: "s1" });
     const phone = room.connect("comment", { userId: "ada", sessionId: "s2" });
@@ -422,7 +422,11 @@ describe("access changes", () => {
         maxDocBytes: docMaxEncodedBytes,
       },
     ]);
-    expect(phone.current()?.role).toBe("comment");
+    expect(phone.current()).toMatchObject({
+      role: "edit",
+      checkedAt: start,
+      sessionExpiresAt: start + 24 * 60 * 60_000,
+    });
     room.core.check(
       {
         userId: "ada",
@@ -434,7 +438,7 @@ describe("access changes", () => {
       start + 6_000,
     );
     expect(phone.closedWith?.code).toBe(docSyncCloseCodes.accessEnded);
-    expect(desktop.closedWith).toBeUndefined();
+    expect(desktop.closedWith?.code).toBe(docSyncCloseCodes.accessEnded);
   });
 
   it("ignore a check read before a role change the room heard of", () => {
@@ -572,6 +576,73 @@ describe("reads of a role arriving out of order", () => {
     room.core.accessChanged(changed(null, 250), later + 2);
     expect(ada.closedWith).toBeUndefined();
     expect(ada.current()?.role).toBe("view");
+  });
+
+  it("downgrade every session on a newer check, so an older notice it hides cannot leave one editing", () => {
+    const room = makeRoom();
+    const desktop = room.connect("edit", { userId: "ada", sessionId: "s1", readAtMicros: 50 });
+    const phone = room.connect("edit", { userId: "ada", sessionId: "s2", readAtMicros: 50 });
+    desktop.frames.length = 0;
+    phone.frames.length = 0;
+    room.core.check(checked("view", 300), start + 1_000);
+    room.core.accessChanged(changed("view", 200), start + 1_001);
+    const viewHello = {
+      kind: "Hello",
+      protocolVersion: 1,
+      role: "view",
+      formatVersion: 1,
+      maxDocBytes: docMaxEncodedBytes,
+    };
+    expect(desktop.frames).toEqual([viewHello]);
+    expect(phone.frames).toEqual([viewHello]);
+    expect(desktop.current()).toMatchObject({
+      role: "view",
+      roleReadAtMicros: 300,
+      checkedAt: start + 1_000,
+    });
+    expect(phone.current()).toMatchObject({
+      role: "view",
+      roleReadAtMicros: 300,
+      checkedAt: start,
+    });
+    room.core.receive(
+      phone,
+      frame({ kind: "Update", clientSeq: 1, update: typed("x").update }),
+      start + 1_002,
+    );
+    expect(phone.frames.at(-1)).toMatchObject({ kind: "Error", code: "read_only" });
+    expect(room.storage.totals().rows).toBe(0);
+
+    // The phone still closes on its own check deadline, not the desktop's.
+    const phoneDeadline = start + docCheckDeadlineSeconds * 1000;
+    desktop.pingedAt = phoneDeadline;
+    phone.pingedAt = phoneDeadline;
+    room.core.alarm(phoneDeadline);
+    expect(phone.closedWith?.code).toBe(docSyncCloseCodes.checkAgain);
+    expect(desktop.closedWith).toBeUndefined();
+  });
+
+  it("give a connect and the person's other sessions the newest read among them", () => {
+    const room = makeRoom();
+    const desktop = room.connect("edit", { userId: "ada", sessionId: "s1", readAtMicros: 100 });
+    desktop.frames.length = 0;
+    const phone = room.connect("view", { userId: "ada", sessionId: "s2", readAtMicros: 300 });
+    expect(desktop.current()).toMatchObject({ role: "view", roleReadAtMicros: 300 });
+    expect(desktop.frames).toEqual([expect.objectContaining({ kind: "Hello", role: "view" })]);
+    room.core.accessChanged(changed("edit", 200), start + 1);
+    expect(desktop.current()?.role).toBe("view");
+    expect(phone.current()?.role).toBe("view");
+
+    // A connect read earlier than what a session holds opens with that
+    // newer role instead, and changes nothing else. It is not closed: the
+    // room never heard of a newer read from a check or a notice.
+    desktop.frames.length = 0;
+    const tablet = room.connect("edit", { userId: "ada", sessionId: "s3", readAtMicros: 250 });
+    expect(tablet.closedWith).toBeUndefined();
+    expect(tablet.current()).toMatchObject({ role: "view", roleReadAtMicros: 300 });
+    expect(tablet.frames[0]).toMatchObject({ kind: "Hello", role: "view" });
+    expect(desktop.current()).toMatchObject({ role: "view", roleReadAtMicros: 300 });
+    expect(desktop.frames).toEqual([]);
   });
 
   it("close an older connect after a newer notice, so the app reads again", () => {
