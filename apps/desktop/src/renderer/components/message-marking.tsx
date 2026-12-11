@@ -31,6 +31,7 @@ export const noMarking: ListMarking = { onCopyLink: null, onMarkUnread: null };
 export const offersMarkUnread = (message: MessageViewEncoded) =>
   !message.isOwn &&
   message.event === null &&
+  message.docShared === undefined &&
   !message.deleted &&
   message.copiedFromSlack !== true &&
   (message.reply === null || message.reply.alsoInChannel);

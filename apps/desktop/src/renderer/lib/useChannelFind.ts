@@ -113,7 +113,7 @@ export function useChannelFind({
             id: message.id,
             text: plainExcerpt(message.text, people),
             deleted: message.deleted,
-            isHistoryLine: message.event !== null,
+            isHistoryLine: message.event !== null || message.docShared !== undefined,
           }))
         : [],
     [isOpen, messages, people],

@@ -136,6 +136,8 @@ export function layoutMessages(
       message.sequence > newAfterSequence &&
       !message.isOwn &&
       message.event === null &&
+      // A doc card is never unread (the server counts only written messages).
+      message.docShared === undefined &&
       !message.deleted &&
       // History is never unread: no message the Slack history copy wrote.
       message.copiedFromSlack !== true;
