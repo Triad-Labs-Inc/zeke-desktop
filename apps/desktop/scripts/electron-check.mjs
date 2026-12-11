@@ -12,6 +12,10 @@
  * - The global `WebSocket` accepting a `headers` option (the live
  *   connection, `src/main/live/LiveSocket.ts`): a tiny local server checks
  *   that the `Authorization` header arrived, in both modes.
+ * - Electron's `net.WebSocket` in the main process (a doc's connection,
+ *   `src/main/docs/DocSocket.ts`): the `Authorization` header and no
+ *   cookies on the upgrade, a binary frame each way, a text `ping`
+ *   answered `pong`, and a close code of the server's own (`4001`).
  *
  * Run it with `pnpm --filter @zeke/desktop electron-check`, which downloads
  * the Electron binary first. Started with plain Node, this file runs the
@@ -37,6 +41,7 @@ const insideFlag = "--inside-electron";
 /** The tests of the local cache, run with vitest inside Electron. */
 const cacheTestFiles = [
   "test/Cache.test.ts",
+  "test/cacheDocs.test.ts",
   "test/localCache.test.ts",
   "test/messageRuns.test.ts",
   "test/unsentMessages.test.ts",
@@ -140,6 +145,187 @@ const checkSqlite = async (folder) => {
   database.close();
 };
 
+/**
+ * The bytes of one unmasked server frame: `opcode` 1 text, 2 binary, 8
+ * close. Payloads stay under 64 KiB here.
+ *
+ * @param {number} opcode
+ * @param {Uint8Array} payload
+ */
+const serverFrame = (opcode, payload) => {
+  const header =
+    payload.length < 126
+      ? Buffer.from([0x80 | opcode, payload.length])
+      : Buffer.from([0x80 | opcode, 126, payload.length >> 8, payload.length & 0xff]);
+  return Buffer.concat([header, Buffer.from(payload)]);
+};
+
+/**
+ * Reads the complete client frames (always masked) at the start of
+ * `buffer`: each as `{ opcode, payload }`, and what is left over.
+ *
+ * @param {Buffer} buffer
+ */
+const readClientFrames = (buffer) => {
+  /** @type {Array<{ opcode: number, payload: Buffer }>} */
+  const frames = [];
+  let offset = 0;
+  for (;;) {
+    if (buffer.length - offset < 2) {
+      break;
+    }
+    const opcode = buffer[offset] & 0x0f;
+    let length = buffer[offset + 1] & 0x7f;
+    let headerLength = 2;
+    if (length === 126) {
+      if (buffer.length - offset < 4) {
+        break;
+      }
+      length = buffer.readUInt16BE(offset + 2);
+      headerLength = 4;
+    } else if (length === 127) {
+      throw new Error("A check frame is never that long.");
+    }
+    if (buffer.length - offset < headerLength + 4 + length) {
+      break;
+    }
+    const mask = buffer.subarray(offset + headerLength, offset + headerLength + 4);
+    const payload = Buffer.from(
+      buffer.subarray(offset + headerLength + 4, offset + headerLength + 4 + length),
+    );
+    for (let index = 0; index < payload.length; index += 1) {
+      payload[index] ^= mask[index % 4];
+    }
+    frames.push({ opcode, payload });
+    offset += headerLength + 4 + length;
+  }
+  return { frames, rest: buffer.subarray(offset) };
+};
+
+/**
+ * A tiny WebSocket server: it records the upgrade's headers, answers a
+ * binary frame with its bytes reversed, `ping` with `pong`, and `close`
+ * by closing with code 4001.
+ */
+const startCheckSocketServer = async () => {
+  /** @type {import("node:http").IncomingHttpHeaders | undefined} */
+  let upgradeHeaders;
+  const server = createServer();
+  server.on("upgrade", (request, socket) => {
+    upgradeHeaders = request.headers;
+    const key = String(request.headers["sec-websocket-key"]);
+    const accept = createHash("sha1")
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest("base64");
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    let pending = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      const read = readClientFrames(Buffer.concat([pending, chunk]));
+      pending = Buffer.from(read.rest);
+      for (const frame of read.frames) {
+        if (frame.opcode === 2) {
+          const { payload } = frame;
+          const reversed = Uint8Array.from(
+            payload,
+            (_, index) => payload[payload.length - 1 - index],
+          );
+          socket.write(serverFrame(2, reversed));
+        } else if (frame.opcode === 1 && frame.payload.toString("utf8") === "ping") {
+          socket.write(serverFrame(1, Buffer.from("pong")));
+        } else if (frame.opcode === 1 && frame.payload.toString("utf8") === "close") {
+          const body = Buffer.alloc(2);
+          body.writeUInt16BE(4001, 0);
+          socket.write(serverFrame(8, Buffer.concat([body, Buffer.from("access ended")])));
+          socket.end();
+        } else if (frame.opcode === 8) {
+          socket.end();
+        }
+      }
+    });
+    socket.on("error", () => {});
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  return {
+    url: `ws://127.0.0.1:${port}/check`,
+    upgradeHeaders: () => upgradeHeaders,
+    stop: () => {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+};
+
+/**
+ * Electron's `net.WebSocket`, in the main process only, exactly as
+ * `openNetWebSocket` in `DocSocket.ts` opens one: binary frames as
+ * `ArrayBuffer`s, the token in a header, no session cookies.
+ */
+const checkNetWebSocket = async () => {
+  const { app, net, session } = await import("electron");
+  await app.whenReady();
+  check(typeof net.WebSocket === "function", "net.WebSocket exists in the main process");
+  // A cookie in the default session, which must not reach the server.
+  const server = await startCheckSocketServer();
+  try {
+    await session.defaultSession.cookies.set({
+      url: server.url.replace("ws:", "http:"),
+      name: "electron-check",
+      value: "must-not-be-sent",
+    });
+    /** @type {{ received: Array<unknown>, code: number }} */
+    const outcome = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("net.WebSocket timed out.")), 10_000);
+      /** @type {Array<unknown>} */
+      const received = [];
+      const socket = new net.WebSocket(server.url, {
+        headers: { authorization: "Bearer electron-check" },
+        useSessionCookies: false,
+      });
+      socket.binaryType = "arraybuffer";
+      socket.addEventListener("open", () => {
+        socket.send(Uint8Array.from([1, 2, 3, 250]));
+      });
+      socket.addEventListener("message", (event) => {
+        received.push(event.data);
+        if (received.length === 1) {
+          socket.send("ping");
+        } else if (received.length === 2) {
+          socket.send("close");
+        }
+      });
+      socket.addEventListener("close", (event) => {
+        clearTimeout(timer);
+        resolve({ received, code: "code" in event ? Number(event.code) : 0 });
+      });
+      socket.addEventListener("error", () => {
+        // A close follows; its code is what is checked.
+      });
+    });
+    const headers = server.upgradeHeaders();
+    check(
+      headers?.authorization === "Bearer electron-check",
+      "net.WebSocket sent the Authorization header",
+    );
+    check(
+      headers?.cookie === undefined,
+      "net.WebSocket sent no session cookie with useSessionCookies: false",
+    );
+    const [binary, text] = outcome.received;
+    check(
+      binary instanceof ArrayBuffer && Array.from(new Uint8Array(binary)).join(",") === "250,3,2,1",
+      "net.WebSocket sends and receives a binary frame (as an ArrayBuffer)",
+    );
+    check(text === "pong", "net.WebSocket sends and receives a text frame");
+    check(outcome.code === 4001, "net.WebSocket reports the server's close code 4001");
+  } finally {
+    server.stop();
+  }
+};
+
 const checkWebSocketHeaders = async () => {
   check(typeof globalThis.WebSocket === "function", "a global WebSocket exists");
   let seenAuthorization;
@@ -193,6 +379,9 @@ const runChecks = async () => {
   try {
     await checkSqlite(folder);
     await checkWebSocketHeaders();
+    if (process.type === "browser") {
+      await checkNetWebSocket();
+    }
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }

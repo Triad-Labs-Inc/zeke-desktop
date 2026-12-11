@@ -7,6 +7,9 @@ import type {
   CustomEmojiLimitReached,
   CustomEmojiNameTaken,
   CustomEmojiNotFound,
+  DocActionNotAllowed,
+  DocFolderNotFound,
+  DocNotFound,
   DownloadingTooFast,
   EmailInvitesDisabled,
   EmailInviteSendFailed,
@@ -364,6 +367,15 @@ export type ThreadCallFailure = ChannelsCallFailure | MessageNotFound;
  */
 export type AccountSettingsCallFailure =
   NotSignedIn | InvalidWorkspaceRequest | ServerUnreachable | RequestNotEncoded;
+
+/**
+ * Every way a call on a workspace's docs or the person's doc folders can
+ * fail: a workspace call's failures, the doc or folder not being there for
+ * the person (one answer for every case), a role that does not allow it,
+ * and a request the app could not encode.
+ */
+export type DocsCallFailure =
+  WorkspaceCallFailure | DocNotFound | DocFolderNotFound | DocActionNotAllowed | RequestNotEncoded;
 
 /** Every way previewing an invite code can fail. It needs no sign-in. */
 export type InvitePreviewFailure = InviteNotFound | ServerUnreachable;

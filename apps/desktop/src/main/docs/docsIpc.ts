@@ -1,0 +1,247 @@
+import {
+  AccountId,
+  Doc,
+  DocDetails,
+  DocFolder,
+  DocRole,
+  DocShareTarget,
+  DocsView,
+  type DocsViewEncoded,
+  WorkspaceId,
+} from "@zeke/shared";
+import { Effect, Option, Schema } from "effect";
+import type {
+  DocDetailsEncoded,
+  DocEncoded,
+  DocFolderEncoded,
+  DocOpenAnswer,
+  DocsAnswer,
+} from "../../docsIpc.ts";
+import { IpcChannel } from "../../ipc.ts";
+import { Docs } from "./Docs.ts";
+import { DocSync } from "./DocSync.ts";
+
+/**
+ * The main process's answers to the window's doc calls, without Electron:
+ * `index.ts` registers each with `ipcMain.handle` (for the app's own page
+ * only, `answerWindowCalls`), and the window's edits with `ipcMain.on`
+ * (`answerWindowSends`, never `sendSync`, so typing never waits on main);
+ * tests call them directly. The window is not trusted: its arguments are
+ * decoded here, once, and a bad one changes nothing.
+ */
+
+/** The view as it crosses IPC, for answers and for pushes. */
+export const encodeDocsView = Schema.encodeSync(DocsView);
+const encodeDoc = Schema.encodeSync(Doc);
+const encodeFolder = Schema.encodeSync(DocFolder);
+const encodeDetails = Schema.encodeSync(DocDetails);
+
+const Uuid = Schema.String.check(Schema.isUUID());
+const Workspace = { accountId: AccountId, workspaceId: WorkspaceId };
+const decodeWorkspace = Schema.decodeUnknownOption(Schema.Struct(Workspace));
+const decodeDocCall = Schema.decodeUnknownOption(Schema.Struct({ ...Workspace, docId: Uuid }));
+const decodeCreate = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Workspace,
+    request: Schema.Struct({
+      title: Schema.optionalKey(Schema.String),
+      folderId: Schema.optionalKey(Schema.NullOr(Uuid)),
+    }),
+  }),
+);
+const decodeTitled = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, docId: Uuid, title: Schema.String }),
+);
+const decodeMove = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, docId: Uuid, folderId: Schema.NullOr(Uuid) }),
+);
+const decodeFolderName = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, name: Schema.String }),
+);
+const decodeFolderCall = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, folderId: Uuid }),
+);
+const decodeFolderRename = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, folderId: Uuid, name: Schema.String }),
+);
+const decodeShare = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, docId: Uuid, target: DocShareTarget, role: DocRole }),
+);
+const decodeUnshare = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, docId: Uuid, target: DocShareTarget }),
+);
+const decodeSession = Schema.decodeUnknownOption(Schema.Struct({ sessionId: Uuid }));
+/** One edit of the window: raw Yjs bytes, structured-cloned as a `Uint8Array`. */
+const decodeDocUpdate = Schema.decodeUnknownOption(
+  Schema.Struct({ sessionId: Uuid, update: Schema.Uint8Array }),
+);
+
+/** What each doc channel answers the window. */
+interface DocsIpcAnswers {
+  readonly [IpcChannel.getDocs]: DocsViewEncoded;
+  readonly [IpcChannel.refreshDocs]: DocsViewEncoded;
+  readonly [IpcChannel.createDoc]: DocsAnswer<DocEncoded>;
+  readonly [IpcChannel.renameDoc]: DocsAnswer<DocEncoded>;
+  readonly [IpcChannel.moveDoc]: DocsAnswer<DocEncoded>;
+  readonly [IpcChannel.deleteDoc]: DocsAnswer<null>;
+  readonly [IpcChannel.createDocFolder]: DocsAnswer<DocFolderEncoded>;
+  readonly [IpcChannel.renameDocFolder]: DocsAnswer<DocFolderEncoded>;
+  readonly [IpcChannel.deleteDocFolder]: DocsAnswer<null>;
+  readonly [IpcChannel.getDocDetails]: DocsAnswer<DocDetailsEncoded>;
+  readonly [IpcChannel.shareDoc]: DocsAnswer<DocDetailsEncoded>;
+  readonly [IpcChannel.unshareDoc]: DocsAnswer<DocDetailsEncoded>;
+  readonly [IpcChannel.openDoc]: DocOpenAnswer;
+  readonly [IpcChannel.closeDoc]: void;
+  readonly [IpcChannel.saveUnsentDocCopy]: DocsAnswer<DocEncoded>;
+  readonly [IpcChannel.discardUnsentDocUpdates]: DocsAnswer<null>;
+  /** Sent without an answer (`ipcMain.on`). */
+  readonly [IpcChannel.sendDocUpdate]: void;
+}
+
+export type DocsIpcHandlers = {
+  readonly [Channel in keyof DocsIpcAnswers]: (
+    input: unknown,
+  ) => Effect.Effect<DocsIpcAnswers[Channel]>;
+};
+
+/** The sentence for a call the window sent that is not valid. */
+export const notValidSentence = "That didn't work. Try again.";
+
+const notValid = (what: string) =>
+  Effect.logWarning(`The window sent ${what} that is not valid; nothing was done.`);
+
+/** The calm refusal every answer can be. */
+interface Refusal {
+  readonly status: "error";
+  readonly message: string;
+}
+
+/** Answers `act` on a decoded call, or a calm refusal after saying it was not valid. */
+const onValid = <I, A>(
+  request: Option.Option<I>,
+  what: string,
+  act: (request: I) => Effect.Effect<A>,
+): Effect.Effect<A | Refusal> =>
+  Option.isSome(request)
+    ? act(request.value)
+    : notValid(what).pipe(Effect.as({ status: "error", message: notValidSentence } as const));
+
+/** `answer` with its value encoded for IPC. */
+const encoded =
+  <A, B>(encode: (value: A) => B) =>
+  (answer: DocsAnswer<A>): DocsAnswer<B> =>
+    answer.status === "done" ? { status: "done", value: encode(answer.value) } : answer;
+
+export const makeDocsIpcHandlers = Effect.gen(function* () {
+  const docs = yield* Docs;
+  const docSync = yield* DocSync;
+  const view = Effect.map(docs.view, encodeDocsView);
+
+  const handlers: DocsIpcHandlers = {
+    [IpcChannel.getDocs]: () => view,
+    [IpcChannel.refreshDocs]: (input) => {
+      const request = decodeWorkspace(input);
+      return (
+        Option.isSome(request)
+          ? docs.refresh(request.value.accountId, request.value.workspaceId)
+          : notValid("a docs refresh")
+      ).pipe(Effect.andThen(view));
+    },
+    [IpcChannel.createDoc]: (input) =>
+      onValid(decodeCreate(input), "a doc to create", ({ accountId, workspaceId, request }) =>
+        docs.createDoc(accountId, workspaceId, request).pipe(Effect.map(encoded(encodeDoc))),
+      ),
+    [IpcChannel.renameDoc]: (input) =>
+      onValid(decodeTitled(input), "a doc to rename", ({ accountId, workspaceId, docId, title }) =>
+        docs.renameDoc(accountId, workspaceId, docId, title).pipe(Effect.map(encoded(encodeDoc))),
+      ),
+    [IpcChannel.moveDoc]: (input) =>
+      onValid(decodeMove(input), "a doc to move", ({ accountId, workspaceId, docId, folderId }) =>
+        docs.moveDoc(accountId, workspaceId, docId, folderId).pipe(Effect.map(encoded(encodeDoc))),
+      ),
+    [IpcChannel.deleteDoc]: (input) =>
+      onValid(decodeDocCall(input), "a doc to delete", ({ accountId, workspaceId, docId }) =>
+        docs.deleteDoc(accountId, workspaceId, docId),
+      ),
+    [IpcChannel.createDocFolder]: (input) =>
+      onValid(
+        decodeFolderName(input),
+        "a doc folder to create",
+        ({ accountId, workspaceId, name }) =>
+          docs.createFolder(accountId, workspaceId, name).pipe(Effect.map(encoded(encodeFolder))),
+      ),
+    [IpcChannel.renameDocFolder]: (input) =>
+      onValid(
+        decodeFolderRename(input),
+        "a doc folder to rename",
+        ({ accountId, workspaceId, folderId, name }) =>
+          docs
+            .renameFolder(accountId, workspaceId, folderId, name)
+            .pipe(Effect.map(encoded(encodeFolder))),
+      ),
+    [IpcChannel.deleteDocFolder]: (input) =>
+      onValid(
+        decodeFolderCall(input),
+        "a doc folder to delete",
+        ({ accountId, workspaceId, folderId }) =>
+          docs.deleteFolder(accountId, workspaceId, folderId),
+      ),
+    [IpcChannel.getDocDetails]: (input) =>
+      onValid(decodeDocCall(input), "a doc to read", ({ accountId, workspaceId, docId }) =>
+        docs.getDocDetails(accountId, workspaceId, docId).pipe(Effect.map(encoded(encodeDetails))),
+      ),
+    [IpcChannel.shareDoc]: (input) =>
+      onValid(
+        decodeShare(input),
+        "a doc to share",
+        ({ accountId, workspaceId, docId, target, role }) =>
+          docs
+            .shareDoc(accountId, workspaceId, docId, target, role)
+            .pipe(Effect.map(encoded(encodeDetails))),
+      ),
+    [IpcChannel.unshareDoc]: (input) =>
+      onValid(
+        decodeUnshare(input),
+        "a doc to unshare",
+        ({ accountId, workspaceId, docId, target }) =>
+          docs
+            .unshareDoc(accountId, workspaceId, docId, target)
+            .pipe(Effect.map(encoded(encodeDetails))),
+      ),
+    [IpcChannel.openDoc]: (input) =>
+      onValid(decodeDocCall(input), "a doc to open", ({ accountId, workspaceId, docId }) =>
+        docSync.openDoc(accountId, workspaceId, docId),
+      ),
+    [IpcChannel.closeDoc]: (input) => {
+      const request = decodeSession(input);
+      return Option.isSome(request)
+        ? docSync.closeDoc(request.value.sessionId)
+        : notValid("a doc to close");
+    },
+    [IpcChannel.saveUnsentDocCopy]: (input) =>
+      onValid(
+        decodeTitled(input),
+        "a doc's unsent edits to save",
+        ({ accountId, workspaceId, docId, title }) =>
+          docs
+            .saveUnsentDocCopy(accountId, workspaceId, docId, title)
+            .pipe(Effect.map(encoded(encodeDoc))),
+      ),
+    [IpcChannel.discardUnsentDocUpdates]: (input) =>
+      onValid(
+        decodeDocCall(input),
+        "a doc's unsent edits to discard",
+        ({ accountId, workspaceId, docId }) =>
+          docs.discardUnsentDocUpdates(accountId, workspaceId, docId),
+      ),
+    // Queued at once; `DocSync` checks the bytes' size and content.
+    [IpcChannel.sendDocUpdate]: (input) => {
+      const request = decodeDocUpdate(input);
+      return Option.isSome(request)
+        ? docSync.applyLocalUpdate(request.value.sessionId, request.value.update)
+        : notValid("a doc edit");
+    },
+  };
+
+  return handlers;
+});

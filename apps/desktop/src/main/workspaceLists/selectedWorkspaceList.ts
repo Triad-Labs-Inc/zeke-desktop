@@ -17,34 +17,45 @@ import {
   withMoreFailed,
 } from "./pagedList.ts";
 
-/** How a page's load fails: anything named, as every `ServerApi` failure is. */
+/** How a load fails: anything named, as every `ServerApi` failure is. */
 type FetchFailure = Parameters<typeof describeFailure>[0];
 
-/** What one list of the selected workspace (the Inbox, the followed threads) brings of its own. */
-export interface SelectedWorkspaceListOptions<S extends AnyPagedList, Page> {
+/** Any list of one workspace: whose it is, and where loading it stands. */
+export interface WorkspaceListState {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly status: "idle" | "loading" | "loaded" | "error";
+}
+
+/** What one list of the selected workspace (the docs, the Inbox) brings of its own. */
+export interface SelectedWorkspaceCoreOptions<S extends WorkspaceListState> {
   /** Names the list in fixed log sentences ("the Inbox"), and its coalesced reload. */
   readonly name: string;
   readonly listFor: (accountId: string, workspaceId: string) => S;
-  readonly sizes: PageSizes;
-  /** Asks the server for the page `started` describes, with `token`. */
-  readonly fetch: (token: string, started: LoadOf<S>) => Effect.Effect<Page, FetchFailure>;
-  readonly withFirstPage: (state: S, load: number, page: Page) => S;
-  readonly withMorePage: (state: S, load: number, page: Page) => S;
-  /** What people read when the first page, or an older one, could not be read. */
-  readonly notices: { readonly notLoaded: string; readonly notLoadedMore: string };
   /** How long a notice's reload waits, so a burst of notices reads the list once. */
   readonly reloadDelay: Duration.Input;
   /** Tells the window of every change. */
   readonly publish: (state: S | undefined) => Effect.Effect<void>;
+  /**
+   * Reads the list `held` again from the server with `session`, and waits
+   * for it. It records a 401 with `noteRefusal`.
+   */
+  readonly load: (held: S, session: SignedInSession) => Effect.Effect<void>;
+  /**
+   * Another workspace was selected and its list starts empty: shows what
+   * this computer has of it before the first load, if anything.
+   */
+  readonly prepare?: (accountId: string, workspaceId: string) => Effect.Effect<void>;
 }
 
 /**
- * Holds one list of the selected workspace (`pagedList.ts`), loads it and
- * keeps it live; `Inbox` and `FollowedThreads` add what is theirs on top.
+ * Holds one list of the selected workspace, loads it and keeps it live:
+ * `Docs` adds what is its own on top, and so does the paged layer below
+ * ({@link makeSelectedWorkspaceList}) that `Inbox` and `FollowedThreads`
+ * use.
  *
- * - It follows the selected workspace (`Workspaces.follow`) and loads its
- *   first page at once, so the rail's badge and the Threads dot show from
- *   any place. Each account's `signed-in` token only; a token the server
+ * - It follows the selected workspace (`Workspaces.follow`) and loads it
+ *   at once. Each account's `signed-in` token only; a token the server
  *   refused (401) is not used again by the loads that start by themselves
  *   until `Accounts` has checked it (`Accounts.follow`): the person's own
  *   asks still go. A refused token is forgotten once `Accounts` confirms
@@ -60,8 +71,8 @@ export interface SelectedWorkspaceListOptions<S extends AnyPagedList, Page> {
  * Nothing here logs an id, a name or a text: fixed sentences, with at most
  * a failure's name.
  */
-export const makeSelectedWorkspaceList = <S extends AnyPagedList, Page>(
-  options: SelectedWorkspaceListOptions<S, Page>,
+export const makeSelectedWorkspaceCore = <S extends WorkspaceListState>(
+  options: SelectedWorkspaceCoreOptions<S>,
 ) =>
   Effect.gen(function* () {
     const accounts = yield* Accounts;
@@ -70,8 +81,6 @@ export const makeSelectedWorkspaceList = <S extends AnyPagedList, Page>(
     const scope = yield* Effect.scope;
     const coalesced = yield* makeCoalesced(scope);
     const state = yield* Ref.make<S | undefined>(undefined);
-    // One counter for every load, across workspaces and queries.
-    let lastLoad = 0;
     /** The number of the latest pick: an older one stops (see `latestPick`). */
     let lastPick = 0;
     /** Sessions whose token the server answered 401 for: no load that starts by itself uses them. */
@@ -112,36 +121,11 @@ export const makeSelectedWorkspaceList = <S extends AnyPagedList, Page>(
         yield* Effect.forkIn(accounts.checkAccounts, scope);
       });
 
-    /** Runs `started` with `session`, and records its answer. */
-    const runLoad = (started: LoadOf<S>, session: SignedInSession, more: boolean) =>
-      Effect.gen(function* () {
-        const answer = yield* options.fetch(session.token, started).pipe(Effect.result);
-        const { accountId, workspaceId, load } = started;
-        if (Result.isSuccess(answer)) {
-          yield* updateFor(accountId, workspaceId, (latest) =>
-            more
-              ? options.withMorePage(latest, load, answer.success)
-              : options.withFirstPage(latest, load, answer.success),
-          );
-          return;
-        }
-        yield* Effect.logWarning(
-          `Loading ${options.name} failed: ${describeFailure(answer.failure)}`,
-        );
-        yield* noteRefusal(answer.failure, session);
-        yield* updateFor(accountId, workspaceId, (latest) =>
-          more
-            ? withMoreFailed(latest, load, options.notices.notLoadedMore)
-            : withFirstPageFailed(latest, load, options.notices.notLoaded),
-        );
-      });
-
     /**
-     * Reads the first page of the workspace held again (as many as shown),
-     * and waits for it. `byPerson`: the person asked, so a refused token is
-     * tried all the same.
+     * Reads the workspace held again, and waits for it. `byPerson`: the
+     * person asked, so a refused token is tried all the same.
      */
-    const loadFirstPage = (byPerson: boolean) =>
+    const loadHeld = (byPerson: boolean) =>
       Effect.gen(function* () {
         const held = yield* current;
         if (held === undefined) {
@@ -151,17 +135,7 @@ export const makeSelectedWorkspaceList = <S extends AnyPagedList, Page>(
         if (session === undefined || (!byPerson && isRefused(session))) {
           return;
         }
-        const started = yield* modify((latest) => {
-          if (!isListOf(latest, held.accountId, held.workspaceId)) {
-            return [undefined, latest] as const;
-          }
-          const [load, next] = startFirstPage(latest, lastLoad, options.sizes);
-          lastLoad = load.load;
-          return [load, next] as const;
-        });
-        if (started !== undefined) {
-          yield* runLoad(started, session, false);
-        }
+        yield* options.load(held, session);
       });
 
     /** A reload a moment from now, coalesced per workspace. */
@@ -171,7 +145,7 @@ export const makeSelectedWorkspaceList = <S extends AnyPagedList, Page>(
         Effect.gen(function* () {
           yield* Effect.sleep(options.reloadDelay);
           if (isListOf(yield* current, accountId, workspaceId)) {
-            yield* loadFirstPage(false);
+            yield* loadHeld(false);
           }
         }),
       );
@@ -204,18 +178,23 @@ export const makeSelectedWorkspaceList = <S extends AnyPagedList, Page>(
     const selectionChanged = Effect.gen(function* () {
       const selected = (yield* workspaces.view).selected;
       yield* forgetSettledRefusals;
-      const startOver = yield* modify((latest) => {
+      const next = yield* modify((latest) => {
         if (selected === null) {
-          return [false, undefined] as const;
+          return ["none", undefined] as const;
         }
         if (isListOf(latest, selected.accountId, selected.workspaceId)) {
-          return [latest.status === "idle" || latest.status === "error", latest] as const;
+          const again = latest.status === "idle" || latest.status === "error";
+          return [again ? "again" : "none", latest] as const;
         }
-        return [true, options.listFor(selected.accountId, selected.workspaceId)] as const;
+        return ["new", options.listFor(selected.accountId, selected.workspaceId)] as const;
       });
-      if (startOver) {
-        yield* Effect.forkIn(loadFirstPage(false), scope);
+      if (next === "none" || selected === null) {
+        return;
       }
+      if (next === "new" && options.prepare !== undefined) {
+        yield* options.prepare(selected.accountId, selected.workspaceId);
+      }
+      yield* Effect.forkIn(loadHeld(false), scope);
     });
 
     return {
@@ -226,44 +205,13 @@ export const makeSelectedWorkspaceList = <S extends AnyPagedList, Page>(
       noteRefusal,
       holdsOrLog,
       reloadSoon,
+      /** Reads the list of the workspace held again, now; see {@link loadHeld}. */
+      loadHeld,
       /** Reads the list of the workspace on screen again, now (Try again). */
       refresh: (accountId: string, workspaceId: string) =>
         Effect.gen(function* () {
           if (yield* holdsOrLog(accountId, workspaceId)) {
-            yield* loadFirstPage(true);
-          }
-        }),
-      /** Starts the list over with `change` (a filter, the Unreads switch), then loads it. */
-      restartWith: (accountId: string, workspaceId: string, change: (latest: S) => S) =>
-        Effect.gen(function* () {
-          if (!(yield* holdsOrLog(accountId, workspaceId))) {
-            return;
-          }
-          yield* updateFor(accountId, workspaceId, change);
-          yield* loadFirstPage(true);
-        }),
-      /** "Show older …": the page after those shown, if any. */
-      loadMore: (accountId: string, workspaceId: string) =>
-        Effect.gen(function* () {
-          if (!(yield* holdsOrLog(accountId, workspaceId))) {
-            return;
-          }
-          const session = yield* sessionOf(accountId);
-          if (session === undefined) {
-            return;
-          }
-          const started = yield* modify((latest) => {
-            if (!isListOf(latest, accountId, workspaceId)) {
-              return [undefined, latest] as const;
-            }
-            const [load, next] = startMore(latest, lastLoad, options.sizes);
-            if (load !== undefined) {
-              lastLoad = load.load;
-            }
-            return [load, next] as const;
-          });
-          if (started !== undefined) {
-            yield* runLoad(started, session, true);
+            yield* loadHeld(true);
           }
         }),
       /**
@@ -303,6 +251,137 @@ export const makeSelectedWorkspaceList = <S extends AnyPagedList, Page>(
             ).pipe(Effect.asVoid),
           );
           yield* selectionChanged;
+        }),
+    };
+  });
+
+/** What one paged list of the selected workspace (the Inbox, the followed threads) brings of its own. */
+export interface SelectedWorkspaceListOptions<S extends AnyPagedList, Page> {
+  /** Names the list in fixed log sentences ("the Inbox"), and its coalesced reload. */
+  readonly name: string;
+  readonly listFor: (accountId: string, workspaceId: string) => S;
+  readonly sizes: PageSizes;
+  /** Asks the server for the page `started` describes, with `token`. */
+  readonly fetch: (token: string, started: LoadOf<S>) => Effect.Effect<Page, FetchFailure>;
+  readonly withFirstPage: (state: S, load: number, page: Page) => S;
+  readonly withMorePage: (state: S, load: number, page: Page) => S;
+  /** What people read when the first page, or an older one, could not be read. */
+  readonly notices: { readonly notLoaded: string; readonly notLoadedMore: string };
+  /** How long a notice's reload waits, so a burst of notices reads the list once. */
+  readonly reloadDelay: Duration.Input;
+  /** Tells the window of every change. */
+  readonly publish: (state: S | undefined) => Effect.Effect<void>;
+}
+
+/**
+ * A list of the selected workspace read a page at a time (`pagedList.ts`)
+ * over {@link makeSelectedWorkspaceCore}: `Inbox` and `FollowedThreads`
+ * add what is theirs on top. A load reads the first page again, as many
+ * items as shown, so the rail's badge and the Threads dot show from any
+ * place; `loadMore` reads the page after those shown.
+ */
+export const makeSelectedWorkspaceList = <S extends AnyPagedList, Page>(
+  options: SelectedWorkspaceListOptions<S, Page>,
+) =>
+  Effect.gen(function* () {
+    // One counter for every load, across workspaces and queries.
+    let lastLoad = 0;
+
+    const core = yield* makeSelectedWorkspaceCore<S>({
+      name: options.name,
+      listFor: options.listFor,
+      reloadDelay: options.reloadDelay,
+      publish: options.publish,
+      load: (held, session) => loadFirstPage(held, session),
+    });
+
+    /** Runs `started` with `session`, and records its answer. */
+    const runLoad = (
+      started: LoadOf<S>,
+      session: SignedInSession,
+      more: boolean,
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const answer = yield* options.fetch(session.token, started).pipe(Effect.result);
+        const { accountId, workspaceId, load } = started;
+        if (Result.isSuccess(answer)) {
+          yield* core.updateFor(accountId, workspaceId, (latest) =>
+            more
+              ? options.withMorePage(latest, load, answer.success)
+              : options.withFirstPage(latest, load, answer.success),
+          );
+          return;
+        }
+        yield* Effect.logWarning(
+          `Loading ${options.name} failed: ${describeFailure(answer.failure)}`,
+        );
+        yield* core.noteRefusal(answer.failure, session);
+        yield* core.updateFor(accountId, workspaceId, (latest) =>
+          more
+            ? withMoreFailed(latest, load, options.notices.notLoadedMore)
+            : withFirstPageFailed(latest, load, options.notices.notLoaded),
+        );
+      });
+
+    /** Reads the first page of `held` again (as many as shown), and waits for it. */
+    const loadFirstPage = (held: S, session: SignedInSession): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const started = yield* core.modify((latest) => {
+          if (!isListOf(latest, held.accountId, held.workspaceId)) {
+            return [undefined, latest] as const;
+          }
+          const [load, next] = startFirstPage(latest, lastLoad, options.sizes);
+          lastLoad = load.load;
+          return [load, next] as const;
+        });
+        if (started !== undefined) {
+          yield* runLoad(started, session, false);
+        }
+      });
+
+    return {
+      current: core.current,
+      modify: core.modify,
+      updateFor: core.updateFor,
+      sessionOf: core.sessionOf,
+      noteRefusal: core.noteRefusal,
+      holdsOrLog: core.holdsOrLog,
+      reloadSoon: core.reloadSoon,
+      refresh: core.refresh,
+      latestPick: core.latestPick,
+      start: core.start,
+      /** Starts the list over with `change` (a filter, the Unreads switch), then loads it. */
+      restartWith: (accountId: string, workspaceId: string, change: (latest: S) => S) =>
+        Effect.gen(function* () {
+          if (!(yield* core.holdsOrLog(accountId, workspaceId))) {
+            return;
+          }
+          yield* core.updateFor(accountId, workspaceId, change);
+          yield* core.loadHeld(true);
+        }),
+      /** "Show older …": the page after those shown, if any. */
+      loadMore: (accountId: string, workspaceId: string) =>
+        Effect.gen(function* () {
+          if (!(yield* core.holdsOrLog(accountId, workspaceId))) {
+            return;
+          }
+          const session = yield* core.sessionOf(accountId);
+          if (session === undefined) {
+            return;
+          }
+          const started = yield* core.modify((latest) => {
+            if (!isListOf(latest, accountId, workspaceId)) {
+              return [undefined, latest] as const;
+            }
+            const [load, next] = startMore(latest, lastLoad, options.sizes);
+            if (load !== undefined) {
+              lastLoad = load.load;
+            }
+            return [load, next] as const;
+          });
+          if (started !== undefined) {
+            yield* runLoad(started, session, true);
+          }
         }),
     };
   });

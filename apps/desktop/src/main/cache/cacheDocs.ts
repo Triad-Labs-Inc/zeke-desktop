@@ -1,0 +1,307 @@
+import { Doc, DocFolder } from "@zeke/shared";
+import { Schema } from "effect";
+import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
+import {
+  CacheFileUnusable,
+  inTransaction,
+  jsonColumn,
+  numberOf,
+  textOf,
+  unusableOnFailure,
+} from "./cacheSql.ts";
+
+/**
+ * The statements on a cache file's doc tables (layout 27, in
+ * `cacheMigrations.ts`), apart from `cacheDatabase.ts` so that file stays
+ * about messages. Synchronous, and throwing on any problem, like the rest
+ * of the file's statements; `Cache.ts` decides what a failure means.
+ *
+ * - The doc list (`doc_lists`, `doc_list_docs`, `doc_list_folders`): a
+ *   copy of what the server last listed for a workspace, replaced whole.
+ * - A doc's snapshot (`doc_snapshots`): the merged Yjs state of a doc
+ *   opened on this computer, server copy and local edits together.
+ * - The unsent edits (`unsent_doc_updates`): Yjs updates the person made
+ *   that the doc's room has not stored yet. Only this computer has them,
+ *   so every write of them is durable (`durably`), as the send queue's is;
+ *   a reduction to the queue keeps them (`queueFiles.ts`).
+ *
+ * Values go in as bound parameters only; nothing here puts a value in an
+ * error, so no doc's text can reach a log.
+ */
+
+/** One unsent edit: its place in the file's order (`clientSeq` on the wire) and its Yjs bytes. */
+export interface UnsentDocUpdate {
+  readonly seq: number;
+  readonly update: Uint8Array;
+}
+
+/** A workspace's docs and the person's folders, as last listed. */
+export interface CachedDocList {
+  readonly docs: ReadonlyArray<Doc>;
+  readonly folders: ReadonlyArray<DocFolder>;
+}
+
+/** What the file holds of one doc: its snapshot, if any, and its unsent edits, oldest first. */
+export interface CachedDoc {
+  readonly snapshot: Uint8Array | undefined;
+  readonly unsent: ReadonlyArray<UnsentDocUpdate>;
+}
+
+/** An unsent edit as a reduction carries it to another file (`queueFiles.ts`). */
+export interface CarriedDocUpdate {
+  readonly workspaceId: string;
+  readonly docId: string;
+  readonly update: Uint8Array;
+  readonly createdAt: number;
+}
+
+const decodeDoc = unusableOnFailure(Schema.decodeUnknownSync(Doc));
+const decodeFolder = unusableOnFailure(Schema.decodeUnknownSync(DocFolder));
+const encodeDoc = Schema.encodeSync(Doc);
+const encodeFolder = Schema.encodeSync(DocFolder);
+
+const bytesOf = (value: SQLOutputValue | undefined): Uint8Array => {
+  if (!(value instanceof Uint8Array)) {
+    throw new CacheFileUnusable("unexpected-value");
+  }
+  // A copy, so nothing outside holds a view of SQLite's buffer.
+  return Uint8Array.from(value);
+};
+
+/** An unsent edit's bytes, copied; `undefined` for a value this app never writes there. */
+const updateOf = (value: SQLOutputValue | undefined): Uint8Array | undefined =>
+  value instanceof Uint8Array && value.length > 0 ? Uint8Array.from(value) : undefined;
+
+/** Every unsent edit of a file, oldest first: for a reduction, which may read any file of layout 27 or later. */
+export const allUnsentDocUpdatesSql = `SELECT workspace_id, doc_id, update_bytes, created_at
+  FROM unsent_doc_updates ORDER BY seq`;
+
+/**
+ * The rows of {@link allUnsentDocUpdatesSql}, read. A row not as this app
+ * writes it is left out, as `toUnsentMessages` leaves out a queue row:
+ * what else the file holds may still be read.
+ */
+export const toCarriedDocUpdates = (
+  rows: ReadonlyArray<Record<string, SQLOutputValue>>,
+): ReadonlyArray<CarriedDocUpdate> =>
+  rows.flatMap((row) => {
+    const workspaceId = row["workspace_id"];
+    const docId = row["doc_id"];
+    const update = updateOf(row["update_bytes"]);
+    const createdAt = row["created_at"];
+    return typeof workspaceId === "string" &&
+      typeof docId === "string" &&
+      update !== undefined &&
+      typeof createdAt === "number"
+      ? [{ workspaceId, docId, update, createdAt }]
+      : [];
+  });
+
+/**
+ * The doc statements of the open file `database`. `durably` runs a write
+ * of unsent edits so it is on the disk when it returns (see `durably` in
+ * `cacheDatabase.ts`).
+ */
+export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) => A) => {
+  const statements = {
+    listSaved: database.prepare("SELECT 1 AS found FROM doc_lists WHERE workspace_id = ?"),
+    listDocs: database.prepare(
+      "SELECT doc FROM doc_list_docs WHERE workspace_id = ? ORDER BY position",
+    ),
+    listFolders: database.prepare(
+      "SELECT folder FROM doc_list_folders WHERE workspace_id = ? ORDER BY position",
+    ),
+    markListSaved: database.prepare(
+      `INSERT INTO doc_lists (workspace_id, saved_at) VALUES (?, ?)
+       ON CONFLICT (workspace_id) DO UPDATE SET saved_at = excluded.saved_at`,
+    ),
+    deleteListDocs: database.prepare("DELETE FROM doc_list_docs WHERE workspace_id = ?"),
+    deleteListFolders: database.prepare("DELETE FROM doc_list_folders WHERE workspace_id = ?"),
+    deleteListMark: database.prepare("DELETE FROM doc_lists WHERE workspace_id = ?"),
+    insertListDoc: database.prepare(
+      "INSERT INTO doc_list_docs (workspace_id, doc_id, position, doc) VALUES (?, ?, ?, ?)",
+    ),
+    insertListFolder: database.prepare(
+      "INSERT INTO doc_list_folders (workspace_id, folder_id, position, folder) VALUES (?, ?, ?, ?)",
+    ),
+    snapshot: database.prepare(
+      "SELECT snapshot FROM doc_snapshots WHERE workspace_id = ? AND doc_id = ?",
+    ),
+    saveSnapshot: database.prepare(
+      `INSERT INTO doc_snapshots (workspace_id, doc_id, snapshot, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (workspace_id, doc_id)
+       DO UPDATE SET snapshot = excluded.snapshot, updated_at = excluded.updated_at`,
+    ),
+    deleteSnapshot: database.prepare(
+      "DELETE FROM doc_snapshots WHERE workspace_id = ? AND doc_id = ?",
+    ),
+    deleteSnapshotsOf: database.prepare("DELETE FROM doc_snapshots WHERE workspace_id = ?"),
+    unsent: database.prepare(
+      `SELECT seq, update_bytes FROM unsent_doc_updates
+       WHERE workspace_id = ? AND doc_id = ? ORDER BY seq`,
+    ),
+    unsentDocIds: database.prepare(
+      "SELECT DISTINCT doc_id FROM unsent_doc_updates WHERE workspace_id = ? ORDER BY doc_id",
+    ),
+    insertUnsent: database.prepare(
+      `INSERT INTO unsent_doc_updates (workspace_id, doc_id, update_bytes, created_at)
+       VALUES (?, ?, ?, ?)`,
+    ),
+    deleteUnsentRow: database.prepare(
+      "DELETE FROM unsent_doc_updates WHERE seq = ? AND workspace_id = ? AND doc_id = ?",
+    ),
+    deleteUnsentOfDoc: database.prepare(
+      "DELETE FROM unsent_doc_updates WHERE workspace_id = ? AND doc_id = ?",
+    ),
+    deleteUnsentOfWorkspace: database.prepare(
+      "DELETE FROM unsent_doc_updates WHERE workspace_id = ?",
+    ),
+    deleteAllUnsent: database.prepare("DELETE FROM unsent_doc_updates"),
+  };
+
+  return {
+    /** The workspace's list as last saved, or `undefined` when none was. */
+    docList: (workspaceId: string): CachedDocList | undefined => {
+      if (statements.listSaved.get(workspaceId) === undefined) {
+        return undefined;
+      }
+      return {
+        docs: statements.listDocs.all(workspaceId).map((row) => decodeDoc(jsonColumn(row["doc"]))),
+        folders: statements.listFolders
+          .all(workspaceId)
+          .map((row) => decodeFolder(jsonColumn(row["folder"]))),
+      };
+    },
+
+    /** Makes the workspace's list exactly `list`, in its order, in one transaction. */
+    saveDocList: (workspaceId: string, list: CachedDocList, now: number) =>
+      inTransaction(database, () => {
+        statements.deleteListDocs.run(workspaceId);
+        statements.deleteListFolders.run(workspaceId);
+        list.docs.forEach((doc, position) => {
+          statements.insertListDoc.run(
+            workspaceId,
+            doc.id,
+            position,
+            JSON.stringify(encodeDoc(doc)),
+          );
+        });
+        list.folders.forEach((folder, position) => {
+          statements.insertListFolder.run(
+            workspaceId,
+            folder.id,
+            position,
+            JSON.stringify(encodeFolder(folder)),
+          );
+        });
+        statements.markListSaved.run(workspaceId, now);
+      }),
+
+    /** The doc's snapshot and its unsent edits, oldest first. */
+    cachedDoc: (workspaceId: string, docId: string): CachedDoc => {
+      const row = statements.snapshot.get(workspaceId, docId);
+      return {
+        snapshot: row === undefined ? undefined : bytesOf(row["snapshot"]),
+        // A row not as this app writes it is left out (see `toCarriedDocUpdates`).
+        unsent: statements.unsent.all(workspaceId, docId).flatMap((each) => {
+          const update = updateOf(each["update_bytes"]);
+          return update === undefined ? [] : [{ seq: numberOf(each["seq"]), update }];
+        }),
+      };
+    },
+
+    /** The docs of the workspace with unsent edits. */
+    docIdsWithUnsent: (workspaceId: string): ReadonlyArray<string> =>
+      statements.unsentDocIds.all(workspaceId).map((row) => textOf(row["doc_id"])),
+
+    /** Adds an unsent edit at the end, durably; returns its `seq`. */
+    appendUnsent: (workspaceId: string, docId: string, update: Uint8Array, now: number) =>
+      durably(() =>
+        Number(statements.insertUnsent.run(workspaceId, docId, update, now).lastInsertRowid),
+      ),
+
+    /**
+     * Takes out the doc's unsent edits `seqs` (the room stored them, or
+     * refused them as unreadable), durably, in one transaction. Returns
+     * whether it took any.
+     */
+    deleteUnsent: (workspaceId: string, docId: string, seqs: ReadonlyArray<number>) =>
+      seqs.length === 0
+        ? false
+        : durably(() =>
+            inTransaction(database, () => {
+              let removed = false;
+              for (const seq of seqs) {
+                if (Number(statements.deleteUnsentRow.run(seq, workspaceId, docId).changes) > 0) {
+                  removed = true;
+                }
+              }
+              return removed;
+            }),
+          ),
+
+    /** Replaces the doc's snapshot. Not durable: the unsent edits are, and the room has the rest. */
+    saveSnapshot: (workspaceId: string, docId: string, snapshot: Uint8Array, now: number) => {
+      statements.saveSnapshot.run(workspaceId, docId, snapshot, now);
+    },
+
+    /** Takes away the doc's snapshot and unsent edits. Returns whether there were any. */
+    forgetDoc: (workspaceId: string, docId: string) =>
+      durably(() =>
+        inTransaction(database, () => {
+          const snapshots = Number(statements.deleteSnapshot.run(workspaceId, docId).changes);
+          const unsent = Number(statements.deleteUnsentOfDoc.run(workspaceId, docId).changes);
+          return snapshots + unsent > 0;
+        }),
+      ),
+
+    /**
+     * Takes away everything of the workspace's docs: its list, snapshots
+     * and unsent edits. Inside the caller's transaction (the workspace is
+     * gone for the person: see `deleteWorkspaceRows`).
+     */
+    deleteWorkspaceDocs: (workspaceId: string) => {
+      statements.deleteListDocs.run(workspaceId);
+      statements.deleteListFolders.run(workspaceId);
+      statements.deleteListMark.run(workspaceId);
+      statements.deleteSnapshotsOf.run(workspaceId);
+      statements.deleteUnsentOfWorkspace.run(workspaceId);
+    },
+
+    /**
+     * Makes the file's unsent edits exactly `updates`, in their order, in
+     * one durable transaction: for a file a reduction writes
+     * (`writeQueueFile`).
+     */
+    replaceUnsent: (updates: ReadonlyArray<CarriedDocUpdate>) =>
+      durably(() =>
+        inTransaction(database, () => {
+          statements.deleteAllUnsent.run();
+          for (const each of updates) {
+            statements.insertUnsent.run(each.workspaceId, each.docId, each.update, each.createdAt);
+          }
+        }),
+      ),
+
+    /**
+     * Adds `updates` after the file's unsent edits, in their order, in one
+     * durable transaction: the edits of a kept file carried over
+     * (`queueKeeper.ts`).
+     */
+    carryUnsent: (updates: ReadonlyArray<CarriedDocUpdate>) =>
+      updates.length === 0
+        ? undefined
+        : durably(() =>
+            inTransaction(database, () => {
+              for (const each of updates) {
+                statements.insertUnsent.run(
+                  each.workspaceId,
+                  each.docId,
+                  each.update,
+                  each.createdAt,
+                );
+              }
+            }),
+          ),
+  };
+};

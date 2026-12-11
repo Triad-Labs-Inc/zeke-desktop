@@ -1,0 +1,354 @@
+import { assert, describe, it } from "@effect/vitest";
+import { docTitleMaxLength } from "@zeke/shared/docRules";
+import {
+  decodeDocSyncFrame,
+  type DocSyncFrame,
+  docMaxFrameBytes,
+  docSyncCloseCodes,
+  docSyncProtocolVersion,
+  encodeDocSyncFrame,
+} from "@zeke/shared/docSyncProtocol";
+import * as Y from "yjs";
+import { makeDocSession } from "../src/main/docs/docSession.ts";
+import {
+  copyTitleOf,
+  docMaxUpdateBytes,
+  docReactionToClose,
+  groupForFrames,
+} from "../src/main/docs/docSyncRules.ts";
+
+/**
+ * The open doc's state machine (`docSession.ts`) and the rules beside it
+ * (`docSyncRules.ts`), without Effect or I/O: what each frame of the room
+ * leads to, how unsent edits are framed and acknowledged, and a rescued
+ * copy's title.
+ */
+
+const hello = (
+  role: "view" | "comment" | "edit",
+  formatVersion = 1,
+  protocolVersion = docSyncProtocolVersion,
+) =>
+  encodeDocSyncFrame({
+    kind: "Hello",
+    protocolVersion,
+    role,
+    formatVersion,
+    maxDocBytes: 1_500_000,
+  });
+
+const frame = (value: DocSyncFrame) => encodeDocSyncFrame(value);
+
+const decoded = (bytes: ReadonlyArray<Uint8Array>) => bytes.map((each) => decodeDocSyncFrame(each));
+
+/** An edit typed in a window's copy: answers its update. */
+const typed = (ydoc: Y.Doc, text: string) => {
+  const before = Y.encodeStateVector(ydoc);
+  const field = ydoc.getText("t");
+  field.insert(field.length, text);
+  return Y.encodeStateAsUpdate(ydoc, before);
+};
+
+const session = (listedRole: "view" | "edit" | null = "edit") =>
+  makeDocSession({
+    sessionId: "s",
+    accountId: "a",
+    workspaceId: "w",
+    docId: "d",
+    snapshot: undefined,
+    unsent: [],
+    listed: listedRole === null ? undefined : { role: listedRole, formatVersion: 1 },
+  });
+
+describe("docSyncRules", () => {
+  it("reads the room's close codes", () => {
+    assert.strictEqual(docReactionToClose(docSyncCloseCodes.accessEnded), "access-ended");
+    assert.strictEqual(docReactionToClose(docSyncCloseCodes.docDeleted), "deleted");
+    assert.strictEqual(docReactionToClose(docSyncCloseCodes.checkAgain), "check-again");
+    assert.strictEqual(docReactionToClose(docSyncCloseCodes.policyViolation), "reconnect-later");
+    assert.strictEqual(docReactionToClose(1006), "reconnect-later");
+  });
+
+  it("titles a rescued copy within the limit", () => {
+    assert.strictEqual(copyTitleOf("Plan"), "Plan (copy)");
+    assert.strictEqual(copyTitleOf("   "), "Untitled (copy)");
+    const long = copyTitleOf("🙂".repeat(300));
+    assert.strictEqual(Array.from(long).length, docTitleMaxLength);
+    assert.isTrue(long.endsWith(" (copy)"));
+  });
+
+  it("groups updates into frames within the frame limit", () => {
+    const small = { update: new Uint8Array(10) };
+    const big = { update: new Uint8Array(docMaxUpdateBytes - 5) };
+    // The big one fits with neither neighbour.
+    assert.deepStrictEqual(
+      groupForFrames([small, small, big, small]).map((group) => group.length),
+      [2, 1, 1],
+    );
+    assert.deepStrictEqual(
+      groupForFrames([small, small, small]).map((group) => group.length),
+      [3],
+    );
+    assert.deepStrictEqual(groupForFrames([]), []);
+  });
+});
+
+describe("docSession", () => {
+  it("opens with the cached snapshot and unsent edits merged", () => {
+    const window = new Y.Doc();
+    const first = typed(window, "Saved");
+    const second = typed(window, " and unsent");
+    const opened = makeDocSession({
+      sessionId: "s",
+      accountId: "a",
+      workspaceId: "w",
+      docId: "d",
+      snapshot: first,
+      unsent: [{ seq: 4, update: second }],
+      listed: { role: "edit", formatVersion: 1 },
+    });
+    const copy = new Y.Doc();
+    Y.applyUpdate(copy, opened.encode());
+    assert.strictEqual(copy.getText("t").toJSON(), "Saved and unsent");
+    assert.strictEqual(opened.state().unsentCount, 1);
+    assert.isTrue(opened.state().canEdit);
+  });
+
+  it("sends unsent edits as one merged frame, and an Ack takes out only what it names", () => {
+    const live = session();
+    live.connecting();
+    live.opened();
+    live.receive(hello("edit"));
+    const w = new Y.Doc();
+    const u1 = typed(w, "x");
+    const u2 = typed(w, "y");
+    live.applyLocal(u1);
+    live.addPending(u1, 7);
+    live.applyLocal(u2);
+    live.addPending(u2, 8);
+    const sent = decoded(live.flush().frames);
+    assert.strictEqual(sent.length, 1);
+    assert.deepStrictEqual(sent[0]?.kind === "Update" && sent[0].clientSeq, 8);
+    // Nothing is sent twice on the same connection.
+    assert.deepStrictEqual(live.flush().frames, []);
+    const u3 = typed(w, "z");
+    live.applyLocal(u3);
+    live.addPending(u3, 9);
+    assert.strictEqual(decoded(live.flush().frames).length, 1);
+    const acked = live.receive(frame({ kind: "Ack", clientSeq: 8 }));
+    assert.deepStrictEqual(acked.removed, [7, 8]);
+    assert.deepStrictEqual(
+      live.pending().map((each) => each.seq),
+      [9],
+    );
+    // A new connection sends what is still unsent again.
+    live.connecting();
+    live.opened();
+    const resent = decoded(live.receive(hello("edit")).frames);
+    assert.deepStrictEqual(resent[0]?.kind === "Update" && resent[0].clientSeq, 9);
+  });
+
+  it("matches an Ack to its frame in send order, never by comparing seqs", () => {
+    const live = session();
+    live.receive(hello("edit"));
+    const w = new Y.Doc();
+    // The cache could not keep the first edit: it has one of memory's seqs,
+    // far above the cache's rowid that the second edit gets.
+    const inMemory = typed(w, "x");
+    live.applyLocal(inMemory);
+    live.addPending(inMemory, undefined);
+    const first = decoded(live.flush().frames)[0];
+    assert.strictEqual(first?.kind === "Update" && first.clientSeq, 0x8000_0000);
+    const onDisk = typed(w, "y");
+    live.applyLocal(onDisk);
+    live.addPending(onDisk, 57);
+    const second = decoded(live.flush().frames)[0];
+    assert.strictEqual(second?.kind === "Update" && second.clientSeq, 57);
+    // The Ack of the first frame leaves the second, sent after it, waiting.
+    const acked = live.receive(frame({ kind: "Ack", clientSeq: 0x8000_0000 }));
+    assert.deepStrictEqual(acked.removed, []);
+    assert.deepStrictEqual(
+      live.pending().map((each) => each.seq),
+      [57],
+    );
+    assert.deepStrictEqual(live.receive(frame({ kind: "Ack", clientSeq: 57 })).removed, [57]);
+    assert.strictEqual(live.state().unsentCount, 0);
+  });
+
+  it("sends cached edits one per frame when they cannot be merged", () => {
+    const valid = typed(new Y.Doc(), "ok");
+    const doc = makeDocSession({
+      sessionId: "s",
+      accountId: "a",
+      workspaceId: "w",
+      docId: "d",
+      snapshot: undefined,
+      unsent: [
+        { seq: 1, update: Uint8Array.from([255, 1, 2, 3]) },
+        { seq: 2, update: valid },
+      ],
+      listed: { role: "edit", formatVersion: 1 },
+    });
+    const sent = decoded(doc.receive(hello("edit")).frames);
+    assert.deepStrictEqual(
+      sent.map((each) => each?.kind === "Update" && each.clientSeq),
+      [1, 2],
+    );
+    // The room drops only the bad one.
+    const dropped = doc.receive(
+      frame({ kind: "Error", code: "invalid_frame", message: "No.", clientSeq: 1 }),
+    );
+    assert.deepStrictEqual(dropped.removed, [1]);
+    assert.deepStrictEqual(doc.receive(frame({ kind: "Ack", clientSeq: 2 })).removed, [2]);
+  });
+
+  it("answers SyncStep1 with nothing, and stops taking edits, when its answer would not fit a frame", () => {
+    const big = new Y.Doc();
+    big.getText("t").insert(0, "x".repeat(docMaxFrameBytes));
+    const doc = makeDocSession({
+      sessionId: "s",
+      accountId: "a",
+      workspaceId: "w",
+      docId: "d",
+      snapshot: Y.encodeStateAsUpdate(big),
+      unsent: [],
+      listed: { role: "edit", formatVersion: 1 },
+    });
+    doc.receive(hello("edit"));
+    const step = doc.receive(
+      frame({ kind: "SyncStep1", stateVector: Y.encodeStateVector(new Y.Doc()) }),
+    );
+    // An oversized `SyncStep2` would close the connection at every reconnect.
+    const reply = decoded(step.frames)[0];
+    assert.deepStrictEqual(reply?.kind === "SyncStep2" && Array.from(reply.update), [0, 0]);
+    assert.isTrue(step.stateChanged);
+    assert.isNotNull(doc.state().problem);
+    assert.isFalse(doc.state().canEdit);
+    assert.strictEqual(doc.applyLocal(typed(new Y.Doc(), "more")), "refused");
+    // Still too large at the next try.
+    doc.connecting();
+    assert.isNotNull(doc.state().problem);
+  });
+
+  it("starts sending again on a new connection once the copy fits", () => {
+    const doc = session();
+    doc.receive(hello("edit"));
+    doc.receive(frame({ kind: "Error", code: "doc_too_large", message: "No." }));
+    assert.isFalse(doc.state().canEdit);
+    assert.isTrue(doc.connecting().stateChanged);
+    assert.isNull(doc.state().problem);
+    doc.receive(hello("edit"));
+    assert.strictEqual(doc.applyLocal(typed(new Y.Doc(), "x")), "applied");
+  });
+
+  it("sends edits refused as read-only again when edit access comes back", () => {
+    const doc = session();
+    doc.receive(hello("edit"));
+    const update = typed(new Y.Doc(), "x");
+    doc.applyLocal(update);
+    doc.addPending(update, 1);
+    assert.strictEqual(doc.flush().frames.length, 1);
+    doc.receive(frame({ kind: "Error", code: "read_only", message: "No.", clientSeq: 1 }));
+    assert.strictEqual(doc.state().unsentConflict, "read-only");
+    // The room may say so on the same connection.
+    doc.receive(hello("view"));
+    const again = decoded(doc.receive(hello("edit")).frames);
+    assert.deepStrictEqual(
+      again.map((each) => each?.kind === "Update" && each.clientSeq),
+      [1],
+    );
+    assert.isNull(doc.state().unsentConflict);
+  });
+
+  it("answers the room's SyncStep1 with what it lacks, and a viewer with nothing", () => {
+    const editor = session();
+    editor.receive(hello("edit"));
+    const w = new Y.Doc();
+    const update = typed(w, "Mine");
+    editor.applyLocal(update);
+    const reply = decoded(
+      editor.receive(frame({ kind: "SyncStep1", stateVector: Y.encodeStateVector(new Y.Doc()) }))
+        .frames,
+    )[0];
+    const room = new Y.Doc();
+    if (reply?.kind !== "SyncStep2") throw new Error("No SyncStep2");
+    Y.applyUpdate(room, reply.update);
+    assert.strictEqual(room.getText("t").toJSON(), "Mine");
+
+    const viewer = session("view");
+    viewer.receive(hello("view"));
+    const empty = decoded(
+      viewer.receive(frame({ kind: "SyncStep1", stateVector: Y.encodeStateVector(room) })).frames,
+    )[0];
+    assert.deepStrictEqual(empty?.kind === "SyncStep2" && Array.from(empty.update), [0, 0]);
+  });
+
+  it("refuses edits from a viewer, a newer format or protocol, and anything not an update", () => {
+    const viewer = session("view");
+    assert.strictEqual(viewer.applyLocal(typed(new Y.Doc(), "x")), "refused");
+    const unknownRole = session(null);
+    assert.strictEqual(unknownRole.applyLocal(typed(new Y.Doc(), "x")), "refused");
+    const newer = session();
+    newer.receive(hello("edit", 2));
+    assert.isTrue(newer.state().unsupportedFormat);
+    assert.strictEqual(newer.applyLocal(typed(new Y.Doc(), "x")), "refused");
+    const newerProtocol = session();
+    newerProtocol.receive(hello("edit", 1, docSyncProtocolVersion + 1));
+    assert.isFalse(newerProtocol.state().canEdit);
+    const editor = session();
+    assert.strictEqual(editor.applyLocal(new Uint8Array(0)), "invalid");
+    assert.strictEqual(editor.applyLocal(new Uint8Array(docMaxUpdateBytes + 1)), "invalid");
+  });
+
+  it("reads the room's errors: read-only keeps edits, too large stops sending, unreadable drops its frame", () => {
+    const doc = session();
+    doc.receive(hello("edit"));
+    const w = new Y.Doc();
+    const first = typed(w, "a");
+    doc.applyLocal(first);
+    doc.addPending(first, 1);
+    doc.flush();
+    const second = typed(w, "b");
+    doc.applyLocal(second);
+    doc.addPending(second, 2);
+    doc.flush();
+    // The room could not read frame 1: its edit goes, frame 2's stays.
+    const dropped = doc.receive(
+      frame({ kind: "Error", code: "invalid_frame", message: "No.", clientSeq: 1 }),
+    );
+    assert.deepStrictEqual(dropped.removed, [1]);
+    assert.isTrue(dropped.unreadable);
+    assert.deepStrictEqual(
+      doc.pending().map((each) => each.seq),
+      [2],
+    );
+    doc.receive(frame({ kind: "Error", code: "read_only", message: "No.", clientSeq: 2 }));
+    assert.strictEqual(doc.state().unsentConflict, "read-only");
+    assert.strictEqual(doc.state().unsentCount, 1);
+
+    const large = session();
+    large.receive(hello("edit"));
+    large.receive(frame({ kind: "Error", code: "doc_too_large", message: "No." }));
+    assert.isNotNull(large.state().problem);
+    const update = typed(new Y.Doc(), "c");
+    large.applyLocal(update);
+    large.addPending(update, 3);
+    assert.deepStrictEqual(large.flush().frames, []);
+  });
+
+  it("ends with a rescue only when edits are unsent, and a reset clears it", () => {
+    const none = session();
+    assert.isFalse(none.end("access-ended"));
+    assert.strictEqual(none.state().status, "access-ended");
+    const some = session();
+    const update = typed(new Y.Doc(), "x");
+    some.applyLocal(update);
+    some.addPending(update, 1);
+    assert.isTrue(some.end("deleted"));
+    assert.isTrue(some.state().hasUnsentRescue);
+    assert.strictEqual(some.applyLocal(typed(new Y.Doc(), "y")), "refused");
+    some.reset();
+    assert.isFalse(some.state().hasUnsentRescue);
+    assert.strictEqual(some.state().unsentCount, 0);
+  });
+});

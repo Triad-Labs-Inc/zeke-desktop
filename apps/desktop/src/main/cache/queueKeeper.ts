@@ -5,7 +5,7 @@ import {
   type CacheDatabase,
   classifyCacheFailure,
   describeCacheError,
-  readUnsentFrom,
+  readCarriedFrom,
 } from "./cacheDatabase.ts";
 import { cacheFileName, keptCacheFiles, moveToDeletion } from "./cacheFiles.ts";
 import { maxKeptFileTries } from "./queueFiles.ts";
@@ -63,6 +63,14 @@ interface AccountQueue {
    * forgotten account's file never gets.
    */
   readonly heldOnFile: Set<string>;
+  /**
+   * Of the kept files, those whose unsent doc edits are on the account's
+   * file (carried over, or written there by a reduction). Memory never
+   * holds doc edits, so a held file stays on the disk until it is here
+   * too: its doc edits are carried over at a settle even when its queue
+   * is held already.
+   */
+  readonly docsOnFile: Set<string>;
   /** The account's kept files are to be read and carried over at the next settle. */
   rescueDue: boolean;
   /**
@@ -110,6 +118,7 @@ export const makeQueueKeeper = Effect.gen(function* () {
       file: "unread",
       held: new Set(),
       heldOnFile: new Set(),
+      docsOnFile: new Set(),
       rescueDue: false,
       rescueAt: undefined,
       keptTries: new Map(),
@@ -138,18 +147,24 @@ export const makeQueueKeeper = Effect.gen(function* () {
   };
 
   /**
-   * Reads the account's kept files and merges their queues into memory,
-   * older first (kept files are older than the account's file). A kept
-   * file memory holds already is skipped; one whose queue cannot be read
-   * at all (damaged, not a database) holds nothing that can be recovered
-   * and does hold copies of server text, so it is moved to deletion; one
-   * that fails for a passing reason is kept and tried again at the next
-   * settle, and after {@link maxKeptFileTries} such failures in a row only
-   * after {@link keptFileRetryPause}; a newer layout's file is left alone.
+   * Reads the account's kept files: merges their queues into memory,
+   * older first (kept files are older than the account's file), and adds
+   * their unsent doc edits to the account's open file, durably, so they
+   * are on it before the kept file goes. A kept file whose queue memory
+   * holds already gives only its doc edits; one whose doc edits are on the
+   * file already is skipped. One whose rows cannot be read at all
+   * (damaged, not a database) holds nothing that can be recovered and does
+   * hold copies of server text, so it is moved to deletion; one that fails
+   * for a passing reason is kept and tried again at the next settle, and
+   * after {@link maxKeptFileTries} such failures in a row only after
+   * {@link keptFileRetryPause}; a newer layout's file is left alone. One
+   * whose doc edits the open file cannot take is kept and tried again at
+   * the next settle.
    */
   const carryOverKeptFiles = (
     accountId: string,
     record: AccountQueue,
+    database: CacheDatabase,
     folder: string,
     now: number,
     report: SettleReport,
@@ -158,13 +173,23 @@ export const makeQueueKeeper = Effect.gen(function* () {
     let pause = false;
     let carried: ReadonlyArray<UnsentMessage> = [];
     for (const kept of keptCacheFiles(folder, cacheFileName(accountId))) {
-      if (record.held.has(kept)) {
+      if (record.docsOnFile.has(kept)) {
         continue;
       }
-      const read = attempt(() => readUnsentFrom(path.join(folder, kept), accountId));
+      const read = attempt(() => readCarriedFrom(path.join(folder, kept), accountId));
       if (read.ok) {
-        carried = mergeQueues(carried, read.value);
-        record.held.add(kept);
+        // Not on the open file: the kept file stays, and earlier ones' queues still merge below.
+        const wrote = attempt(() => database.docs.carryUnsent(read.value.docUpdates));
+        if (!wrote.ok) {
+          report.passing = wrote.error;
+          tryAgain = true;
+          continue;
+        }
+        record.docsOnFile.add(kept);
+        if (!record.held.has(kept)) {
+          carried = mergeQueues(carried, read.value.queue);
+          record.held.add(kept);
+        }
         record.keptTries.delete(kept);
         continue;
       }
@@ -186,6 +211,8 @@ export const makeQueueKeeper = Effect.gen(function* () {
       } else if (kind === "unusable") {
         const moved = attempt(() => moveToDeletion(folder, kept));
         if (moved.ok) {
+          record.held.delete(kept);
+          record.heldOnFile.delete(kept);
           report.movedToDeletion = true;
           report.lines.push(
             `The local cache could not read a file it kept aside (${describeCacheError(read.error)}); nothing in it can be recovered, so it deletes it.`,
@@ -208,18 +235,20 @@ export const makeQueueKeeper = Effect.gen(function* () {
    * Moves the held kept files to deletion; one that cannot be moved stays
    * held, for the next try. Only once their queue is on the account's
    * file: all of them when the file holds memory's whole queue (`all`),
-   * else only those a reduction wrote there (`heldOnFile`). Returns
-   * whether one was moved.
+   * else only those a reduction wrote there (`heldOnFile`); and only once
+   * their doc edits are on the file too (`docsOnFile`). Returns whether
+   * one was moved.
    */
   const deleteHeld = (record: AccountQueue, folder: string, which: "all" | "on-file") => {
     let moved = false;
     for (const kept of record.held) {
-      if (which === "on-file" && !record.heldOnFile.has(kept)) {
+      if (!record.docsOnFile.has(kept) || (which === "on-file" && !record.heldOnFile.has(kept))) {
         continue;
       }
       if (attempt(() => moveToDeletion(folder, kept)).ok) {
         record.held.delete(kept);
         record.heldOnFile.delete(kept);
+        record.docsOnFile.delete(kept);
         moved = true;
       }
     }
@@ -341,7 +370,7 @@ export const makeQueueKeeper = Effect.gen(function* () {
         setFile(record, queuedMeanwhile ? "dirty" : "saved");
       }
       if (record.rescueDue || (record.rescueAt !== undefined && now >= record.rescueAt)) {
-        carryOverKeptFiles(accountId, record, folder, now, report);
+        carryOverKeptFiles(accountId, record, database, folder, now, report);
       }
       if (record.file === "dirty") {
         if (database.replaceUnsent(record.queue)) {
@@ -381,23 +410,32 @@ export const makeQueueKeeper = Effect.gen(function* () {
      * The account's files were reduced to `queue`, which the disk holds
      * now. `leftover` names the kept files whose queue is in it but which
      * are still on the disk: held, so never merged again, and deleted
-     * later.
+     * later. `stuck` names the kept files it left in place: one whose
+     * queue memory held stays held, its doc edits carried over at a later
+     * settle.
      */
     adoptReduced: (
       accountId: string,
       queue: ReadonlyArray<UnsentMessage>,
       leftover: ReadonlyArray<string>,
+      stuck: ReadonlyArray<string>,
     ) => {
       const record = recordOf(accountId);
       setQueue(record, queue);
       setFile(record, "saved");
+      const stuckHeld = stuck.filter((kept) => record.held.has(kept));
       record.held.clear();
       record.heldOnFile.clear();
+      record.docsOnFile.clear();
       for (const kept of leftover) {
         record.held.add(kept);
         record.heldOnFile.add(kept);
+        record.docsOnFile.add(kept);
       }
-      record.rescueDue = false;
+      for (const kept of stuckHeld) {
+        record.held.add(kept);
+      }
+      record.rescueDue = stuckHeld.length > 0;
       record.rescueAt = undefined;
       record.keptTries.clear();
     },
@@ -409,6 +447,7 @@ export const makeQueueKeeper = Effect.gen(function* () {
       setFile(record, "saved");
       record.held.clear();
       record.heldOnFile.clear();
+      record.docsOnFile.clear();
       record.rescueDue = false;
       record.rescueAt = undefined;
       record.keptTries.clear();

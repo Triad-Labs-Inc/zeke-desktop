@@ -1,0 +1,421 @@
+import { assert, describe, it } from "@effect/vitest";
+import { Doc, type DocsView, DocsView as DocsViewSchema, workspaceDocsPath } from "@zeke/shared";
+import { Effect, Layer, Random, Schema } from "effect";
+import { TestClock } from "effect/testing";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach } from "vitest";
+import * as Y from "yjs";
+import { IpcChannel } from "../src/ipc.ts";
+import { Cache } from "../src/main/cache/Cache.ts";
+import { Docs, DocsListener } from "../src/main/docs/Docs.ts";
+import { docNotices } from "../src/main/docs/docNotices.ts";
+import { makeDocsIpcHandlers, notValidSentence } from "../src/main/docs/docsIpc.ts";
+import { DocSync, DocSyncListener } from "../src/main/docs/DocSync.ts";
+import { ServerApi } from "../src/main/ServerApi.ts";
+import {
+  ada,
+  grace,
+  holdRequests,
+  makeWorld,
+  scheme,
+  sealForTest,
+  settle,
+  type TestWorld,
+  waitForView,
+} from "./accountsFakes.ts";
+import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import { installChannelRoutes, makeChannelsWorld } from "./channelsFakes.ts";
+import {
+  type DocRoutes,
+  docText,
+  type FakeDoc,
+  type FakeDocRoom,
+  installDocRoutes,
+  makeFakeDocRoom,
+} from "./docsFakes.ts";
+import { type LiveWorld, liveLayer, makeLiveWorld, waitUntil } from "./liveFakes.ts";
+import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
+import { installMessageRoutes, makeMessagesWorld } from "./messagesFakes.ts";
+import { makeWorkspacesWorld, serverAddressOf, waitForWorkspaces } from "./workspacesFakes.ts";
+
+/**
+ * The docs list and its actions in the main process (`Docs.ts`), and their
+ * IPC answers (`docsIpc.ts`), over the fake server, the fake rooms and a
+ * real cache file: the list from the cache first, then the server; read
+ * again on `DocsChanged`; every action applied to the list and the cache,
+ * or answered with one calm sentence; and the window's input checked
+ * before anything is asked.
+ */
+
+afterEach(removeCacheFolders);
+
+const middleRandom: Random.Random = { nextDoubleUnsafe: () => 0.5, nextIntUnsafe: () => 0 };
+
+interface Setup {
+  readonly world: TestWorld;
+  readonly liveWorld: LiveWorld;
+  readonly routes: DocRoutes;
+  readonly docRoom: FakeDocRoom;
+  readonly engine: string;
+  readonly notes: FakeDoc;
+}
+
+/** Ada, signed in, owns the Analytical Engine with Grace, her doc "Notes" there. */
+const adaWorld = (cacheFolder = makeCacheFolder()): Setup => {
+  const world = makeWorld({ cache: Cache.layer({ folder: cacheFolder }) });
+  installMemberRoutes(world.server);
+  const channelRoutes = installChannelRoutes(world.server);
+  installMessageRoutes(world.server, channelRoutes);
+  const liveWorld = makeLiveWorld(world);
+  const routes = installDocRoutes(world.server);
+  const docRoom = makeFakeDocRoom(world.server, routes);
+  const token = world.server.addSession(ada);
+  world.file.contents = JSON.stringify({
+    version: 1,
+    accounts: [{ ...ada, encryptedToken: sealForTest(token) }],
+  });
+  const engine = world.server.addWorkspace("Analytical Engine", [
+    [ada, "owner"],
+    [grace, "member"],
+  ]);
+  const notes = routes.addDoc(engine, ada, "Notes");
+  return { world, liveWorld, routes, docRoom, engine, notes };
+};
+
+/** Runs `use` once Ada's workspaces are listed and her docs view has settled. */
+const run = <A, E>(
+  setup: Setup,
+  use: (views: Array<DocsView>) => Effect.Effect<A, E, Docs | DocSync | Cache>,
+  done: (view: DocsView) => boolean = (view) =>
+    view.workspace?.status === "loaded" && !view.workspace.fromCache,
+) => {
+  const views: Array<DocsView> = [];
+  const docsListener = Layer.succeed(
+    DocsListener,
+    DocsListener.of({ changed: (view) => Effect.sync(() => views.push(view)) }),
+  );
+  const docSyncListener = Layer.succeed(
+    DocSyncListener,
+    DocSyncListener.of({ event: () => Effect.void }),
+  );
+  const server = ServerApi.layer({
+    serverAddress: serverAddressOf(),
+    scheme,
+    fetch: setup.world.server.fetch,
+  });
+  const docSync = DocSync.layer({ serverAddress: serverAddressOf() }).pipe(
+    Layer.provide([server, setup.docRoom.layer, docSyncListener]),
+  );
+  return Effect.gen(function* () {
+    yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
+    yield* waitForWorkspaces((view) => view.accounts.every((list) => list.status !== "loading"));
+    yield* waitForDocs(done);
+    return yield* use(views);
+  }).pipe(
+    Effect.provide(
+      Docs.layer.pipe(
+        Layer.provide([server, docsListener]),
+        Layer.provideMerge(docSync),
+        Layer.provideMerge(
+          liveLayer(
+            setup.world,
+            makeWorkspacesWorld(),
+            makeMembersWorld(),
+            makeChannelsWorld(),
+            makeMessagesWorld(),
+            setup.liveWorld,
+          ),
+        ),
+      ),
+    ),
+    Effect.provideService(Random.Random, middleRandom),
+  );
+};
+
+const waitForDocs = (done: (view: DocsView) => boolean) =>
+  Effect.gen(function* () {
+    const docs = yield* Docs;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const view = yield* docs.view;
+      if (done(view)) return view;
+      yield* settle;
+    }
+    return yield* Effect.die(new Error("The docs view never got there"));
+  });
+
+/** A file of the desktop app's source, as text. */
+const source = (file: string) => readFileSync(path.join(import.meta.dirname, "..", file), "utf8");
+
+const titles = (view: DocsView) => view.workspace?.docs.map((doc) => doc.title) ?? [];
+
+const listReads = (setup: Setup) =>
+  setup.world.server.requests.filter(
+    (request) => request.method === "GET" && request.path === workspaceDocsPath(setup.engine),
+  ).length;
+
+describe("Docs", () => {
+  it.effect(
+    "loads the selected workspace's docs, and shows them from the cache on the next start",
+    () =>
+      Effect.gen(function* () {
+        const cacheFolder = makeCacheFolder();
+        const setup = adaWorld(cacheFolder);
+        const first = yield* run(setup, () => Effect.flatMap(Docs, (docs) => docs.view));
+        assert.deepStrictEqual(titles(first), ["Notes"]);
+        assert.strictEqual(first.workspace?.workspaceId, setup.engine);
+        assert.isFalse(first.workspace?.fromCache);
+
+        // The next start: the cached list shows while the server's is out,
+        // then the server's (with a doc added meanwhile) replaces it.
+        setup.routes.addDoc(setup.engine, ada, "Plan");
+        const held = holdRequests(setup.world, workspaceDocsPath(setup.engine));
+        yield* run(
+          setup,
+          () =>
+            Effect.gen(function* () {
+              const cached = yield* Effect.flatMap(Docs, (docs) => docs.view);
+              assert.deepStrictEqual(titles(cached), ["Notes"]);
+              assert.isTrue(cached.workspace?.reloading);
+              held.release();
+              const loaded = yield* waitForDocs((view) => view.workspace?.fromCache === false);
+              assert.sameMembers(titles(loaded), ["Notes", "Plan"]);
+            }),
+          (view) => view.workspace?.fromCache === true,
+        );
+      }),
+  );
+
+  it.effect("reads the list again a moment after DocsChanged", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust("1 second");
+          yield* settle;
+          const before = listReads(setup);
+          setup.routes.addDoc(setup.engine, ada, "Plan");
+          for (const socket of setup.liveWorld.room.openSockets(setup.engine)) {
+            socket.notify({ _tag: "DocsChanged" });
+          }
+          yield* settle;
+          assert.strictEqual(listReads(setup), before);
+          yield* TestClock.adjust("500 millis");
+          const view = yield* waitForDocs((latest) => titles(latest).includes("Plan"));
+          assert.sameMembers(titles(view), ["Notes", "Plan"]);
+          assert.strictEqual(listReads(setup), before + 1);
+        }),
+      );
+    }),
+  );
+
+  it.effect("creates, renames, moves, shares and deletes, keeping the list and the cache", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const docs = yield* Docs;
+          const cache = yield* Cache;
+          const created = yield* docs.createDoc(ada.id, setup.engine, { title: "  Plan  " });
+          if (created.status !== "done") throw new Error(created.message);
+          assert.strictEqual(created.value.title, "Plan");
+          assert.deepStrictEqual(titles(yield* docs.view), ["Plan", "Notes"]);
+
+          const renamed = yield* docs.renameDoc(ada.id, setup.engine, created.value.id, "Roadmap");
+          assert.strictEqual(renamed.status, "done");
+          const folder = yield* docs.createFolder(ada.id, setup.engine, "Drafts");
+          if (folder.status !== "done") throw new Error(folder.message);
+          const moved = yield* docs.moveDoc(
+            ada.id,
+            setup.engine,
+            created.value.id,
+            folder.value.id,
+          );
+          assert.strictEqual(moved.status === "done" && moved.value.folderId, folder.value.id);
+          const shared = yield* docs.shareDoc(
+            ada.id,
+            setup.engine,
+            created.value.id,
+            { kind: "user", userId: grace.id },
+            "comment",
+          );
+          assert.strictEqual(shared.status === "done" && shared.value.entries.length, 1);
+          const view = yield* docs.view;
+          const roadmap = view.workspace?.docs.find((doc) => doc.id === created.value.id);
+          assert.strictEqual(roadmap?.title, "Roadmap");
+          assert.isTrue(roadmap?.isShared);
+          assert.strictEqual(roadmap?.folderId, folder.value.id);
+          assert.deepStrictEqual(
+            (yield* cache.docList(ada.id, setup.engine))?.docs.map((doc) => doc.title),
+            ["Roadmap", "Notes"],
+          );
+
+          // The folder goes; its doc moves to the top level.
+          const deletedFolder = yield* docs.deleteFolder(ada.id, setup.engine, folder.value.id);
+          assert.strictEqual(deletedFolder.status, "done");
+          const after = yield* docs.view;
+          assert.strictEqual(after.workspace?.folders.length, 0);
+          assert.isNull(after.workspace?.docs.find((doc) => doc.id === created.value.id)?.folderId);
+
+          const deleted = yield* docs.deleteDoc(ada.id, setup.engine, created.value.id);
+          assert.strictEqual(deleted.status, "done");
+          assert.deepStrictEqual(titles(yield* docs.view), ["Notes"]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("deleting an open doc closes it and forgets its copies", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.docRoom.edit(setup.notes.id, (ydoc) => ydoc.getText("t").insert(0, "Text"));
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const docs = yield* Docs;
+          const docSync = yield* DocSync;
+          const cache = yield* Cache;
+          const opened = yield* docSync.openDoc(ada.id, setup.engine, setup.notes.id);
+          assert.strictEqual(opened.status, "opened");
+          yield* waitUntil(
+            "connected",
+            () => setup.docRoom.openSockets(setup.notes.id).length === 1,
+          );
+          yield* docSync.saveNow;
+          const deleted = yield* docs.deleteDoc(ada.id, setup.engine, setup.notes.id);
+          assert.strictEqual(deleted.status, "done");
+          yield* waitUntil("closed", () => setup.docRoom.openSockets(setup.notes.id).length === 0);
+          assert.deepStrictEqual(yield* cache.cachedDoc(ada.id, setup.engine, setup.notes.id), {
+            snapshot: undefined,
+            unsent: [],
+          });
+          assert.strictEqual(docText(setup.docRoom.ydocOf(setup.notes.id)), "Text");
+        }),
+      );
+    }),
+  );
+
+  it.effect("answers a calm sentence for a refusal, and checks a title before asking", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const plan = setup.routes.addDoc(setup.engine, grace, "Plan");
+      plan.access.set(ada.id, "view");
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const docs = yield* Docs;
+          const requests = setup.world.server.requests.length;
+          const tooLong = yield* docs.renameDoc(ada.id, setup.engine, plan.id, "x".repeat(201));
+          assert.deepStrictEqual(tooLong, { status: "error", message: docNotices.badTitle });
+          const emptyFolder = yield* docs.createFolder(ada.id, setup.engine, "   ");
+          assert.deepStrictEqual(emptyFolder, {
+            status: "error",
+            message: docNotices.badFolderName,
+          });
+          assert.strictEqual(setup.world.server.requests.length, requests);
+
+          const refused = yield* docs.renameDoc(ada.id, setup.engine, plan.id, "Mine now");
+          assert.deepStrictEqual(refused, { status: "error", message: docNotices.notAllowed });
+          const gone = yield* docs.getDocDetails(
+            ada.id,
+            setup.engine,
+            "30000000-0000-4000-8000-000000009999",
+          );
+          assert.deepStrictEqual(gone, { status: "error", message: docNotices.docGone });
+          setup.world.server.mode = "down";
+          const offline = yield* docs.createDoc(ada.id, setup.engine, {});
+          assert.deepStrictEqual(offline, { status: "error", message: docNotices.unreachable });
+        }),
+      );
+    }),
+  );
+});
+
+describe("Docs IPC handlers", () => {
+  it.effect("answer with Schemas the window decodes, and open a doc with its snapshot", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      setup.docRoom.edit(setup.notes.id, (ydoc) => ydoc.getText("t").insert(0, "Hi"));
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeDocsIpcHandlers;
+          const view = yield* Schema.decodeEffect(DocsViewSchema)(
+            yield* handlers[IpcChannel.getDocs](undefined),
+          );
+          assert.deepStrictEqual(titles(view), ["Notes"]);
+          const created = yield* handlers[IpcChannel.createDoc]({
+            accountId: ada.id,
+            workspaceId: setup.engine,
+            request: { title: "Plan" },
+          });
+          if (created.status !== "done") throw new Error(created.message);
+          const doc = yield* Schema.decodeEffect(Doc)(created.value);
+          assert.strictEqual(doc.title, "Plan");
+          assert.isString(created.value.createdAt);
+
+          const opened = yield* handlers[IpcChannel.openDoc]({
+            accountId: ada.id,
+            workspaceId: setup.engine,
+            docId: setup.notes.id,
+          });
+          assert.strictEqual(opened.status, "opened");
+          assert.instanceOf(opened.status === "opened" ? opened.snapshot : null, Uint8Array);
+        }),
+      );
+    }),
+  );
+
+  it.effect("refuse what the window sends that is not valid, asking nothing of the server", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeDocsIpcHandlers;
+          const takeDocUpdate = handlers[IpcChannel.sendDocUpdate];
+          const requests = setup.world.server.requests.length;
+          const refusal = { status: "error", message: notValidSentence } as const;
+          assert.deepStrictEqual(
+            yield* handlers[IpcChannel.renameDoc]({
+              accountId: ada.id,
+              workspaceId: setup.engine,
+              docId: "../../etc",
+              title: "x",
+            }),
+            refusal,
+          );
+          assert.deepStrictEqual(yield* handlers[IpcChannel.deleteDoc](null), refusal);
+          assert.deepStrictEqual(
+            yield* handlers[IpcChannel.shareDoc]({
+              accountId: ada.id,
+              workspaceId: setup.engine,
+              docId: setup.notes.id,
+              target: { kind: "user", userId: grace.id },
+              role: "owner",
+            }),
+            refusal,
+          );
+          assert.deepStrictEqual(yield* handlers[IpcChannel.openDoc]({ docId: 1 }), refusal);
+          yield* handlers[IpcChannel.closeDoc]({ sessionId: "not-a-uuid" });
+          // A doc edit that is not bytes, or for no session, does nothing.
+          yield* takeDocUpdate({ sessionId: "x", update: "aGk=" });
+          yield* takeDocUpdate({
+            sessionId: "00000000-0000-4000-8000-000000000001",
+            update: Y.encodeStateAsUpdate(new Y.Doc()),
+          });
+          yield* takeDocUpdate(undefined);
+          assert.strictEqual(setup.world.server.requests.length, requests);
+        }),
+      );
+    }),
+  );
+
+  it("take the window's edits by send, never sendSync, behind the same sender check", () => {
+    const preload = source("src/preload/index.ts");
+    assert.notInclude(preload, "sendSync");
+    assert.match(preload, /ipcRenderer\.send\(IpcChannel\.sendDocUpdate/);
+    const main = source("src/main/index.ts");
+    assert.match(
+      main,
+      /ipcMain\.on\(channel, \(event, input: unknown\) => \{\s+if \(!isAppSender\(ipcSenderOf\(event\), appPageUrl\(\)\)\)/,
+    );
+    assert.match(main, /answerWindowSends\(\s*IpcChannel\.sendDocUpdate,/);
+  });
+});

@@ -3,8 +3,19 @@
 ## Electron process and security boundary
 
 - **Main process (`apps/desktop/src/main`):** Effect services holding per-account session tokens
-  (encrypted via async `safeStorage`), WebSockets (`LiveSocket.ts` is the only module touching
-  `WebSocket`), local SQLite cache, file downloads, notifications, and auto-updates.
+  (encrypted via async `safeStorage`), WebSockets, local SQLite cache, file downloads,
+  notifications, and auto-updates. Two transports touch a socket: `live/LiveSocket.ts` (Node's
+  global `WebSocket`, text notices) and `docs/DocSocket.ts` (binary doc sync over Electron's
+  `net.WebSocket` with `useSessionCookies: false`, opened only after `app.whenReady()`;
+  `scripts/electron-check.mjs` proves its header, binary/text frames and close codes in the real
+  binary). Both open through `sockets/scopedSocket.ts` and share the heartbeat and reconnect
+  timings in `sockets/connectionTimings.ts`.
+- **Docs sync (`apps/desktop/src/main/docs`):** Yjs runs in main too. The window's edits arrive by
+  `ipcMain.on` (never `sendSync`), are written durably to `unsent_doc_updates` before they are
+  sent, and leave only on the room's `Ack`; Yjs updates cross IPC as raw `Uint8Array`s. A token
+  dropped without the person choosing it keeps those rows (`reduceToQueue`), like unsent messages,
+  and so does a file kept aside because it could not be used (`queueKeeper.ts`): memory never holds
+  doc edits, so a kept file is deleted only once its edits are on the new file.
 - **Preload (`apps/desktop/src/preload`):** Thin typed bridge exposing `window.zeke` (`src/ipc.ts`).
   Every IPC handler checks `appPage.ts` so only the app's own page and frame can call main.
 - **Renderer (`apps/desktop/src/renderer`):** Plain React with zero credentials, zero Node APIs,

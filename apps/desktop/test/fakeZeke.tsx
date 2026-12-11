@@ -41,6 +41,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
 import type { TitleBar } from "../src/titleBar.ts";
+import { fakeDocsApi } from "./fakeDocs.ts";
 import { type FakeInboxOptions, fakeInboxApi } from "./fakeInbox.ts";
 import { type FakeSearchOptions, fakeSearchApi } from "./fakeSearch.ts";
 import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
@@ -753,6 +754,7 @@ export function stubZeke(
   const threads = fakeThreadsApi(options);
   const inbox = fakeInboxApi(options);
   const search = fakeSearchApi(options);
+  const docs = fakeDocsApi();
   /** Every `setChannelNotify` call, as the window passed it. */
   const channelNotifyCalls: Array<{
     accountId: string;
@@ -860,6 +862,7 @@ export function stubZeke(
     ...threads.api,
     ...inbox.api,
     ...search.api,
+    ...docs.api,
     getAccounts: options.getAccounts ?? (() => Promise.resolve(current)),
     startSignIn: () => respond("startSignIn"),
     cancelSignIn: () => respond("cancelSignIn"),

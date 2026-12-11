@@ -94,7 +94,7 @@ export const pagedListFor = <Item, Cursor, Query>(
 });
 
 /** Whether `state` is the workspace `accountId` / `workspaceId`. */
-export const isListOf = <S extends AnyPagedList>(
+export const isListOf = <S extends { readonly accountId: string; readonly workspaceId: string }>(
   state: S | undefined,
   accountId: string,
   workspaceId: string,

@@ -6,6 +6,9 @@ import {
   CustomEmojiLimitReached,
   CustomEmojiNameTaken,
   CustomEmojiNotFound,
+  DocActionNotAllowed,
+  DocFolderNotFound,
+  DocNotFound,
   SlackEmojiScopeMissing,
   SlackEmojiTryLater,
   DownloadingTooFast,
@@ -201,6 +204,12 @@ export const withRetryAfter = (refusal: SlackFileTryLater, body: unknown): Slack
 export const notAllowed = new WorkspaceActionNotAllowed({ message: "" });
 export const invalidRequest = new InvalidWorkspaceRequest({ message: "Not a valid request." });
 export const noSuchWorkspace = new WorkspaceNotFound({ message: "No such workspace." });
+/** The doc routes' one answer for a doc that is not there for the person (`DocNotFound`). */
+export const noSuchDoc = new DocNotFound({ message: "No such doc." });
+/** The folder routes' one answer for a folder that is not the person's (`DocFolderNotFound`). */
+export const noSuchDocFolder = new DocFolderNotFound({ message: "No such folder." });
+/** The person sees the doc, but their role does not allow this (`DocActionNotAllowed`). */
+export const docNotAllowed = new DocActionNotAllowed({ message: "Not allowed on this doc." });
 /** Only reading a workspace's picture answers it: the workspace has none now. */
 export const noWorkspaceIcon = new WorkspaceIconNotFound({ message: "No picture." });
 /**

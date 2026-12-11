@@ -9,10 +9,8 @@ import {
   type LiveConnection,
   liveForView,
   newConnection,
-  pauseBeforeReconnect,
   presenceFromHello,
   reactionToClose,
-  reconnectDelayMillis,
   startTyping,
   stopTyping,
   typersIn,
@@ -21,6 +19,10 @@ import {
   withoutTypersWhoPosted,
   withPresence,
 } from "../src/main/live/liveLists.ts";
+import {
+  pauseBeforeReconnect,
+  reconnectDelayMillis,
+} from "../src/main/sockets/connectionTimings.ts";
 
 /** `count` numbers between 0 and 1 from a seeded generator: the same every run. */
 const seededRandoms = (seed: string, count: number) =>
@@ -151,9 +153,9 @@ describe("Reconnecting", () => {
   });
 
   it("reconnects at once after the room's deadline only the first time in a row", () => {
-    expect(pauseBeforeReconnect("reconnect-now", 0, 0.9)).toBe(0);
-    expect(pauseBeforeReconnect("reconnect-now", 1, 0.5)).toBe(2000);
-    expect(pauseBeforeReconnect("reconnect-later", 0, 0.5)).toBe(1000);
+    expect(pauseBeforeReconnect(true, 0, 0.9)).toBe(0);
+    expect(pauseBeforeReconnect(true, 1, 0.5)).toBe(2000);
+    expect(pauseBeforeReconnect(false, 0, 0.5)).toBe(1000);
   });
 });
 

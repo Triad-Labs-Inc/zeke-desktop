@@ -1268,6 +1268,7 @@ describe("Offline sending with the cache", () => {
             },
           ],
           undefined,
+          [],
         );
         renameCacheFile(folder, queueFileName(fileName), fileName);
         // Another program holds the file as Zeke starts.
@@ -1550,7 +1551,13 @@ describe("A cache folder Zeke cannot list or search, or that is a file", () => {
       Effect.gen(function* () {
         const world = cachedWorld();
         const fileName = cacheFileName(ada.id);
-        writeQueueFile(world.folder, fileName, [older(world.engine, world.general.id)], undefined);
+        writeQueueFile(
+          world.folder,
+          fileName,
+          [older(world.engine, world.general.id)],
+          undefined,
+          [],
+        );
         renameCacheFile(world.folder, queueFileName(fileName), fileName);
         const seen = yield* sendWithFolderAt(world, 0o000);
         // "Older" may be in the file: "Newer" waits rather than go first.
@@ -1575,6 +1582,7 @@ describe("A cache folder Zeke cannot list or search, or that is a file", () => {
             cacheFileName(ada.id),
             [older(world.engine, world.general.id)],
             undefined,
+            [],
           );
           const seen = yield* sendWithFolderAt(world, mode);
           assert.deepStrictEqual(seen.sent, ["Hello from Grace", "Hello from Ada"]);

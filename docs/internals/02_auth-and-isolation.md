@@ -42,6 +42,9 @@ it exists; every refusal is the same `NoDocAccess` as a doc that does not exist.
 - Doc folders are private to their owner, one level, and never visible to owners or admins. A
   shared doc's `folder_id` stays on record, hidden from everyone but its owner, so the doc is back
   in that folder once unshared.
+- Owner-approved: when a person loses a doc (or it is deleted) while their desktop holds edits the
+  room never stored, the desktop keeps those edits so the person can save them as a new Private
+  doc or discard them. A cached copy with no unsent edits is deleted as soon as access ends.
 
 ### Scoped exceptions (background work and account-level state)
 

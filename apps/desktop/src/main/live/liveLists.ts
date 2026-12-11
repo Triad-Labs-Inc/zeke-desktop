@@ -35,7 +35,7 @@ import { activeAccountIdOf } from "../workspaces/workspaceLists.ts";
  * - A connection that drops reconnects by itself after a pause that grows
  *   from one second, doubling up to thirty, each with up to half of it
  *   added or taken away at random, so a thousand apps that lost the server
- *   together do not come back together (`reconnectDelayMillis`). A
+ *   together do not come back together (`reconnectDelayMillis` in `sockets/connectionTimings.ts`). A
  *   connection that stayed up for `stableAfterMillis` starts the pauses
  *   again from the shortest.
  * - Each close code has its own answer (`reactionToClose`); see the code
@@ -102,23 +102,6 @@ export const wantedConnections = (
   }));
 };
 
-/** The shortest pause before reconnecting. */
-export const reconnectBaseMillis = 1000;
-
-/** The longest pause before reconnecting, before randomness. */
-export const reconnectMaxMillis = 30_000;
-
-/** How long a connection must stay up for the pauses to start again from the shortest. */
-export const stableAfterMillis = 30_000;
-
-/**
- * The pause before reconnecting after `attempt` failed tries in a row (0
- * for the first): one second doubling up to thirty, times a random factor
- * between a half and one and a half. `random` is between 0 and 1.
- */
-export const reconnectDelayMillis = (attempt: number, random: number) =>
-  Math.round(Math.min(reconnectMaxMillis, reconnectBaseMillis * 2 ** attempt) * (0.5 + random));
-
 /**
  * The pause before the next call to the check route: between 80% and 100%
  * of `liveCheckIntervalSeconds`, at random, so the connections of one app
@@ -129,16 +112,6 @@ export const checkDelayMillis = (random: number) =>
 
 /** How often the app sends `ping`: the room counts an app silent for a few of these as gone. */
 export const heartbeatMillis = liveHeartbeatSeconds * 1000;
-
-/**
- * How long the app waits for anything after a `ping` before it counts the
- * connection as lost: a sleeping laptop or a dead network sends no close.
- * Shorter than `heartbeatMillis`: the wait is part of the interval.
- */
-export const pongWithinMillis = 10_000;
-
-/** How long a socket may take to open before the try counts as failed. */
-export const openWithinMillis = 15_000;
 
 /**
  * How long a connection may be down before the window says
@@ -184,16 +157,6 @@ export const reactionToClose = (code: number): CloseReaction => {
       return "reconnect-later";
   }
 };
-
-/**
- * The pause before the next try. `reconnect-now` waits only when the
- * previous try failed too, so a room that keeps asking is not hammered.
- */
-export const pauseBeforeReconnect = (
-  reaction: "reconnect-now" | "reconnect-later",
-  attempt: number,
-  random: number,
-) => (reaction === "reconnect-now" && attempt === 0 ? 0 : reconnectDelayMillis(attempt, random));
 
 /** `map` without `key`. */
 export const withoutKey = <V>(map: ReadonlyMap<string, V>, key: string): ReadonlyMap<string, V> => {

@@ -1,0 +1,239 @@
+import type {
+  Doc,
+  DocDetails,
+  DocFolder,
+  DocRole,
+  DocShareTarget,
+  DocsViewEncoded,
+} from "@zeke/shared";
+
+/**
+ * The IPC of docs, apart from `ipc.ts` (which spreads these names into
+ * `IpcChannel` and whose `ZekeApi` extends {@link DocsZekeApi}), so that
+ * file stays small.
+ *
+ * The list and its actions are request and answer (`ipcRenderer.invoke`).
+ * A doc's text never crosses as JSON: Yjs updates cross as raw
+ * `Uint8Array`s (structured clone), the window's own edits one way
+ * (`sendDocUpdate`, `ipcRenderer.send`, never waiting on main), and the
+ * room's edits and the open doc's state the other (`onDocSessionEvent`).
+ */
+export const DocsIpcChannel = {
+  getDocs: "docs:get",
+  refreshDocs: "docs:refresh",
+  createDoc: "docs:create",
+  renameDoc: "docs:rename",
+  moveDoc: "docs:move",
+  deleteDoc: "docs:delete",
+  createDocFolder: "docs:create-folder",
+  renameDocFolder: "docs:rename-folder",
+  deleteDocFolder: "docs:delete-folder",
+  getDocDetails: "docs:details",
+  shareDoc: "docs:share",
+  unshareDoc: "docs:unshare",
+  openDoc: "docs:open",
+  closeDoc: "docs:close",
+  saveUnsentDocCopy: "docs:save-unsent-copy",
+  discardUnsentDocUpdates: "docs:discard-unsent",
+  /** Window to main, without an answer (`ipcMain.on`): one Yjs update the person made. */
+  sendDocUpdate: "docs:send-update",
+  /** Main to window: the selected workspace's docs changed. */
+  docsChanged: "docs:changed",
+  /** Main to window: the open doc's snapshot, a room's update, or its state. */
+  docSessionEvent: "docs:session-event",
+} as const;
+
+/** The channels the window invokes for docs, like `inboxChannels`. */
+export const docsChannels = [
+  DocsIpcChannel.getDocs,
+  DocsIpcChannel.refreshDocs,
+  DocsIpcChannel.createDoc,
+  DocsIpcChannel.renameDoc,
+  DocsIpcChannel.moveDoc,
+  DocsIpcChannel.deleteDoc,
+  DocsIpcChannel.createDocFolder,
+  DocsIpcChannel.renameDocFolder,
+  DocsIpcChannel.deleteDocFolder,
+  DocsIpcChannel.getDocDetails,
+  DocsIpcChannel.shareDoc,
+  DocsIpcChannel.unshareDoc,
+  DocsIpcChannel.openDoc,
+  DocsIpcChannel.closeDoc,
+  DocsIpcChannel.saveUnsentDocCopy,
+  DocsIpcChannel.discardUnsentDocUpdates,
+] as const;
+
+export type DocsChannel = (typeof docsChannels)[number];
+
+export type DocEncoded = typeof Doc.Encoded;
+export type DocFolderEncoded = typeof DocFolder.Encoded;
+export type DocDetailsEncoded = typeof DocDetails.Encoded;
+
+/** What an action answers: its value, or one calm sentence saying why not. Never a thrown error. */
+export type DocsAnswer<A> =
+  | { readonly status: "done"; readonly value: A }
+  | { readonly status: "error"; readonly message: string };
+
+/**
+ * Where an open doc's connection stands:
+ *
+ * - `connecting`: opening (or reopening) the room's connection; what
+ *   shows is this computer's copy.
+ * - `live`: the room said hello; edits flow both ways.
+ * - `offline`: the connection dropped and is retried after a pause (or
+ *   the session ended: `problem` says so); edits still save here.
+ * - `access-ended` / `deleted`: the person lost the doc, or it was
+ *   deleted. Nothing reconnects; with `hasUnsentRescue`, the edits the
+ *   room never stored can be saved as a new private doc, or discarded.
+ * - `closed`: the doc was closed (by the window, signing out, or leaving
+ *   the workspace).
+ */
+export type DocSessionStatus =
+  "connecting" | "live" | "offline" | "access-ended" | "deleted" | "closed";
+
+/** An open doc's state, as the window shows it. */
+export interface DocSessionState {
+  readonly sessionId: string;
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly docId: string;
+  readonly status: DocSessionStatus;
+  /** The person's role as the room (or the doc list) last said; `null` before either did. */
+  readonly role: DocRole | null;
+  /** Whether the window may send edits: `edit`, a format this app knows, access not ended. */
+  readonly canEdit: boolean;
+  /** The doc's stored format is newer than this app knows: it opens read-only. */
+  readonly unsupportedFormat: boolean;
+  /** Whether the room's copy has reached this computer since the doc opened. */
+  readonly synced: boolean;
+  /** How many edits made here the room has not stored yet. */
+  readonly unsentCount: number;
+  /** The room refuses this computer's unsent edits (the person may only view now). */
+  readonly unsentConflict: "read-only" | null;
+  /** Access ended or the doc was deleted with unsent edits kept: offer to save them as a copy. */
+  readonly hasUnsentRescue: boolean;
+  /** A plain sentence about a problem (the doc is too large, signed out), or `null`. */
+  readonly problem: string | null;
+}
+
+/**
+ * What main pushes about an open doc. A `snapshot` replaces the window's
+ * copy of the doc with its update (the first one when the doc opens,
+ * built from this computer's cache, possibly empty; again after unsent
+ * edits are discarded). An `update` is the room's edit, to apply as it is.
+ */
+export type DocSessionEvent =
+  | {
+      readonly kind: "snapshot";
+      readonly sessionId: string;
+      readonly update: Uint8Array;
+      readonly state: DocSessionState;
+    }
+  | { readonly kind: "update"; readonly sessionId: string; readonly update: Uint8Array }
+  | { readonly kind: "state"; readonly state: DocSessionState };
+
+/** What opening a doc answers: its session, built from this computer's cache, or why not. */
+export type DocOpenAnswer =
+  | {
+      readonly status: "opened";
+      readonly sessionId: string;
+      /** The doc as this computer has it, one Yjs update (possibly empty). */
+      readonly snapshot: Uint8Array;
+      readonly state: DocSessionState;
+    }
+  | { readonly status: "error"; readonly message: string };
+
+/**
+ * What `window.zeke` offers for docs. Each call names the workspace it
+ * acts on; the main process asks the server with that account's token.
+ */
+export interface DocsZekeApi {
+  /** The selected workspace's docs, as main holds them. */
+  docs(): Promise<DocsViewEncoded>;
+  /** Reads the workspace's docs again (Try again). */
+  refreshDocs(accountId: string, workspaceId: string): Promise<DocsViewEncoded>;
+  /** A new Private doc, optionally titled and in a folder. */
+  createDoc(
+    accountId: string,
+    workspaceId: string,
+    request: { readonly title?: string; readonly folderId?: string | null },
+  ): Promise<DocsAnswer<DocEncoded>>;
+  renameDoc(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    title: string,
+  ): Promise<DocsAnswer<DocEncoded>>;
+  moveDoc(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    folderId: string | null,
+  ): Promise<DocsAnswer<DocEncoded>>;
+  /** Deletes the doc for everyone; closes it here if open. */
+  deleteDoc(accountId: string, workspaceId: string, docId: string): Promise<DocsAnswer<null>>;
+  createDocFolder(
+    accountId: string,
+    workspaceId: string,
+    name: string,
+  ): Promise<DocsAnswer<DocFolderEncoded>>;
+  renameDocFolder(
+    accountId: string,
+    workspaceId: string,
+    folderId: string,
+    name: string,
+  ): Promise<DocsAnswer<DocFolderEncoded>>;
+  deleteDocFolder(
+    accountId: string,
+    workspaceId: string,
+    folderId: string,
+  ): Promise<DocsAnswer<null>>;
+  /** One doc with its owner and access list. */
+  getDocDetails(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+  ): Promise<DocsAnswer<DocDetailsEncoded>>;
+  shareDoc(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    target: DocShareTarget,
+    role: DocRole,
+  ): Promise<DocsAnswer<DocDetailsEncoded>>;
+  unshareDoc(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    target: DocShareTarget,
+  ): Promise<DocsAnswer<DocDetailsEncoded>>;
+  /**
+   * Opens a doc: answers at once with this computer's copy, then keeps it
+   * live (`onDocSessionEvent`). Opening another doc closes this one.
+   */
+  openDoc(accountId: string, workspaceId: string, docId: string): Promise<DocOpenAnswer>;
+  closeDoc(sessionId: string): Promise<void>;
+  /** Sends one Yjs update the person made in the open doc; never waits. */
+  sendDocUpdate(sessionId: string, update: Uint8Array): void;
+  /**
+   * After access ended or the doc was deleted with unsent edits: saves
+   * this computer's copy as a new Private doc titled after `title`
+   * ("… (copy)"), and forgets the old one's edits.
+   */
+  saveUnsentDocCopy(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    title: string,
+  ): Promise<DocsAnswer<DocEncoded>>;
+  /** Forgets this computer's unsent edits of the doc (and its saved copy). */
+  discardUnsentDocUpdates(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+  ): Promise<DocsAnswer<null>>;
+  /** Calls `listener` with every new docs view; returns a function that stops it. */
+  onDocsChanged(listener: (view: DocsViewEncoded) => void): () => void;
+  /** Calls `listener` with every event of the open doc; returns a function that stops it. */
+  onDocSessionEvent(listener: (event: DocSessionEvent) => void): () => void;
+}

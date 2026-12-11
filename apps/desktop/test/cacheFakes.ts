@@ -130,10 +130,32 @@ export const migrateKeepingRuns = (filePath: string) => {
 };
 
 /**
+ * Takes the cache file at `filePath` back to layout 26, as an app before
+ * docs (`doc_lists`, `doc_list_docs`, `doc_list_folders`, `doc_snapshots`,
+ * `unsent_doc_updates`) left it.
+ */
+export const toLayout26 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      DROP TABLE doc_lists;
+      DROP TABLE doc_list_docs;
+      DROP TABLE doc_list_folders;
+      DROP TABLE doc_snapshots;
+      DROP TABLE unsent_doc_updates;
+      PRAGMA user_version = 26;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 25, as an app before
  * channel details (`channels.details`) left it.
  */
 export const toLayout25 = (filePath: string) => {
+  toLayout26(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`
