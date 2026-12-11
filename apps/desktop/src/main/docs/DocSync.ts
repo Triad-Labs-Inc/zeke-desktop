@@ -175,6 +175,21 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
             update: step.forward,
           });
         }
+        if (step.presence !== undefined) {
+          yield* listener.event({
+            kind: "presence",
+            sessionId: open.session.sessionId,
+            people: step.presence.people,
+            cursorConnections: step.presence.cursorConnections,
+          });
+        }
+        if (step.cursor !== undefined) {
+          yield* listener.event({
+            kind: "cursor",
+            sessionId: open.session.sessionId,
+            cursor: step.cursor,
+          });
+        }
         if (step.unreadable) {
           yield* Effect.logWarning("A doc's room sent something this app could not read.");
         }
@@ -289,6 +304,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
             : "The person lost an open doc; it no longer syncs.",
         );
         const kept = open.session.end(kind);
+        yield* act(open, open.session.leavePresence());
         const { accountId, workspaceId, docId } = open.session;
         if (kept) {
           // Written now, so the rescue survives a restart too.
@@ -431,6 +447,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         }
         open.phase = "closed";
         open.session.close();
+        yield* act(open, open.session.leavePresence());
         yield* emitState(open);
       });
 
@@ -721,6 +738,13 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
             Queue.offerUnsafe(open.local, update);
           }
         }),
+      sendCursor: (sessionId, anchor, head) =>
+        Effect.suspend(() => {
+          const open = openOf(sessionId);
+          return open === undefined
+            ? Effect.void
+            : run(open, (session) => session.cursor(anchor, head));
+        }),
       saveUnsentDocCopy,
       discardUnsentDocUpdates,
       followUnsent: (follower) =>
@@ -754,6 +778,8 @@ export class DocSync extends Context.Service<
     closeAndForget(accountId: string, workspaceId: string, docId: string): Effect.Effect<void>;
     /** One edit of the window, queued in order; never waits (see the top of this file). */
     applyLocalUpdate(sessionId: string, update: Uint8Array): Effect.Effect<void>;
+    /** The window's cursor in the doc of `sessionId` (`null`s: none), for the others; never stored. */
+    sendCursor(sessionId: string, anchor: string | null, head: string | null): Effect.Effect<void>;
     /**
      * Saves the doc's unsent edits, merged with this computer's copy, as a
      * new Private doc titled "`title` (copy)", then forgets the edits it

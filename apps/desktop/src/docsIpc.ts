@@ -6,6 +6,9 @@ import type {
   DocShareTarget,
   DocsViewEncoded,
 } from "@zeke/shared";
+import type { DocPresencePerson, DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
+
+export type { DocPresencePerson, DocRemoteCursor };
 
 /**
  * The IPC of docs, apart from `ipc.ts` (which spreads these names into
@@ -17,6 +20,8 @@ import type {
  * `Uint8Array`s (structured clone), the window's own edits one way
  * (`sendDocUpdate`, `ipcRenderer.send`, never waiting on main), and the
  * room's edits and the open doc's state the other (`onDocSessionEvent`).
+ * Presence travels the same way: the window's cursor one way
+ * (`sendDocCursor`), who is here and the others' cursors the other.
  */
 export const DocsIpcChannel = {
   getDocs: "docs:get",
@@ -37,6 +42,8 @@ export const DocsIpcChannel = {
   discardUnsentDocUpdates: "docs:discard-unsent",
   /** Window to main, without an answer (`ipcMain.on`): one Yjs update the person made. */
   sendDocUpdate: "docs:send-update",
+  /** Window to main, without an answer (`ipcMain.on`): the person's cursor, for the others. */
+  sendDocCursor: "docs:send-cursor",
   /** Main to window: the selected workspace's docs changed. */
   docsChanged: "docs:changed",
   /** Main to window: the open doc's snapshot, a room's update, or its state. */
@@ -121,6 +128,9 @@ export interface DocSessionState {
  * copy of the doc with its update (the first one when the doc opens,
  * built from this computer's cache, possibly empty; again after unsent
  * edits are discarded). An `update` is the room's edit, to apply as it is.
+ * `presence` lists everyone in the doc (nobody while not live), and
+ * `cursor` is someone else's caret or selection (`null`s once it left).
+ * Neither is stored anywhere.
  */
 export type DocSessionEvent =
   | {
@@ -130,7 +140,15 @@ export type DocSessionEvent =
       readonly state: DocSessionState;
     }
   | { readonly kind: "update"; readonly sessionId: string; readonly update: Uint8Array }
-  | { readonly kind: "state"; readonly state: DocSessionState };
+  | { readonly kind: "state"; readonly state: DocSessionState }
+  | {
+      readonly kind: "presence";
+      readonly sessionId: string;
+      readonly people: ReadonlyArray<DocPresencePerson>;
+      /** The connections whose cursors may show: the window drops every other one. */
+      readonly cursorConnections: ReadonlyArray<string>;
+    }
+  | { readonly kind: "cursor"; readonly sessionId: string; readonly cursor: DocRemoteCursor };
 
 /** What opening a doc answers: its session, built from this computer's cache, or why not. */
 export type DocOpenAnswer =
@@ -215,6 +233,11 @@ export interface DocsZekeApi {
   closeDoc(sessionId: string): Promise<void>;
   /** Sends one Yjs update the person made in the open doc; never waits. */
   sendDocUpdate(sessionId: string, update: Uint8Array): void;
+  /**
+   * Sends the person's caret or selection in the open doc (base64 Yjs
+   * relative positions; `null`s when it left the doc); never waits.
+   */
+  sendDocCursor(sessionId: string, anchor: string | null, head: string | null): void;
   /**
    * After access ended or the doc was deleted with unsent edits: saves
    * this computer's copy as a new Private doc titled after `title`

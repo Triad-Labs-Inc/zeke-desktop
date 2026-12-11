@@ -433,3 +433,59 @@
 .zeke-doc-comment-button:hover {
   background: var(--doc-hover);
 }
+
+/*
+ * Other people's cursors (remoteCursors.ts), from the Paper "People and
+ * agents in the same doc" board: a 2×22 caret in the person's colour with
+ * their name on a 16px flag above it (11/14 at 600, white), and a
+ * selection in their light tint. The colours come in as
+ * --zeke-presence-strong, --zeke-presence-tint and --zeke-presence-dark-tint
+ * (@zeke/shared/docPresence).
+ * The caret takes no width, so text never shifts under it.
+ */
+.zeke-doc-editor .zeke-remote-caret {
+  position: relative;
+  display: inline-block;
+  width: 2px;
+  height: 22px;
+  margin-inline: -1px;
+  vertical-align: text-bottom;
+  background: var(--zeke-presence-strong);
+  pointer-events: none;
+  user-select: none;
+}
+
+.zeke-doc-editor .zeke-remote-caret__flag {
+  position: absolute;
+  top: -16px;
+  left: 0;
+  display: flex;
+  align-items: center;
+  height: 16px;
+  padding-inline: 5px;
+  border-radius: 3px 3px 3px 0;
+  background: var(--zeke-presence-strong);
+  color: #ffffff;
+  font-family: var(--doc-font);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 14px;
+  white-space: pre;
+}
+
+/* At the end of a selection the flag hangs off its right end. */
+.zeke-doc-editor .zeke-remote-caret__flag[data-end="true"] {
+  right: 0;
+  left: auto;
+  border-radius: 3px 3px 0 3px;
+}
+
+.zeke-doc-editor .zeke-remote-selection {
+  border-radius: 2px;
+  background: var(--zeke-presence-tint);
+}
+
+/* A light tint would glare in the dark theme: the strong colour, faint. */
+.dark .zeke-doc-editor .zeke-remote-selection {
+  background: var(--zeke-presence-dark-tint);
+}

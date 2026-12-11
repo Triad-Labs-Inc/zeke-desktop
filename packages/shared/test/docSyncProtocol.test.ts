@@ -30,6 +30,33 @@ describe("doc sync frames", () => {
       { kind: "Error", code: "invalid_frame", message: "Huh." },
       { kind: "Ack", clientSeq: 1 },
       { kind: "Ack", clientSeq: 0 },
+      { kind: "Presence", people: [], cursorConnections: [] },
+      {
+        kind: "Presence",
+        people: [
+          { userId: "u1", name: "Priya" },
+          { userId: "u2", name: "" },
+        ],
+        cursorConnections: ["c1", "c2"],
+      },
+      { kind: "Cursor", anchor: "AQID", head: "AQIDBA==" },
+      { kind: "Cursor", anchor: null, head: null },
+      {
+        kind: "RemoteCursor",
+        connectionId: "c1",
+        userId: "u1",
+        name: "Priya",
+        anchor: "AQID",
+        head: "AQID",
+      },
+      {
+        kind: "RemoteCursor",
+        connectionId: "c1",
+        userId: "u1",
+        name: "",
+        anchor: null,
+        head: null,
+      },
     ];
     for (const frame of frames) {
       expect(roundTrip(frame)).toEqual(frame);
@@ -70,6 +97,7 @@ describe("doc sync frames", () => {
     const invalid: ReadonlyArray<Uint8Array> = [
       bytes(),
       bytes(0x00),
+      bytes(0x0a, 1),
       bytes(0x07, 1),
       bytes(0xff, 1, 2),
       bytes(0x01),
@@ -91,6 +119,33 @@ describe("doc sync frames", () => {
       json(0x05, { code: "read_only", message: "x", clientSeq: -1 }),
       json(0x05, { code: "read_only", message: "x", clientSeq: "1" }),
       bytes(0x05, ...new TextEncoder().encode("{not json")),
+      json(0x07, {}),
+      json(0x07, { people: [] }),
+      json(0x07, { people: "Priya", cursorConnections: [] }),
+      json(0x07, { people: [{ userId: "", name: "Priya" }], cursorConnections: [] }),
+      json(0x07, { people: [{ userId: "u1" }], cursorConnections: [] }),
+      json(0x07, { people: [{ userId: "u1", name: 7 }], cursorConnections: [] }),
+      json(0x07, { people: [null], cursorConnections: [] }),
+      json(0x07, { people: [{ userId: "u1", name: "x".repeat(201) }], cursorConnections: [] }),
+      json(0x07, {
+        people: Array.from({ length: 201 }, (_, i) => ({ userId: `u${i}`, name: "" })),
+        cursorConnections: [],
+      }),
+      json(0x07, { people: [], cursorConnections: "c1" }),
+      json(0x07, { people: [], cursorConnections: [""] }),
+      json(0x07, { people: [], cursorConnections: [7] }),
+      json(0x07, { people: [], cursorConnections: ["x".repeat(201)] }),
+      json(0x07, {
+        people: [],
+        cursorConnections: Array.from({ length: 201 }, (_, i) => `c${i}`),
+      }),
+      json(0x08, { anchor: "AQID" }),
+      json(0x08, { anchor: "not base64!", head: null }),
+      json(0x08, { anchor: 1, head: null }),
+      json(0x08, { anchor: "A".repeat(1025), head: null }),
+      json(0x09, { connectionId: "c1", userId: "u1", name: "P", anchor: null }),
+      json(0x09, { connectionId: "", userId: "u1", name: "P", anchor: null, head: null }),
+      json(0x09, { userId: "u1", name: "P", anchor: null, head: null }),
     ];
     for (const frame of invalid) {
       expect(decodeDocSyncFrame(frame)).toBeNull();
@@ -109,10 +164,53 @@ describe("doc sync frames", () => {
         frame[index] = next() % 256;
       }
       if (frame.length > 0 && round % 3 === 0) {
-        frame[0] = (next() % 6) + 1;
+        frame[0] = (next() % 9) + 1;
       }
       expect(() => decodeDocSyncFrame(frame)).not.toThrow();
     }
+  });
+
+  it("never throw on random JSON presence bodies", () => {
+    let seed = 7;
+    const next = () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed;
+    };
+    const values: ReadonlyArray<unknown> = [
+      null,
+      1,
+      "",
+      "AQID",
+      "x y",
+      [],
+      {},
+      true,
+      "A".repeat(2000),
+    ];
+    const pick = () => values[next() % values.length];
+    for (let round = 0; round < 2_000; round += 1) {
+      const kind = 7 + (next() % 3);
+      const body = {
+        people: [{ userId: pick(), name: pick() }],
+        cursorConnections: [pick()],
+        anchor: pick(),
+        head: pick(),
+        connectionId: pick(),
+        userId: pick(),
+        name: pick(),
+      };
+      expect(() => decodeDocSyncFrame(json(kind, body))).not.toThrow();
+    }
+  });
+
+  it("keep only the expected presence fields when encoding", () => {
+    const person = { userId: "u1", name: "Priya", email: "secret" };
+    const decoded = roundTrip({ kind: "Presence", people: [person], cursorConnections: ["c1"] });
+    expect(decoded).toEqual({
+      kind: "Presence",
+      people: [{ userId: "u1", name: "Priya" }],
+      cursorConnections: ["c1"],
+    });
   });
 
   it("keep their close codes in the application range", () => {

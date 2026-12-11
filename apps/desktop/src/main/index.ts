@@ -552,6 +552,10 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       IpcChannel.sendDocUpdate,
       docsHandlers.promise.then((handlers) => handlers[IpcChannel.sendDocUpdate]),
     );
+    answerWindowSends(
+      IpcChannel.sendDocCursor,
+      docsHandlers.promise.then((handlers) => handlers[IpcChannel.sendDocCursor]),
+    );
 
     // Not through `answerWindowCalls`: the answer is about the window that
     // asks, which only the event names.

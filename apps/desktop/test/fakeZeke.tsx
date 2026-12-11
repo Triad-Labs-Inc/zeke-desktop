@@ -1594,6 +1594,7 @@ export function stubZeke(
     pushInbox: inbox.pushInbox,
     docCalls: docs.docCalls,
     docUpdates: docs.docUpdates,
+    docCursors: docs.docCursors,
     closedDocSessions: docs.closedSessions,
     pushDocs: docs.pushDocs,
     pushDocSessionEvent: docs.pushDocSessionEvent,

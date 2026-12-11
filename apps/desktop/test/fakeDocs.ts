@@ -97,6 +97,11 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
   const sessionListeners = new Set<(event: DocSessionEvent) => void>();
   const docCalls: Array<DocsCallRecord> = [];
   const docUpdates: Array<{ readonly sessionId: string; readonly update: Uint8Array }> = [];
+  const docCursors: Array<{
+    readonly sessionId: string;
+    readonly anchor: string | null;
+    readonly head: string | null;
+  }> = [];
   const closedSessions: Array<string> = [];
   let created = 0;
   let sessions = 0;
@@ -231,6 +236,9 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     sendDocUpdate: (sessionId, update) => {
       docUpdates.push({ sessionId, update });
     },
+    sendDocCursor: (sessionId, anchor, head) => {
+      docCursors.push({ sessionId, anchor, head });
+    },
     saveUnsentDocCopy: (...args) => {
       record("saveUnsentDocCopy", args);
       created += 1;
@@ -260,5 +268,13 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       listener(event);
     }
   };
-  return { api, docCalls, docUpdates, closedSessions, pushDocs, pushDocSessionEvent };
+  return {
+    api,
+    docCalls,
+    docUpdates,
+    docCursors,
+    closedSessions,
+    pushDocs,
+    pushDocSessionEvent,
+  };
 }

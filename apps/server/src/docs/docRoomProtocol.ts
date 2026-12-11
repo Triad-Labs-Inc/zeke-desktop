@@ -25,6 +25,8 @@ export const DocRoomConnectRequest = Schema.Struct({
   workspaceId: Schema.String,
   docId: Schema.String,
   userId: Schema.String,
+  /** The person's name, shown to the others in the doc (presence and cursors). */
+  userName: Schema.String,
   sessionId: Schema.String,
   sessionExpiresAt: Schema.Finite,
   role: DocRole,
@@ -53,6 +55,8 @@ export const DocRoomAttachment = Schema.Struct({
   workspaceId: Schema.String,
   docId: Schema.String,
   userId: Schema.String,
+  /** The person's name as the Worker read it at connect, for presence. */
+  userName: Schema.String,
   /** The id of the session it was opened with: never the token. */
   sessionId: Schema.String,
   sessionExpiresAt: Schema.Finite,

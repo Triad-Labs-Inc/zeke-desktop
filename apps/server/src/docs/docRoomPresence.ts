@@ -1,0 +1,216 @@
+import {
+  type DocPresencePerson,
+  type DocRemoteCursor,
+  type DocSyncFrame,
+  docMaxCursorConnections,
+  docMaxPresencePeople,
+} from "@zeke/shared/docSyncProtocol";
+import type { DocSocket, OpenSocket } from "./docRoomCore.ts";
+import { admitFrame, type FrameWindow } from "./docRoomFrameWindow.ts";
+import type { DocRoomAttachment } from "./docRoomProtocol.ts";
+
+/**
+ * Who is in a doc and where their cursors are: the room's memory only,
+ * never its SQLite storage nor Postgres.
+ *
+ * - The people and the connections that may show a cursor come from the
+ *   open sockets' attachments each time, so they survive hibernation.
+ *   Cursors do not, and come back as people move them.
+ * - Everyone hears `Presence` again whenever either list changes (someone
+ *   joins, leaves, or drops to `view`). A client drops every cursor whose
+ *   connection `Presence` does not list, so a cursor this room forgot in
+ *   hibernation still leaves the others' screens when its connection goes.
+ * - The room stamps who sent a cursor from the connection, relays it to
+ *   the others only, and ignores a viewer's. Cursor frames have their own
+ *   rate window, because typing moves the cursor as often as it edits.
+ */
+
+/**
+ * Most cursor frames a connection may send in a frame window, counted
+ * apart from the others: an app sends at most ten a second, and typing
+ * moves the cursor as often as it sends an edit.
+ */
+export const maxCursorFramesPerWindow = 100;
+
+/** Everyone connected, one entry per person, the earliest connection first. */
+export const peopleOf = (
+  attachments: ReadonlyArray<DocRoomAttachment>,
+): ReadonlyArray<DocPresencePerson> => {
+  const people = new Map<string, DocPresencePerson>();
+  for (const attachment of byConnect(attachments)) {
+    if (people.size >= docMaxPresencePeople) {
+      break;
+    }
+    if (!people.has(attachment.userId)) {
+      people.set(attachment.userId, { userId: attachment.userId, name: attachment.userName });
+    }
+  }
+  return [...people.values()];
+};
+
+/** The connections whose cursors may show, the earliest first. */
+export const cursorConnectionsOf = (
+  attachments: ReadonlyArray<DocRoomAttachment>,
+): ReadonlyArray<string> =>
+  byConnect(attachments)
+    .filter(showsCursor)
+    .slice(0, docMaxCursorConnections)
+    .map((attachment) => attachment.connectionId);
+
+const byConnect = (attachments: ReadonlyArray<DocRoomAttachment>) =>
+  attachments.toSorted((a, b) => a.connectedAt - b.connectedAt);
+
+/** Whether the connection with `attachment` may show its cursor: a viewer's has none. */
+export const showsCursor = (attachment: DocRoomAttachment) => attachment.role !== "view";
+
+/** The cursor a connection sent, stamped with who it is from its attachment alone. */
+export const cursorOf = (
+  attachment: DocRoomAttachment,
+  anchor: string | null,
+  head: string | null,
+): DocRemoteCursor => {
+  const cleared = anchor === null || head === null;
+  return {
+    connectionId: attachment.connectionId,
+    userId: attachment.userId,
+    name: attachment.userName,
+    anchor: cleared ? null : anchor,
+    head: cleared ? null : head,
+  };
+};
+
+export type DocRoomPresence = ReturnType<typeof makeDocRoomPresence>;
+
+/**
+ * The presence of one room over its open sockets. Memory holds the
+ * cursors people sent, their cursor rate windows, and what it last told
+ * everyone (`undefined` after a wake, so the first settle tells everyone).
+ */
+export const makeDocRoomPresence = (input: {
+  readonly openSockets: () => ReadonlyArray<OpenSocket>;
+  readonly send: (socket: DocSocket, frame: DocSyncFrame) => void;
+}) => {
+  const { openSockets, send } = input;
+  const cursors = new Map<string, DocRemoteCursor>();
+  const cursorWindows = new Map<string, FrameWindow>();
+  let toldKey: string | undefined;
+
+  /** Sends `cursor` to every open connection but its own. */
+  const relay = (cursor: DocRemoteCursor) => {
+    const frame: DocSyncFrame = { kind: "RemoteCursor", ...cursor };
+    for (const other of openSockets()) {
+      if (other.attachment.connectionId !== cursor.connectionId) {
+        send(other.socket, frame);
+      }
+    }
+  };
+
+  /** Forgets the cursor of `connectionId`, telling the others when there was one. */
+  const drop = (connectionId: string) => {
+    const cursor = cursors.get(connectionId);
+    if (cursor !== undefined) {
+      cursors.delete(connectionId);
+      relay({ ...cursor, anchor: null, head: null });
+    }
+  };
+
+  /**
+   * After connections came, went or changed role: clears the cursors this
+   * room still holds for connections gone, then tells everyone who is here
+   * when that changed. Answers the `Presence` frame.
+   */
+  const settle = (): DocSyncFrame => {
+    const open = openSockets();
+    const openIds = new Set(open.map((each) => each.attachment.connectionId));
+    // Deleting the entry being visited is safe while iterating a Map.
+    for (const connectionId of cursors.keys()) {
+      if (!openIds.has(connectionId)) {
+        drop(connectionId);
+      }
+    }
+    const attachments = open.map((each) => each.attachment);
+    const frame: DocSyncFrame = {
+      kind: "Presence",
+      people: peopleOf(attachments),
+      cursorConnections: cursorConnectionsOf(attachments),
+    };
+    const key = JSON.stringify([
+      frame.people.map((person) => [person.userId, person.name]),
+      frame.cursorConnections,
+    ]);
+    if (key !== toldKey) {
+      toldKey = key;
+      for (const each of open) {
+        send(each.socket, frame);
+      }
+    }
+    return frame;
+  };
+
+  return {
+    settle: (): void => {
+      settle();
+    },
+
+    /** `open` just connected: everyone settles, and it hears who is here, then the others' cursors. */
+    joined: (open: OpenSocket) => {
+      const told = toldKey;
+      const frame = settle();
+      if (told === toldKey) {
+        send(open.socket, frame);
+      }
+      for (const cursor of cursors.values()) {
+        if (cursor.connectionId !== open.attachment.connectionId) {
+          send(open.socket, { kind: "RemoteCursor", ...cursor });
+        }
+      }
+    },
+
+    /**
+     * A cursor from `open`: stamped from its attachment, kept, and relayed;
+     * a viewer's is ignored. Whether it was within its rate window: when not,
+     * the caller closes the connection.
+     */
+    receiveCursor: (
+      open: OpenSocket,
+      frame: { readonly anchor: string | null; readonly head: string | null },
+      now: number,
+    ): boolean => {
+      const connectionId = open.attachment.connectionId;
+      if (!admitFrame(cursorWindows, maxCursorFramesPerWindow, connectionId, now)) {
+        return false;
+      }
+      if (!showsCursor(open.attachment)) {
+        return true;
+      }
+      const cursor = cursorOf(open.attachment, frame.anchor, frame.head);
+      if (cursor.anchor === null) {
+        if (cursors.delete(connectionId)) {
+          relay(cursor);
+        }
+        return true;
+      }
+      cursors.set(connectionId, cursor);
+      relay(cursor);
+      return true;
+    },
+
+    /** `open`'s role changed: a viewer's cursor goes at once; `settle` tells everyone after. */
+    roleChanged: (open: OpenSocket) => {
+      if (!showsCursor(open.attachment)) {
+        drop(open.attachment.connectionId);
+      }
+    },
+
+    /** `connectionId` closed: forgets its rate window; `settle` clears its cursor. */
+    forget: (connectionId: string) => {
+      cursorWindows.delete(connectionId);
+    },
+
+    /** The doc was deleted: forgets every cursor without telling anyone. */
+    reset: () => {
+      cursors.clear();
+      cursorWindows.clear();
+    },
+  };
+};

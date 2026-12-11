@@ -7,10 +7,10 @@ import { type DocAccessRole, docAccessRoles } from "./docRules.ts";
  * server and the phone's editor can all use it without bundling Effect.
  *
  * Every frame is a binary WebSocket message: one kind byte, then its body.
- * The Yjs payloads (state vectors and updates) travel as they are; the two
- * small control frames (`Hello`, `Error`) carry UTF-8 JSON. Text messages
- * are only the heartbeat: {@link docPing}, answered {@link docPong} by the
- * runtime without waking the room.
+ * The Yjs payloads (state vectors and updates) travel as they are; the
+ * small control frames (`Hello`, `Error`, and the presence frames) carry
+ * UTF-8 JSON. Text messages are only the heartbeat: {@link docPing},
+ * answered {@link docPong} by the runtime without waking the room.
  *
  * {@link decodeDocSyncFrame} reads bytes from the network and never throws:
  * a truncated, unknown or malformed frame is `null`.
@@ -64,6 +64,38 @@ export const docSyncCloseCodes = {
   docDeleted: 4004,
 } as const;
 
+/** The most people a `Presence` frame lists. */
+export const docMaxPresencePeople = 200;
+
+/** The longest name a presence frame carries, in UTF-16 code units. */
+export const docMaxPresenceNameLength = 200;
+
+/** The longest user or connection id a presence frame carries. */
+export const docMaxPresenceIdLength = 200;
+
+/** The most connections a `Presence` frame lists as showing a cursor. */
+export const docMaxCursorConnections = 200;
+
+/** The longest encoded cursor position (base64 of a Yjs `RelativePosition`). */
+export const docMaxCursorPositionLength = 1024;
+
+/** One person in a doc right now, as the room names them. */
+export interface DocPresencePerson {
+  readonly userId: string;
+  readonly name: string;
+}
+
+/** Someone else's caret or selection, as the room relays it. */
+export interface DocRemoteCursor {
+  /** Their connection: one person with two windows has two cursors. */
+  readonly connectionId: string;
+  readonly userId: string;
+  readonly name: string;
+  /** Base64 Yjs `RelativePosition`s; both `null` when the cursor left the doc. */
+  readonly anchor: string | null;
+  readonly head: string | null;
+}
+
 /** Why the room refused a frame without closing the connection. */
 export const docSyncErrorCodes = ["read_only", "doc_too_large", "invalid_frame"] as const;
 
@@ -83,6 +115,19 @@ export type DocSyncErrorCode = (typeof docSyncErrorCodes)[number];
  * - `Error`: from the room: it refused a frame (`clientSeq` names it when
  *   it had one).
  * - `Ack`: from the room: the update with this `clientSeq` is stored.
+ *
+ * Presence lives in the room's memory only and is never stored:
+ *
+ * - `Presence`: from the room, on connect and whenever someone joins,
+ *   leaves or may no longer show a cursor: everyone in the doc, one entry
+ *   per person, and the connections whose cursors may show
+ *   (`cursorConnections`). A client drops every cursor not listed, so a
+ *   cursor the room forgot (after hibernation) never stays on screen.
+ * - `Cursor`: from a client: its own caret or selection (both `null` on
+ *   blur). It names nobody; the room knows who sent it.
+ * - `RemoteCursor`: from the room: someone else's `Cursor`, with who sent
+ *   it, stamped by the room from the connection. Two kinds rather than
+ *   one with optional fields, so a client can never name someone else.
  */
 export type DocSyncFrame =
   | { readonly kind: "SyncStep1"; readonly stateVector: Uint8Array }
@@ -101,7 +146,14 @@ export type DocSyncFrame =
       readonly message: string;
       readonly clientSeq?: number;
     }
-  | { readonly kind: "Ack"; readonly clientSeq: number };
+  | { readonly kind: "Ack"; readonly clientSeq: number }
+  | {
+      readonly kind: "Presence";
+      readonly people: ReadonlyArray<DocPresencePerson>;
+      readonly cursorConnections: ReadonlyArray<string>;
+    }
+  | { readonly kind: "Cursor"; readonly anchor: string | null; readonly head: string | null }
+  | ({ readonly kind: "RemoteCursor" } & DocRemoteCursor);
 
 const kindBytes = {
   SyncStep1: 0x01,
@@ -110,12 +162,30 @@ const kindBytes = {
   Hello: 0x04,
   Error: 0x05,
   Ack: 0x06,
+  Presence: 0x07,
+  Cursor: 0x08,
+  RemoteCursor: 0x09,
 } as const;
 
 const maxClientSeq = 0xffff_ffff;
 
 const isClientSeq = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= maxClientSeq;
+
+const base64Pattern = /^[A-Za-z0-9+/]+={0,2}$/;
+
+const isName = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= docMaxPresenceNameLength;
+
+const isId = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= docMaxPresenceIdLength;
+
+/** Whether `value` is a cursor position a frame may carry: short base64, or `null`. */
+export const isDocCursorPosition = (value: unknown): value is string | null =>
+  value === null ||
+  (typeof value === "string" &&
+    value.length <= docMaxCursorPositionLength &&
+    base64Pattern.test(value));
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -126,6 +196,9 @@ const withKind = (kind: number, body: Uint8Array) => {
   frame.set(body, 1);
   return frame;
 };
+
+const withJson = (kind: number, value: unknown) =>
+  withKind(kind, encoder.encode(JSON.stringify(value)));
 
 const withSeq = (kind: number, clientSeq: number, body: Uint8Array) => {
   if (!isClientSeq(clientSeq)) {
@@ -172,6 +245,21 @@ export const encodeDocSyncFrame = (frame: DocSyncFrame): Uint8Array => {
           ),
         ),
       );
+    case "Presence":
+      return withJson(kindBytes.Presence, {
+        people: frame.people.map(({ userId, name }) => ({ userId, name })),
+        cursorConnections: frame.cursorConnections,
+      });
+    case "Cursor":
+      return withJson(kindBytes.Cursor, { anchor: frame.anchor, head: frame.head });
+    case "RemoteCursor":
+      return withJson(kindBytes.RemoteCursor, {
+        connectionId: frame.connectionId,
+        userId: frame.userId,
+        name: frame.name,
+        anchor: frame.anchor,
+        head: frame.head,
+      });
   }
   return frame satisfies never;
 };
@@ -263,6 +351,64 @@ export const decodeDocSyncFrame = (bytes: Uint8Array): DocSyncFrame | null => {
       return isClientSeq(clientSeq)
         ? { kind: "Error", code: json["code"], message: json["message"], clientSeq }
         : null;
+    }
+    case kindBytes.Presence: {
+      const json = readJsonObject(body);
+      const people = json?.["people"];
+      const cursorConnections = json?.["cursorConnections"];
+      if (
+        !Array.isArray(people) ||
+        people.length > docMaxPresencePeople ||
+        !Array.isArray(cursorConnections) ||
+        cursorConnections.length > docMaxCursorConnections ||
+        !(cursorConnections as ReadonlyArray<unknown>).every(isId)
+      ) {
+        return null;
+      }
+      const read: Array<DocPresencePerson> = [];
+      for (const person of people as ReadonlyArray<unknown>) {
+        if (!isJsonObject(person) || !isId(person["userId"]) || !isName(person["name"])) {
+          return null;
+        }
+        read.push({ userId: person["userId"], name: person["name"] });
+      }
+      return {
+        kind: "Presence",
+        people: read,
+        cursorConnections: cursorConnections as ReadonlyArray<string>,
+      };
+    }
+    case kindBytes.Cursor: {
+      const json = readJsonObject(body);
+      if (
+        json === null ||
+        !isDocCursorPosition(json["anchor"]) ||
+        !isDocCursorPosition(json["head"])
+      ) {
+        return null;
+      }
+      return { kind: "Cursor", anchor: json["anchor"], head: json["head"] };
+    }
+    case kindBytes.RemoteCursor: {
+      const json = readJsonObject(body);
+      if (
+        json === null ||
+        !isId(json["connectionId"]) ||
+        !isId(json["userId"]) ||
+        !isName(json["name"]) ||
+        !isDocCursorPosition(json["anchor"]) ||
+        !isDocCursorPosition(json["head"])
+      ) {
+        return null;
+      }
+      return {
+        kind: "RemoteCursor",
+        connectionId: json["connectionId"],
+        userId: json["userId"],
+        name: json["name"],
+        anchor: json["anchor"],
+        head: json["head"],
+      };
     }
     default:
       return null;

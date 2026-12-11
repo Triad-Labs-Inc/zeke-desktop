@@ -1,6 +1,8 @@
 import type { DocAccessRole } from "@zeke/shared/docRules";
 import {
   decodeDocSyncFrame,
+  type DocPresencePerson,
+  type DocRemoteCursor,
   type DocSyncFrame,
   docMaxEncodedBytes,
   docMaxFrameBytes,
@@ -33,7 +35,19 @@ import { docMaxUpdateBytes, groupForFrames, isKnownDocFormat } from "./docSyncRu
  * place, never by comparing `clientSeq`s: memory's `seq`s sit far above
  * the cache's, and both may be in flight. A new connection starts that
  * record over and sends every unsent edit again.
+ *
+ * Presence (who else is here, their cursors, and this window's own
+ * cursor) is passed through and kept in memory only: never cached, and
+ * cleared whenever the connection is down.
  */
+
+/** Who is in the doc, and the connections whose cursors may show (the rest are dropped). */
+export interface DocPresenceNow {
+  readonly people: ReadonlyArray<DocPresencePerson>;
+  readonly cursorConnections: ReadonlyArray<string>;
+}
+
+const nobody: DocPresenceNow = { people: [], cursorConnections: [] };
 
 /** An edit the room has not stored yet: its `seq` (the cache's, or one of memory's), its bytes. */
 interface PendingUpdate {
@@ -57,6 +71,10 @@ export interface DocStep {
   readonly snapshotDirty: boolean;
   /** Whether the room sent something this app could not read (logged, nothing else). */
   readonly unreadable: boolean;
+  /** Who is in the doc now, for the window; nobody once the connection is down. */
+  readonly presence: DocPresenceNow | undefined;
+  /** Someone else's cursor, for the window. */
+  readonly cursor: DocRemoteCursor | undefined;
 }
 
 const nothing: DocStep = {
@@ -66,6 +84,8 @@ const nothing: DocStep = {
   stateChanged: false,
   snapshotDirty: false,
   unreadable: false,
+  presence: undefined,
+  cursor: undefined,
 };
 
 const step = (changes: Partial<DocStep>): DocStep => ({ ...nothing, ...changes });
@@ -165,6 +185,10 @@ export const makeDocSession = (init: DocSessionInit) => {
   let sent = new Set<number>();
   /** The frames sent on this connection that asked for an `Ack`, in the order they left. */
   let frames: Array<{ readonly clientSeq: number; readonly seqs: ReadonlyArray<number> }> = [];
+  /** Who the room last said is here; nobody while not live. */
+  let presence: DocPresenceNow = nobody;
+  /** The window's own cursor, sent again on each new connection; `null` when it has none. */
+  let localCursor: { readonly anchor: string; readonly head: string } | null = null;
 
   const role = (): DocAccessRole | null => roomRole ?? init.listed?.role ?? null;
   const unsupportedFormat = () =>
@@ -172,6 +196,23 @@ export const makeDocSession = (init: DocSessionInit) => {
   const ended = () => status === "access-ended" || status === "deleted" || status === "closed";
   const canEdit = () => !ended() && !unsupportedFormat() && role() === "edit";
   const canSend = () => live && canEdit() && !tooLarge && unsentConflict === null;
+  /** A viewer has no caret to show; the room ignores one anyway. */
+  const showsCursor = () => live && !ended() && role() !== null && role() !== "view";
+
+  /** The window's cursor as a frame (`null`s when it has none), when the room should hear it now. */
+  const cursorFrames = (): ReadonlyArray<Uint8Array> =>
+    showsCursor()
+      ? [encodeDocSyncFrame({ kind: "Cursor", ...(localCursor ?? { anchor: null, head: null }) })]
+      : [];
+
+  /** Forgets who is here: answers nobody for the window when it had heard of someone. */
+  const leavePresence = (): DocPresenceNow | undefined => {
+    if (presence.people.length === 0 && presence.cursorConnections.length === 0) {
+      return undefined;
+    }
+    presence = nobody;
+    return presence;
+  };
 
   const state = (): DocSessionState => ({
     sessionId,
@@ -295,7 +336,11 @@ export const makeDocSession = (init: DocSessionInit) => {
         } else if (pending.length > 0) {
           unsentConflict = "read-only";
         }
-        return step({ frames: flush(), stateChanged: true });
+        // A fresh connection has no cursor to clear: send only a real one.
+        return step({
+          frames: localCursor === null ? flush() : [...flush(), ...cursorFrames()],
+          stateChanged: true,
+        });
       }
       case "SyncStep1": {
         let update = emptyUpdate;
@@ -360,6 +405,22 @@ export const makeDocSession = (init: DocSessionInit) => {
         const removed = exact === undefined ? [] : dropPending(new Set(exact.seqs));
         return step({ removed, stateChanged: exact !== undefined, unreadable: true });
       }
+      case "Presence":
+        if (!live) {
+          return nothing;
+        }
+        presence = { people: frame.people, cursorConnections: frame.cursorConnections };
+        return step({ presence });
+      case "RemoteCursor": {
+        if (!live) {
+          return nothing;
+        }
+        const { kind: _kind, ...cursor } = frame;
+        return step({ cursor });
+      }
+      case "Cursor":
+        // Only ever sent to the room.
+        return step({ unreadable: true });
     }
     return frame satisfies never;
   };
@@ -397,6 +458,7 @@ export const makeDocSession = (init: DocSessionInit) => {
       live = false;
       sent = new Set();
       frames = [];
+      const left = leavePresence();
       const wasTooLarge = tooLarge;
       if (tooLarge && encode().length <= maxDocBytes) {
         tooLarge = false;
@@ -404,10 +466,12 @@ export const makeDocSession = (init: DocSessionInit) => {
       const hadProblem = problem !== null;
       problem = null;
       if (ended() || status === "connecting") {
-        return wasTooLarge === tooLarge && !hadProblem ? nothing : step({ stateChanged: true });
+        return wasTooLarge === tooLarge && !hadProblem
+          ? step({ presence: left })
+          : step({ stateChanged: true, presence: left });
       }
       status = "connecting";
-      return step({ stateChanged: true });
+      return step({ stateChanged: true, presence: left });
     },
 
     /** The socket opened: ask the room for what this copy lacks. */
@@ -421,14 +485,28 @@ export const makeDocSession = (init: DocSessionInit) => {
       live = false;
       sent = new Set();
       frames = [];
+      const left = leavePresence();
       if (ended()) {
-        return nothing;
+        return step({ presence: left });
       }
       const changed = status !== "offline" || problem !== notice;
       status = "offline";
       problem = notice;
-      return step({ stateChanged: changed });
+      return step({ stateChanged: changed, presence: left });
     },
+
+    /**
+     * The window's cursor moved (or left the doc: `null`): sent at once when
+     * live, never stored, and sent again on the next connection.
+     */
+    cursor: (anchor: string | null, head: string | null): DocStep => {
+      localCursor = anchor === null || head === null ? null : { anchor, head };
+      const toSend = cursorFrames();
+      return toSend.length === 0 ? nothing : step({ frames: toSend });
+    },
+
+    /** Who is here is no longer known (access ended, the doc closed): `[]` for the window. */
+    leavePresence: (): DocStep => step({ presence: leavePresence() }),
 
     /** One binary frame from the room. */
     receive: (bytes: Uint8Array): DocStep => {

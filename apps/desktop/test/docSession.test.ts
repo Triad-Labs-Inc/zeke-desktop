@@ -419,3 +419,69 @@ describe("docSession", () => {
     assert.strictEqual(some.state().unsentCount, 0);
   });
 });
+
+describe("presence in an open doc", () => {
+  const people = [{ userId: "u1", name: "Priya" }];
+  const cursorConnections = ["c1"];
+  const remote = {
+    connectionId: "c1",
+    userId: "u1",
+    name: "Priya",
+    anchor: "AQID",
+    head: "AQID",
+  };
+
+  it("passes who is here and others' cursors through, saving nothing", () => {
+    const doc = session();
+    doc.opened();
+    doc.receive(hello("edit"));
+    const presence = doc.receive(frame({ kind: "Presence", people, cursorConnections }));
+    assert.deepStrictEqual(presence.presence, { people, cursorConnections });
+    assert.isFalse(presence.snapshotDirty);
+    assert.isFalse(presence.stateChanged);
+    const cursor = doc.receive(frame({ kind: "RemoteCursor", ...remote }));
+    assert.deepStrictEqual(cursor.cursor, remote);
+    assert.isFalse(cursor.snapshotDirty);
+    assert.deepStrictEqual(cursor.removed, []);
+  });
+
+  it("forgets who is here once the connection drops or the doc ends", () => {
+    const doc = session();
+    doc.receive(hello("edit"));
+    doc.receive(frame({ kind: "Presence", people, cursorConnections }));
+    assert.deepStrictEqual(doc.offline().presence, { people: [], cursorConnections: [] });
+    // Told once: a second drop says nothing new.
+    assert.isUndefined(doc.offline().presence);
+    doc.receive(hello("edit"));
+    doc.receive(frame({ kind: "Presence", people, cursorConnections }));
+    doc.end("access-ended");
+    assert.deepStrictEqual(doc.leavePresence().presence, { people: [], cursorConnections: [] });
+  });
+
+  it("sends the window's cursor while live, and again on a new connection", () => {
+    const doc = session();
+    // Not live yet: kept, not sent.
+    assert.deepStrictEqual(doc.cursor("AQID", "AQIE").frames, []);
+    assert.deepStrictEqual(decoded(doc.receive(hello("edit")).frames), [
+      { kind: "Cursor", anchor: "AQID", head: "AQIE" },
+    ]);
+    assert.deepStrictEqual(decoded(doc.cursor(null, null).frames), [
+      { kind: "Cursor", anchor: null, head: null },
+    ]);
+    doc.offline();
+    doc.connecting();
+    assert.deepStrictEqual(decoded(doc.receive(hello("edit")).frames), []);
+  });
+
+  it("never sends a viewer's cursor", () => {
+    const doc = session("view");
+    doc.receive(hello("view"));
+    assert.deepStrictEqual(doc.cursor("AQID", "AQID").frames, []);
+  });
+
+  it("reads a Cursor frame from the room as unreadable", () => {
+    const doc = session();
+    doc.receive(hello("edit"));
+    assert.isTrue(doc.receive(frame({ kind: "Cursor", anchor: null, head: null })).unreadable);
+  });
+});

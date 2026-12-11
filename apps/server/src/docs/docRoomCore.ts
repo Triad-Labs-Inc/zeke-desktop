@@ -17,6 +17,8 @@ import * as Y from "yjs";
 import type { DocRoleNow, DocRolesRead } from "@zeke/db";
 import type { DocRoomAttachment, DocRoomCheck, DocRoomConnectRequest } from "./docRoomProtocol.ts";
 import { type DocProjectionDue, makeDocProjectionSchedule } from "./docProjectionSchedule.ts";
+import { admitFrame, type FrameWindow } from "./docRoomFrameWindow.ts";
+import { makeDocRoomPresence } from "./docRoomPresence.ts";
 import { type DocRoomStorage, readYjsUpdate } from "./docRoomStorage.ts";
 
 /**
@@ -37,6 +39,8 @@ import { type DocRoomStorage, readYjsUpdate } from "./docRoomStorage.ts";
  *   `docCheckDeadlineSeconds`, its session expires, or its heartbeat stops;
  *   `accessEnded` when a check or a write finds the person lost the doc;
  *   `docDeleted` when the doc is deleted.
+ * - Presence (who is here, and their cursors) is memory only, never
+ *   stored: see `docRoomPresence.ts`.
  * - After an edit the room sends a doc projection job (ids only) so the
  *   readable copy in Postgres catches up, when `docProjectionSchedule.ts`
  *   says it is due.
@@ -66,9 +70,11 @@ export interface DocSocket {
   readonly lastPingAt: () => number | null;
 }
 
-/** Most frames a connection may send in {@link frameWindowMs}: far above fast typing. */
+/** Most frames a connection may send in a frame window (`docRoomFrameWindow.ts`): far above fast typing. */
 export const maxFramesPerWindow = 120;
-export const frameWindowMs = 5_000;
+
+/** The largest frame read as a cursor: two positions and their JSON. */
+const maxCursorFrameBytes = 4096;
 
 /** A connection whose heartbeat and frames stopped this long ago is closed. */
 export const silentAfterMs = docHeartbeatSeconds * 3 * 1000;
@@ -102,14 +108,9 @@ const errorMessages: Record<DocSyncErrorCode, string> = {
   invalid_frame: "The room could not read this frame.",
 };
 
-interface OpenSocket {
+export interface OpenSocket {
   readonly socket: DocSocket;
   readonly attachment: DocRoomAttachment;
-}
-
-interface FrameWindow {
-  startedAt: number;
-  count: number;
 }
 
 const send = (socket: DocSocket, frame: DocSyncFrame) => {
@@ -146,7 +147,8 @@ export type DocRoomCore = ReturnType<typeof makeDocRoomCore>;
  * wake from hibernation, the runtime's list, with their attachments).
  * Memory holds only what may be lost on eviction: rate windows, when each
  * connection last sent a frame, the connections it closed, the newest
- * read of each person's role it heard of, and when it last tried to compact.
+ * read of each person's role it heard of, when it last tried to compact,
+ * and presence (`docRoomPresence.ts`).
  */
 export const makeDocRoomCore = (input: {
   readonly storage: DocRoomStorage;
@@ -174,11 +176,13 @@ export const makeDocRoomCore = (input: {
         ? []
         : [{ socket, attachment }];
     });
+  const presence = makeDocRoomPresence({ openSockets, send });
 
   /** Drops what memory holds for a connection that is closing or closed. */
   const forget = (connectionId: string) => {
     closed.add(connectionId);
     windows.delete(connectionId);
+    presence.forget(connectionId);
     lastFrameAt.delete(connectionId);
   };
 
@@ -218,6 +222,7 @@ export const makeDocRoomCore = (input: {
     open.socket.setAttachment(next);
     if (role !== open.attachment.role) {
       send(open.socket, hello(next));
+      presence.roleChanged({ socket: open.socket, attachment: next });
     }
   };
 
@@ -237,17 +242,6 @@ export const makeDocRoomCore = (input: {
         applyRole(open, role, readAtMicros, changes(open));
       }
     }
-  };
-
-  /** Counts one frame of `connectionId`; whether it is within its window. */
-  const admitFrame = (connectionId: string, now: number) => {
-    const window = windows.get(connectionId);
-    if (window === undefined || now - window.startedAt >= frameWindowMs) {
-      windows.set(connectionId, { startedAt: now, count: 1 });
-      return true;
-    }
-    window.count += 1;
-    return window.count <= maxFramesPerWindow;
   };
 
   const receiveUpdate = (open: OpenSocket, update: Uint8Array, clientSeq: number, now: number) => {
@@ -396,6 +390,7 @@ export const makeDocRoomCore = (input: {
         connectedAt: now,
         checkedAt: now,
         roleReadAtMicros,
+        userName: request.userName,
       };
       socket.setAttachment(attachment);
       if (isStale(request.userId, request.readAtMicros, now)) {
@@ -408,6 +403,8 @@ export const makeDocRoomCore = (input: {
         kind: "SyncStep1",
         stateVector: Y.encodeStateVectorFromUpdate(storage.readSnapshot()),
       });
+      // The role may have changed since: read the attachment `applyUserRole` left.
+      presence.joined({ socket, attachment: socket.attachment() ?? attachment });
       return attachment;
     },
 
@@ -425,11 +422,30 @@ export const makeDocRoomCore = (input: {
       const open = { socket, attachment };
       const connectionId = attachment.connectionId;
       lastFrameAt.set(connectionId, now);
-      if (!admitFrame(connectionId, now)) {
+      const bytes =
+        typeof message === "string"
+          ? undefined
+          : message instanceof Uint8Array
+            ? message
+            : new Uint8Array(message);
+      // A small frame is read first, so a cursor counts apart from the others.
+      const small =
+        bytes !== undefined && bytes.length <= maxCursorFrameBytes
+          ? decodeDocSyncFrame(bytes)
+          : undefined;
+      const admitted =
+        small?.kind === "Cursor"
+          ? presence.receiveCursor(open, small, now)
+          : admitFrame(windows, maxFramesPerWindow, connectionId, now);
+      if (!admitted) {
         close(open, docSyncCloseCodes.policyViolation, "too many frames");
+        presence.settle();
         return;
       }
-      if (typeof message === "string") {
+      if (small?.kind === "Cursor") {
+        return;
+      }
+      if (bytes === undefined) {
         if (message === docPing) {
           try {
             socket.send(docPong);
@@ -441,13 +457,13 @@ export const makeDocRoomCore = (input: {
         }
         return;
       }
-      const bytes = message instanceof Uint8Array ? message : new Uint8Array(message);
       if (bytes.length > docMaxFrameBytes) {
         refuse(socket, "doc_too_large", 0);
         close(open, docSyncCloseCodes.policyViolation, "frame too large");
+        presence.settle();
         return;
       }
-      const frame = decodeDocSyncFrame(bytes);
+      const frame = small === undefined ? decodeDocSyncFrame(bytes) : small;
       if (frame === null) {
         refuse(socket, "invalid_frame", 0);
         return;
@@ -471,7 +487,8 @@ export const makeDocRoomCore = (input: {
           receiveUpdate(open, frame.update, frame.clientSeq, now);
           return;
         default:
-          // `Hello`, `Error` and `Ack` only ever come from the room.
+          // `Hello`, `Error`, `Ack`, `Presence` and `RemoteCursor` only ever come
+          // from the room; a `Cursor` was handled above.
           refuse(socket, "invalid_frame", 0);
       }
     },
@@ -491,6 +508,7 @@ export const makeDocRoomCore = (input: {
           ? { checkedAt: now, sessionExpiresAt: check.sessionExpiresAt }
           : {},
       );
+      presence.settle();
     },
 
     /** A write changed who has the doc: each person's role, read after it. */
@@ -502,6 +520,7 @@ export const makeDocRoomCore = (input: {
           applyUserRole(change.userId, change.role, readAtMicros);
         }
       }
+      presence.settle();
     },
 
     /** The doc was deleted: closes every connection and forgets the doc. */
@@ -510,6 +529,7 @@ export const makeDocRoomCore = (input: {
       for (const open of openSockets()) {
         close(open, docSyncCloseCodes.docDeleted, "doc deleted");
       }
+      presence.reset();
       storage.destroy();
     },
 
@@ -519,6 +539,7 @@ export const makeDocRoomCore = (input: {
       if (attachment !== undefined) {
         forget(attachment.connectionId);
       }
+      presence.settle();
       if (openSockets().length === 0 && storage.totals().rows > 1) {
         compact(now);
       }
@@ -531,6 +552,7 @@ export const makeDocRoomCore = (input: {
           close(open, docSyncCloseCodes.checkAgain, "check again");
         }
       }
+      presence.settle();
       const compactAt = compactionAt();
       if (compactAt !== undefined && (compactAt <= now || openSockets().length === 0)) {
         compact(now);

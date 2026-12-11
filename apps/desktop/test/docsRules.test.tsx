@@ -34,6 +34,7 @@ const snapshot = (overrides: Partial<DocSessionState> | null) => ({
   ydoc: null,
   state: overrides === null ? null : state(overrides),
   error: null,
+  people: [],
 });
 
 describe("docsTree", () => {
@@ -169,7 +170,7 @@ describe("what an open doc allows and says", () => {
 
   it("says one thing at a time above the doc", () => {
     expect(docNoticeOf(snapshot({}))).toBeNull();
-    expect(docNoticeOf({ ydoc: null, state: null, error: "Nope." })).toEqual({
+    expect(docNoticeOf({ ydoc: null, state: null, error: "Nope.", people: [] })).toEqual({
       kind: "error",
       text: "Nope.",
     });

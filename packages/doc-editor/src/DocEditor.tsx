@@ -16,6 +16,12 @@ import type * as Y from "yjs";
 import { CommentButton, type CommentSelection } from "./CommentButton.tsx";
 import { createKeyRouter, DocEditorKeys } from "./keyRouter.ts";
 import { ReadOnlyGuard } from "./readOnlyGuard.ts";
+import {
+  type LocalCursor,
+  RemoteCursors,
+  remoteCursorsKey,
+  type RemoteCursorStore,
+} from "./remoteCursors.ts";
 import { SelectionToolbar } from "./SelectionToolbar.tsx";
 import { SlashMenu } from "./SlashMenu.tsx";
 
@@ -42,18 +48,26 @@ export type DocEditorProps = {
   readonly onRequestComment?: (selection: CommentSelection) => void;
   readonly className?: string;
   readonly editorRef?: Ref<DocEditorHandle>;
+  /** The others' carets and selections to draw; read without rendering React. */
+  readonly remoteCursors?: RemoteCursorStore;
+  /**
+   * Called (at most ten times a second) with the person's own caret or
+   * selection while the body has focus, and `null` when it has none or
+   * they may only view.
+   */
+  readonly onLocalCursorChange?: (cursor: LocalCursor | null) => void;
 };
 
 export const defaultDocPlaceholder = "Start writing, or type / for blocks…";
 
-// A mutable string the editor reads at draw time. Not a ref: the extensions
+// A mutable value the editor reads at draw time. Not a ref: the extensions
 // are built during render, where `react(refs)` forbids handing over a ref's
 // reader, and `react(immutability)` forbids mutating a plain state object.
-const createTextBox = (initial: string) => {
+const createBox = <A,>(initial: A) => {
   let value = initial;
   return {
     get: () => value,
-    set: (next: string) => {
+    set: (next: A) => {
       value = next;
     },
   };
@@ -77,15 +91,23 @@ export function DocEditor({
   onRequestComment,
   className,
   editorRef,
+  remoteCursors,
+  onLocalCursorChange,
 }: DocEditorProps) {
   const container = useRef<HTMLDivElement>(null);
   // The editor reads the placeholder when it draws an empty line, so a new
   // one goes into this box rather than into a new editor.
-  const [placeholderText] = useState(() => createTextBox(placeholder ?? defaultDocPlaceholder));
+  const [placeholderText] = useState(() => createBox(placeholder ?? defaultDocPlaceholder));
   useLayoutEffect(() => {
     placeholderText.set(placeholder ?? defaultDocPlaceholder);
   }, [placeholderText, placeholder]);
   const [keyRouter] = useState(createKeyRouter);
+  // Read by the cursor plugin when it sends, so new values need no new editor.
+  const [cursorMode] = useState(() => createBox<DocEditorMode>(mode));
+  const [cursorCallback] = useState(() => createBox(onLocalCursorChange));
+  useLayoutEffect(() => {
+    cursorCallback.set(onLocalCursorChange);
+  }, [cursorCallback, onLocalCursorChange]);
 
   const extensions = useMemo(
     () => [
@@ -93,8 +115,13 @@ export function DocEditor({
       Placeholder.configure({ placeholder: placeholderText.get }),
       DocEditorKeys.configure({ router: keyRouter }),
       ReadOnlyGuard,
+      RemoteCursors.configure({
+        store: remoteCursors ?? null,
+        sharesCursor: () => cursorMode.get() !== "view",
+        onLocalCursorChange: cursorCallback.get,
+      }),
     ],
-    [ydoc, keyRouter, placeholderText],
+    [ydoc, keyRouter, placeholderText, remoteCursors, cursorMode, cursorCallback],
   );
 
   const editor = useEditor(
@@ -112,7 +139,12 @@ export function DocEditor({
     if (editor.isEditable !== (mode === "edit")) {
       editor.setEditable(mode === "edit", false);
     }
-  }, [editor, mode]);
+    if (cursorMode.get() !== mode) {
+      cursorMode.set(mode);
+      // Lets the cursor plugin see the new mode (a viewer shares no caret).
+      editor.view.dispatch(editor.state.tr.setMeta(remoteCursorsKey, false));
+    }
+  }, [editor, mode, cursorMode]);
 
   useImperativeHandle(
     editorRef,
