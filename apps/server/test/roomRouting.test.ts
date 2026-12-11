@@ -1055,6 +1055,38 @@ describe("an Inbox change", () => {
   });
 });
 
+describe("a change of someone's docs", () => {
+  it("reaches only the connections of the people named, guests included, and changes nothing", () => {
+    const state = withSecondAda();
+    const outcome = applyCommand(state, { kind: "DocsChanged", userIds: ["ada", "mary"] }, now);
+    assert.strictEqual(outcome.state, state);
+    assert.deepStrictEqual(outcome.closings, []);
+    assert.deepStrictEqual(outcome.deliveries.map((delivery) => delivery.connectionId).toSorted(), [
+      "ada-1",
+      "ada-2",
+      "mary-1",
+    ]);
+    for (const delivery of outcome.deliveries) {
+      assert.deepStrictEqual(delivery.notice, { _tag: "DocsChanged" });
+    }
+  });
+
+  it("reaches nobody when nobody named has a live connection", () => {
+    assert.deepStrictEqual(
+      applyCommand(fullRoom(), { kind: "DocsChanged", userIds: [] }, now).deliveries,
+      [],
+    );
+    assert.deepStrictEqual(
+      applyCommand(fullRoom(), { kind: "DocsChanged", userIds: ["eve"] }, now).deliveries,
+      [],
+    );
+    assert.deepStrictEqual(
+      applyCommand(fullRoom(), { kind: "DocsChanged", userIds: ["ada"] }, now + day * 2).deliveries,
+      [],
+    );
+  });
+});
+
 describe("a change of the workspace's custom emoji", () => {
   it("reaches every live connection, guests included, and changes nothing", () => {
     const state = fullRoom();

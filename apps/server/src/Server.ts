@@ -8,6 +8,7 @@ import { Channels } from "./Channels.ts";
 import { Conversations } from "./Conversations.ts";
 import { CustomEmoji } from "./CustomEmoji.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
+import { Docs } from "./Docs.ts";
 import { Downloads } from "./Downloads.ts";
 import { connectReleaseDownloads } from "./downloads/releasesBucket.ts";
 import { Email } from "./email/Email.ts";
@@ -157,6 +158,7 @@ const makeDatabaseServices = (
       invites: Invites.fromDatabase(database, publicOrigin, email),
       channels: Channels.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
       conversations: Conversations.fromDatabase(database),
+      docs: Docs.fromDatabase(database),
       messages: Messages.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
       messageFiles: MessageFiles.fromDatabase(database),
       customEmoji: CustomEmoji.fromDatabase(database, fileStore),
@@ -201,6 +203,7 @@ const servicesWithoutDatabase = {
   invites: Invites.unavailable,
   channels: Channels.unavailable,
   conversations: Conversations.unavailable,
+  docs: Docs.unavailable,
   messages: Messages.unavailable,
   messageFiles: MessageFiles.unavailable,
   customEmoji: CustomEmoji.unavailable,
@@ -298,6 +301,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       invites,
       channels,
       conversations,
+      docs,
       messages,
       messageFiles,
       customEmoji,
@@ -396,7 +400,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       serverDatabase.kind === "production" ? yield* connectReleaseDownloads : Downloads.none;
 
     return {
-      fetch: handleRequest.pipe(
+      fetch: handleRequest.pipe(Effect.provideService(Docs, docs)).pipe(
         Effect.provideService(DatabaseHealth, databaseHealth),
         Effect.provideService(Auth, auth),
         Effect.provideService(Workspaces, workspaces),

@@ -963,3 +963,19 @@ export const tellCustomEmojiChanged = (workspaceId: string) =>
     const rooms = yield* Rooms;
     yield* rooms.inBackground(rooms.tell(workspaceId, { kind: "CustomEmojiChanged" }));
   });
+
+/**
+ * Docs or doc folders of `userIds` changed: their connections hear
+ * `DocsChanged` and read their docs again; nobody else's do. The caller
+ * names exactly who had or has the doc, from our rows (for a folder or a
+ * Private doc, its owner alone). No one named: nothing is told. In the
+ * background, like every telling.
+ */
+export const tellDocsChanged = (workspaceId: string, userIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    if (userIds.length === 0) {
+      return;
+    }
+    const rooms = yield* Rooms;
+    yield* rooms.inBackground(rooms.tell(workspaceId, { kind: "DocsChanged", userIds }));
+  });

@@ -26,7 +26,7 @@ import {
 import { Context, Effect } from "effect";
 import { channelNotFound } from "./Channels.ts";
 import { memberNotFound } from "./Members.ts";
-import { databaseFailures, runOn, workspaceNotFound, workspacesUnavailable } from "./Workspaces.ts";
+import { databaseFailures, memberFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
 
 /**
  * The refusals of the conversation rules. Each is a plain sentence that
@@ -51,15 +51,6 @@ const notesAreYours = new WorkspaceActionNotAllowed({
 const notesStayListed = new WorkspaceActionNotAllowed({
   message: "Your notes can't be hidden.",
 });
-
-/**
- * The failures every call shares: a person no longer in the workspace is
- * 404 `WorkspaceNotFound`, which tells the desktop app to drop it.
- */
-const memberFailures = {
-  ...databaseFailures,
-  NotAWorkspaceMember: () => Effect.fail(workspaceNotFound),
-};
 
 /** The failures of the calls that check a set of people. */
 const peopleFailures = {

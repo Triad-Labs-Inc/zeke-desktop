@@ -552,6 +552,18 @@ export const LiveCustomEmojiChanged = Schema.TaggedStruct("CustomEmojiChanged", 
 
 export type LiveCustomEmojiChanged = typeof LiveCustomEmojiChanged.Type;
 
+/**
+ * The person's docs or folders changed (a doc created, renamed, moved,
+ * shared, unshared or deleted, or a folder changed): read the list again
+ * (`workspaceDocsPath`). Sent only to the connections of the people who
+ * had or have the doc (for a folder or a Private doc, its owner alone), so
+ * it never tells anyone a private doc or folder exists. It says nothing
+ * but that. An app that does not know it ignores it.
+ */
+export const LiveDocsChanged = Schema.TaggedStruct("DocsChanged", {});
+
+export type LiveDocsChanged = typeof LiveDocsChanged.Type;
+
 /** Every notice the room sends to an app, as JSON text. */
 export const LiveNotice = Schema.Union([
   LiveHello,
@@ -569,6 +581,7 @@ export const LiveNotice = Schema.Union([
   LiveMembersChanged,
   LiveSlackChanged,
   LiveCustomEmojiChanged,
+  LiveDocsChanged,
   LivePresenceNotice,
   LiveTypingNotice,
   LiveThreadTypingNotice,

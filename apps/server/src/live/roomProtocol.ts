@@ -296,6 +296,11 @@ export interface RoomReaction {
  *   removed, imported): tell every connection to read the list again. A
  *   room from before it ignores it (or, older still, takes it for a
  *   `SessionEnded` of no session); the apps' next check reloads.
+ * - `DocsChanged`: the docs or doc folders of `userIds` changed: tell
+ *   their connections, and nobody else's, to read their docs again. The
+ *   Worker names exactly who had or has the doc (for a folder or a
+ *   Private doc, its owner), so no one learns of a doc they cannot open.
+ *   A room from before it ignores it.
  *
  * During a deploy an older Worker can call a newer room and the reverse,
  * so a field added to a command must read as "none" when missing (the
@@ -404,7 +409,8 @@ export type RoomCommand =
       /** Whether the channel list's links changed; missing from an older Worker. */
       readonly linksChanged?: boolean;
     }
-  | { readonly kind: "CustomEmojiChanged" };
+  | { readonly kind: "CustomEmojiChanged" }
+  | { readonly kind: "DocsChanged"; readonly userIds: ReadonlyArray<string> };
 
 /** What the check route hands the room: the person's note, read again, and the session it checked. */
 export interface RoomCheck {

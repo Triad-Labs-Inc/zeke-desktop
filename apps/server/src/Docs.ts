@@ -1,0 +1,298 @@
+import {
+  createDoc,
+  createDocFolder,
+  type Database,
+  type DeletedDoc,
+  type DocAccess,
+  type DocDetails,
+  type DocFolder,
+  type DocList,
+  type DocShareTarget,
+  type DocSharingChanged,
+  type DocSummary,
+  deleteDoc,
+  deleteDocFolder,
+  findDocAccess,
+  getDoc,
+  listDocs,
+  moveDocToFolder,
+  type RenamedDoc,
+  renameDoc,
+  renameDocFolder,
+  shareDoc,
+  unshareDoc,
+  type WorkspaceMember,
+} from "@zeke/db";
+import {
+  DocActionNotAllowed,
+  DocFolderNotFound,
+  DocNotFound,
+  type DocRole,
+  InvalidWorkspaceRequest,
+  type WorkspaceActionNotAllowed,
+  type WorkspaceNotFound,
+  type WorkspacesUnavailable,
+} from "@zeke/shared";
+import { docFolderNameMaxLength, docTitleMaxLength } from "@zeke/shared/docRules";
+import { Context, Effect } from "effect";
+import {
+  databaseFailures,
+  memberFailures,
+  runOn,
+  workspaceActionNotAllowed,
+  workspacesUnavailable,
+} from "./Workspaces.ts";
+
+/**
+ * The one answer for a doc the person may not see: one that does not
+ * exist, an id that is not a uuid, a doc of another workspace, and a
+ * Private doc of someone else, owners' and admins' of the workspace
+ * included. Every such answer is this value, so the bodies are identical
+ * byte for byte.
+ */
+export const docNotFound = new DocNotFound({
+  message: "This doc does not exist, or you cannot see it.",
+});
+
+/** The same rule for folders: another person's folder is one that does not exist. */
+export const docFolderNotFound = new DocFolderNotFound({
+  message: "This folder does not exist.",
+});
+
+const docActionNotAllowed = new DocActionNotAllowed({
+  message: "Your access to this doc does not allow this.",
+});
+
+const invalidTitle = new InvalidWorkspaceRequest({
+  message: `A doc title can be at most ${docTitleMaxLength} characters, with no NUL character.`,
+});
+
+const invalidFolderName = new InvalidWorkspaceRequest({
+  message: `A folder name must have 1 to ${docFolderNameMaxLength} characters, with no NUL character.`,
+});
+
+const invalidShareTarget = new InvalidWorkspaceRequest({
+  message: "This doc cannot be shared with this person or channel.",
+});
+
+/** The doc check's refusal, whenever an operation reads it again. */
+const noDocAccess = { NoDocAccess: () => Effect.fail(docNotFound) };
+
+/** A role on the doc that does not allow the write. */
+const roleNotAllowed = { DocRoleNotAllowed: () => Effect.fail(docActionNotAllowed) };
+
+const folderNotFound = () => Effect.fail(docFolderNotFound);
+
+type Unavailable = WorkspaceNotFound | WorkspacesUnavailable;
+
+/**
+ * Docs and doc folders. The routes in `docRoutes.ts` use this service
+ * after `Workspaces.memberOf`; `Server.ts` picks the implementation, and
+ * tests provide their own.
+ *
+ * {@link Docs.accessOf} is the doc check on the server: every route that
+ * names one doc gets its `DocAccess` from it, except deleting, which an
+ * owner or admin may do on a Shared doc they have no role on, and which
+ * checks the member itself. The rules are at the top of
+ * `packages/db/src/docs.ts`.
+ */
+export class Docs extends Context.Service<
+  Docs,
+  {
+    /**
+     * Checks that the member may open the doc `rawDocId` names, the id
+     * exactly as the request path gave it. Fails with `DocNotFound` for
+     * every doc they may not see.
+     */
+    readonly accessOf: (
+      member: WorkspaceMember,
+      rawDocId: string,
+    ) => Effect.Effect<DocAccess, DocNotFound | Unavailable>;
+
+    /** The member's docs, and their own folders. */
+    readonly list: (member: WorkspaceMember) => Effect.Effect<DocList, WorkspacesUnavailable>;
+
+    /** Creates a Private doc of the member's own, optionally in one of their folders. */
+    readonly create: (
+      member: WorkspaceMember,
+      input: { readonly title?: string; readonly folderId?: string | null },
+    ) => Effect.Effect<DocSummary, InvalidWorkspaceRequest | DocFolderNotFound | Unavailable>;
+
+    /** The doc with its owner and access list. */
+    readonly get: (access: DocAccess) => Effect.Effect<DocDetails, DocNotFound | Unavailable>;
+
+    /** Renames the doc; its owner and editors only. */
+    readonly rename: (
+      access: DocAccess,
+      title: string,
+    ) => Effect.Effect<
+      RenamedDoc,
+      InvalidWorkspaceRequest | DocActionNotAllowed | DocNotFound | Unavailable
+    >;
+
+    /** Moves the doc into one of its owner's folders, or out with `null`; its owner only. */
+    readonly move: (
+      access: DocAccess,
+      folderId: string | null,
+    ) => Effect.Effect<
+      DocSummary,
+      DocFolderNotFound | DocActionNotAllowed | DocNotFound | Unavailable
+    >;
+
+    /**
+     * Deletes the doc `rawDocId` names: its owner may, and an owner or
+     * admin of the workspace may when it is Shared. A Private doc of
+     * someone else is `DocNotFound`.
+     */
+    readonly delete: (
+      member: WorkspaceMember,
+      rawDocId: string,
+    ) => Effect.Effect<DeletedDoc, WorkspaceActionNotAllowed | DocNotFound | Unavailable>;
+
+    /** Adds an entry to the doc's access list, or changes its role; its owner only. */
+    readonly share: (
+      access: DocAccess,
+      input: { readonly target: DocShareTarget; readonly role: DocRole },
+    ) => Effect.Effect<
+      DocSharingChanged,
+      InvalidWorkspaceRequest | DocActionNotAllowed | DocNotFound | Unavailable
+    >;
+
+    /** Removes an entry from the doc's access list; its owner only. */
+    readonly unshare: (
+      access: DocAccess,
+      target: DocShareTarget,
+    ) => Effect.Effect<DocSharingChanged, DocActionNotAllowed | DocNotFound | Unavailable>;
+
+    /** Creates a folder of the member's own. */
+    readonly createFolder: (
+      member: WorkspaceMember,
+      name: string,
+    ) => Effect.Effect<DocFolder, InvalidWorkspaceRequest | Unavailable>;
+
+    /** Renames one of the member's own folders. */
+    readonly renameFolder: (
+      member: WorkspaceMember,
+      rawFolderId: string,
+      name: string,
+    ) => Effect.Effect<DocFolder, InvalidWorkspaceRequest | DocFolderNotFound | Unavailable>;
+
+    /** Deletes one of the member's own folders; answers the ids of the docs it moved out. */
+    readonly deleteFolder: (
+      member: WorkspaceMember,
+      rawFolderId: string,
+    ) => Effect.Effect<ReadonlyArray<string>, DocFolderNotFound | Unavailable>;
+  }
+>()("@zeke/server/Docs") {
+  /**
+   * For a server without a database. Every call answers 503 with the
+   * workspaces' answer: every doc route asks `Workspaces.memberOf` first,
+   * which already answers that on such a server.
+   */
+  static readonly unavailable = Docs.of({
+    accessOf: () => Effect.fail(workspacesUnavailable),
+    list: () => Effect.fail(workspacesUnavailable),
+    create: () => Effect.fail(workspacesUnavailable),
+    get: () => Effect.fail(workspacesUnavailable),
+    rename: () => Effect.fail(workspacesUnavailable),
+    move: () => Effect.fail(workspacesUnavailable),
+    delete: () => Effect.fail(workspacesUnavailable),
+    share: () => Effect.fail(workspacesUnavailable),
+    unshare: () => Effect.fail(workspacesUnavailable),
+    createFolder: () => Effect.fail(workspacesUnavailable),
+    renameFolder: () => Effect.fail(workspacesUnavailable),
+    deleteFolder: () => Effect.fail(workspacesUnavailable),
+  });
+
+  /** For a server with a database. */
+  static readonly fromDatabase = (database: Database["Service"]) => {
+    const run = runOn(database);
+
+    return Docs.of({
+      accessOf: (member, rawDocId) =>
+        run(findDocAccess(member, rawDocId)).pipe(
+          Effect.catchTags({ ...memberFailures, ...noDocAccess }),
+        ),
+
+      list: (member) => run(listDocs(member)).pipe(Effect.catchTags(databaseFailures)),
+
+      create: (member, input) =>
+        run(createDoc(member, input)).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            DocTitleNotValid: () => Effect.fail(invalidTitle),
+            DocFolderNotFound: folderNotFound,
+          }),
+        ),
+
+      get: (access) =>
+        run(getDoc(access)).pipe(Effect.catchTags({ ...databaseFailures, ...noDocAccess })),
+
+      rename: (access, title) =>
+        run(renameDoc(access, { title })).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noDocAccess,
+            ...roleNotAllowed,
+            DocTitleNotValid: () => Effect.fail(invalidTitle),
+          }),
+        ),
+
+      move: (access, folderId) =>
+        run(moveDocToFolder(access, { folderId })).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noDocAccess,
+            ...roleNotAllowed,
+            DocFolderNotFound: folderNotFound,
+          }),
+        ),
+
+      delete: (member, rawDocId) =>
+        run(deleteDoc(member, rawDocId)).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noDocAccess,
+            WorkspaceRoleNotAllowed: () => Effect.fail(workspaceActionNotAllowed),
+          }),
+        ),
+
+      share: (access, input) =>
+        run(shareDoc(access, input)).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noDocAccess,
+            ...roleNotAllowed,
+            DocShareTargetInvalid: () => Effect.fail(invalidShareTarget),
+          }),
+        ),
+
+      unshare: (access, target) =>
+        run(unshareDoc(access, { target })).pipe(
+          Effect.catchTags({ ...memberFailures, ...noDocAccess, ...roleNotAllowed }),
+        ),
+
+      createFolder: (member, name) =>
+        run(createDocFolder(member, { name })).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            DocFolderNameNotValid: () => Effect.fail(invalidFolderName),
+          }),
+        ),
+
+      renameFolder: (member, rawFolderId, name) =>
+        run(renameDocFolder(member, { folderId: rawFolderId, name })).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            DocFolderNameNotValid: () => Effect.fail(invalidFolderName),
+            DocFolderNotFound: folderNotFound,
+          }),
+        ),
+
+      deleteFolder: (member, rawFolderId) =>
+        run(deleteDocFolder(member, { folderId: rawFolderId })).pipe(
+          Effect.catchTags({ ...memberFailures, DocFolderNotFound: folderNotFound }),
+        ),
+    });
+  };
+}

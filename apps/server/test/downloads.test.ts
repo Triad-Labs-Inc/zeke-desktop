@@ -15,6 +15,7 @@ import { Auth } from "../src/Auth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { Docs } from "../src/Docs.ts";
 import { Downloads, DownloadsUnavailable } from "../src/Downloads.ts";
 import { requestedRangeOf, spanOf } from "../src/downloads/byteRanges.ts";
 import { versionOfFeed } from "../src/downloads/feedVersion.ts";
@@ -132,7 +133,7 @@ const failingDownloads = Downloads.of(
 const fetchWith = (downloads: Downloads["Service"], path: string, init?: RequestInit) =>
   Effect.promise(() =>
     HttpEffect.toWebHandler(
-      handleRequest.pipe(
+      handleRequest.pipe(Effect.provideService(Docs, Docs.unavailable)).pipe(
         Effect.provideService(DatabaseHealth, DatabaseHealth.none),
         Effect.provideService(Auth, Auth.unavailable),
         Effect.provideService(Workspaces, Workspaces.unavailable),

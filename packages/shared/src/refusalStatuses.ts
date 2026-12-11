@@ -70,6 +70,9 @@ export const refusalStatuses = {
   SlackSharedChannelInvalidEmail: 400,
   SlackSharedChannelTryLater: 429,
   SlackSharedChannelFailed: 409,
+  DocNotFound: 404,
+  DocFolderNotFound: 404,
+  DocActionNotAllowed: 403,
 } as const;
 
 /** The tag of a refusal the server answers with (see {@link refusalStatuses}). */

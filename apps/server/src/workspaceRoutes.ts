@@ -15,6 +15,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
 import { routeChannels } from "./channelRoutes.ts";
 import { routeConversations } from "./conversationRoutes.ts";
+import { routeDocs } from "./docRoutes.ts";
 import { routeEmoji } from "./emojiRoutes.ts";
 import { routeWorkspaceInvites } from "./inviteRoutes.ts";
 import {
@@ -86,6 +87,8 @@ import { Workspaces } from "./Workspaces.ts";
  *   `GET <id>/slack/people` and `PUT <id>/slack/people/<personId>/match`.
  * - The custom emoji routes (`emojiRoutes.ts`): everything under
  *   `<id>/emoji`, the import from Slack included.
+ * - The doc routes (`docRoutes.ts`): everything under `<id>/docs` and
+ *   `<id>/doc-folders`.
  *
  * Success is 200, never 201: the desktop app reads a success's body only
  * from a 200. A refusal (400, 403, 404, 409) must carry its tagged JSON
@@ -217,6 +220,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === "conversations" || collection === "conversation-candidates") {
     return routeConversations(method, workspaceId, underWorkspace);
+  }
+  if (collection === "docs" || collection === "doc-folders") {
+    return routeDocs(method, workspaceId, underWorkspace);
   }
   if (collection === "slack") {
     return routeWorkspaceSlack(method, workspaceId, underWorkspace.slice(1));

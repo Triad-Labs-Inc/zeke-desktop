@@ -107,6 +107,7 @@ export type LiveNotice =
   | { readonly _tag: "MembersChanged" }
   | { readonly _tag: "SlackChanged"; readonly linksChanged?: boolean }
   | { readonly _tag: "CustomEmojiChanged" }
+  | { readonly _tag: "DocsChanged" }
   | {
       readonly _tag: "Presence";
       readonly userId: string;
@@ -315,6 +316,7 @@ const readNotice = (body: Record<string, unknown>): LiveNotice | undefined => {
     case "ChannelsChanged":
     case "MembersChanged":
     case "CustomEmojiChanged":
+    case "DocsChanged":
       return { _tag: body["_tag"] };
     case "SlackChanged": {
       const { linksChanged } = body;
