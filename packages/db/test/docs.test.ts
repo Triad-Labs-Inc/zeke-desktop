@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
-import { Database, drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
+import { Database, drizzleOf, toDatabaseError } from "../src/Database.ts";
 import { docAccessQuery, docRowsQuery, reachableDocIds } from "../src/docReads.ts";
 import {
   addChannelMember,
@@ -46,6 +46,7 @@ import {
   decodeExplained,
   insertUser,
   planNodes,
+  type PlanNode,
   planTestTimeout,
   timeout,
 } from "./testDatabase.ts";
@@ -989,6 +990,30 @@ const scansOf = (explained: ReturnType<typeof decodeExplained>) =>
       node["Relation Name"] === "channel_members",
   );
 
+/**
+ * The rows a scan read over all its loops, kept or filtered out: an index
+ * scan that walks every doc reads thousands, however it is named.
+ */
+const rowsVisited = (scan: PlanNode) =>
+  ((scan["Actual Rows"] ?? 0) + (scan["Rows Removed by Filter"] ?? 0)) *
+  (scan["Actual Loops"] ?? 1);
+
+/**
+ * Asserts the doc tables are read through indexes and no scan visits more
+ * than a few dozen rows. `channel_members` holds a handful of rows here, so
+ * the planner may scan it whole.
+ */
+const assertSelectiveScans = (explained: ReturnType<typeof decodeExplained>) => {
+  const scans = scansOf(explained);
+  assert.isNotEmpty(scans);
+  for (const scan of scans) {
+    if (scan["Relation Name"] !== "channel_members") {
+      assert.notStrictEqual(scan["Node Type"], "Seq Scan", JSON.stringify(scan));
+    }
+    assert.isAtMost(rowsVisited(scan), 50, JSON.stringify(scan));
+  }
+};
+
 describe("the doc queries", () => {
   it.live(
     "find one doc and list one person's docs through indexes, never scanning every doc",
@@ -1027,21 +1052,12 @@ describe("the doc queries", () => {
           yield* analyzePlanDatabase;
 
           const explain = (query: { readonly getSQL: () => ReturnType<typeof sql> }) =>
-            inTransaction(drizzle, (tx) =>
-              Effect.gen(function* () {
-                yield* tx.execute(sql`set local enable_seqscan = off`);
-                const result = yield* tx.execute(
-                  sql`explain (analyze, format json) ${query.getSQL()}`,
-                );
-                return decodeExplained(result.rows);
-              }).pipe(Effect.mapError(toDatabaseError)),
+            drizzle.execute(sql`explain (analyze, format json) ${query.getSQL()}`).pipe(
+              Effect.mapError(toDatabaseError),
+              Effect.map((result) => decodeExplained(result.rows)),
             );
           const found = yield* explain(docAccessQuery(drizzle, team.workspaceId, bram, bramDoc));
-          const foundScans = scansOf(found);
-          assert.isNotEmpty(foundScans);
-          for (const scan of foundScans) {
-            assert.notStrictEqual(scan["Node Type"], "Seq Scan");
-          }
+          assertSelectiveScans(found);
           assert.include(JSON.stringify(found), `"Index Name":"doc_access_doc_id_idx"`);
 
           const listed = yield* explain(
@@ -1052,11 +1068,7 @@ describe("the doc queries", () => {
               sql`${docs.id} in (${reachableDocIds(team.workspaceId, bram)})`,
             ),
           );
-          const listedScans = scansOf(listed);
-          assert.isNotEmpty(listedScans);
-          for (const scan of listedScans) {
-            assert.notStrictEqual(scan["Node Type"], "Seq Scan");
-          }
+          assertSelectiveScans(listed);
           const json = JSON.stringify(listed);
           assert.include(json, `"Index Name":"doc_access_workspace_id_user_id_idx"`);
           assert.include(json, `"Index Name":"doc_access_workspace_id_channel_id_idx"`);

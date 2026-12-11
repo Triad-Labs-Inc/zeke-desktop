@@ -109,6 +109,8 @@ export interface PlanNode {
   readonly "Relation Name"?: string;
   readonly "Index Name"?: string;
   readonly "Actual Rows"?: number;
+  readonly "Actual Loops"?: number;
+  readonly "Rows Removed by Filter"?: number;
   readonly Plans?: ReadonlyArray<PlanNode>;
 }
 const PlanNode: Schema.Codec<PlanNode> = Schema.Struct({
@@ -116,6 +118,8 @@ const PlanNode: Schema.Codec<PlanNode> = Schema.Struct({
   "Relation Name": Schema.optionalKey(Schema.String),
   "Index Name": Schema.optionalKey(Schema.String),
   "Actual Rows": Schema.optionalKey(Schema.Finite),
+  "Actual Loops": Schema.optionalKey(Schema.Finite),
+  "Rows Removed by Filter": Schema.optionalKey(Schema.Finite),
   Plans: Schema.optionalKey(Schema.Array(Schema.suspend(() => PlanNode))),
 });
 

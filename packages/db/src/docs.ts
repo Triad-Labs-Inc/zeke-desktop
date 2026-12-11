@@ -323,7 +323,13 @@ export const getDoc = (
 ): Effect.Effect<DocDetails, NoDocAccess | DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    const details = yield* readDetails(drizzle, access.workspaceId, access.userId, access.docId);
+    // One snapshot for the caller's role and the access list, so a person
+    // removed between the two reads never sees entries added after.
+    const details = yield* inTransaction(
+      drizzle,
+      (tx) => readDetails(tx, access.workspaceId, access.userId, access.docId),
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    );
     if (details === undefined) {
       return yield* new NoDocAccess();
     }
