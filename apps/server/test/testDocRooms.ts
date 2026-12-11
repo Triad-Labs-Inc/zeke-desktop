@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import type * as Headers from "effect/http/Headers";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import type { DocRoleNow } from "@zeke/db";
+import type { DocRoleNow, DocRolesRead } from "@zeke/db";
 import type { DocRoomCheck } from "../src/docs/docRoomProtocol.ts";
 import { DocRooms, type DocRoomTransport } from "../src/DocRooms.ts";
 import { fakeRoomStatus } from "./testRooms.ts";
@@ -19,7 +19,7 @@ export interface RecordedDocRooms {
   readonly checks: Array<{ readonly docId: string; readonly input: DocRoomCheck }>;
   readonly accessChanges: Array<{
     readonly docId: string;
-    readonly changes: ReadonlyArray<DocRoleNow>;
+    readonly changes: DocRolesRead<DocRoleNow>;
   }>;
   readonly deleted: Array<string>;
 }

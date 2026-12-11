@@ -74,10 +74,11 @@ const tellRolesOnDocs = (
     if (docIds.length === 0) {
       return;
     }
-    const roles = yield* services.docs.rolesOnDocs(scope, userId, docIds);
+    const { readAtMicros, roles } = yield* services.docs.rolesOnDocs(scope, userId, docIds);
     yield* Effect.forEach(
       roles,
-      ({ docId, role }) => services.docRooms.accessChanged(docId, [{ userId, role }]),
+      ({ docId, role }) =>
+        services.docRooms.accessChanged(docId, { readAtMicros, roles: [{ userId, role }] }),
       { concurrency: docRoomsAtOnce, discard: true },
     );
   });

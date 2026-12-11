@@ -155,6 +155,7 @@ export { type DocShareTarget, type DocSharingChanged, shareDoc, unshareDoc } fro
 export {
   type DocRoleNow,
   type DocRoleOnDoc,
+  type DocRolesRead,
   listDocIdsForWorkspaceMember,
   listDocIdsSharedWithChannel,
   readDocRolesForUsers,

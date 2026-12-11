@@ -14,7 +14,7 @@ import {
   encodeDocSyncFrame,
 } from "@zeke/shared/docSyncProtocol";
 import * as Y from "yjs";
-import type { DocRoleNow } from "@zeke/db";
+import type { DocRoleNow, DocRolesRead } from "@zeke/db";
 import type { DocRoomAttachment, DocRoomCheck, DocRoomConnectRequest } from "./docRoomProtocol.ts";
 import { type DocRoomStorage, readYjsUpdate } from "./docRoomStorage.ts";
 
@@ -36,10 +36,15 @@ import { type DocRoomStorage, readYjsUpdate } from "./docRoomStorage.ts";
  *   `docCheckDeadlineSeconds`, its session expires, or its heartbeat stops;
  *   `accessEnded` when a check or a write finds the person lost the doc;
  *   `docDeleted` when the doc is deleted.
- * - A connect or a check read from Postgres before a write's notice about
- *   that person reached the room (`accessChanged`) is stale: it could hand
- *   back a role the write took away. A stale check is ignored; a stale
- *   connection closes `checkAgain` at once, so the app reads again.
+ * - Every role comes with when Postgres read it (`readAtMicros`, its one
+ *   clock, so the Worker's and the room's clocks never matter). Connects,
+ *   checks and a write's notices (`accessChanged`) reach the room in any
+ *   order, and a read no newer than one the room already has is stale: it
+ *   could hand back a role a write took away. A connection holds the read
+ *   time of its role and takes only newer ones; the room also remembers
+ *   the newest read of each person's role it heard of from a check or a
+ *   notice, for a while. A stale check or notice is ignored; a stale
+ *   connect closes `checkAgain` at once, so the app reads again.
  *
  * It never logs a doc's content or an id.
  */
@@ -66,9 +71,9 @@ export const silentAfterMs = docHeartbeatSeconds * 3 * 1000;
 export const idleCompactionMs = 60_000;
 
 /**
- * How long the room remembers when a write changed someone's role: longer
- * than a connect or a check can take from its Postgres read to the room
- * (`DocRooms.ts` bounds both at ten seconds or less).
+ * How long the room remembers the newest read of someone's role it heard
+ * of: longer than a connect can take from its Postgres read to the room
+ * (`DocRooms.ts` bounds it at ten seconds or less).
  */
 export const roleChangeMemoryMs = 60_000;
 
@@ -123,8 +128,8 @@ export type DocRoomCore = ReturnType<typeof makeDocRoomCore>;
  * The core over `storage` and the open sockets `sockets` lists (after a
  * wake from hibernation, the runtime's list, with their attachments).
  * Memory holds only what may be lost on eviction: rate windows, when each
- * connection last sent a frame, the connections it closed, when a write
- * last changed each person's role, and when it last tried to compact.
+ * connection last sent a frame, the connections it closed, the newest
+ * read of each person's role it heard of, and when it last tried to compact.
  */
 export const makeDocRoomCore = (input: {
   readonly storage: DocRoomStorage;
@@ -135,8 +140,9 @@ export const makeDocRoomCore = (input: {
   const lastFrameAt = new Map<string, number>();
   // Closed by this room but maybe still listed by the runtime for a moment.
   const closed = new Set<string>();
-  // When a write's notice last changed each person's role, by the room's clock.
-  const roleChangedAt = new Map<string, number>();
+  // The newest read of each person's role from a check or a notice, by
+  // Postgres' clock, forgotten at `forgetAt` by the room's.
+  const roleReads = new Map<string, { readAtMicros: number; forgetAt: number }>();
   // A deleted doc refuses connections until the room is evicted: a
   // connect checked just before the delete can arrive after it.
   let deleted = false;
@@ -167,17 +173,30 @@ export const makeDocRoomCore = (input: {
     }
   };
 
-  /** Sets a new role on `open`, telling its app with a fresh `Hello`; `null` closes it. */
+  /**
+   * Sets a role read at `readAtMicros` on `open`, telling its app with a
+   * fresh `Hello`; `null` closes it. A read no newer than the one `open`
+   * holds changes nothing.
+   */
   const applyRole = (
     open: OpenSocket,
     role: DocAccessRole | null,
+    readAtMicros: number,
     changes: Partial<DocRoomAttachment>,
   ) => {
+    if (readAtMicros <= open.attachment.roleReadAtMicros) {
+      return;
+    }
     if (role === null) {
       close(open, docSyncCloseCodes.accessEnded, "access ended");
       return;
     }
-    const next: DocRoomAttachment = { ...open.attachment, ...changes, role };
+    const next: DocRoomAttachment = {
+      ...open.attachment,
+      ...changes,
+      role,
+      roleReadAtMicros: readAtMicros,
+    };
     open.socket.setAttachment(next);
     if (role !== open.attachment.role) {
       send(open.socket, hello(next));
@@ -257,15 +276,22 @@ export const makeDocRoomCore = (input: {
     storage.compact(now);
   };
 
-  /** Whether a read of `userId`'s access made at `checkedAt` predates a write's notice about them. */
-  const isStale = (userId: string, checkedAt: number, now: number) => {
-    for (const [changedUserId, changedAt] of roleChangedAt) {
-      if (now - changedAt > roleChangeMemoryMs) {
-        roleChangedAt.delete(changedUserId);
+  /** Whether a read of `userId`'s role made at `readAtMicros` is no newer than one the room heard of. */
+  const isStale = (userId: string, readAtMicros: number, now: number) => {
+    for (const [readUserId, read] of roleReads) {
+      if (read.forgetAt <= now) {
+        roleReads.delete(readUserId);
       }
     }
-    const changedAt = roleChangedAt.get(userId);
-    return changedAt !== undefined && checkedAt <= changedAt;
+    const newest = roleReads.get(userId);
+    return newest !== undefined && readAtMicros <= newest.readAtMicros;
+  };
+
+  /** Remembers a read of `userId`'s role made at `readAtMicros`, if it is the newest. */
+  const heardRead = (userId: string, readAtMicros: number, now: number) => {
+    if (!isStale(userId, readAtMicros, now)) {
+      roleReads.set(userId, { readAtMicros, forgetAt: now + roleChangeMemoryMs });
+    }
   };
 
   return {
@@ -315,9 +341,10 @@ export const makeDocRoomCore = (input: {
         formatVersion: request.formatVersion,
         connectedAt: now,
         checkedAt: now,
+        roleReadAtMicros: request.readAtMicros,
       };
       socket.setAttachment(attachment);
-      if (isStale(request.userId, request.checkedAt, now)) {
+      if (isStale(request.userId, request.readAtMicros, now)) {
         close({ socket, attachment }, docSyncCloseCodes.checkAgain, "check again");
         return attachment;
       }
@@ -396,29 +423,37 @@ export const makeDocRoomCore = (input: {
 
     /** The check route's fresh read of one person's access, for their connections of that session. */
     check: (check: DocRoomCheck, now: number) => {
-      if (isStale(check.userId, check.checkedAt, now)) {
+      if (isStale(check.userId, check.readAtMicros, now)) {
         return;
       }
+      heardRead(check.userId, check.readAtMicros, now);
       for (const open of openSockets()) {
         if (
           open.attachment.userId === check.userId &&
           open.attachment.sessionId === check.sessionId
         ) {
-          applyRole(open, check.role, { checkedAt: now, sessionExpiresAt: check.sessionExpiresAt });
+          applyRole(open, check.role, check.readAtMicros, {
+            checkedAt: now,
+            sessionExpiresAt: check.sessionExpiresAt,
+          });
         }
       }
     },
 
     /** A write changed who has the doc: each person's role, read after it. */
-    accessChanged: (changes: ReadonlyArray<DocRoleNow>, now: number) => {
-      const roles = new Map(changes.map((change) => [change.userId, change.role]));
-      for (const userId of roles.keys()) {
-        roleChangedAt.set(userId, now);
+    accessChanged: (changes: DocRolesRead<DocRoleNow>, now: number) => {
+      const { readAtMicros } = changes;
+      const roles = new Map<string, DocAccessRole | null>();
+      for (const change of changes.roles) {
+        if (!isStale(change.userId, readAtMicros, now)) {
+          heardRead(change.userId, readAtMicros, now);
+          roles.set(change.userId, change.role);
+        }
       }
       for (const open of openSockets()) {
         const role = roles.get(open.attachment.userId);
         if (role !== undefined) {
-          applyRole(open, role, {});
+          applyRole(open, role, readAtMicros, {});
         }
       }
     },

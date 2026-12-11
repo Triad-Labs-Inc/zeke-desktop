@@ -57,7 +57,7 @@ const openDocLive = (team: Team, session: TestSession, docId: string) =>
 const accessToldTo = (team: Team) =>
   team.recordedDocRooms.accessChanges
     .splice(0)
-    .flatMap((entry) => entry.changes.map((change) => ({ docId: entry.docId, ...change })));
+    .flatMap((entry) => entry.changes.roles.map((change) => ({ docId: entry.docId, ...change })));
 
 describe("a doc's live routes", () => {
   it.live(
@@ -127,7 +127,7 @@ describe("a doc's live routes", () => {
           assert.isTrue(Option.isSome(request));
           if (Option.isSome(request)) {
             assert.deepStrictEqual(
-              { ...request.value, sessionExpiresAt: 0, checkedAt: 0 },
+              { ...request.value, sessionExpiresAt: 0, readAtMicros: 0 },
               {
                 workspaceId: team.workspaceId,
                 docId: doc.id,
@@ -136,11 +136,11 @@ describe("a doc's live routes", () => {
                 sessionExpiresAt: 0,
                 role: "comment",
                 formatVersion: 1,
-                checkedAt: 0,
+                readAtMicros: 0,
               },
             );
             assert.isAbove(request.value.sessionExpiresAt, Date.now());
-            assert.isAtMost(request.value.checkedAt, Date.now());
+            assert.isAbove(request.value.readAtMicros, 0);
           }
         }),
       ),
@@ -185,6 +185,7 @@ describe("a doc's live routes", () => {
               userId: entry.input.userId,
               sessionId: entry.input.sessionId,
               role: entry.input.role,
+              hasReadTime: entry.input.readAtMicros > 0,
             })),
             [
               {
@@ -192,6 +193,7 @@ describe("a doc's live routes", () => {
                 userId: team.linus.user.id,
                 sessionId: team.linus.sessionId,
                 role: "view",
+                hasReadTime: true,
               },
             ],
           );

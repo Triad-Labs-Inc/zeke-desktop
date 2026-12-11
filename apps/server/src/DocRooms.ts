@@ -1,4 +1,4 @@
-import type { DocRoleNow } from "@zeke/db";
+import type { DocRoleNow, DocRolesRead } from "@zeke/db";
 import type { WorkspacesUnavailable } from "@zeke/shared";
 import { Context, Duration, Effect, Option } from "effect";
 import * as Headers from "effect/http/Headers";
@@ -46,7 +46,7 @@ export interface DocRoomTransport {
   readonly check: (docId: string, input: DocRoomCheck) => Effect.Effect<void, unknown>;
   readonly accessChanged: (
     docId: string,
-    changes: ReadonlyArray<DocRoleNow>,
+    changes: DocRolesRead<DocRoleNow>,
   ) => Effect.Effect<void, unknown>;
   readonly docDeleted: (docId: string) => Effect.Effect<void, unknown>;
   /** Runs `effect` after the current request without delaying its answer (a Worker's `waitUntil`). */
@@ -136,7 +136,7 @@ export class DocRooms extends Context.Service<
      */
     readonly accessChanged: (
       docId: string,
-      changes: ReadonlyArray<DocRoleNow>,
+      changes: DocRolesRead<DocRoleNow>,
     ) => Effect.Effect<void>;
 
     /** Tells the room its doc was deleted; never fails, as {@link accessChanged}. */
@@ -184,7 +184,7 @@ export class DocRooms extends Context.Service<
         ),
 
       accessChanged: (docId, changes) =>
-        changes.length === 0
+        changes.roles.length === 0
           ? Effect.void
           : bounded(
               transport.accessChanged(docId, changes),

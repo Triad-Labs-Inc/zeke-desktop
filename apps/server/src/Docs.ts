@@ -10,6 +10,7 @@ import {
   type DocList,
   type DocRoleNow,
   type DocRoleOnDoc,
+  type DocRolesRead,
   type DocShareTarget,
   type DocSharingChanged,
   type DocSummary,
@@ -205,7 +206,7 @@ export class Docs extends Context.Service<
     readonly rolesOf: (
       access: DocAccess,
       userIds: ReadonlyArray<string>,
-    ) => Effect.Effect<ReadonlyArray<DocRoleNow>, WorkspacesUnavailable>;
+    ) => Effect.Effect<DocRolesRead<DocRoleNow>, WorkspacesUnavailable>;
 
     /**
      * The docs `userId` has in `member`'s workspace, at most
@@ -222,7 +223,7 @@ export class Docs extends Context.Service<
       scope: WorkspaceMember | ChannelAccess,
       userId: string,
       docIds: ReadonlyArray<string>,
-    ) => Effect.Effect<ReadonlyArray<DocRoleOnDoc>, WorkspacesUnavailable>;
+    ) => Effect.Effect<DocRolesRead<DocRoleOnDoc>, WorkspacesUnavailable>;
 
     /** The docs shared with the channel `access` names (`listDocIdsSharedWithChannel`). */
     readonly docIdsSharedWith: (

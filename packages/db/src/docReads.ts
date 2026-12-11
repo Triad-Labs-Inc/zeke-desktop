@@ -96,6 +96,8 @@ export interface DocAccessFields {
   /** Whether the doc had any access list entry when this was read. */
   readonly isShared: boolean;
   readonly formatVersion: number;
+  /** When this was read, by Postgres' clock ({@link readAtMicrosNow}). */
+  readonly readAtMicros: number;
 }
 
 /** The doc row the doc check read. */
@@ -188,6 +190,16 @@ export const grantedRankOf = (workspaceId: string, userId: RankUser) =>
 const isSharedDoc = sql<boolean>`exists (select 1 from ${docAccess} where ${docAccess.docId} = ${docs.id})`;
 
 /**
+ * The start of the statement that holds it, by Postgres' clock, in epoch
+ * microseconds: whatever committed before it is in the statement's read,
+ * whose snapshot comes after. A doc's room compares these times so an
+ * older read of someone's role never undoes a newer one (`docRoomCore.ts`).
+ * As text, so no step through a float loses the microseconds (as
+ * `routingNotes.ts`).
+ */
+export const readAtMicrosNow = sql<string>`(extract(epoch from statement_timestamp()) * 1000000)::bigint::text`;
+
+/**
  * The doc check's one query: `userId`'s active member row in `workspaceId`,
  * with the doc `docId` names there (all nulls for none) and the rank their
  * entries give them. Exported for its plan test only.
@@ -201,6 +213,7 @@ export const docAccessQuery = (db: Db, workspaceId: string, userId: string, docI
       formatVersion: docs.formatVersion,
       isShared: isSharedDoc,
       grantedRank: grantedRankOf(workspaceId, userId),
+      readAtMicros: readAtMicrosNow,
     })
     .from(workspaceMembers)
     .leftJoin(docs, and(eq(docs.workspaceId, workspaceMembers.workspaceId), eq(docs.id, docId)))
@@ -247,6 +260,7 @@ export const readDocAccess = (
         isOwner: row.ownerId === userId,
         isShared: row.isShared,
         formatVersion: row.formatVersion,
+        readAtMicros: Number(row.readAtMicros),
       },
     };
   });

@@ -4,7 +4,7 @@ import { Clock, Effect, Option } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { type DocSocket, makeDocRoomCore } from "./docRoomCore.ts";
-import type { DocRoleNow } from "@zeke/db";
+import type { DocRoleNow, DocRolesRead } from "@zeke/db";
 import {
   type DocRoomAttachment,
   type DocRoomCheck,
@@ -171,7 +171,7 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
         check: (input: DocRoomCheck) => withSockets((now) => core.check(input, now)),
 
         /** A write changed these people's roles on the doc. */
-        accessChanged: (changes: ReadonlyArray<DocRoleNow>) =>
+        accessChanged: (changes: DocRolesRead<DocRoleNow>) =>
           withSockets((now) => core.accessChanged(changes, now)),
 
         /**

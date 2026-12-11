@@ -16,7 +16,7 @@ import {
   ShareDocRequest,
   UnshareDocRequest,
 } from "@zeke/shared";
-import { Clock, DateTime, Effect } from "effect";
+import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
@@ -251,8 +251,6 @@ const bearerDocAccess = (rawWorkspaceId: string, rawDocId: string) =>
 /** `GET /api/workspaces/<id>/docs/<docId>/live`. */
 const openDocLive = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
-    // Before the read, so the room can tell it from a role change it heard of since.
-    const checkedAt = yield* Clock.currentTimeMillis;
     const { session, access } = yield* bearerDocAccess(rawWorkspaceId, rawDocId);
     const notUpgrade = yield* requireWebSocketUpgrade;
     if (notUpgrade !== undefined) {
@@ -266,14 +264,13 @@ const openDocLive = (rawWorkspaceId: string, rawDocId: string) =>
       sessionExpiresAt: session.expiresAt.getTime(),
       role: access.docRole,
       formatVersion: access.formatVersion,
-      checkedAt,
+      readAtMicros: access.readAtMicros,
     });
   });
 
 /** `POST /api/workspaces/<id>/docs/<docId>/live/check`. */
 const checkDocLive = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
-    const checkedAt = yield* Clock.currentTimeMillis;
     const { session, access } = yield* bearerDocAccess(rawWorkspaceId, rawDocId);
     yield* requireJsonContentType;
     yield* (yield* DocRooms).check(access.docId, {
@@ -281,7 +278,7 @@ const checkDocLive = (rawWorkspaceId: string, rawDocId: string) =>
       sessionId: session.sessionId,
       sessionExpiresAt: session.expiresAt.getTime(),
       role: access.docRole,
-      checkedAt,
+      readAtMicros: access.readAtMicros,
     });
     return yield* encodeDocLiveChecked(
       { _tag: "DocLiveChecked", role: access.docRole, formatVersion: access.formatVersion },

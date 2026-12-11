@@ -17,8 +17,9 @@ export const docConnectionHeader = "x-zeke-doc-connection";
 /**
  * Who is connecting, as the Worker checked it: their session, and their
  * role on the doc and its stored format, read from Postgres just now.
- * `checkedAt` is when the Worker started that read (epoch milliseconds),
- * so the room can tell a read that predates a role change it heard of.
+ * `readAtMicros` is when Postgres read that role (its clock, epoch
+ * microseconds, `DocAccess.readAtMicros`), so the room can tell a read
+ * older than another it already has.
  */
 export const DocRoomConnectRequest = Schema.Struct({
   workspaceId: Schema.String,
@@ -28,7 +29,7 @@ export const DocRoomConnectRequest = Schema.Struct({
   sessionExpiresAt: Schema.Finite,
   role: DocRole,
   formatVersion: Schema.Int,
-  checkedAt: Schema.Finite,
+  readAtMicros: Schema.Int,
 });
 
 export type DocRoomConnectRequest = typeof DocRoomConnectRequest.Type;
@@ -60,6 +61,8 @@ export const DocRoomAttachment = Schema.Struct({
   connectedAt: Schema.Finite,
   /** When the Worker last checked this person's access for this session. */
   checkedAt: Schema.Finite,
+  /** When Postgres read the role it holds (its clock, epoch microseconds). */
+  roleReadAtMicros: Schema.Int,
 });
 
 export type DocRoomAttachment = typeof DocRoomAttachment.Type;
@@ -69,12 +72,12 @@ export const decodeDocRoomAttachment = Schema.decodeUnknownOption(DocRoomAttachm
 /**
  * What the check route hands the room: one person's session, checked
  * again, and their role on the doc now (`null` once they lost it), read
- * from `checkedAt` on (as {@link DocRoomConnectRequest}'s).
+ * at `readAtMicros` (as {@link DocRoomConnectRequest}'s).
  */
 export interface DocRoomCheck {
   readonly userId: string;
   readonly sessionId: string;
   readonly sessionExpiresAt: number;
   readonly role: DocAccessRole | null;
-  readonly checkedAt: number;
+  readonly readAtMicros: number;
 }

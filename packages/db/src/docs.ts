@@ -91,6 +91,7 @@ class DocAccess implements DocAccessFields {
   readonly isOwner: boolean;
   readonly isShared: boolean;
   readonly formatVersion: number;
+  readonly readAtMicros: number;
 
   constructor(fields: DocAccessFields) {
     this.workspaceId = fields.workspaceId;
@@ -101,6 +102,7 @@ class DocAccess implements DocAccessFields {
     this.isOwner = fields.isOwner;
     this.isShared = fields.isShared;
     this.formatVersion = fields.formatVersion;
+    this.readAtMicros = fields.readAtMicros;
     Object.freeze(this);
   }
 }

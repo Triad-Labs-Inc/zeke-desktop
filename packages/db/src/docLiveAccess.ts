@@ -3,7 +3,7 @@ import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
 import type { ChannelAccess } from "./channels.ts";
-import { grantedRankOf, reachableDocIds, roleFor } from "./docReads.ts";
+import { grantedRankOf, reachableDocIds, readAtMicrosNow, roleFor } from "./docReads.ts";
 import type { DocAccess } from "./docs.ts";
 import { docAccess, docs, workspaceMembers } from "./schema.ts";
 import { activeMember, uuidShape, type WorkspaceMember } from "./workspaces.ts";
@@ -30,6 +30,28 @@ export interface DocRoleOnDoc {
 }
 
 /**
+ * Roles read at `readAtMicros`, by Postgres' clock (`readAtMicrosNow`):
+ * every write committed before it is in them. `0` when nothing was read.
+ */
+export interface DocRolesRead<Role> {
+  readonly readAtMicros: number;
+  readonly roles: ReadonlyArray<Role>;
+}
+
+/**
+ * Postgres' clock, read in a statement of its own before the roles: the
+ * roles' statement takes its snapshot later, so whatever committed before
+ * this time is in it, even when that statement answers no rows.
+ */
+const readClock = (drizzle: ReturnType<typeof drizzleOf>) =>
+  drizzle
+    .execute<{ read_at_micros: string }>(sql`select ${readAtMicrosNow} as read_at_micros`)
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map((clock) => Number(clock.rows[0]?.read_at_micros)),
+    );
+
+/**
  * The role each of `userIds` has on the doc `access` names, read now: its
  * owner's `edit`, the highest of their entries, or `null` (no entry, not an
  * active member any more, or the doc is gone). Each id once, in the order
@@ -38,13 +60,14 @@ export interface DocRoleOnDoc {
 export const readDocRolesForUsers = (
   access: DocAccess,
   userIds: ReadonlyArray<string>,
-): Effect.Effect<ReadonlyArray<DocRoleNow>, DatabaseError, Database> =>
+): Effect.Effect<DocRolesRead<DocRoleNow>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const unique = [...new Set(userIds)];
     if (unique.length === 0) {
-      return [];
+      return { readAtMicros: 0, roles: [] };
     }
     const drizzle = drizzleOf(yield* Database);
+    const readAtMicros = yield* readClock(drizzle);
     const rows = yield* drizzle
       .select({
         userId: workspaceMembers.userId,
@@ -67,7 +90,10 @@ export const readDocRolesForUsers = (
     const roles = new Map(
       rows.map((row) => [row.userId, roleFor(row.ownerId, row.userId, row.grantedRank)]),
     );
-    return unique.map((userId) => ({ userId, role: roles.get(userId) ?? null }));
+    return {
+      readAtMicros,
+      roles: unique.map((userId) => ({ userId, role: roles.get(userId) ?? null })),
+    };
   }).pipe(Effect.withSpan("readDocRolesForUsers"));
 
 /**
@@ -80,13 +106,14 @@ export const readDocRolesOfUser = (
   scope: WorkspaceMember | ChannelAccess,
   userId: string,
   docIds: ReadonlyArray<string>,
-): Effect.Effect<ReadonlyArray<DocRoleOnDoc>, DatabaseError, Database> =>
+): Effect.Effect<DocRolesRead<DocRoleOnDoc>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const unique = [...new Set(docIds.filter((docId) => uuidShape.test(docId)))];
     if (unique.length === 0) {
-      return [];
+      return { readAtMicros: 0, roles: [] };
     }
     const drizzle = drizzleOf(yield* Database);
+    const readAtMicros = yield* readClock(drizzle);
     const rows = yield* drizzle
       .select({
         docId: docs.id,
@@ -107,7 +134,10 @@ export const readDocRolesOfUser = (
     const roles = new Map(
       rows.map((row) => [row.docId, roleFor(row.ownerId, userId, row.grantedRank)]),
     );
-    return unique.map((docId) => ({ docId, role: roles.get(docId) ?? null }));
+    return {
+      readAtMicros,
+      roles: unique.map((docId) => ({ docId, role: roles.get(docId) ?? null })),
+    };
   }).pipe(Effect.withSpan("readDocRolesOfUser"));
 
 /**

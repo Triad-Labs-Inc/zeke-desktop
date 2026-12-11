@@ -134,7 +134,7 @@ const makeRoom = () => {
       sessionId?: string;
       now?: number;
       sessionExpiresAt?: number;
-      checkedAt?: number;
+      readAtMicros?: number;
     } = {},
   ) => {
     const now = options.now ?? start;
@@ -146,7 +146,7 @@ const makeRoom = () => {
       sessionExpiresAt: options.sessionExpiresAt ?? start + 24 * 60 * 60_000,
       role,
       formatVersion: 1,
-      checkedAt: options.checkedAt ?? now,
+      readAtMicros: options.readAtMicros ?? now,
     };
     expect(core.admit(request, now)).toEqual({ kind: "admitted" });
     const socket = makeSocket();
@@ -207,7 +207,7 @@ describe("connecting to a doc's room", () => {
       sessionExpiresAt: start + 60_000,
       role: "edit" as const,
       formatVersion: 1,
-      checkedAt: start,
+      readAtMicros: start,
     };
     expect(room.core.admit(other, start)).toEqual({ kind: "refused" });
     expect(
@@ -339,10 +339,13 @@ describe("access changes", () => {
     const ada = room.connect("edit", { userId: "ada" });
     ada.frames.length = 0;
     room.core.accessChanged(
-      [
-        { userId: "ada", role: "view" },
-        { userId: "nobody-here", role: null },
-      ],
+      {
+        readAtMicros: start + 1,
+        roles: [
+          { userId: "ada", role: "view" },
+          { userId: "nobody-here", role: null },
+        ],
+      },
       start + 1,
     );
     expect(ada.current()?.role).toBe("view");
@@ -369,7 +372,10 @@ describe("access changes", () => {
     const room = makeRoom();
     const ada = room.connect("edit", { userId: "ada" });
     ada.frames.length = 0;
-    room.core.accessChanged([{ userId: "ada", role: "edit" }], start + 1);
+    room.core.accessChanged(
+      { readAtMicros: start + 1, roles: [{ userId: "ada", role: "edit" }] },
+      start + 1,
+    );
     expect(ada.frames).toEqual([]);
   });
 
@@ -378,7 +384,10 @@ describe("access changes", () => {
     const desktop = room.connect("edit", { userId: "ada", sessionId: "s1" });
     const phone = room.connect("edit", { userId: "ada", sessionId: "s2" });
     const bram = room.connect("edit", { userId: "bram", sessionId: "s3" });
-    room.core.accessChanged([{ userId: "ada", role: null }], start + 1);
+    room.core.accessChanged(
+      { readAtMicros: start + 1, roles: [{ userId: "ada", role: null }] },
+      start + 1,
+    );
     expect(desktop.closedWith?.code).toBe(docSyncCloseCodes.accessEnded);
     expect(phone.closedWith?.code).toBe(docSyncCloseCodes.accessEnded);
     expect(bram.closedWith).toBeUndefined();
@@ -395,7 +404,7 @@ describe("access changes", () => {
         sessionId: "s1",
         sessionExpiresAt: start + 99_000_000,
         role: "edit",
-        checkedAt: start + 4_000,
+        readAtMicros: start + 4_000,
       },
       start + 5_000,
     );
@@ -420,7 +429,7 @@ describe("access changes", () => {
         sessionId: "s2",
         sessionExpiresAt: start + 99_000_000,
         role: null,
-        checkedAt: start + 6_000,
+        readAtMicros: start + 6_000,
       },
       start + 6_000,
     );
@@ -433,7 +442,10 @@ describe("access changes", () => {
     const ada = room.connect("edit", { userId: "ada", sessionId: "s1" });
     // The check route read "edit" at start + 10, then a write made Ada a
     // viewer and its notice reached the room first, at start + 20.
-    room.core.accessChanged([{ userId: "ada", role: "view" }], start + 20);
+    room.core.accessChanged(
+      { readAtMicros: start + 20, roles: [{ userId: "ada", role: "view" }] },
+      start + 20,
+    );
     expect(ada.current()?.role).toBe("view");
     ada.frames.length = 0;
     room.core.check(
@@ -442,7 +454,7 @@ describe("access changes", () => {
         sessionId: "s1",
         sessionExpiresAt: start + 99_000_000,
         role: "edit",
-        checkedAt: start + 10,
+        readAtMicros: start + 10,
       },
       start + 30,
     );
@@ -462,7 +474,7 @@ describe("access changes", () => {
         sessionId: "s1",
         sessionExpiresAt: start + 99_000_000,
         role: "comment",
-        checkedAt: start + 21,
+        readAtMicros: start + 21,
       },
       start + 40,
     );
@@ -472,22 +484,104 @@ describe("access changes", () => {
   it("close at once a connection read before a role change the room heard of", () => {
     const room = makeRoom();
     room.connect("view", { userId: "bram", sessionId: "s-bram" });
-    room.core.accessChanged([{ userId: "ada", role: null }], start + 20);
-    const stale = room.connect("edit", { userId: "ada", checkedAt: start + 10, now: start + 30 });
+    room.core.accessChanged(
+      { readAtMicros: start + 20, roles: [{ userId: "ada", role: null }] },
+      start + 20,
+    );
+    const stale = room.connect("edit", {
+      userId: "ada",
+      readAtMicros: start + 10,
+      now: start + 30,
+    });
     expect(stale.closedWith?.code).toBe(docSyncCloseCodes.checkAgain);
     expect(stale.frames).toEqual([]);
 
-    const fresh = room.connect("view", { userId: "ada", checkedAt: start + 25, now: start + 31 });
+    const fresh = room.connect("view", {
+      userId: "ada",
+      readAtMicros: start + 25,
+      now: start + 31,
+    });
     expect(fresh.closedWith).toBeUndefined();
     expect(fresh.frames[0]).toMatchObject({ kind: "Hello", role: "view" });
   });
 
   it("forget a role change after a while", () => {
     const room = makeRoom();
-    room.core.accessChanged([{ userId: "ada", role: null }], start);
+    room.core.accessChanged({ readAtMicros: start, roles: [{ userId: "ada", role: null }] }, start);
     const later = start + roleChangeMemoryMs + 1;
-    const socket = room.connect("edit", { userId: "ada", checkedAt: start - 1, now: later });
+    const socket = room.connect("edit", { userId: "ada", readAtMicros: start - 1, now: later });
     expect(socket.closedWith).toBeUndefined();
+  });
+});
+
+// Every read time below is Postgres' clock; the room's own clock (`now`)
+// moves forward as the calls arrive.
+const changed = (role: DocAccessRole | null, readAtMicros: number) => ({
+  readAtMicros,
+  roles: [{ userId: "ada", role }],
+});
+const checked = (role: DocAccessRole | null, readAtMicros: number) => ({
+  userId: "ada",
+  sessionId: "s1",
+  sessionExpiresAt: start + 99_000_000,
+  role,
+  readAtMicros,
+});
+
+describe("reads of a role arriving out of order", () => {
+  it("ignore an older notice that would undo a newer downgrade", () => {
+    const room = makeRoom();
+    const ada = room.connect("edit", { userId: "ada", sessionId: "s1", readAtMicros: 50 });
+    room.core.accessChanged(changed("view", 200), start + 1);
+    expect(ada.current()?.role).toBe("view");
+    ada.frames.length = 0;
+    room.core.accessChanged(changed("edit", 100), start + 2);
+    expect(ada.current()).toMatchObject({ role: "view", roleReadAtMicros: 200 });
+    expect(ada.frames).toEqual([]);
+  });
+
+  it("apply a newer notice after an older one", () => {
+    const room = makeRoom();
+    const ada = room.connect("edit", { userId: "ada", sessionId: "s1", readAtMicros: 50 });
+    room.core.accessChanged(changed("view", 200), start + 1);
+    room.core.accessChanged(changed("edit", 300), start + 2);
+    expect(ada.current()).toMatchObject({ role: "edit", roleReadAtMicros: 300 });
+  });
+
+  it("ignore an older check after a newer check or notice", () => {
+    const room = makeRoom();
+    const ada = room.connect("edit", { userId: "ada", sessionId: "s1", readAtMicros: 50 });
+    room.core.check(checked("view", 200), start + 1);
+    expect(ada.current()?.role).toBe("view");
+    room.core.check(checked("edit", 100), start + 2);
+    expect(ada.current()).toMatchObject({ role: "view", checkedAt: start + 1 });
+
+    const other = makeRoom();
+    const socket = other.connect("edit", { userId: "ada", sessionId: "s1", readAtMicros: 50 });
+    other.core.accessChanged(changed("view", 200), start + 1);
+    other.core.check(checked("edit", 100), start + 2);
+    expect(socket.current()?.role).toBe("view");
+  });
+
+  it("ignore an older notice than the read a connection opened with, even once the room forgot", () => {
+    const room = makeRoom();
+    room.core.accessChanged(changed("view", 200), start);
+    const later = start + roleChangeMemoryMs + 1;
+    const ada = room.connect("view", { userId: "ada", readAtMicros: 300, now: later });
+    room.core.accessChanged(changed("edit", 250), later + 1);
+    room.core.accessChanged(changed(null, 250), later + 2);
+    expect(ada.closedWith).toBeUndefined();
+    expect(ada.current()?.role).toBe("view");
+  });
+
+  it("close an older connect after a newer notice, so the app reads again", () => {
+    const room = makeRoom();
+    room.core.accessChanged(changed("view", 200), start + 1);
+    const stale = room.connect("edit", { userId: "ada", readAtMicros: 100, now: start + 2 });
+    expect(stale.closedWith?.code).toBe(docSyncCloseCodes.checkAgain);
+    expect(stale.frames).toEqual([]);
+    const fresh = room.connect("view", { userId: "ada", readAtMicros: 201, now: start + 3 });
+    expect(fresh.closedWith).toBeUndefined();
   });
 });
 
@@ -518,7 +612,7 @@ describe("deleting the doc", () => {
           sessionExpiresAt: start + 1,
           role: "edit",
           formatVersion: 1,
-          checkedAt: start + 2,
+          readAtMicros: start + 2,
         },
         start + 2,
       ),
@@ -575,7 +669,7 @@ describe("the alarm", () => {
         sessionId: "session-edit",
         sessionExpiresAt: start + 99_000_000,
         role: "edit",
-        checkedAt: start + 2,
+        readAtMicros: start + 2,
       },
       start + 2,
     );

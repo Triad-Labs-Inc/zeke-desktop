@@ -810,23 +810,38 @@ describe("the reads that close doc rooms", () => {
           const owned = yield* team.owned(ada);
           yield* shareDoc(owned, { target: channel(ops), role: "view" });
           yield* shareDoc(owned, { target: user(bram), role: "edit" });
-          assert.deepStrictEqual(
-            yield* readDocRolesForUsers(owned, [bram, ada, cleo, guest, bram, "nobody"]),
-            [
-              { userId: bram, role: "edit" },
-              { userId: ada, role: "edit" },
-              { userId: cleo, role: null },
-              { userId: guest, role: "view" },
-              { userId: "nobody", role: null },
-            ],
-          );
+          const first = yield* readDocRolesForUsers(owned, [
+            bram,
+            ada,
+            cleo,
+            guest,
+            bram,
+            "nobody",
+          ]);
+          assert.deepStrictEqual(first.roles, [
+            { userId: bram, role: "edit" },
+            { userId: ada, role: "edit" },
+            { userId: cleo, role: null },
+            { userId: guest, role: "view" },
+            { userId: "nobody", role: null },
+          ]);
+          assert.isAbove(first.readAtMicros, owned.readAtMicros);
           yield* endGuestAccessForTests({ workspaceId: team.workspaceId, userId: guest });
           yield* unshareDoc(owned, { target: user(bram) });
-          assert.deepStrictEqual(yield* readDocRolesForUsers(owned, [bram, guest]), [
+          const second = yield* readDocRolesForUsers(owned, [bram, guest]);
+          assert.deepStrictEqual(second.roles, [
             { userId: bram, role: "view" },
             { userId: guest, role: null },
           ]);
-          assert.deepStrictEqual(yield* readDocRolesForUsers(owned, []), []);
+          assert.isAbove(second.readAtMicros, first.readAtMicros);
+          // Nobody left in the workspace still gets a read time.
+          const nobody = yield* readDocRolesForUsers(owned, ["nobody"]);
+          assert.deepStrictEqual(nobody.roles, [{ userId: "nobody", role: null }]);
+          assert.isAbove(nobody.readAtMicros, second.readAtMicros);
+          assert.deepStrictEqual(yield* readDocRolesForUsers(owned, []), {
+            readAtMicros: 0,
+            roles: [],
+          });
         }),
       ),
     timeout,
@@ -855,31 +870,31 @@ describe("the reads that close doc rooms", () => {
             [own.docId, viaPerson.docId, viaChannel.docId].toSorted(),
           );
           assert.lengthOf(yield* listDocIdsForWorkspaceMember(adaMember, bram, 2), 2);
-          assert.deepStrictEqual(
-            yield* readDocRolesOfUser(adaMember, bram, [
-              own.docId,
-              viaPerson.docId,
-              viaChannel.docId,
-              notShared.docId,
-              "not-a-uuid",
-            ]),
-            [
-              { docId: own.docId, role: "edit" },
-              { docId: viaPerson.docId, role: "comment" },
-              { docId: viaChannel.docId, role: "view" },
-              { docId: notShared.docId, role: null },
-            ],
-          );
+          const read = yield* readDocRolesOfUser(adaMember, bram, [
+            own.docId,
+            viaPerson.docId,
+            viaChannel.docId,
+            notShared.docId,
+            "not-a-uuid",
+          ]);
+          assert.deepStrictEqual(read.roles, [
+            { docId: own.docId, role: "edit" },
+            { docId: viaPerson.docId, role: "comment" },
+            { docId: viaChannel.docId, role: "view" },
+            { docId: notShared.docId, role: null },
+          ]);
+          assert.isAbove(read.readAtMicros, viaChannel.readAtMicros);
           const opsAccess = yield* team.channelAccessOf(bram, ops);
           assert.deepStrictEqual(yield* listDocIdsSharedWithChannel(opsAccess), [viaChannel.docId]);
           yield* leaveChannel(opsAccess);
-          assert.deepStrictEqual(yield* readDocRolesOfUser(opsAccess, bram, [viaChannel.docId]), [
-            { docId: viaChannel.docId, role: null },
-          ]);
+          assert.deepStrictEqual(
+            (yield* readDocRolesOfUser(opsAccess, bram, [viaChannel.docId])).roles,
+            [{ docId: viaChannel.docId, role: null }],
+          );
           yield* removeWorkspaceMember(adaMember, bram);
-          assert.deepStrictEqual(yield* readDocRolesOfUser(adaMember, bram, [own.docId]), [
-            { docId: own.docId, role: null },
-          ]);
+          const removed = yield* readDocRolesOfUser(adaMember, bram, [own.docId]);
+          assert.deepStrictEqual(removed.roles, [{ docId: own.docId, role: null }]);
+          assert.isAbove(removed.readAtMicros, read.readAtMicros);
         }),
       ),
     timeout,
