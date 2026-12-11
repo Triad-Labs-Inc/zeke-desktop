@@ -128,6 +128,9 @@ const idOf = (hit: SearchResults["hits"][number]) => {
   if (Predicate.isTagged(hit, "SearchFileHit")) {
     return hit.fileId;
   }
+  if (Predicate.isTagged(hit, "SearchDocHit")) {
+    return hit.docId;
+  }
   return Predicate.isTagged(hit, "SearchChannelHit") ? hit.channelId : hit.userId;
 };
 

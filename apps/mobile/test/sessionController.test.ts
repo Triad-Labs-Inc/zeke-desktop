@@ -562,7 +562,9 @@ describe("session controller", () => {
     // and the next account's app badge.
     const beyondLists = run.requests.filter(
       ({ url }) =>
-        !url.endsWith("/inbox") && !url.endsWith("/threads") && !url.endsWith("/api/push/badge"),
+        !url.endsWith("/inbox?includeDocs=1") &&
+        !url.endsWith("/threads") &&
+        !url.endsWith("/api/push/badge"),
     );
     expect(beyondLists.at(-2)).toMatchObject({ url: `${serverOrigin}/api/auth/sign-out` });
     expect(run.storage.items.has(sessionKeyOf(bram.id))).toBe(false);

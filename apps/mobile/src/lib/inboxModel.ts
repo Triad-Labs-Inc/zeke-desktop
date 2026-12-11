@@ -87,27 +87,40 @@ export const inboxReadTargetOf = (item: InboxItem): InboxReadTarget => {
         messageId: item.parentMessageId,
         lastReplySequence: item.lastReplySequence,
       };
+    case "InboxDocComment":
+      return { kind: "doc_comment", docId: item.docId, commentId: item.commentId };
     default:
       return { kind: "reaction", channelId: item.channelId, messageId: item.messageId };
   }
 };
 
-/** Where a tap on `item` goes: its thread when it is in one, else its channel. */
-export const inboxItemPath = (item: InboxItem): string =>
-  pushTargetPath({
-    channelId: item.channelId,
-    parentMessageId: item.parentMessageId,
-  });
+/**
+ * Where a tap on `item` goes: its thread when it is in one, else its
+ * channel. A doc comment goes nowhere: this app does not open docs yet, so
+ * its row says "Open on desktop" and stays unread until read there.
+ */
+export const inboxItemPath = (item: InboxItem): string | null =>
+  item["_tag"] === "InboxDocComment"
+    ? null
+    : pushTargetPath({
+        channelId: item.channelId,
+        parentMessageId: item.parentMessageId,
+      });
 
 export interface InboxRowView {
   readonly key: string;
   /** "Ada mentioned you", "New replies", "Bram and 2 others reacted". */
   readonly headline: string;
-  /** "#design", or a conversation's title. */
+  /** "#design", a conversation's title, or a doc's title. */
   readonly place: string;
   readonly excerpt: string;
   /** A thread's newest reply, a reaction's emoji, or `null`. */
   readonly detail: string | null;
+  /**
+   * "Open on desktop" for a row this app cannot open (a doc comment): its
+   * tap does nothing and marks nothing read. `null` for any other row.
+   */
+  readonly hint: string | null;
   readonly timeLabel: string;
   readonly unread: boolean;
   readonly accessibilityLabel: string;
@@ -135,6 +148,17 @@ const reactionHeadline = (item: Extract<InboxItem, { _tag: "InboxReaction" }>) =
   return `${firstName} and ${others === 1 ? "1 other" : `${others} others`} reacted to your message`;
 };
 
+const docCommentHeadline = (item: Extract<InboxItem, { _tag: "InboxDocComment" }>) => {
+  switch (item.reason) {
+    case "mention":
+      return `${item.author.name} mentioned you in a comment`;
+    case "reply":
+      return `${item.author.name} replied to a comment`;
+    default:
+      return `${item.author.name} commented on your doc`;
+  }
+};
+
 /** One row's words. `nameOf` names the people a mention token points to. */
 export const inboxRowOf = (
   item: InboxItem,
@@ -144,11 +168,17 @@ export const inboxRowOf = (
     readonly nameOf: (userId: string) => string | undefined;
   },
 ): InboxRowView => {
-  const place = threadPlaceLabel(item, context.viewerId);
+  const place =
+    item["_tag"] === "InboxDocComment"
+      ? item.docTitle === ""
+        ? "Untitled"
+        : item.docTitle
+      : threadPlaceLabel(item, context.viewerId);
   const timeLabel = relativeTimeLabel(Date.parse(item.activityAt), context.now);
   let headline: string;
   let excerpt: string;
   let detail: string | null;
+  let hint: string | null = null;
   switch (item["_tag"]) {
     case "InboxMention":
       headline = mentionHeadline(item);
@@ -182,6 +212,12 @@ export const inboxRowOf = (
         .map(({ emoji, count }) => (count > 1 ? `${emoji} ${count}` : emoji))
         .join("  ");
       break;
+    case "InboxDocComment":
+      headline = docCommentHeadline(item);
+      excerpt = excerptLine(item.excerpt, item.excerptCut, 0, context.nameOf);
+      detail = item.quote === "" ? null : `“${item.quote}”`;
+      hint = "Open on desktop";
+      break;
   }
   const spoken = [
     headline,
@@ -190,6 +226,7 @@ export const inboxRowOf = (
     detail,
     timeLabel,
     item.isUnread ? "unread" : null,
+    hint,
   ]
     .filter((part): part is string => part !== null && part !== "")
     .join(", ");
@@ -199,6 +236,7 @@ export const inboxRowOf = (
     place,
     excerpt,
     detail,
+    hint,
     timeLabel,
     unread: item.isUnread,
     accessibilityLabel: spoken,

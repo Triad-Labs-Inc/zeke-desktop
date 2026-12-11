@@ -1,7 +1,9 @@
+import type { DocAccessRole } from "@zeke/shared/docRules";
 import { mediaFamilies, type FileKind, type MediaKind } from "@zeke/shared/messageFileRules";
 import type { SearchFileType, SearchTab, SearchTextParts } from "@zeke/shared/searchQuery";
 import { searchExcerptOf } from "@zeke/shared/searchQuery";
 import { writtenSlackNamesOf } from "@zeke/shared/mentionClaims";
+import { Schema } from "effect";
 import {
   type MessageAuthorDetails,
   type SlackAuthorDetails,
@@ -90,9 +92,33 @@ export interface SearchPersonHitDetails {
   readonly isSelf: boolean;
 }
 
+/** A doc the person has whose title or text matches. */
+export interface SearchDocHitDetails {
+  readonly kind: "doc";
+  readonly docId: string;
+  readonly title: string;
+  readonly ownerId: string;
+  readonly ownerName: string;
+  readonly isOwner: boolean;
+  readonly isShared: boolean;
+  /** Their role on it: `edit` for its owner. */
+  readonly role: DocAccessRole;
+  /** The channels on its access list they may know of, by name. */
+  readonly sharedChannelNames: ReadonlyArray<string>;
+  readonly excerpt: string;
+  readonly excerptCutBefore: boolean;
+  readonly excerptCut: boolean;
+  readonly editedAt: Date;
+  readonly updatedAt: Date;
+}
+
 /** One hit, of the tab asked. */
 export type SearchHitDetails =
-  SearchMessageHitDetails | SearchFileHitDetails | SearchChannelHitDetails | SearchPersonHitDetails;
+  | SearchMessageHitDetails
+  | SearchDocHitDetails
+  | SearchFileHitDetails
+  | SearchChannelHitDetails
+  | SearchPersonHitDetails;
 
 /** A page of results of one tab. */
 export interface SearchResultsDetails {
@@ -130,6 +156,22 @@ export interface FileHitRow extends MessagePartRow, CursorRow {
   readonly media_kind: string | null;
   readonly size: string | number;
   readonly has_preview: boolean;
+}
+
+export interface DocHitRow extends CursorRow {
+  readonly doc_id: string;
+  readonly title: string;
+  readonly owner_id: string;
+  readonly owner_name: string;
+  readonly is_owner: boolean;
+  readonly is_shared: boolean;
+  readonly role: DocAccessRole;
+  /** A JSON array of names. */
+  readonly shared_channel_names: unknown;
+  /** The best matching block's text, or the first block's; `null` for a doc with no text. */
+  readonly block_text: string | null;
+  readonly edited_at: string;
+  readonly updated_at: string;
 }
 
 export interface ChannelHitRow extends CursorRow {
@@ -202,6 +244,29 @@ export const toFileHit = (row: FileHitRow): SearchFileHitDetails => ({
   size: Number(row.size),
   hasPreview: row.has_preview,
 });
+
+const decodeNames = Schema.decodeUnknownSync(Schema.Array(Schema.String));
+
+/** A doc hit from its row: the excerpt is the part of its block around the first match. */
+export const toDocHit = (row: DocHitRow, parts: SearchTextParts): SearchDocHitDetails => {
+  const { excerpt, cutBefore, cutAfter } = searchExcerptOf(row.block_text ?? "", parts);
+  return {
+    kind: "doc",
+    docId: row.doc_id,
+    title: row.title,
+    ownerId: row.owner_id,
+    ownerName: row.owner_name,
+    isOwner: row.is_owner,
+    isShared: row.is_shared,
+    role: row.role,
+    sharedChannelNames: decodeNames(row.shared_channel_names),
+    excerpt,
+    excerptCutBefore: cutBefore,
+    excerptCut: cutAfter,
+    editedAt: new Date(row.edited_at),
+    updatedAt: new Date(row.updated_at),
+  };
+};
 
 export const toChannelHit = (row: ChannelHitRow): SearchChannelHitDetails => ({
   kind: "channel",

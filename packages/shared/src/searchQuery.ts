@@ -22,8 +22,8 @@
  * marks what the server matched.
  */
 
-/** The tabs of the search results: messages, files, channels and people. */
-export const searchTabs = ["messages", "files", "channels", "people"] as const;
+/** The tabs of the search results: messages, docs, files, channels and people. */
+export const searchTabs = ["messages", "docs", "files", "channels", "people"] as const;
 
 export type SearchTab = (typeof searchTabs)[number];
 
@@ -34,15 +34,16 @@ export const isSearchTab = (text: string): text is SearchTab =>
 /** The words of the tabs, as the search results show them. */
 export const searchTabLabels: Readonly<Record<SearchTab, string>> = {
   messages: "Messages",
+  docs: "Docs",
   files: "Files",
   channels: "Channels",
   people: "People",
 };
 
 /**
- * How messages and files are ordered: newest first, or the best matches
- * first (newest first among equals). Channels and people are always by
- * name.
+ * How messages, docs and files are ordered: newest first (a doc by when
+ * its text last changed), or the best matches first (newest first among
+ * equals). Channels and people are always by name.
  */
 export const searchSorts = ["newest", "relevant"] as const;
 

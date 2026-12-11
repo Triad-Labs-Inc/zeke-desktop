@@ -2,7 +2,14 @@ import { inboxFilterLabels, inboxFilterValues, isInboxFilter } from "@zeke/share
 import { isNotificationsPaused } from "@zeke/shared/notifySettings";
 import { CheckCheckIcon } from "lucide-react";
 import { formatUntil } from "../lib/days.ts";
-import { emptyInboxWords, inboxChoiceOf } from "../lib/inboxItems.ts";
+import {
+  emptyInboxWords,
+  type InboxDocCommentEntry,
+  inboxChoiceOf,
+  isInboxItem,
+  markReadRequestOf,
+} from "../lib/inboxItems.ts";
+import type { DocsController } from "../lib/useDocs.ts";
 import { type InboxController, inboxOf } from "../lib/useInbox.ts";
 import {
   type NotificationSettingsController,
@@ -26,7 +33,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
  * the Unreads switch and Mark all read, the filter (All, Mentions,
  * Threads, Reactions), a quiet line while notifications are paused, then
  * each item, newest first, as a card (`PagedDirectory`). Picking one opens it beside the list
- * (`InboxPane`); "Show older activity" asks for the next page. The main
+ * (`InboxPane`); a doc comment instead opens its doc in Docs, its comment
+ * selected, and reads as read. "Show older activity" asks for the next page. The main
  * process keeps the list (`Inbox`), the filter and the switch included,
  * which start over in each workspace.
  */
@@ -34,11 +42,14 @@ export function InboxDirectory({
   entry,
   pages,
   inbox,
+  docs,
   notificationSettings,
 }: {
   entry: AccountWorkspace;
   pages: WorkspacePageController;
   inbox: InboxController;
+  /** Where a doc comment item opens: its doc, its comment selected. */
+  docs: DocsController;
   notificationSettings: NotificationSettingsController;
 }) {
   const now = useNow(30_000);
@@ -54,6 +65,17 @@ export function InboxDirectory({
     act(() => window.zeke.setInboxUnreadsOnly(accountId, workspaceId, on));
   const picked = pages.inboxPick?.choice.itemKey ?? null;
   const markAllOff = unreadCount === 0 || shown?.markingAllRead === true;
+  // A doc has no place beside the list: it opens in Docs, which the person
+  // came for, so it reads as read at once (there is no Mark read there).
+  const openDocComment = (item: InboxDocCommentEntry) => {
+    if (item.isUnread) {
+      void act(() =>
+        window.zeke.markInboxItemRead(accountId, workspaceId, markReadRequestOf(item)),
+      );
+    }
+    docs.openComment(item.docId, item.commentId);
+    pages.go("docs");
+  };
 
   return (
     <PagedDirectory
@@ -133,7 +155,11 @@ export function InboxDirectory({
           viewerId={accountId}
           current={item.itemKey === picked}
           now={now}
-          onOpen={() => pages.openInboxItem(inboxChoiceOf(item))}
+          onOpen={() =>
+            isInboxItem(item, "InboxDocComment")
+              ? openDocComment(item)
+              : pages.openInboxItem(inboxChoiceOf(item))
+          }
         />
       ))}
     </PagedDirectory>

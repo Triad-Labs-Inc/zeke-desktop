@@ -53,6 +53,7 @@ import {
   type SearchFileHit,
   type SearchHit,
   type SearchMessageHit,
+  type SearchDocHit,
   type SearchPersonHit,
   type WorkspaceRole,
 } from "./wire.ts";
@@ -203,6 +204,8 @@ export const searchHitKey = (hit: SearchHit): string => {
   switch (hit["_tag"]) {
     case "SearchMessageHit":
       return `message:${hit.messageId}`;
+    case "SearchDocHit":
+      return `doc:${hit.docId}`;
     case "SearchFileHit":
       return `file:${hit.fileId}`;
     case "SearchChannelHit":
@@ -373,10 +376,13 @@ export const searchFailureSentence = (failure: ApiFailure): string =>
 // ---------------------------------------------------------------------------
 // Words.
 
+/** The tabs this app shows: every one but Docs, since it does not open docs yet. */
 export const searchTabOptions: ReadonlyArray<{
   readonly value: SearchTab;
   readonly label: string;
-}> = searchTabs.map((value) => ({ value, label: searchTabLabels[value] }));
+}> = searchTabs
+  .filter((value) => value !== "docs")
+  .map((value) => ({ value, label: searchTabLabels[value] }));
 
 /** The Files tab's type pills. */
 export const fileTypeLabels: Readonly<Record<SearchFileType, string>> = {
@@ -508,11 +514,29 @@ const personRowOf = (hit: SearchPersonHit, context: SearchRowContext): SearchRow
   };
 };
 
+const docRowOf = (hit: SearchDocHit, context: SearchRowContext): SearchRowView => {
+  const title = hit.title === "" ? "Untitled" : hit.title;
+  const excerpt = `${hit.excerptCutBefore ? "…" : ""}${hit.excerpt}${hit.excerptCut ? "…" : ""}`;
+  const notes = [hit.isOwner ? null : hit.ownerName, excerpt].filter(
+    (part): part is string => part !== null && part !== "",
+  );
+  return {
+    key: searchHitKey(hit),
+    title,
+    segments: highlightSegments(title, context.parts),
+    detail: notes.join(" · "),
+    timeLabel: relativeTimeLabel(Date.parse(hit.editedAt), context.now),
+    accessibilityLabel: spoken([`Doc ${title}`, ...notes]),
+  };
+};
+
 /** One hit's row. */
 export const searchRowOf = (hit: SearchHit, context: SearchRowContext): SearchRowView => {
   switch (hit["_tag"]) {
     case "SearchMessageHit":
       return messageRowOf(hit, context);
+    case "SearchDocHit":
+      return docRowOf(hit, context);
     case "SearchFileHit":
       return fileRowOf(hit, context);
     case "SearchChannelHit":

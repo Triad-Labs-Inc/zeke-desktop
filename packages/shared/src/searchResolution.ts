@@ -252,16 +252,25 @@ export type SearchPlan =
     }
   | { readonly kind: "empty" };
 
-/** Whether `tab` takes the filters, the sort and (Files) the type. */
-export const tabNarrows = (tab: SearchTab) => tab === "messages" || tab === "files";
+/**
+ * Whether `tab` takes `in:`, `from:` and the sort: Messages, Docs and
+ * Files (a doc by the channels it is shared with, and its owner).
+ */
+export const tabNarrows = (tab: SearchTab) =>
+  tab === "messages" || tab === "docs" || tab === "files";
 
-/** Whether Messages and Files have something to look for: words, or a filter. */
-export const hasCriteria = (query: ParsedSearchQuery) =>
+/** Whether `tab` takes `has:file` and `has:link`: Messages and Files, never Docs. */
+export const tabTakesHas = (tab: SearchTab) => tab === "messages" || tab === "files";
+
+/**
+ * Whether Messages, Docs and Files have something to look for: words, or
+ * a filter `tab` takes (Messages by default).
+ */
+export const hasCriteria = (query: ParsedSearchQuery, tab: SearchTab = "messages") =>
   query.text.trim() !== "" ||
   query.inChannel !== null ||
   query.fromPerson !== null ||
-  query.hasFile ||
-  query.hasLink;
+  (tabTakesHas(tab) && (query.hasFile || query.hasLink));
 
 /** What to ask for `query` on the given controls, `in:` and `from:` resolved as given. */
 export function searchPlanOf(
@@ -272,6 +281,7 @@ export function searchPlanOf(
 ): SearchPlan {
   const { tab } = controls;
   const narrows = tabNarrows(tab);
+  const takesHas = tabTakesHas(tab);
   if (narrows) {
     if (channel.status === "unresolved") {
       return { kind: "unresolved", filter: "in", label: `in:#${channel.name}` };
@@ -293,7 +303,7 @@ export function searchPlanOf(
     if (channel.status === "pending" || person.status === "pending") {
       return { kind: "pending" };
     }
-    if (!hasCriteria(query)) {
+    if (!hasCriteria(query, tab)) {
       return { kind: "empty" };
     }
   }
@@ -303,8 +313,8 @@ export function searchPlanOf(
     tab,
     ...(narrows && channel.status === "resolved" ? { channelId: channel.id } : {}),
     ...(narrows && person.status === "resolved" ? { authorUserId: person.id } : {}),
-    ...(narrows && query.hasFile ? { hasFile: true } : {}),
-    ...(narrows && query.hasLink ? { hasLink: true } : {}),
+    ...(takesHas && query.hasFile ? { hasFile: true } : {}),
+    ...(takesHas && query.hasLink ? { hasLink: true } : {}),
     ...(narrows ? { sort: controls.sort } : {}),
     ...(tab === "files" && controls.fileType !== "all" ? { fileType: controls.fileType } : {}),
   };

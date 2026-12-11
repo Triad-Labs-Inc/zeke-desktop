@@ -116,3 +116,27 @@ export const reactionItem = (
   lastReactedAt: "2026-12-07T08:00:00.000Z",
   ...extra,
 });
+
+export type DocCommentEncoded = Extract<Encoded, { readonly _tag: "InboxDocComment" }>;
+
+/** Grace's comment on a doc that mentions the person, unread, unless `extra` says otherwise. */
+export const docCommentItem = (
+  commentId: string,
+  docId: string,
+  extra: Partial<DocCommentEncoded> = {},
+): DocCommentEncoded => ({
+  _tag: "InboxDocComment",
+  itemKey: inboxItemKeyOf("doc_comment", commentId),
+  activityAt: "2026-12-07T09:00:00.000Z",
+  isUnread: true,
+  docId,
+  docTitle: "Board update",
+  commentId,
+  reason: "mention",
+  author: grace,
+  quote: "Beta activation",
+  excerpt: "@Ada Lovelace is this the 7-day number?",
+  excerptCut: false,
+  replyCount: 0,
+  ...extra,
+});

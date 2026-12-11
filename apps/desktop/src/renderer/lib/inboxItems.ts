@@ -11,6 +11,9 @@ import type { InboxEntry } from "./useInbox.ts";
 export type InboxMentionEntry = Extract<InboxEntry, { readonly _tag: "InboxMention" }>;
 export type InboxThreadEntry = Extract<InboxEntry, { readonly _tag: "InboxThread" }>;
 export type InboxReactionEntry = Extract<InboxEntry, { readonly _tag: "InboxReaction" }>;
+export type InboxDocCommentEntry = Extract<InboxEntry, { readonly _tag: "InboxDocComment" }>;
+/** An item about a message: it opens beside the list, in its channel. */
+export type InboxMessageEntry = Exclude<InboxEntry, InboxDocCommentEntry>;
 
 /**
  * Whether `item` is the Inbox item of `tag`, as Effect's `Predicate.isTagged`
@@ -35,7 +38,7 @@ export interface InboxChoice {
 }
 
 /** Where `item` takes the person (see {@link InboxChoice}). */
-export function inboxChoiceOf(item: InboxEntry): InboxChoice {
+export function inboxChoiceOf(item: InboxMessageEntry): InboxChoice {
   if (isInboxItem(item, "InboxThread")) {
     return {
       itemKey: item.itemKey,
@@ -58,8 +61,14 @@ export function inboxChoiceOf(item: InboxEntry): InboxChoice {
   };
 }
 
-/** How `item` is marked read: its kind, its channel and message, and for a thread its last reply. */
+/**
+ * How `item` is marked read: its kind, its channel and message, and for a
+ * thread its last reply; a doc comment by its doc and comment.
+ */
 export function markReadRequestOf(item: InboxEntry): InboxItemReadRequest {
+  if (isInboxItem(item, "InboxDocComment")) {
+    return { kind: "doc_comment", docId: item.docId, commentId: item.commentId };
+  }
   if (isInboxItem(item, "InboxThread")) {
     return {
       kind: "thread",
@@ -90,6 +99,21 @@ export function mentionLine(item: InboxMentionEntry, viewerId: string) {
       { parentExcerpt: item.excerpt, parentExcerptCut: item.excerptCut },
       item.fileCount,
     ),
+  };
+}
+
+/** What a doc comment item's tag says: why it is in the Inbox. */
+export const docCommentTagWords: Readonly<Record<InboxDocCommentEntry["reason"], string>> = {
+  mention: "Mention",
+  comment: "Comment",
+  reply: "Reply",
+};
+
+/** A doc comment's newest comment or reply on its card: who wrote it, and the start of it. */
+export function docCommentLine(item: InboxDocCommentEntry, viewerId: string) {
+  return {
+    writer: writerOf(item.author, null, viewerId),
+    text: item.excerptCut ? `${item.excerpt}…` : item.excerpt,
   };
 }
 
@@ -128,9 +152,12 @@ export function reactorsLine(item: InboxReactionEntry): string {
 const emptyFilterWords: Readonly<Record<InboxFilter, { title: string; line: string }>> = {
   all: {
     title: "You're all caught up",
-    line: "Mentions, replies in threads you follow, and reactions to your messages show up here.",
+    line: "Mentions, replies in threads you follow, reactions to your messages, and comments on your docs show up here.",
   },
-  mentions: { title: "No mentions yet", line: "When someone mentions you, it shows up here." },
+  mentions: {
+    title: "No mentions yet",
+    line: "When someone mentions you in a message or a doc comment, it shows up here.",
+  },
   threads: { title: "No thread replies yet", line: "Replies in threads you follow show up here." },
   reactions: {
     title: "No reactions yet",

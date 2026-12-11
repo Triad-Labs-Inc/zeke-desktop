@@ -185,6 +185,7 @@ export function MainArea({
             channels={channels}
             members={members}
             pages={pages}
+            onOpenDoc={openDoc}
             initialQuery={pages.search?.query ?? ""}
             notices={notices}
           />

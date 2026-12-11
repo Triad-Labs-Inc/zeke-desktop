@@ -17,6 +17,7 @@ import type { AccountWorkspace } from "../lib/workspaces.ts";
 import {
   type CardContext,
   ChannelRow,
+  DocCard,
   FileCard,
   type FileHit,
   isHit,
@@ -56,6 +57,7 @@ export function SearchResultsBody({
   controls,
   plan,
   search,
+  onOpenDoc,
   context,
   onRemoveFilter,
   onRetryChannels,
@@ -73,6 +75,8 @@ export function SearchResultsBody({
   controls: SearchControls;
   plan: SearchPlan;
   search: WorkspaceSearch;
+  /** Opens a doc found in Docs. */
+  onOpenDoc: (docId: string) => void;
   context: CardContext;
   onRemoveFilter: (key: SearchFilterKey) => void;
   /** Loads the public channels again, for an `in:` they could not be loaded to check. */
@@ -84,7 +88,14 @@ export function SearchResultsBody({
 }) {
   const messagePerson = useMessageFromPeople(entry, pages, known, messageable);
   if (plan.kind === "empty") {
-    return (
+    return controls.tab === "docs" ? (
+      <Calm title={`Search ${entry.workspace.name}`}>
+        <p>
+          Find docs you can open by their title or text. Narrow with <Code>in:#channel</Code> for
+          docs shared there, or <Code>from:@person</Code> for docs they own.
+        </p>
+      </Calm>
+    ) : (
       <Calm title={`Search ${entry.workspace.name}`}>
         <p>
           Find messages and files in the channels and conversations you can read. Narrow with{" "}
@@ -219,6 +230,7 @@ export function SearchResultsBody({
               hit={hit}
               context={context}
               onOpen={pages.openSearchResult}
+              onOpenDoc={onOpenDoc}
               messagePerson={messagePerson}
             />
           </li>
@@ -245,15 +257,17 @@ export function SearchResultsBody({
   );
 }
 
-/** A hit's key in the list: its file, message, channel or person. */
+/** A hit's key in the list: its file, message, doc, channel or person. */
 const hitKeyOf = (hit: SearchHitEncoded) =>
   isHit(hit, "SearchFileHit")
     ? hit.fileId
     : isHit(hit, "SearchMessageHit")
       ? hit.messageId
-      : isHit(hit, "SearchChannelHit")
-        ? hit.channelId
-        : hit.userId;
+      : isHit(hit, "SearchDocHit")
+        ? hit.docId
+        : isHit(hit, "SearchChannelHit")
+          ? hit.channelId
+          : hit.userId;
 
 /** Where a message or file hit opens: its message, in its thread or main list. */
 const openingOf = (hit: MessageHit | FileHit): SearchOpening => ({
@@ -270,11 +284,13 @@ function HitCard({
   hit,
   context,
   onOpen,
+  onOpenDoc,
   messagePerson,
 }: {
   hit: SearchHitEncoded;
   context: CardContext;
   onOpen: (opening: SearchOpening) => void;
+  onOpenDoc: (docId: string) => void;
   messagePerson: MessagePerson;
 }) {
   if (isHit(hit, "SearchMessageHit")) {
@@ -282,6 +298,9 @@ function HitCard({
   }
   if (isHit(hit, "SearchFileHit")) {
     return <FileCard hit={hit} context={context} onJump={() => onOpen(openingOf(hit))} />;
+  }
+  if (isHit(hit, "SearchDocHit")) {
+    return <DocCard hit={hit} context={context} onOpen={() => onOpenDoc(hit.docId)} />;
   }
   if (isHit(hit, "SearchChannelHit")) {
     // Joined or a public one only viewed: the main process shows either.

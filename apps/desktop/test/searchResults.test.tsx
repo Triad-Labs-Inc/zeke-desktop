@@ -595,13 +595,19 @@ describe("The search bar's filters", () => {
 });
 
 describe("The tabs", () => {
-  it("are Messages, Files, Channels and People, with Sort and Type where they apply", async () => {
+  it("are Messages, Docs, Files, Channels and People, with Sort and Type where they apply", async () => {
     const zeke = renderEngine();
     const user = userEvent.setup();
     const results = await openResults(user, "deploy");
 
     const tabs = within(results).getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Messages", "Files", "Channels", "People"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "Messages",
+      "Docs",
+      "Files",
+      "Channels",
+      "People",
+    ]);
     expect(results.textContent).not.toMatch(/agent/i);
     expect(within(results).getByRole("combobox", { name: "Sort" })).toBeTruthy();
     expect(within(results).queryByRole("combobox", { name: "Type" })).toBeNull();

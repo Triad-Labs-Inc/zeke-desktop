@@ -312,6 +312,7 @@ describe("@zeke/db exports", () => {
       "markChannelReadFromSlack",
       "markChannelUnread",
       "markCustomEmojiStored",
+      "markDocCommentInboxItemRead",
       "markFileReady",
       "markFilesOfDeletedRemoving",
       "markInboxItemRead",

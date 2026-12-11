@@ -5,6 +5,7 @@ const kinds = {
   InboxMention: "mention",
   InboxThread: "thread",
   InboxReaction: "reaction",
+  InboxDocComment: "doc_comment",
 } as const;
 
 /** What an item's kind is, as the read route names it. */
@@ -14,8 +15,8 @@ const kindOf = (item: Encoded) => kinds[item["_tag"]];
  * The Inbox's routes on the fake server: `GET …/inbox` answers `items`,
  * which the test sets, filtered by `filter` and `unreadsOnly` and paged
  * by `limit` and the cursor as the real server does, with the unread
- * count of them all; `POST …/inbox/read` and `…/mark-all-read` mark them
- * read. `fail` answers 500 to the list, `failMarks` to the marks. Each
+ * count of them all; `POST …/inbox/read` (by message, or a doc comment
+ * by its comment) and `…/mark-all-read` mark them read. `fail` answers 500 to the list, `failMarks` to the marks. Each
  * request is recorded in `server.requests` like any other, and the list's
  * queries in `listQueries` too.
  */
@@ -52,9 +53,13 @@ export const installInboxRoutes = (server: FakeServer) => {
       const unreadsOnly = url.searchParams.get("unreadsOnly") === "1";
       const limit = Number(url.searchParams.get("limit") ?? "30");
       const beforeKey = url.searchParams.get("beforeItemKey");
+      // As the server: doc comments only for a build that asks for them.
+      const includeDocs = url.searchParams.get("includeDocs") === "1";
       const kept = routes.items.filter(
         (item) =>
-          (filter === "all" || `${kindOf(item)}s` === filter) && (!unreadsOnly || item.isUnread),
+          (includeDocs || item["_tag"] !== "InboxDocComment") &&
+          (filter === "all" || `${kindOf(item)}s` === filter) &&
+          (!unreadsOnly || item.isUnread),
       );
       const start =
         beforeKey === null ? 0 : kept.findIndex((item) => item.itemKey === beforeKey) + 1;
@@ -80,6 +85,29 @@ export const installInboxRoutes = (server: FakeServer) => {
     }
     if (action === "/read") {
       const request: unknown = JSON.parse(body ?? "{}");
+      if (
+        typeof request === "object" &&
+        request !== null &&
+        "kind" in request &&
+        request.kind === "doc_comment" &&
+        "docId" in request &&
+        "commentId" in request &&
+        typeof request.docId === "string" &&
+        typeof request.commentId === "string"
+      ) {
+        const { docId, commentId } = request;
+        const key = `doc_comment:${commentId}`;
+        routes.items = routes.items.map((item) =>
+          item.itemKey === key ? { ...item, isUnread: false } : item,
+        );
+        return json(200, {
+          _tag: "InboxItemRead",
+          kind: "doc_comment",
+          docId,
+          commentId,
+          unreadCount: unreadCount(),
+        });
+      }
       if (
         typeof request !== "object" ||
         request === null ||

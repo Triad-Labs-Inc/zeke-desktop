@@ -1,7 +1,12 @@
 import type { ReactNode } from "react";
 import { threadLatestReplyLine, threadParentLine, threadPlaceOf } from "../lib/followedThreads.ts";
+import { docTitleOf } from "../lib/docsSidebar.ts";
 import {
+  docCommentLine,
+  docCommentTagWords,
+  type InboxDocCommentEntry,
   type InboxMentionEntry,
+  type InboxMessageEntry,
   type InboxReactionEntry,
   type InboxThreadEntry,
   isInboxItem,
@@ -47,6 +52,8 @@ export function InboxCard({
         <MentionCard item={item} viewerId={viewerId} now={now} />
       ) : isInboxItem(item, "InboxThread") ? (
         <ThreadCard item={item} viewerId={viewerId} now={now} />
+      ) : isInboxItem(item, "InboxDocComment") ? (
+        <DocCommentCard item={item} viewerId={viewerId} now={now} />
       ) : (
         <ReactionCard item={item} viewerId={viewerId} now={now} />
       )}
@@ -61,7 +68,7 @@ function CardTop({
   now,
   tag,
 }: {
-  item: InboxEntry;
+  item: InboxMessageEntry;
   viewerId: string;
   now: number;
   tag: string | null;
@@ -201,6 +208,56 @@ function ThreadCard({
           {repliesCount(item.replyCount)}
         </span>
       </span>
+    </>
+  );
+}
+
+/**
+ * A comment on a doc that concerns the person: the doc, why (a mention, a
+ * comment on their doc, a reply), the text it is on, then who wrote the
+ * newest of it and its start, and how many replies it has.
+ */
+function DocCommentCard({
+  item,
+  viewerId,
+  now,
+}: {
+  item: InboxDocCommentEntry;
+  viewerId: string;
+  now: number;
+}) {
+  const line = docCommentLine(item, viewerId);
+  return (
+    <>
+      <DirectoryCardTop
+        place={{ kind: "doc", title: docTitleOf(item.docTitle) }}
+        unread={item.isUnread}
+        timestamp={item.activityAt}
+        now={now}
+        tag={docCommentTagWords[item.reason]}
+      />
+      {item.quote === "" ? null : (
+        <span className="flex gap-1.5" data-doc-comment-quote="">
+          <span aria-hidden="true" className="w-0.5 shrink-0 rounded-full bg-border" />
+          <span className="line-clamp-1 min-w-0 text-[12px]/4 break-words text-muted-foreground">
+            <span className="sr-only">On: </span>
+            {item.quote}
+          </span>
+        </span>
+      )}
+      <WriterLine
+        avatar={<ReplierAvatar replier={{ userId: item.author.userId, name: item.author.name }} />}
+        writer={line.writer}
+        text={line.text}
+        quiet={false}
+        unread={item.isUnread}
+      />
+      {item.replyCount > 0 ? (
+        <span className="text-[12px]/4 font-medium text-muted-foreground">
+          <span className="sr-only">, </span>
+          {repliesCount(item.replyCount)}
+        </span>
+      ) : null}
     </>
   );
 }

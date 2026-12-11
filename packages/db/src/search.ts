@@ -1,6 +1,5 @@
 import { mediaFamilies, type MediaFamily } from "@zeke/shared/messageFileRules";
 import {
-  hasSearchText,
   type SearchFileType,
   searchMaxLimit,
   type SearchSort,
@@ -21,14 +20,21 @@ import {
   isSearchableFileRow,
   messageFiles,
   messages,
-  searchTextOf,
   searchVectorOf,
   users,
   workspaceMembers,
   workspaces,
 } from "./schema.ts";
+import { searchDocsStatement } from "./searchDocs.ts";
+import {
+  pastSearchCursor,
+  searchOrderOf,
+  searchQueryExpression,
+  searchRankOf,
+} from "./searchParts.ts";
 import {
   type ChannelHitRow,
+  type DocHitRow,
   type CursorRow,
   type FileHitRow,
   type MessageHitRow,
@@ -37,6 +43,7 @@ import {
   type SearchHitDetails,
   type SearchResultsDetails,
   toChannelHit,
+  toDocHit,
   toFileHit,
   toMessageHit,
   toPersonHit,
@@ -66,6 +73,8 @@ import { activeMember, uuidShape, type WorkspaceMember } from "./workspaces.ts";
  *   now by Postgres' clock (`channelCutoffOf`), so a message past "Keep
  *   messages" that the sweep has not reached yet is never found; a file
  *   only once ready and sent with such a message;
+ * - docs only those the person has now (`searchDocs.ts`), never another
+ *   person's Private doc, whatever their workspace role;
  * - channels are named channels the person may read (`readablePlace`);
  * - people are the active members, and for a guest only themselves and
  *   the people who share a channel or conversation with them.
@@ -84,6 +93,7 @@ import { activeMember, uuidShape, type WorkspaceMember } from "./workspaces.ts";
 export type {
   SearchChannelHitDetails,
   SearchCursorDetails,
+  SearchDocHitDetails,
   SearchFileHitDetails,
   SearchHitDetails,
   SearchMessageHitDetails,
@@ -139,7 +149,7 @@ export const isSearchCursorOf = (
   sort: SearchSort,
   cursor: SearchCursorDetails,
 ): boolean => {
-  if (tab === "messages" || tab === "files") {
+  if (tab === "messages" || tab === "docs" || tab === "files") {
     return (
       isUtcInstantText(cursor.key) &&
       !cursor.key.startsWith("0000-") &&
@@ -164,33 +174,6 @@ export const isSearchCursorOf = (
     );
   }
   return uuidShape.test(cursor.id);
-};
-
-/** The query's own words, lexed as `searchVectorOf` lexes a text. */
-const asWords = (text: string) => searchVectorOf(sql`${text}::text`);
-
-/**
- * The `tsquery` of `parts`, or `undefined` with no free text: every word
- * by its start, the words lexed as the index lexes the text (a lexeme
- * never holds a quote or a backslash, which `searchVectorOf` turns into
- * space, so quoting it is safe), and each phrase in order. With no lexeme
- * at all it is null, which matches nothing.
- */
-const tsqueryOf = (parts: SearchTextParts): SQL | undefined => {
-  if (!hasSearchText(parts)) {
-    return undefined;
-  }
-  const queries: Array<SQL> = [];
-  if (parts.words.length > 0) {
-    queries.push(sql`to_tsquery('simple'::regconfig, (
-      select string_agg('''' || lexeme || ''':*', ' & ')
-      from unnest(tsvector_to_array(${asWords(parts.words.join(" "))})) as lexeme
-    ))`);
-  }
-  for (const phrase of parts.phrases) {
-    queries.push(sql`phraseto_tsquery('simple'::regconfig, ${searchTextOf(sql`${phrase}::text`)})`);
-  }
-  return sql`(${sql.join(queries, sql` && `)})`;
 };
 
 /** Whether a message's text holds a link: a preview was kept for one, or a URL is written. */
@@ -252,26 +235,6 @@ const messageConditions = (member: WorkspaceMember, query: WorkspaceSearchQuery)
   return conditions;
 };
 
-/** Rows past the cursor in `order` (`rank desc, at desc, id desc`). */
-const pastCursor = (query: WorkspaceSearchQuery, rank: SQL, at: SQL, id: SQL): SQL | undefined => {
-  const { cursor } = query;
-  if (cursor === undefined) {
-    return undefined;
-  }
-  return query.sort === "relevant"
-    ? sql`(${rank}, ${at}, ${id}) < (${cursor.rank}::real, ${cursor.key}::timestamptz, ${cursor.id}::uuid)`
-    : sql`(${at}, ${id}) < (${cursor.key}::timestamptz, ${cursor.id}::uuid)`;
-};
-
-/** The order of messages and files, by `query.sort`. */
-const orderOf = (query: WorkspaceSearchQuery, rank: SQL, at: SQL, id: SQL) =>
-  query.sort === "relevant"
-    ? sql`${rank} desc, ${at} desc, ${id} desc`
-    : sql`${at} desc, ${id} desc`;
-
-const rankOf = (vector: SQL, tsquery: SQL | undefined) =>
-  tsquery === undefined ? sql`0::real` : sql`ts_rank(${vector}, ${tsquery})`;
-
 /** What a message or file row shows of its message and its author. */
 const messagePartColumns = sql`${placeColumns}, ${messages.id} as message_id,
   ${messages.parentMessageId} as parent_message_id,
@@ -294,11 +257,11 @@ const messageSearchStatement = (
     readonly columns: SQL;
   },
 ): SQL | undefined => {
-  const tsquery = tsqueryOf(parts);
+  const tsquery = searchQueryExpression(parts);
   if (tsquery === undefined && query.channelId === undefined && query.authorUserId === undefined) {
     return undefined;
   }
-  const rank = rankOf(spec.vector, tsquery);
+  const rank = searchRankOf(spec.vector, tsquery);
   const at = sql`${messages.createdAt}`;
   const conditions: Array<SQL> = [...spec.conditions, ...messageConditions(member, query)];
   if (tsquery !== undefined) {
@@ -307,7 +270,7 @@ const messageSearchStatement = (
   if (query.hasLink) {
     conditions.push(hasLinkOf);
   }
-  const past = pastCursor(query, rank, at, spec.id);
+  const past = pastSearchCursor(query, rank, at, spec.id);
   if (past !== undefined) {
     conditions.push(past);
   }
@@ -321,7 +284,7 @@ const messageSearchStatement = (
   ${placeJoins(member)}
   ${messageAuthorJoin(sql`${messages}`)}
   where ${sql.join(conditions, sql` and `)}
-  order by ${orderOf(query, rank, at, spec.id)}
+  order by ${searchOrderOf(query, rank, at, spec.id)}
   limit ${query.limit + 1}`;
 };
 
@@ -498,7 +461,8 @@ const pageOf = <Row extends CursorRow>(
  * A page of at most `limit` hits of one tab of workspace search, for
  * `member`, after `cursor` (the `nextCursor` of the page before) or from
  * the first: messages and files newest first or best match first,
- * channels and people by name. One statement; see the top of this file
+ * docs by their text's last change or best match first, channels and
+ * people by name. One statement; see the top of this file
  * for who sees what.
  *
  * `limit` must be 1 to `searchMaxLimit`, `channelId` a uuid, and `cursor`
@@ -527,6 +491,13 @@ export const searchWorkspace = (
       const parts = searchTextParts(query.text);
       const rows = yield* rowsOf<MessageHitRow>(searchMessagesStatement(member, query, parts));
       return pageOf(query, rows, (row) => toMessageHit(row, parts));
+    }
+    if (query.tab === "docs") {
+      const parts = searchTextParts(query.text);
+      const rows = yield* rowsOf<DocHitRow>(
+        searchDocsStatement(member, query, searchQueryExpression(parts)),
+      );
+      return pageOf(query, rows, (row) => toDocHit(row, parts));
     }
     if (query.tab === "files") {
       return pageOf(

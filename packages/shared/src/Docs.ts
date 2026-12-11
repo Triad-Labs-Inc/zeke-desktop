@@ -71,6 +71,11 @@ export const workspaceDocFoldersPath = (workspaceId: string) =>
 export const docFolderPath = (workspaceId: string, folderId: string) =>
   `${workspaceDocFoldersPath(workspaceId)}/${encodeURIComponent(folderId)}`;
 
+/** A doc's id: a uuid. */
+export const DocId = Schema.String.check(Schema.isUUID());
+
+export type DocId = typeof DocId.Type;
+
 /** A role an access list entry gives: `view`, `comment` or `edit`. */
 export const DocRole = Schema.Literals(docAccessRoles);
 

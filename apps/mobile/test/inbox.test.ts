@@ -190,6 +190,73 @@ describe("inbox model", () => {
   });
 });
 
+const docCommentItem = (change: Record<string, unknown> = {}): InboxItem => {
+  const value = readInboxItem({
+    _tag: "InboxDocComment",
+    itemKey: `doc_comment:${uuidOf(2, 8)}`,
+    activityAt: timeOf(2),
+    isUnread: true,
+    docId: uuidOf(1, 8),
+    docTitle: "Board update",
+    commentId: uuidOf(2, 8),
+    reason: "mention",
+    author: { _tag: "Person", userId: bram.id, name: bram.name, image: null },
+    quote: "Beta activation",
+    excerpt: `<@${ada.id}> is this the 7-day number?`,
+    excerptCut: false,
+    replyCount: 0,
+    ...change,
+  });
+  if (value === undefined) {
+    throw new Error("A doc comment item expected.");
+  }
+  return value;
+};
+
+const docRowOf = (inboxItem: InboxItem) =>
+  inboxRowOf(inboxItem, {
+    viewerId: ada.id,
+    now: Date.parse(timeOf(0)),
+    nameOf: (userId) => (userId === ada.id ? ada.name : undefined),
+  });
+
+describe("doc comment rows", () => {
+  it("say who and why, on which doc, and to open it on desktop", () => {
+    const row = docRowOf(docCommentItem());
+    expect(row).toMatchObject({
+      headline: "Bram mentioned you in a comment",
+      place: "Board update",
+      excerpt: "@Ada is this the 7-day number?",
+      detail: "“Beta activation”",
+      hint: "Open on desktop",
+      timeLabel: "2m",
+      unread: true,
+    });
+    expect(row.accessibilityLabel).toBe(
+      "Bram mentioned you in a comment, in Board update, @Ada is this the 7-day number?, “Beta activation”, 2m, unread, Open on desktop",
+    );
+    expect(docRowOf(docCommentItem({ reason: "reply" })).headline).toBe(
+      "Bram replied to a comment",
+    );
+    expect(docRowOf(docCommentItem({ reason: "comment" })).headline).toBe(
+      "Bram commented on your doc",
+    );
+    const untitled = docRowOf(docCommentItem({ docTitle: "", quote: "" }));
+    expect(untitled).toMatchObject({ place: "Untitled", detail: null });
+    // Any other row has no hint.
+    expect(docRowOf(item(1)).hint).toBeNull();
+  });
+
+  it("go nowhere when tapped, and are marked read by their doc and comment only elsewhere", () => {
+    expect(inboxItemPath(docCommentItem())).toBeNull();
+    expect(inboxReadTargetOf(docCommentItem())).toEqual({
+      kind: "doc_comment",
+      docId: uuidOf(1, 8),
+      commentId: uuidOf(2, 8),
+    });
+  });
+});
+
 describe("inbox controller", () => {
   it("lists, filters, shows unread only, loads older pages and badges the unread count", async () => {
     const context = await setup(page(range(1, 10), { hasMore: true, unreadCount: 12 }));
@@ -228,6 +295,7 @@ describe("inbox controller", () => {
       kind: "mention",
       channelId: general,
       messageId: uuidOf(1, 4),
+      includeDocs: true,
     });
     // The newer answer first, then the older one with the count before the second read.
     readSecond?.answer(200, {

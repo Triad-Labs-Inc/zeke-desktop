@@ -238,6 +238,54 @@ describe("Searching from the window", () => {
     }),
   );
 
+  it.effect("searches docs with in: and from:, answering doc hits encoded for IPC", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const docHit: SearchHitEncoded = {
+        _tag: "SearchDocHit",
+        docId: "50000000-0000-4000-8000-000000000001",
+        title: "Board update",
+        ownerId: grace.id,
+        ownerName: grace.name,
+        isOwner: false,
+        isShared: true,
+        role: "comment",
+        sharedChannelNames: ["design"],
+        excerpt: "the board wants it",
+        excerptCutBefore: true,
+        excerptCut: false,
+        editedAt: "2026-11-02T10:00:00.000Z",
+        updatedAt: "2026-11-02T10:00:00.000Z",
+      };
+      setup.searchRoute.hits = [docHit];
+      yield* run(
+        setup.world,
+        Effect.gen(function* () {
+          const handlers = yield* makeSearchIpcHandlers;
+          const answer = yield* handlers[IpcChannel.searchWorkspace]({
+            accountId: ada.id,
+            workspaceId: setup.engine,
+            options: {
+              q: "board",
+              tab: "docs",
+              channelId: setup.design.id,
+              authorUserId: grace.id,
+              sort: "newest",
+            },
+          });
+          assert.deepStrictEqual(answer, {
+            status: "loaded",
+            results: { _tag: "SearchResults", tab: "docs", hits: [docHit], nextCursor: null },
+          });
+          const query = setup.searchRoute.queries[0];
+          assert.strictEqual(query?.get("tab"), "docs");
+          assert.strictEqual(query?.get("channelId"), setup.design.id);
+          assert.strictEqual(query?.get("authorUserId"), grace.id);
+        }),
+      );
+    }),
+  );
+
   it.effect("asks nothing of the server for arguments that are not valid", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

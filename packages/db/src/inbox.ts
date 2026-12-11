@@ -11,6 +11,7 @@ import {
   othersReactions,
   unreadCountOf,
 } from "./inboxBranches.ts";
+import { docCommentItemJoin } from "./inboxDocComments.ts";
 import { type InboxItemDetails, type InboxRow, isItemRow, toInboxItem } from "./inboxRows.ts";
 import { channels, messages, slackPeople, users } from "./schema.ts";
 import {
@@ -37,6 +38,8 @@ import type { WorkspaceMember } from "./workspaces.ts";
  *   reads it), or, for a reply, their seen position in its thread;
  * - a thread is read while it has no news for them (`threadHasNewReplies`
  *   over `thread_reads`, as the Threads view shows it);
+ * - a doc comment is read up to its own `doc_comment_inbox_reads` row
+ *   (`inboxDocComments.ts`);
  * - any item is read once marked read here (`inbox_item_reads`; a thread
  *   through its seen position) or when "Mark all as read" came at or after
  *   its activity (`inbox_reads`). Newer activity is unread again: a new
@@ -47,7 +50,7 @@ import type { WorkspaceMember } from "./workspaces.ts";
  */
 
 export type { InboxCursor } from "./inboxBranches.ts";
-export type { InboxItemDetails, InboxPlaceDetails } from "./inboxRows.ts";
+export type { InboxDocCommentDetails, InboxItemDetails, InboxPlaceDetails } from "./inboxRows.ts";
 
 /** A page of {@link listWorkspaceInbox}. */
 export interface InboxPageDetails {
@@ -59,22 +62,35 @@ export interface InboxPageDetails {
   readonly unreadCount: number;
 }
 
-/** A cursor's item key as {@link listWorkspaceInbox} answers it: a kind and a uuid. */
+/** A cursor's item key as {@link listWorkspaceInbox} answers it: a kind and a uuid (a message's or a doc comment's). */
 export const inboxCursorItemKey =
-  /^(mention|thread|reaction):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  /^(mention|thread|reaction|doc_comment):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** What {@link listWorkspaceInbox} is asked. */
 export interface InboxQuery {
   readonly filter: InboxFilter;
   readonly unreadsOnly: boolean;
+  /**
+   * Whether doc comment items are in the page and the unread count.
+   * Builds from before doc comments decode the Inbox strictly, so they
+   * never ask for them.
+   */
+  readonly includeDocs: boolean;
   readonly before?: InboxCursor | undefined;
   readonly limit: number;
 }
 
-const branchesOf = (filter: InboxFilter): Branches => ({
+const branchesOf = (filter: InboxFilter, includeDocs: boolean): Branches => ({
   mentions: filter === "all" || filter === "mentions",
   threads: filter === "all" || filter === "threads",
   reactions: filter === "all" || filter === "reactions",
+  docComments: !includeDocs
+    ? false
+    : filter === "all"
+      ? "all"
+      : filter === "mentions"
+        ? "mentions"
+        : false,
 });
 
 /** How the message `msg` mentions the person, for a mention item. */
@@ -128,7 +144,7 @@ const reactionsOf = (member: WorkspaceMember) => {
  */
 export const inboxStatement = (member: WorkspaceMember, input: InboxQuery) => {
   const limit = input.limit + 1;
-  const branches = inboxBranches(branchesOf(input.filter), {
+  const branches = inboxBranches(branchesOf(input.filter, input.includeDocs), {
     member,
     before: input.before,
     unreadsOnly: input.unreadsOnly,
@@ -141,7 +157,7 @@ export const inboxStatement = (member: WorkspaceMember, input: InboxQuery) => {
     order by picked.activity_at desc, picked.item_key desc
     limit ${limit}
   ), counted as (
-    select ${unreadCountOf(member)} as unread_count
+    select ${unreadCountOf(member, input.includeDocs)} as unread_count
   )
   select counted.unread_count, item.*
   from counted
@@ -153,14 +169,18 @@ export const inboxStatement = (member: WorkspaceMember, input: InboxQuery) => {
       ${messageColumns(msg, member.workspaceId)},
       ${mentionKindOf(member)} as mention_kind,
       ${threadColumns(msg, member.workspaceId, isThread)},
-      reacted.emojis, reacted.reactors, reacted.total_reactors
+      reacted.emojis, reacted.reactors, reacted.total_reactors,
+      doc_item.doc_id, doc_item.doc_title, doc_item.doc_quote, doc_item.doc_reply_count,
+      doc_item.doc_author_id, doc_item.doc_author_name, doc_item.doc_author_image,
+      doc_item.doc_excerpt, doc_item.doc_excerpt_cut, doc_item.doc_reason
     from page
-    join ${messages} as msg on msg.id = page.id
-    join ${channels} as place
+    left join ${messages} as msg on msg.id = page.id and page.kind <> 'doc_comment'
+    left join ${channels} as place
       on place.id = msg.channel_id and place.workspace_id = msg.workspace_id
     ${messageAuthorJoin(msg)}
     ${latestReplyJoin(msg, isThread)}
     ${reactionsOf(member)}
+    ${docCommentItemJoin(member, input.filter === "mentions")}
   ) as item on true
   order by item.activity_at desc, item.item_key desc`;
 };
@@ -169,14 +189,15 @@ export const inboxStatement = (member: WorkspaceMember, input: InboxQuery) => {
  * The statement of {@link countInboxUnread}: the whole Inbox's unread
  * count for the person, up to `unreadCountCap`.
  */
-const unreadCountStatement = (member: WorkspaceMember) =>
-  sql`with ${inboxPrelude(member)} select ${unreadCountOf(member)} as unread_count`;
+const unreadCountStatement = (member: WorkspaceMember, includeDocs: boolean) =>
+  sql`with ${inboxPrelude(member)} select ${unreadCountOf(member, includeDocs)} as unread_count`;
 
 /**
  * A page of at most `limit` items of `member`'s Inbox in their workspace,
  * newest activity first (the item's key breaking ties), after `before`
  * (the `nextBefore` of the page before) or from the newest. `filter`
- * keeps one kind; with `unreadsOnly`, only the unread items.
+ * keeps one kind; with `unreadsOnly`, only the unread items; without
+ * `includeDocs`, no doc comment items, in the page or the count.
  * `unreadCount` is the whole Inbox's, whatever the page or filter. One
  * statement; see `inboxBranches.ts` for who sees what.
  *
@@ -220,14 +241,21 @@ export const listWorkspaceInbox = (
     };
   }).pipe(Effect.withSpan("listWorkspaceInbox"));
 
-/** How many items of `member`'s whole Inbox are unread, up to `unreadCountCap`. */
+/**
+ * How many items of `member`'s whole Inbox are unread, up to
+ * `unreadCountCap`; doc comments only with `includeDocs`.
+ */
 export const countInboxUnread = (
   member: WorkspaceMember,
+  includeDocs: boolean,
 ): Effect.Effect<number, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     const [row] = yield* drizzle
-      .execute<{ readonly unread_count: string | number }>(unreadCountStatement(member), "objects")
+      .execute<{ readonly unread_count: string | number }>(
+        unreadCountStatement(member, includeDocs),
+        "objects",
+      )
       .pipe(Effect.mapError(toDatabaseError));
     return Number(row?.unread_count ?? 0);
   }).pipe(Effect.withSpan("countInboxUnread"));

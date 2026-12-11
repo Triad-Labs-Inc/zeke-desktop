@@ -6,6 +6,7 @@ import {
   type Database,
   type DeletedDoc,
   type DocAccess,
+  type DocCommentCreated,
   type DocCommentReplied,
   type DocCommentRow,
   type DocCommentWritten,
@@ -299,7 +300,10 @@ export class Docs extends Context.Service<
       access: DocAccess,
     ) => Effect.Effect<ReadonlyArray<DocCommentRow>, DocActionNotAllowed | Unavailable>;
 
-    /** Adds a comment; anyone with `comment` or `edit`. Answers who to tell (never a viewer). */
+    /**
+     * Adds a comment; anyone with `comment` or `edit`. Answers who to tell
+     * (never a viewer) and whose Inbox it reached.
+     */
     readonly createComment: (
       access: DocAccess,
       input: {
@@ -308,7 +312,7 @@ export class Docs extends Context.Service<
         readonly mentionedUserIds?: ReadonlyArray<string>;
       },
     ) => Effect.Effect<
-      DocCommentWritten,
+      DocCommentCreated,
       InvalidWorkspaceRequest | DocActionNotAllowed | DocNotFound | Unavailable
     >;
 

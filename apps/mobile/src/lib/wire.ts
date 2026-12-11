@@ -1,4 +1,10 @@
-import { inboxItemKinds, inboxReactorsNamed } from "@zeke/shared/inboxFilters";
+import { type DocAccessRole, docAccessRoles } from "@zeke/shared/docRules";
+import {
+  type DocCommentInboxReason,
+  docCommentInboxReasons,
+  inboxMessageItemKinds,
+  inboxReactorsNamed,
+} from "@zeke/shared/inboxFilters";
 import { isRetentionChoice, type RetentionChoice } from "@zeke/shared/messageRetention";
 import {
   type FileKind,
@@ -2026,7 +2032,8 @@ export const readPublicChannelList = (body: unknown): PublicChannelList | undefi
  * and push devices (`PushDevices.ts`).
  */
 
-export type InboxItemKind = (typeof inboxItemKinds)[number];
+/** The kinds of Inbox item about a message, marked read by channel and message. */
+export type InboxMessageItemKind = (typeof inboxMessageItemKinds)[number];
 
 /** Where an Inbox page continues: hand back the page's `nextBefore` unchanged. */
 export interface InboxCursor {
@@ -2100,7 +2107,27 @@ export interface InboxReaction extends InboxItemFields {
   readonly lastReactedAt: string;
 }
 
-export type InboxItem = InboxMention | InboxThread | InboxReaction;
+/**
+ * A doc comment that concerns the person, by its newest such comment or
+ * reply. It has no channel: it opens the doc, which this app cannot yet.
+ */
+export interface InboxDocComment {
+  readonly _tag: "InboxDocComment";
+  readonly itemKey: string;
+  readonly activityAt: string;
+  readonly isUnread: boolean;
+  readonly docId: string;
+  readonly docTitle: string;
+  readonly commentId: string;
+  readonly reason: DocCommentInboxReason;
+  readonly author: MessageAuthor;
+  readonly quote: string;
+  readonly excerpt: string;
+  readonly excerptCut: boolean;
+  readonly replyCount: number;
+}
+
+export type InboxItem = InboxMention | InboxThread | InboxReaction | InboxDocComment;
 
 export interface InboxPage {
   readonly _tag: "InboxPage";
@@ -2111,13 +2138,21 @@ export interface InboxPage {
   readonly unreadCount: number;
 }
 
-export interface InboxItemRead {
-  readonly _tag: "InboxItemRead";
-  readonly kind: InboxItemKind;
-  readonly channelId: string;
-  readonly messageId: string;
-  readonly unreadCount: number;
-}
+export type InboxItemRead =
+  | {
+      readonly _tag: "InboxItemRead";
+      readonly kind: InboxMessageItemKind;
+      readonly channelId: string;
+      readonly messageId: string;
+      readonly unreadCount: number;
+    }
+  | {
+      readonly _tag: "InboxItemRead";
+      readonly kind: "doc_comment";
+      readonly docId: string;
+      readonly commentId: string;
+      readonly unreadCount: number;
+    };
 
 export interface InboxMarkedAllRead {
   readonly _tag: "InboxMarkedAllRead";
@@ -2147,8 +2182,11 @@ export interface ChannelNotifySaved {
   readonly setting: ChannelNotify;
 }
 
-const isInboxItemKind = (value: unknown): value is InboxItemKind =>
-  inboxItemKinds.some((kind) => kind === value);
+const isInboxMessageItemKind = (value: unknown): value is InboxMessageItemKind =>
+  inboxMessageItemKinds.some((kind) => kind === value);
+
+const isDocCommentInboxReason = (value: unknown): value is DocCommentInboxReason =>
+  docCommentInboxReasons.some((reason) => reason === value);
 
 /** `ShownEmoji`: only its shape, so an emoji newer than this phone still reads. */
 const isShownEmojiShape = (value: unknown): value is string =>
@@ -2275,6 +2313,41 @@ const readInboxReaction = (value: Record<string, unknown>): InboxReaction | unde
   };
 };
 
+const readInboxDocComment = (value: Record<string, unknown>): InboxDocComment | undefined => {
+  const { itemKey, activityAt, isUnread, docId, docTitle, commentId, reason } = value;
+  const { quote, excerpt, excerptCut, replyCount } = value;
+  const author = readMessageAuthor(value["author"]);
+  if (typeof itemKey !== "string" || !isDateTimeText(activityAt) || !isBoolean(isUnread)) {
+    return undefined;
+  }
+  if (!isUuid(docId) || typeof docTitle !== "string" || !isUuid(commentId)) {
+    return undefined;
+  }
+  if (!isDocCommentInboxReason(reason) || author === undefined || author === null) {
+    return undefined;
+  }
+  if (typeof quote !== "string" || typeof excerpt !== "string" || !isBoolean(excerptCut)) {
+    return undefined;
+  }
+  return isCountFrom0(replyCount)
+    ? {
+        _tag: "InboxDocComment",
+        itemKey,
+        activityAt,
+        isUnread,
+        docId,
+        docTitle,
+        commentId,
+        reason,
+        author,
+        quote,
+        excerpt,
+        excerptCut,
+        replyCount,
+      }
+    : undefined;
+};
+
 export const readInboxItem = (value: unknown): InboxItem | undefined => {
   if (!isRecord(value)) {
     return undefined;
@@ -2286,6 +2359,8 @@ export const readInboxItem = (value: unknown): InboxItem | undefined => {
       return readInboxThread(value);
     case "InboxReaction":
       return readInboxReaction(value);
+    case "InboxDocComment":
+      return readInboxDocComment(value);
     default:
       return undefined;
   }
@@ -2323,13 +2398,21 @@ export const readInboxItemRead = (body: unknown): InboxItemRead | undefined => {
   if (!isRecord(body) || body["_tag"] !== "InboxItemRead") {
     return undefined;
   }
-  const { kind, channelId, messageId, unreadCount } = body;
-  if (!isInboxItemKind(kind) || !isUuid(channelId) || !isUuid(messageId)) {
+  const { kind, unreadCount } = body;
+  if (!isCountFrom0(unreadCount)) {
     return undefined;
   }
-  return isCountFrom0(unreadCount)
-    ? { _tag: "InboxItemRead", kind, channelId, messageId, unreadCount }
-    : undefined;
+  if (kind === "doc_comment") {
+    const { docId, commentId } = body;
+    return isUuid(docId) && isUuid(commentId)
+      ? { _tag: "InboxItemRead", kind, docId, commentId, unreadCount }
+      : undefined;
+  }
+  const { channelId, messageId } = body;
+  if (!isInboxMessageItemKind(kind) || !isUuid(channelId) || !isUuid(messageId)) {
+    return undefined;
+  }
+  return { _tag: "InboxItemRead", kind, channelId, messageId, unreadCount };
 };
 
 export const readInboxMarkedAllRead = (body: unknown): InboxMarkedAllRead | undefined => {
@@ -2489,7 +2572,25 @@ export interface SearchPersonHit {
   readonly isSelf: boolean;
 }
 
-export type SearchHit = SearchMessageHit | SearchFileHit | SearchChannelHit | SearchPersonHit;
+export interface SearchDocHit {
+  readonly _tag: "SearchDocHit";
+  readonly docId: string;
+  readonly title: string;
+  readonly ownerId: string;
+  readonly ownerName: string;
+  readonly isOwner: boolean;
+  readonly isShared: boolean;
+  readonly role: DocAccessRole;
+  readonly sharedChannelNames: ReadonlyArray<string>;
+  readonly excerpt: string;
+  readonly excerptCutBefore: boolean;
+  readonly excerptCut: boolean;
+  readonly editedAt: string;
+  readonly updatedAt: string;
+}
+
+export type SearchHit =
+  SearchMessageHit | SearchDocHit | SearchFileHit | SearchChannelHit | SearchPersonHit;
 
 export interface SearchResults {
   readonly _tag: "SearchResults";
@@ -2596,6 +2697,47 @@ const readSearchPersonHit = (value: Record<string, unknown>): SearchPersonHit | 
     : undefined;
 };
 
+const isDocAccessRole = (value: unknown): value is DocAccessRole =>
+  docAccessRoles.some((role) => role === value);
+
+const readString = (value: unknown) => (typeof value === "string" ? value : undefined);
+
+const readSearchDocHit = (value: Record<string, unknown>): SearchDocHit | undefined => {
+  const { docId, title, ownerId, ownerName, isOwner, isShared, role } = value;
+  const { excerpt, excerptCutBefore, excerptCut, editedAt, updatedAt } = value;
+  const sharedChannelNames = readEach(value["sharedChannelNames"], readString);
+  if (!isUuid(docId) || typeof title !== "string" || typeof ownerId !== "string") {
+    return undefined;
+  }
+  if (typeof ownerName !== "string" || !isBoolean(isOwner) || !isBoolean(isShared)) {
+    return undefined;
+  }
+  if (!isDocAccessRole(role) || sharedChannelNames === undefined || typeof excerpt !== "string") {
+    return undefined;
+  }
+  if (!isBoolean(excerptCutBefore) || !isBoolean(excerptCut)) {
+    return undefined;
+  }
+  return isDateTimeText(editedAt) && isDateTimeText(updatedAt)
+    ? {
+        _tag: "SearchDocHit",
+        docId,
+        title,
+        ownerId,
+        ownerName,
+        isOwner,
+        isShared,
+        role,
+        sharedChannelNames,
+        excerpt,
+        excerptCutBefore,
+        excerptCut,
+        editedAt,
+        updatedAt,
+      }
+    : undefined;
+};
+
 export const readSearchHit = (value: unknown): SearchHit | undefined => {
   if (!isRecord(value)) {
     return undefined;
@@ -2603,6 +2745,8 @@ export const readSearchHit = (value: unknown): SearchHit | undefined => {
   switch (value["_tag"]) {
     case "SearchMessageHit":
       return readSearchMessageHit(value);
+    case "SearchDocHit":
+      return readSearchDocHit(value);
     case "SearchFileHit":
       return readSearchFileHit(value);
     case "SearchChannelHit":

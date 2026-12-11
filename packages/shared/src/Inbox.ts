@@ -1,6 +1,14 @@
 import { Schema } from "effect";
 import { ChannelId } from "./Channels.ts";
-import { inboxFilterValues, inboxItemKinds, inboxReactorsNamed } from "./inboxFilters.ts";
+import { DocCommentId } from "./DocComments.ts";
+import { DocId } from "./Docs.ts";
+import {
+  docCommentInboxReasons,
+  inboxFilterValues,
+  inboxItemKinds,
+  inboxMessageItemKinds,
+  inboxReactorsNamed,
+} from "./inboxFilters.ts";
 import {
   MessageAuthor,
   MessageId,
@@ -21,6 +29,11 @@ import { workspacePath } from "./Workspaces.ts";
  *   else, by its last reply.
  * - A reaction: someone else's reactions to one of their own messages,
  *   grouped per message, by the newest.
+ * - A doc comment: someone else's comment or reply that concerns them,
+ *   grouped per comment, by the newest: a mention of them, a comment on
+ *   their doc, or a reply in a comment they own or wrote in. Only while
+ *   they have `comment` or `edit` on the doc now (never a viewer); marked
+ *   read by the comment, so a newer reply is unread again.
  *
  * Only what they may read now, never in a channel they muted, never a
  * deleted message or their own. Read state (`isUnread`) follows what they
@@ -45,6 +58,16 @@ export const InboxItemKind = Schema.Literals(inboxItemKinds);
 
 export type InboxItemKind = typeof InboxItemKind.Type;
 
+/** The kind of an Inbox item about a message (`inboxMessageItemKinds`). */
+export const InboxMessageItemKind = Schema.Literals(inboxMessageItemKinds);
+
+export type InboxMessageItemKind = typeof InboxMessageItemKind.Type;
+
+/** Why a doc comment is in the Inbox (`docCommentInboxReasons`). */
+export const DocCommentInboxReason = Schema.Literals(docCommentInboxReasons);
+
+export type DocCommentInboxReason = typeof DocCommentInboxReason.Type;
+
 /**
  * Where a page of the Inbox continues: the last item of the page before,
  * by its activity time exactly as the server stored it (to the
@@ -61,7 +84,10 @@ export type InboxCursor = typeof InboxCursor.Type;
 /**
  * `GET` a page of the person's Inbox in the workspace ({@link InboxPage}),
  * newest activity first. `filter` keeps one kind (`all` by default);
- * `unreadsOnly` keeps the unread items; `limit` is 1 to `inboxMaxLimit`
+ * `unreadsOnly` keeps the unread items; `includeDocs` adds doc comment
+ * items to the page and the unread count (builds from before doc comments
+ * decode `InboxPage` strictly, so the server leaves them out unless asked);
+ * `limit` is 1 to `inboxMaxLimit`
  * (`inboxPageSize` by default); `before` is the `nextBefore` of the page
  * before. Anything else in the query is a 400.
  */
@@ -70,6 +96,7 @@ export const workspaceInboxPath = (
   options: {
     readonly filter?: InboxFilter;
     readonly unreadsOnly?: boolean;
+    readonly includeDocs?: boolean;
     readonly limit?: number;
     readonly before?: InboxCursor;
   } = {},
@@ -88,6 +115,9 @@ export const workspaceInboxPath = (
     query.set("beforeActivityAt", options.before.activityAt);
     query.set("beforeItemKey", options.before.itemKey);
   }
+  if (options.includeDocs === true) {
+    query.set("includeDocs", "1");
+  }
   const text = query.toString();
   const path = `${workspacePath(workspaceId)}/inbox`;
   return text === "" ? path : `${path}?${text}`;
@@ -95,7 +125,8 @@ export const workspaceInboxPath = (
 
 /**
  * `POST` one item read ({@link MarkInboxItemReadRequest}), answered with
- * {@link InboxItemRead}. Whoever can read the item's channel may. The
+ * {@link InboxItemRead}. Whoever can read the item's channel may; a doc
+ * comment item, whoever has `comment` or `edit` on its doc. The
  * person's own connections in the workspace then hear `InboxChanged`.
  */
 export const workspaceInboxReadPath = (workspaceId: string) =>
@@ -105,9 +136,16 @@ export const workspaceInboxReadPath = (workspaceId: string) =>
  * `POST`, with no body: every item of the Inbox read now, answered with
  * {@link InboxMarkedAllRead}. Later activity is unread again. The
  * person's own connections in the workspace then hear `InboxChanged`.
+ * With `includeDocs`, the unread count answered counts doc comments, as
+ * `workspaceInboxPath` does.
  */
-export const workspaceInboxMarkAllReadPath = (workspaceId: string) =>
-  `${workspacePath(workspaceId)}/inbox/mark-all-read`;
+export const workspaceInboxMarkAllReadPath = (
+  workspaceId: string,
+  options: { readonly includeDocs?: boolean } = {},
+) => {
+  const path = `${workspacePath(workspaceId)}/inbox/mark-all-read`;
+  return options.includeDocs === true ? `${path}?includeDocs=1` : path;
+};
 
 /**
  * What every item has: its key (`inboxItemKeyOf`), the time it is ordered
@@ -193,8 +231,33 @@ export const InboxReaction = Schema.TaggedStruct("InboxReaction", {
 
 export type InboxReaction = typeof InboxReaction.Type;
 
+/**
+ * A comment on a doc, with its replies, that concerns the person (see the
+ * top of this file). `activityAt` is the newest such comment or reply;
+ * `reason` and `author` are that one's, and `excerpt` the start of its
+ * text (`threadExcerptLength`), `excerptCut` whether there is more.
+ * `quote` is the start of the text the comment is on (`""` for none);
+ * `replyCount` counts every reply. It has no channel: it opens the doc.
+ */
+export const InboxDocComment = Schema.TaggedStruct("InboxDocComment", {
+  itemKey: Schema.String,
+  activityAt: Schema.DateTimeUtcFromString,
+  isUnread: Schema.Boolean,
+  docId: DocId,
+  docTitle: Schema.String,
+  commentId: DocCommentId,
+  reason: DocCommentInboxReason,
+  author: MessageAuthor,
+  quote: Schema.String,
+  excerpt: Schema.String,
+  excerptCut: Schema.Boolean,
+  replyCount: Count,
+});
+
+export type InboxDocComment = typeof InboxDocComment.Type;
+
 /** One item of the Inbox. */
-export const InboxItem = Schema.Union([InboxMention, InboxThread, InboxReaction]);
+export const InboxItem = Schema.Union([InboxMention, InboxThread, InboxReaction, InboxDocComment]);
 
 export type InboxItem = typeof InboxItem.Type;
 
@@ -215,27 +278,62 @@ export const InboxPage = Schema.TaggedStruct("InboxPage", {
 export type InboxPage = typeof InboxPage.Type;
 
 /**
- * The JSON body of `POST …/inbox/read`: the item, by its kind, channel,
- * and message (a thread's parent). For a thread, `lastReplySequence` is
- * the last reply the person saw (the item's), so a reply that came since
- * stays new; left out, the thread's last reply. Other fields are ignored.
+ * The JSON body of `POST …/inbox/read` for an item about a message: its
+ * kind, channel, and message (a thread's parent). For a thread,
+ * `lastReplySequence` is the last reply the person saw (the item's), so a
+ * reply that came since stays new; left out, the thread's last reply.
  */
-export const MarkInboxItemReadRequest = Schema.Struct({
-  kind: InboxItemKind,
+export const MarkInboxMessageItemReadRequest = Schema.Struct({
+  kind: InboxMessageItemKind,
   channelId: ChannelId,
   messageId: MessageId,
   lastReplySequence: Schema.optionalKey(SeenSequence),
+  /** Whether the unread count answered counts doc comments (`workspaceInboxPath`). */
+  includeDocs: Schema.optionalKey(Schema.Boolean),
 });
+
+export type MarkInboxMessageItemReadRequest = typeof MarkInboxMessageItemReadRequest.Type;
+
+/**
+ * The JSON body of `POST …/inbox/read` for a doc comment item: its doc
+ * and comment, read up to now, so a newer reply is unread again. Only a
+ * client that shows doc comments sends one, so the unread count answered
+ * always counts them.
+ */
+export const MarkInboxDocCommentReadRequest = Schema.Struct({
+  kind: Schema.Literal("doc_comment"),
+  docId: DocId,
+  commentId: DocCommentId,
+});
+
+export type MarkInboxDocCommentReadRequest = typeof MarkInboxDocCommentReadRequest.Type;
+
+/** The JSON body of `POST …/inbox/read`: one item, by its kind. Other fields are ignored. */
+export const MarkInboxItemReadRequest = Schema.Union([
+  MarkInboxMessageItemReadRequest,
+  MarkInboxDocCommentReadRequest,
+]);
 
 export type MarkInboxItemReadRequest = typeof MarkInboxItemReadRequest.Type;
 
-/** The answer to marking one item read, with the Inbox's unread count after it. */
-export const InboxItemRead = Schema.TaggedStruct("InboxItemRead", {
-  kind: InboxItemKind,
+/** The answer to marking an item about a message read, with the Inbox's unread count after it. */
+export const InboxMessageItemRead = Schema.TaggedStruct("InboxItemRead", {
+  kind: InboxMessageItemKind,
   channelId: ChannelId,
   messageId: MessageId,
   unreadCount: Count,
 });
+
+/** The answer to marking a doc comment item read, with the Inbox's unread count after it. */
+export const InboxDocCommentRead = Schema.TaggedStruct("InboxItemRead", {
+  kind: Schema.Literal("doc_comment"),
+  docId: DocId,
+  commentId: DocCommentId,
+  unreadCount: Count,
+});
+
+/** The answer to marking one item read: as the request named it, with the unread count after it. */
+export const InboxItemRead = Schema.Union([InboxMessageItemRead, InboxDocCommentRead]);
 
 export type InboxItemRead = typeof InboxItemRead.Type;
 
