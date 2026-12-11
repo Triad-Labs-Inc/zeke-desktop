@@ -107,11 +107,14 @@ export const installDocRoutes = (server: FakeServer) => {
     id: doc.id,
     title: doc.title,
     ownerId: doc.ownerId,
+    ownerName: "Owner",
     isOwner: doc.ownerId === userId,
     isShared: doc.access.size > 0,
     role: routes.roleOf(doc, userId),
     folderId: doc.ownerId === userId ? doc.folderId : null,
     sharedChannelIds: [],
+    sharedChannels: [],
+    sharedPeople: [],
     formatVersion: doc.formatVersion,
     createdAt: at,
     updatedAt: at,
@@ -121,7 +124,6 @@ export const installDocRoutes = (server: FakeServer) => {
   const detailsOf = (doc: FakeDoc, userId: string) => ({
     ...docOf(doc, userId),
     _tag: "DocDetails",
-    ownerName: "Owner",
     ownerImage: null,
     entries: [...doc.access].map(([entryUserId, role]) => ({
       kind: "user",

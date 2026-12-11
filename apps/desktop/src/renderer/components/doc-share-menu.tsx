@@ -459,7 +459,7 @@ function ChannelTile({ isPrivate = false }: { isPrivate?: boolean }) {
 }
 
 /** The role new entries get: "Can edit ▾". */
-function RoleSelect({ role, onRole }: { role: DocRole; onRole: (role: DocRole) => void }) {
+export function RoleSelect({ role, onRole }: { role: DocRole; onRole: (role: DocRole) => void }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger

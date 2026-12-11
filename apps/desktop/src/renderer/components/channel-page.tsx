@@ -84,6 +84,8 @@ import { type PickedPaneParts, ThreadsPane, type ThreadsViewPane } from "./threa
 import { ArchivedBar, CouldNotLoad, LeftWorkspaceBar, ReadingBar } from "./channel-bars.tsx";
 import { InboxPane, type InboxViewPane } from "./inbox-pane.tsx";
 import { ChannelFindBar } from "./channel-find-bar.tsx";
+import { ConversationDocsPanel, ConversationTabs } from "./conversation-docs-tab.tsx";
+import type { ConversationDocsTab } from "../lib/useConversationDocsTab.ts";
 
 /**
  * What the channel page shows: the channel's own page, or, beside a list,
@@ -141,6 +143,10 @@ const noMessages: ReadonlyArray<MessageViewEncoded> = [];
  * messages that match, and hands its words to the workspace's search
  * results.
  *
+ * A channel, a one-to-one or the notes with docs (`docsTab`) gets
+ * Messages and Docs tabs under the header (`conversation-docs-tab.tsx`);
+ * Docs takes the list's place, with the drawer or thread still beside it.
+ *
  * Beside a list (`view`), the page hands its thread panel, and its list
  * and text box, to that list's pane, which shows only what was picked:
  * Home's Threads view its thread (`ThreadsPane`), the Inbox its item's
@@ -161,6 +167,9 @@ export function ChannelPage({
   notices,
   view = channelView,
   canFind = false,
+  docsTab,
+  creatingDoc = false,
+  onNewDoc,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
@@ -183,6 +192,12 @@ export function ChannelPage({
   view?: ChannelPageView;
   /** Whether ⌘F finds here: the channel's own page (`view`), on screen (not under Settings). */
   canFind?: boolean;
+  /** The Messages and Docs tabs of the place on screen; the channel's own page only. */
+  docsTab?: ConversationDocsTab | undefined;
+  /** Whether a new doc is on its way: the notes' New doc waits for it. */
+  creatingDoc?: boolean;
+  /** Creates a Private doc and opens it in Docs, from the notes' Docs tab. */
+  onNewDoc?: (() => void) | undefined;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const focusHeading = () => heading.current;
@@ -222,6 +237,9 @@ export function ChannelPage({
     thread?.parentMessageId ?? null,
   );
   const drawerId = useId();
+  const docsPanelId = useId();
+  const tabbedDocs = docsTab?.docs ?? null;
+  const docsShown = tabbedDocs !== null && docsTab?.tab === "docs";
   /**
    * Opens the drawer on `tab`, or closes it when it is open there already
    * (the header's buttons toggle it). Opening it closes an open thread,
@@ -610,6 +628,9 @@ export function ChannelPage({
           focusWhenGone={focusHeading}
         />
       </header>
+      {docsTab !== undefined && tabbedDocs !== null ? (
+        <ConversationTabs tabs={docsTab} docs={tabbedDocs} panelId={docsPanelId} />
+      ) : null}
       {find.open ? <ChannelFindBar find={find} /> : null}
       {channel !== undefined && conversation === undefined ? (
         <SlackSharedInviteBanner sharedInvite={channel.slack?.sharedInvite} />
@@ -633,7 +654,18 @@ export function ChannelPage({
       ) : (
         <MentionPeopleContext value={mentionPeople}>
           <div className="flex min-h-0 flex-1">
-            {listColumn(undefined)}
+            {docsShown ? (
+              <ConversationDocsPanel
+                id={docsPanelId}
+                entry={entry}
+                docs={tabbedDocs}
+                notices={notices}
+                creating={creatingDoc}
+                onNewDoc={() => onNewDoc?.()}
+              />
+            ) : (
+              listColumn(undefined)
+            )}
             {details.tab !== null ? (
               <ChannelDetailsDrawer
                 key={`details ${channelKey(entry, channel)}`}

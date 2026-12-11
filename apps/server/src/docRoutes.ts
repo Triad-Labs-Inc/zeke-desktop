@@ -116,11 +116,14 @@ const summaryFields = (doc: DocSummary) => ({
   id: doc.id,
   title: doc.title,
   ownerId: doc.ownerId,
+  ownerName: doc.ownerName,
   isOwner: doc.isOwner,
   isShared: doc.isShared,
   role: doc.role,
   folderId: doc.folderId,
   sharedChannelIds: doc.sharedChannelIds,
+  sharedChannels: doc.sharedChannels.map((channel) => ({ ...channel })),
+  sharedPeople: doc.sharedPeople.map((person) => ({ ...person })),
   formatVersion: doc.formatVersion,
   createdAt: DateTime.fromDateUnsafe(doc.createdAt),
   updatedAt: DateTime.fromDateUnsafe(doc.updatedAt),
@@ -132,7 +135,6 @@ const toDoc = (doc: DocSummary): Doc => ({ _tag: "Doc", ...summaryFields(doc) })
 const toDocDetails = (doc: DocDetailsRow): DocDetails => ({
   _tag: "DocDetails",
   ...summaryFields(doc),
-  ownerName: doc.ownerName,
   ownerImage: doc.ownerImage,
   entries: doc.entries.map((entry) =>
     entry.kind === "user"

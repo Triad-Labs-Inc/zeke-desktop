@@ -1,5 +1,5 @@
 import { docAccessRoles, type DocAccessRole } from "@zeke/shared/docRules";
-import { and, asc, desc, eq, isNotNull, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, type SQL, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { Effect } from "effect";
@@ -29,11 +29,26 @@ import { activeMember, type WorkspaceMember } from "./workspaces.ts";
  * audience. The rules of who has a doc are at the top of `docs.ts`.
  */
 
+/** A channel on a doc's access list, with the role the channel's entry gives. */
+export interface DocSharedChannel {
+  readonly channelId: string;
+  readonly name: string;
+  readonly role: DocAccessRole;
+}
+
+/** A person on a doc's access list, with the role their own entry gives. */
+export interface DocSharedPerson {
+  readonly userId: string;
+  readonly name: string;
+  readonly role: DocAccessRole;
+}
+
 /** A doc as one person sees it in their list. */
 export interface DocSummary {
   readonly id: string;
   readonly title: string;
   readonly ownerId: string;
+  readonly ownerName: string;
   readonly isOwner: boolean;
   readonly isShared: boolean;
   /** Their role on it: `edit` for its owner. */
@@ -45,6 +60,15 @@ export interface DocSummary {
    * for its owner, else only those they are in.
    */
   readonly sharedChannelIds: ReadonlyArray<string>;
+  /** The same channels, by name, with each entry's own role. */
+  readonly sharedChannels: ReadonlyArray<DocSharedChannel>;
+  /**
+   * The people on its access list the person may know of from their list:
+   * every one for its owner, else only their own entry. (The doc's details
+   * show its people to everyone who has it; the list does not, so a list
+   * never tells who else a doc was shared with.)
+   */
+  readonly sharedPeople: ReadonlyArray<DocSharedPerson>;
   readonly formatVersion: number;
   readonly createdAt: Date;
   readonly updatedAt: Date;
@@ -72,7 +96,6 @@ export type DocAccessEntry =
  * anyone else sees the people on it and only the channels they are in.
  */
 export interface DocDetails extends DocSummary {
-  readonly ownerName: string;
   readonly ownerImage: string | null;
   readonly entries: ReadonlyArray<DocAccessEntry>;
 }
@@ -156,6 +179,52 @@ export const roleFor = (
  * anyone else only those of channels they are in.
  */
 const canSeeChannelEntry = (isOwner: boolean, isInChannel: boolean) => isOwner || isInChannel;
+
+/**
+ * Whether someone's list shows a person's entry of a doc: its owner sees
+ * every one, anyone else only their own.
+ */
+const canListPersonEntry = (isOwner: boolean, isSelf: boolean) => isOwner || isSelf;
+
+/** One `doc_access` row with the names of who it names, as the reads below select it. */
+interface EntryRow {
+  readonly userId: string | null;
+  readonly channelId: string | null;
+  readonly role: DocAccessRole;
+  readonly userName: string | null;
+  readonly channelName: string | null;
+  readonly isInChannel: boolean;
+}
+
+const byShareName = (first: { name: string }, second: { name: string }) =>
+  first.name === second.name ? 0 : first.name < second.name ? -1 : 1;
+
+/** What a doc's entries put in `userId`'s list: the channels and people they may know of. */
+const sharesOf = (entries: ReadonlyArray<EntryRow>, isOwner: boolean, userId: string) => {
+  const sharedChannels: Array<DocSharedChannel> = [];
+  const sharedPeople: Array<DocSharedPerson> = [];
+  for (const entry of entries) {
+    if (entry.userId !== null && entry.userName !== null) {
+      if (canListPersonEntry(isOwner, entry.userId === userId)) {
+        sharedPeople.push({ userId: entry.userId, name: entry.userName, role: entry.role });
+      }
+    } else if (
+      entry.channelId !== null &&
+      entry.channelName !== null &&
+      canSeeChannelEntry(isOwner, entry.isInChannel)
+    ) {
+      sharedChannels.push({
+        channelId: entry.channelId,
+        name: entry.channelName,
+        role: entry.role,
+      });
+    }
+  }
+  return {
+    sharedChannels: sharedChannels.toSorted(byShareName),
+    sharedPeople: sharedPeople.toSorted(byShareName),
+  };
+};
 
 /** Whether `userId` is in the channel of the outer query's `doc_access` row. */
 const isInChannelOf = (workspaceId: string, userId: string) =>
@@ -289,6 +358,8 @@ const docColumns = (workspaceId: string, userId: string) => ({
   id: docs.id,
   title: docs.title,
   ownerId: docs.ownerId,
+  // `docs.owner_id` references `users.id`, so there is always a name.
+  ownerName: sql<string>`(select ${users.name} from ${users} where ${users.id} = ${docs.ownerId})`,
   folderId: docs.folderId,
   formatVersion: docs.formatVersion,
   createdAt: docs.createdAt,
@@ -315,6 +386,7 @@ type DocColumnsRow = {
   readonly id: string;
   readonly title: string;
   readonly ownerId: string;
+  readonly ownerName: string;
   readonly folderId: string | null;
   readonly formatVersion: number;
   readonly createdAt: Date;
@@ -325,34 +397,61 @@ type DocColumnsRow = {
 };
 
 /**
- * A row as `userId` sees it, given the channel ids of its entries they may
- * see; `null` when they have no role on it.
+ * A row as `userId` sees it, given all its entries (`sharesOf` keeps those
+ * they may know of); `null` when they have no role on it.
  */
 const summaryOf = (
   row: DocColumnsRow,
   userId: string,
-  sharedChannelIds: ReadonlyArray<string>,
+  entries: ReadonlyArray<EntryRow>,
 ): DocSummary | null => {
   const isOwner = row.ownerId === userId;
   const role = roleFor(row.ownerId, userId, row.grantedRank);
   if (role === null) {
     return null;
   }
+  const shares = sharesOf(entries, isOwner, userId);
   return {
     id: row.id,
     title: row.title,
     ownerId: row.ownerId,
+    ownerName: row.ownerName,
     isOwner,
     isShared: row.isShared,
     role,
     folderId: isOwner ? row.folderId : null,
-    sharedChannelIds: sharedChannelIds.toSorted(),
+    sharedChannelIds: shares.sharedChannels.map((channel) => channel.channelId).toSorted(),
+    ...shares,
     formatVersion: row.formatVersion,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     editedAt: row.editedAt,
   };
 };
+
+/**
+ * The `doc_access` rows `where` keeps, with the names of who each names
+ * and whether `userId` is in its channel.
+ */
+const entriesQuery = (db: Db, workspaceId: string, userId: string, where: SQL) =>
+  db
+    .select({
+      docId: docAccess.docId,
+      userId: docAccess.userId,
+      channelId: docAccess.channelId,
+      role: docAccess.role,
+      userName: users.name,
+      userImage: users.image,
+      channelName: channels.name,
+      isInChannel: isInChannelOf(workspaceId, userId),
+    })
+    .from(docAccess)
+    .leftJoin(users, eq(users.id, docAccess.userId))
+    .leftJoin(
+      channels,
+      and(eq(channels.id, docAccess.channelId), eq(channels.workspaceId, docAccess.workspaceId)),
+    )
+    .where(and(eq(docAccess.workspaceId, workspaceId), where));
 
 /**
  * The docs `filter` covers, as `userId` sees them. A doc they have no
@@ -364,43 +463,19 @@ const readSummaries = (db: Db, workspaceId: string, userId: string, filter: DocF
     if (rows.length === 0) {
       return [];
     }
-    const channelEntries = yield* db
-      .select({
-        docId: docAccess.docId,
-        channelId: docAccess.channelId,
-        isInChannel: isInChannelOf(workspaceId, userId),
-      })
-      .from(docAccess)
-      .where(
-        and(
-          eq(docAccess.workspaceId, workspaceId),
-          filter(docAccess.docId),
-          isNotNull(docAccess.channelId),
-        ),
-      );
-    const channelsByDoc = new Map<string, Array<{ channelId: string; isInChannel: boolean }>>();
-    for (const entry of channelEntries) {
-      if (entry.channelId === null) {
-        continue;
-      }
-      const ofDoc = channelsByDoc.get(entry.docId);
-      const channel = { channelId: entry.channelId, isInChannel: entry.isInChannel };
+    const entries = yield* entriesQuery(db, workspaceId, userId, filter(docAccess.docId));
+    const entriesByDoc = new Map<string, Array<EntryRow>>();
+    for (const entry of entries) {
+      const ofDoc = entriesByDoc.get(entry.docId);
       if (ofDoc === undefined) {
-        channelsByDoc.set(entry.docId, [channel]);
+        entriesByDoc.set(entry.docId, [entry]);
       } else {
-        ofDoc.push(channel);
+        ofDoc.push(entry);
       }
     }
     const summaries: Array<DocSummary> = [];
     for (const row of rows) {
-      const isOwner = row.ownerId === userId;
-      const summary = summaryOf(
-        row,
-        userId,
-        (channelsByDoc.get(row.id) ?? []).flatMap((channel) =>
-          canSeeChannelEntry(isOwner, channel.isInChannel) ? [channel.channelId] : [],
-        ),
-      );
+      const summary = summaryOf(row, userId, entriesByDoc.get(row.id) ?? []);
       if (summary !== null) {
         summaries.push(summary);
       }
@@ -424,7 +499,6 @@ export const readDetails = (db: Db, workspaceId: string, userId: string, docId: 
     const [row] = yield* db
       .select({
         ...docColumns(workspaceId, userId),
-        ownerName: users.name,
         ownerImage: users.image,
       })
       .from(docs)
@@ -434,29 +508,10 @@ export const readDetails = (db: Db, workspaceId: string, userId: string, docId: 
     if (row === undefined) {
       return undefined;
     }
-    if (row.ownerName === null) {
-      // `docs.owner_id` references `users.id`.
-      return yield* Effect.die(new Error("A doc's owner has no users row."));
-    }
     const isOwner = row.ownerId === userId;
-    const rows = yield* db
-      .select({
-        userId: docAccess.userId,
-        channelId: docAccess.channelId,
-        role: docAccess.role,
-        userName: users.name,
-        userImage: users.image,
-        channelName: channels.name,
-        isInChannel: isInChannelOf(workspaceId, userId),
-      })
-      .from(docAccess)
-      .leftJoin(users, eq(users.id, docAccess.userId))
-      .leftJoin(
-        channels,
-        and(eq(channels.id, docAccess.channelId), eq(channels.workspaceId, docAccess.workspaceId)),
-      )
-      .where(and(eq(docAccess.workspaceId, workspaceId), eq(docAccess.docId, docId)))
-      .pipe(Effect.mapError(toDatabaseError));
+    const rows = yield* entriesQuery(db, workspaceId, userId, eq(docAccess.docId, docId)).pipe(
+      Effect.mapError(toDatabaseError),
+    );
     const people: Array<DocAccessEntry> = [];
     const channelEntries: Array<DocAccessEntry & { readonly kind: "channel" }> = [];
     for (const entry of rows) {
@@ -481,21 +536,14 @@ export const readDetails = (db: Db, workspaceId: string, userId: string, docId: 
         });
       }
     }
-    const summary = summaryOf(
-      row,
-      userId,
-      channelEntries.map((entry) => entry.channelId),
-    );
+    const summary = summaryOf(row, userId, rows);
     if (summary === null) {
       return undefined;
     }
-    const byName = (first: DocAccessEntry, second: DocAccessEntry) =>
-      first.name === second.name ? 0 : first.name < second.name ? -1 : 1;
     const details: DocDetails = {
       ...summary,
-      ownerName: row.ownerName,
       ownerImage: row.ownerImage,
-      entries: [...people.toSorted(byName), ...channelEntries.toSorted(byName)],
+      entries: [...people.toSorted(byShareName), ...channelEntries.toSorted(byShareName)],
     };
     return details;
   });
