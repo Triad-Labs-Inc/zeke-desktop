@@ -1,6 +1,7 @@
 import { Extension } from "@tiptap/core";
-import type { Mark } from "@tiptap/pm/model";
+import type { Mark, Slice } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
+import { ReplaceStep } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import type { DocAccessRole } from "@zeke/shared/docRules";
@@ -96,16 +97,34 @@ const build = (state: EditorState, input: CommentHighlightsInput): HighlightStat
   draftFrom: input.mode === "view" ? null : input.draftRange,
 });
 
+/** Inline content only, none of it carrying a comment mark. */
+const isUncommentedInline = (slice: Slice) => {
+  let plain = true;
+  slice.content.forEach((node) => {
+    if (!node.isInline || commentIdsAt(node.marks).length > 0) plain = false;
+  });
+  return plain;
+};
+
 /**
  * Whether the doc's comment marks may have changed in a way mapping cannot
- * follow: the room added a mark (a Yjs change, undo included), or a paste
- * or drop brought marked text in.
+ * follow. Only plain typing and deleting inside one textblock maps the old
+ * decorations; anything else walks the doc again: the room added a mark (a
+ * Yjs change, undo included), a paste or drop brought marked text in, a
+ * mark was added or removed (inline `code` drops a comment), or a block
+ * changed type or split (a code block holds no marks).
  */
-const marksMayHaveChanged = (transaction: Transaction) => {
+export const marksMayHaveChanged = (transaction: Transaction) => {
   const meta: unknown = transaction.getMeta(ySyncPluginKey);
   const remote = typeof meta === "object" && meta !== null && "isChangeOrigin" in meta;
   const uiEvent: unknown = transaction.getMeta("uiEvent");
-  return remote || uiEvent === "paste" || uiEvent === "drop";
+  if (remote || uiEvent === "paste" || uiEvent === "drop") return true;
+  return transaction.steps.some((step, index) => {
+    if (!(step instanceof ReplaceStep) || !isUncommentedInline(step.slice)) return true;
+    const before = transaction.docs[index];
+    if (before === undefined) return true;
+    return !before.resolve(step.from).sameParent(before.resolve(step.to));
+  });
 };
 
 /** The open comment the clicked element belongs to, innermost first. */

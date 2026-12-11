@@ -51,8 +51,8 @@ export function DocCommentsPanel({
   draft: CommentSelection | null;
   /** New for each new draft, so its box starts empty and takes the focus. */
   draftKey: number;
-  /** The new comment was sent (`true`) or dropped (`false`). */
-  onDraftDone: (sent: boolean) => void;
+  /** The draft with this key was sent (`true`) or dropped (`false`); a newer one stays. */
+  onDraftDone: (draftKey: number, sent: boolean) => void;
   activeCommentId: string | null;
   onSelectComment: (commentId: string) => void;
   /** New each time the selected comment should take the focus (picked in the doc). */
@@ -131,7 +131,7 @@ export function DocCommentsPanel({
             comments={comments}
             people={people}
             you={you}
-            onDone={onDraftDone}
+            onDone={(sent) => onDraftDone(draftKey, sent)}
           />
         )}
         <Notice text={comments.error} />
@@ -222,6 +222,14 @@ function NewComment({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const empty = value.text.trim() === "";
+  // Closed while its send was out: the answer belongs to no box any more.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const send = () => {
     if (empty || sending) return;
@@ -235,6 +243,7 @@ function NewComment({
         mentionedUserIds: mentionedIdsIn(value.text, value.picks),
       })
       .then((failure) => {
+        if (!mounted.current) return;
         setSending(false);
         if (failure === null) {
           onDone(true);
@@ -417,13 +426,19 @@ function ReplyBar({
   };
   const reply = () => {
     if (value.text.trim() === "" || busy) return;
+    const sent = value;
     setBusy(true);
     void comments
       .replyToComment(comment.id, {
-        body: value.text,
-        mentionedUserIds: mentionedIdsIn(value.text, value.picks),
+        body: sent.text,
+        mentionedUserIds: mentionedIdsIn(sent.text, sent.picks),
       })
-      .then((failure) => finish(failure, () => setValue(emptyCommentText)));
+      // Text typed while the reply was out stays.
+      .then((failure) =>
+        finish(failure, () =>
+          setValue((current) => (current === sent ? emptyCommentText : current)),
+        ),
+      );
   };
   const toggleResolved = () => {
     if (busy) return;

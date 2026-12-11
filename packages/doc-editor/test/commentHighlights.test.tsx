@@ -1,8 +1,10 @@
+import type { Editor } from "@tiptap/core";
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { applyCommentMarkToYDoc } from "@zeke/doc-format";
 import * as Y from "yjs";
+import { marksMayHaveChanged } from "../src/commentHighlights.ts";
 import type { CommentSelection, DocEditorMode } from "../src/index.ts";
 import { docOf, paragraph, renderDocEditor, seededDoc, text } from "./helpers.tsx";
 
@@ -144,6 +146,83 @@ describe("comment highlights", () => {
     if (!(root instanceof HTMLElement)) throw new Error("The editor did not render.");
     expect(root.hasAttribute("data-comments")).toBe(styled);
     expect(spansOf(root, "zeke-doc-comment--open")).toEqual(styled ? ["Beta activation"] : []);
+  });
+
+  it.each([
+    [
+      "inline code",
+      (editor: Editor) => editor.chain().setTextSelection({ from: 1, to: 16 }).toggleCode().run(),
+    ],
+    [
+      "a code block",
+      (editor: Editor) => editor.chain().setTextSelection(3).toggleCodeBlock().run(),
+    ],
+  ] as const)(
+    "stops drawing a comment that %s removes, and draws it again on undo",
+    (_label, change) => {
+      const { body, editor } = renderDocEditor(commentedDoc(), {
+        mode: "edit",
+        openCommentIds: open,
+      });
+      expect(spansOf(body(), "zeke-doc-comment--open")).toEqual(["Beta activation"]);
+
+      act(() => {
+        change(editor());
+      });
+      expect(body().querySelector(`[data-comment-id="c-open"]`)).toBeNull();
+      expect(spansOf(body(), "zeke-doc-comment--open")).toEqual([]);
+
+      act(() => {
+        editor().commands.undo();
+      });
+      expect(spansOf(body(), "zeke-doc-comment--open")).toEqual(["Beta activation"]);
+    },
+  );
+
+  it("maps plain typing and deleting, and walks the doc for anything else", () => {
+    const { body, editor } = renderDocEditor(
+      seededDoc([
+        paragraph(text("Beta activation", comment("c-open")), text(" is 62%.")),
+        paragraph(text("Launch in March.")),
+      ]),
+      { mode: "edit", openCommentIds: open },
+    );
+    const { state, schema } = editor();
+    const { comment: commentMark, code: codeMark } = schema.marks;
+    const codeBlock = schema.nodes["codeBlock"];
+    if (commentMark === undefined || codeMark === undefined || codeBlock === undefined) {
+      throw new Error("The schema lacks comment, code or codeBlock.");
+    }
+    const changes = {
+      typing: state.tr.insertText("New ", 1),
+      deleting: state.tr.delete(17, 20),
+      commentedText: state.tr.insert(
+        17,
+        schema.text("x", [commentMark.create({ commentId: "c" })]),
+      ),
+      code: state.tr.addMark(1, 16, codeMark.create()),
+      removedMark: state.tr.removeMark(1, 16, commentMark),
+      codeBlock: state.tr.setBlockType(1, 1, codeBlock),
+      split: state.tr.split(5),
+      join: state.tr.delete(24, 27),
+    };
+    const rebuilt = Object.fromEntries(
+      Object.entries(changes).map(([name, transaction]) => [
+        name,
+        marksMayHaveChanged(transaction),
+      ]),
+    );
+    expect(rebuilt).toEqual({
+      typing: false,
+      deleting: false,
+      commentedText: true,
+      code: true,
+      removedMark: true,
+      codeBlock: true,
+      split: true,
+      join: true,
+    });
+    expect(spansOf(body(), "zeke-doc-comment--open")).toEqual(["Beta activation"]);
   });
 
   it("draws the mark the room adds from a commenter's anchor", async () => {

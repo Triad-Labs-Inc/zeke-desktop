@@ -238,16 +238,20 @@ function useCommentsSide(
   editorRef: RefObject<DocEditorHandle | null>,
 ) {
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<CommentSelection | null>(null);
-  const [draftRange, setDraftRange] = useState<{ from: number; to: number } | null>(null);
-  const [draftKey, setDraftKey] = useState(0);
+  // The selection and its key change together: a send still out for an
+  // earlier draft ends only that draft (`endDraft`), never a newer one.
+  const [draft, setDraft] = useState<{
+    readonly key: number;
+    readonly selection: CommentSelection;
+    readonly range: { readonly from: number; readonly to: number };
+  } | null>(null);
+  const lastDraftKey = useRef(0);
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
   const [filter, setFilter] = useState<CommentFilter>("open");
   const [focusRequest, setFocusRequest] = useState(0);
   if (!canComment && (open || draft !== null || activeCommentId !== null)) {
     setOpen(false);
     setDraft(null);
-    setDraftRange(null);
     setActiveCommentId(null);
   }
   const openIds = useMemo(
@@ -259,13 +263,15 @@ function useCommentsSide(
     setOpen(true);
     setFilter("open");
     setActiveCommentId(null);
-    setDraft(selection);
-    setDraftRange({ from: selection.from, to: selection.to });
-    setDraftKey((current) => current + 1);
+    lastDraftKey.current += 1;
+    setDraft({
+      key: lastDraftKey.current,
+      selection,
+      range: { from: selection.from, to: selection.to },
+    });
   }, []);
-  const endDraft = useCallback(() => {
-    setDraft(null);
-    setDraftRange(null);
+  const endDraft = useCallback((key: number) => {
+    setDraft((current) => (current?.key === key ? null : current));
   }, []);
   const selectFromDoc = useCallback((commentId: string) => {
     setOpen(true);
@@ -283,7 +289,6 @@ function useCommentsSide(
   const close = useCallback(() => {
     setOpen(false);
     setDraft(null);
-    setDraftRange(null);
     setActiveCommentId(null);
   }, []);
   const toggle = useCallback(() => {
@@ -297,9 +302,9 @@ function useCommentsSide(
   return {
     open: canComment && open,
     openIds,
-    draft: canComment ? draft : null,
-    draftKey,
-    draftRange: canComment ? draftRange : null,
+    draft: canComment ? (draft?.selection ?? null) : null,
+    draftKey: draft?.key ?? 0,
+    draftRange: canComment ? (draft?.range ?? null) : null,
     activeCommentId: canComment && open ? activeCommentId : null,
     filter,
     setFilter,

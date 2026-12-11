@@ -170,6 +170,8 @@ const callsOf = (zeke: ReturnType<typeof stubZeke>, name: string) =>
 
 const base64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
+const noop = () => {};
+
 const stateOf = (role: DocEncoded["role"]): DocSessionState => ({
   sessionId: "s-1",
   accountId: adaAccount.id,
@@ -387,6 +389,53 @@ describe("Comments for an editor", () => {
     expect(within(panel).queryByRole("region", { name: "New comment" })).toBeNull();
     expect(body.querySelector(".zeke-doc-comment--draft")).toBeNull();
     expect(callsOf(zeke, "createDocComment")).toEqual([]);
+  });
+
+  it("keeps a newer draft when an earlier, dropped one's send comes back", async () => {
+    const { zeke, user } = setUp("edit");
+    const api: unknown = Reflect.get(window, "zeke");
+    const real: unknown = Reflect.get(Object(api), "createDocComment");
+    if (typeof real !== "function") throw new Error("No createDocComment on window.zeke.");
+    let answer: () => void = noop;
+    Reflect.set(Object(api), "createDocComment", (...args: ReadonlyArray<unknown>) => {
+      const reply: unknown = Reflect.apply(real, api, args);
+      return new Promise((resolve) => {
+        answer = () => resolve(reply);
+      });
+    });
+    render(<App />);
+    const { body } = await openBoard(zeke, user);
+
+    const startDraft = async (from: number, to: number) => {
+      await selectText(body, from, to);
+      const toolbar = await screen.findByRole("toolbar", { name: "Formatting" });
+      await user.click(within(toolbar).getByRole("button", { name: "Comment" }));
+      const panel = await screen.findByRole("complementary", { name: "Comments" });
+      const field = within(panel).getByRole("combobox", { name: "Comment" });
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      return { panel, field };
+    };
+
+    const first = await startDraft(1, 5);
+    await user.type(first.field, "First");
+    await user.click(within(first.panel).getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(callsOf(zeke, "createDocComment")).toHaveLength(1));
+    await user.click(within(first.panel).getByRole("button", { name: "Cancel" }));
+    expect(within(first.panel).queryByRole("region", { name: "New comment" })).toBeNull();
+
+    const second = await startDraft(17, 23);
+    await user.type(second.field, "Second, not sent");
+    await act(async () => answer());
+
+    const composer = within(second.panel).getByRole("region", { name: "New comment" });
+    expect(within(composer).getByText("is 62%")).toBeTruthy();
+    expect(within(composer).getByRole("combobox", { name: "Comment" })).toHaveProperty(
+      "value",
+      "Second, not sent",
+    );
+    expect(within(composer).queryByRole("alert")).toBeNull();
+    expect(draftText(body)).toBe("is 62%");
+    expect(callsOf(zeke, "createDocComment")).toHaveLength(1);
   });
 });
 
