@@ -1,0 +1,319 @@
+import { FolderIcon, HashIcon, LockIcon, PlusIcon, UsersIcon } from "lucide-react";
+import { type ReactNode, useId, useState } from "react";
+import type { DocEncoded } from "../../docsIpc.ts";
+import { isConversation } from "../lib/conversations.ts";
+import {
+  type DocsChannel,
+  docsTree,
+  docTitleOf,
+  isPrivateDoc,
+  shownRows,
+} from "../lib/docsSidebar.ts";
+import { useDocsSidebarOpenState } from "../lib/docsSidebarPreferences.ts";
+import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
+import type { DocsController } from "../lib/useDocs.ts";
+import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
+import { cn } from "../lib/utils.ts";
+import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
+import {
+  DocMenuItems,
+  DocRow,
+  FolderMenu,
+  GroupRow,
+  hasDocActions,
+  MoreRow,
+  RowMenu,
+} from "./docs-sidebar-rows.tsx";
+import { Notice } from "./notice.tsx";
+import { Button } from "./ui/button.tsx";
+import { DropdownMenuItem } from "./ui/dropdown-menu.tsx";
+
+/**
+ * The Docs place's sidebar, from the boards "1 · Private: only you" and
+ * "3 · Shared: everything the workspace can see": Private (its docs, then
+ * the person's folders, each opening onto its docs), then Shared (the docs
+ * shared with people only, then one group per channel), and New doc pinned
+ * at the foot. Each heading opens its section's newest doc. Long lists end
+ * in a quiet "N more". Which folders and channel groups are closed is
+ * remembered on this computer (`docsSidebarPreferences.ts`).
+ */
+export function DocsSidebar({
+  entry,
+  channels,
+  docs,
+  pages,
+}: {
+  entry: AccountWorkspace;
+  channels: ChannelsController;
+  docs: DocsController;
+  pages: WorkspacePageController;
+}) {
+  const workspace = docs.workspace;
+  const visibleChannels: Array<DocsChannel> = (channelsOf(channels, entry)?.channels ?? [])
+    .filter((channel) => !isConversation(channel))
+    .map((channel) => ({ id: channel.id, name: channel.name, visibility: channel.visibility }));
+  const tree = docsTree(workspace?.docs ?? [], workspace?.folders ?? [], visibleChannels);
+  const openState = useDocsSidebarOpenState(entry.accountId, entry.workspace.id);
+  const [expanded, setExpanded] = useState<ReadonlyArray<string>>([]);
+  const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
+  const privateHeading = useId();
+  const sharedHeading = useId();
+  const unsent = new Set(workspace?.unsentDocIds ?? []);
+  const role = entry.workspace.role;
+  const currentId = pages.page === "docs" ? docs.openDocId : null;
+  const current = workspace?.docs.find((doc) => doc.id === docs.openDocId);
+  const folders = workspace?.folders ?? [];
+  // Search results cover the main column: opening or creating a doc leaves them.
+  const leaveSearch = () => {
+    if (pages.search !== null) {
+      pages.closeSearch();
+    }
+  };
+  const openDoc = (docId: string) => {
+    leaveSearch();
+    docs.open(docId);
+  };
+  const createDoc = (folderId: string | null) => {
+    leaveSearch();
+    void docs.createDoc(folderId);
+  };
+
+  const docRow = (doc: DocEncoded) => (
+    <DocRow
+      key={doc.id}
+      doc={doc}
+      current={doc.id === currentId}
+      unsent={unsent.has(doc.id)}
+      onOpen={() => openDoc(doc.id)}
+      menu={
+        hasDocActions(doc, role) ? (
+          <RowMenu label={`Options for ${docTitleOf(doc.title)}`}>
+            {(then) => (
+              <DocMenuItems
+                doc={doc}
+                folders={folders}
+                workspaceRole={role}
+                docs={docs}
+                then={then}
+                ask={setDialog}
+                onRename={() => setDialog({ kind: "rename-doc", docId: doc.id, title: doc.title })}
+              />
+            )}
+          </RowMenu>
+        ) : null
+      }
+    />
+  );
+  /** A list's rows, then "N more" until it is expanded. */
+  const rows = (listKey: string, docsInList: ReadonlyArray<DocEncoded>) => {
+    const { shown, more } = shownRows(docsInList, expanded.includes(listKey));
+    return (
+      <>
+        {shown.map(docRow)}
+        <MoreRow count={more} onShow={() => setExpanded((keys) => [...keys, listKey])} />
+      </>
+    );
+  };
+
+  const loading =
+    workspace === undefined || (workspace.status === "loading" && !workspace.fromCache);
+  const failed = workspace?.status === "error" && workspace.docs.length === 0;
+  const privateEmpty = tree.privateDocs.length === 0 && tree.folders.length === 0;
+  const sharedEmpty = tree.peopleDocs.length === 0 && tree.channelGroups.length === 0;
+
+  return (
+    <>
+      <div className="flex items-center gap-1 px-2">
+        <h2 className="min-w-0 flex-1 truncate font-display text-[15px]/5 font-bold text-sidebar-foreground">
+          Docs
+        </h2>
+      </div>
+      {docs.notice === null ? null : (
+        <div className="-mt-2 px-2 text-[13px]/4">
+          <Notice text={docs.notice} />
+        </div>
+      )}
+      <nav
+        aria-label="Docs"
+        className="-mt-2 flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]"
+      >
+        {failed ? (
+          <div className="flex flex-wrap items-center gap-x-2 px-2 py-1.5 text-[13px]/4">
+            <p className="text-muted-foreground">
+              {workspace.error ?? "Zeke could not load your docs."}
+            </p>
+            <Button variant="link" className="h-auto p-0" onClick={docs.reload}>
+              Try again
+            </Button>
+          </div>
+        ) : null}
+        <section aria-labelledby={privateHeading} className="flex flex-col">
+          <SectionHeading
+            id={privateHeading}
+            icon={<LockIcon aria-hidden="true" className="size-3" strokeWidth={2.2} />}
+            label="Private"
+            active={current !== undefined && isPrivateDoc(current)}
+            onOpen={() => {
+              if (tree.newestPrivate !== undefined) {
+                openDoc(tree.newestPrivate.id);
+              }
+            }}
+            actions={
+              <RowMenu
+                label="Add to Private"
+                icon={<PlusIcon aria-hidden="true" strokeWidth={2.2} />}
+                align="end"
+                className="size-6 shrink-0 text-muted-foreground [&_svg]:size-3.5"
+              >
+                {(then) => (
+                  <>
+                    <DropdownMenuItem onSelect={() => createDoc(null)}>New doc</DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => then(() => setDialog({ kind: "new-folder" }))}
+                    >
+                      New folder
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </RowMenu>
+            }
+          />
+          <ul aria-labelledby={privateHeading} className="flex flex-col gap-px">
+            {rows("private", tree.privateDocs)}
+            {tree.folders.map(({ folder, docs: inFolder }) => (
+              <GroupRow
+                key={folder.id}
+                icon={<FolderIcon aria-hidden="true" className="size-[15px]" strokeWidth={1.9} />}
+                name={folder.name}
+                open={openState.isFolderOpen(folder.id)}
+                onOpenChange={(open) => openState.setFolderOpen(folder.id, open)}
+                menu={<FolderMenu folder={folder} onCreateDoc={createDoc} ask={setDialog} />}
+              >
+                <ul aria-label={folder.name} className="flex flex-col gap-px pt-px">
+                  {rows(`folder ${folder.id}`, inFolder)}
+                </ul>
+              </GroupRow>
+            ))}
+          </ul>
+          {privateEmpty && !loading ? <QuietLine>Only you can see the docs here.</QuietLine> : null}
+          {loading ? <QuietLine status>Loading docs…</QuietLine> : null}
+        </section>
+        <section aria-labelledby={sharedHeading} className="flex flex-col pt-3">
+          <SectionHeading
+            id={sharedHeading}
+            icon={<UsersIcon aria-hidden="true" className="size-3" strokeWidth={2.2} />}
+            label="Shared"
+            active={current !== undefined && !isPrivateDoc(current)}
+            onOpen={() => {
+              if (tree.newestShared !== undefined) {
+                openDoc(tree.newestShared.id);
+              }
+            }}
+          />
+          <ul aria-labelledby={sharedHeading} className="flex flex-col gap-px">
+            {rows("shared", tree.peopleDocs)}
+            {tree.channelGroups.map(({ channel, docs: inChannel }) => (
+              <GroupRow
+                key={channel.id}
+                icon={
+                  channel.visibility === "private" ? (
+                    <LockIcon aria-hidden="true" className="size-[15px]" strokeWidth={2} />
+                  ) : (
+                    <HashIcon aria-hidden="true" className="size-[15px]" strokeWidth={2} />
+                  )
+                }
+                name={channel.name}
+                open={openState.isChannelOpen(channel.id)}
+                onOpenChange={(open) => openState.setChannelOpen(channel.id, open)}
+              >
+                <ul aria-label={channel.name} className="flex flex-col gap-px pt-px">
+                  {rows(`channel ${channel.id}`, inChannel)}
+                </ul>
+              </GroupRow>
+            ))}
+          </ul>
+          {sharedEmpty && !loading ? (
+            <QuietLine>Docs shared with you or your channels show here.</QuietLine>
+          ) : null}
+        </section>
+      </nav>
+      <NewDocButton pending={docs.creating} onCreate={() => createDoc(null)} />
+      <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />
+    </>
+  );
+}
+
+/**
+ * A section's heading, 28 high: its icon and name, which open the
+ * section's newest doc; bold and dark while the open doc is in it.
+ */
+function SectionHeading({
+  id,
+  icon,
+  label,
+  active,
+  onOpen,
+  actions,
+}: {
+  id: string;
+  icon: ReactNode;
+  label: string;
+  active: boolean;
+  onOpen: () => void;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="flex h-7 shrink-0 items-center gap-1 pr-1">
+      <h3 id={id} className="flex min-w-0 flex-1">
+        <button
+          type="button"
+          onClick={onOpen}
+          className={cn(
+            "flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2.5 text-left text-xs/4 font-semibold",
+            "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+            "[&_svg]:shrink-0",
+            active ? "text-sidebar-foreground" : "text-muted-foreground",
+          )}
+        >
+          {icon}
+          <span className="truncate">{label}</span>
+        </button>
+      </h3>
+      {actions}
+    </div>
+  );
+}
+
+/** New doc, pinned under the lists: a Private doc, opened with its title focused. */
+function NewDocButton({ pending, onCreate }: { pending: boolean; onCreate: () => void }) {
+  return (
+    <button
+      type="button"
+      disabled={pending}
+      onClick={onCreate}
+      className={cn(
+        "flex h-8 w-full shrink-0 items-center gap-2 rounded-sm px-2.5 text-left text-sm/5 font-medium text-sidebar-foreground",
+        "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60",
+      )}
+    >
+      <PlusIcon
+        aria-hidden="true"
+        strokeWidth={2.2}
+        className="size-[15px] text-muted-foreground"
+      />
+      New doc
+    </button>
+  );
+}
+
+function QuietLine({ status = false, children }: { status?: boolean; children: ReactNode }) {
+  return (
+    <p
+      role={status ? "status" : undefined}
+      className="py-1.5 pr-2 pl-[26px] text-[13px]/5 text-muted-foreground"
+    >
+      {children}
+    </p>
+  );
+}

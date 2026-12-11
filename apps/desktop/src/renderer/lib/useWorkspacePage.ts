@@ -56,10 +56,14 @@ export type HomeView = "chats" | "threads";
 
 /**
  * The list that takes the sidebar's place, at the sidebar's width: the direct
- * messages in DMs or the Inbox's items. `null` is the workspace's own
- * sidebar (Home's Chats and Threads views both stay inside it).
+ * messages in DMs, the Inbox's items, or the docs and folders in Docs.
+ * `null` is the workspace's own sidebar (Home's Chats and Threads views
+ * both stay inside it).
  */
-export type WorkspaceDirectory = "dms" | "inbox";
+export type WorkspaceDirectory = "dms" | "inbox" | "docs";
+
+const isDirectory = (place: Place): place is WorkspaceDirectory =>
+  place === "dms" || place === "inbox" || place === "docs";
 
 /** An item picked in the Inbox, numbered so each pick brings its message into view once. */
 export interface InboxPick {
@@ -649,6 +653,6 @@ export function useWorkspacePage(
     closeSearch,
     openSearchResult,
     startSearchConversation,
-    directory: key === null ? null : place === "dms" || place === "inbox" ? place : null,
+    directory: key !== null && isDirectory(place) ? place : null,
   };
 }

@@ -1,0 +1,61 @@
+import type { DocEditorMode } from "@zeke/doc-editor";
+import type { DocEncoded, DocSessionState } from "../../docsIpc.ts";
+
+/** Why edits written here can't reach the doc any more, and are kept to rescue. */
+export type RescueWhy = "access-ended" | "deleted" | "read-only";
+
+/** What an open doc lets the person do, and whether it is gone for them. */
+export interface DocCapabilities {
+  /**
+   * What the body allows: the person's role, but only reading while the doc
+   * is not open yet, has ended, is in a newer format, or may not take edits
+   * (too large, or the room refuses what is unsent).
+   */
+  readonly bodyMode: DocEditorMode;
+  /** Whether the title may change: `edit`, a format this app knows, the doc not ended. */
+  readonly titleEditable: boolean;
+  /** Who may only read or comment says so in the bar; `null` for an editor. */
+  readonly roleChip: "view" | "comment" | null;
+  /** The doc is gone for the person with nothing to rescue: the page shows only that. */
+  readonly gone: "access-ended" | "deleted" | null;
+}
+
+const goneStatusOf = (state: DocSessionState | null) =>
+  state !== null && (state.status === "access-ended" || state.status === "deleted")
+    ? state.status
+    : null;
+
+/** Gone for good from this window: access ended, deleted or closed. */
+export const isEnded = (state: DocSessionState | null) =>
+  goneStatusOf(state) !== null || state?.status === "closed";
+
+/** Why the doc's unsent edits wait to be rescued, or `null` with nothing to rescue. */
+export function rescueWhyOf(state: DocSessionState | null): RescueWhy | null {
+  if (state === null || !(state.hasUnsentRescue || state.unsentConflict === "read-only")) {
+    return null;
+  }
+  return goneStatusOf(state) ?? "read-only";
+}
+
+/**
+ * What an open doc allows, from the room's session `state` (`null` until
+ * it opened) and, until then, the role the docs list gives (`listedRole`).
+ */
+export function docCapabilitiesOf(
+  state: DocSessionState | null,
+  listedRole: DocEncoded["role"] | undefined,
+): DocCapabilities {
+  const unsupported = state?.unsupportedFormat === true;
+  const ended = isEnded(state);
+  const role = state?.role ?? listedRole;
+  let bodyMode: DocEditorMode = "view";
+  if (state !== null && !unsupported && !ended) {
+    bodyMode = state.role === "edit" ? (state.canEdit ? "edit" : "view") : (state.role ?? "view");
+  }
+  return {
+    bodyMode,
+    titleEditable: !ended && !unsupported && role === "edit",
+    roleChip: unsupported ? "view" : role === "view" || role === "comment" ? role : null,
+    gone: rescueWhyOf(state) === null ? goneStatusOf(state) : null,
+  };
+}

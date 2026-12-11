@@ -1,0 +1,276 @@
+import type { DocsViewEncoded } from "@zeke/shared";
+import { useState } from "react";
+import type { DocsAnswer } from "../../docsIpc.ts";
+import { useMainProcessView } from "./useMainProcessView.ts";
+import { type AccountWorkspace, entryKey } from "./workspaces.ts";
+
+/** The docs of one workspace, as the main process keeps them. */
+export type WorkspaceDocs = NonNullable<DocsViewEncoded["workspace"]>;
+
+/** Shown when the main process does not answer a docs call at all. */
+const noAnswer = "Zeke could not do that. Try again.";
+
+/**
+ * How an action reports a failure. From a dialog, the dialog shows the
+ * sentence it answers; otherwise the sidebar's `notice` does.
+ */
+export interface DocsActionOptions {
+  readonly inDialog?: boolean;
+}
+
+/** A failed action's sentence, or `null` once it is done. */
+type ActionError = string | null;
+
+export interface DocsController {
+  /** The docs of the workspace on screen; `undefined` until the main process has them. */
+  readonly workspace: WorkspaceDocs | undefined;
+  /** Why the last action failed, plainly, or `null`. The next action clears it. */
+  readonly notice: string | null;
+  /** The doc open in Docs, in the workspace on screen. */
+  readonly openDocId: string | null;
+  /**
+   * Bumped for a doc just created, so its page puts the caret in its
+   * title once it opens; `null` otherwise.
+   */
+  readonly titleFocus: { readonly docId: string; readonly request: number } | null;
+  /** Opens a doc in Docs (closing the one open), or none. */
+  readonly open: (docId: string | null) => void;
+  /** A new Private doc, optionally in a folder, opened with its title focused. */
+  readonly createDoc: (folderId?: string | null) => Promise<boolean>;
+  /** Whether a `createDoc` is on its way: New doc waits for it. */
+  readonly creating: boolean;
+  readonly renameDoc: (
+    docId: string,
+    title: string,
+    options?: DocsActionOptions,
+  ) => Promise<ActionError>;
+  readonly moveDoc: (docId: string, folderId: string | null) => Promise<boolean>;
+  readonly deleteDoc: (docId: string, options?: DocsActionOptions) => Promise<ActionError>;
+  readonly createFolder: (name: string, options?: DocsActionOptions) => Promise<ActionError>;
+  readonly renameFolder: (
+    folderId: string,
+    name: string,
+    options?: DocsActionOptions,
+  ) => Promise<ActionError>;
+  /** Deletes a folder; its docs move to the top of Private. */
+  readonly deleteFolder: (folderId: string, options?: DocsActionOptions) => Promise<ActionError>;
+  /** Saves the edits the doc's room never stored as a new Private doc, and opens it. */
+  readonly saveUnsentCopy: (docId: string, title: string) => Promise<boolean>;
+  readonly discardUnsent: (docId: string) => Promise<boolean>;
+  /** Reads the workspace's docs again (Try again). */
+  readonly reload: () => void;
+}
+
+const getDocs = () => window.zeke.docs();
+const onDocsChanged = (listener: (view: DocsViewEncoded) => void) =>
+  window.zeke.onDocsChanged(listener);
+
+/**
+ * The view's docs only when they are about `entry`, the workspace on
+ * screen: a view the main process has not replaced yet never shows
+ * another workspace's docs.
+ */
+function docsOf(
+  view: DocsViewEncoded | undefined,
+  entry: AccountWorkspace | undefined,
+): WorkspaceDocs | undefined {
+  const shown = view?.workspace ?? undefined;
+  return shown !== undefined &&
+    entry !== undefined &&
+    shown.accountId === entry.accountId &&
+    shown.workspaceId === entry.workspace.id
+    ? shown
+    : undefined;
+}
+
+type Answer<A> =
+  | { readonly ok: true; readonly value: A; readonly key: string }
+  | { readonly ok: false; readonly error: string };
+
+/** Which doc is open in workspace `key`; `null` drops the entry. */
+const withOpen = (
+  open: Readonly<Record<string, string>>,
+  key: string,
+  docId: string | null,
+): Readonly<Record<string, string>> => {
+  if (docId !== null) {
+    return { ...open, [key]: docId };
+  }
+  const { [key]: _closed, ...rest } = open;
+  return rest;
+};
+
+interface DocsState {
+  /** The workspace `notice` is about; another workspace starts without one. */
+  readonly key: string | null;
+  readonly notice: string | null;
+  /**
+   * The doc open in each workspace, kept while the person is elsewhere:
+   * one entry per workspace visited this run, dropped once none is open.
+   */
+  readonly open: Readonly<Record<string, string>>;
+  readonly titleFocus: DocsController["titleFocus"];
+  /** How many `createDoc` calls are on their way. */
+  readonly creating: number;
+}
+
+/**
+ * The workspace's docs (see `useMainProcessView`; the main process loads
+ * them for the selected workspace by itself and keeps them live), which
+ * doc is open in Docs, and the actions on them. An action answers a calm
+ * sentence when it fails, kept in `notice`; the main process pushes the
+ * changed list itself, so nothing here copies an answer into the list.
+ */
+export function useDocs(entry: AccountWorkspace | undefined): DocsController {
+  const { view } = useMainProcessView("docs", getDocs, onDocsChanged);
+  const key = entry === undefined ? null : entryKey(entry);
+  const [state, setState] = useState<DocsState>({
+    key,
+    notice: null,
+    open: {},
+    titleFocus: null,
+    creating: 0,
+  });
+  // Another workspace: its own notice, React's way to follow a value without an effect.
+  if (state.key !== key) {
+    setState((previous) => ({ ...previous, key, notice: null, titleFocus: null }));
+  }
+  const setNotice = (notice: string | null) =>
+    setState((previous) => (previous.notice === notice ? previous : { ...previous, notice }));
+  const openIn = (workspaceKey: string, docId: string | null) =>
+    setState((previous) =>
+      (previous.open[workspaceKey] ?? null) === docId
+        ? previous
+        : { ...previous, open: withOpen(previous.open, workspaceKey, docId) },
+    );
+
+  /**
+   * Runs one call for the workspace on screen: its value, or the sentence
+   * that says why not (also the sidebar's notice, unless from a dialog).
+   */
+  const run = async <A>(
+    call: (accountId: string, workspaceId: string) => Promise<DocsAnswer<A>>,
+    { inDialog = false }: DocsActionOptions = {},
+  ): Promise<Answer<A>> => {
+    if (entry === undefined || key === null) {
+      return { ok: false, error: noAnswer };
+    }
+    setNotice(null);
+    let error = noAnswer;
+    try {
+      const answer = await call(entry.accountId, entry.workspace.id);
+      if (answer.status === "done") {
+        return { ok: true, value: answer.value, key };
+      }
+      error = answer.message;
+    } catch (cause) {
+      console.error("A docs call failed", cause);
+    }
+    if (!inDialog) {
+      setNotice(error);
+    }
+    return { ok: false, error };
+  };
+  /** `run` for an action whose value nothing reads: its sentence, or `null` once done. */
+  const act = async <A>(
+    call: (accountId: string, workspaceId: string) => Promise<DocsAnswer<A>>,
+    options?: DocsActionOptions,
+  ): Promise<ActionError> => {
+    const answer = await run(call, options);
+    return answer.ok ? null : answer.error;
+  };
+  const openDocId = key === null ? null : (state.open[key] ?? null);
+
+  return {
+    workspace: docsOf(view, entry),
+    notice: state.key === key ? state.notice : null,
+    openDocId,
+    titleFocus: state.key === key ? state.titleFocus : null,
+    open: (docId) => {
+      if (key !== null) {
+        openIn(key, docId);
+      }
+    },
+    createDoc: async (folderId = null) => {
+      setState((previous) => ({ ...previous, creating: previous.creating + 1 }));
+      const created = await run((accountId, workspaceId) =>
+        window.zeke.createDoc(accountId, workspaceId, folderId === null ? {} : { folderId }),
+      );
+      setState((previous) => {
+        const creating = previous.creating - 1;
+        if (!created.ok) {
+          return { ...previous, creating };
+        }
+        const docId = created.value.id;
+        return {
+          ...previous,
+          creating,
+          open: withOpen(previous.open, created.key, docId),
+          titleFocus: { docId, request: (previous.titleFocus?.request ?? 0) + 1 },
+        };
+      });
+      return created.ok;
+    },
+    creating: state.creating > 0,
+    renameDoc: (docId, title, options) =>
+      act(
+        (accountId, workspaceId) => window.zeke.renameDoc(accountId, workspaceId, docId, title),
+        options,
+      ),
+    moveDoc: async (docId, folderId) =>
+      (await act((accountId, workspaceId) =>
+        window.zeke.moveDoc(accountId, workspaceId, docId, folderId),
+      )) === null,
+    deleteDoc: async (docId, options) => {
+      const deleted = await run(
+        (accountId, workspaceId) => window.zeke.deleteDoc(accountId, workspaceId, docId),
+        options,
+      );
+      if (!deleted.ok) {
+        return deleted.error;
+      }
+      setState((previous) =>
+        previous.open[deleted.key] === docId
+          ? { ...previous, open: withOpen(previous.open, deleted.key, null) }
+          : previous,
+      );
+      return null;
+    },
+    createFolder: (name, options) =>
+      act(
+        (accountId, workspaceId) => window.zeke.createDocFolder(accountId, workspaceId, name),
+        options,
+      ),
+    renameFolder: (folderId, name, options) =>
+      act(
+        (accountId, workspaceId) =>
+          window.zeke.renameDocFolder(accountId, workspaceId, folderId, name),
+        options,
+      ),
+    deleteFolder: (folderId, options) =>
+      act(
+        (accountId, workspaceId) => window.zeke.deleteDocFolder(accountId, workspaceId, folderId),
+        options,
+      ),
+    saveUnsentCopy: async (docId, title) => {
+      const saved = await run((accountId, workspaceId) =>
+        window.zeke.saveUnsentDocCopy(accountId, workspaceId, docId, title),
+      );
+      if (saved.ok) {
+        openIn(saved.key, saved.value.id);
+      }
+      return saved.ok;
+    },
+    discardUnsent: async (docId) =>
+      (await act((accountId, workspaceId) =>
+        window.zeke.discardUnsentDocUpdates(accountId, workspaceId, docId),
+      )) === null,
+    reload: () => {
+      if (entry !== undefined) {
+        window.zeke
+          .refreshDocs(entry.accountId, entry.workspace.id)
+          .catch((error: unknown) => console.error("Could not load the docs again", error));
+      }
+    },
+  };
+}

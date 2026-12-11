@@ -1,38 +1,253 @@
 import type { DocsViewEncoded } from "@zeke/shared";
-import type { DocsZekeApi, DocSessionEvent } from "../src/docsIpc.ts";
+import * as Y from "yjs";
+import type {
+  DocEncoded,
+  DocFolderEncoded,
+  DocOpenAnswer,
+  DocSessionEvent,
+  DocSessionState,
+  DocsZekeApi,
+} from "../src/docsIpc.ts";
 
 /**
- * Docs' part of the fake `window.zeke` (`stubZeke`): no workspace's docs,
- * every action refused with one sentence, and no doc opens. The window has
- * no docs screen yet; `docUpdates` records what it would send, and
- * `pushDocSessionEvent` reaches its listeners.
+ * Docs' part of the fake `window.zeke` (`stubZeke`): a small in-memory
+ * server over `docs` (none by default). Each action records itself in
+ * `docCalls`, changes the list as the main process would, and pushes the
+ * new view to the window. `openDoc` opens a session (`s-1`, `s-2`, …)
+ * with an empty doc and the state `openState` builds (the listed role,
+ * live and synced, by default), or answers `openDocAnswer`; `docUpdates`
+ * records what the window sends, `closedSessions` what it closes, and
+ * `pushDocSessionEvent` reaches its listeners as main would.
  */
-export function fakeDocsApi() {
-  const view: DocsViewEncoded = { _tag: "DocsView", workspace: null };
-  const refused = { status: "error", message: "Not in this test." } as const;
-  const docUpdates: Array<{ readonly sessionId: string; readonly update: Uint8Array }> = [];
+
+export type DocsCall = Exclude<keyof DocsZekeApi, "docs" | "onDocsChanged" | "onDocSessionEvent">;
+
+export interface DocsCallRecord {
+  readonly name: DocsCall;
+  readonly args: ReadonlyArray<unknown>;
+}
+
+export interface FakeDocsOptions {
+  readonly docs?: DocsViewEncoded;
+  /** The state a doc opens with; by default its listed role, live and synced. */
+  readonly openState?: (base: DocSessionState) => DocSessionState;
+  /** What `openDoc` answers instead of opening. */
+  readonly openDocAnswer?: DocOpenAnswer;
+}
+
+export const emptyDocs: DocsViewEncoded = { _tag: "DocsView", workspace: null };
+
+const at = "2026-12-11T10:00:00.000Z";
+
+/** A doc as the list has it: the person's own Private one unless `extra` says otherwise. */
+export const fakeDoc = (
+  id: string,
+  title: string,
+  extra: Partial<DocEncoded> = {},
+): DocEncoded => ({
+  _tag: "Doc",
+  id,
+  title,
+  ownerId: "u-ada",
+  isOwner: true,
+  isShared: false,
+  role: "edit",
+  folderId: null,
+  sharedChannelIds: [],
+  formatVersion: 1,
+  createdAt: at,
+  updatedAt: at,
+  editedAt: at,
+  ...extra,
+});
+
+export const fakeFolder = (id: string, name: string): DocFolderEncoded => ({
+  _tag: "DocFolder",
+  id,
+  name,
+  createdAt: at,
+  updatedAt: at,
+});
+
+/** The docs view of one workspace. */
+export const docsView = (
+  accountId: string,
+  workspaceId: string,
+  docs: ReadonlyArray<DocEncoded>,
+  folders: ReadonlyArray<DocFolderEncoded> = [],
+  unsentDocIds: ReadonlyArray<string> = [],
+): DocsViewEncoded => ({
+  _tag: "DocsView",
+  workspace: {
+    accountId,
+    workspaceId,
+    docs,
+    folders,
+    status: "loaded",
+    fromCache: false,
+    reloading: false,
+    error: null,
+    unsentDocIds,
+  },
+});
+
+export function fakeDocsApi(options: FakeDocsOptions = {}) {
+  let view = options.docs ?? emptyDocs;
+  const listeners = new Set<(view: DocsViewEncoded) => void>();
   const sessionListeners = new Set<(event: DocSessionEvent) => void>();
+  const docCalls: Array<DocsCallRecord> = [];
+  const docUpdates: Array<{ readonly sessionId: string; readonly update: Uint8Array }> = [];
+  const closedSessions: Array<string> = [];
+  let created = 0;
+  let sessions = 0;
+  const refused = { status: "error", message: "Not in this test." } as const;
+
+  const pushDocs = (next: DocsViewEncoded) => {
+    view = next;
+    for (const listener of listeners) listener(next);
+  };
+  const change = (
+    edit: (
+      docs: ReadonlyArray<DocEncoded>,
+      folders: ReadonlyArray<DocFolderEncoded>,
+    ) => {
+      docs?: ReadonlyArray<DocEncoded>;
+      folders?: ReadonlyArray<DocFolderEncoded>;
+    },
+  ) => {
+    const workspace = view.workspace;
+    if (workspace === null) return;
+    const next = edit(workspace.docs, workspace.folders);
+    pushDocs({
+      ...view,
+      workspace: {
+        ...workspace,
+        docs: next.docs ?? workspace.docs,
+        folders: next.folders ?? workspace.folders,
+      },
+    });
+  };
+  const findDoc = (docId: string) => view.workspace?.docs.find((doc) => doc.id === docId);
+  const record = (name: DocsCall, args: ReadonlyArray<unknown>) => docCalls.push({ name, args });
+
   const api: DocsZekeApi = {
     docs: () => Promise.resolve(view),
-    refreshDocs: () => Promise.resolve(view),
-    createDoc: () => Promise.resolve(refused),
-    renameDoc: () => Promise.resolve(refused),
-    moveDoc: () => Promise.resolve(refused),
-    deleteDoc: () => Promise.resolve(refused),
-    createDocFolder: () => Promise.resolve(refused),
-    renameDocFolder: () => Promise.resolve(refused),
-    deleteDocFolder: () => Promise.resolve(refused),
+    refreshDocs: (...args) => {
+      record("refreshDocs", args);
+      return Promise.resolve(view);
+    },
+    createDoc: (...args) => {
+      record("createDoc", args);
+      created += 1;
+      const doc = fakeDoc(`d-new-${created}`, args[2].title ?? "", {
+        folderId: args[2].folderId ?? null,
+      });
+      change((docs) => ({ docs: [doc, ...docs] }));
+      return Promise.resolve({ status: "done", value: doc });
+    },
+    renameDoc: (...args) => {
+      record("renameDoc", args);
+      const [, , docId, title] = args;
+      change((docs) => ({ docs: docs.map((doc) => (doc.id === docId ? { ...doc, title } : doc)) }));
+      const doc = findDoc(docId);
+      return Promise.resolve(doc === undefined ? refused : { status: "done", value: doc });
+    },
+    moveDoc: (...args) => {
+      record("moveDoc", args);
+      const [, , docId, folderId] = args;
+      change((docs) => ({
+        docs: docs.map((doc) => (doc.id === docId ? { ...doc, folderId } : doc)),
+      }));
+      const doc = findDoc(docId);
+      return Promise.resolve(doc === undefined ? refused : { status: "done", value: doc });
+    },
+    deleteDoc: (...args) => {
+      record("deleteDoc", args);
+      change((docs) => ({ docs: docs.filter((doc) => doc.id !== args[2]) }));
+      return Promise.resolve({ status: "done", value: null });
+    },
+    createDocFolder: (...args) => {
+      record("createDocFolder", args);
+      created += 1;
+      const folder = fakeFolder(`f-new-${created}`, args[2]);
+      change((_docs, folders) => ({ folders: [...folders, folder] }));
+      return Promise.resolve({ status: "done", value: folder });
+    },
+    renameDocFolder: (...args) => {
+      record("renameDocFolder", args);
+      const [, , folderId, name] = args;
+      change((_docs, folders) => ({
+        folders: folders.map((folder) => (folder.id === folderId ? { ...folder, name } : folder)),
+      }));
+      return Promise.resolve({ status: "done", value: fakeFolder(folderId, name) });
+    },
+    deleteDocFolder: (...args) => {
+      record("deleteDocFolder", args);
+      const folderId = args[2];
+      change((docs, folders) => ({
+        docs: docs.map((doc) => (doc.folderId === folderId ? { ...doc, folderId: null } : doc)),
+        folders: folders.filter((folder) => folder.id !== folderId),
+      }));
+      return Promise.resolve({ status: "done", value: null });
+    },
     getDocDetails: () => Promise.resolve(refused),
     shareDoc: () => Promise.resolve(refused),
     unshareDoc: () => Promise.resolve(refused),
-    openDoc: () => Promise.resolve(refused),
-    closeDoc: () => Promise.resolve(),
+    openDoc: (...args) => {
+      record("openDoc", args);
+      if (options.openDocAnswer !== undefined) {
+        return Promise.resolve(options.openDocAnswer);
+      }
+      const [accountId, workspaceId, docId] = args;
+      sessions += 1;
+      const role = findDoc(docId)?.role ?? "edit";
+      const base: DocSessionState = {
+        sessionId: `s-${sessions}`,
+        accountId,
+        workspaceId,
+        docId,
+        status: "live",
+        role,
+        canEdit: role === "edit",
+        unsupportedFormat: false,
+        synced: true,
+        unsentCount: 0,
+        unsentConflict: null,
+        hasUnsentRescue: false,
+        problem: null,
+      };
+      const state = options.openState?.(base) ?? base;
+      return Promise.resolve({
+        status: "opened",
+        sessionId: state.sessionId,
+        snapshot: Y.encodeStateAsUpdate(new Y.Doc()),
+        state,
+      });
+    },
+    closeDoc: (sessionId) => {
+      closedSessions.push(sessionId);
+      return Promise.resolve();
+    },
     sendDocUpdate: (sessionId, update) => {
       docUpdates.push({ sessionId, update });
     },
-    saveUnsentDocCopy: () => Promise.resolve(refused),
-    discardUnsentDocUpdates: () => Promise.resolve(refused),
-    onDocsChanged: () => () => {},
+    saveUnsentDocCopy: (...args) => {
+      record("saveUnsentDocCopy", args);
+      created += 1;
+      const doc = fakeDoc(`d-copy-${created}`, `${args[3]} (copy)`);
+      change((docs) => ({ docs: [doc, ...docs] }));
+      return Promise.resolve({ status: "done", value: doc });
+    },
+    discardUnsentDocUpdates: (...args) => {
+      record("discardUnsentDocUpdates", args);
+      return Promise.resolve({ status: "done", value: null });
+    },
+    onDocsChanged: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     onDocSessionEvent: (listener) => {
       sessionListeners.add(listener);
       return () => {
@@ -45,5 +260,5 @@ export function fakeDocsApi() {
       listener(event);
     }
   };
-  return { api, docUpdates, pushDocSessionEvent };
+  return { api, docCalls, docUpdates, closedSessions, pushDocs, pushDocSessionEvent };
 }

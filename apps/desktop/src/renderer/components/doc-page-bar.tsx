@@ -1,0 +1,126 @@
+import { ChevronRightIcon, EyeIcon, LockIcon, MessageSquareIcon, UsersIcon } from "lucide-react";
+import { useState } from "react";
+import type { DocEncoded, DocSessionState } from "../../docsIpc.ts";
+import { docTitleOf, isPrivateDoc } from "../lib/docsSidebar.ts";
+import type { DocsController } from "../lib/useDocs.ts";
+import { docCapabilitiesOf, isEnded } from "../lib/docCapabilities.ts";
+import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.ts";
+import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
+import { DocMenuItems, hasDocActions, RowMenu } from "./docs-sidebar-rows.tsx";
+
+/**
+ * The bar over an open doc, 44 high, from the board "A4 · Opened by
+ * someone who can only view": where the doc is (Private or Shared, then
+ * its title), and at the right a quiet sync word only while it matters,
+ * "You can view" (or "You can comment") for who may not edit, and the
+ * doc's ⋯ (Rename, Move to folder, Delete, as the person may).
+ */
+export function DocPageBar({
+  entry,
+  doc,
+  docs,
+  store,
+  onRename,
+}: {
+  entry: AccountWorkspace;
+  /** The doc as the list has it; `undefined` until the list does. */
+  doc: DocEncoded | undefined;
+  docs: DocsController;
+  store: DocSessionStore;
+  /** Rename: puts the caret in the title. */
+  onRename: () => void;
+}) {
+  const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
+  const isPrivate = doc === undefined || isPrivateDoc(doc);
+  const SectionIcon = isPrivate ? LockIcon : UsersIcon;
+  const role = entry.workspace.role;
+  const capabilitiesOf = (state: DocSessionState | null) => docCapabilitiesOf(state, doc?.role);
+  const titleEditable = useDocSessionValue(
+    store,
+    (snapshot) => capabilitiesOf(snapshot.state).titleEditable,
+  );
+  const roleChip = useDocSessionValue(store, (snapshot) => capabilitiesOf(snapshot.state).roleChip);
+  return (
+    <header className="flex h-11 shrink-0 items-center justify-between gap-4 px-4">
+      <nav aria-label="Where this doc is" className="flex min-w-0 items-center gap-1.5">
+        <SectionIcon
+          aria-hidden="true"
+          className="size-[15px] shrink-0 text-muted-foreground"
+          strokeWidth={2}
+        />
+        <span className="shrink-0 text-sm/5 text-muted-foreground">
+          {isPrivate ? "Private" : "Shared"}
+        </span>
+        <ChevronRightIcon
+          aria-hidden="true"
+          strokeWidth={2.4}
+          className="size-3 shrink-0 text-muted-foreground/50"
+        />
+        <span aria-current="page" className="truncate text-sm/5 font-semibold text-foreground">
+          {docTitleOf(doc?.title ?? "")}
+        </span>
+      </nav>
+      <div className="flex shrink-0 items-center gap-3">
+        <SyncWord store={store} />
+        <RoleChip chip={roleChip} />
+        {doc !== undefined && hasDocActions(doc, role, titleEditable) ? (
+          <RowMenu label="Doc options" className="size-7 text-muted-foreground [&_svg]:size-4">
+            {(then) => (
+              <DocMenuItems
+                doc={doc}
+                folders={docs.workspace?.folders ?? []}
+                workspaceRole={role}
+                docs={docs}
+                then={then}
+                ask={setDialog}
+                onRename={titleEditable ? onRename : null}
+              />
+            )}
+          </RowMenu>
+        ) : null}
+      </div>
+      <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />
+    </header>
+  );
+}
+
+/**
+ * The quiet word about syncing, only while there is something to say:
+ * offline, or edits on their way. Nothing at all while the doc is synced.
+ */
+export function syncWordOf(state: DocSessionState | null): string | null {
+  if (state === null || isEnded(state)) {
+    return null;
+  }
+  if (state.unsentConflict !== null) {
+    return "Sync paused";
+  }
+  if (state.status === "offline") {
+    return "Offline";
+  }
+  return state.unsentCount > 0 && state.status === "live" ? "Saving…" : null;
+}
+
+function SyncWord({ store }: { store: DocSessionStore }) {
+  const word = useDocSessionValue(store, (snapshot) => syncWordOf(snapshot.state));
+  return (
+    <p role="status" className="text-[13px]/5 text-muted-foreground empty:hidden">
+      {word}
+    </p>
+  );
+}
+
+/** "You can view" or "You can comment", for who may not edit. */
+function RoleChip({ chip }: { chip: "view" | "comment" | null }) {
+  if (chip === null) {
+    return null;
+  }
+  const Icon = chip === "view" ? EyeIcon : MessageSquareIcon;
+  return (
+    <p className="flex h-7 items-center gap-1.5 rounded-[7px] bg-muted px-2.5 text-[13px]/5 font-medium text-foreground">
+      <Icon aria-hidden="true" className="size-[15px] shrink-0 text-muted-foreground" />
+      {chip === "view" ? "You can view" : "You can comment"}
+    </p>
+  );
+}
