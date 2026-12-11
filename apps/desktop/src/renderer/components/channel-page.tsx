@@ -196,8 +196,11 @@ export function ChannelPage({
   docsTab?: ConversationDocsTab | undefined;
   /** Whether a new doc is on its way: the notes' New doc waits for it. */
   creatingDoc?: boolean;
-  /** Creates a Private doc and opens it in Docs, from the notes' Docs tab. */
-  onNewDoc?: (() => void) | undefined;
+  /**
+   * Creates a Private doc and opens it in Docs, from the notes' Docs tab:
+   * why not, or `null` once done.
+   */
+  onNewDoc?: (() => Promise<string | null>) | undefined;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const focusHeading = () => heading.current;
@@ -661,7 +664,7 @@ export function ChannelPage({
                 docs={tabbedDocs}
                 notices={notices}
                 creating={creatingDoc}
-                onNewDoc={() => onNewDoc?.()}
+                onNewDoc={() => onNewDoc?.() ?? Promise.resolve(null)}
               />
             ) : (
               listColumn(undefined)

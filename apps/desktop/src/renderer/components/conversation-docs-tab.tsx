@@ -14,6 +14,7 @@ import { useNow } from "../lib/useNow.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { OpenDocContext } from "./doc-message-card.tsx";
+import { Notice } from "./notice.tsx";
 import { RoleSelect } from "./doc-share-menu.tsx";
 import { Button } from "./ui/button.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
@@ -83,15 +84,27 @@ export function ConversationDocsPanel({
   notices: ReactNode;
   /** Whether a new doc is on its way: New doc waits for it. */
   creating: boolean;
-  /** Creates a Private doc and opens it in Docs. */
-  onNewDoc: () => void;
+  /** Creates a Private doc and opens it in Docs: why not, or `null` once done. */
+  onNewDoc: () => Promise<string | null>;
 }) {
   const now = useNow(60_000);
+  // Kept here, not in the Docs sidebar's notice: Notes shows the main sidebar.
+  const [createError, setCreateError] = useState<string | null>(null);
+  const createDoc = async () => {
+    setCreateError(null);
+    setCreateError(await onNewDoc());
+  };
   const newDoc = (
-    <HeaderButton onClick={onNewDoc} disabled={creating}>
+    <HeaderButton onClick={() => void createDoc()} disabled={creating}>
       New doc
     </HeaderButton>
   );
+  const createNotice =
+    createError === null ? null : (
+      <div className="pb-3 text-[13px]/4">
+        <Notice text={createError} />
+      </div>
+    );
   return (
     <section
       id={id}
@@ -100,6 +113,7 @@ export function ConversationDocsPanel({
       className="flex min-w-0 flex-1 flex-col overflow-y-auto px-6 pt-5 pb-2.5"
     >
       <div className="flex flex-col gap-2 pb-3 empty:hidden">{notices}</div>
+      {createNotice}
       {docs.kind === "notes" && docs.count === 0 ? (
         <div className="flex flex-col items-start gap-3">
           <p className="text-[12.5px]/[18px] text-muted-foreground">No docs yet.</p>

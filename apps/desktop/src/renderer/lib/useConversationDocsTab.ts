@@ -1,3 +1,4 @@
+import type { RevealMessageView } from "@zeke/shared";
 import { useMemo, useState } from "react";
 import { type ConversationDocs, conversationDocsOf, docsTabPlaceOf } from "./conversationDocs.ts";
 import type { ChannelEntry } from "./useChannels.ts";
@@ -17,7 +18,10 @@ export interface ConversationDocsTab {
 /**
  * The Messages and Docs tabs of the channel or conversation on screen. The
  * pick is kept for one place only: another channel starts on Messages, and
- * a place whose last shared doc goes back to Messages with its tab.
+ * a place whose last shared doc goes back to Messages with its tab, and a
+ * new ask to bring a message of the main list into view (`reveal`: a
+ * notification, an Inbox item, a search result) shows Messages, where that
+ * message is. A reply's reveal shows in the thread panel, beside Docs.
  * `MainArea` keeps it, so a page that shows Docs is not marked read and
  * offers no find.
  */
@@ -25,6 +29,7 @@ export function useConversationDocsTab(
   entry: AccountWorkspace | undefined,
   channel: ChannelEntry | undefined,
   workspaceDocs: WorkspaceDocs | undefined,
+  reveal: RevealMessageView | undefined,
 ): ConversationDocsTab {
   const key =
     entry === undefined || channel === undefined
@@ -37,6 +42,18 @@ export function useConversationDocsTab(
   // Another place: Messages again, React's way to follow a value without an effect.
   if (picked.key !== key) {
     setPicked({ key, tab: "messages" });
+  }
+  // Each ask has its own id, so the same message asked for twice shows Messages twice.
+  const mainListReveal =
+    reveal === undefined || reveal.messageId === null || reveal.threadParentId !== undefined
+      ? undefined
+      : reveal.id;
+  const [seenReveal, setSeenReveal] = useState(mainListReveal);
+  if (seenReveal !== mainListReveal) {
+    setSeenReveal(mainListReveal);
+    if (mainListReveal !== undefined) {
+      setPicked({ key, tab: "messages" });
+    }
   }
   const viewerId = entry?.accountId;
   const docs = useMemo(

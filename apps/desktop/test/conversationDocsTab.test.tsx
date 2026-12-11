@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import type { ChannelsViewEncoded } from "@zeke/shared";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import type { ChannelsViewEncoded, MessagesViewEncoded, RevealMessageView } from "@zeke/shared";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
@@ -15,6 +15,7 @@ import {
 import {
   channelsView,
   engineDocs,
+  engineId,
   general,
   installEditorShims,
   launch,
@@ -22,7 +23,7 @@ import {
   workspacesAs,
 } from "./docsFixtures.tsx";
 import { fakeDoc } from "./fakeDocs.ts";
-import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
+import { adaAccount, emptyMessages, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
 installDialogShims();
 installEditorShims();
@@ -249,6 +250,120 @@ describe("the Docs tab on a channel's page", () => {
   });
 });
 
+type MessageEncoded = NonNullable<MessagesViewEncoded["channel"]>["messages"][number];
+
+const launchMessage = (sequence: number): MessageEncoded => ({
+  id: `m-${sequence}`,
+  sequence,
+  position: sequence,
+  author: { userId: priya.userId, name: priya.name },
+  isOwn: false,
+  text: `Launch note ${sequence}`,
+  sentAt: day(sequence),
+  event: null,
+  thread: null,
+  reply: null,
+  mentions: null,
+  mentionsReader: false,
+  editedAt: null,
+  change: 0,
+  canEdit: false,
+  deleted: false,
+  reactions: [],
+});
+
+/** #launch's messages, loaded, with a message to bring into view or none. */
+const launchMessages = (reveal?: RevealMessageView): MessagesViewEncoded => ({
+  ...emptyMessages,
+  channel: {
+    accountId: adaAccount.id,
+    workspaceId: engineId,
+    channelId: launch.id,
+    status: "loaded",
+    messages: [1, 2, 3].map(launchMessage),
+    hasOlder: false,
+    olderStatus: "idle",
+    unsent: [],
+    unsentReplies: [],
+    thread: null,
+    sendQueueStatus: "idle",
+    queueFull: null,
+    savedOnComputer: true,
+    edits: [],
+    deletes: [],
+    editAvailability: "available",
+    moderates: false,
+    reactionFailures: [],
+    ...(reveal === undefined ? {} : { reveal }),
+  },
+  notice: null,
+});
+
+describe("a message brought into view from the Docs tab", () => {
+  it("shows Messages for each new ask, and Docs can be picked again after", async () => {
+    // jsdom lays nothing out: the list counts as drawn once it has a height.
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    const scrolledTo: Array<string | undefined> = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+      scrolledTo.push(this instanceof HTMLElement ? this.dataset["messageId"] : undefined);
+    });
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: showChannel([general, launch], launch.id),
+      docs: engineDocs(all),
+      messages: launchMessages(),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const docsTab = await screen.findByRole("tab", { name: "Docs (3)" });
+    const messagesTab = screen.getByRole("tab", { name: "Messages" });
+    const handled = () =>
+      zeke.messageCalls
+        .filter((call) => call.name === "revealHandled")
+        .map((call) => call.arguments.at(-1));
+
+    // A search result, an Inbox item or a notification in #launch itself.
+    await user.click(docsTab);
+    expect(screen.getByRole("tabpanel", { name: "Docs" })).toBeTruthy();
+    act(() => zeke.pushMessages(launchMessages({ messageId: "m-2", id: 1 })));
+    await waitFor(() => expect(messagesTab.getAttribute("aria-selected")).toBe("true"));
+    expect(screen.queryByRole("tabpanel", { name: "Docs" })).toBeNull();
+    expect(await screen.findByText("Launch note 2")).toBeTruthy();
+    await waitFor(() => expect(scrolledTo).toEqual(["m-2"]));
+    await waitFor(() => expect(handled()).toEqual([1]));
+
+    // Docs again stays on Docs: the ask that was done does not pull it back.
+    await user.click(docsTab);
+    expect(docsTab.getAttribute("aria-selected")).toBe("true");
+    act(() => zeke.pushMessages(launchMessages()));
+    expect(docsTab.getAttribute("aria-selected")).toBe("true");
+
+    // The same message asked for again is a new ask: Messages again.
+    act(() => zeke.pushMessages(launchMessages({ messageId: "m-2", id: 2 })));
+    await waitFor(() => expect(messagesTab.getAttribute("aria-selected")).toBe("true"));
+    await waitFor(() => expect(handled()).toEqual([1, 2]));
+  });
+
+  it("keeps Docs for a reply's ask, which shows in the thread panel", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: showChannel([general, launch], launch.id),
+      docs: engineDocs(all),
+      messages: launchMessages(),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const docsTab = await screen.findByRole("tab", { name: "Docs (3)" });
+    await user.click(docsTab);
+    act(() =>
+      zeke.pushMessages(launchMessages({ messageId: "r-1", threadParentId: "m-1", id: 3 })),
+    );
+    expect(docsTab.getAttribute("aria-selected")).toBe("true");
+  });
+});
+
 describe("the notes' Docs tab", () => {
   it("lists every doc Ada made, Private then Shared, and offers New doc", async () => {
     const zeke = stubZeke({
@@ -275,6 +390,43 @@ describe("the notes' Docs tab", () => {
     ]);
     await user.click(within(panel).getByRole("button", { name: "New doc" }));
     await waitFor(() => expect(zeke.docCalls.some((call) => call.name === "createDoc")).toBe(true));
+  });
+
+  it("says why New doc failed, and clears it on the next try", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: showChannel([general, notes], notes.id),
+      docs: engineDocs(all),
+    });
+    const failing = vi
+      .spyOn(window.zeke, "createDoc")
+      .mockResolvedValue({ status: "error", message: "Zeke could not reach the server." });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("tab", { name: "Docs (3)" }));
+    const panel = screen.getByRole("tabpanel", { name: "Docs" });
+    await user.click(within(panel).getByRole("button", { name: "New doc" }));
+    expect((await within(panel).findByRole("alert")).textContent).toBe(
+      "Zeke could not reach the server.",
+    );
+    // Still the notes' Docs tab, not Docs.
+    expect(screen.getByRole("tab", { name: "Docs (3)" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+
+    // Back to Messages and Docs again: the line went with the tab.
+    await user.click(screen.getByRole("tab", { name: "Messages" }));
+    await user.click(screen.getByRole("tab", { name: "Docs (3)" }));
+    expect(within(screen.getByRole("tabpanel", { name: "Docs" })).queryByRole("alert")).toBeNull();
+
+    // A try that works clears the line and opens the new doc in Docs.
+    await user.click(screen.getByRole("button", { name: "New doc" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    failing.mockRestore();
+    await user.click(screen.getByRole("button", { name: "New doc" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("tabpanel", { name: "Docs" })).toBeNull());
   });
 
   it("shows a calm line when Ada has made no doc", async () => {

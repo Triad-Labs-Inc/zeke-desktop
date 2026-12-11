@@ -8,7 +8,7 @@ import type { SlackController } from "../lib/useSlack.ts";
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
 import { type ChannelsController, channelsOf, selectedChannelOf } from "../lib/useChannels.ts";
 import { type MembersPageController, membersOf } from "../lib/useMembers.ts";
-import type { MessagesController } from "../lib/useMessages.ts";
+import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { useNotificationTarget } from "../lib/useNotificationTarget.ts";
@@ -111,10 +111,16 @@ export function MainArea({
         { channelId: shownChannel.channelId, parentMessageId: openThread.parentMessageId },
         pages.pickedThread,
       ));
+  const tabbedChannel = showsWorkspace
+    ? selectedChannelOf(channelsOf(channels, selected))
+    : undefined;
   const docsTab = useConversationDocsTab(
     showsWorkspace ? selected : undefined,
-    showsWorkspace ? selectedChannelOf(channelsOf(channels, selected)) : undefined,
+    tabbedChannel,
     docs.workspace,
+    selected === undefined || tabbedChannel === undefined
+      ? undefined
+      : messagesOf(messages, selected, tabbedChannel)?.reveal,
   );
   // The Docs tab is not the messages: the channel is not marked read under it.
   const messagesShown = docsTab.tab === "messages";
@@ -158,12 +164,13 @@ export function MainArea({
           canFind={view.kind === "channel" && !coveredBySettings && messagesShown}
           docsTab={view.kind === "channel" ? docsTab : undefined}
           creatingDoc={docs.creating}
-          onNewDoc={() => {
-            void docs.createDoc().then((created) => {
-              if (created) {
-                pages.go("docs");
-              }
-            });
+          onNewDoc={async () => {
+            // The notes' Docs tab says why not: Notes has no Docs sidebar for the notice.
+            const error = await docs.createDoc(null, { showsOwnError: true });
+            if (error === null) {
+              pages.go("docs");
+            }
+            return error;
           }}
         />
       </OpenDocContext>

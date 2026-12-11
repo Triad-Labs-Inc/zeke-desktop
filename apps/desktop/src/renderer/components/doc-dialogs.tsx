@@ -135,7 +135,7 @@ function NameDialog({
     setPending(true);
     setFailure(null);
     const name = value.trim();
-    const options = { inDialog: true };
+    const options = { showsOwnError: true };
     const error =
       request.kind === "new-folder"
         ? await docs.createFolder(name, options)
@@ -246,7 +246,7 @@ function DeleteDialog({
                 return;
               }
               setFailure(null);
-              const options = { inDialog: true };
+              const options = { showsOwnError: true };
               const error =
                 target.kind === "delete-folder"
                   ? await docs.deleteFolder(target.folderId, options)
