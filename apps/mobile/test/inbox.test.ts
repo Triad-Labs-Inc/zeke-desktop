@@ -368,6 +368,7 @@ describe("inbox controller", () => {
       channelId: general,
       messageId: uuidOf(1, 4),
       includeDocs: true,
+      includePublicDocLinks: true,
     });
     // The newer answer first, then the older one with the count before the second read.
     readSecond?.answer(200, {

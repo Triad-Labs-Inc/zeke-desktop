@@ -406,6 +406,9 @@ export const apiPaths = {
     if (options.includeDocs === true) {
       query.set("includeDocs", "1");
     }
+    if (options.includePublicDocLinks === true) {
+      query.set("includePublicDocLinks", "1");
+    }
     const text = query.toString();
     const path = `${workspacePath(workspaceId)}/inbox`;
     return text === "" ? path : `${path}?${text}`;
@@ -413,9 +416,20 @@ export const apiPaths = {
   /** `workspaceInboxReadPath` in `Inbox.ts`. */
   inboxRead: (workspaceId: string) => `${workspacePath(workspaceId)}/inbox/read`,
   /** `workspaceInboxMarkAllReadPath` in `Inbox.ts`. */
-  inboxMarkAllRead: (workspaceId: string, options: { readonly includeDocs?: boolean } = {}) => {
+  inboxMarkAllRead: (
+    workspaceId: string,
+    options: { readonly includeDocs?: boolean; readonly includePublicDocLinks?: boolean } = {},
+  ) => {
+    const query = new URLSearchParams();
+    if (options.includeDocs === true) {
+      query.set("includeDocs", "1");
+    }
+    if (options.includePublicDocLinks === true) {
+      query.set("includePublicDocLinks", "1");
+    }
+    const text = query.toString();
     const path = `${workspacePath(workspaceId)}/inbox/mark-all-read`;
-    return options.includeDocs === true ? `${path}?includeDocs=1` : path;
+    return text === "" ? path : `${path}?${text}`;
   },
   /** `channelNotifyPath` in `NotificationSettings.ts`. */
   channelNotify: (workspaceId: string, channelId: string) =>
@@ -527,6 +541,8 @@ export interface InboxQuery {
   readonly unreadsOnly?: boolean;
   /** Doc comment items in the page and its unread count; `listInbox` always asks. */
   readonly includeDocs?: boolean;
+  /** Doc public link items in the page and its unread count; `listInbox` always asks. */
+  readonly includePublicDocLinks?: boolean;
   readonly before?: InboxCursor;
 }
 
@@ -1802,8 +1818,12 @@ export const createApiClient = (options: ApiClientOptions) => {
       call(
         {
           method: "GET",
-          // This build reads doc comment items, so it asks for them.
-          path: apiPaths.inbox(workspaceId, { ...query, includeDocs: true }),
+          // This build reads doc comment and doc public link items, so it asks for them.
+          path: apiPaths.inbox(workspaceId, {
+            ...query,
+            includeDocs: true,
+            includePublicDocLinks: true,
+          }),
           token,
         },
         workspaceItemRefusals,
@@ -1823,9 +1843,14 @@ export const createApiClient = (options: ApiClientOptions) => {
           token,
           body: JSON.stringify(
             item.kind === "doc_comment"
-              ? { kind: item.kind, docId: item.docId, commentId: item.commentId }
+              ? {
+                  kind: item.kind,
+                  docId: item.docId,
+                  commentId: item.commentId,
+                  includePublicDocLinks: true,
+                }
               : item.kind === "doc_public_link"
-                ? { kind: item.kind, docId: item.docId }
+                ? { kind: item.kind, docId: item.docId, includeDocs: true }
                 : {
                     kind: item.kind,
                     channelId: item.channelId,
@@ -1834,6 +1859,7 @@ export const createApiClient = (options: ApiClientOptions) => {
                       ? {}
                       : { lastReplySequence: item.lastReplySequence }),
                     includeDocs: true,
+                    includePublicDocLinks: true,
                   },
           ),
         },
@@ -1849,7 +1875,10 @@ export const createApiClient = (options: ApiClientOptions) => {
       call(
         {
           method: "POST",
-          path: apiPaths.inboxMarkAllRead(workspaceId, { includeDocs: true }),
+          path: apiPaths.inboxMarkAllRead(workspaceId, {
+            includeDocs: true,
+            includePublicDocLinks: true,
+          }),
           token,
         },
         workspaceItemRefusals,

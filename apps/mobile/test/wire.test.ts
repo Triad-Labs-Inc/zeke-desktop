@@ -1430,14 +1430,22 @@ describe("inbox, notification settings and push device wire contracts", () => {
       { unreadsOnly: false, before },
       { includeDocs: true },
       { filter: "mentions", unreadsOnly: true, includeDocs: true, before },
+      { includeDocs: true, includePublicDocLinks: true },
+      { includePublicDocLinks: true },
     ] as const) {
       expect(apiPaths.inbox(workspaceId, options)).toBe(workspaceInboxPath(workspaceId, options));
     }
     expect(apiPaths.inboxRead(workspaceId)).toBe(workspaceInboxReadPath(workspaceId));
     expect(apiPaths.inboxMarkAllRead(workspaceId)).toBe(workspaceInboxMarkAllReadPath(workspaceId));
-    expect(apiPaths.inboxMarkAllRead(workspaceId, { includeDocs: true })).toBe(
-      workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true }),
-    );
+    for (const options of [
+      { includeDocs: true },
+      { includePublicDocLinks: true },
+      { includeDocs: true, includePublicDocLinks: true },
+    ] as const) {
+      expect(apiPaths.inboxMarkAllRead(workspaceId, options)).toBe(
+        workspaceInboxMarkAllReadPath(workspaceId, options),
+      );
+    }
     expect(apiPaths.channelNotify(workspaceId, channelId)).toBe(
       channelNotifyPath(workspaceId, channelId),
     );
@@ -1495,21 +1503,33 @@ describe("inbox, notification settings and push device wire contracts", () => {
         accepted: true,
       });
     }
-    // This app shows doc comments, so the unread count answered counts them.
-    expect(bodies[0]).toEqual({ kind: "mention", channelId, messageId, includeDocs: true });
+    // This app shows doc comments and doc public links, so the unread count answered counts them.
+    expect(bodies[0]).toEqual({
+      kind: "mention",
+      channelId,
+      messageId,
+      includeDocs: true,
+      includePublicDocLinks: true,
+    });
     expect(bodies[1]).toEqual({
       kind: "thread",
       channelId,
       messageId: parentMessageId,
       lastReplySequence: 7,
       includeDocs: true,
+      includePublicDocLinks: true,
     });
-    expect(bodies[2]).toEqual({ kind: "doc_comment", docId, commentId });
-    expect(bodies[3]).toEqual({ kind: "doc_public_link", docId });
+    expect(bodies[2]).toEqual({
+      kind: "doc_comment",
+      docId,
+      commentId,
+      includePublicDocLinks: true,
+    });
+    expect(bodies[3]).toEqual({ kind: "doc_public_link", docId, includeDocs: true });
     expect(bodies[5]).toMatchObject({ futureField: 1, pausedUntil: null });
   });
 
-  it("asks for doc comment items, and counts them when marking read", async () => {
+  it("asks for doc comment and doc public link items, and counts them when marking read", async () => {
     const { fetch, requests } = fakeFetch((request) =>
       request.method === "GET"
         ? json(200, inboxPage)
@@ -1528,8 +1548,8 @@ describe("inbox, notification settings and push device wire contracts", () => {
     await api.listInbox("t", workspaceId, { filter: "mentions" });
     await api.markAllInboxRead("t", workspaceId);
     expect(requests.map((request) => request.url)).toEqual([
-      `https://work.zeke.so${workspaceInboxPath(workspaceId, { filter: "mentions", includeDocs: true })}`,
-      `https://work.zeke.so${workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true })}`,
+      `https://work.zeke.so${workspaceInboxPath(workspaceId, { filter: "mentions", includeDocs: true, includePublicDocLinks: true })}`,
+      `https://work.zeke.so${workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true, includePublicDocLinks: true })}`,
     ]);
   });
 

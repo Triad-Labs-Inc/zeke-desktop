@@ -315,20 +315,31 @@ export const inboxBranches = (which: Branches, filters: BranchFilters) => {
 };
 
 /**
- * How many items of the whole Inbox are unread, up to `unreadCountCap`:
- * each branch stops at the cap, and the count at the cap too. Doc comments
- * and doc public links count only with `includeDocs`, so a client that
- * cannot show them is never left with an unread count it cannot clear.
+ * Which doc items a client can show. Each kind of item came to the Inbox
+ * after builds that decode it strictly, so each is asked for on its own:
+ * doc comments with `includeDocs`, doc public links with
+ * `includePublicDocLinks`.
  */
-export const unreadCountOf = (member: WorkspaceMember, includeDocs: boolean) => sql`(
+export interface InboxDocKinds {
+  readonly includeDocs: boolean;
+  readonly includePublicDocLinks: boolean;
+}
+
+/**
+ * How many items of the whole Inbox are unread, up to `unreadCountCap`:
+ * each branch stops at the cap, and the count at the cap too. Doc items
+ * count only when `kinds` asks for them, so a client that cannot show
+ * them is never left with an unread count it cannot clear.
+ */
+export const unreadCountOf = (member: WorkspaceMember, kinds: InboxDocKinds) => sql`(
   select count(*) from (
     select 1 from (${inboxBranches(
       {
         mentions: true,
         threads: true,
         reactions: true,
-        docComments: includeDocs ? "all" : false,
-        docPublicLinks: includeDocs,
+        docComments: kinds.includeDocs ? "all" : false,
+        docPublicLinks: kinds.includePublicDocLinks,
       },
       {
         member,

@@ -10,6 +10,7 @@ import {
   findDocAccess,
   findWorkspaceMember,
   getDoc,
+  type InboxDocKinds,
   type InboxDocPublicLinkDetails,
   type InboxItemDetails,
   InboxItemNotFound,
@@ -36,6 +37,9 @@ import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 const user = (userId: string) => ({ kind: "user", userId }) as const;
 
+/** What a build that shows every doc item asks for. */
+const allDocKinds: InboxDocKinds = { includeDocs: true, includePublicDocLinks: true };
+
 const makeTeam = (name = "Fernhill") =>
   Effect.gen(function* () {
     const founder = yield* insertUser(`${name} founder`);
@@ -49,20 +53,28 @@ const makeTeam = (name = "Fernhill") =>
     const memberOf = (userId: string) => findWorkspaceMember({ workspaceId: workspace.id, userId });
     const docOf = (userId: string, docId: string) =>
       Effect.flatMap(memberOf(userId), (member) => findDocAccess(member, docId));
-    const inbox = (userId: string, includeDocs = true, filter: "all" | "mentions" = "all") =>
+    const inbox = (
+      userId: string,
+      kinds: InboxDocKinds = allDocKinds,
+      filter: "all" | "mentions" = "all",
+    ) =>
       Effect.flatMap(memberOf(userId), (member) =>
-        listWorkspaceInbox(member, { filter, unreadsOnly: false, includeDocs, limit: 100 }),
+        listWorkspaceInbox(member, { filter, unreadsOnly: false, ...kinds, limit: 100 }),
       );
-    const linkItems = (userId: string, includeDocs = true, filter: "all" | "mentions" = "all") =>
-      Effect.map(inbox(userId, includeDocs, filter), (page) => ({
+    const linkItems = (
+      userId: string,
+      kinds: InboxDocKinds = allDocKinds,
+      filter: "all" | "mentions" = "all",
+    ) =>
+      Effect.map(inbox(userId, kinds, filter), (page) => ({
         items: page.items.filter(
           (item: InboxItemDetails): item is InboxDocPublicLinkDetails =>
             item.kind === "doc_public_link",
         ),
         unreadCount: page.unreadCount,
       }));
-    const unread = (userId: string, includeDocs = true) =>
-      Effect.flatMap(memberOf(userId), (member) => countInboxUnread(member, includeDocs));
+    const unread = (userId: string, kinds: InboxDocKinds = allDocKinds) =>
+      Effect.flatMap(memberOf(userId), (member) => countInboxUnread(member, kinds));
     return { workspace, founder, add, memberOf, docOf, inbox, linkItems, unread };
   });
 
@@ -254,7 +266,7 @@ describe("doc public links", () => {
 
 describe("doc public links in the Inbox", () => {
   it.live(
-    "shows the owner an unread item when an editor turns the link on, only with includeDocs and only under All",
+    "shows the owner an unread item when an editor turns the link on, only with includePublicDocLinks and only under All",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -274,12 +286,21 @@ describe("doc public links in the Inbox", () => {
           assert.deepStrictEqual(item?.enabledBy, { userId: eli, name: "Eli", image: null });
           assert.strictEqual(item?.activityAt.getTime(), on.doc.publicLink?.enabledAt.getTime());
 
-          // Older builds never see it or count it; Mentions never shows it.
-          const older = yield* team.inbox(maya, false);
-          assert.deepStrictEqual(older.items, []);
-          assert.strictEqual(older.unreadCount, 0);
-          assert.strictEqual(yield* team.unread(maya, false), 0);
-          assert.deepStrictEqual((yield* team.linkItems(maya, true, "mentions")).items, []);
+          // Builds that know only doc comments, or no doc items, never see
+          // it or count it; Mentions never shows it.
+          for (const kinds of [
+            { includeDocs: true, includePublicDocLinks: false },
+            { includeDocs: false, includePublicDocLinks: false },
+          ]) {
+            const older = yield* team.inbox(maya, kinds);
+            assert.deepStrictEqual(older.items, []);
+            assert.strictEqual(older.unreadCount, 0);
+            assert.strictEqual(yield* team.unread(maya, kinds), 0);
+          }
+          const linksOnly = { includeDocs: false, includePublicDocLinks: true };
+          assert.strictEqual((yield* team.linkItems(maya, linksOnly)).items.length, 1);
+          assert.strictEqual(yield* team.unread(maya, linksOnly), 1);
+          assert.deepStrictEqual((yield* team.linkItems(maya, allDocKinds, "mentions")).items, []);
 
           // Nobody else has it: not the editor who turned it on, not a commenter.
           assert.deepStrictEqual(yield* team.linkItems(eli), { items: [], unreadCount: 0 });

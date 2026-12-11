@@ -6,6 +6,7 @@ import {
   type InboxItemMarked,
   type InboxItemToRead,
   type InboxPageDetails,
+  type InboxDocKinds,
   type InboxQuery,
   listWorkspaceInbox,
   markAllInboxRead,
@@ -113,11 +114,12 @@ export class Inbox extends Context.Service<
 
     /**
      * How many items of the person's whole Inbox are unread, up to
-     * `unreadCountCap`; doc comments only with `includeDocs`.
+     * `unreadCountCap`; doc comments only with `includeDocs`, doc public
+     * links only with `includePublicDocLinks`.
      */
     readonly unreadCount: (
       member: WorkspaceMember,
-      includeDocs: boolean,
+      kinds: InboxDocKinds,
     ) => Effect.Effect<number, WorkspacesUnavailable>;
   }
 >()("@zeke/server/Inbox") {
@@ -170,8 +172,8 @@ export class Inbox extends Context.Service<
             InboxMemberGone: () => Effect.fail(workspaceNotFound),
           }),
         ),
-      unreadCount: (member, includeDocs) =>
-        run(countInboxUnread(member, includeDocs)).pipe(Effect.catchTags(databaseFailures)),
+      unreadCount: (member, kinds) =>
+        run(countInboxUnread(member, kinds)).pipe(Effect.catchTags(databaseFailures)),
     });
   };
 }

@@ -767,6 +767,7 @@ export {
   type InboxCursor,
   inboxCursorItemKey,
   type InboxDocCommentDetails,
+  type InboxDocKinds,
   type InboxDocPublicLinkDetails,
   type InboxItemDetails,
   type InboxPageDetails,

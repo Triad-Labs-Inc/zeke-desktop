@@ -1,6 +1,7 @@
 import {
   inboxCursorItemKey,
   type InboxItemDetails,
+  type InboxDocKinds,
   type InboxQuery,
   type WorkspaceMember,
 } from "@zeke/db";
@@ -36,13 +37,15 @@ import { wirePersonOf, wireThreadOf } from "./threadRoutes.ts";
  * The Inbox routes, under `/api/workspaces/<id>/inbox`:
  *
  * - `GET …/inbox`, with an optional `filter` (`all`, `mentions`,
- *   `threads`, `reactions`), `unreadsOnly=1`, `includeDocs=1`, `limit` (1 to
+ *   `threads`, `reactions`), `unreadsOnly=1`, `includeDocs=1`,
+ *   `includePublicDocLinks=1`, `limit` (1 to
  *   `inboxMaxLimit`) and the cursor `beforeActivityAt` with
  *   `beforeItemKey`, both or neither, as the page before answered them
  *   (`workspaceInboxPath`): answers `InboxPage`, the person's Inbox across
  *   the workspace, only of what they may read now. Doc comment items, and
- *   their part of the unread count, only with `includeDocs=1`: builds from
- *   before doc comments reject a whole page with an item they do not know.
+ *   their part of the unread count, only with `includeDocs=1`, and doc
+ *   public link items only with `includePublicDocLinks=1`: builds from
+ *   before each kind reject a whole page with an item they do not know.
  *   Any other or repeated
  *   query name, or a value not of its form, is 400 `InvalidWorkspaceRequest`.
  * - `POST …/inbox/read` with `MarkInboxItemReadRequest`: marks that item
@@ -55,11 +58,13 @@ import { wirePersonOf, wireThreadOf } from "./threadRoutes.ts";
  *   not theirs there, is the one 404 `DocCommentNotFound`. A doc public
  *   link item's doc is checked the same way; anyone but its owner, or a
  *   link that is not an item of theirs, is the one 404 `DocNotFound`.
- *   The unread count answered counts doc items for a doc item, or with
- *   `includeDocs: true` in the body.
+ *   The unread count answered counts doc comments for a doc comment item
+ *   or with `includeDocs: true` in the body, and doc public links for a
+ *   doc public link item or with `includePublicDocLinks: true`.
  * - `POST …/inbox/mark-all-read`, with no body
  *   (`content-type: application/json`) and an optional `includeDocs=1`
- *   query: marks the whole Inbox read and answers `InboxMarkedAllRead`.
+ *   and `includePublicDocLinks=1` query: marks the whole Inbox read and
+ *   answers `InboxMarkedAllRead`.
  *
  * After a mark the person's own connections in the workspace hear
  * `InboxChanged` (and `ThreadRead` for a thread's seen position);
@@ -73,11 +78,11 @@ const encodeMarkedAllRead = HttpServerResponse.schemaJson(InboxMarkedAllRead);
 
 const invalidInboxRequest = new InvalidWorkspaceRequest({
   message:
-    "Ask for the Inbox with no query, or with a filter, unreadsOnly=1, includeDocs=1, a limit, and beforeActivityAt with beforeItemKey as the page before answered them.",
+    "Ask for the Inbox with no query, or with a filter, unreadsOnly=1, includeDocs=1, includePublicDocLinks=1, a limit, and beforeActivityAt with beforeItemKey as the page before answered them.",
 });
 
 const invalidMarkAllReadRequest = new InvalidWorkspaceRequest({
-  message: "Mark the Inbox read with no query, or with includeDocs=1.",
+  message: "Mark the Inbox read with no query, or with includeDocs=1 and includePublicDocLinks=1.",
 });
 
 const invalidReadRequest = new InvalidWorkspaceRequest({
@@ -92,18 +97,14 @@ const invalidReadRequest = new InvalidWorkspaceRequest({
  */
 const readInboxQuery = (query: URLSearchParams): InboxQuery | undefined => {
   const read = readListQuery(query, {
-    ownNames: ["filter", "includeDocs"],
+    ownNames: ["filter", "includeDocs", "includePublicDocLinks"],
     cursorNames: ["beforeActivityAt", "beforeItemKey"],
     pageSize: inboxPageSize,
     maxLimit: inboxMaxLimit,
   });
   const filter = query.get("filter") ?? "all";
-  const includeDocs = query.get("includeDocs");
-  if (
-    read === undefined ||
-    !isInboxFilter(filter) ||
-    (includeDocs !== null && includeDocs !== "1")
-  ) {
+  const kinds = readDocKinds(query);
+  if (read === undefined || !isInboxFilter(filter) || kinds === undefined) {
     return undefined;
   }
   const before =
@@ -116,28 +117,37 @@ const readInboxQuery = (query: URLSearchParams): InboxQuery | undefined => {
   return {
     filter,
     unreadsOnly: read.unreadsOnly,
-    includeDocs: includeDocs === "1",
+    ...kinds,
     limit: read.limit,
     before,
   };
 };
 
 /**
- * Whether the query of `POST mark-all-read` asks for doc comments in the
- * count (`includeDocs=1`), or `undefined` for any other query.
+ * Which doc items the query asks for (`includeDocs=1`,
+ * `includePublicDocLinks=1`), or `undefined` when either has another
+ * value. Repeated names are refused by the caller.
  */
-const readMarkAllReadQuery = (query: URLSearchParams): boolean | undefined => {
-  if (!onlyKnownNamesOnce(query, markAllReadNames)) {
-    return undefined;
-  }
+const readDocKinds = (query: URLSearchParams): InboxDocKinds | undefined => {
   const includeDocs = query.get("includeDocs");
-  if (includeDocs !== null && includeDocs !== "1") {
+  const includePublicDocLinks = query.get("includePublicDocLinks");
+  if (
+    (includeDocs !== null && includeDocs !== "1") ||
+    (includePublicDocLinks !== null && includePublicDocLinks !== "1")
+  ) {
     return undefined;
   }
-  return includeDocs === "1";
+  return { includeDocs: includeDocs === "1", includePublicDocLinks: includePublicDocLinks === "1" };
 };
 
-const markAllReadNames: ReadonlySet<string> = new Set(["includeDocs"]);
+/**
+ * Which doc items the query of `POST mark-all-read` asks for in the count,
+ * or `undefined` for any other query.
+ */
+const readMarkAllReadQuery = (query: URLSearchParams): InboxDocKinds | undefined =>
+  onlyKnownNamesOnce(query, markAllReadNames) ? readDocKinds(query) : undefined;
+
+const markAllReadNames: ReadonlySet<string> = new Set(["includeDocs", "includePublicDocLinks"]);
 
 /** An item as the wire carries it. */
 const toWireItem = (item: InboxItemDetails) => {
@@ -216,7 +226,10 @@ const markDocCommentRead = (member: WorkspaceMember, body: MarkInboxDocCommentRe
     const inbox = yield* Inbox;
     const marked = yield* inbox.markDocCommentRead(access, body.commentId);
     yield* tellInboxChanged(member);
-    const unreadCount = yield* inbox.unreadCount(member, true);
+    const unreadCount = yield* inbox.unreadCount(member, {
+      includeDocs: true,
+      includePublicDocLinks: body.includePublicDocLinks === true,
+    });
     // The answer names the ids as stored, never as the body wrote them.
     return yield* encodeInboxItemRead(
       {
@@ -237,7 +250,10 @@ const markDocPublicLinkRead = (member: WorkspaceMember, body: MarkInboxDocPublic
     const inbox = yield* Inbox;
     const marked = yield* inbox.markDocPublicLinkRead(access);
     yield* tellInboxChanged(member);
-    const unreadCount = yield* inbox.unreadCount(member, true);
+    const unreadCount = yield* inbox.unreadCount(member, {
+      includeDocs: body.includeDocs !== false,
+      includePublicDocLinks: true,
+    });
     return yield* encodeInboxItemRead(
       { _tag: "InboxItemRead", kind: "doc_public_link", docId: marked.docId, unreadCount },
       privateResponse,
@@ -267,7 +283,10 @@ const markItemRead = (rawWorkspaceId: string) =>
       yield* tellThreadRead(access, marked.thread);
     }
     yield* tellInboxChanged(member);
-    const unreadCount = yield* inbox.unreadCount(member, body.includeDocs === true);
+    const unreadCount = yield* inbox.unreadCount(member, {
+      includeDocs: body.includeDocs === true,
+      includePublicDocLinks: body.includePublicDocLinks === true,
+    });
     // The answer names the message's id as stored, never as the body wrote it.
     return yield* encodeInboxItemRead(
       {
@@ -287,14 +306,14 @@ const markAllRead = (rawWorkspaceId: string) =>
     const member = yield* signedInMember(rawWorkspaceId);
     yield* requireJsonContentType;
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const includeDocs = readMarkAllReadQuery(new URL(request.originalUrl).searchParams);
-    if (includeDocs === undefined) {
+    const kinds = readMarkAllReadQuery(new URL(request.originalUrl).searchParams);
+    if (kinds === undefined) {
       return yield* invalidMarkAllReadRequest;
     }
     const inbox = yield* Inbox;
     const { markedAllReadAt } = yield* inbox.markAllRead(member);
     yield* tellInboxChanged(member);
-    const unreadCount = yield* inbox.unreadCount(member, includeDocs);
+    const unreadCount = yield* inbox.unreadCount(member, kinds);
     return yield* encodeMarkedAllRead(
       {
         _tag: "InboxMarkedAllRead",

@@ -56,10 +56,11 @@ export const installInboxRoutes = (server: FakeServer) => {
       const beforeKey = url.searchParams.get("beforeItemKey");
       // As the server: doc items only for a build that asks for them.
       const includeDocs = url.searchParams.get("includeDocs") === "1";
+      const includePublicDocLinks = url.searchParams.get("includePublicDocLinks") === "1";
       const kept = routes.items.filter(
         (item) =>
-          (includeDocs ||
-            (item["_tag"] !== "InboxDocComment" && item["_tag"] !== "InboxDocPublicLink")) &&
+          (includeDocs || item["_tag"] !== "InboxDocComment") &&
+          (includePublicDocLinks || item["_tag"] !== "InboxDocPublicLink") &&
           (filter === "all" || `${kindOf(item)}s` === filter) &&
           (!unreadsOnly || item.isUnread),
       );

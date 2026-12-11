@@ -562,7 +562,7 @@ describe("session controller", () => {
     // and the next account's app badge.
     const beyondLists = run.requests.filter(
       ({ url }) =>
-        !url.endsWith("/inbox?includeDocs=1") &&
+        !url.endsWith("/inbox?includeDocs=1&includePublicDocLinks=1") &&
         !url.endsWith("/threads") &&
         !url.endsWith("/api/push/badge"),
     );

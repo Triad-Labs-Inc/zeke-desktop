@@ -3,6 +3,8 @@ import { projectDocBlocks } from "@zeke/db";
 import { commentMarkAttrKey, docYjsFragmentName } from "@zeke/doc-format";
 import {
   DocActionNotAllowed,
+  DocComment,
+  docCommentsPath,
   DocDetails,
   docMakePrivatePath,
   DocNotFound,
@@ -10,8 +12,10 @@ import {
   docPublicLinkPath,
   type InboxDocPublicLink,
   InboxItemRead,
+  InboxMarkedAllRead,
   InboxPage,
   InvalidWorkspaceRequest,
+  workspaceInboxMarkAllReadPath,
   workspaceInboxPath,
   workspaceInboxReadPath,
   WorkspaceNotFound,
@@ -94,9 +98,25 @@ const linkItemsOf = (page: InboxPage) =>
     Predicate.isTagged(item, "InboxDocPublicLink"),
   );
 
-const inbox = (team: Team, session: TestSession, includeDocs = true) =>
-  Effect.flatMap(get(team, session, workspaceInboxPath(team.workspaceId, { includeDocs })), (a) =>
+/** What a build that shows every doc item asks for. */
+const allDocKinds = { includeDocs: true, includePublicDocLinks: true } as const;
+
+const inbox = (
+  team: Team,
+  session: TestSession,
+  kinds: { readonly includeDocs?: boolean; readonly includePublicDocLinks?: boolean } = allDocKinds,
+) =>
+  Effect.flatMap(get(team, session, workspaceInboxPath(team.workspaceId, kinds)), (a) =>
     expectJson(a, 200, InboxPage),
+  );
+
+const commentItemsOf = (page: InboxPage) =>
+  page.items.filter((item) => Predicate.isTagged(item, "InboxDocComment"));
+
+const markRead = (team: Team, session: TestSession, body: unknown) =>
+  Effect.flatMap(
+    team.fetch(workspaceInboxReadPath(team.workspaceId), jsonRequest("POST", session.token, body)),
+    (answer) => expectJson(answer, 200, InboxItemRead),
   );
 
 /**
@@ -328,7 +348,7 @@ describe("doc public links, through the routes", () => {
   );
 
   it.live(
-    "shows the readable copy when the room holds no copy or cannot be reached, and a calm note for a newer format",
+    "shows the readable copy only when the room confirms it holds no copy, and a calm note for a newer format",
     () =>
       withTeam((team) =>
         Effect.gen(function* () {
@@ -356,10 +376,34 @@ describe("doc public links, through the routes", () => {
             "<h1>Copied &lt;b&gt;title&lt;/b&gt;</h1><ul><li><p>One</p></li></ul>",
           );
 
+          // The readable copy lags and can keep text the owner deleted, so a
+          // room that cannot be reached, or a copy it cannot read, never
+          // falls back to it.
           team.recordedDocRooms.snapshots.set(docId, "unreachable");
           const unreachable = yield* publicPage(team, `/p/${token}`);
-          assert.strictEqual(unreachable.status, 200);
-          assert.include(yield* bodyText(unreachable), "<h1>Copied &lt;b&gt;title&lt;/b&gt;</h1>");
+          assert.strictEqual(unreachable.status, 503);
+          assert.strictEqual(unreachable.headers.get("cache-control"), "no-store");
+          assert.notInclude(yield* bodyText(unreachable), "Copied");
+
+          team.recordedDocRooms.snapshots.set(docId, {
+            workspaceId: team.workspaceId,
+            docId,
+            formatVersion: 1,
+            update: new Uint8Array([255, 1, 2, 3, 250, 99]),
+            updatedAt: Date.now(),
+          });
+          const corrupt = yield* publicPage(team, `/p/${token}`);
+          assert.strictEqual(corrupt.status, 503);
+          assert.strictEqual(corrupt.headers.get("cache-control"), "no-store");
+          assert.notInclude(yield* bodyText(corrupt), "Copied");
+
+          team.recordedDocRooms.snapshots.delete(docId);
+          const confirmedEmpty = yield* publicPage(team, `/p/${token}`);
+          assert.strictEqual(confirmedEmpty.status, 200);
+          assert.include(
+            yield* bodyText(confirmedEmpty),
+            "<h1>Copied &lt;b&gt;title&lt;/b&gt;</h1>",
+          );
 
           team.recordedDocRooms.snapshots.set(docId, {
             workspaceId: team.workspaceId,
@@ -433,7 +477,7 @@ describe("doc public links, through the routes", () => {
 
 describe("doc public links in the owner's Inbox, through the routes", () => {
   it.live(
-    "tells the owner when an editor turns the link on or off, lists the item with includeDocs only, and marks it read",
+    "tells the owner when an editor turns the link on or off, lists the item with includePublicDocLinks only, and marks it read",
     () =>
       withTeam((team) =>
         Effect.gen(function* () {
@@ -452,9 +496,11 @@ describe("doc public links in the owner's Inbox, through the routes", () => {
           assert.strictEqual(item?.enabledBy.userId, team.ada.user.id);
           assert.strictEqual(page.unreadCount, 1);
 
-          const older = yield* inbox(team, team.linus, false);
-          assert.deepStrictEqual(linkItemsOf(older), []);
-          assert.strictEqual(older.unreadCount, 0);
+          for (const kinds of [{}, { includeDocs: true }]) {
+            const older = yield* inbox(team, team.linus, kinds);
+            assert.deepStrictEqual(linkItemsOf(older), []);
+            assert.strictEqual(older.unreadCount, 0);
+          }
           assert.deepStrictEqual(linkItemsOf(yield* inbox(team, team.ada)), []);
 
           // Only the owner may mark it read.
@@ -485,6 +531,107 @@ describe("doc public links in the owner's Inbox, through the routes", () => {
           yield* linkSet(team, team.ada, docId, false);
           assert.deepStrictEqual(inboxTold(team), [team.linus.user.id]);
           assert.deepStrictEqual(linkItemsOf(yield* inbox(team, team.linus)), []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "keeps doc public links from a build that asks for doc comments only, and counts each kind only when asked",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const { docId } = yield* sharedDoc(team);
+          yield* linkSet(team, team.ada, docId, true);
+          const created = yield* expectJson(
+            yield* send(team, team.ada, "POST", docCommentsPath(team.workspaceId, docId), {
+              body: "Is March final?",
+              quote: "",
+            }),
+            200,
+            DocComment,
+          );
+
+          // A build from before doc public links: doc comments, never a link item or its count.
+          const commentsOnly = yield* inbox(team, team.linus, { includeDocs: true });
+          assert.strictEqual(commentItemsOf(commentsOnly).length, 1);
+          assert.deepStrictEqual(linkItemsOf(commentsOnly), []);
+          assert.strictEqual(commentsOnly.unreadCount, 1);
+          const both = yield* inbox(team, team.linus);
+          assert.strictEqual(commentItemsOf(both).length, 1);
+          assert.strictEqual(linkItemsOf(both).length, 1);
+          assert.strictEqual(both.unreadCount, 2);
+          const linksOnly = yield* inbox(team, team.linus, { includePublicDocLinks: true });
+          assert.deepStrictEqual(commentItemsOf(linksOnly), []);
+          assert.strictEqual(linkItemsOf(linksOnly).length, 1);
+          assert.strictEqual(linksOnly.unreadCount, 1);
+
+          const base = workspaceInboxPath(team.workspaceId);
+          for (const query of [
+            "includePublicDocLinks=true",
+            "includePublicDocLinks=0",
+            "includePublicDocLinks=",
+            "includePublicDocLinks=1&includePublicDocLinks=1",
+            "includeDocs=1&includePublicDocLinks=1&includePublicDocLinks=1",
+          ]) {
+            yield* expectJson(
+              yield* get(team, team.linus, `${base}?${query}`),
+              400,
+              InvalidWorkspaceRequest,
+            );
+            yield* expectJson(
+              yield* send(
+                team,
+                team.linus,
+                "POST",
+                `${workspaceInboxMarkAllReadPath(team.workspaceId)}?${query}`,
+              ),
+              400,
+              InvalidWorkspaceRequest,
+            );
+          }
+
+          // Marking a doc comment read counts the link only when asked.
+          const commentRead = { kind: "doc_comment", docId, commentId: created.id };
+          assert.strictEqual((yield* markRead(team, team.linus, commentRead)).unreadCount, 0);
+          assert.strictEqual(
+            (yield* markRead(team, team.linus, { ...commentRead, includePublicDocLinks: true }))
+              .unreadCount,
+            1,
+          );
+          assert.strictEqual((yield* inbox(team, team.linus)).unreadCount, 1);
+          assert.strictEqual(
+            (yield* inbox(team, team.linus, { includeDocs: true })).unreadCount,
+            0,
+          );
+
+          // Marking the link read answers the same count as the page that showed it.
+          assert.strictEqual(
+            (yield* markRead(team, team.linus, {
+              kind: "doc_public_link",
+              docId,
+              includeDocs: true,
+            })).unreadCount,
+            0,
+          );
+          assert.strictEqual((yield* inbox(team, team.linus)).unreadCount, 0);
+
+          // Turned on again, the link is unread again; "Mark all as read" agrees with the page.
+          yield* linkSet(team, team.ada, docId, false);
+          yield* linkSet(team, team.ada, docId, true);
+          assert.strictEqual((yield* inbox(team, team.linus)).unreadCount, 1);
+          const markedAll = yield* expectJson(
+            yield* send(
+              team,
+              team.linus,
+              "POST",
+              workspaceInboxMarkAllReadPath(team.workspaceId, allDocKinds),
+            ),
+            200,
+            InboxMarkedAllRead,
+          );
+          assert.strictEqual(markedAll.unreadCount, 0);
+          assert.strictEqual((yield* inbox(team, team.linus)).unreadCount, 0);
         }),
       ),
     timeout,

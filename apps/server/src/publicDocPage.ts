@@ -25,8 +25,10 @@ import { publicDocStyles } from "./publicDocStyles.ts";
  * made Private) answers the same plain 404, so nobody learns which.
  *
  * The text is the doc room's editing copy, read without changing it, so
- * the page is always the latest; a doc whose room holds no copy yet (or
- * cannot be reached) shows its readable copy from Postgres instead.
+ * the page is always the latest. Only a doc whose room confirms it holds no
+ * copy yet shows its readable copy from Postgres instead: that copy lags
+ * and can keep text the owner deleted, so a room that cannot be reached, or
+ * a copy that cannot be read, answers 503 rather than falling back to it.
  */
 
 /** Where the public page's paths start. */
@@ -145,10 +147,10 @@ const page = (title: string, updated: string, bodyHtml: string) =>
 const renderFromUpdate = (update: Uint8Array) =>
   Effect.try({
     try: () => renderPublicDocHtmlFromUpdate(update),
-    catch: () => "unreadable" as const,
+    catch: (cause) => ({ unreadable: String(cause) }),
   }).pipe(
-    Effect.catch(() =>
-      Effect.logWarning("A public doc page could not read its room's copy.").pipe(
+    Effect.catch(({ unreadable }) =>
+      Effect.logWarning("A public doc page could not read its room's copy.", unreadable).pipe(
         Effect.as(undefined),
       ),
     ),
@@ -169,23 +171,31 @@ const publicDocPage = (token: string) =>
     if (publicDoc.formatVersion > docFormatVersion) {
       return page(publicDoc.title, updatedLabel(publicDoc.editedAt, now), newerFormat);
     }
-    const snapshot = yield* (yield* DocRooms)
-      .readSnapshot(publicDoc.docId)
-      .pipe(
-        Effect.catch(() =>
-          Effect.logWarning(
-            "A public doc page could not reach its room; it shows the readable copy.",
-          ).pipe(Effect.as(null)),
+    const snapshot = yield* (yield* DocRooms).readSnapshot(publicDoc.docId).pipe(
+      Effect.map((value) => ({ reached: true as const, value })),
+      Effect.catch((cause) =>
+        Effect.logWarning("A public doc page could not reach its room.", cause).pipe(
+          Effect.as({ reached: false as const }),
         ),
-      );
-    if (snapshot !== null && snapshot.docId === publicDoc.docId) {
-      if (snapshot.formatVersion > docFormatVersion) {
-        return page(publicDoc.title, updatedLabel(new Date(snapshot.updatedAt), now), newerFormat);
+      ),
+    );
+    if (!snapshot.reached) {
+      return unavailable();
+    }
+    if (snapshot.value !== null) {
+      const room = snapshot.value;
+      if (room.docId !== publicDoc.docId) {
+        yield* Effect.logWarning("A public doc page's room answered for another doc.");
+        return unavailable();
       }
-      const bodyHtml = yield* renderFromUpdate(snapshot.update);
-      if (bodyHtml !== undefined) {
-        return page(publicDoc.title, updatedLabel(new Date(snapshot.updatedAt), now), bodyHtml);
+      if (room.formatVersion > docFormatVersion) {
+        return page(publicDoc.title, updatedLabel(new Date(room.updatedAt), now), newerFormat);
       }
+      const bodyHtml = yield* renderFromUpdate(room.update);
+      if (bodyHtml === undefined) {
+        return unavailable();
+      }
+      return page(publicDoc.title, updatedLabel(new Date(room.updatedAt), now), bodyHtml);
     }
     const blocks = yield* docs.readPublicBlocks(token);
     return page(
