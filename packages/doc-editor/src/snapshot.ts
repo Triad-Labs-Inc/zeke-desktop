@@ -92,14 +92,21 @@ export const anchorOf = (
  * and kept within the container's width. "above" flips below when there is
  * no room. Written to the element's style directly, after measuring it, so
  * placing it needs no second render. Placed again when the element itself
- * resizes, such as the link form opening or showing an error.
+ * resizes, such as the link form opening or showing an error, and when the
+ * container resizes. A narrower container can wrap the anchored text, so
+ * container resizes also call `onContainerResize` to re-read the anchor.
  */
 export const usePlacement = <T extends HTMLElement>(
   container: RefObject<HTMLElement | null>,
   anchor: Anchor | null,
   placement: "above" | "below-start",
+  onContainerResize?: () => void,
 ): RefObject<T | null> => {
   const floating = useRef<T>(null);
+  const onContainerResizeRef = useRef(onContainerResize);
+  useLayoutEffect(() => {
+    onContainerResizeRef.current = onContainerResize;
+  });
   const top = anchor?.top;
   const bottom = anchor?.bottom;
   const left = anchor?.left;
@@ -128,8 +135,15 @@ export const usePlacement = <T extends HTMLElement>(
     };
     place();
     // jsdom and older engines have no ResizeObserver.
-    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver((entries) => {
+            if (entries.some((entry) => entry.target === box)) onContainerResizeRef.current?.();
+            place();
+          });
     observer?.observe(node);
+    observer?.observe(box);
     return () => {
       observer?.disconnect();
     };

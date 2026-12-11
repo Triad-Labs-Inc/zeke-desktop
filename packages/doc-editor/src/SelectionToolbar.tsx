@@ -87,7 +87,12 @@ export function SelectionToolbar({ editor, container, keyRouter }: SelectionTool
     };
   });
 
-  const root = usePlacement<HTMLDivElement>(container, snapshot.open ? snapshot : null, "above");
+  const root = usePlacement<HTMLDivElement>(
+    container,
+    snapshot.open ? snapshot : null,
+    "above",
+    refresh,
+  );
 
   const dismiss = useCallback(
     (range: Range) => {

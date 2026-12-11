@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRef, Profiler, useRef, type ProfilerOnRenderCallback } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { createRef, Profiler, useRef, useState, type ProfilerOnRenderCallback } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { DocEditor, type CommentSelection, type DocEditorHandle } from "../src/index.ts";
-import { usePlacement } from "../src/snapshot.ts";
+import { usePlacement, type Anchor } from "../src/snapshot.ts";
 import { docOf, firstBlock, paragraph, renderDocEditor, seededDoc, text } from "./helpers.tsx";
 
 const taskDoc = () =>
@@ -414,12 +414,24 @@ describe("rendering", () => {
   });
 });
 
-const Floating = () => {
+const Floating = ({
+  anchors,
+  onContainerResize,
+}: {
+  readonly anchors: ReadonlyArray<Anchor>;
+  readonly onContainerResize: () => void;
+}) => {
   const container = useRef<HTMLDivElement>(null);
+  const [index, setIndex] = useState(0);
   const floating = usePlacement<HTMLDivElement>(
     container,
-    { top: 40, bottom: 60, left: 300 },
+    anchors[index] ?? null,
     "below-start",
+    () => {
+      onContainerResize();
+      // Re-reading the anchor finds the text wrapped onto the next one.
+      setIndex((current) => Math.min(current + 1, anchors.length - 1));
+    },
   );
   return (
     <div ref={container} data-testid="container">
@@ -430,42 +442,136 @@ const Floating = () => {
 const sizeOf = (element: HTMLElement, property: string, value: number) =>
   Object.defineProperty(element, property, { configurable: true, value });
 
+type FakeObserver = {
+  readonly callback: (entries: ReadonlyArray<{ readonly target: Element }>) => void;
+  readonly targets: Set<Element>;
+  disconnected: boolean;
+};
+
+const fakeResizeObservers = () => {
+  const observers: Array<FakeObserver> = [];
+  class FakeResizeObserver {
+    readonly entry: FakeObserver;
+    constructor(callback: FakeObserver["callback"]) {
+      this.entry = { callback, targets: new Set(), disconnected: false };
+      observers.push(this.entry);
+    }
+    observe(target: Element) {
+      this.entry.targets.add(target);
+    }
+    unobserve(target: Element) {
+      this.entry.targets.delete(target);
+    }
+    disconnect() {
+      this.entry.disconnected = true;
+      this.entry.targets.clear();
+    }
+  }
+  vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+  const live = () => observers.filter((observer) => !observer.disconnected);
+  const resize = (target: Element) =>
+    act(() => {
+      for (const observer of live()) {
+        if (observer.targets.has(target)) observer.callback([{ target }]);
+      }
+    });
+  return { observers, live, resize };
+};
+
 describe("placing floating elements", () => {
-  it("places the element again when it resizes", () => {
-    const observed: Array<{ callback: () => void; disconnected: boolean }> = [];
-    class FakeResizeObserver {
-      readonly entry: { callback: () => void; disconnected: boolean };
-      constructor(callback: () => void) {
-        this.entry = { callback, disconnected: false };
-        observed.push(this.entry);
-      }
-      observe() {}
-      unobserve() {}
-      disconnect() {
-        this.entry.disconnected = true;
-      }
-    }
-    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
-    try {
-      const view = render(<Floating />);
-      const box = screen.getByTestId("container");
-      const node = screen.getByTestId("floating");
-      expect(node.style.left).toBe("0px");
-      expect(observed).toHaveLength(1);
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
 
-      sizeOf(box, "clientWidth", 400);
-      sizeOf(node, "offsetWidth", 80);
-      act(() => observed[0]?.callback());
-      expect(node.style.left).toBe("300px");
+  it("places the element again when it resizes, without re-reading the anchor", () => {
+    const { observers, live, resize } = fakeResizeObservers();
+    const onContainerResize = vi.fn<() => void>();
+    const view = render(
+      <Floating
+        anchors={[{ top: 40, bottom: 60, left: 300 }]}
+        onContainerResize={onContainerResize}
+      />,
+    );
+    const box = screen.getByTestId("container");
+    const node = screen.getByTestId("floating");
+    expect(node.style.left).toBe("0px");
+    expect(live()).toHaveLength(1);
+    expect(live()[0]?.targets).toEqual(new Set([node, box]));
 
-      sizeOf(node, "offsetWidth", 240);
-      act(() => observed[0]?.callback());
-      expect(node.style.left).toBe("160px");
+    sizeOf(box, "clientWidth", 400);
+    sizeOf(node, "offsetWidth", 80);
+    resize(node);
+    expect(node.style.left).toBe("300px");
 
-      view.unmount();
-      expect(observed[0]?.disconnected).toBe(true);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    sizeOf(node, "offsetWidth", 240);
+    resize(node);
+    expect(node.style.left).toBe("160px");
+    expect(onContainerResize).not.toHaveBeenCalled();
+
+    view.unmount();
+    expect(observers.every((observer) => observer.disconnected)).toBe(true);
+  });
+
+  it("re-clamps to a narrower container even when the anchor stays put", () => {
+    const { resize } = fakeResizeObservers();
+    const onContainerResize = vi.fn<() => void>();
+    render(
+      <Floating
+        anchors={[{ top: 40, bottom: 60, left: 300 }]}
+        onContainerResize={onContainerResize}
+      />,
+    );
+    const box = screen.getByTestId("container");
+    const node = screen.getByTestId("floating");
+    sizeOf(box, "clientWidth", 400);
+    sizeOf(node, "offsetWidth", 80);
+    resize(node);
+    expect(node.style.left).toBe("300px");
+
+    sizeOf(box, "clientWidth", 200);
+    resize(box);
+    expect(onContainerResize).toHaveBeenCalledTimes(1);
+    expect(node.style.left).toBe("120px");
+  });
+
+  it("re-reads the anchor when the container resizes and wraps the text", () => {
+    const { observers, resize } = fakeResizeObservers();
+    const onContainerResize = vi.fn<() => void>();
+    const view = render(
+      <Floating
+        anchors={[
+          { top: 40, bottom: 60, left: 100 },
+          { top: 80, bottom: 100, left: 20 },
+        ]}
+        onContainerResize={onContainerResize}
+      />,
+    );
+    const box = screen.getByTestId("container");
+    const node = screen.getByTestId("floating");
+    sizeOf(box, "clientWidth", 400);
+    sizeOf(node, "offsetWidth", 80);
+    resize(node);
+    expect(node.style.left).toBe("100px");
+    expect(node.style.top).toBe("68px");
+
+    sizeOf(box, "clientWidth", 300);
+    resize(box);
+    expect(onContainerResize).toHaveBeenCalledTimes(1);
+    expect(node.style.left).toBe("20px");
+    expect(node.style.top).toBe("108px");
+
+    view.unmount();
+    expect(observers.every((observer) => observer.disconnected)).toBe(true);
+  });
+
+  it("disconnects when the element closes", () => {
+    const { observers, live } = fakeResizeObservers();
+    const view = render(
+      <Floating anchors={[{ top: 40, bottom: 60, left: 300 }]} onContainerResize={() => {}} />,
+    );
+    expect(live()).toHaveLength(1);
+    view.rerender(<Floating anchors={[]} onContainerResize={() => {}} />);
+    expect(live()).toHaveLength(0);
+    expect(observers.every((observer) => observer.disconnected)).toBe(true);
   });
 });

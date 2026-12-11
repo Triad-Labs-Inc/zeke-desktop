@@ -87,6 +87,7 @@ export function SlashMenu({ editor, container, keyRouter }: SlashMenuProps) {
     container,
     snapshot.open ? snapshot : null,
     "below-start",
+    refresh,
   );
 
   if (!snapshot.open) return null;

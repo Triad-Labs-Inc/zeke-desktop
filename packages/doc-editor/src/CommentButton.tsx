@@ -28,14 +28,19 @@ export type CommentButtonProps = {
 
 /** A quiet "Comment" button over a selection, for someone who can comment but not edit. */
 export function CommentButton({ editor, container, onRequestComment }: CommentButtonProps) {
-  const [snapshot] = useEditorSnapshot<CommentSnapshot>(editor, () => {
+  const [snapshot, refresh] = useEditorSnapshot<CommentSnapshot>(editor, () => {
     const { selection } = editor.state;
     if (selection.empty || selection instanceof NodeSelection) return closed;
     const { from, to } = selection;
     return { open: true, from, to, ...anchorOf(editor, container.current, from, to) };
   });
 
-  const root = usePlacement<HTMLButtonElement>(container, snapshot.open ? snapshot : null, "above");
+  const root = usePlacement<HTMLButtonElement>(
+    container,
+    snapshot.open ? snapshot : null,
+    "above",
+    refresh,
+  );
 
   if (!snapshot.open) return null;
 
