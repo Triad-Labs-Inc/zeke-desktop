@@ -6,6 +6,7 @@ import {
   memo,
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -34,16 +35,30 @@ import { Button } from "./ui/button.tsx";
  * sends its own updates, and each part below reads only the value of the
  * session it shows.
  */
-export function DocPage({
+export function DocPage(props: {
+  entry: AccountWorkspace;
+  docs: DocsController;
+  docId: string;
+  notices: ReactNode;
+}) {
+  // Each attempt is a page and a session of its own.
+  const [attempt, setAttempt] = useState(0);
+  const reopen = useCallback(() => setAttempt((current) => current + 1), []);
+  return <OpenDocPage key={attempt} {...props} onReopen={reopen} />;
+}
+
+function OpenDocPage({
   entry,
   docs,
   docId,
   notices,
+  onReopen,
 }: {
   entry: AccountWorkspace;
   docs: DocsController;
   docId: string;
   notices: ReactNode;
+  onReopen: () => void;
 }) {
   const store = useDocSession(entry.accountId, entry.workspace.id, docId);
   const listed = docs.workspace?.docs.find((doc) => doc.id === docId);
@@ -57,6 +72,26 @@ export function DocPage({
     store,
     (snapshot) => docCapabilitiesOf(snapshot.state, undefined).gone,
   );
+  const ended = useDocSessionValue(store, (snapshot) => snapshot.error !== null) || gone !== null;
+  // Opening this doc again (its row, or the list showing it again after it
+  // left) opens a new session only once this one ended: a live editor is
+  // never rebuilt by a click on its own row.
+  const [seenRequest, setSeenRequest] = useState(docs.openRequest);
+  const [wasListed, setWasListed] = useState(listed !== undefined);
+  const [reopening, setReopening] = useState(false);
+  if (seenRequest !== docs.openRequest || wasListed !== (listed !== undefined)) {
+    setSeenRequest(docs.openRequest);
+    setWasListed(listed !== undefined);
+    const relisted = !wasListed && listed !== undefined;
+    if (ended && (seenRequest !== docs.openRequest || relisted)) {
+      setReopening(true);
+    }
+  }
+  useEffect(() => {
+    if (reopening) {
+      onReopen();
+    }
+  }, [reopening, onReopen]);
   const editorRef = useRef<DocEditorHandle>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
 

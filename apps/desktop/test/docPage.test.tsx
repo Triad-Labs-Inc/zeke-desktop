@@ -8,6 +8,7 @@ import type { DocSessionState } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
 import {
   channelsView,
+  docsNav,
   engineDocs,
   engineId,
   installEditorShims,
@@ -269,6 +270,8 @@ const lose = (zeke: ReturnType<typeof stubZeke>, status: "access-ended" | "delet
     }),
   );
 
+const boardNotesRow = () => within(docsNav()).getByRole("button", { name: "Board notes" });
+
 describe("A doc lost with edits not saved", () => {
   it("saves them as a new private doc, and opens it", async () => {
     const zeke = stubZeke({
@@ -339,6 +342,68 @@ describe("A doc lost with edits not saved", () => {
     );
     expect(await within(page).findByRole("heading", { name: "This doc was deleted" })).toBeTruthy();
     expect(page.querySelector(".ProseMirror")).toBeNull();
+  });
+
+  it("ignores a click on its own row while live, and opens again from it once gone", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(),
+      docs: engineDocs([boardNotes]),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const { page, body } = await openDoc(user, "Board notes");
+    const opens = () => zeke.docCalls.filter((call) => call.name === "openDoc");
+
+    await user.click(boardNotesRow());
+    expect(opens()).toHaveLength(1);
+    expect(zeke.closedDocSessions).toEqual([]);
+    expect(page.querySelector(".ProseMirror")).toBe(body);
+
+    act(() =>
+      zeke.pushDocSessionEvent({
+        kind: "state",
+        state: stateOf({ status: "access-ended", canEdit: false }),
+      }),
+    );
+    await within(page).findByRole("heading", { name: "You no longer have access to this doc" });
+    await user.click(boardNotesRow());
+    await waitFor(() => expect(opens()).toHaveLength(2));
+    expect(opens()[1]?.args).toEqual([adaAccount.id, engineId, "d-board"]);
+    await waitFor(() => expect(zeke.closedDocSessions).toEqual(["s-1"]));
+    const reopened = screen.getByRole("main", { name: "Board notes" });
+    await waitFor(() => expect(reopened.querySelector(".ProseMirror")).not.toBeNull());
+    expect(within(reopened).queryByRole("heading", { name: /no longer have access/ })).toBeNull();
+  });
+
+  it("opens again by itself when the list shows it again after access ended", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(),
+      docs: engineDocs([boardNotes]),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const { page } = await openDoc(user, "Board notes");
+    act(() => {
+      zeke.pushDocSessionEvent({
+        kind: "state",
+        state: stateOf({ status: "access-ended", canEdit: false }),
+      });
+      zeke.pushDocs(engineDocs([]));
+    });
+    await within(page).findByRole("heading", { name: "You no longer have access to this doc" });
+    expect(zeke.docCalls.filter((call) => call.name === "openDoc")).toHaveLength(1);
+
+    act(() => zeke.pushDocs(engineDocs([boardNotes])));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("main", { name: "Board notes" }).querySelector(".ProseMirror"),
+      ).not.toBeNull(),
+    );
+    expect(zeke.docCalls.filter((call) => call.name === "openDoc")).toHaveLength(2);
   });
 
   it("explains a doc too large to sync, and a newer format", async () => {

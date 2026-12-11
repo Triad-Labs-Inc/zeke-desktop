@@ -33,6 +33,12 @@ export interface DocsController {
    * title once it opens; `null` otherwise.
    */
   readonly titleFocus: { readonly docId: string; readonly request: number } | null;
+  /**
+   * Bumped by every `open`, even of the doc already open, so a doc page
+   * whose session ended (access ended, deleted, failed to open) can open
+   * it again; a page whose doc is live ignores it.
+   */
+  readonly openRequest: number;
   /** Opens a doc in Docs (closing the one open), or none. */
   readonly open: (docId: string | null) => void;
   /** A new Private doc, optionally in a folder, opened with its title focused. */
@@ -110,6 +116,7 @@ interface DocsState {
    */
   readonly open: Readonly<Record<string, string>>;
   readonly titleFocus: DocsController["titleFocus"];
+  readonly openRequest: number;
   /** How many `createDoc` calls are on their way. */
   readonly creating: number;
 }
@@ -129,6 +136,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     notice: null,
     open: {},
     titleFocus: null,
+    openRequest: 0,
     creating: 0,
   });
   // Another workspace: its own notice, React's way to follow a value without an effect.
@@ -186,9 +194,11 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     notice: state.key === key ? state.notice : null,
     openDocId,
     titleFocus: state.key === key ? state.titleFocus : null,
+    openRequest: state.openRequest,
     open: (docId) => {
       if (key !== null) {
         openIn(key, docId);
+        setState((previous) => ({ ...previous, openRequest: previous.openRequest + 1 }));
       }
     },
     createDoc: async (folderId = null) => {
