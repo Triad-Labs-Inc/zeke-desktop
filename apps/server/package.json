@@ -11,14 +11,14 @@
     "embed-fonts": "node scripts/embed-page-fonts.ts"
   },
   "dependencies": {
-    "@alchemy.run/better-auth": "2.0.0-beta.87",
-    "@alchemy.run/cloudflare": "2.0.0-beta.87",
-    "@alchemy.run/planetscale": "2.0.0-beta.87",
+    "@alchemy.run/better-auth": "2.0.0-beta.88",
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@alchemy.run/planetscale": "2.0.0-beta.88",
     "@better-auth/electron": "1.7.28",
     "@slack/types": "3.3.0",
     "@zeke/db": "workspace:*",
     "@zeke/shared": "workspace:*",
-    "alchemy": "2.0.0-beta.87",
+    "alchemy": "2.0.0-beta.88",
     "better-auth": "1.7.28",
     "effect": "^4.1.5"
   },
