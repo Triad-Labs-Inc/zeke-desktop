@@ -74,6 +74,7 @@ const doc = (id: string, title: string): Doc => ({
   ownerName: "Ada",
   isOwner: true,
   isShared: false,
+  hasPublicLink: false,
   role: "edit",
   folderId: null,
   sharedChannelIds: [],
@@ -205,6 +206,32 @@ describe("the doc tables", () => {
     const after = openCacheDatabase(filePath);
     assert.isUndefined(after.docs.docList(engine));
     // The file is still in use: nothing else of it was dropped.
+    assert.deepStrictEqual(
+      after.workspaces().map((each) => each.id),
+      [engine],
+    );
+    after.close();
+  });
+
+  it("read a list saved before docs carried whether they have a public link as never saved", () => {
+    const { filePath, database } = openFresh();
+    database.replaceWorkspaces([workspace(engine, "Engine")]);
+    database.docs.saveDocList(engine, { docs: [doc(notesId, "Notes")], folders: [] }, 1);
+    database.close();
+    const raw = new DatabaseSync(filePath);
+    const saved = raw.prepare("SELECT doc FROM doc_list_docs").get()?.["doc"];
+    const parsed: unknown = JSON.parse(String(saved));
+    if (typeof parsed !== "object" || parsed === null) {
+      throw new Error("A saved doc is a JSON object.");
+    }
+    const older = Object.fromEntries(
+      Object.entries(parsed).filter(([key]) => key !== "hasPublicLink"),
+    );
+    raw.prepare("UPDATE doc_list_docs SET doc = ?").run(JSON.stringify(older));
+    raw.close();
+
+    const after = openCacheDatabase(filePath);
+    assert.isUndefined(after.docs.docList(engine));
     assert.deepStrictEqual(
       after.workspaces().map((each) => each.id),
       [engine],

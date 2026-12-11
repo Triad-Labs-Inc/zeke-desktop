@@ -361,7 +361,12 @@ const showsDoc = (state: InboxState, docId: string) =>
 
 /** Whether an item shown is in `channelId`. */
 const showsChannel = (state: InboxState, channelId: string) =>
-  state.items.some((item) => item["_tag"] !== "InboxDocComment" && item.channelId === channelId);
+  state.items.some(
+    (item) =>
+      item["_tag"] !== "InboxDocComment" &&
+      item["_tag"] !== "InboxDocPublicLink" &&
+      item.channelId === channelId,
+  );
 
 /**
  * Whether a live notice (or the catch-up after a connection opened) may

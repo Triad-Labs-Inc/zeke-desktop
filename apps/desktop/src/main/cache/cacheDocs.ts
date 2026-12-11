@@ -91,11 +91,14 @@ const encodeDoc = Schema.encodeSync(Doc);
 
 /**
  * A doc saved by an app from before its list carried the owner's name and
- * who it is shared with: the list reads as never saved (the next answer
- * from the server replaces it), not as an unusable file.
+ * who it is shared with, or whether it has a public link: the list reads
+ * as never saved (the next answer from the server replaces it), not as an
+ * unusable file.
  */
 const isOlderDocShape = (json: unknown) =>
-  typeof json === "object" && json !== null && !("sharedPeople" in json);
+  typeof json === "object" &&
+  json !== null &&
+  (!("sharedPeople" in json) || !("hasPublicLink" in json));
 const encodeFolder = Schema.encodeSync(DocFolder);
 
 const bytesOf = (value: SQLOutputValue | undefined): Uint8Array => {

@@ -3,6 +3,8 @@ import { sql, type SQL } from "drizzle-orm";
 import { commentableDocsOf, docCommentEventsOf, docCommentUnread } from "./inboxDocComments.ts";
 import {
   docComments,
+  docPublicLinks,
+  docs,
   inboxItemReads,
   inboxReads,
   isChangedOwnRow,
@@ -40,7 +42,9 @@ import type { WorkspaceMember } from "./workspaces.ts";
  *   someone else, read through the reactions' primary keys;
  * - doc comments: the comments on the docs they have `comment` or `edit`
  *   on now, each with its newest event that concerns them
- *   (`inboxDocComments.ts`, which says who a comment concerns).
+ *   (`inboxDocComments.ts`, which says who a comment concerns);
+ * - doc public links: the public links someone else turned on of docs
+ *   they own (`docPublicLinks.ts`), by `enabled_at`.
  *
  * Every branch keeps only the channels the person may read now
  * (`readablePlace`), not muted (`channel_members.notify` `nothing`), and
@@ -57,6 +61,8 @@ export interface Branches {
   readonly reactions: boolean;
   /** Doc comment items: every event that concerns the person, only mentions, or none. */
   readonly docComments: "all" | "mentions" | false;
+  /** Doc public link items: links someone else turned on of the person's own docs. */
+  readonly docPublicLinks: boolean;
 }
 
 /**
@@ -256,6 +262,37 @@ const docCommentsBranch = (filters: BranchFilters, mentionsOnly: boolean) => {
   )`;
 };
 
+/**
+ * The public links someone else turned on of the person's own docs, each
+ * unread until the owner marked it read (`owner_read_at`) or "Mark all as
+ * read" came, at or after `enabled_at`.
+ */
+const docPublicLinksBranch = (filters: BranchFilters) => {
+  const { member } = filters;
+  const isUnread = sql`((${docPublicLinks.ownerReadAt} is null
+      or ${docPublicLinks.ownerReadAt} < ${docPublicLinks.enabledAt})
+    and ${docPublicLinks.enabledAt} > mark.at)`;
+  const itemKey = keyOf("doc_public_link", sql`${docPublicLinks.docId}`);
+  return sql`(
+    select 'doc_public_link' as kind, ${docPublicLinks.docId} as id,
+      ${docPublicLinks.enabledAt} as activity_at, ${itemKey} as item_key,
+      ${isUnread} as is_unread, 0::bigint as seen
+    from me
+    cross join mark
+    cross join ${docs}
+    join ${docPublicLinks}
+      on ${docPublicLinks.docId} = ${docs.id}
+      and ${docPublicLinks.workspaceId} = ${docs.workspaceId}
+    where ${docs.workspaceId} = ${member.workspaceId}::uuid
+      and ${docs.ownerId} = ${member.userId}
+      and ${docPublicLinks.enabledByUserId} <> ${member.userId}
+      ${pastCursor(sql`${docPublicLinks.enabledAt}`, itemKey, filters.before)}
+      ${onlyUnread(filters, isUnread)}
+    order by ${docPublicLinks.enabledAt} desc, item_key desc
+    limit ${filters.limit}
+  )`;
+};
+
 /** The branches `which` names, as one `union all`, each cut to `filters.limit`. */
 export const inboxBranches = (which: Branches, filters: BranchFilters) => {
   const parts: Array<SQL> = [];
@@ -271,19 +308,28 @@ export const inboxBranches = (which: Branches, filters: BranchFilters) => {
   if (which.docComments !== false) {
     parts.push(docCommentsBranch(filters, which.docComments === "mentions"));
   }
+  if (which.docPublicLinks) {
+    parts.push(docPublicLinksBranch(filters));
+  }
   return sql.join(parts, sql` union all `);
 };
 
 /**
  * How many items of the whole Inbox are unread, up to `unreadCountCap`:
  * each branch stops at the cap, and the count at the cap too. Doc comments
- * count only with `includeDocs`, so a client that cannot show them is never
- * left with an unread count it cannot clear.
+ * and doc public links count only with `includeDocs`, so a client that
+ * cannot show them is never left with an unread count it cannot clear.
  */
 export const unreadCountOf = (member: WorkspaceMember, includeDocs: boolean) => sql`(
   select count(*) from (
     select 1 from (${inboxBranches(
-      { mentions: true, threads: true, reactions: true, docComments: includeDocs ? "all" : false },
+      {
+        mentions: true,
+        threads: true,
+        reactions: true,
+        docComments: includeDocs ? "all" : false,
+        docPublicLinks: includeDocs,
+      },
       {
         member,
         before: undefined,

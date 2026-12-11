@@ -88,6 +88,7 @@ export const fakeDoc = (
   ownerName: "Ada Lovelace",
   isOwner: true,
   isShared: false,
+  hasPublicLink: false,
   role: "edit",
   folderId: null,
   sharedChannelIds: [],
@@ -239,10 +240,20 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     });
     return changed;
   };
-  const detailsAnswer = (docId: string) =>
-    options.details === undefined
-      ? refused
-      : ({ status: "done", value: options.details(docId) } as const);
+  // The public link each `setDocPublicLink` left, over what `options.details` says.
+  const publicLinks = new Map<string, DocDetailsEncoded["publicLink"]>();
+  let publicLinksMade = 0;
+  const detailsAnswer = (docId: string) => {
+    if (options.details === undefined) return refused;
+    const details = options.details(docId);
+    const publicLink = publicLinks.has(docId)
+      ? (publicLinks.get(docId) ?? null)
+      : details.publicLink;
+    return {
+      status: "done",
+      value: { ...details, publicLink, hasPublicLink: publicLink !== null },
+    } as const;
+  };
 
   const api: DocsZekeApi = {
     docs: () => Promise.resolve(view),
@@ -316,6 +327,27 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     makeDocPrivate: (...args) => {
       record("makeDocPrivate", args);
       return Promise.resolve(detailsAnswer(args[2]));
+    },
+    setDocPublicLink: (...args) => {
+      record("setDocPublicLink", args);
+      if (options.details === undefined) return Promise.resolve(refused);
+      const [, , docId, enabled] = args;
+      publicLinksMade += 1;
+      publicLinks.set(
+        docId,
+        enabled
+          ? {
+              url: `https://work.zeke.so/p/Jb7Qx2mK4tLink${publicLinksMade}`,
+              enabledByUserId: "u-ada",
+              enabledByName: "Ada Lovelace",
+              enabledAt: at,
+            }
+          : null,
+      );
+      change((docs) => ({
+        docs: docs.map((doc) => (doc.id === docId ? { ...doc, hasPublicLink: enabled } : doc)),
+      }));
+      return Promise.resolve(detailsAnswer(docId));
     },
     searchDocShareSlackPeople: (...args) => {
       record("searchDocShareSlackPeople", args);

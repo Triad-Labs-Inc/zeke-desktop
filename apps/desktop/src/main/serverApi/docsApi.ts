@@ -21,12 +21,14 @@ import {
   docLiveCheckPath,
   docPath,
   docMakePrivatePath,
+  docPublicLinkPath,
   docSharePath,
   docUnsharePath,
   MoveDocRequest,
   RenameDocFolderRequest,
   RenameDocRequest,
   ResolveDocCommentRequest,
+  SetDocPublicLinkRequest,
   ShareDocRequest,
   UnshareDocRequest,
   DocVersionDetail,
@@ -67,6 +69,7 @@ const encodeRenameDoc = Schema.encodeEffect(RenameDocRequest);
 const encodeMoveDoc = Schema.encodeEffect(MoveDocRequest);
 const encodeShareDoc = Schema.encodeEffect(ShareDocRequest);
 const encodeUnshareDoc = Schema.encodeEffect(UnshareDocRequest);
+const encodeSetPublicLink = Schema.encodeEffect(SetDocPublicLinkRequest);
 const encodeCreateFolder = Schema.encodeEffect(CreateDocFolderRequest);
 const encodeRenameFolder = Schema.encodeEffect(RenameDocFolderRequest);
 const decodeDocComment = Schema.decodeUnknownEffect(DocComment);
@@ -143,6 +146,13 @@ export interface DocsApi {
     token: string,
     workspaceId: string,
     docId: string,
+  ): Effect.Effect<DocDetails, DocsCallFailure>;
+  /** Turns the doc's public link on (a new address each time) or off; its owner and editors only. */
+  setDocPublicLink(
+    token: string,
+    workspaceId: string,
+    docId: string,
+    enabled: boolean,
   ): Effect.Effect<DocDetails, DocsCallFailure>;
   createDocFolder(
     token: string,
@@ -312,6 +322,17 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
       docRefusals,
       decodeDocDetails,
     ),
+
+  setDocPublicLink: (token, workspaceId, docId, enabled) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeSetPublicLink({ enabled }));
+      return yield* sendReadingRefusals(
+        docPublicLinkPath(workspaceId, docId),
+        jsonRequest("POST", body, bearer(token)),
+        docRefusals,
+        decodeDocDetails,
+      );
+    }),
 
   createDocFolder: (token, workspaceId, name) =>
     Effect.gen(function* () {

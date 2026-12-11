@@ -202,3 +202,20 @@ export const normalizeDocCommentQuote = (quote: string): string | null => {
   const trimmed = quote.trim();
   return characterCount(trimmed) <= docCommentQuoteMaxLength ? trimmed : null;
 };
+
+/**
+ * A public link's token: 16 random bytes as base64url with no padding,
+ * 22 characters. A fresh one every time a link is turned on, so a link
+ * turned off never works again.
+ */
+export const docPublicLinkTokenPattern = /^[A-Za-z0-9_-]{22}$/;
+
+/** Whether `token` has the form of a public link's token; any other names no doc. */
+export const isValidDocPublicLinkToken = (token: string): boolean =>
+  docPublicLinkTokenPattern.test(token);
+
+/** The path of a doc's public page, on the server's public origin. */
+export const publicDocPath = (token: string) => `/p/${token}`;
+
+/** The path of the public page's style sheet. */
+export const publicDocStylePath = "/p/style.css";

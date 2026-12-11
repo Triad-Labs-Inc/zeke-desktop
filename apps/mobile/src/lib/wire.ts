@@ -2127,7 +2127,22 @@ export interface InboxDocComment {
   readonly replyCount: number;
 }
 
-export type InboxItem = InboxMention | InboxThread | InboxReaction | InboxDocComment;
+/**
+ * Someone else turned on the public link of a doc the person owns. It has
+ * no channel: it opens the doc, which this app cannot yet.
+ */
+export interface InboxDocPublicLink {
+  readonly _tag: "InboxDocPublicLink";
+  readonly itemKey: string;
+  readonly activityAt: string;
+  readonly isUnread: boolean;
+  readonly docId: string;
+  readonly docTitle: string;
+  readonly enabledBy: MessageAuthor;
+}
+
+export type InboxItem =
+  InboxMention | InboxThread | InboxReaction | InboxDocComment | InboxDocPublicLink;
 
 export interface InboxPage {
   readonly _tag: "InboxPage";
@@ -2151,6 +2166,12 @@ export type InboxItemRead =
       readonly kind: "doc_comment";
       readonly docId: string;
       readonly commentId: string;
+      readonly unreadCount: number;
+    }
+  | {
+      readonly _tag: "InboxItemRead";
+      readonly kind: "doc_public_link";
+      readonly docId: string;
       readonly unreadCount: number;
     };
 
@@ -2348,6 +2369,28 @@ const readInboxDocComment = (value: Record<string, unknown>): InboxDocComment | 
     : undefined;
 };
 
+const readInboxDocPublicLink = (value: Record<string, unknown>): InboxDocPublicLink | undefined => {
+  const { itemKey, activityAt, isUnread, docId, docTitle } = value;
+  const enabledBy = readMessageAuthor(value["enabledBy"]);
+  if (typeof itemKey !== "string" || !isDateTimeText(activityAt) || !isBoolean(isUnread)) {
+    return undefined;
+  }
+  if (!isUuid(docId) || typeof docTitle !== "string") {
+    return undefined;
+  }
+  return enabledBy === undefined || enabledBy === null
+    ? undefined
+    : {
+        _tag: "InboxDocPublicLink",
+        itemKey,
+        activityAt,
+        isUnread,
+        docId,
+        docTitle,
+        enabledBy,
+      };
+};
+
 export const readInboxItem = (value: unknown): InboxItem | undefined => {
   if (!isRecord(value)) {
     return undefined;
@@ -2361,6 +2404,8 @@ export const readInboxItem = (value: unknown): InboxItem | undefined => {
       return readInboxReaction(value);
     case "InboxDocComment":
       return readInboxDocComment(value);
+    case "InboxDocPublicLink":
+      return readInboxDocPublicLink(value);
     default:
       return undefined;
   }
@@ -2407,6 +2452,10 @@ export const readInboxItemRead = (body: unknown): InboxItemRead | undefined => {
     return isUuid(docId) && isUuid(commentId)
       ? { _tag: "InboxItemRead", kind, docId, commentId, unreadCount }
       : undefined;
+  }
+  if (kind === "doc_public_link") {
+    const { docId } = body;
+    return isUuid(docId) ? { _tag: "InboxItemRead", kind, docId, unreadCount } : undefined;
   }
   const { channelId, messageId } = body;
   if (!isInboxMessageItemKind(kind) || !isUuid(channelId) || !isUuid(messageId)) {

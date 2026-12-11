@@ -88,6 +88,9 @@ const decodeFolderRename = Schema.decodeUnknownOption(
 const decodeShare = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, docId: Uuid, target: DocShareTarget, role: DocRole }),
 );
+const decodePublicLink = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, docId: Uuid, enabled: Schema.Boolean }),
+);
 const decodeUnshare = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, docId: Uuid, target: DocShareTarget }),
 );
@@ -151,6 +154,7 @@ interface DocsIpcAnswers {
   readonly [IpcChannel.shareDoc]: DocsAnswer<DocDetailsEncoded>;
   readonly [IpcChannel.unshareDoc]: DocsAnswer<DocDetailsEncoded>;
   readonly [IpcChannel.makeDocPrivate]: DocsAnswer<DocDetailsEncoded>;
+  readonly [IpcChannel.setDocPublicLink]: DocsAnswer<DocDetailsEncoded>;
   readonly [IpcChannel.searchDocShareSlackPeople]: ReadonlyArray<DocShareSlackPerson>;
   readonly [IpcChannel.openDoc]: DocOpenAnswer;
   readonly [IpcChannel.closeDoc]: void;
@@ -286,6 +290,15 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
         ({ accountId, workspaceId, docId }) =>
           docs
             .makeDocPrivate(accountId, workspaceId, docId)
+            .pipe(Effect.map(encoded(encodeDetails))),
+      ),
+    [IpcChannel.setDocPublicLink]: (input) =>
+      onValid(
+        decodePublicLink(input),
+        "a doc's public link to change",
+        ({ accountId, workspaceId, docId, enabled }) =>
+          docs
+            .setDocPublicLink(accountId, workspaceId, docId, enabled)
             .pipe(Effect.map(encoded(encodeDetails))),
       ),
     [IpcChannel.searchDocShareSlackPeople]: (input) => {

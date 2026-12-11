@@ -10,12 +10,14 @@ import {
   listWorkspaceInbox,
   markAllInboxRead,
   markDocCommentInboxItemRead,
+  markDocPublicLinkInboxItemRead,
   markInboxItemRead,
   type WorkspaceMember,
 } from "@zeke/db";
 import {
   type ChannelNotFound,
   DocCommentNotFound,
+  DocNotFound,
   MessageNotFound,
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
@@ -40,6 +42,14 @@ const inboxItemNotFound = new MessageNotFound({
  */
 const docCommentItemNotFound = new DocCommentNotFound({
   message: "This comment is not in your Inbox on this doc.",
+});
+
+/**
+ * The one answer for a doc public link item that is not the person's: not
+ * the doc's owner, a link that is off, or one they turned on themselves.
+ */
+const docPublicLinkItemNotFound = new DocNotFound({
+  message: "This public link is not in your Inbox.",
 });
 
 /**
@@ -82,6 +92,15 @@ export class Inbox extends Context.Service<
     ) => Effect.Effect<{ readonly commentId: string }, DocCommentNotFound | WorkspacesUnavailable>;
 
     /**
+     * Marks the doc public link item of the doc `access` names read, up to
+     * now. 404 {@link docPublicLinkItemNotFound} for anyone but the doc's
+     * owner, or a link that is not an item of theirs.
+     */
+    readonly markDocPublicLinkRead: (
+      access: DocAccess,
+    ) => Effect.Effect<{ readonly docId: string }, DocNotFound | WorkspacesUnavailable>;
+
+    /**
      * "Mark all as read": answers the time stored. A person no longer in
      * the workspace gets 404 `WorkspaceNotFound`.
      */
@@ -111,6 +130,7 @@ export class Inbox extends Context.Service<
     list: () => Effect.fail(workspacesUnavailable),
     markRead: () => Effect.fail(workspacesUnavailable),
     markDocCommentRead: () => Effect.fail(workspacesUnavailable),
+    markDocPublicLinkRead: () => Effect.fail(workspacesUnavailable),
     markAllRead: () => Effect.fail(workspacesUnavailable),
     unreadCount: () => Effect.fail(workspacesUnavailable),
   });
@@ -134,6 +154,13 @@ export class Inbox extends Context.Service<
           Effect.catchTags({
             ...databaseFailures,
             InboxItemNotFound: () => Effect.fail(docCommentItemNotFound),
+          }),
+        ),
+      markDocPublicLinkRead: (access) =>
+        run(markDocPublicLinkInboxItemRead(access)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            InboxItemNotFound: () => Effect.fail(docPublicLinkItemNotFound),
           }),
         ),
       markAllRead: (member) =>

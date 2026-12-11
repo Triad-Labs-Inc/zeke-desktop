@@ -23,6 +23,7 @@ import { pageFontResponse } from "./pageFonts/pageFonts.ts";
 import { pageIconPath, pageIconResponse } from "./pageIcon.ts";
 import { pageStylePath, pageStyleResponse, pageThemeResponse } from "./pages.ts";
 import { pageThemePath } from "./pageTheme.ts";
+import { handlePublicDocRequest, isPublicDocPath } from "./publicDocPage.ts";
 import { isPushDevicesPath, routePushDevices } from "./push/pushRoutes.ts";
 import { signInPageResponse } from "./signInPage/signInPage.ts";
 import { handleSlackRequest, isSlackPath } from "./slack/slackRoutes.ts";
@@ -96,6 +97,12 @@ export const handleRequest = Effect.gen(function* () {
 
   if (isGet && pathname === "/health") {
     return yield* health;
+  }
+
+  // A doc's public page takes its token alone, never a session: it is
+  // matched before anything asks `Auth`, so no cookie is ever read.
+  if (isGet && isPublicDocPath(pathname)) {
+    return yield* handlePublicDocRequest(pathname);
   }
 
   // Slack's events address checks Slack's signature, never a session: it

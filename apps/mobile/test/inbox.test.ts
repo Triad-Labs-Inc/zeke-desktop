@@ -285,6 +285,50 @@ describe("doc comment rows", () => {
   });
 });
 
+const linkItem = (change: Record<string, unknown> = {}): InboxItem => {
+  const value = readInboxItem({
+    _tag: "InboxDocPublicLink",
+    itemKey: `doc_public_link:${uuidOf(1, 8)}`,
+    activityAt: timeOf(2),
+    isUnread: true,
+    docId: uuidOf(1, 8),
+    docTitle: "Board update",
+    enabledBy: { _tag: "Person", userId: bram.id, name: bram.name, image: null },
+    ...change,
+  });
+  if (value === undefined) {
+    throw new Error("A doc public link item expected.");
+  }
+  return value;
+};
+
+describe("doc public link rows", () => {
+  it("say who turned the link on, on which doc, and to open it on desktop", () => {
+    const row = docRowOf(linkItem());
+    expect(row).toMatchObject({
+      headline: "Bram turned on a public link",
+      place: "Board update",
+      excerpt: "Anyone with the link can read this doc.",
+      detail: null,
+      hint: "Open on desktop",
+      timeLabel: "2m",
+      unread: true,
+    });
+    expect(row.accessibilityLabel).toBe(
+      "Bram turned on a public link, in Board update, Anyone with the link can read this doc., 2m, unread, Open on desktop",
+    );
+    expect(docRowOf(linkItem({ docTitle: "" })).place).toBe("Untitled");
+  });
+
+  it("go nowhere when tapped, and are marked read by their doc", () => {
+    expect(inboxItemPath(linkItem())).toBeNull();
+    expect(inboxReadTargetOf(linkItem())).toEqual({
+      kind: "doc_public_link",
+      docId: uuidOf(1, 8),
+    });
+  });
+});
+
 describe("inbox controller", () => {
   it("lists, filters, shows unread only, loads older pages and badges the unread count", async () => {
     const context = await setup(page(range(1, 10), { hasMore: true, unreadCount: 12 }));

@@ -522,6 +522,39 @@ describe("Docs", () => {
     }),
   );
 
+  it.effect("turns a doc's public link on and off, keeping the list and the cache", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const docs = yield* Docs;
+          const cache = yield* Cache;
+          const hasLink = (docsList: ReadonlyArray<Doc> | undefined) =>
+            docsList?.find((doc) => doc.id === setup.notes.id)?.hasPublicLink;
+
+          const on = yield* docs.setDocPublicLink(ada.id, setup.engine, setup.notes.id, true);
+          if (on.status !== "done") throw new Error(on.message);
+          assert.isTrue(on.value.hasPublicLink);
+          assert.match(on.value.publicLink?.url ?? "", /^https:\/\/zeke\.test\/p\//);
+          assert.isTrue(hasLink((yield* docs.view).workspace?.docs));
+          assert.isTrue(hasLink((yield* cache.docList(ada.id, setup.engine))?.docs));
+          const request = setup.world.server.requests.at(-1);
+          assert.strictEqual(
+            request?.path,
+            `${workspaceDocsPath(setup.engine)}/${setup.notes.id}/public-link`,
+          );
+          assert.strictEqual(request?.body, JSON.stringify({ enabled: true }));
+
+          const off = yield* docs.setDocPublicLink(ada.id, setup.engine, setup.notes.id, false);
+          if (off.status !== "done") throw new Error(off.message);
+          assert.isNull(off.value.publicLink);
+          assert.isFalse(hasLink((yield* docs.view).workspace?.docs));
+          assert.isFalse(hasLink((yield* cache.docList(ada.id, setup.engine))?.docs));
+        }),
+      );
+    }),
+  );
+
   it.effect("a slow read started before a rename does not put the old title back", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

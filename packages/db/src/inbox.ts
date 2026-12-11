@@ -12,6 +12,7 @@ import {
   unreadCountOf,
 } from "./inboxBranches.ts";
 import { docCommentItemJoin } from "./inboxDocComments.ts";
+import { docPublicLinkItemJoin } from "./inboxDocPublicLinks.ts";
 import { type InboxItemDetails, type InboxRow, isItemRow, toInboxItem } from "./inboxRows.ts";
 import { channels, messages, slackPeople, users } from "./schema.ts";
 import {
@@ -39,7 +40,8 @@ import type { WorkspaceMember } from "./workspaces.ts";
  * - a thread is read while it has no news for them (`threadHasNewReplies`
  *   over `thread_reads`, as the Threads view shows it);
  * - a doc comment is read up to its own `doc_comment_inbox_reads` row
- *   (`inboxDocComments.ts`);
+ *   (`inboxDocComments.ts`); a doc public link once its owner marked it
+ *   read (`doc_public_links.owner_read_at`, `docPublicLinks.ts`);
  * - any item is read once marked read here (`inbox_item_reads`; a thread
  *   through its seen position) or when "Mark all as read" came at or after
  *   its activity (`inbox_reads`). Newer activity is unread again: a new
@@ -50,7 +52,12 @@ import type { WorkspaceMember } from "./workspaces.ts";
  */
 
 export type { InboxCursor } from "./inboxBranches.ts";
-export type { InboxDocCommentDetails, InboxItemDetails, InboxPlaceDetails } from "./inboxRows.ts";
+export type {
+  InboxDocCommentDetails,
+  InboxDocPublicLinkDetails,
+  InboxItemDetails,
+  InboxPlaceDetails,
+} from "./inboxRows.ts";
 
 /** A page of {@link listWorkspaceInbox}. */
 export interface InboxPageDetails {
@@ -62,18 +69,18 @@ export interface InboxPageDetails {
   readonly unreadCount: number;
 }
 
-/** A cursor's item key as {@link listWorkspaceInbox} answers it: a kind and a uuid (a message's or a doc comment's). */
+/** A cursor's item key as {@link listWorkspaceInbox} answers it: a kind and a uuid (a message's, a doc comment's or a doc's). */
 export const inboxCursorItemKey =
-  /^(mention|thread|reaction|doc_comment):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  /^(mention|thread|reaction|doc_comment|doc_public_link):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** What {@link listWorkspaceInbox} is asked. */
 export interface InboxQuery {
   readonly filter: InboxFilter;
   readonly unreadsOnly: boolean;
   /**
-   * Whether doc comment items are in the page and the unread count.
-   * Builds from before doc comments decode the Inbox strictly, so they
-   * never ask for them.
+   * Whether doc comment and doc public link items are in the page and the
+   * unread count. Builds from before doc comments decode the Inbox
+   * strictly, so they never ask for them.
    */
   readonly includeDocs: boolean;
   readonly before?: InboxCursor | undefined;
@@ -91,6 +98,7 @@ const branchesOf = (filter: InboxFilter, includeDocs: boolean): Branches => ({
       : filter === "mentions"
         ? "mentions"
         : false,
+  docPublicLinks: includeDocs && filter === "all",
 });
 
 /** How the message `msg` mentions the person, for a mention item. */
@@ -172,15 +180,19 @@ export const inboxStatement = (member: WorkspaceMember, input: InboxQuery) => {
       reacted.emojis, reacted.reactors, reacted.total_reactors,
       doc_item.doc_id, doc_item.doc_title, doc_item.doc_quote, doc_item.doc_reply_count,
       doc_item.doc_author_id, doc_item.doc_author_name, doc_item.doc_author_image,
-      doc_item.doc_excerpt, doc_item.doc_excerpt_cut, doc_item.doc_reason
+      doc_item.doc_excerpt, doc_item.doc_excerpt_cut, doc_item.doc_reason,
+      link_item.link_doc_id, link_item.link_doc_title, link_item.link_by_id,
+      link_item.link_by_name, link_item.link_by_image
     from page
-    left join ${messages} as msg on msg.id = page.id and page.kind <> 'doc_comment'
+    left join ${messages} as msg
+      on msg.id = page.id and page.kind not in ('doc_comment', 'doc_public_link')
     left join ${channels} as place
       on place.id = msg.channel_id and place.workspace_id = msg.workspace_id
     ${messageAuthorJoin(msg)}
     ${latestReplyJoin(msg, isThread)}
     ${reactionsOf(member)}
     ${docCommentItemJoin(member, input.filter === "mentions")}
+    ${docPublicLinkItemJoin(member)}
   ) as item on true
   order by item.activity_at desc, item.item_key desc`;
 };
@@ -197,7 +209,8 @@ const unreadCountStatement = (member: WorkspaceMember, includeDocs: boolean) =>
  * newest activity first (the item's key breaking ties), after `before`
  * (the `nextBefore` of the page before) or from the newest. `filter`
  * keeps one kind; with `unreadsOnly`, only the unread items; without
- * `includeDocs`, no doc comment items, in the page or the count.
+ * `includeDocs`, no doc comment or doc public link items, in the page or
+ * the count.
  * `unreadCount` is the whole Inbox's, whatever the page or filter. One
  * statement; see `inboxBranches.ts` for who sees what.
  *
@@ -243,7 +256,8 @@ export const listWorkspaceInbox = (
 
 /**
  * How many items of `member`'s whole Inbox are unread, up to
- * `unreadCountCap`; doc comments only with `includeDocs`.
+ * `unreadCountCap`; doc comments and doc public links only with
+ * `includeDocs`.
  */
 export const countInboxUnread = (
   member: WorkspaceMember,

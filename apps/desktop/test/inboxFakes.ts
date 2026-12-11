@@ -140,3 +140,20 @@ export const docCommentItem = (
   replyCount: 0,
   ...extra,
 });
+
+export type DocPublicLinkEncoded = Extract<Encoded, { readonly _tag: "InboxDocPublicLink" }>;
+
+/** Grace turned on the public link of the person's doc, unread, unless `extra` says otherwise. */
+export const docPublicLinkItem = (
+  docId: string,
+  extra: Partial<DocPublicLinkEncoded> = {},
+): DocPublicLinkEncoded => ({
+  _tag: "InboxDocPublicLink",
+  itemKey: inboxItemKeyOf("doc_public_link", docId),
+  activityAt: "2026-12-07T09:30:00.000Z",
+  isUnread: true,
+  docId,
+  docTitle: "Board update",
+  enabledBy: grace,
+  ...extra,
+});

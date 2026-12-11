@@ -84,21 +84,35 @@ const detailsOf = (entries: DocDetailsEncoded["entries"]): DocDetailsEncoded => 
   ownerName: "Ada Lovelace",
   ownerImage: null,
   entries,
+  publicLink: null,
 });
+
+const more = [
+  graceEntry,
+  launchEntry,
+  { ...graceEntry, userId: "u-1", name: "Linus" },
+  { ...graceEntry, userId: "u-2", name: "Alan" },
+];
 
 describe("the audience line", () => {
   it("says who has the doc in a few plain words", () => {
-    expect(audienceSummary([])).toBe("Only you can see this");
-    expect(audienceSummary([graceEntry])).toBe("Grace Hopper");
-    expect(audienceSummary([graceEntry, launchEntry])).toBe("Grace Hopper and #launch");
-    const more = [
-      graceEntry,
-      launchEntry,
-      { ...graceEntry, userId: "u-1", name: "Linus" },
-      { ...graceEntry, userId: "u-2", name: "Alan" },
-    ];
-    expect(audienceSummary(more.slice(0, 3))).toBe("Grace Hopper, #launch and Linus");
-    expect(audienceSummary(more)).toBe("Grace Hopper, #launch and 2 others");
+    expect(audienceSummary([], false)).toBe("Only you can see this");
+    expect(audienceSummary([graceEntry], false)).toBe("Grace Hopper");
+    expect(audienceSummary([graceEntry, launchEntry], false)).toBe("Grace Hopper and #launch");
+    expect(audienceSummary(more.slice(0, 3), false)).toBe("Grace Hopper, #launch and Linus");
+    expect(audienceSummary(more, false)).toBe("Grace Hopper, #launch and 2 others");
+  });
+
+  it("names a public link last", () => {
+    expect(audienceSummary([], true)).toBe("Anyone with the link");
+    expect(audienceSummary([graceEntry], true)).toBe("Grace Hopper and a public link");
+    expect(audienceSummary([graceEntry, launchEntry], true)).toBe(
+      "Grace Hopper, #launch and a public link",
+    );
+    expect(audienceSummary(more.slice(0, 3), true)).toBe(
+      "Grace Hopper, #launch, Linus and a public link",
+    );
+    expect(audienceSummary(more, true)).toBe("Grace Hopper, #launch, 2 others and a public link");
   });
 });
 
@@ -129,15 +143,15 @@ describe("the picker's list", () => {
   });
 });
 
-/** Opens Ada's "Board notes" and its share menu. */
-async function openShareMenu(details: DocDetailsEncoded) {
+/** Opens "Board notes" (Ada's own, unless `doc` says otherwise) and its share menu. */
+async function openShareMenu(details: DocDetailsEncoded, doc = boardNotes) {
   const zeke = stubZeke({
     view: oneAccount,
     workspaces: workspacesAs("owner"),
     channels: channelsView(),
     members: membersView,
-    docs: engineDocs([boardNotes]),
-    details: () => details,
+    docs: engineDocs([doc]),
+    details: () => ({ ...details, ...doc, _tag: "DocDetails" }),
     shareSlackPeople: [{ id: "s-1", name: "Lina Okafor" }],
   });
   const user = userEvent.setup();
@@ -145,10 +159,12 @@ async function openShareMenu(details: DocDetailsEncoded) {
   const nav = await openDocsPlace(user);
   await user.click(within(nav).getByRole("button", { name: "Board notes" }));
   const page = await screen.findByRole("main", { name: "Board notes" });
-  await within(page).findByText(audienceSummary(details.entries));
+  if (doc.isOwner) {
+    await within(page).findByText(audienceSummary(details.entries, details.hasPublicLink));
+  }
   await user.click(within(page).getByRole("button", { name: "Share" }));
   const menu = await screen.findByRole("dialog", { name: "Share “Board notes”" });
-  return { zeke, user, menu };
+  return { zeke, user, menu, page };
 }
 
 const callsNamed = (zeke: ReturnType<typeof stubZeke>, name: string) =>
@@ -162,8 +178,12 @@ describe("the share menu", () => {
     expect(within(menu).getByText("Owner")).toBeTruthy();
     expect(within(menu).getByRole("button", { name: "Can edit, Grace Hopper" })).toBeTruthy();
     expect(within(menu).getByRole("button", { name: "Can view, #launch" })).toBeTruthy();
-    expect(within(menu).getByRole("button", { name: "Turn on" }).hasAttribute("disabled")).toBe(
-      true,
+    expect(within(menu).getByText("Public link")).toBeTruthy();
+    expect(within(menu).queryByText("Turning this on notifies the doc owner.")).toBeNull();
+    await waitFor(() =>
+      expect(within(menu).getByRole("button", { name: "Turn on" }).hasAttribute("disabled")).toBe(
+        false,
+      ),
     );
   });
 
@@ -173,7 +193,7 @@ describe("the share menu", () => {
     const list = await within(menu).findByRole("listbox");
     const slackOnly = await within(list).findByRole("option", { name: /Lina Okafor/ });
     expect(slackOnly.getAttribute("aria-disabled")).toBe("true");
-    expect(within(slackOnly).getByText("Only on Slack")).toBeTruthy();
+    expect(within(slackOnly).getByText("Only on Slack. Use the public link.")).toBeTruthy();
     await user.click(slackOnly);
     expect(callsNamed(zeke, "shareDoc")).toEqual([]);
     await user.keyboard("{Enter}");
@@ -199,7 +219,7 @@ describe("the share menu", () => {
     const nav = await openDocsPlace(user);
     await user.click(within(nav).getByRole("button", { name: "Board notes" }));
     const page = await screen.findByRole("main", { name: "Board notes" });
-    await within(page).findByText(audienceSummary(details.entries));
+    await within(page).findByText(audienceSummary(details.entries, false));
     // Another device added #launch: the doc's row in the list did not change.
     details = detailsOf([graceEntry, launchEntry]);
     await user.click(within(page).getByRole("button", { name: "Share" }));
@@ -221,21 +241,103 @@ describe("the share menu", () => {
     await waitFor(() => expect(callsNamed(zeke, "makeDocPrivate")).toEqual([[boardNotes.id]]));
   });
 
-  it("is only its owner's: someone who can view sees no Share", async () => {
+  it.each([
+    ["view", "You can view"],
+    ["comment", "You can comment"],
+  ] as const)("is only for who may edit: someone who can %s sees no Share", async (role, chip) => {
     stubZeke({
       view: oneAccount,
       workspaces: workspacesAs(),
       channels: channelsView(),
       docs: engineDocs([
-        fakeDoc("d-read", "Pricing", { isOwner: false, isShared: true, role: "view" }),
+        fakeDoc("d-read", "Pricing", { isOwner: false, isShared: true, role, hasPublicLink: true }),
       ]),
+      details: (id) => ({
+        ...fakeDoc(id, "Pricing", { isOwner: false, isShared: true, role, hasPublicLink: true }),
+        _tag: "DocDetails",
+        ownerImage: null,
+        entries: [],
+        publicLink: null,
+      }),
     });
     const user = userEvent.setup();
     render(<App />);
     const nav = await openDocsPlace(user);
     await user.click(within(nav).getByRole("button", { name: "Pricing" }));
     const page = await screen.findByRole("main", { name: "Pricing" });
-    expect(await within(page).findByText("You can view")).toBeTruthy();
+    expect(await within(page).findByText(chip)).toBeTruthy();
     expect(within(page).queryByRole("button", { name: "Share" })).toBeNull();
+    expect(within(page).queryByText("Public link")).toBeNull();
+  });
+});
+
+const fullUrl = "https://work.zeke.so/p/Jb7Qx2mK4tLink1";
+
+describe("the public link", () => {
+  it("turns on for its owner: the address to copy, then Turn off link", async () => {
+    const { zeke, user, menu, page } = await openShareMenu(detailsOf([graceEntry, launchEntry]));
+    const turnOn = within(menu).getByRole("button", { name: "Turn on" });
+    await waitFor(() => expect(turnOn.hasAttribute("disabled")).toBe(false));
+    await user.click(turnOn);
+    await waitFor(() =>
+      expect(callsNamed(zeke, "setDocPublicLink")).toEqual([[boardNotes.id, true]]),
+    );
+
+    expect(await within(menu).findByText("Public link is on")).toBeTruthy();
+    expect(
+      within(menu).getByText("Anyone with the link can read the latest version."),
+    ).toBeTruthy();
+    expect(within(menu).getByText("Read only. No sign-in needed.")).toBeTruthy();
+    const address = within(menu).getByText("work.zeke.so/p/Jb7Qx2mK4tLink1");
+    expect(address.closest("[title]")?.getAttribute("title")).toBe(fullUrl);
+    expect(await within(page).findByText("Grace Hopper, #launch and a public link")).toBeTruthy();
+
+    await user.click(within(menu).getByRole("button", { name: "Copy link" }));
+    expect(await within(menu).findByRole("button", { name: "Copied" })).toBeTruthy();
+    // user-event's clipboard stands in for the system's.
+    expect(await navigator.clipboard.readText()).toBe(fullUrl);
+
+    await user.click(within(menu).getByRole("button", { name: "Turn off link" }));
+    await waitFor(() =>
+      expect(callsNamed(zeke, "setDocPublicLink")).toEqual([
+        [boardNotes.id, true],
+        [boardNotes.id, false],
+      ]),
+    );
+    expect(await within(menu).findByRole("button", { name: "Turn on" })).toBeTruthy();
+    expect(await within(page).findByText("Grace Hopper and #launch")).toBeTruthy();
+  });
+
+  it("is all another editor's menu holds, and they turn it on and off", async () => {
+    const shared = fakeDoc(boardNotes.id, "Board notes", {
+      isOwner: false,
+      isShared: true,
+      ownerId: "u-grace",
+      ownerName: "Grace Hopper",
+      role: "edit",
+    });
+    const { zeke, user, menu, page } = await openShareMenu(detailsOf([graceEntry]), shared);
+    expect(within(menu).queryByRole("combobox")).toBeNull();
+    expect(within(menu).queryByText("Who can open this")).toBeNull();
+    expect(within(menu).queryByRole("button", { name: "Move to Private" })).toBeNull();
+    expect(within(menu).getByText("Turning this on notifies the doc owner.")).toBeTruthy();
+    expect(within(page).queryByText("Grace Hopper")).toBeNull();
+
+    const turnOn = within(menu).getByRole("button", { name: "Turn on" });
+    await waitFor(() => expect(turnOn.hasAttribute("disabled")).toBe(false));
+    await user.click(turnOn);
+    expect(await within(menu).findByText("Public link is on")).toBeTruthy();
+    // The list heard of it: the bar says so, without the owner's list.
+    expect(await within(page).findByText("Public link")).toBeTruthy();
+
+    await user.click(within(menu).getByRole("button", { name: "Turn off link" }));
+    await waitFor(() =>
+      expect(callsNamed(zeke, "setDocPublicLink")).toEqual([
+        [boardNotes.id, true],
+        [boardNotes.id, false],
+      ]),
+    );
+    expect(await within(menu).findByRole("button", { name: "Turn on" })).toBeTruthy();
+    await waitFor(() => expect(within(page).queryByText("Public link")).toBeNull());
   });
 });

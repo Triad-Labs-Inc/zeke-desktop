@@ -41,6 +41,8 @@ export interface FakeDoc {
   readonly access: Map<string, DocRole>;
   formatVersion: number;
   deleted: boolean;
+  /** The public link's address while it is on. */
+  publicLinkUrl: string | null;
 }
 
 export interface FakeFolder {
@@ -63,6 +65,7 @@ const RouteBody = Schema.fromJsonString(
     folderId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     target: Schema.optionalKey(Schema.Struct({ userId: Schema.optionalKey(Schema.String) })),
     role: Schema.optionalKey(DocRole),
+    enabled: Schema.optionalKey(Schema.Boolean),
   }),
 );
 
@@ -141,6 +144,7 @@ export const installDocRoutes = (server: FakeServer) => {
         access: new Map(),
         formatVersion: 1,
         deleted: false,
+        publicLinkUrl: null,
       };
       routes.docs.push(doc);
       return doc;
@@ -160,6 +164,7 @@ export const installDocRoutes = (server: FakeServer) => {
     ownerName: "Owner",
     isOwner: doc.ownerId === userId,
     isShared: doc.access.size > 0,
+    hasPublicLink: doc.publicLinkUrl !== null,
     role: routes.roleOf(doc, userId),
     folderId: doc.ownerId === userId ? doc.folderId : null,
     sharedChannelIds: [],
@@ -182,6 +187,15 @@ export const installDocRoutes = (server: FakeServer) => {
       image: null,
       role,
     })),
+    publicLink:
+      doc.publicLinkUrl === null || routes.roleOf(doc, userId) !== "edit"
+        ? null
+        : {
+            url: doc.publicLinkUrl,
+            enabledByUserId: userId,
+            enabledByName: "Someone",
+            enabledAt: at,
+          },
   });
 
   const folderOf = (folder: FakeFolder) => ({
@@ -394,6 +408,12 @@ export const installDocRoutes = (server: FakeServer) => {
       if (!isOwner) return json(403, { _tag: "DocActionNotAllowed", message: "No." });
       doc.folderId = parsed.folderId ?? null;
       return json(200, docOf(doc, user.id));
+    }
+    if (action === "public-link" && method === "POST") {
+      if (role !== "edit") return json(403, { _tag: "DocActionNotAllowed", message: "No." });
+      routes.next += 1;
+      doc.publicLinkUrl = parsed.enabled === true ? `https://zeke.test/p/link${routes.next}` : null;
+      return json(200, detailsOf(doc, user.id));
     }
     if ((action === "share" || action === "unshare") && method === "POST") {
       if (!isOwner) return json(403, { _tag: "DocActionNotAllowed", message: "No." });

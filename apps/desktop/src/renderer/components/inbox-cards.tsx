@@ -4,7 +4,9 @@ import { docTitleOf } from "../lib/docsSidebar.ts";
 import {
   docCommentLine,
   docCommentTagWords,
+  docPublicLinkLine,
   type InboxDocCommentEntry,
+  type InboxDocPublicLinkEntry,
   type InboxMentionEntry,
   type InboxMessageEntry,
   type InboxReactionEntry,
@@ -54,6 +56,8 @@ export function InboxCard({
         <ThreadCard item={item} viewerId={viewerId} now={now} />
       ) : isInboxItem(item, "InboxDocComment") ? (
         <DocCommentCard item={item} viewerId={viewerId} now={now} />
+      ) : isInboxItem(item, "InboxDocPublicLink") ? (
+        <DocPublicLinkCard item={item} viewerId={viewerId} now={now} />
       ) : (
         <ReactionCard item={item} viewerId={viewerId} now={now} />
       )}
@@ -91,19 +95,22 @@ function WriterLine({
   text,
   quiet,
   unread,
+  sentence = false,
 }: {
   avatar: ReactNode;
   writer: string;
   text: string;
   quiet: boolean;
   unread: boolean;
+  /** `text` goes on from `writer` as one sentence ("Grace turned on…"), not what they wrote. */
+  sentence?: boolean;
 }) {
   return (
     <span className="flex items-start gap-1.5">
       <span className="mt-px shrink-0">{avatar}</span>
       <span className="line-clamp-2 min-w-0 text-[13px]/[18px] break-words">
         <span className={unread ? "font-semibold" : "font-medium"}>{writer}</span>
-        <span className="sr-only">:</span>{" "}
+        {sentence ? null : <span className="sr-only">:</span>}{" "}
         <span className={quiet ? "text-muted-foreground" : undefined}>{text}</span>
       </span>
     </span>
@@ -258,6 +265,43 @@ function DocCommentCard({
           {repliesCount(item.replyCount)}
         </span>
       ) : null}
+    </>
+  );
+}
+
+/**
+ * Someone else turned on the public link of the person's own doc: the
+ * doc, then who did it, as one sentence. Opening it opens the doc.
+ */
+function DocPublicLinkCard({
+  item,
+  viewerId,
+  now,
+}: {
+  item: InboxDocPublicLinkEntry;
+  viewerId: string;
+  now: number;
+}) {
+  const line = docPublicLinkLine(item, viewerId);
+  return (
+    <>
+      <DirectoryCardTop
+        place={{ kind: "doc", title: docTitleOf(item.docTitle) }}
+        unread={item.isUnread}
+        timestamp={item.activityAt}
+        now={now}
+        tag="Public link"
+      />
+      <WriterLine
+        avatar={
+          <ReplierAvatar replier={{ userId: item.enabledBy.userId, name: item.enabledBy.name }} />
+        }
+        writer={line.writer}
+        text={line.text}
+        quiet={false}
+        unread={item.isUnread}
+        sentence
+      />
     </>
   );
 }

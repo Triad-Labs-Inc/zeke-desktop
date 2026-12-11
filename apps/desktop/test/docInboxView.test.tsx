@@ -16,7 +16,12 @@ import {
 } from "./docsFixtures.tsx";
 import { commentUuid, fakeComment, fakeDoc } from "./fakeDocs.ts";
 import { adaAccount, emptyMembers, installDialogShims, stubZeke } from "./fakeZeke.tsx";
-import { docCommentItem, type InboxItemEncoded, mentionItem } from "./inboxFakes.ts";
+import {
+  docCommentItem,
+  docPublicLinkItem,
+  type InboxItemEncoded,
+  mentionItem,
+} from "./inboxFakes.ts";
 
 /*
  * Doc comments in the Inbox: a card for a mention, a comment on the
@@ -115,13 +120,16 @@ const inboxView = (
   },
 });
 
+const launchPlan = fakeDoc("d-launch", "Launch plan", { isShared: true, hasPublicLink: true });
+const publicLinkCard = docPublicLinkItem(launchPlan.id, { docTitle: launchPlan.title });
+
 function setUp(items: ReadonlyArray<InboxItemEncoded> = [mentionCard, replyCard, commentCard]) {
   const zeke = stubZeke({
     view: oneAccount,
     workspaces: workspacesAs(),
     channels: channelsView(),
     members: membersView,
-    docs: engineDocs([board]),
+    docs: engineDocs([board, launchPlan]),
     comments,
     inbox: inboxView(items),
     answerInbox: { setInboxFilter: inboxView([mentionCard], "mentions") },
@@ -255,6 +263,37 @@ describe("Opening a doc comment", () => {
     await screen.findByRole("main", { name: "Board update" });
     // Give the comments time to load, as the first opening waited for them.
     await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByRole("complementary", { name: "Comments" })).toBeNull();
+  });
+});
+
+const cardOfLink = (list: HTMLElement) => {
+  const card = list.querySelector<HTMLElement>(
+    `[data-inbox-item="doc_public_link:${launchPlan.id}"]`,
+  );
+  if (card === null) throw new Error("No card for that public link.");
+  return card;
+};
+
+describe("A public link card", () => {
+  it("says which doc and who turned its link on, unread", async () => {
+    const { user } = setUp([publicLinkCard, mentionCard]);
+    const list = await openInbox(user);
+    const card = cardOfLink(list);
+    expect(card.textContent).toContain("Launch plan");
+    expect(card.textContent).toContain("Public link");
+    expect(card.textContent).toContain("Grace Hopper turned on a public link");
+    expect(card.querySelector("[data-unread-dot]")).not.toBeNull();
+  });
+
+  it("marks it read and opens its doc in Docs", async () => {
+    const { zeke, user } = setUp([publicLinkCard]);
+    const list = await openInbox(user);
+    await user.click(cardOfLink(list));
+    expect(markReadCalls(zeke)).toEqual([
+      [...at, { kind: "doc_public_link", docId: launchPlan.id }],
+    ]);
+    expect(await screen.findByRole("main", { name: "Launch plan" })).toBeTruthy();
     expect(screen.queryByRole("complementary", { name: "Comments" })).toBeNull();
   });
 });

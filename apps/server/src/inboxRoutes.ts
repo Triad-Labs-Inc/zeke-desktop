@@ -10,6 +10,7 @@ import {
   InboxPage,
   InvalidWorkspaceRequest,
   type MarkInboxDocCommentReadRequest,
+  type MarkInboxDocPublicLinkReadRequest,
   MarkInboxItemReadRequest,
 } from "@zeke/shared";
 import { inboxMaxLimit, inboxPageSize, isInboxFilter } from "@zeke/shared/inboxFilters";
@@ -51,8 +52,10 @@ import { wirePersonOf, wireThreadOf } from "./threadRoutes.ts";
  *   item that is not theirs there is the one 404 `MessageNotFound`. A doc
  *   comment item's doc is checked as every doc route checks it
  *   (`Docs.accessOf`, 404 `DocNotFound`); a viewer, or a comment that is
- *   not theirs there, is the one 404 `DocCommentNotFound`. The unread
- *   count answered counts doc comments for a doc comment item, or with
+ *   not theirs there, is the one 404 `DocCommentNotFound`. A doc public
+ *   link item's doc is checked the same way; anyone but its owner, or a
+ *   link that is not an item of theirs, is the one 404 `DocNotFound`.
+ *   The unread count answered counts doc items for a doc item, or with
  *   `includeDocs: true` in the body.
  * - `POST …/inbox/mark-all-read`, with no body
  *   (`content-type: application/json`) and an optional `includeDocs=1`
@@ -79,7 +82,7 @@ const invalidMarkAllReadRequest = new InvalidWorkspaceRequest({
 
 const invalidReadRequest = new InvalidWorkspaceRequest({
   message:
-    'Send JSON like { "kind": "mention" | "thread" | "reaction", "channelId": "<uuid>", "messageId": "<uuid>" }, or { "kind": "doc_comment", "docId": "<uuid>", "commentId": "<uuid>" }.',
+    'Send JSON like { "kind": "mention" | "thread" | "reaction", "channelId": "<uuid>", "messageId": "<uuid>" }, { "kind": "doc_comment", "docId": "<uuid>", "commentId": "<uuid>" }, or { "kind": "doc_public_link", "docId": "<uuid>" }.',
 });
 
 /**
@@ -139,6 +142,17 @@ const markAllReadNames: ReadonlySet<string> = new Set(["includeDocs"]);
 /** An item as the wire carries it. */
 const toWireItem = (item: InboxItemDetails) => {
   const activityAt = DateTime.fromDateUnsafe(item.activityAt);
+  if (item.kind === "doc_public_link") {
+    return {
+      _tag: "InboxDocPublicLink" as const,
+      itemKey: item.itemKey,
+      activityAt,
+      isUnread: item.isUnread,
+      docId: item.docId,
+      docTitle: item.docTitle,
+      enabledBy: { _tag: "Person" as const, ...item.enabledBy },
+    };
+  }
   if (item.kind === "doc_comment") {
     const { kind: _kind, ...rest } = item;
     return {
@@ -216,6 +230,20 @@ const markDocCommentRead = (member: WorkspaceMember, body: MarkInboxDocCommentRe
     );
   });
 
+/** `POST /api/workspaces/<id>/inbox/read` for a doc public link item. */
+const markDocPublicLinkRead = (member: WorkspaceMember, body: MarkInboxDocPublicLinkReadRequest) =>
+  Effect.gen(function* () {
+    const access = yield* (yield* Docs).accessOf(member, body.docId);
+    const inbox = yield* Inbox;
+    const marked = yield* inbox.markDocPublicLinkRead(access);
+    yield* tellInboxChanged(member);
+    const unreadCount = yield* inbox.unreadCount(member, true);
+    return yield* encodeInboxItemRead(
+      { _tag: "InboxItemRead", kind: "doc_public_link", docId: marked.docId, unreadCount },
+      privateResponse,
+    );
+  });
+
 /** `POST /api/workspaces/<id>/inbox/read`. */
 const markItemRead = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
@@ -223,6 +251,9 @@ const markItemRead = (rawWorkspaceId: string) =>
     const body = yield* decodeJsonBody(MarkInboxItemReadRequest, invalidReadRequest);
     if (body.kind === "doc_comment") {
       return yield* markDocCommentRead(member, body);
+    }
+    if (body.kind === "doc_public_link") {
+      return yield* markDocPublicLinkRead(member, body);
     }
     const access = yield* (yield* Channels).accessTo(member, body.channelId);
     const inbox = yield* Inbox;

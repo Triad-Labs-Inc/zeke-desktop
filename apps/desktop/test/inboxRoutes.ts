@@ -6,6 +6,7 @@ const kinds = {
   InboxThread: "thread",
   InboxReaction: "reaction",
   InboxDocComment: "doc_comment",
+  InboxDocPublicLink: "doc_public_link",
 } as const;
 
 /** What an item's kind is, as the read route names it. */
@@ -53,11 +54,12 @@ export const installInboxRoutes = (server: FakeServer) => {
       const unreadsOnly = url.searchParams.get("unreadsOnly") === "1";
       const limit = Number(url.searchParams.get("limit") ?? "30");
       const beforeKey = url.searchParams.get("beforeItemKey");
-      // As the server: doc comments only for a build that asks for them.
+      // As the server: doc items only for a build that asks for them.
       const includeDocs = url.searchParams.get("includeDocs") === "1";
       const kept = routes.items.filter(
         (item) =>
-          (includeDocs || item["_tag"] !== "InboxDocComment") &&
+          (includeDocs ||
+            (item["_tag"] !== "InboxDocComment" && item["_tag"] !== "InboxDocPublicLink")) &&
           (filter === "all" || `${kindOf(item)}s` === filter) &&
           (!unreadsOnly || item.isUnread),
       );
@@ -105,6 +107,26 @@ export const installInboxRoutes = (server: FakeServer) => {
           kind: "doc_comment",
           docId,
           commentId,
+          unreadCount: unreadCount(),
+        });
+      }
+      if (
+        typeof request === "object" &&
+        request !== null &&
+        "kind" in request &&
+        request.kind === "doc_public_link" &&
+        "docId" in request &&
+        typeof request.docId === "string"
+      ) {
+        const { docId } = request;
+        const key = `doc_public_link:${docId}`;
+        routes.items = routes.items.map((item) =>
+          item.itemKey === key ? { ...item, isUnread: false } : item,
+        );
+        return json(200, {
+          _tag: "InboxItemRead",
+          kind: "doc_public_link",
+          docId,
           unreadCount: unreadCount(),
         });
       }

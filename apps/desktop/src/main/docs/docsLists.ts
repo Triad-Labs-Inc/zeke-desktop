@@ -131,6 +131,7 @@ export const docOfDetails = (details: DocDetails): Doc => ({
   ownerName: details.ownerName,
   isOwner: details.isOwner,
   isShared: details.isShared,
+  hasPublicLink: details.hasPublicLink,
   role: details.role,
   folderId: details.folderId,
   sharedChannelIds: details.sharedChannelIds,

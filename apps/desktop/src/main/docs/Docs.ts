@@ -428,6 +428,14 @@ const makeDocs = Effect.gen(function* () {
         (token) => server.makeDocPrivate(token, workspaceId, docId),
         withDetails,
       ),
+    setDocPublicLink: (accountId, workspaceId, docId, enabled) =>
+      act(
+        accountId,
+        workspaceId,
+        enabled ? "Turning on a doc's public link" : "Turning off a doc's public link",
+        (token) => server.setDocPublicLink(token, workspaceId, docId, enabled),
+        withDetails,
+      ),
     searchShareSlackPeople: (accountId, workspaceId, query) =>
       Effect.gen(function* () {
         const lookup = yield* findSession(accounts, accountId);
@@ -600,6 +608,13 @@ export class Docs extends Context.Service<
       accountId: string,
       workspaceId: string,
       docId: string,
+    ): Effect.Effect<DocsAnswer<DocDetails>>;
+    /** Turns the doc's public link on (a new address each time) or off; its owner and editors only. */
+    setDocPublicLink(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      enabled: boolean,
     ): Effect.Effect<DocsAnswer<DocDetails>>;
     /**
      * People only on Slack whose name holds `query`, matched to no member,

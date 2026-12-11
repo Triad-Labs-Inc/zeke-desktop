@@ -92,6 +92,7 @@ const listInCache = (setup: Setup, docs: ReadonlyArray<FakeDoc>) =>
         ownerName: "Owner",
         isOwner: doc.ownerId === ada.id,
         isShared: doc.access.size > 0,
+        hasPublicLink: false,
         role: doc.ownerId === ada.id ? ("edit" as const) : (doc.access.get(ada.id) ?? "view"),
         folderId: null,
         sharedChannelIds: [],

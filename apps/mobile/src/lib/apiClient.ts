@@ -533,7 +533,8 @@ export interface InboxQuery {
 /**
  * An item to mark read: an item about a message by its channel and
  * message (`lastReplySequence` is the last reply of a thread the person
- * saw), or a doc comment by its doc and comment.
+ * saw), a doc comment by its doc and comment, or a doc public link by its
+ * doc.
  */
 export type InboxReadTarget =
   | {
@@ -542,7 +543,8 @@ export type InboxReadTarget =
       readonly messageId: string;
       readonly lastReplySequence?: number;
     }
-  | { readonly kind: "doc_comment"; readonly docId: string; readonly commentId: string };
+  | { readonly kind: "doc_comment"; readonly docId: string; readonly commentId: string }
+  | { readonly kind: "doc_public_link"; readonly docId: string };
 
 /** The whole account settings `PUT` takes; fields of a newer server pass through untouched. */
 export interface NotificationSettingsSave {
@@ -1822,15 +1824,17 @@ export const createApiClient = (options: ApiClientOptions) => {
           body: JSON.stringify(
             item.kind === "doc_comment"
               ? { kind: item.kind, docId: item.docId, commentId: item.commentId }
-              : {
-                  kind: item.kind,
-                  channelId: item.channelId,
-                  messageId: item.messageId,
-                  ...(item.lastReplySequence === undefined
-                    ? {}
-                    : { lastReplySequence: item.lastReplySequence }),
-                  includeDocs: true,
-                },
+              : item.kind === "doc_public_link"
+                ? { kind: item.kind, docId: item.docId }
+                : {
+                    kind: item.kind,
+                    channelId: item.channelId,
+                    messageId: item.messageId,
+                    ...(item.lastReplySequence === undefined
+                      ? {}
+                      : { lastReplySequence: item.lastReplySequence }),
+                    includeDocs: true,
+                  },
           ),
         },
         messageRefusals,

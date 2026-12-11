@@ -42,6 +42,7 @@ export const DocsIpcChannel = {
   shareDoc: "docs:share",
   unshareDoc: "docs:unshare",
   makeDocPrivate: "docs:make-private",
+  setDocPublicLink: "docs:public-link",
   searchDocShareSlackPeople: "docs:share-slack-people",
   openDoc: "docs:open",
   closeDoc: "docs:close",
@@ -81,6 +82,7 @@ export const docsChannels = [
   DocsIpcChannel.shareDoc,
   DocsIpcChannel.unshareDoc,
   DocsIpcChannel.makeDocPrivate,
+  DocsIpcChannel.setDocPublicLink,
   DocsIpcChannel.searchDocShareSlackPeople,
   DocsIpcChannel.openDoc,
   DocsIpcChannel.closeDoc,
@@ -293,6 +295,16 @@ export interface DocsZekeApi {
     accountId: string,
     workspaceId: string,
     docId: string,
+  ): Promise<DocsAnswer<DocDetailsEncoded>>;
+  /**
+   * Turns the doc's public link on or off; its owner and editors only.
+   * Turning it on again gives a new address.
+   */
+  setDocPublicLink(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    enabled: boolean,
   ): Promise<DocsAnswer<DocDetailsEncoded>>;
   /**
    * People only on Slack whose name holds `query`, for the share picker to

@@ -4860,3 +4860,40 @@ export const docCommentInboxReads = pgTable(
     index("doc_comment_inbox_reads_workspace_member_idx").on(table.workspaceId, table.userId),
   ],
 );
+
+/**
+ * A doc's public link (`docPublicLinks.ts`): anyone with `token` reads the
+ * doc's latest text at `/p/<token>`, signed in or not. One row per doc
+ * while the link is on; turning it off deletes the row, and turning it on
+ * again inserts a new row with a new token, so an old address never works
+ * again.
+ *
+ * The foreign key to `docs` ties a link to its doc's workspace, and
+ * deleting the doc deletes its link. `enabled_at` is taken under the doc
+ * row's lock (`clock_timestamp()`); `owner_read_at` is when the doc's owner
+ * marked the Inbox item of a link someone else turned on read.
+ */
+export const docPublicLinks = pgTable(
+  "doc_public_links",
+  {
+    docId: uuid("doc_id").primaryKey(),
+    workspaceId: uuid("workspace_id").notNull(),
+    token: text("token").notNull(),
+    enabledByUserId: text("enabled_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    enabledAt: timestamp("enabled_at", { withTimezone: true }).defaultNow().notNull(),
+    ownerReadAt: timestamp("owner_read_at", { withTimezone: true }),
+  },
+  (table) => [
+    foreignKey({
+      name: "doc_public_links_doc_fkey",
+      columns: [table.docId, table.workspaceId],
+      foreignColumns: [docs.id, docs.workspaceId],
+    }).onDelete("cascade"),
+    // The public page's lookup (`readPublicDocByToken`).
+    uniqueIndex("doc_public_links_token_uidx").on(table.token),
+    // The foreign key to `users`, for deleting an account.
+    index("doc_public_links_enabled_by_user_id_idx").on(table.enabledByUserId),
+  ],
+);

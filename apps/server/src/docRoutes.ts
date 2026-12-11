@@ -19,6 +19,7 @@ import {
   MoveDocRequest,
   RenameDocFolderRequest,
   RenameDocRequest,
+  SetDocPublicLinkRequest,
   ShareDocRequest,
   UnshareDocRequest,
 } from "@zeke/shared";
@@ -45,6 +46,7 @@ import {
   signedInMember,
 } from "./signedInRequests.ts";
 import { tellDocAccessChanged, tellDocsDeleted } from "./tellDocRooms.ts";
+import { tellInboxChanged } from "./tellOwnRooms.ts";
 import { tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts";
 
 /**
@@ -58,7 +60,12 @@ import { tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts";
  * - `POST docs/<docId>/share` and `…/unshare`: its access list. A new
  *   entry also posts a doc card in the channel, or in the one-to-one with
  *   the person ({@link postCardFor}).
- * - `POST docs/<docId>/make-private`: every entry removed at once.
+ * - `POST docs/<docId>/make-private`: every entry removed at once, and the
+ *   public link turned off.
+ * - `POST docs/<docId>/public-link`: the doc's public link on or off (its
+ *   owner and editors). When someone other than the owner turns it on, or
+ *   a link they turned on goes (off, Private, deleted), the owner's Inbox
+ *   hears `InboxChanged`. The public page itself is `publicDocPage.ts`.
  * - `docs/<docId>/comments…`: the doc's comments (`docCommentRoutes.ts`).
  * - `docs/<docId>/versions…`: the doc's kept versions (`docVersionRoutes.ts`).
  * - `POST doc-folders`, `PATCH` and `DELETE doc-folders/<folderId>`.
@@ -116,10 +123,24 @@ const invalidFolderRequest = new InvalidWorkspaceRequest({
   message: 'Send JSON like { "name": "…" }.',
 });
 
-const toDocDetails = (doc: DocDetailsRow): DocDetails => ({
+const invalidPublicLinkRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "enabled": true }.',
+});
+
+/** A doc's details as the wire carries them; `publicDocUrl` is `Docs.publicDocUrl`. */
+const toDocDetails = (doc: DocDetailsRow, publicDocUrl: (token: string) => string): DocDetails => ({
   _tag: "DocDetails",
   ...summaryFields(doc),
   ownerImage: doc.ownerImage,
+  publicLink:
+    doc.publicLink === null
+      ? null
+      : {
+          url: publicDocUrl(doc.publicLink.token),
+          enabledByUserId: doc.publicLink.enabledByUserId,
+          enabledByName: doc.publicLink.enabledByName,
+          enabledAt: DateTime.fromDateUnsafe(doc.publicLink.enabledAt),
+        },
   entries: doc.entries.map((entry) =>
     entry.kind === "user"
       ? {
@@ -178,8 +199,9 @@ const createDoc = (rawWorkspaceId: string) =>
 const readDoc = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
     const { access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
-    const details = yield* (yield* Docs).get(access);
-    return yield* encodeDocDetails(toDocDetails(details), privateResponse);
+    const docs = yield* Docs;
+    const details = yield* docs.get(access);
+    return yield* encodeDocDetails(toDocDetails(details, docs.publicDocUrl), privateResponse);
   });
 
 /** `PATCH /api/workspaces/<id>/docs/<docId>`. */
@@ -213,6 +235,9 @@ const deleteDoc = (rawWorkspaceId: string, rawDocId: string) =>
     yield* tellDocsChanged(member.workspaceId, [
       ...new Set([...deleted.affectedUserIds, member.userId]),
     ]);
+    if (deleted.ownerInboxChanged) {
+      yield* tellInboxChanged({ workspaceId: member.workspaceId, userId: deleted.ownerId });
+    }
     yield* tellDocsDeleted([deleted.id]);
     return yield* encodeDocDeleted({ _tag: "DocDeleted", id: deleted.id }, privateResponse);
   });
@@ -241,7 +266,8 @@ const shareDoc = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
     const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
     const body = yield* decodeJsonBody(ShareDocRequest, invalidShareRequest);
-    const changed = yield* (yield* Docs).share(access, body);
+    const docs = yield* Docs;
+    const changed = yield* docs.share(access, body);
     yield* tellDocsChanged(member.workspaceId, changed.affectedUserIds);
     yield* tellDocAccessChanged(access, changed.affectedUserIds);
     if (changed.added) {
@@ -251,7 +277,7 @@ const shareDoc = (rawWorkspaceId: string, rawDocId: string) =>
         role: body.role,
       });
     }
-    return yield* encodeDocDetails(toDocDetails(changed.doc), privateResponse);
+    return yield* encodeDocDetails(toDocDetails(changed.doc, docs.publicDocUrl), privateResponse);
   });
 
 /** `POST /api/workspaces/<id>/docs/<docId>/make-private`. */
@@ -259,10 +285,14 @@ const makeDocPrivate = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
     const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
     yield* requireJsonContentType;
-    const changed = yield* (yield* Docs).makePrivate(access);
+    const docs = yield* Docs;
+    const changed = yield* docs.makePrivate(access);
     yield* tellDocsChanged(member.workspaceId, changed.affectedUserIds);
     yield* tellDocAccessChanged(access, changed.affectedUserIds);
-    return yield* encodeDocDetails(toDocDetails(changed.doc), privateResponse);
+    if (changed.ownerInboxChanged) {
+      yield* tellInboxChanged(member);
+    }
+    return yield* encodeDocDetails(toDocDetails(changed.doc, docs.publicDocUrl), privateResponse);
   });
 
 /** `POST /api/workspaces/<id>/docs/<docId>/unshare`. */
@@ -270,10 +300,27 @@ const unshareDoc = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
     const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
     const body = yield* decodeJsonBody(UnshareDocRequest, invalidUnshareRequest);
-    const changed = yield* (yield* Docs).unshare(access, body.target);
+    const docs = yield* Docs;
+    const changed = yield* docs.unshare(access, body.target);
     yield* tellDocsChanged(member.workspaceId, changed.affectedUserIds);
     yield* tellDocAccessChanged(access, changed.affectedUserIds);
-    return yield* encodeDocDetails(toDocDetails(changed.doc), privateResponse);
+    return yield* encodeDocDetails(toDocDetails(changed.doc, docs.publicDocUrl), privateResponse);
+  });
+
+/** `POST /api/workspaces/<id>/docs/<docId>/public-link`. */
+const setPublicLink = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const body = yield* decodeJsonBody(SetDocPublicLinkRequest, invalidPublicLinkRequest);
+    const docs = yield* Docs;
+    const changed = yield* docs.setPublicLink(access, body.enabled);
+    if (changed.changed) {
+      yield* tellDocsChanged(member.workspaceId, changed.affectedUserIds);
+    }
+    if (changed.notifyOwner) {
+      yield* tellInboxChanged({ workspaceId: member.workspaceId, userId: changed.ownerId });
+    }
+    return yield* encodeDocDetails(toDocDetails(changed.doc, docs.publicDocUrl), privateResponse);
   });
 
 /** Sign-in with a bearer token only, membership, then the doc check. */
@@ -421,6 +468,9 @@ export const routeDocs = (method: string, workspaceId: string, segments: Readonl
     }
     if (action === "make-private") {
       return method === "POST" ? answerFailures(makeDocPrivate(workspaceId, item)) : undefined;
+    }
+    if (action === "public-link") {
+      return method === "POST" ? answerFailures(setPublicLink(workspaceId, item)) : undefined;
     }
     return undefined;
   }

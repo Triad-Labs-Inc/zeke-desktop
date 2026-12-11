@@ -38,6 +38,12 @@
 // keeps the doc's versions (`docVersions.ts`), which are read with a
 // `DocAccess` and never written back over the live doc.
 //
+// A doc's public link (`docPublicLinks.ts`) is turned on and off with a
+// `DocAccess`. Reading a doc by its link's token (`readPublicDocByToken`,
+// `readPublicDocBlocksByToken`) takes the token alone, which is the
+// capability, as an invite code is, and answers only what the public page
+// shows: never the owner, the workspace, the access list or comments.
+//
 // A conversation (`conversations.ts`) is a channel row of another kind: an
 // operation on one takes a `ChannelAccess` too, and the ones that start or
 // find one take the asker's `WorkspaceMember`.
@@ -155,6 +161,7 @@ export {
   type DocAccessEntry,
   type DocDetails,
   type DocList,
+  type DocPublicLinkDetails,
   type DocSummary,
   listDocAudienceUserIds,
   listDocs,
@@ -174,6 +181,7 @@ export {
   projectDocBlocks,
 } from "./docProjection.ts";
 export {
+  type DocMadePrivate,
   type DocShared,
   type DocShareTarget,
   type DocSharingChanged,
@@ -759,6 +767,7 @@ export {
   type InboxCursor,
   inboxCursorItemKey,
   type InboxDocCommentDetails,
+  type InboxDocPublicLinkDetails,
   type InboxItemDetails,
   type InboxPageDetails,
   type InboxPlaceDetails,
@@ -787,6 +796,15 @@ export {
   markInboxItemRead,
 } from "./inboxReads.ts";
 export { markDocCommentInboxItemRead } from "./inboxDocComments.ts";
+export { markDocPublicLinkInboxItemRead } from "./inboxDocPublicLinks.ts";
+export {
+  type DocPublicLinkChanged,
+  type PublicDoc,
+  type PublicDocBlockRow,
+  readPublicDocBlocksByToken,
+  readPublicDocByToken,
+  setDocPublicLink,
+} from "./docPublicLinks.ts";
 export {
   listThreadReplies,
   ParentMessageNotFound,

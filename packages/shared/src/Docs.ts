@@ -39,6 +39,14 @@ export const docMakePrivatePath = (workspaceId: string, docId: string) =>
   `${docPath(workspaceId, docId)}/make-private`;
 
 /**
+ * `POST` with {@link SetDocPublicLinkRequest} turns the doc's public link
+ * on or off; its owner and editors only. Turning it on again gives a new
+ * address, so an old one never works again. Answers the doc's `DocDetails`.
+ */
+export const docPublicLinkPath = (workspaceId: string, docId: string) =>
+  `${docPath(workspaceId, docId)}/public-link`;
+
+/**
  * `GET` with `Upgrade: websocket` and a bearer token opens the doc's live
  * connection (the frames are in `docSyncProtocol.ts`).
  */
@@ -108,6 +116,9 @@ export const MoveDocRequest = Schema.Struct({ folderId: Schema.NullOr(Schema.Str
 /** `POST` to {@link docSharePath}. */
 export const ShareDocRequest = Schema.Struct({ target: DocShareTarget, role: DocRole });
 
+/** `POST` to {@link docPublicLinkPath}. */
+export const SetDocPublicLinkRequest = Schema.Struct({ enabled: Schema.Boolean });
+
 /** `POST` to {@link docUnsharePath}. */
 export const UnshareDocRequest = Schema.Struct({ target: DocShareTarget });
 
@@ -143,6 +154,8 @@ const docFields = {
   isOwner: Schema.Boolean,
   /** Whether the doc has any access list entry; Private when not. */
   isShared: Schema.Boolean,
+  /** Whether anyone with the doc's public link can read it now, signed in or not. */
+  hasPublicLink: Schema.Boolean,
   /** The person's role on it: `edit` for its owner. */
   role: DocRole,
   /** The owner's own folder, for the owner only; `null` for everyone else. */
@@ -188,13 +201,30 @@ export const DocAccessEntry = Schema.Union([
 export type DocAccessEntry = typeof DocAccessEntry.Type;
 
 /**
+ * A doc's public link: its whole address, and who turned it on and when.
+ * The address is the only secret that opens the public page.
+ */
+export const DocPublicLink = Schema.Struct({
+  url: Schema.String,
+  enabledByUserId: Schema.String,
+  enabledByName: Schema.String,
+  enabledAt: Schema.DateTimeUtcFromString,
+});
+
+export type DocPublicLink = typeof DocPublicLink.Type;
+
+/**
  * One doc with its owner and access list. Its owner sees every entry;
  * anyone else sees the people on it and only the channels they are in.
+ * `publicLink` is the doc's public link for its owner and editors only,
+ * `null` for everyone else and while there is none (`hasPublicLink`
+ * says whether there is one).
  */
 export const DocDetails = Schema.TaggedStruct("DocDetails", {
   ...docFields,
   ownerImage: Schema.NullOr(Schema.String),
   entries: Schema.Array(DocAccessEntry),
+  publicLink: Schema.NullOr(DocPublicLink),
 });
 
 export type DocDetails = typeof DocDetails.Type;

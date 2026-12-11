@@ -82,7 +82,9 @@ export const makeInboxApi = ({ sendReadingRefusals }: ServerApiTransport): Inbox
     Effect.gen(function* () {
       const body = yield* encodeBody(
         encodeMarkInboxItemRead(
-          request.kind === "doc_comment" ? request : { ...request, includeDocs: true },
+          request.kind === "doc_comment" || request.kind === "doc_public_link"
+            ? request
+            : { ...request, includeDocs: true },
         ),
       );
       return yield* sendReadingRefusals(

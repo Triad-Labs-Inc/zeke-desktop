@@ -1380,6 +1380,15 @@ describe("inbox, notification settings and push device wire contracts", () => {
     excerptCut: false,
     replyCount: 1,
   };
+  const docPublicLink = {
+    _tag: "InboxDocPublicLink",
+    itemKey: `doc_public_link:${docId}`,
+    activityAt: "2026-12-09T08:10:00.000Z",
+    isUnread: true,
+    docId,
+    docTitle: "Board update",
+    enabledBy: { _tag: "Person", userId: "bramUser02", name: "Bram", image: null },
+  };
   const inboxPage = {
     _tag: "InboxPage",
     items: [mention, thread, reaction],
@@ -1461,6 +1470,7 @@ describe("inbox, notification settings and push device wire contracts", () => {
       lastReplySequence: 7,
     });
     await api.markInboxItemRead("t", workspaceId, { kind: "doc_comment", docId, commentId });
+    await api.markInboxItemRead("t", workspaceId, { kind: "doc_public_link", docId });
     await api.setChannelNotify("t", workspaceId, channelId, "nothing");
     await api.saveNotificationSettings("t", saveRequestOf(server, { pausedUntil: null }));
     for (const bundleId of mobileBundleIds) {
@@ -1468,6 +1478,7 @@ describe("inbox, notification settings and push device wire contracts", () => {
     }
     await api.unregisterPushDevice("t", device);
     const schemas = [
+      MarkInboxItemReadRequest,
       MarkInboxItemReadRequest,
       MarkInboxItemReadRequest,
       MarkInboxItemReadRequest,
@@ -1494,7 +1505,8 @@ describe("inbox, notification settings and push device wire contracts", () => {
       includeDocs: true,
     });
     expect(bodies[2]).toEqual({ kind: "doc_comment", docId, commentId });
-    expect(bodies[4]).toMatchObject({ futureField: 1, pausedUntil: null });
+    expect(bodies[3]).toEqual({ kind: "doc_public_link", docId });
+    expect(bodies[5]).toMatchObject({ futureField: 1, pausedUntil: null });
   });
 
   it("asks for doc comment items, and counts them when marking read", async () => {
@@ -1614,6 +1626,18 @@ describe("inbox, notification settings and push device wire contracts", () => {
         unreadCount: 3,
       }),
     ).toEqual({ _tag: "InboxItemRead", kind: "doc_comment", docId, commentId, unreadCount: 3 });
+    expect(readInboxPage({ ...inboxPage, items: [docPublicLink] })?.items[0]).toEqual(
+      docPublicLink,
+    );
+    expect(sharedDecodes(SharedInboxPage, { ...inboxPage, items: [docPublicLink] })).toBe(true);
+    expect(
+      readInboxItemRead({
+        _tag: "InboxItemRead",
+        kind: "doc_public_link",
+        docId,
+        unreadCount: 2,
+      }),
+    ).toEqual({ _tag: "InboxItemRead", kind: "doc_public_link", docId, unreadCount: 2 });
   });
 
   it("refuses what the shared Schemas refuse", () => {
@@ -1676,6 +1700,21 @@ describe("inbox, notification settings and push device wire contracts", () => {
       [
         SharedInboxItemRead,
         { _tag: "InboxItemRead", kind: "doc_comment", channelId, messageId, unreadCount: 0 },
+        readInboxItemRead,
+      ],
+      [
+        SharedInboxPage,
+        { ...inboxPage, items: [{ ...docPublicLink, docId: "d-1" }] },
+        readInboxPage,
+      ],
+      [
+        SharedInboxPage,
+        { ...inboxPage, items: [{ ...docPublicLink, enabledBy: null }] },
+        readInboxPage,
+      ],
+      [
+        SharedInboxItemRead,
+        { _tag: "InboxItemRead", kind: "doc_public_link", docId: "d-1", unreadCount: 0 },
         readInboxItemRead,
       ],
       [
