@@ -4,18 +4,13 @@
 
 - **Main process (`apps/desktop/src/main`):** Effect services holding per-account session tokens
   (encrypted via async `safeStorage`), WebSockets, local SQLite cache, file downloads,
-  notifications, and auto-updates. Two transports touch a socket: `live/LiveSocket.ts` (Node's
-  global `WebSocket`, text notices) and `docs/DocSocket.ts` (binary doc sync over Electron's
-  `net.WebSocket` with `useSessionCookies: false`, opened only after `app.whenReady()`;
-  `scripts/electron-check.mjs` proves its header, binary/text frames and close codes in the real
-  binary). Both open through `sockets/scopedSocket.ts` and share the heartbeat and reconnect
-  timings in `sockets/connectionTimings.ts`.
-- **Docs sync (`apps/desktop/src/main/docs`):** Yjs runs in main too. The window's edits arrive by
-  `ipcMain.on` (never `sendSync`), are written durably to `unsent_doc_updates` before they are
-  sent, and leave only on the room's `Ack`; Yjs updates cross IPC as raw `Uint8Array`s. A token
-  dropped without the person choosing it keeps those rows (`reduceToQueue`), like unsent messages,
-  and so does a file kept aside because it could not be used (`queueKeeper.ts`): memory never holds
-  doc edits, so a kept file is deleted only once its edits are on the new file.
+  notifications, and auto-updates. Doc sync is binary, so it uses Electron's `net.WebSocket` with
+  `useSessionCookies: false`, which works only after `app.whenReady()` and is proven in the real
+  binary by `electron-check`, not by Vitest ([DocSocket.ts](../../apps/desktop/src/main/docs/DocSocket.ts)).
+- **Docs sync:** main holds the window's working Yjs copy and its unsent edits; the window
+  reaches it over async binary IPC, never `sendSync`, so typing never waits on main
+  ([DocSync.ts](../../apps/desktop/src/main/docs/DocSync.ts)). Unsent doc edits survive like unsent
+  messages: a token dropped without the person choosing it, or a cache file set aside, keeps them.
 - **Preload (`apps/desktop/src/preload`):** Thin typed bridge exposing `window.zeke` (`src/ipc.ts`).
   Every IPC handler checks `appPage.ts` so only the app's own page and frame can call main.
 - **Renderer (`apps/desktop/src/renderer`):** Plain React with zero credentials, zero Node APIs,

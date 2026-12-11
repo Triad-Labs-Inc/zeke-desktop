@@ -1,5 +1,5 @@
 import type { Doc } from "@zeke/shared";
-import { Context, Effect, Fiber, Layer, Queue, Semaphore } from "effect";
+import { Clock, Context, Effect, Fiber, Layer, Queue, Random, Semaphore } from "effect";
 import { randomUUID } from "node:crypto";
 import type { DocOpenAnswer, DocsAnswer, DocSessionEvent } from "../../docsIpc.ts";
 import { Accounts } from "../accounts/Accounts.ts";
@@ -8,11 +8,18 @@ import { Cache } from "../cache/Cache.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import { makeFollowers } from "../followers.ts";
 import { ServerApi } from "../ServerApi.ts";
+import { reconnectDelayMillis, stableAfterMillis } from "../sockets/connectionTimings.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { type DocConnectionEnd, makeDocConnectionRunner } from "./docConnection.ts";
 import { docNotices } from "./docNotices.ts";
 import { saveRescueCopy } from "./docRescue.ts";
-import { type DocSession, type DocStep, makeDocSession, mergedDocState } from "./docSession.ts";
+import {
+  type DocSession,
+  type DocStep,
+  type LocalOutcome,
+  makeDocSession,
+  mergedDocState,
+} from "./docSession.ts";
 import { DocSocket, type DocSocketConnection } from "./DocSocket.ts";
 import { docSendDelayMillis, docSnapshotDelayMillis } from "./docSyncRules.ts";
 
@@ -65,6 +72,11 @@ export class DocSyncListener extends Context.Service<
  */
 type OpenDocPhase = "open" | "ended" | "closed";
 
+/** One run of a doc's connection; `connectionEnded` clears `OpenDoc.connection` only while it still names this one. */
+interface DocConnection {
+  fiber: Fiber.Fiber<void> | undefined;
+}
+
 /** One doc open here. */
 interface OpenDoc {
   readonly session: DocSession;
@@ -77,11 +89,24 @@ interface OpenDoc {
   phase: OpenDocPhase;
   /** The socket of the connection's current try, while it is open. */
   socket: DocSocketConnection | undefined;
-  /** The connection's fiber, while it runs. */
-  connection: Fiber.Fiber<void> | undefined;
+  /** The connection, while it runs. */
+  connection: DocConnection | undefined;
   /** The fiber that applies the window's edits, from `local`. */
   drain: Fiber.Fiber<void> | undefined;
+  /** When the connection's current try opened, while it is open. */
+  openedAt: number | undefined;
+  /** Connections in a row that ended as `session-ended` without staying up, for the pause. */
+  sessionEndedInARow: number;
+  /** No new connection starts before this time (`Clock` millis): the pause after `session-ended`. */
+  reconnectAt: number;
 }
+
+/** What the log says about a window edit that was dropped. */
+const droppedEditLogs = {
+  refused: "The window sent a doc edit it may not make; it was dropped.",
+  "too-large": "The window sent a doc edit too large for one frame; it was dropped.",
+  invalid: "The window sent a doc edit that is not valid; it was dropped.",
+} as const satisfies Record<Exclude<LocalOutcome, "applied" | "empty">, string>;
 
 const sameDoc = (open: OpenDoc, accountId: string, workspaceId: string, docId: string) =>
   open.session.accountId === accountId &&
@@ -186,14 +211,21 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
       open.lock.withPermits(1)(
         Effect.gen(function* () {
           const outcome = open.session.applyLocal(update);
-          if (outcome === "invalid") {
-            yield* Effect.logWarning(
-              "The window sent a doc edit that is not valid; it was dropped.",
-            );
+          if (outcome === "empty") {
             return false;
           }
-          if (outcome === "refused") {
-            yield* Effect.logWarning("The window sent a doc edit it may not make; it was dropped.");
+          if (outcome !== "applied") {
+            yield* Effect.logWarning(droppedEditLogs[outcome]);
+            // Edits queued behind it were made on the window's copy that
+            // holds the dropped one: the copy sent below replaces them.
+            yield* Queue.clear(open.local);
+            // The window already shows the edit: it gets this copy back, and `problem` says why.
+            yield* listener.event({
+              kind: "snapshot",
+              sessionId: open.session.sessionId,
+              update: open.session.encode(),
+              state: open.session.state(),
+            });
             return false;
           }
           const { accountId, workspaceId, docId } = open.session;
@@ -269,17 +301,49 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         yield* tellUnsent(accountId, workspaceId);
       });
 
-    const connectionEnded = (open: OpenDoc, end: DocConnectionEnd) =>
+    const connectionEnded = (open: OpenDoc, connection: DocConnection, end: DocConnectionEnd) =>
       open.lock.withPermits(1)(
         Effect.gen(function* () {
           open.socket = undefined;
+          // Cleared first, so `followSignIns` can start a new one; never a newer connection.
+          if (open.connection === connection) {
+            open.connection = undefined;
+          }
           if (end === "access-ended" || end === "deleted") {
             yield* endAccess(open, end);
             return;
           }
+          // Forked, never awaited: `followSignIns` waits for `lifecycle`,
+          // whose holder may be waiting for this fiber to stop.
           if (end === "session-ended") {
-            // `Accounts` confirms, and signs the account out if it must.
-            yield* Effect.forkIn(accounts.checkAccounts, scope);
+            // `Accounts` confirms, and signs the account out if it must;
+            // a token it confirms again reconnects, after a pause that
+            // grows while the doc's check refuses a token `Accounts` keeps.
+            const now = yield* Clock.currentTimeMillis;
+            const stable = open.openedAt !== undefined && now - open.openedAt >= stableAfterMillis;
+            const attempt = stable ? 0 : open.sessionEndedInARow;
+            open.sessionEndedInARow = attempt + 1;
+            const pause = reconnectDelayMillis(attempt, yield* Random.next);
+            // `followSignIns` also runs when the check changes the account; it waits too.
+            open.reconnectAt = now + pause;
+            yield* Effect.forkIn(
+              accounts.checkAccounts.pipe(
+                Effect.andThen(Effect.sleep(pause)),
+                Effect.andThen(followSignIns),
+              ),
+              scope,
+            );
+            yield* act(open, open.session.offline(docNotices.sessionEnded));
+            return;
+          }
+          const { accountId } = open.session;
+          if (yield* accounts.holdsToken({ accountId, token: open.token })) {
+            // Not signed out: the account is being checked, or the server
+            // was out of reach. `followSignIns` reconnects once it is
+            // `signed-in`, perhaps already by now.
+            yield* Effect.forkIn(followSignIns, scope);
+            yield* act(open, open.session.offline());
+            return;
           }
           yield* act(open, open.session.offline(docNotices.sessionEnded));
         }),
@@ -298,16 +362,24 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           return;
         }
         const { accountId, workspaceId, docId } = open.session;
-        open.connection = yield* Effect.forkIn(
+        const connection: DocConnection = { fiber: undefined };
+        // Set before the fork, so a connection that ends at once still clears it.
+        open.connection = connection;
+        connection.fiber = yield* Effect.forkIn(
           runner(
             { accountId, workspaceId, docId },
             {
-              connecting: run(open, (session) => session.connecting()),
+              connecting: Effect.sync(() => {
+                open.openedAt = undefined;
+              }).pipe(Effect.andThen(run(open, (session) => session.connecting()))),
               opened: (socket) =>
                 Effect.acquireRelease(
-                  Effect.sync(() => {
-                    open.socket = socket;
-                  }),
+                  Clock.currentTimeMillis.pipe(
+                    Effect.map((now) => {
+                      open.socket = socket;
+                      open.openedAt = now;
+                    }),
+                  ),
                   () =>
                     Effect.sync(() => {
                       open.socket = undefined;
@@ -323,7 +395,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
                 ),
               down: run(open, (session) => session.offline()),
             },
-          ).pipe(Effect.flatMap((end) => connectionEnded(open, end))),
+          ).pipe(Effect.flatMap((end) => connectionEnded(open, connection, end))),
           scope,
         );
       });
@@ -331,7 +403,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
     /** Stops the doc's connection; the socket closes with its scope. */
     const disconnect = (open: OpenDoc) =>
       Effect.gen(function* () {
-        const fiber = open.connection;
+        const fiber = open.connection?.fiber;
         open.connection = undefined;
         open.socket = undefined;
         if (fiber !== undefined) {
@@ -401,6 +473,9 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
             socket: undefined,
             connection: undefined,
             drain: undefined,
+            openedAt: undefined,
+            sessionEndedInARow: 0,
+            reconnectAt: 0,
           };
           current = open;
           const snapshot = session.encode();
@@ -571,8 +646,12 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         }),
       );
 
-    /** Closes an open doc whose account no longer holds the token it opened with, or whose workspace is gone. */
-    const followSignIns = oneAtATime(
+    /**
+     * Closes an open doc whose account no longer holds the token it opened
+     * with, or whose workspace is gone; reconnects one whose connection
+     * stopped while its account was being checked, once it is `signed-in`.
+     */
+    const followSignIns: Effect.Effect<void> = oneAtATime(
       Effect.gen(function* () {
         const open = current;
         if (open === undefined) {
@@ -595,6 +674,17 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           !listed.workspaces.some((workspace) => workspace.id === workspaceId)
         ) {
           yield* closeOpen(open, false);
+          return;
+        }
+        if (
+          runner !== undefined &&
+          open.phase === "open" &&
+          !open.session.isEnded() &&
+          open.connection === undefined &&
+          (yield* Clock.currentTimeMillis) >= open.reconnectAt &&
+          (yield* findSession(accounts, accountId)).found
+        ) {
+          yield* connect(open);
         }
       }),
     );

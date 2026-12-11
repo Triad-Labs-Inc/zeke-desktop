@@ -3,7 +3,7 @@ import { docLiveCheckPath } from "@zeke/shared";
 import { docSyncCloseCodes } from "@zeke/shared/docSyncProtocol";
 import { DateTime, Effect, Fiber, Layer, Random } from "effect";
 import { TestClock } from "effect/testing";
-import { docSendDelayMillis } from "../src/main/docs/docSyncRules.ts";
+import { docMaxUpdateBytes, docSendDelayMillis } from "../src/main/docs/docSyncRules.ts";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
 import type { DocSessionEvent, DocSessionState } from "../src/docsIpc.ts";
@@ -22,6 +22,8 @@ import {
   settle,
   type TestWorld,
   holdRequests,
+  json,
+  requestUrl,
   waitForView,
 } from "./accountsFakes.ts";
 import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
@@ -236,6 +238,24 @@ const listInCache = (setup: Setup, docs: ReadonlyArray<FakeDoc>) =>
       folders: [],
     });
   });
+
+/**
+ * The doc's live check answers 401 while `/api/me` still confirms the
+ * token: a server that lags or errs. Answers a switch to stop it.
+ */
+const refuseDocChecks = (setup: Setup, doc: FakeDoc) => {
+  const answering = setup.world.server.answer;
+  let refusing = true;
+  setup.world.server.answer = async (input, init) =>
+    refusing && requestUrl(input).pathname === docLiveCheckPath(setup.engine, doc.id)
+      ? json(401, { _tag: "NotSignedIn", message: "Sign in." })
+      : answering(input, init);
+  return {
+    stop: () => {
+      refusing = false;
+    },
+  };
+};
 
 const textOf = (snapshot: Uint8Array) => {
   const ydoc = new Y.Doc();
@@ -523,9 +543,18 @@ describe("DocSync", () => {
           const state = lastState(events);
           assert.isTrue(state?.unsupportedFormat);
           assert.isFalse(state?.canEdit);
+          const snapshots = events.filter((event) => event.kind === "snapshot").length;
           yield* typeInWindow(window, "Refused");
           assert.strictEqual(lastState(events)?.unsentCount, 0);
           assert.deepStrictEqual(updatesOn(setup.room.openSockets(setup.notes.id)[0]), []);
+          // The window already shows the refused edit: it gets main's copy back.
+          assert.strictEqual(
+            events.filter((event) => event.kind === "snapshot").length,
+            snapshots + 1,
+          );
+          assert.strictEqual(window.text(), "Refused");
+          window.catchUp();
+          assert.strictEqual(window.text(), "");
         }),
       );
     }),
@@ -568,6 +597,195 @@ describe("DocSync", () => {
           yield* settle;
           assert.strictEqual(lastState(events)?.unsentCount, 0);
           assert.deepStrictEqual((yield* cachedDoc(setup, setup.notes)).unsent, []);
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "gives the window main's copy back when an edit is too large to save, and takes the next",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        yield* run(setup, (events) =>
+          Effect.gen(function* () {
+            yield* openAsAda(setup, setup.notes);
+            const window = makeWindow(events);
+            yield* waitForState(events, "live", (state) => state.status === "live");
+            window.catchUp();
+            yield* typeInWindow(window, "Kept");
+            yield* waitForState(events, "acknowledged", (state) => state.unsentCount === 0);
+
+            const snapshots = events.filter((event) => event.kind === "snapshot").length;
+            yield* typeInWindow(window, "x".repeat(docMaxUpdateBytes + 1));
+            assert.strictEqual(
+              events.filter((event) => event.kind === "snapshot").length,
+              snapshots + 1,
+            );
+            const refused = lastState(events);
+            assert.strictEqual(refused?.problem, docNotices.editTooLarge);
+            assert.isTrue(refused?.canEdit);
+            assert.strictEqual(refused?.unsentCount, 0);
+            assert.deepStrictEqual((yield* cachedDoc(setup, setup.notes)).unsent, []);
+            window.catchUp();
+            assert.strictEqual(window.text(), "Kept");
+            assert.strictEqual(docText(setup.room.ydocOf(setup.notes.id)), "Kept");
+
+            // The next edit, made on main's copy, is taken and clears the notice.
+            yield* typeInWindow(window, " more");
+            yield* waitForState(
+              events,
+              "acknowledged",
+              (state) => state.unsentCount === 0 && state.problem === null,
+            );
+            assert.strictEqual(docText(setup.room.ydocOf(setup.notes.id)), "Kept more");
+          }),
+        );
+      }),
+  );
+
+  it.effect("drops the edits queued behind an edit too large to save, made on the same copy", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, (events) =>
+        Effect.gen(function* () {
+          const docSync = yield* DocSync;
+          yield* openAsAda(setup, setup.notes);
+          const window = makeWindow(events);
+          yield* waitForState(events, "live", (state) => state.status === "live");
+          window.catchUp();
+          yield* typeInWindow(window, "Kept");
+          yield* waitForState(events, "acknowledged", (state) => state.unsentCount === 0);
+          const socket = setup.room.openSockets(setup.notes.id)[0];
+          const sent = updatesOn(socket).length;
+
+          // A paste too large to save, and typing right behind it, before main answers.
+          yield* docSync.applyLocalUpdate(
+            window.sessionId,
+            window.type("x".repeat(docMaxUpdateBytes + 1)),
+          );
+          yield* docSync.applyLocalUpdate(window.sessionId, window.type(" after"));
+          yield* settle;
+          yield* TestClock.adjust(docSendDelayMillis);
+          yield* settle;
+
+          assert.strictEqual(lastState(events)?.problem, docNotices.editTooLarge);
+          assert.strictEqual(lastState(events)?.unsentCount, 0);
+          assert.deepStrictEqual((yield* cachedDoc(setup, setup.notes)).unsent, []);
+          assert.strictEqual(updatesOn(socket).length, sent);
+          window.catchUp();
+          assert.strictEqual(window.text(), "Kept");
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "reconnects once its account is confirmed again when a reconnect came while it was checked",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        yield* run(setup, (events) =>
+          Effect.gen(function* () {
+            const accounts = yield* Accounts;
+            yield* openAsAda(setup, setup.notes);
+            const window = makeWindow(events);
+            yield* waitForState(events, "live", (state) => state.status === "live");
+            window.catchUp();
+            // Ada's account is `checking`, its token still held, when the connection drops.
+            const held = holdRequests(setup.world, "/api/me");
+            const checking = yield* Effect.forkChild(accounts.checkAccounts);
+            yield* waitForView((view) => view.accounts[0]?.status === "checking");
+            const sockets = setup.room.sockets.length;
+            setup.room.closeAll(setup.notes.id, 1006);
+            yield* waitForState(events, "offline", (state) => state.status === "offline");
+            // The pause passes; the next try finds no confirmed session and stops.
+            yield* TestClock.adjust("1 minute");
+            yield* settle;
+            assert.strictEqual(setup.room.sockets.length, sockets);
+            const waiting = lastState(events);
+            assert.strictEqual(waiting?.status, "offline");
+            assert.isNull(waiting?.problem);
+            yield* typeInWindow(window, "Typed meanwhile");
+            yield* waitForState(events, "one unsent edit", (state) => state.unsentCount === 1);
+
+            // Confirmed again: the doc reconnects and sends what was typed.
+            held.release();
+            yield* Fiber.join(checking);
+            yield* waitForView((view) => view.accounts[0]?.status === "signed-in");
+            yield* waitForState(
+              events,
+              "reconnected and acknowledged",
+              (state) => state.status === "live" && state.unsentCount === 0,
+            );
+            assert.strictEqual(docText(setup.room.ydocOf(setup.notes.id)), "Typed meanwhile");
+            assert.lengthOf(setup.room.openSockets(setup.notes.id), 1);
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "reconnects, and clears its sign-in notice, when its session ended but the account is confirmed",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        yield* run(setup, (events) =>
+          Effect.gen(function* () {
+            yield* openAsAda(setup, setup.notes);
+            yield* waitForState(events, "live", (state) => state.status === "live");
+            const refusal = refuseDocChecks(setup, setup.notes);
+            setup.room.closeAll(setup.notes.id, docSyncCloseCodes.checkAgain);
+            yield* waitForState(
+              events,
+              "asked to sign in again",
+              (state) => state.status === "offline" && state.problem === docNotices.sessionEnded,
+            );
+            refusal.stop();
+            // `/api/me` confirms Ada's token; after the pause, the doc reconnects.
+            yield* settle;
+            yield* TestClock.adjust("2 seconds");
+            yield* waitForState(events, "live again", (state) => state.status === "live");
+            assert.isNull(lastState(events)?.problem);
+            assert.lengthOf(setup.room.openSockets(setup.notes.id), 1);
+          }),
+        );
+      }),
+  );
+
+  it.effect("pauses longer each time its session ends while its account is confirmed", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, (events) =>
+        Effect.gen(function* () {
+          yield* openAsAda(setup, setup.notes);
+          yield* waitForState(events, "live", (state) => state.status === "live");
+          refuseDocChecks(setup, setup.notes);
+          const before = setup.room.sockets.length;
+          const opened = () => setup.room.sockets.length - before;
+
+          // The first time: a pause of a second (half way between half and one and a half).
+          setup.room.closeAll(setup.notes.id, docSyncCloseCodes.checkAgain);
+          yield* waitForState(events, "offline", (state) => state.status === "offline");
+          yield* settle;
+          assert.strictEqual(opened(), 0);
+          yield* TestClock.adjust(999);
+          yield* settle;
+          assert.strictEqual(opened(), 0);
+          yield* TestClock.adjust(1);
+          yield* waitForState(events, "live again", (state) => state.status === "live");
+          assert.strictEqual(opened(), 1);
+
+          // Again soon after: two seconds.
+          setup.room.closeAll(setup.notes.id, docSyncCloseCodes.checkAgain);
+          yield* waitForState(events, "offline", (state) => state.status === "offline");
+          yield* settle;
+          yield* TestClock.adjust(1999);
+          yield* settle;
+          assert.strictEqual(opened(), 1);
+          yield* TestClock.adjust(1);
+          yield* waitForState(events, "live again", (state) => state.status === "live");
+          assert.strictEqual(opened(), 2);
         }),
       );
     }),

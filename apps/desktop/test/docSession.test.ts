@@ -9,6 +9,7 @@ import {
   encodeDocSyncFrame,
 } from "@zeke/shared/docSyncProtocol";
 import * as Y from "yjs";
+import { docNotices } from "../src/main/docs/docNotices.ts";
 import { makeDocSession } from "../src/main/docs/docSession.ts";
 import {
   copyTitleOf,
@@ -283,7 +284,7 @@ describe("docSession", () => {
     assert.deepStrictEqual(empty?.kind === "SyncStep2" && Array.from(empty.update), [0, 0]);
   });
 
-  it("refuses edits from a viewer, a newer format or protocol, and anything not an update", () => {
+  it("refuses edits from a viewer, a newer format or protocol, and ignores an empty one", () => {
     const viewer = session("view");
     assert.strictEqual(viewer.applyLocal(typed(new Y.Doc(), "x")), "refused");
     const unknownRole = session(null);
@@ -296,8 +297,74 @@ describe("docSession", () => {
     newerProtocol.receive(hello("edit", 1, docSyncProtocolVersion + 1));
     assert.isFalse(newerProtocol.state().canEdit);
     const editor = session();
-    assert.strictEqual(editor.applyLocal(new Uint8Array(0)), "invalid");
-    assert.strictEqual(editor.applyLocal(new Uint8Array(docMaxUpdateBytes + 1)), "invalid");
+    assert.strictEqual(editor.applyLocal(new Uint8Array(0)), "empty");
+    assert.strictEqual(editor.applyLocal(Uint8Array.from([255, 1, 2, 3])), "invalid");
+    assert.isNull(editor.state().problem);
+  });
+
+  it("drops an edit too large for a frame, says so, and clears it at the next edit", () => {
+    const doc = session();
+    doc.receive(hello("edit"));
+    const w = new Y.Doc();
+    const kept = typed(w, "kept");
+    doc.applyLocal(kept);
+    doc.addPending(kept, 1);
+    const before = doc.encode();
+
+    const paste = typed(new Y.Doc(), "x".repeat(docMaxUpdateBytes + 1));
+    assert.isAbove(paste.length, docMaxUpdateBytes);
+    assert.strictEqual(doc.applyLocal(paste), "too-large");
+    // Nothing of it entered the copy or the unsent edits.
+    assert.deepStrictEqual(doc.encode(), before);
+    assert.strictEqual(doc.state().unsentCount, 1);
+    assert.strictEqual(doc.state().problem, docNotices.editTooLarge);
+    assert.isTrue(doc.state().canEdit);
+
+    const next = typed(w, " more");
+    assert.strictEqual(doc.applyLocal(next), "applied");
+    doc.addPending(next, 2);
+    assert.isNull(doc.state().problem);
+
+    assert.strictEqual(doc.applyLocal(paste), "too-large");
+    doc.reset();
+    assert.isNull(doc.state().problem);
+  });
+
+  it("clears why it went offline once a new try starts", () => {
+    const doc = session();
+    doc.receive(hello("edit"));
+    assert.isTrue(doc.offline(docNotices.sessionEnded).stateChanged);
+    assert.strictEqual(doc.state().problem, docNotices.sessionEnded);
+    assert.isTrue(doc.connecting().stateChanged);
+    assert.strictEqual(doc.state().status, "connecting");
+    assert.isNull(doc.state().problem);
+    doc.receive(hello("edit"));
+    assert.strictEqual(doc.state().status, "live");
+    assert.isNull(doc.state().problem);
+  });
+
+  it("says why it is offline over a dropped edit, and forgets the edit once it may not edit", () => {
+    const doc = session();
+    doc.receive(hello("edit"));
+    assert.strictEqual(
+      doc.applyLocal(typed(new Y.Doc(), "x".repeat(docMaxUpdateBytes + 1))),
+      "too-large",
+    );
+    doc.offline(docNotices.sessionEnded);
+    assert.strictEqual(doc.state().problem, docNotices.sessionEnded);
+    doc.connecting();
+    assert.strictEqual(doc.state().problem, docNotices.editTooLarge);
+    // Down to view: no edit can clear it any more.
+    doc.receive(hello("view"));
+    assert.isNull(doc.state().problem);
+    doc.receive(hello("edit"));
+    assert.isNull(doc.state().problem);
+  });
+
+  it("refuses an oversized edit it may not make as refused, with no size notice", () => {
+    const viewer = session("view");
+    assert.strictEqual(viewer.applyLocal(new Uint8Array(docMaxUpdateBytes + 1)), "refused");
+    assert.isNull(viewer.state().problem);
   });
 
   it("reads the room's errors: read-only keeps edits, too large stops sending, unreadable drops its frame", () => {

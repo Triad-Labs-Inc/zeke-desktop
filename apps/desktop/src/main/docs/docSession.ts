@@ -71,12 +71,16 @@ const nothing: DocStep = {
 const step = (changes: Partial<DocStep>): DocStep => ({ ...nothing, ...changes });
 
 /** How a window's edit was taken. */
-type LocalOutcome =
+export type LocalOutcome =
   /** Applied here; append it to the unsent edits ({@link DocSession.addPending}). */
   | "applied"
-  /** The person may not edit now (a viewer, a newer format, access ended): dropped. */
+  /** No bytes: nothing changed in the window, nothing to do. */
+  | "empty"
+  /** The person may not edit now (a viewer, a newer format, access ended, the doc past its size limit): dropped. */
   | "refused"
-  /** Empty, too large for a frame, or not a Yjs update: dropped. A doc past its size limit drops edits as `refused`. */
+  /** Too large for one frame: dropped, and `problem` says so until the next edit is taken. */
+  | "too-large"
+  /** Not a Yjs update: dropped. */
   | "invalid";
 
 /** Marks the window's edits on the Yjs copy, so they are never forwarded back to it. */
@@ -155,6 +159,8 @@ export const makeDocSession = (init: DocSessionInit) => {
    */
   let tooLarge = false;
   let problem: string | null = null;
+  /** The window's last edit was dropped as too large for a frame. */
+  let editTooLarge = false;
   /** The unsent edits sent on this connection, by `seq`. */
   let sent = new Set<number>();
   /** The frames sent on this connection that asked for an `Ack`, in the order they left. */
@@ -184,7 +190,7 @@ export const makeDocSession = (init: DocSessionInit) => {
       ? docNotices.tooLarge
       : unsentConflict !== null
         ? docNotices.readOnly
-        : problem,
+        : (problem ?? (editTooLarge ? docNotices.editTooLarge : null)),
   });
 
   /** The merged copy as one Yjs update; also measures it. */
@@ -273,6 +279,10 @@ export const makeDocSession = (init: DocSessionInit) => {
         if (!ended()) {
           live = true;
           status = "live";
+        }
+        if (!canEdit()) {
+          // No edit can follow to clear it.
+          editTooLarge = false;
         }
         if (canEdit()) {
           unsentConflict = null;
@@ -381,7 +391,7 @@ export const makeDocSession = (init: DocSessionInit) => {
     /**
      * A new try to connect starts: nothing is sent on it yet. A copy past
      * the size limit tries again when it fits now; the room says again if
-     * it does not.
+     * it does not. Why the last try failed no longer holds.
      */
     connecting: (): DocStep => {
       live = false;
@@ -391,8 +401,10 @@ export const makeDocSession = (init: DocSessionInit) => {
       if (tooLarge && encode().length <= maxDocBytes) {
         tooLarge = false;
       }
+      const hadProblem = problem !== null;
+      problem = null;
       if (ended() || status === "connecting") {
-        return wasTooLarge === tooLarge ? nothing : step({ stateChanged: true });
+        return wasTooLarge === tooLarge && !hadProblem ? nothing : step({ stateChanged: true });
       }
       status = "connecting";
       return step({ stateChanged: true });
@@ -426,11 +438,15 @@ export const makeDocSession = (init: DocSessionInit) => {
 
     /** A window's edit: checked, then applied here (never forwarded back). */
     applyLocal: (update: Uint8Array): LocalOutcome => {
-      if (update.length === 0 || update.length > docMaxUpdateBytes) {
-        return "invalid";
+      if (update.length === 0) {
+        return "empty";
       }
       if (!canEdit() || tooLarge) {
         return "refused";
+      }
+      if (update.length > docMaxUpdateBytes) {
+        editTooLarge = true;
+        return "too-large";
       }
       try {
         Y.applyUpdate(ydoc, update, fromWindow);
@@ -448,6 +464,7 @@ export const makeDocSession = (init: DocSessionInit) => {
      * refuse it.
      */
     addPending: (update: Uint8Array, seq: number | undefined): DocStep => {
+      editTooLarge = false;
       pending.push(
         seq === undefined
           ? { seq: memorySeq++, update, durable: false }
@@ -470,6 +487,7 @@ export const makeDocSession = (init: DocSessionInit) => {
     end: (kind: "access-ended" | "deleted"): boolean => {
       live = false;
       status = kind;
+      editTooLarge = false;
       hasUnsentRescue = pending.length > 0;
       return hasUnsentRescue;
     },
@@ -494,6 +512,7 @@ export const makeDocSession = (init: DocSessionInit) => {
       unsentConflict = null;
       hasUnsentRescue = false;
       tooLarge = false;
+      editTooLarge = false;
       return encode();
     },
   };

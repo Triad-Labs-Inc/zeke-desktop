@@ -27,6 +27,7 @@ export const docNotices = {
   sessionEnded: "Sign in again to keep editing this doc.",
   noServer: "This app has no server to save docs to.",
   tooLarge: "This doc has reached its size limit. New edits can't be saved.",
+  editTooLarge: "That edit was too large to save at once. Try pasting it in smaller pieces.",
   readOnly: "You can only view this doc now. Your unsent edits are kept on this computer.",
   nothingToSave: "There are no unsaved edits to save.",
   stillEditable: "You can still edit this doc, so your edits are saved to it.",

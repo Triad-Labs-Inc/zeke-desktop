@@ -161,6 +161,7 @@ import {
 } from "./notificationSettings/notificationSettingsIpc.ts";
 import { electronNotifier } from "./notifications/electronServices.ts";
 import { Notifications } from "./notifications/Notifications.ts";
+import { makeQuitAfterSaving } from "./quitAfterSaving.ts";
 import { ServerApi } from "./ServerApi.ts";
 import { electronSlackListener } from "./slack/electronServices.ts";
 import { Slack } from "./slack/Slack.ts";
@@ -195,8 +196,8 @@ const onMac = process.platform === "darwin";
 /**
  * Whether the app is quitting: set by `before-quit`, which ⌘Q, the
  * Dock's Quit, the menu's Quit, `app.quit()` and a logout or shutdown
- * all emit before Electron closes the windows. Never set back: a quit
- * nothing here cancels.
+ * all emit before Electron closes the windows. Never set back: a quit is
+ * only put off here, while the open doc saves, never cancelled.
  */
 let quitting = false;
 
@@ -723,12 +724,12 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       inboxHandlers.resolve(yield* makeInboxIpcHandlers);
       searchHandlers.resolve(yield* makeSearchIpcHandlers);
       docsHandlers.resolve(yield* makeDocsIpcHandlers);
-      // Electron calls this outside this Effect; it runs with its services.
-      const runFork = Effect.runForkWith(
-        yield* Effect.context<
-          Accounts | Join | Unread | SlackReads | Attachments | Slack | DocSync
-        >(),
-      );
+      // Electron calls these outside this Effect; they run with its services.
+      const services = yield* Effect.context<
+        Accounts | Join | Unread | SlackReads | Attachments | Slack | DocSync
+      >();
+      const runFork = Effect.runForkWith(services);
+      const runPromise = Effect.runPromiseWith(services);
       const accounts = yield* Accounts;
       const join = yield* Join;
       const slack = yield* Slack;
@@ -741,12 +742,27 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       // Uploads never sent hold the person's open-upload slots on the
       // server: a clean quit asks to remove them, never waiting for it.
       // Few of those requests leave before the app exits; what they miss
-      // stays recorded and the next start removes it (`Attachments`).
+      // stays recorded and the next start removes it (`Attachments`). Asked
+      // once: the doc's save below makes the quit emit `before-quit` twice.
       const attachments = yield* Attachments;
-      app.on("before-quit", () => runFork(attachments.removeUnsentUploads));
-      // The open doc's merged copy; its unsent edits are on the disk already.
+      let removingUnsentUploads = false;
+      app.on("before-quit", () => {
+        if (!removingUnsentUploads) {
+          removingUnsentUploads = true;
+          runFork(attachments.removeUnsentUploads);
+        }
+      });
+      // The open doc's edits still queued in memory, and its merged copy,
+      // are written before the app exits.
       const docSync = yield* DocSync;
-      app.on("before-quit", () => runFork(docSync.saveNow));
+      app.on(
+        "before-quit",
+        makeQuitAfterSaving({
+          save: () => runPromise(docSync.saveNow),
+          quit: () => app.quit(),
+          withinMillis: 3000,
+        }),
+      );
       // The window's real focus, from Electron: the channel on screen is
       // marked read only while the person can see it.
       // Focus also asks Slack whether the person read anything there (`SlackReads`).
