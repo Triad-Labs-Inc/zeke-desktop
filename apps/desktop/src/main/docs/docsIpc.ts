@@ -1,6 +1,10 @@
 import {
   AccountId,
   Doc,
+  DocComment,
+  DocCommentAnchor,
+  DocCommentList,
+  DocCommentReply,
   DocDetails,
   DocFolder,
   DocRole,
@@ -12,6 +16,9 @@ import {
 import { isDocCursorPosition } from "@zeke/shared/docSyncProtocol";
 import { Effect, Option, Schema } from "effect";
 import type {
+  DocCommentEncoded,
+  DocCommentListEncoded,
+  DocCommentReplyEncoded,
   DocDetailsEncoded,
   DocEncoded,
   DocFolderEncoded,
@@ -37,6 +44,9 @@ export const encodeDocsView = Schema.encodeSync(DocsView);
 const encodeDoc = Schema.encodeSync(Doc);
 const encodeFolder = Schema.encodeSync(DocFolder);
 const encodeDetails = Schema.encodeSync(DocDetails);
+const encodeComment = Schema.encodeSync(DocComment);
+const encodeCommentList = Schema.encodeSync(DocCommentList);
+const encodeCommentReply = Schema.encodeSync(DocCommentReply);
 
 const Uuid = Schema.String.check(Schema.isUUID());
 const Workspace = { accountId: AccountId, workspaceId: WorkspaceId };
@@ -75,6 +85,34 @@ const decodeShare = Schema.decodeUnknownOption(
 const decodeUnshare = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, docId: Uuid, target: DocShareTarget }),
 );
+const MentionedUserIds = Schema.Array(Schema.String.check(Schema.isMaxLength(100))).check(
+  Schema.isMaxLength(200),
+);
+/** Sizes are checked loosely here; `Docs` and the server apply the real limits. */
+const CommentText = Schema.String.check(Schema.isMaxLength(20_000));
+const decodeNewComment = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Workspace,
+    docId: Uuid,
+    input: Schema.Struct({
+      body: CommentText,
+      quote: CommentText,
+      anchor: Schema.NullOr(DocCommentAnchor),
+      mentionedUserIds: MentionedUserIds,
+    }),
+  }),
+);
+const decodeNewReply = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Workspace,
+    docId: Uuid,
+    commentId: Uuid,
+    input: Schema.Struct({ body: CommentText, mentionedUserIds: MentionedUserIds }),
+  }),
+);
+const decodeResolve = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, docId: Uuid, commentId: Uuid, resolved: Schema.Boolean }),
+);
 const decodeSession = Schema.decodeUnknownOption(Schema.Struct({ sessionId: Uuid }));
 /** One edit of the window: raw Yjs bytes, structured-cloned as a `Uint8Array`. */
 const decodeDocUpdate = Schema.decodeUnknownOption(
@@ -109,6 +147,10 @@ interface DocsIpcAnswers {
   readonly [IpcChannel.closeDoc]: void;
   readonly [IpcChannel.saveUnsentDocCopy]: DocsAnswer<DocEncoded>;
   readonly [IpcChannel.discardUnsentDocUpdates]: DocsAnswer<null>;
+  readonly [IpcChannel.listDocComments]: DocsAnswer<DocCommentListEncoded>;
+  readonly [IpcChannel.createDocComment]: DocsAnswer<DocCommentEncoded>;
+  readonly [IpcChannel.replyToDocComment]: DocsAnswer<DocCommentReplyEncoded>;
+  readonly [IpcChannel.setDocCommentResolved]: DocsAnswer<DocCommentEncoded>;
   /** Sent without an answer (`ipcMain.on`). */
   readonly [IpcChannel.sendDocUpdate]: void;
   /** Sent without an answer (`ipcMain.on`). */
@@ -269,6 +311,42 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
         "a doc's unsent edits to discard",
         ({ accountId, workspaceId, docId }) =>
           docs.discardUnsentDocUpdates(accountId, workspaceId, docId),
+      ),
+    [IpcChannel.listDocComments]: (input) =>
+      onValid(
+        decodeDocCall(input),
+        "a doc's comments to read",
+        ({ accountId, workspaceId, docId }) =>
+          docs
+            .listComments(accountId, workspaceId, docId)
+            .pipe(Effect.map(encoded(encodeCommentList))),
+      ),
+    [IpcChannel.createDocComment]: (input) =>
+      onValid(
+        decodeNewComment(input),
+        "a doc comment to make",
+        ({ accountId, workspaceId, docId, input: comment }) =>
+          docs
+            .createComment(accountId, workspaceId, docId, comment)
+            .pipe(Effect.map(encoded(encodeComment))),
+      ),
+    [IpcChannel.replyToDocComment]: (input) =>
+      onValid(
+        decodeNewReply(input),
+        "a doc comment reply",
+        ({ accountId, workspaceId, docId, commentId, input: reply }) =>
+          docs
+            .replyToComment(accountId, workspaceId, docId, commentId, reply)
+            .pipe(Effect.map(encoded(encodeCommentReply))),
+      ),
+    [IpcChannel.setDocCommentResolved]: (input) =>
+      onValid(
+        decodeResolve(input),
+        "a doc comment to resolve",
+        ({ accountId, workspaceId, docId, commentId, resolved }) =>
+          docs
+            .setCommentResolved(accountId, workspaceId, docId, commentId, resolved)
+            .pipe(Effect.map(encoded(encodeComment))),
       ),
     // Queued at once; `DocSync` checks the bytes' size and content.
     [IpcChannel.sendDocUpdate]: (input) => {

@@ -1,7 +1,25 @@
-import type { Doc, DocDetails, DocFolder, DocRole, DocShareTarget, DocsView } from "@zeke/shared";
+import type {
+  CreateDocCommentRequest,
+  Doc,
+  DocComment,
+  DocCommentList,
+  DocCommentReply,
+  DocDetails,
+  DocFolder,
+  DocRole,
+  DocShareTarget,
+  DocsView,
+} from "@zeke/shared";
 import { DocFolderNotFound, DocNotFound } from "@zeke/shared";
-import { normalizeDocFolderName, normalizeDocTitle } from "@zeke/shared/docRules";
-import { Context, Duration, Effect, Layer, Result } from "effect";
+import {
+  docCommentMaxMentions,
+  normalizeDocCommentBody,
+  normalizeDocCommentQuote,
+  normalizeDocFolderName,
+  normalizeDocTitle,
+  truncateDocCommentQuote,
+} from "@zeke/shared/docRules";
+import { Context, Duration, Effect, Layer, Predicate, Result } from "effect";
 import type { DocsAnswer, DocShareSlackPerson } from "../../docsIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
@@ -53,16 +71,39 @@ import {
  *   one on screen has a list to change.
  * - Deleting a doc closes it if it is open, and forgets this computer's
  *   copies of it (`DocSync.closeAndForget`).
+ * - A doc's comments are not kept here or in the cache: the window asks
+ *   for them while it shows the doc to someone who may comment, and
+ *   reads them again when `DocCommentsChanged` names the doc (or after a
+ *   catch-up, when a notice may have been lost; `DocsListener`).
  *
  * Nothing here logs an id, a title or a name: fixed sentences, with at
  * most a failure's name.
  */
 
+/** Which doc's comments changed; `docId` is `null` when any of the workspace's may have. */
+export interface DocCommentsChange {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly docId: string | null;
+}
+
 /** Hears about every change, to pass it on to the window. */
 export class DocsListener extends Context.Service<
   DocsListener,
-  { changed(view: DocsView): Effect.Effect<void> }
+  {
+    changed(view: DocsView): Effect.Effect<void>;
+    commentsChanged(change: DocCommentsChange): Effect.Effect<void>;
+  }
 >()("@zeke/desktop/DocsListener") {}
+
+/** A new comment as the window sends it. */
+export type NewDocComment = typeof CreateDocCommentRequest.Type;
+
+/** A reply as the window sends it. */
+export interface NewDocCommentReply {
+  readonly body: string;
+  readonly mentionedUserIds?: ReadonlyArray<string> | undefined;
+}
 
 /** How long a notice's reload waits, so a burst of notices reads the list once. */
 export const docsReloadDelay = Duration.millis(400);
@@ -77,6 +118,19 @@ const withTitle = <A>(
   const normalized = normalizeDocTitle(title);
   return normalized === null ? Effect.succeed(refused(docNotices.badTitle)) : then(normalized);
 };
+
+/** Runs `then` with the comment's body as it is stored, or refuses one that cannot be. */
+const withCommentBody = <A>(
+  body: string,
+  then: (normalized: string) => Effect.Effect<DocsAnswer<A>>,
+) => {
+  const normalized = normalizeDocCommentBody(body);
+  return normalized === null ? Effect.succeed(refused(docNotices.badComment)) : then(normalized);
+};
+
+/** The people a comment mentions, each once, at most as many as the server keeps. */
+const mentionsOf = (ids: ReadonlyArray<string> | undefined) =>
+  [...new Set(ids ?? [])].slice(0, docCommentMaxMentions);
 
 /** Runs `then` with the folder name as it is stored, or refuses one that cannot be. */
 const withFolderName = <A>(
@@ -182,15 +236,14 @@ const makeDocs = Effect.gen(function* () {
     });
 
   /**
-   * Runs `call` with the account's token; on success applies `apply` to the
-   * workspace's list (and the cache), on failure answers a calm sentence.
+   * Runs `call` with the account's token, and answers its value or, when
+   * it fails, a calm sentence. Nothing of the list changes.
    */
-  const act = <A>(
+  const ask = <A>(
     accountId: string,
     workspaceId: string,
     what: string,
     call: (token: string) => Effect.Effect<A, DocsCallFailure>,
-    apply: (latest: DocsState, answer: A) => DocsState,
   ): Effect.Effect<DocsAnswer<A>> =>
     Effect.gen(function* () {
       const lookup = yield* findSession(accounts, accountId);
@@ -207,19 +260,48 @@ const makeDocs = Effect.gen(function* () {
         }
         return refused(docsNoticeOf(answer.failure));
       }
-      yield* updateFor(accountId, workspaceId, (latest) =>
-        withActionApplied(apply(latest, answer.success)),
-      );
       return { status: "done", value: answer.success } as const;
+    });
+
+  /**
+   * {@link ask}, then on success applies `apply` to the workspace's list
+   * (and the cache).
+   */
+  const act = <A>(
+    accountId: string,
+    workspaceId: string,
+    what: string,
+    call: (token: string) => Effect.Effect<A, DocsCallFailure>,
+    apply: (latest: DocsState, answer: A) => DocsState,
+  ): Effect.Effect<DocsAnswer<A>> =>
+    Effect.gen(function* () {
+      const answer = yield* ask(accountId, workspaceId, what, call);
+      if (answer.status === "done") {
+        yield* updateFor(accountId, workspaceId, (latest) =>
+          withActionApplied(apply(latest, answer.value)),
+        );
+      }
+      return answer;
     });
 
   yield* docSync.followUnsent((accountId, workspaceId) =>
     Effect.forkIn(refreshUnsent(accountId, workspaceId), scope).pipe(Effect.asVoid),
   );
   yield* list.start((heard, held) =>
-    noticeChangesDocs(heard.notice)
-      ? list.reloadSoon(held.accountId, held.workspaceId)
-      : Effect.void,
+    Effect.gen(function* () {
+      const { accountId, workspaceId } = held;
+      if (Predicate.isTagged(heard.notice, "DocCommentsChanged")) {
+        yield* listener.commentsChanged({ accountId, workspaceId, docId: heard.notice.docId });
+        return;
+      }
+      if (heard.notice === "caught-up") {
+        // A comment notice may have been lost too.
+        yield* listener.commentsChanged({ accountId, workspaceId, docId: null });
+      }
+      if (noticeChangesDocs(heard.notice)) {
+        yield* list.reloadSoon(accountId, workspaceId);
+      }
+    }),
   );
 
   return Docs.of({
@@ -374,6 +456,44 @@ const makeDocs = Effect.gen(function* () {
       docSync
         .discardUnsentDocUpdates(accountId, workspaceId, docId)
         .pipe(Effect.as({ status: "done", value: null } as const)),
+    listComments: (accountId, workspaceId, docId) =>
+      Effect.map(
+        ask(accountId, workspaceId, "Loading a doc's comments", (token) =>
+          server.listDocComments(token, workspaceId, docId),
+        ),
+        (answer) =>
+          answer.status === "done" || answer.message !== docNotices.failed
+            ? answer
+            : refused(docNotices.commentsNotLoaded),
+      ),
+    createComment: (accountId, workspaceId, docId, request) =>
+      withCommentBody(request.body, (body) => {
+        const quote = normalizeDocCommentQuote(truncateDocCommentQuote(request.quote)) ?? "";
+        return ask(accountId, workspaceId, "Commenting on a doc", (token) =>
+          server.createDocComment(token, workspaceId, docId, {
+            body,
+            quote,
+            anchor: request.anchor ?? null,
+            mentionedUserIds: mentionsOf(request.mentionedUserIds),
+          }),
+        );
+      }),
+    replyToComment: (accountId, workspaceId, docId, commentId, request) =>
+      withCommentBody(request.body, (body) =>
+        ask(accountId, workspaceId, "Replying to a doc comment", (token) =>
+          server.replyToDocComment(token, workspaceId, docId, commentId, {
+            body,
+            mentionedUserIds: mentionsOf(request.mentionedUserIds),
+          }),
+        ),
+      ),
+    setCommentResolved: (accountId, workspaceId, docId, commentId, resolved) =>
+      ask(
+        accountId,
+        workspaceId,
+        resolved ? "Resolving a doc comment" : "Reopening a doc comment",
+        (token) => server.setDocCommentResolved(token, workspaceId, docId, commentId, resolved),
+      ),
   });
 });
 
@@ -471,6 +591,34 @@ export class Docs extends Context.Service<
       workspaceId: string,
       docId: string,
     ): Effect.Effect<DocsAnswer<null>>;
+    /** The doc's comments, open and resolved; a viewer is refused. */
+    listComments(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+    ): Effect.Effect<DocsAnswer<DocCommentList>>;
+    /** A new comment; the doc's room marks the anchored text. */
+    createComment(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      request: NewDocComment,
+    ): Effect.Effect<DocsAnswer<DocComment>>;
+    replyToComment(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      commentId: string,
+      request: NewDocCommentReply,
+    ): Effect.Effect<DocsAnswer<DocCommentReply>>;
+    /** Resolves the comment, or reopens it (`false`). */
+    setCommentResolved(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      commentId: string,
+      resolved: boolean,
+    ): Effect.Effect<DocsAnswer<DocComment>>;
   }
 >()("@zeke/desktop/Docs") {
   static readonly layer = Layer.effect(Docs, makeDocs);

@@ -7,6 +7,7 @@ import {
   CustomEmojiNameTaken,
   CustomEmojiNotFound,
   DocActionNotAllowed,
+  DocCommentNotFound,
   DocFolderNotFound,
   DocNotFound,
   SlackEmojiScopeMissing,
@@ -208,6 +209,8 @@ export const noSuchWorkspace = new WorkspaceNotFound({ message: "No such workspa
 export const noSuchDoc = new DocNotFound({ message: "No such doc." });
 /** The folder routes' one answer for a folder that is not the person's (`DocFolderNotFound`). */
 export const noSuchDocFolder = new DocFolderNotFound({ message: "No such folder." });
+/** The comment routes' one answer for a comment that is not on the doc (`DocCommentNotFound`). */
+export const noSuchDocComment = new DocCommentNotFound({ message: "No such comment." });
 /** The person sees the doc, but their role does not allow this (`DocActionNotAllowed`). */
 export const docNotAllowed = new DocActionNotAllowed({ message: "Not allowed on this doc." });
 /** Only reading a workspace's picture answers it: the workspace has none now. */

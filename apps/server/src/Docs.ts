@@ -1,10 +1,14 @@
 import {
   type ChannelAccess,
   createDoc,
+  createDocComment,
   createDocFolder,
   type Database,
   type DeletedDoc,
   type DocAccess,
+  type DocCommentReplied,
+  type DocCommentRow,
+  type DocCommentWritten,
   type DocDetails,
   type DocFolder,
   type DocList,
@@ -22,6 +26,7 @@ import {
   getDoc,
   listDocIdsForWorkspaceMember,
   listDocIdsSharedWithChannel,
+  listDocComments,
   listDocs,
   makeDocPrivate,
   moveDocToFolder,
@@ -31,13 +36,16 @@ import {
   type RenamedDoc,
   renameDoc,
   renameDocFolder,
+  replyToDocComment,
   type SentMessage,
+  setDocCommentResolved,
   shareDoc,
   unshareDoc,
   type WorkspaceMember,
 } from "@zeke/db";
 import {
   DocActionNotAllowed,
+  DocCommentNotFound,
   DocFolderNotFound,
   DocNotFound,
   type DocRole,
@@ -46,7 +54,13 @@ import {
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
 } from "@zeke/shared";
-import { docFolderNameMaxLength, docTitleMaxLength } from "@zeke/shared/docRules";
+import {
+  docCommentBodyMaxLength,
+  docCommentQuoteMaxLength,
+  docFolderNameMaxLength,
+  docMaxCommentsPerDoc,
+  docTitleMaxLength,
+} from "@zeke/shared/docRules";
 import { Context, Data, Effect } from "effect";
 import {
   databaseFailures,
@@ -88,6 +102,23 @@ const invalidShareTarget = new InvalidWorkspaceRequest({
   message: "This doc cannot be shared with this person or channel.",
 });
 
+const invalidCommentBody = new InvalidWorkspaceRequest({
+  message: `A comment must have 1 to ${docCommentBodyMaxLength} characters, with no NUL character.`,
+});
+
+const commentLimitReached = new InvalidWorkspaceRequest({
+  message: `This doc already has ${docMaxCommentsPerDoc} comments, the most a doc can have.`,
+});
+
+const invalidCommentQuote = new InvalidWorkspaceRequest({
+  message: `A comment's quote can be at most ${docCommentQuoteMaxLength} characters, with no NUL character.`,
+});
+
+/** The one answer for a comment that is not on this doc. */
+export const docCommentNotFound = new DocCommentNotFound({
+  message: "This comment does not exist.",
+});
+
 /** The doc check's refusal, whenever an operation reads it again. */
 const noDocAccess = { NoDocAccess: () => Effect.fail(docNotFound) };
 
@@ -95,6 +126,8 @@ const noDocAccess = { NoDocAccess: () => Effect.fail(docNotFound) };
 const roleNotAllowed = { DocRoleNotAllowed: () => Effect.fail(docActionNotAllowed) };
 
 const folderNotFound = () => Effect.fail(docFolderNotFound);
+
+const commentNotFound = { DocCommentNotFound: () => Effect.fail(docCommentNotFound) };
 
 type Unavailable = WorkspaceNotFound | WorkspacesUnavailable;
 
@@ -261,6 +294,43 @@ export class Docs extends Context.Service<
     readonly docIdsSharedWith: (
       access: ChannelAccess,
     ) => Effect.Effect<ReadonlyArray<string>, WorkspacesUnavailable>;
+    /** The doc's comments with their replies; anyone with `comment` or `edit`, never a viewer. */
+    readonly listComments: (
+      access: DocAccess,
+    ) => Effect.Effect<ReadonlyArray<DocCommentRow>, DocActionNotAllowed | Unavailable>;
+
+    /** Adds a comment; anyone with `comment` or `edit`. Answers who to tell (never a viewer). */
+    readonly createComment: (
+      access: DocAccess,
+      input: {
+        readonly body: string;
+        readonly quote: string;
+        readonly mentionedUserIds?: ReadonlyArray<string>;
+      },
+    ) => Effect.Effect<
+      DocCommentWritten,
+      InvalidWorkspaceRequest | DocActionNotAllowed | DocNotFound | Unavailable
+    >;
+
+    /** Replies to one of the doc's comments; anyone with `comment` or `edit`. */
+    readonly replyToComment: (
+      access: DocAccess,
+      rawCommentId: string,
+      input: { readonly body: string; readonly mentionedUserIds?: ReadonlyArray<string> },
+    ) => Effect.Effect<
+      DocCommentReplied,
+      InvalidWorkspaceRequest | DocCommentNotFound | DocActionNotAllowed | DocNotFound | Unavailable
+    >;
+
+    /** Resolves one of the doc's comments, or reopens it; anyone with `comment` or `edit`. */
+    readonly setCommentResolved: (
+      access: DocAccess,
+      rawCommentId: string,
+      resolved: boolean,
+    ) => Effect.Effect<
+      DocCommentWritten,
+      DocCommentNotFound | DocActionNotAllowed | DocNotFound | Unavailable
+    >;
   }
 >()("@zeke/server/Docs") {
   /**
@@ -287,6 +357,10 @@ export class Docs extends Context.Service<
     docIdsOf: () => Effect.fail(workspacesUnavailable),
     rolesOnDocs: () => Effect.fail(workspacesUnavailable),
     docIdsSharedWith: () => Effect.fail(workspacesUnavailable),
+    listComments: () => Effect.fail(workspacesUnavailable),
+    createComment: () => Effect.fail(workspacesUnavailable),
+    replyToComment: () => Effect.fail(workspacesUnavailable),
+    setCommentResolved: () => Effect.fail(workspacesUnavailable),
   });
 
   /** For a server with a database. */
@@ -409,6 +483,44 @@ export class Docs extends Context.Service<
 
       docIdsSharedWith: (access) =>
         run(listDocIdsSharedWithChannel(access)).pipe(Effect.catchTags(databaseFailures)),
+
+      listComments: (access) =>
+        run(listDocComments(access)).pipe(
+          Effect.catchTags({ ...databaseFailures, ...roleNotAllowed }),
+        ),
+
+      createComment: (access, input) =>
+        run(createDocComment(access, input)).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noDocAccess,
+            ...roleNotAllowed,
+            DocCommentBodyNotValid: () => Effect.fail(invalidCommentBody),
+            DocCommentQuoteNotValid: () => Effect.fail(invalidCommentQuote),
+            DocCommentLimitReached: () => Effect.fail(commentLimitReached),
+          }),
+        ),
+
+      replyToComment: (access, rawCommentId, input) =>
+        run(replyToDocComment(access, rawCommentId, input)).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noDocAccess,
+            ...roleNotAllowed,
+            ...commentNotFound,
+            DocCommentBodyNotValid: () => Effect.fail(invalidCommentBody),
+          }),
+        ),
+
+      setCommentResolved: (access, rawCommentId, resolved) =>
+        run(setDocCommentResolved(access, rawCommentId, resolved)).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noDocAccess,
+            ...roleNotAllowed,
+            ...commentNotFound,
+          }),
+        ),
     });
   };
 }

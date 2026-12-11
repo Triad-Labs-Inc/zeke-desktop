@@ -1,0 +1,1085 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "4b132641-e65d-4f9e-a829-481d78bdbbf0",
+  "prevIds": [
+    "aba6f9d3-80a8-44aa-996f-32a728d41828"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_comment_replies"
+      ],
+      "writes": [
+        "s|tbl|public.doc_comment_replies",
+        "n|tbl|public.doc_comment_replies",
+        "e|tbl|public.doc_comment_replies",
+        "n|rel|public.doc_comment_replies",
+        "n|type|public.doc_comment_replies",
+        "n|rel|public.doc_comment_replies_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_comments"
+      ],
+      "writes": [
+        "s|tbl|public.doc_comments",
+        "n|tbl|public.doc_comments",
+        "e|tbl|public.doc_comments",
+        "n|rel|public.doc_comments",
+        "n|type|public.doc_comments",
+        "n|rel|public.doc_comments_pkey",
+        "n|rel|public.doc_comments_id_doc_id_workspace_id_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_comment_replies",
+        "doc_comment_replies_workspace_id_doc_id_created_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_comment_replies_workspace_id_doc_id_created_at_idx",
+        "n|idx|public.doc_comment_replies_workspace_id_doc_id_created_at_idx",
+        "e|idx|public.doc_comment_replies_workspace_id_doc_id_created_at_idx",
+        "n|rel|public.doc_comment_replies_workspace_id_doc_id_created_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comment_replies",
+        "n|sch|public",
+        "n|col|public.doc_comment_replies.workspace_id",
+        "n|col|public.doc_comment_replies.doc_id",
+        "n|col|public.doc_comment_replies.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_comment_replies",
+        "doc_comment_replies_comment_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_comment_replies_comment_id_idx",
+        "n|idx|public.doc_comment_replies_comment_id_idx",
+        "e|idx|public.doc_comment_replies_comment_id_idx",
+        "n|rel|public.doc_comment_replies_comment_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comment_replies",
+        "n|sch|public",
+        "n|col|public.doc_comment_replies.comment_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_comment_replies",
+        "doc_comment_replies_author_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_comment_replies_author_id_idx",
+        "n|idx|public.doc_comment_replies_author_id_idx",
+        "e|idx|public.doc_comment_replies_author_id_idx",
+        "n|rel|public.doc_comment_replies_author_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comment_replies",
+        "n|sch|public",
+        "n|col|public.doc_comment_replies.author_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_comments",
+        "doc_comments_workspace_id_doc_id_created_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_comments_workspace_id_doc_id_created_at_idx",
+        "n|idx|public.doc_comments_workspace_id_doc_id_created_at_idx",
+        "e|idx|public.doc_comments_workspace_id_doc_id_created_at_idx",
+        "n|rel|public.doc_comments_workspace_id_doc_id_created_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comments",
+        "n|sch|public",
+        "n|col|public.doc_comments.workspace_id",
+        "n|col|public.doc_comments.doc_id",
+        "n|col|public.doc_comments.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_comments",
+        "doc_comments_author_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_comments_author_id_idx",
+        "n|idx|public.doc_comments_author_id_idx",
+        "e|idx|public.doc_comments_author_id_idx",
+        "n|rel|public.doc_comments_author_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comments",
+        "n|sch|public",
+        "n|col|public.doc_comments.author_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_comments",
+        "doc_comments_resolved_by_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_comments_resolved_by_user_id_idx",
+        "n|idx|public.doc_comments_resolved_by_user_id_idx",
+        "e|idx|public.doc_comments_resolved_by_user_id_idx",
+        "n|rel|public.doc_comments_resolved_by_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comments",
+        "n|sch|public",
+        "n|col|public.doc_comments.resolved_by_user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_comment_replies"
+      ],
+      "writes": [
+        "s|fk|public.doc_comment_replies.doc_comment_replies_workspace_id_workspaces_id_fkey",
+        "n|fk|public.doc_comment_replies.doc_comment_replies_workspace_id_workspaces_id_fkey",
+        "e|fk|public.doc_comment_replies.doc_comment_replies_workspace_id_workspaces_id_fkey",
+        "n|con|public.doc_comment_replies.doc_comment_replies_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comment_replies",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.doc_comment_replies.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_comment_replies"
+      ],
+      "writes": [
+        "s|fk|public.doc_comment_replies.doc_comment_replies_author_id_users_id_fkey",
+        "n|fk|public.doc_comment_replies.doc_comment_replies_author_id_users_id_fkey",
+        "e|fk|public.doc_comment_replies.doc_comment_replies_author_id_users_id_fkey",
+        "n|con|public.doc_comment_replies.doc_comment_replies_author_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comment_replies",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.doc_comment_replies.author_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_comment_replies"
+      ],
+      "writes": [
+        "s|fk|public.doc_comment_replies.doc_comment_replies_comment_fkey",
+        "n|fk|public.doc_comment_replies.doc_comment_replies_comment_fkey",
+        "e|fk|public.doc_comment_replies.doc_comment_replies_comment_fkey",
+        "n|con|public.doc_comment_replies.doc_comment_replies_comment_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comment_replies",
+        "n|sch|public",
+        "n|tbl|public.doc_comments",
+        "n|sch|public",
+        "n|col|public.doc_comment_replies.comment_id",
+        "n|col|public.doc_comment_replies.doc_id",
+        "n|col|public.doc_comment_replies.workspace_id",
+        "n|col|public.doc_comments.id",
+        "n|col|public.doc_comments.doc_id",
+        "n|col|public.doc_comments.workspace_id",
+        "e|uniqueness|public.doc_comments.doc_id.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_comments"
+      ],
+      "writes": [
+        "s|fk|public.doc_comments.doc_comments_workspace_id_workspaces_id_fkey",
+        "n|fk|public.doc_comments.doc_comments_workspace_id_workspaces_id_fkey",
+        "e|fk|public.doc_comments.doc_comments_workspace_id_workspaces_id_fkey",
+        "n|con|public.doc_comments.doc_comments_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comments",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.doc_comments.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_comments"
+      ],
+      "writes": [
+        "s|fk|public.doc_comments.doc_comments_author_id_users_id_fkey",
+        "n|fk|public.doc_comments.doc_comments_author_id_users_id_fkey",
+        "e|fk|public.doc_comments.doc_comments_author_id_users_id_fkey",
+        "n|con|public.doc_comments.doc_comments_author_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comments",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.doc_comments.author_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_comments"
+      ],
+      "writes": [
+        "s|fk|public.doc_comments.doc_comments_resolved_by_user_id_users_id_fkey",
+        "n|fk|public.doc_comments.doc_comments_resolved_by_user_id_users_id_fkey",
+        "e|fk|public.doc_comments.doc_comments_resolved_by_user_id_users_id_fkey",
+        "n|con|public.doc_comments.doc_comments_resolved_by_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comments",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.doc_comments.resolved_by_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_comments"
+      ],
+      "writes": [
+        "s|fk|public.doc_comments.doc_comments_doc_fkey",
+        "n|fk|public.doc_comments.doc_comments_doc_fkey",
+        "e|fk|public.doc_comments.doc_comments_doc_fkey",
+        "n|con|public.doc_comments.doc_comments_doc_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comments",
+        "n|sch|public",
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|col|public.doc_comments.doc_id",
+        "n|col|public.doc_comments.workspace_id",
+        "n|col|public.docs.id",
+        "n|col|public.docs.workspace_id",
+        "e|uniqueness|public.docs.id.workspace_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "doc_comment_replies",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "doc_comments",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "doc_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "comment_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "author_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "body",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "mentioned_user_ids",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "author_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "quote",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "''",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "body",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "mentioned_user_ids",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "resolved_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "resolved_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "doc_comment_replies_workspace_id_doc_id_created_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "doc_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "doc_comment_replies_comment_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "comment_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "doc_comment_replies_author_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "author_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_comments_workspace_id_doc_id_created_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "doc_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_comments_author_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "author_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_comments_resolved_by_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "resolved_by_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"resolved_by_user_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "doc_comment_replies_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "doc_comment_replies_author_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "author_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "doc_comment_replies_comment_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "comment_id",
+          "doc_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "doc_comments",
+        "columnsTo": [
+          "id",
+          "doc_id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_comments_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_comments_author_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "author_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_comments_resolved_by_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "resolved_by_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_comments_doc_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "doc_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "docs",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "doc_comment_replies_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_comments_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_comments_id_doc_id_workspace_id_key",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "doc_id",
+          "workspace_id"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "doc_comment_replies_body_check",
+        "value": "\"body\" = btrim(\"body\") and char_length(\"body\") between 1 and 4000",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comment_replies",
+        "name": "doc_comment_replies_mentioned_user_ids_check",
+        "value": "cardinality(\"mentioned_user_ids\") <= 50",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_comments_body_check",
+        "value": "\"body\" = btrim(\"body\") and char_length(\"body\") between 1 and 4000",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_comments_quote_check",
+        "value": "\"quote\" = btrim(\"quote\") and char_length(\"quote\") <= 500",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_comments_mentioned_user_ids_check",
+        "value": "cardinality(\"mentioned_user_ids\") <= 50",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_comments_resolved_check",
+        "value": "\"resolved_by_user_id\" is null or \"resolved_at\" is not null",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

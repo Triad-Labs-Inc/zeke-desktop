@@ -32,6 +32,10 @@ holds the authoritative editing copy (Yjs updates) in its Durable Object SQLite 
 merging concurrent edits needs one place that applies every update in order. It projects a readable
 copy to Postgres for search and listings. Who may open a doc (owner, `doc_access`, folders) and its
 metadata stay in Postgres, so a doc room checks access through the Worker and never decides it.
+A comment's text stays in Postgres; on behalf of a commenter the Worker checked, the doc room adds
+only the comment's id as a Yjs mark over the commented text (never over code, which refuses marks).
+That gives the commenter no edit rights over the WebSocket and never rewrites the doc: the room only
+formats existing text runs.
 
 The readable copy (`doc_blocks`, with its change feed `doc_changes`) lags the room by seconds: a
 room sends an ids-only job to the doc projection queue a few seconds after the last edit (at most

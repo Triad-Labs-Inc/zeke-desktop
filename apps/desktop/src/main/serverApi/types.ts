@@ -8,6 +8,7 @@ import type {
   CustomEmojiNameTaken,
   CustomEmojiNotFound,
   DocActionNotAllowed,
+  DocCommentNotFound,
   DocFolderNotFound,
   DocNotFound,
   DownloadingTooFast,
@@ -375,7 +376,12 @@ export type AccountSettingsCallFailure =
  * and a request the app could not encode.
  */
 export type DocsCallFailure =
-  WorkspaceCallFailure | DocNotFound | DocFolderNotFound | DocActionNotAllowed | RequestNotEncoded;
+  | WorkspaceCallFailure
+  | DocNotFound
+  | DocFolderNotFound
+  | DocActionNotAllowed
+  | DocCommentNotFound
+  | RequestNotEncoded;
 
 /** Every way previewing an invite code can fail. It needs no sign-in. */
 export type InvitePreviewFailure = InviteNotFound | ServerUnreachable;

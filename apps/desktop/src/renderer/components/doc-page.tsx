@@ -1,4 +1,4 @@
-import { DocEditor, type DocEditorHandle } from "@zeke/doc-editor";
+import { type CommentSelection, DocEditor, type DocEditorHandle } from "@zeke/doc-editor";
 import { docTitleMaxLength } from "@zeke/shared/docRules";
 import { PlusIcon } from "lucide-react";
 import {
@@ -8,18 +8,22 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docCapabilitiesOf, isEnded, rescueWhyOf } from "../lib/docCapabilities.ts";
+import { type CommentFilter, openCommentIdsOf } from "../lib/docComments.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
+import { type DocCommentsController, useDocComments } from "../lib/useDocComments.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { type DocSessionStore, useDocSession, useDocSessionValue } from "../lib/useDocSession.ts";
 import { useNow } from "../lib/useNow.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { DocBanners, DocGone } from "./doc-banners.tsx";
+import { DocCommentsPanel } from "./doc-comments-panel.tsx";
 import { DocPageBar } from "./doc-page-bar.tsx";
 import type { DocShareSources } from "../lib/docShare.ts";
 import { Button } from "./ui/button.tsx";
@@ -35,6 +39,11 @@ import { Button } from "./ui/button.tsx";
  * Typing renders nothing here: the editor writes to the `Y.Doc`, which
  * sends its own updates, and each part below reads only the value of the
  * session it shows.
+ *
+ * Someone who may comment gets the comments beside the doc
+ * (`DocCommentsPanel`). A viewer gets nothing of them: no comments are
+ * read, nothing in the bar, no marks in the text; a role that drops to
+ * view while the doc is open closes them at once.
  */
 export function DocPage(props: {
   entry: AccountWorkspace;
@@ -121,52 +130,187 @@ function OpenDocPage({
     }
   }, [focusRequest]);
 
+  const listedRole = doc?.role;
+  const canComment = useDocSessionValue(
+    store,
+    (snapshot) => docCapabilitiesOf(snapshot.state, listedRole).canComment,
+  );
+  const comments = useDocComments({
+    accountId: entry.accountId,
+    workspaceId: entry.workspace.id,
+    docId,
+    canComment,
+  });
+  const side = useCommentsSide(canComment, comments, editorRef);
+
   const title = doc?.title ?? "";
   return (
-    <main aria-label={docTitleOf(title)} className="flex min-w-0 flex-1 flex-col bg-background">
-      <DocPageBar
-        entry={entry}
-        doc={doc}
-        docs={docs}
-        store={store}
-        shareSources={shareSources}
-        onRename={() => {
-          titleRef.current?.focus();
-          titleRef.current?.select();
-        }}
-      />
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        {notices === null ? null : <div className="px-6 pt-2">{notices}</div>}
-        {gone !== null ? (
-          <DocGone status={gone} />
-        ) : (
-          <div className="px-6 pt-7 pb-24">
-            <article className="mx-auto flex w-full max-w-[680px] flex-col">
-              <DocBanners
-                store={store}
-                onSaveCopy={() => docs.saveUnsentCopy(docId, title)}
-                onDiscard={() => docs.discardUnsent(docId)}
-              />
-              <DocTitle
-                docId={docId}
-                doc={doc}
-                docs={docs}
-                store={store}
-                titleRef={titleRef}
-                editorRef={editorRef}
-              />
-              {doc === undefined ? (
-                <div className="h-[26px]" />
-              ) : (
-                <EditedLine editedAt={doc.editedAt} />
-              )}
-              <DocBody store={store} editorRef={editorRef} />
-            </article>
-          </div>
-        )}
+    <main aria-label={docTitleOf(title)} className="flex min-w-0 flex-1 bg-background">
+      <div className="flex min-w-0 flex-1 flex-col">
+        <DocPageBar
+          entry={entry}
+          doc={doc}
+          docs={docs}
+          store={store}
+          shareSources={shareSources}
+          onRename={() => {
+            titleRef.current?.focus();
+            titleRef.current?.select();
+          }}
+          comments={
+            canComment ? { open: side.open, count: side.openIds.size, onToggle: side.toggle } : null
+          }
+        />
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          {notices === null ? null : <div className="px-6 pt-2">{notices}</div>}
+          {gone !== null ? (
+            <DocGone status={gone} />
+          ) : (
+            <div className="px-6 pt-7 pb-24">
+              <article className="mx-auto flex w-full max-w-[680px] flex-col">
+                <DocBanners
+                  store={store}
+                  onSaveCopy={() => docs.saveUnsentCopy(docId, title)}
+                  onDiscard={() => docs.discardUnsent(docId)}
+                />
+                <DocTitle
+                  docId={docId}
+                  doc={doc}
+                  docs={docs}
+                  store={store}
+                  titleRef={titleRef}
+                  editorRef={editorRef}
+                />
+                {doc === undefined ? (
+                  <div className="h-[26px]" />
+                ) : (
+                  <EditedLine editedAt={doc.editedAt} />
+                )}
+                <DocBody
+                  store={store}
+                  editorRef={editorRef}
+                  openCommentIds={side.openIds}
+                  activeCommentId={side.activeCommentId}
+                  draftCommentRange={side.draftRange}
+                  showComments={canComment}
+                  onRequestComment={canComment ? side.requestComment : undefined}
+                  onSelectComment={side.selectFromDoc}
+                />
+              </article>
+            </div>
+          )}
+        </div>
       </div>
+      {canComment && side.open && gone === null ? (
+        <DocCommentsPanel
+          comments={comments}
+          people={shareSources.people}
+          you={{
+            userId: entry.accountId,
+            name: shareSources.people.find((person) => person.isYou)?.name ?? "You",
+          }}
+          draft={side.draft}
+          draftKey={side.draftKey}
+          onDraftDone={side.endDraft}
+          activeCommentId={side.activeCommentId}
+          onSelectComment={side.selectFromList}
+          focusRequest={side.focusRequest}
+          filter={side.filter}
+          onFilter={side.setFilter}
+          onClose={side.close}
+        />
+      ) : null}
     </main>
   );
+}
+
+const noCommentIds: ReadonlySet<string> = new Set();
+
+/**
+ * What the comments beside the doc show: whether they are open, the new
+ * comment being written and its text in the doc, the selected comment,
+ * and the filter. All of it is dropped, in the same render, once the
+ * person may only view.
+ */
+function useCommentsSide(
+  canComment: boolean,
+  comments: DocCommentsController,
+  editorRef: RefObject<DocEditorHandle | null>,
+) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<CommentSelection | null>(null);
+  const [draftRange, setDraftRange] = useState<{ from: number; to: number } | null>(null);
+  const [draftKey, setDraftKey] = useState(0);
+  const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<CommentFilter>("open");
+  const [focusRequest, setFocusRequest] = useState(0);
+  if (!canComment && (open || draft !== null || activeCommentId !== null)) {
+    setOpen(false);
+    setDraft(null);
+    setDraftRange(null);
+    setActiveCommentId(null);
+  }
+  const openIds = useMemo(
+    () => (canComment ? openCommentIdsOf(comments.comments) : noCommentIds),
+    [canComment, comments.comments],
+  );
+
+  const requestComment = useCallback((selection: CommentSelection) => {
+    setOpen(true);
+    setFilter("open");
+    setActiveCommentId(null);
+    setDraft(selection);
+    setDraftRange({ from: selection.from, to: selection.to });
+    setDraftKey((current) => current + 1);
+  }, []);
+  const endDraft = useCallback(() => {
+    setDraft(null);
+    setDraftRange(null);
+  }, []);
+  const selectFromDoc = useCallback((commentId: string) => {
+    setOpen(true);
+    setFilter("open");
+    setActiveCommentId(commentId);
+    setFocusRequest((current) => current + 1);
+  }, []);
+  const selectFromList = useCallback(
+    (commentId: string) => {
+      setActiveCommentId(commentId);
+      editorRef.current?.scrollToComment(commentId);
+    },
+    [editorRef],
+  );
+  const close = useCallback(() => {
+    setOpen(false);
+    setDraft(null);
+    setDraftRange(null);
+    setActiveCommentId(null);
+  }, []);
+  const toggle = useCallback(() => {
+    if (open) {
+      close();
+    } else {
+      setOpen(true);
+    }
+  }, [open, close]);
+
+  return {
+    open: canComment && open,
+    openIds,
+    draft: canComment ? draft : null,
+    draftKey,
+    draftRange: canComment ? draftRange : null,
+    activeCommentId: canComment && open ? activeCommentId : null,
+    filter,
+    setFilter,
+    focusRequest,
+    requestComment,
+    endDraft,
+    selectFromDoc,
+    selectFromList,
+    close,
+    toggle,
+  };
 }
 
 const titleClass =
@@ -303,9 +447,23 @@ const openLink = (href: string) => {
 const DocBody = memo(function DocBody({
   store,
   editorRef,
+  openCommentIds,
+  activeCommentId,
+  draftCommentRange,
+  showComments,
+  onRequestComment,
+  onSelectComment,
 }: {
   store: DocSessionStore;
   editorRef: RefObject<DocEditorHandle | null>;
+  openCommentIds: ReadonlySet<string>;
+  activeCommentId: string | null;
+  draftCommentRange: { readonly from: number; readonly to: number } | null;
+  /** Whether the person may comment, even while the body only reads. */
+  showComments: boolean;
+  /** Only for someone who may comment. */
+  onRequestComment: ((selection: CommentSelection) => void) | undefined;
+  onSelectComment: (commentId: string) => void;
 }) {
   const ydoc = useDocSessionValue(store, (snapshot) => snapshot.ydoc);
   const mode = useDocSessionValue(
@@ -323,6 +481,12 @@ const DocBody = memo(function DocBody({
       onOpenLink={openLink}
       remoteCursors={store.cursors}
       onLocalCursorChange={store.sendCursor}
+      openCommentIds={openCommentIds}
+      activeCommentId={activeCommentId}
+      draftCommentRange={draftCommentRange}
+      showComments={showComments}
+      onSelectComment={onSelectComment}
+      {...(onRequestComment === undefined ? {} : { onRequestComment })}
     />
   );
 });

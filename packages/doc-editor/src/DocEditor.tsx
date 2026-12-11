@@ -13,7 +13,13 @@ import {
   type Ref,
 } from "react";
 import type * as Y from "yjs";
-import { CommentButton, type CommentSelection } from "./CommentButton.tsx";
+import { CommentButton } from "./CommentButton.tsx";
+import {
+  CommentHighlights,
+  commentHighlightsKey,
+  type CommentHighlightsInput,
+} from "./commentHighlights.ts";
+import type { CommentSelection } from "./commentSelection.ts";
 import { createKeyRouter, DocEditorKeys } from "./keyRouter.ts";
 import { ReadOnlyGuard } from "./readOnlyGuard.ts";
 import {
@@ -33,6 +39,8 @@ export type DocEditorHandle = {
   readonly focus: (position?: "start" | "end") => void;
   /** The Tiptap editor, for callers that need a command the props lack. */
   readonly getEditor: () => Editor;
+  /** Scrolls the first text of the comment into view; nothing for a viewer. */
+  readonly scrollToComment: (commentId: string) => void;
 };
 
 export type DocEditorProps = {
@@ -44,8 +52,31 @@ export type DocEditorProps = {
   readonly autoFocus?: boolean;
   /** Called with a safe address when a link is clicked; the editor never navigates. */
   readonly onOpenLink?: (href: string) => void;
-  /** Offered in comment mode as a "Comment" button over a selection. */
+  /**
+   * Offered over a selection: a "Comment" button in comment mode (or
+   * whenever `showComments` holds and the body only reads), and a Comment
+   * action in the formatting bar in edit mode. Never to a viewer.
+   */
   readonly onRequestComment?: (selection: CommentSelection) => void;
+  /**
+   * The comments whose text shows as commented: the open ones. A resolved
+   * comment is left out, and its text reads as plain text again. A viewer
+   * sees no comments, whatever this holds.
+   */
+  readonly openCommentIds?: ReadonlySet<string>;
+  /** The open comment selected in the comments list: its text is highlighted. */
+  readonly activeCommentId?: string | null;
+  /** The text a new comment is being written about, highlighted while the composer has focus. */
+  readonly draftCommentRange?: { readonly from: number; readonly to: number } | null;
+  /** Called when someone who may comment clicks the text of an open comment. */
+  readonly onSelectComment?: (commentId: string) => void;
+  /**
+   * Whether the person may comment; by default, whenever `mode` is not
+   * `view`. Set it for someone whose role allows comments while the body
+   * only reads (an editor of a doc that takes no edits now): they keep
+   * the comment highlights and the Comment button.
+   */
+  readonly showComments?: boolean;
   readonly className?: string;
   readonly editorRef?: Ref<DocEditorHandle>;
   /** The others' carets and selections to draw; read without rendering React. */
@@ -59,6 +90,8 @@ export type DocEditorProps = {
 };
 
 export const defaultDocPlaceholder = "Start writing, or type / for blocks…";
+
+const noOpenComments: ReadonlySet<string> = new Set();
 
 // A mutable value the editor reads at draw time. Not a ref: the extensions
 // are built during render, where `react(refs)` forbids handing over a ref's
@@ -93,6 +126,11 @@ export function DocEditor({
   editorRef,
   remoteCursors,
   onLocalCursorChange,
+  openCommentIds = noOpenComments,
+  activeCommentId = null,
+  draftCommentRange = null,
+  onSelectComment,
+  showComments = mode !== "view",
 }: DocEditorProps) {
   const container = useRef<HTMLDivElement>(null);
   // The editor reads the placeholder when it draws an empty line, so a new
@@ -105,9 +143,24 @@ export function DocEditor({
   // Read by the cursor plugin when it sends, so new values need no new editor.
   const [cursorMode] = useState(() => createBox<DocEditorMode>(mode));
   const [cursorCallback] = useState(() => createBox(onLocalCursorChange));
+  // What the comment highlights go by: `view` hides them all.
+  const commentMode: DocEditorMode = !showComments ? "view" : mode === "view" ? "comment" : mode;
   useLayoutEffect(() => {
     cursorCallback.set(onLocalCursorChange);
   }, [cursorCallback, onLocalCursorChange]);
+  // What the comment plugin draws, and whom it tells about a click.
+  const [comments] = useState(() =>
+    createBox<CommentHighlightsInput>({
+      mode: commentMode,
+      openCommentIds,
+      activeCommentId,
+      draftRange: draftCommentRange,
+    }),
+  );
+  const [selectComment] = useState(() => createBox(onSelectComment));
+  useLayoutEffect(() => {
+    selectComment.set(onSelectComment);
+  }, [selectComment, onSelectComment]);
 
   const extensions = useMemo(
     () => [
@@ -120,8 +173,18 @@ export function DocEditor({
         sharesCursor: () => cursorMode.get() !== "view",
         onLocalCursorChange: cursorCallback.get,
       }),
+      CommentHighlights.configure({ read: comments.get, onSelectComment: selectComment.get }),
     ],
-    [ydoc, keyRouter, placeholderText, remoteCursors, cursorMode, cursorCallback],
+    [
+      ydoc,
+      keyRouter,
+      placeholderText,
+      remoteCursors,
+      cursorMode,
+      cursorCallback,
+      comments,
+      selectComment,
+    ],
   );
 
   const editor = useEditor(
@@ -146,6 +209,25 @@ export function DocEditor({
     }
   }, [editor, mode, cursorMode]);
 
+  useLayoutEffect(() => {
+    const current = comments.get();
+    if (
+      current.mode === commentMode &&
+      current.openCommentIds === openCommentIds &&
+      current.activeCommentId === activeCommentId &&
+      current.draftRange === draftCommentRange
+    ) {
+      return;
+    }
+    comments.set({
+      mode: commentMode,
+      openCommentIds,
+      activeCommentId,
+      draftRange: draftCommentRange,
+    });
+    editor.view.dispatch(editor.state.tr.setMeta(commentHighlightsKey, true));
+  }, [editor, comments, commentMode, openCommentIds, activeCommentId, draftCommentRange]);
+
   useImperativeHandle(
     editorRef,
     () => ({
@@ -153,8 +235,19 @@ export function DocEditor({
         editor.commands.focus(position);
       },
       getEditor: () => editor,
+      scrollToComment: (commentId) => {
+        if (comments.get().mode === "view") return;
+        // Matched by attribute value, so no id ever goes into a selector.
+        const target = [...editor.view.dom.querySelectorAll("[data-comment-id]")].find(
+          (element) => element.getAttribute("data-comment-id") === commentId,
+        );
+        // jsdom has no `scrollIntoView`.
+        if (target !== undefined && "scrollIntoView" in target) {
+          target.scrollIntoView({ block: "center", behavior: "smooth" });
+        }
+      },
     }),
-    [editor],
+    [editor, comments],
   );
 
   // Links never navigate the window. A click opens one through `onOpenLink`
@@ -175,17 +268,23 @@ export function DocEditor({
       ref={container}
       className={className === undefined ? "zeke-doc-editor" : `zeke-doc-editor ${className}`}
       data-mode={mode}
+      data-comments={commentMode === "view" ? undefined : ""}
       onClick={handleLinkClick}
       onAuxClick={handleLinkClick}
     >
       <EditorContent editor={editor} className="zeke-doc-editor__body" />
       {mode === "edit" ? (
         <>
-          <SelectionToolbar editor={editor} container={container} keyRouter={keyRouter} />
+          <SelectionToolbar
+            editor={editor}
+            container={container}
+            keyRouter={keyRouter}
+            {...(onRequestComment === undefined ? {} : { onRequestComment })}
+          />
           <SlashMenu editor={editor} container={container} keyRouter={keyRouter} />
         </>
       ) : null}
-      {mode === "comment" && onRequestComment !== undefined ? (
+      {mode !== "edit" && showComments && onRequestComment !== undefined ? (
         <CommentButton editor={editor} container={container} onRequestComment={onRequestComment} />
       ) : null}
     </div>

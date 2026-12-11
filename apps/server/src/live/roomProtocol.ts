@@ -301,6 +301,10 @@ export interface RoomReaction {
  *   Worker names exactly who had or has the doc (for a folder or a
  *   Private doc, its owner), so no one learns of a doc they cannot open.
  *   A room from before it ignores it.
+ * - `DocCommentsChanged`: the comments of doc `docId` changed: tell the
+ *   connections of `userIds`, and nobody else's. The Worker names only
+ *   the people with `comment` or `edit` on the doc, never a viewer. A
+ *   room from before it ignores it.
  *
  * During a deploy an older Worker can call a newer room and the reverse,
  * so a field added to a command must read as "none" when missing (the
@@ -410,7 +414,12 @@ export type RoomCommand =
       readonly linksChanged?: boolean;
     }
   | { readonly kind: "CustomEmojiChanged" }
-  | { readonly kind: "DocsChanged"; readonly userIds: ReadonlyArray<string> };
+  | { readonly kind: "DocsChanged"; readonly userIds: ReadonlyArray<string> }
+  | {
+      readonly kind: "DocCommentsChanged";
+      readonly docId: string;
+      readonly userIds: ReadonlyArray<string>;
+    };
 
 /** What the check route hands the room: the person's note, read again, and the session it checked. */
 export interface RoomCheck {

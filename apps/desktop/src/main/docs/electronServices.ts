@@ -5,12 +5,15 @@ import { DocsListener } from "./Docs.ts";
 import { encodeDocsView } from "./docsIpc.ts";
 import { DocSyncListener } from "./DocSync.ts";
 
-/** Sends every new docs view to the app's windows. */
+/** Sends every new docs view, and each change of a doc's comments, to the app's windows. */
 export const electronDocsListener = (appPageUrl: string) =>
   Layer.succeed(
     DocsListener,
     DocsListener.of({
       changed: (view) => sendToAppWindows(appPageUrl, IpcChannel.docsChanged, encodeDocsView(view)),
+      // Names the doc and nothing else: the window asks for the comments.
+      commentsChanged: (change) =>
+        sendToAppWindows(appPageUrl, IpcChannel.docCommentsChanged, change),
     }),
   );
 

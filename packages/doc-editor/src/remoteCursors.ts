@@ -112,23 +112,31 @@ const bindingOf = (state: EditorState) => {
     : undefined;
 };
 
-/** The window's selection as relative positions, or `undefined` when it cannot be mapped. */
-export const localCursorOf = (state: EditorState): LocalCursor | undefined => {
+/**
+ * `pos` in `state`'s doc as a base64 Yjs relative position, or `undefined`
+ * when it cannot be mapped now. A comment's anchor is made the same way.
+ */
+export const relativePositionOf = (state: EditorState, pos: number): string | undefined => {
   const binding = bindingOf(state);
   if (binding === undefined) {
     return undefined;
   }
   try {
-    const encode = (pos: number) =>
-      base64Of(
-        Y.encodeRelativePosition(
-          absolutePositionToRelativePosition(pos, binding.type, binding.mapping),
-        ),
-      );
-    return { anchor: encode(state.selection.anchor), head: encode(state.selection.head) };
+    return base64Of(
+      Y.encodeRelativePosition(
+        absolutePositionToRelativePosition(pos, binding.type, binding.mapping),
+      ),
+    );
   } catch {
     return undefined;
   }
+};
+
+/** The window's selection as relative positions, or `undefined` when it cannot be mapped. */
+export const localCursorOf = (state: EditorState): LocalCursor | undefined => {
+  const anchor = relativePositionOf(state, state.selection.anchor);
+  const head = relativePositionOf(state, state.selection.head);
+  return anchor === undefined || head === undefined ? undefined : { anchor, head };
 };
 
 /** Where `base64` points in `state`'s doc, clamped inside it, or `null`. */

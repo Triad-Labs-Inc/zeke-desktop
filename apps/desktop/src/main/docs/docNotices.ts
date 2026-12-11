@@ -1,5 +1,6 @@
 import {
   DocActionNotAllowed,
+  DocCommentNotFound,
   DocFolderNotFound,
   DocNotFound,
   InvalidWorkspaceRequest,
@@ -33,6 +34,9 @@ export const docNotices = {
   stillEditable: "You can still edit this doc, so your edits are saved to it.",
   copyFailed: "Zeke could not save a copy. Try again in a moment.",
   copyTooLarge: "This doc is too large to save as a copy.",
+  commentsNotLoaded: "Zeke could not load the comments.",
+  commentGone: "This comment is not available any more.",
+  badComment: "A comment needs 1 to 4,000 characters.",
 } as const;
 
 /** The sentence for a failed docs call. */
@@ -48,6 +52,9 @@ export const docsNoticeOf = (failure: DocsCallFailure): string => {
   }
   if (failure instanceof DocFolderNotFound) {
     return docNotices.folderGone;
+  }
+  if (failure instanceof DocCommentNotFound) {
+    return docNotices.commentGone;
   }
   if (failure instanceof DocActionNotAllowed) {
     return docNotices.notAllowed;

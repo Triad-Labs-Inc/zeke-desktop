@@ -122,6 +122,12 @@
   --mention-solid-foreground: #ffffff;
   --mention-band: #c2603f12;
   /*
+   * The quote bar of a comment being written (doc-comments-panel.tsx), the
+   * design's yellow (board U4). A selected comment's bar is --clay, a
+   * resting one's --border.
+   */
+  --comment-draft: #e5b94b;
+  /*
    * The shadow of the small menu of the bar over a message (the More menu,
    * `size="sm"` in components/ui/dropdown-menu.tsx): the foreground at
    * 10%. Every other menu keeps --shadow-md.
@@ -258,6 +264,7 @@
   --mention-solid: #e08b6b;
   --mention-solid-foreground: #191816;
   --mention-band: #e08b6b12;
+  --comment-draft: #c9a043; /* derived */
   /* Black, as --shadow-md is in dark: a light shadow does not read there. */
   --shadow-menu-sm: 0px 4px 16px #00000066;
   /* Lighter, so it stands out on the dark page. */
@@ -362,6 +369,7 @@
   --color-mention-solid: var(--mention-solid);
   --color-mention-solid-foreground: var(--mention-solid-foreground);
   --color-mention-band: var(--mention-band);
+  --color-comment-draft: var(--comment-draft);
   --shadow-menu-sm: var(--shadow-menu-sm);
 
   /*

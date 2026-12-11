@@ -355,31 +355,44 @@ export const makeDocRoomStorage = (sql: DocSql) => {
 
     /**
      * Stores one update, already read by {@link readYjsUpdate}, unless the
-     * doc with it would pass `docMaxEncodedBytes` once compacted. The sum
-     * of the rows' sizes bounds the compaction from above, so it is
-     * computed only near the limit; then the update is stored compacted
-     * with the rest. Compacts when enough updates wait.
+     * doc with it would pass `maxBytes` (`docMaxEncodedBytes` by default)
+     * once compacted. The sum of the rows' sizes bounds the compaction
+     * from above, so it is computed only near the limit; then the update
+     * is stored compacted with the rest. Compacts when enough updates
+     * wait. `edit: false` stores an update that changes no block (a
+     * comment's mark): the doc's `updated_at` stays and no projection is
+     * owed for it.
      */
-    append: (update: Uint8Array, now: number): AppendResult => {
+    append: (
+      update: Uint8Array,
+      now: number,
+      options: { readonly maxBytes?: number; readonly edit?: boolean } = {},
+    ): AppendResult => {
+      const maxBytes = options.maxBytes ?? docMaxEncodedBytes;
+      const edit = options.edit ?? true;
       const before = readTotals();
-      if (before.bytes + update.length > docMaxEncodedBytes) {
+      if (before.bytes + update.length > maxBytes) {
         let compacted: Uint8Array;
         try {
           compacted = compactUpdates([...readUpdates(), update]);
         } catch {
           return { kind: "invalid" };
         }
-        if (compacted.length > docMaxEncodedBytes) {
+        if (compacted.length > maxBytes) {
           return { kind: "too_large" };
         }
-        replaceRows(compacted, now, true);
+        replaceRows(compacted, now, edit);
         return { kind: "stored" };
       }
       sql.transaction(() => {
         insertRow(update, now);
-        touchMeta(now);
+        if (edit) {
+          touchMeta(now);
+        }
       });
-      noteEdited();
+      if (edit) {
+        noteEdited();
+      }
       const after: Totals = {
         rows: before.rows + 1,
         bytes: before.bytes + update.length,

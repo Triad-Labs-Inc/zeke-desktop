@@ -163,6 +163,8 @@ export type {
  *   the list through the ordinary route.
  * - `DocsChanged`: the connections of the people the Worker names, and
  *   nobody else's: a private doc or folder is its owner's to know of.
+ * - `DocCommentsChanged`: likewise only the people the Worker names (those
+ *   with `comment` or `edit`): a viewer never hears of comments.
  * - `Presence` and the presence in `Hello`: a non-guest hears about
  *   everyone, a guest only about people who share a channel with them (and
  *   themselves); a shared conversation does not count. A person's presence comes from all of their connections
@@ -1228,6 +1230,19 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
       state,
       deliveries: deliverTo(state, now, { _tag: "DocsChanged" }, (_connection, member) =>
         userIds.has(member.userId),
+      ),
+      closings: [],
+    };
+  }
+  if (command.kind === "DocCommentsChanged") {
+    const userIds = new Set(command.userIds);
+    return {
+      state,
+      deliveries: deliverTo(
+        state,
+        now,
+        { _tag: "DocCommentsChanged", docId: command.docId },
+        (_connection, member) => userIds.has(member.userId),
       ),
       closings: [],
     };

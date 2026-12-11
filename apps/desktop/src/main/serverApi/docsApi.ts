@@ -1,7 +1,15 @@
 import {
+  CreateDocCommentReplyRequest,
+  CreateDocCommentRequest,
   CreateDocFolderRequest,
   CreateDocRequest,
   Doc,
+  DocComment,
+  DocCommentList,
+  DocCommentReply,
+  docCommentRepliesPath,
+  docCommentResolvePath,
+  docCommentsPath,
   DocDeleted,
   DocDetails,
   DocFolder,
@@ -18,13 +26,20 @@ import {
   MoveDocRequest,
   RenameDocFolderRequest,
   RenameDocRequest,
+  ResolveDocCommentRequest,
   ShareDocRequest,
   UnshareDocRequest,
   workspaceDocFoldersPath,
   workspaceDocsPath,
 } from "@zeke/shared";
 import { Effect, Schema } from "effect";
-import { docNotAllowed, noSuchDoc, noSuchDocFolder, noSuchWorkspace } from "../serverRefusals.ts";
+import {
+  docNotAllowed,
+  noSuchDoc,
+  noSuchDocComment,
+  noSuchDocFolder,
+  noSuchWorkspace,
+} from "../serverRefusals.ts";
 import {
   bearer,
   bodylessJsonRequest,
@@ -48,9 +63,17 @@ const encodeShareDoc = Schema.encodeEffect(ShareDocRequest);
 const encodeUnshareDoc = Schema.encodeEffect(UnshareDocRequest);
 const encodeCreateFolder = Schema.encodeEffect(CreateDocFolderRequest);
 const encodeRenameFolder = Schema.encodeEffect(RenameDocFolderRequest);
+const decodeDocComment = Schema.decodeUnknownEffect(DocComment);
+const decodeDocCommentList = Schema.decodeUnknownEffect(DocCommentList);
+const decodeDocCommentReply = Schema.decodeUnknownEffect(DocCommentReply);
+const encodeCreateComment = Schema.encodeEffect(CreateDocCommentRequest);
+const encodeCreateReply = Schema.encodeEffect(CreateDocCommentReplyRequest);
+const encodeResolveComment = Schema.encodeEffect(ResolveDocCommentRequest);
 
 /** What a doc route can refuse with, besides a role on the workspace and a bad request. */
 const docRefusals = [noSuchWorkspace, noSuchDoc, docNotAllowed];
+/** What a route of one comment can refuse with, likewise. */
+const commentRefusals = [...docRefusals, noSuchDocComment];
 /** What a folder route can refuse with, likewise. */
 const folderRefusals = [noSuchWorkspace, noSuchDocFolder];
 
@@ -138,6 +161,37 @@ export interface DocsApi {
     workspaceId: string,
     docId: string,
   ): Effect.Effect<DocLiveChecked, DocsCallFailure>;
+  /**
+   * The doc's comments, open and resolved, with their replies. A viewer is
+   * refused (`DocActionNotAllowed`): comments are for `comment` and `edit`.
+   */
+  listDocComments(
+    token: string,
+    workspaceId: string,
+    docId: string,
+  ): Effect.Effect<DocCommentList, DocsCallFailure>;
+  /** A new comment; with an anchor, the doc's room marks the text itself. */
+  createDocComment(
+    token: string,
+    workspaceId: string,
+    docId: string,
+    request: typeof CreateDocCommentRequest.Type,
+  ): Effect.Effect<DocComment, DocsCallFailure>;
+  replyToDocComment(
+    token: string,
+    workspaceId: string,
+    docId: string,
+    commentId: string,
+    request: typeof CreateDocCommentReplyRequest.Type,
+  ): Effect.Effect<DocCommentReply, DocsCallFailure>;
+  /** Resolves the comment, or reopens it (`false`). */
+  setDocCommentResolved(
+    token: string,
+    workspaceId: string,
+    docId: string,
+    commentId: string,
+    resolved: boolean,
+  ): Effect.Effect<DocComment, DocsCallFailure>;
 }
 
 export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsApi => ({
@@ -266,4 +320,45 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
       [noSuchWorkspace, noSuchDoc],
       decodeDocLiveChecked,
     ),
+
+  listDocComments: (token, workspaceId, docId) =>
+    sendReadingRefusals(
+      docCommentsPath(workspaceId, docId),
+      { method: "GET", headers: bearer(token) },
+      docRefusals,
+      decodeDocCommentList,
+    ),
+
+  createDocComment: (token, workspaceId, docId, request) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeCreateComment(request));
+      return yield* sendReadingRefusals(
+        docCommentsPath(workspaceId, docId),
+        jsonRequest("POST", body, bearer(token)),
+        docRefusals,
+        decodeDocComment,
+      );
+    }),
+
+  replyToDocComment: (token, workspaceId, docId, commentId, request) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeCreateReply(request));
+      return yield* sendReadingRefusals(
+        docCommentRepliesPath(workspaceId, docId, commentId),
+        jsonRequest("POST", body, bearer(token)),
+        commentRefusals,
+        decodeDocCommentReply,
+      );
+    }),
+
+  setDocCommentResolved: (token, workspaceId, docId, commentId, resolved) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeResolveComment({ resolved }));
+      return yield* sendReadingRefusals(
+        docCommentResolvePath(workspaceId, docId, commentId),
+        jsonRequest("POST", body, bearer(token)),
+        commentRefusals,
+        decodeDocComment,
+      );
+    }),
 });

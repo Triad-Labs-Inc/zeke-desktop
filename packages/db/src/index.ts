@@ -180,6 +180,20 @@ export {
   unshareDoc,
 } from "./docSharing.ts";
 export { postDocCard } from "./docCards.ts";
+export {
+  createDocComment,
+  DocCommentBodyNotValid,
+  DocCommentLimitReached,
+  DocCommentNotFound,
+  DocCommentQuoteNotValid,
+  type DocCommentReplied,
+  type DocCommentReplyRow,
+  type DocCommentRow,
+  type DocCommentWritten,
+  listDocComments,
+  replyToDocComment,
+  setDocCommentResolved,
+} from "./docComments.ts";
 export type { DocSharedEvent } from "./schema.ts";
 export {
   type DocRoleNow,

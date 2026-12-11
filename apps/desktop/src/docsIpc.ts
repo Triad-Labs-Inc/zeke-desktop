@@ -1,5 +1,8 @@
 import type {
   Doc,
+  DocComment,
+  DocCommentList,
+  DocCommentReply,
   DocDetails,
   DocFolder,
   DocRole,
@@ -42,12 +45,18 @@ export const DocsIpcChannel = {
   closeDoc: "docs:close",
   saveUnsentDocCopy: "docs:save-unsent-copy",
   discardUnsentDocUpdates: "docs:discard-unsent",
+  listDocComments: "docs:comments",
+  createDocComment: "docs:create-comment",
+  replyToDocComment: "docs:reply-to-comment",
+  setDocCommentResolved: "docs:resolve-comment",
   /** Window to main, without an answer (`ipcMain.on`): one Yjs update the person made. */
   sendDocUpdate: "docs:send-update",
   /** Window to main, without an answer (`ipcMain.on`): the person's cursor, for the others. */
   sendDocCursor: "docs:send-cursor",
   /** Main to window: the selected workspace's docs changed. */
   docsChanged: "docs:changed",
+  /** Main to window: a doc's comments changed ({@link DocCommentsChangedEvent}). */
+  docCommentsChanged: "docs:comments-changed",
   /** Main to window: the open doc's snapshot, a room's update, or its state. */
   docSessionEvent: "docs:session-event",
 } as const;
@@ -72,6 +81,10 @@ export const docsChannels = [
   DocsIpcChannel.closeDoc,
   DocsIpcChannel.saveUnsentDocCopy,
   DocsIpcChannel.discardUnsentDocUpdates,
+  DocsIpcChannel.listDocComments,
+  DocsIpcChannel.createDocComment,
+  DocsIpcChannel.replyToDocComment,
+  DocsIpcChannel.setDocCommentResolved,
 ] as const;
 
 export type DocsChannel = (typeof docsChannels)[number];
@@ -79,6 +92,36 @@ export type DocsChannel = (typeof docsChannels)[number];
 export type DocEncoded = typeof Doc.Encoded;
 export type DocFolderEncoded = typeof DocFolder.Encoded;
 export type DocDetailsEncoded = typeof DocDetails.Encoded;
+export type DocCommentEncoded = typeof DocComment.Encoded;
+export type DocCommentListEncoded = typeof DocCommentList.Encoded;
+export type DocCommentReplyEncoded = typeof DocCommentReply.Encoded;
+
+/** A new comment, as the window sends it: the room marks `anchor`'s text. */
+export interface NewDocCommentInput {
+  readonly body: string;
+  /** The commented text as it reads now. */
+  readonly quote: string;
+  /** Base64 Yjs relative positions; `null` for a comment on the whole doc. */
+  readonly anchor: { readonly start: string; readonly end: string } | null;
+  readonly mentionedUserIds: ReadonlyArray<string>;
+}
+
+/** A reply, as the window sends it. */
+export interface NewDocCommentReplyInput {
+  readonly body: string;
+  readonly mentionedUserIds: ReadonlyArray<string>;
+}
+
+/**
+ * A doc's comments changed: read them again if that doc is on screen.
+ * `docId` is `null` when any doc of the workspace's may have (a live
+ * connection caught up after a gap).
+ */
+export interface DocCommentsChangedEvent {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly docId: string | null;
+}
 
 /** Someone only on Slack, as the share picker shows them: never pickable. */
 export interface DocShareSlackPerson {
@@ -280,6 +323,39 @@ export interface DocsZekeApi {
     workspaceId: string,
     docId: string,
   ): Promise<DocsAnswer<null>>;
+  /**
+   * The doc's comments, open and resolved. Only for someone with `comment`
+   * or `edit`: a viewer is refused, and the window never asks for them.
+   */
+  listDocComments(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+  ): Promise<DocsAnswer<DocCommentListEncoded>>;
+  /** A new comment; the doc's room marks its text and sends the mark live. */
+  createDocComment(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    input: NewDocCommentInput,
+  ): Promise<DocsAnswer<DocCommentEncoded>>;
+  replyToDocComment(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    commentId: string,
+    input: NewDocCommentReplyInput,
+  ): Promise<DocsAnswer<DocCommentReplyEncoded>>;
+  /** Resolves the comment, or reopens it (`false`). */
+  setDocCommentResolved(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    commentId: string,
+    resolved: boolean,
+  ): Promise<DocsAnswer<DocCommentEncoded>>;
+  /** Calls `listener` whenever a doc's comments changed; returns a function that stops it. */
+  onDocCommentsChanged(listener: (event: DocCommentsChangedEvent) => void): () => void;
   /** Calls `listener` with every new docs view; returns a function that stops it. */
   onDocsChanged(listener: (view: DocsViewEncoded) => void): () => void;
   /** Calls `listener` with every event of the open doc; returns a function that stops it. */

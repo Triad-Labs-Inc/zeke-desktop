@@ -1,4 +1,5 @@
 import type { DocEditorMode } from "@zeke/doc-editor";
+import { canCommentWithDocRole } from "@zeke/shared/docRules";
 import type { DocEncoded, DocSessionState } from "../../docsIpc.ts";
 
 /** Why edits written here can't reach the doc any more, and are kept to rescue. */
@@ -12,6 +13,12 @@ export interface DocCapabilities {
    * (too large, or the room refuses what is unsent).
    */
   readonly bodyMode: DocEditorMode;
+  /**
+   * Whether the person may comment: their role allows it, whatever the
+   * body allows. An editor whose body only reads (doc too large, unsent
+   * edits refused, a newer format, still opening) can still comment.
+   */
+  readonly canComment: boolean;
   /** Whether the title may change: `edit`, a format this app knows, the doc not ended. */
   readonly titleEditable: boolean;
   /** Who may only read or comment says so in the bar; `null` for an editor. */
@@ -52,10 +59,13 @@ export function docCapabilitiesOf(
   if (state !== null && !unsupported && !ended) {
     bodyMode = state.role === "edit" ? (state.canEdit ? "edit" : "view") : (state.role ?? "view");
   }
+  const gone = rescueWhyOf(state) === null ? goneStatusOf(state) : null;
   return {
     bodyMode,
+    canComment:
+      gone === null && !ended && role !== undefined && role !== null && canCommentWithDocRole(role),
     titleEditable: !ended && !unsupported && role === "edit",
     roleChip: unsupported ? "view" : role === "view" || role === "comment" ? role : null,
-    gone: rescueWhyOf(state) === null ? goneStatusOf(state) : null,
+    gone,
   };
 }

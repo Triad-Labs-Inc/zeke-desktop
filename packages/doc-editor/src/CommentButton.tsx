@@ -1,6 +1,7 @@
 import type { Editor } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
 import type { RefObject } from "react";
+import { commentSelectionOf, type CommentSelection } from "./commentSelection.ts";
 import { CommentIcon } from "./icons.tsx";
 import {
   anchorOf,
@@ -9,12 +10,6 @@ import {
   usePlacement,
   type Anchored,
 } from "./snapshot.ts";
-
-export type CommentSelection = {
-  readonly from: number;
-  readonly to: number;
-  readonly text: string;
-};
 
 type CommentSnapshot = { readonly open: false } | ({ readonly open: true } & Anchored);
 
@@ -50,13 +45,7 @@ export function CommentButton({ editor, container, onRequestComment }: CommentBu
       type="button"
       className="zeke-doc-comment-button"
       onMouseDown={keepSelection}
-      onClick={() =>
-        onRequestComment({
-          from: snapshot.from,
-          to: snapshot.to,
-          text: editor.state.doc.textBetween(snapshot.from, snapshot.to, "\n"),
-        })
-      }
+      onClick={() => onRequestComment(commentSelectionOf(editor, snapshot.from, snapshot.to))}
     >
       <CommentIcon />
       Comment

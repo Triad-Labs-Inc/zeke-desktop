@@ -265,6 +265,9 @@ importers:
       '@zeke/doc-editor':
         specifier: workspace:*
         version: link:../../packages/doc-editor
+      '@zeke/doc-format':
+        specifier: workspace:*
+        version: link:../../packages/doc-format
       '@zeke/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -665,6 +668,9 @@ importers:
       '@zeke/shared':
         specifier: workspace:*
         version: link:../shared
+      lib0:
+        specifier: 0.2.120
+        version: 0.2.120
       y-protocols:
         specifier: 1.0.7
         version: 1.0.7(yjs@13.6.33)

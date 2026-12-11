@@ -1,0 +1,118 @@
+import { Schema } from "effect";
+import { docPath } from "./Docs.ts";
+import { docCommentAnchorMaxBytes } from "./docRules.ts";
+
+/**
+ * The wire contracts of a doc's comments. A comment's text, author,
+ * mentions and replies live in Postgres only; the doc itself holds just a
+ * `comment` mark with the comment's opaque id, which the doc's room adds
+ * for the commenter (`applyCommentMarkToYDoc` in `@zeke/doc-format`).
+ *
+ * Only people with `comment` or `edit` on the doc see its comments. A
+ * viewer syncs the doc, marks included, but is refused every comment
+ * route with `DocActionNotAllowed`, hears no `DocCommentsChanged`, and is
+ * shown no comment text, author, count or UI.
+ */
+
+/** `GET` lists the doc's comments ({@link DocCommentList}); `POST` creates one. */
+export const docCommentsPath = (workspaceId: string, docId: string) =>
+  `${docPath(workspaceId, docId)}/comments`;
+
+/** `POST` with {@link CreateDocCommentReplyRequest} replies to one comment. */
+export const docCommentRepliesPath = (workspaceId: string, docId: string, commentId: string) =>
+  `${docCommentsPath(workspaceId, docId)}/${encodeURIComponent(commentId)}/replies`;
+
+/** `POST` with {@link ResolveDocCommentRequest} resolves one comment, or reopens it. */
+export const docCommentResolvePath = (workspaceId: string, docId: string, commentId: string) =>
+  `${docCommentsPath(workspaceId, docId)}/${encodeURIComponent(commentId)}/resolve`;
+
+export const DocCommentId = Schema.String.check(Schema.isUUID());
+
+export type DocCommentId = typeof DocCommentId.Type;
+
+/** The longest base64 text of {@link docCommentAnchorMaxBytes} bytes. */
+const anchorMaxBase64Length = Math.ceil(docCommentAnchorMaxBytes / 3) * 4;
+
+const AnchorEnd = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(anchorMaxBase64Length),
+  Schema.isPattern(/^[A-Za-z0-9+/]+={0,2}$/),
+);
+
+/**
+ * Where a comment's text starts and ends: each an encoded Yjs relative
+ * position (`Y.encodeRelativePosition`), in base64.
+ */
+export const DocCommentAnchor = Schema.Struct({ start: AnchorEnd, end: AnchorEnd });
+
+export type DocCommentAnchor = typeof DocCommentAnchor.Type;
+
+const MentionedUserIds = Schema.Array(Schema.String);
+
+/** One reply to a comment. */
+export const DocCommentReply = Schema.TaggedStruct("DocCommentReply", {
+  id: DocCommentId,
+  commentId: DocCommentId,
+  authorId: Schema.String,
+  authorName: Schema.String,
+  authorImage: Schema.NullOr(Schema.String),
+  body: Schema.String,
+  mentionedUserIds: MentionedUserIds,
+  createdAt: Schema.DateTimeUtcFromString,
+});
+
+export type DocCommentReply = typeof DocCommentReply.Type;
+
+/** One comment with its replies, oldest first. */
+export const DocComment = Schema.TaggedStruct("DocComment", {
+  id: DocCommentId,
+  docId: Schema.String,
+  authorId: Schema.String,
+  authorName: Schema.String,
+  authorImage: Schema.NullOr(Schema.String),
+  /** The commented text as it read when the comment was made. */
+  quote: Schema.String,
+  body: Schema.String,
+  mentionedUserIds: MentionedUserIds,
+  resolvedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  resolvedByUserId: Schema.NullOr(Schema.String),
+  resolvedByName: Schema.NullOr(Schema.String),
+  createdAt: Schema.DateTimeUtcFromString,
+  replies: Schema.Array(DocCommentReply),
+});
+
+export type DocComment = typeof DocComment.Type;
+
+/** `GET` {@link docCommentsPath}: every comment, open and resolved, oldest first. */
+export const DocCommentList = Schema.TaggedStruct("DocCommentList", {
+  comments: Schema.Array(DocComment),
+});
+
+export type DocCommentList = typeof DocCommentList.Type;
+
+/**
+ * `POST` to {@link docCommentsPath}. With an `anchor`, the doc's room marks
+ * that text; without one (or when the room cannot), the comment stands
+ * on the doc as a whole.
+ */
+export const CreateDocCommentRequest = Schema.Struct({
+  body: Schema.String,
+  quote: Schema.String,
+  anchor: Schema.optionalKey(Schema.NullOr(DocCommentAnchor)),
+  mentionedUserIds: Schema.optionalKey(MentionedUserIds),
+});
+
+/** `POST` to {@link docCommentRepliesPath}. */
+export const CreateDocCommentReplyRequest = Schema.Struct({
+  body: Schema.String,
+  mentionedUserIds: Schema.optionalKey(MentionedUserIds),
+});
+
+/** `POST` to {@link docCommentResolvePath}: `false` reopens it. */
+export const ResolveDocCommentRequest = Schema.Struct({ resolved: Schema.Boolean });
+
+/** The comment does not exist on this doc: one answer for every case. */
+export class DocCommentNotFound extends Schema.TaggedError<
+  DocCommentNotFound,
+  { readonly brand: unique symbol }
+>()("DocCommentNotFound", { message: Schema.String }) {}

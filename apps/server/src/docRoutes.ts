@@ -29,6 +29,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Channels } from "./Channels.ts";
 import { Conversations } from "./Conversations.ts";
 import { DocRooms } from "./DocRooms.ts";
+import { routeDocComments } from "./docCommentRoutes.ts";
 import { Docs } from "./Docs.ts";
 import {
   answerFailures,
@@ -57,6 +58,7 @@ import { tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts";
  *   entry also posts a doc card in the channel, or in the one-to-one with
  *   the person ({@link postCardFor}).
  * - `POST docs/<docId>/make-private`: every entry removed at once.
+ * - `docs/<docId>/comments…`: the doc's comments (`docCommentRoutes.ts`).
  * - `POST doc-folders`, `PATCH` and `DELETE doc-folders/<folderId>`.
  * - `GET docs/<docId>/live` with `Upgrade: websocket`: the doc's live
  *   connection; the answer is its room's 101. `POST docs/<docId>/live/check`
@@ -404,6 +406,9 @@ export const routeDocs = (method: string, workspaceId: string, segments: Readonl
       return method === "POST" ? answerFailures(checkDocLive(workspaceId, item)) : undefined;
     }
     return undefined;
+  }
+  if (collection === "docs" && item !== undefined && action === "comments") {
+    return routeDocComments(method, workspaceId, item, rest);
   }
   if (rest.length > 0) {
     return undefined;

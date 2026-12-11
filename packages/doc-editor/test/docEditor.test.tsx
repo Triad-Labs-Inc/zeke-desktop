@@ -170,14 +170,43 @@ describe("modes", () => {
     },
   );
 
-  it("offers Comment over a selection only in comment mode, when asked for", async () => {
+  it("quotes the first 500 characters of a longer selection", async () => {
+    const long = `${"a".repeat(550)}${"b".repeat(50)}`;
+    const ydoc = seededDoc([paragraph(text(long))]);
+    const onRequestComment = vi.fn<(selection: CommentSelection) => void>();
+    const { select } = renderDocEditor(ydoc, { mode: "comment", onRequestComment });
+
+    select(1, 601);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Comment" }));
+    expect(onRequestComment).toHaveBeenCalledWith(
+      expect.objectContaining({ from: 1, to: 601, text: "a".repeat(500) }),
+    );
+  });
+
+  it("offers Comment while the body only reads, when showComments says the person may comment", async () => {
+    const ydoc = seededDoc([paragraph(text("Kestrel Freight ships Fernhill orders"))]);
+    const onRequestComment = vi.fn<(selection: CommentSelection) => void>();
+    const { select } = renderDocEditor(ydoc, {
+      mode: "view",
+      showComments: true,
+      onRequestComment,
+    });
+
+    select(1, 8);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Comment" }));
+    expect(onRequestComment).toHaveBeenCalledWith(expect.objectContaining({ text: "Kestrel" }));
+  });
+
+  it("offers Comment over a selection when asked for, never to a viewer", async () => {
     const ydoc = seededDoc([paragraph(text("Kestrel Freight ships Fernhill orders"))]);
     const onRequestComment = vi.fn<(selection: CommentSelection) => void>();
     const { select, rerender } = renderDocEditor(ydoc, { mode: "comment", onRequestComment });
 
     select(1, 16);
     await userEvent.setup().click(screen.getByRole("button", { name: "Comment" }));
-    expect(onRequestComment).toHaveBeenCalledWith({ from: 1, to: 16, text: "Kestrel Freight" });
+    expect(onRequestComment).toHaveBeenCalledWith(
+      expect.objectContaining({ from: 1, to: 16, text: "Kestrel Freight" }),
+    );
 
     act(() => rerender({ mode: "comment" }));
     expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
@@ -185,10 +214,16 @@ describe("modes", () => {
     act(() => rerender({ mode: "view", onRequestComment }));
     expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
 
+    // An editor finds Comment leading the formatting bar.
     act(() => rerender({ mode: "edit", onRequestComment }));
     select(1, 16);
+    const toolbar = screen.getByRole("toolbar", { name: "Formatting" });
+    expect(screen.getAllByRole("button", { name: "Comment" })).toHaveLength(1);
+    expect(within(toolbar).getByRole("button", { name: "Comment" })).toBeTruthy();
+
+    act(() => rerender({ mode: "edit" }));
+    select(1, 8);
     expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
-    expect(screen.getByRole("toolbar", { name: "Formatting" })).toBeTruthy();
   });
 });
 

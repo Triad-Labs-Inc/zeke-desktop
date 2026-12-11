@@ -21,6 +21,8 @@
   --doc-danger: var(--destructive, #b4412f);
   --doc-shadow: var(--shadow-md, 0px 6px 20px #37352f14);
   --doc-comment-highlight: #fdecc8;
+  /* The app's mention ink (light and dark) for commented text. */
+  --doc-comment-ink: var(--mention, #9c4a2e);
   --doc-font: var(--font-sans, "Geist Variable", "Geist", system-ui, sans-serif);
   --doc-font-display: var(--font-display, "Manrope Variable", "Manrope", system-ui, sans-serif);
   --doc-font-mono: var(--font-mono, "Geist Mono Variable", "Geist Mono", ui-monospace, monospace);
@@ -221,7 +223,21 @@
   border-top-color: var(--doc-ring);
 }
 
-.zeke-doc-editor .ProseMirror [data-comment-id] {
+/*
+ * Comments (commentHighlights.ts), from boards U4 and S5: an open
+ * comment's text in the tertiary ink with a thin underline; the selected
+ * one, and the text a new comment is about, on the warm highlight. A
+ * viewer sees none of it: the plugin draws nothing for them either.
+ */
+.zeke-doc-editor[data-comments] .ProseMirror .zeke-doc-comment--open {
+  color: var(--doc-comment-ink);
+  text-decoration: underline 1px;
+  text-underline-position: from-font;
+  cursor: pointer;
+}
+
+.zeke-doc-editor[data-comments] .ProseMirror .zeke-doc-comment--active,
+.zeke-doc-editor[data-comments] .ProseMirror .zeke-doc-comment--draft {
   border-radius: 2px;
   background-color: var(--doc-comment-highlight);
 }
@@ -272,6 +288,7 @@
 
 .zeke-doc-toolbar__block,
 .zeke-doc-toolbar__button,
+.zeke-doc-toolbar__comment,
 .zeke-doc-link__action {
   display: inline-flex;
   align-items: center;
@@ -288,6 +305,12 @@
   font-weight: 500;
 }
 
+.zeke-doc-toolbar__comment {
+  gap: 6px;
+  padding: 0 8px;
+  font-weight: 500;
+}
+
 .zeke-doc-toolbar__button {
   justify-content: center;
   width: 28px;
@@ -295,6 +318,7 @@
 
 .zeke-doc-toolbar__block:hover,
 .zeke-doc-toolbar__button:hover,
+.zeke-doc-toolbar__comment:hover,
 .zeke-doc-link__action:hover,
 .zeke-doc-toolbar__button[aria-pressed="true"] {
   background: var(--doc-hover);

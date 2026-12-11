@@ -5,7 +5,7 @@ export {
   type DocEditorMode,
   type DocEditorProps,
 } from "./DocEditor.tsx";
-export type { CommentSelection } from "./CommentButton.tsx";
+export type { CommentAnchor, CommentSelection } from "./commentSelection.ts";
 export {
   createRemoteCursorStore,
   type LocalCursor,

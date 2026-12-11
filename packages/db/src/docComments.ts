@@ -1,0 +1,470 @@
+import {
+  canCommentWithDocRole,
+  docCommentMaxMentions,
+  docMaxCommentsPerDoc,
+  normalizeDocCommentBody,
+  normalizeDocCommentQuote,
+} from "@zeke/shared/docRules";
+import { and, asc, count, eq, inArray } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import { Effect, Schema } from "effect";
+import {
+  Database,
+  type DatabaseError,
+  drizzleOf,
+  inTransaction,
+  type Transaction,
+  toDatabaseError,
+} from "./Database.ts";
+import { grantedRankOf, readAudience, roleFor } from "./docReads.ts";
+import { type DocAccess, DocRoleNotAllowed, docVanished, lockDoc, NoDocAccess } from "./docs.ts";
+import { docCommentReplies, docComments, docs, users, workspaceMembers } from "./schema.ts";
+import { activeMember, type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
+
+/**
+ * A doc's comments and their replies. Only people with `comment` or `edit`
+ * on the doc see them: every operation takes the doc's `DocAccess` and
+ * refuses a viewer with `DocRoleNotAllowed`, before it reads a row. Every
+ * row and query is scoped by the doc's workspace and the doc.
+ *
+ * The comment's text, author and replies live here only. The doc's Yjs
+ * copy, which every reader syncs (viewers too), holds just an opaque mark
+ * with the comment's id, which the server asks the doc's room to add. A
+ * viewer never gets a comment's text, author, count or UI, and no comment
+ * notice; the app hides the marks from them.
+ *
+ * Each write locks the doc (`lockDoc`, in the lock order at the top of
+ * `docs.ts`) and reads the actor's role again under that lock, so someone
+ * who just lost `comment` cannot still write. It answers who to tell
+ * (`notifyUserIds`): the people with `comment` or `edit` now, never a
+ * viewer, who must not learn the doc has comments.
+ */
+
+/** The comment does not exist on this doc: an id that is not a uuid, or one of another doc or workspace. */
+export class DocCommentNotFound extends Schema.TaggedError<
+  DocCommentNotFound,
+  { readonly brand: unique symbol }
+>()("DocCommentNotFound", {}) {}
+
+/** The body is empty or too long once trimmed, or holds a character Postgres cannot store. */
+export class DocCommentBodyNotValid extends Schema.TaggedError<
+  DocCommentBodyNotValid,
+  { readonly brand: unique symbol }
+>()("DocCommentBodyNotValid", {}) {}
+
+/** The quote is too long once trimmed, or holds a character Postgres cannot store. */
+export class DocCommentQuoteNotValid extends Schema.TaggedError<
+  DocCommentQuoteNotValid,
+  { readonly brand: unique symbol }
+>()("DocCommentQuoteNotValid", {}) {}
+
+/** The doc already has `docMaxCommentsPerDoc` comments. */
+export class DocCommentLimitReached extends Schema.TaggedError<
+  DocCommentLimitReached,
+  { readonly brand: unique symbol }
+>()("DocCommentLimitReached", {}) {}
+
+/** One reply as the doc's commenters see it. */
+export interface DocCommentReplyRow {
+  readonly id: string;
+  readonly commentId: string;
+  readonly authorId: string;
+  readonly authorName: string;
+  readonly authorImage: string | null;
+  readonly body: string;
+  readonly mentionedUserIds: ReadonlyArray<string>;
+  readonly createdAt: Date;
+}
+
+/** One comment with its replies, oldest first. */
+export interface DocCommentRow {
+  readonly id: string;
+  readonly docId: string;
+  readonly authorId: string;
+  readonly authorName: string;
+  readonly authorImage: string | null;
+  readonly quote: string;
+  readonly body: string;
+  readonly mentionedUserIds: ReadonlyArray<string>;
+  readonly resolvedAt: Date | null;
+  readonly resolvedByUserId: string | null;
+  readonly resolvedByName: string | null;
+  readonly createdAt: Date;
+  readonly replies: ReadonlyArray<DocCommentReplyRow>;
+}
+
+/** A comment write's result, and the people to tell (`comment` or `edit` now; never a viewer). */
+export interface DocCommentWritten {
+  readonly comment: DocCommentRow;
+  readonly notifyUserIds: ReadonlyArray<string>;
+}
+
+/** A reply's result, and the people to tell, as {@link DocCommentWritten}. */
+export interface DocCommentReplied {
+  readonly reply: DocCommentReplyRow;
+  readonly notifyUserIds: ReadonlyArray<string>;
+}
+
+type Db = ReturnType<typeof drizzleOf> | Transaction;
+
+const resolvers = alias(users, "resolvers");
+
+const refuseViewer = (access: DocAccess) =>
+  canCommentWithDocRole(access.docRole) ? Effect.void : Effect.fail(new DocRoleNotAllowed());
+
+/**
+ * The doc's comments (all of them, or the one `commentId` names) with
+ * their replies, in two queries scoped by the doc's workspace and the doc.
+ */
+const readComments = (db: Db, access: DocAccess, commentId?: string) =>
+  Effect.gen(function* () {
+    const commentScope = and(
+      eq(docComments.workspaceId, access.workspaceId),
+      eq(docComments.docId, access.docId),
+      commentId === undefined ? undefined : eq(docComments.id, commentId),
+    );
+    const comments = yield* db
+      .select({
+        id: docComments.id,
+        docId: docComments.docId,
+        authorId: docComments.authorId,
+        authorName: users.name,
+        authorImage: users.image,
+        quote: docComments.quote,
+        body: docComments.body,
+        mentionedUserIds: docComments.mentionedUserIds,
+        resolvedAt: docComments.resolvedAt,
+        resolvedByUserId: docComments.resolvedByUserId,
+        resolvedByName: resolvers.name,
+        createdAt: docComments.createdAt,
+      })
+      .from(docComments)
+      .innerJoin(users, eq(users.id, docComments.authorId))
+      .leftJoin(resolvers, eq(resolvers.id, docComments.resolvedByUserId))
+      .where(commentScope)
+      .orderBy(asc(docComments.createdAt), asc(docComments.id))
+      .pipe(Effect.mapError(toDatabaseError));
+    if (comments.length === 0) {
+      return [];
+    }
+    const replies = yield* readReplies(db, access, commentId);
+    const repliesOf = Map.groupBy(replies, (reply) => reply.commentId);
+    return comments.map((comment): DocCommentRow => ({
+      ...comment,
+      replies: repliesOf.get(comment.id) ?? [],
+    }));
+  });
+
+const readReplies = (db: Db, access: DocAccess, commentId?: string, replyId?: string) =>
+  db
+    .select({
+      id: docCommentReplies.id,
+      commentId: docCommentReplies.commentId,
+      authorId: docCommentReplies.authorId,
+      authorName: users.name,
+      authorImage: users.image,
+      body: docCommentReplies.body,
+      mentionedUserIds: docCommentReplies.mentionedUserIds,
+      createdAt: docCommentReplies.createdAt,
+    })
+    .from(docCommentReplies)
+    .innerJoin(users, eq(users.id, docCommentReplies.authorId))
+    .where(
+      and(
+        eq(docCommentReplies.workspaceId, access.workspaceId),
+        eq(docCommentReplies.docId, access.docId),
+        commentId === undefined ? undefined : eq(docCommentReplies.commentId, commentId),
+        replyId === undefined ? undefined : eq(docCommentReplies.id, replyId),
+      ),
+    )
+    .orderBy(asc(docCommentReplies.createdAt), asc(docCommentReplies.id))
+    .pipe(Effect.mapError(toDatabaseError));
+
+/**
+ * The people who have `comment` or `edit` on the doc now: its owner, and
+ * those whose own or channel entries give them at least `comment`. Only
+ * active members. Never a viewer: they must not learn of comments.
+ */
+export const findDocCommentAudienceUserIds = (db: Db, access: DocAccess) =>
+  Effect.gen(function* () {
+    const audience = yield* readAudience(db, access.workspaceId, access.docId);
+    if (audience.length === 0) {
+      return [];
+    }
+    const rows = yield* db
+      .select({
+        userId: workspaceMembers.userId,
+        ownerId: docs.ownerId,
+        grantedRank: grantedRankOf(access.workspaceId, workspaceMembers.userId),
+      })
+      .from(workspaceMembers)
+      .innerJoin(
+        docs,
+        and(eq(docs.workspaceId, workspaceMembers.workspaceId), eq(docs.id, access.docId)),
+      )
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, access.workspaceId),
+          inArray(workspaceMembers.userId, [...audience]),
+          activeMember,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows
+      .filter((row) => {
+        const role = roleFor(row.ownerId, row.userId, row.grantedRank);
+        return role !== null && canCommentWithDocRole(role);
+      })
+      .map((row) => row.userId)
+      .toSorted();
+  });
+
+/**
+ * The mentioned ids that name an active member of the workspace, each
+ * once, in the order given, at most `docCommentMaxMentions`.
+ */
+const keepMembers = (db: Db, workspaceId: string, userIds: ReadonlyArray<string> | undefined) =>
+  Effect.gen(function* () {
+    const unique = [...new Set(userIds ?? [])].slice(0, docCommentMaxMentions);
+    if (unique.length === 0) {
+      return [];
+    }
+    const rows = yield* db
+      .select({ userId: workspaceMembers.userId })
+      .from(workspaceMembers)
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, workspaceId),
+          inArray(workspaceMembers.userId, unique),
+          activeMember,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const members = new Set(rows.map((row) => row.userId));
+    return unique.filter((userId) => members.has(userId));
+  });
+
+/**
+ * Locks the doc and reads the actor's role again under the lock; refuses
+ * anyone who no longer has `comment` or `edit`.
+ */
+const lockForComment = (tx: Transaction, access: DocAccess) =>
+  Effect.gen(function* () {
+    const locked = yield* lockDoc(tx, access.workspaceId, access.userId, access.docId);
+    if (locked.doc.kind !== "access") {
+      return yield* new NoDocAccess();
+    }
+    yield* refuseViewer(locked.doc.access);
+    return locked.doc.access;
+  });
+
+/** Checks that the comment `commentId` names is on the doc `access` names. */
+const requireComment = (tx: Transaction, access: DocAccess, commentId: string) =>
+  Effect.gen(function* () {
+    const [found] = yield* tx
+      .select({ id: docComments.id })
+      .from(docComments)
+      .where(
+        and(
+          eq(docComments.workspaceId, access.workspaceId),
+          eq(docComments.docId, access.docId),
+          eq(docComments.id, commentId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    if (found === undefined) {
+      return yield* new DocCommentNotFound();
+    }
+    return found.id;
+  });
+
+const readOneComment = (tx: Transaction, access: DocAccess, commentId: string) =>
+  Effect.gen(function* () {
+    const [comment] = yield* readComments(tx, access, commentId);
+    return comment ?? (yield* docVanished);
+  });
+
+/** The comment `commentId` names, if it is on the doc `access` names; {@link DocCommentNotFound} if not. */
+const readOneCommentOf = (tx: Transaction, access: DocAccess, commentId: string) =>
+  Effect.gen(function* () {
+    const [comment] = yield* readComments(tx, access, commentId);
+    return comment ?? (yield* new DocCommentNotFound());
+  });
+
+type CommentFailure = DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError;
+
+/** Every comment on the doc, open and resolved, oldest first, with their replies. */
+export const listDocComments = (
+  access: DocAccess,
+): Effect.Effect<ReadonlyArray<DocCommentRow>, DocRoleNotAllowed | DatabaseError, Database> =>
+  Effect.gen(function* () {
+    yield* refuseViewer(access);
+    const drizzle = drizzleOf(yield* Database);
+    // One snapshot, so a reply is never listed without its comment.
+    return yield* inTransaction(drizzle, (tx) => readComments(tx, access), {
+      isolationLevel: "repeatable read",
+      accessMode: "read only",
+    });
+  }).pipe(Effect.withSpan("listDocComments"));
+
+/**
+ * Adds a comment to the doc. Mentions keep only active members of the
+ * workspace, each once, at most `docCommentMaxMentions`. Refuses with
+ * {@link DocCommentLimitReached} once the doc has `docMaxCommentsPerDoc`
+ * comments, counted under the doc's lock.
+ */
+export const createDocComment = (
+  access: DocAccess,
+  input: {
+    readonly body: string;
+    readonly quote: string;
+    readonly mentionedUserIds?: ReadonlyArray<string>;
+  },
+): Effect.Effect<
+  DocCommentWritten,
+  CommentFailure | DocCommentBodyNotValid | DocCommentQuoteNotValid | DocCommentLimitReached,
+  Database
+> =>
+  Effect.gen(function* () {
+    yield* refuseViewer(access);
+    const body = normalizeDocCommentBody(input.body);
+    if (body === null) {
+      return yield* new DocCommentBodyNotValid();
+    }
+    const quote = normalizeDocCommentQuote(input.quote);
+    if (quote === null) {
+      return yield* new DocCommentQuoteNotValid();
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const actor = yield* lockForComment(tx, access);
+        const [existing] = yield* tx
+          .select({ comments: count() })
+          .from(docComments)
+          .where(
+            and(eq(docComments.workspaceId, actor.workspaceId), eq(docComments.docId, actor.docId)),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        if ((existing?.comments ?? 0) >= docMaxCommentsPerDoc) {
+          return yield* new DocCommentLimitReached();
+        }
+        const mentionedUserIds = yield* keepMembers(tx, actor.workspaceId, input.mentionedUserIds);
+        const [created] = yield* tx
+          .insert(docComments)
+          .values({
+            workspaceId: actor.workspaceId,
+            docId: actor.docId,
+            authorId: actor.userId,
+            quote,
+            body,
+            mentionedUserIds,
+          })
+          .returning({ id: docComments.id })
+          .pipe(Effect.mapError(toDatabaseError));
+        if (created === undefined) {
+          return yield* Effect.die(new Error("Creating a doc comment returned no row."));
+        }
+        return {
+          comment: yield* readOneComment(tx, actor, created.id),
+          notifyUserIds: yield* findDocCommentAudienceUserIds(tx, actor),
+        };
+      }),
+    );
+  }).pipe(Effect.withSpan("createDocComment"));
+
+/** Replies to one of the doc's comments; {@link DocCommentNotFound} for any other. */
+export const replyToDocComment = (
+  access: DocAccess,
+  commentId: string,
+  input: { readonly body: string; readonly mentionedUserIds?: ReadonlyArray<string> },
+): Effect.Effect<
+  DocCommentReplied,
+  CommentFailure | DocCommentNotFound | DocCommentBodyNotValid,
+  Database
+> =>
+  Effect.gen(function* () {
+    yield* refuseViewer(access);
+    if (!uuidShape.test(commentId)) {
+      return yield* new DocCommentNotFound();
+    }
+    const body = normalizeDocCommentBody(input.body);
+    if (body === null) {
+      return yield* new DocCommentBodyNotValid();
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const actor = yield* lockForComment(tx, access);
+        yield* requireComment(tx, actor, commentId);
+        const mentionedUserIds = yield* keepMembers(tx, actor.workspaceId, input.mentionedUserIds);
+        const [created] = yield* tx
+          .insert(docCommentReplies)
+          .values({
+            workspaceId: actor.workspaceId,
+            docId: actor.docId,
+            commentId,
+            authorId: actor.userId,
+            body,
+            mentionedUserIds,
+          })
+          .returning({ id: docCommentReplies.id })
+          .pipe(Effect.mapError(toDatabaseError));
+        if (created === undefined) {
+          return yield* Effect.die(new Error("Creating a doc comment reply returned no row."));
+        }
+        const [reply] = yield* readReplies(tx, actor, commentId, created.id);
+        return {
+          reply: reply ?? (yield* docVanished),
+          notifyUserIds: yield* findDocCommentAudienceUserIds(tx, actor),
+        };
+      }),
+    );
+  }).pipe(Effect.withSpan("replyToDocComment"));
+
+/**
+ * Resolves one of the doc's comments (`resolved`), or reopens it; anyone
+ * with `comment` or `edit` may do either. {@link DocCommentNotFound} for
+ * a comment of any other doc.
+ */
+export const setDocCommentResolved = (
+  access: DocAccess,
+  commentId: string,
+  resolved: boolean,
+): Effect.Effect<DocCommentWritten, CommentFailure | DocCommentNotFound, Database> =>
+  Effect.gen(function* () {
+    yield* refuseViewer(access);
+    if (!uuidShape.test(commentId)) {
+      return yield* new DocCommentNotFound();
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const actor = yield* lockForComment(tx, access);
+        const current = yield* readOneCommentOf(tx, actor, commentId);
+        if ((current.resolvedAt !== null) === resolved) {
+          // Already so: keep who resolved it and when, and tell no one.
+          return { comment: current, notifyUserIds: [] };
+        }
+        yield* tx
+          .update(docComments)
+          .set(
+            resolved
+              ? { resolvedAt: new Date(), resolvedByUserId: actor.userId }
+              : { resolvedAt: null, resolvedByUserId: null },
+          )
+          .where(
+            and(
+              eq(docComments.workspaceId, actor.workspaceId),
+              eq(docComments.docId, actor.docId),
+              eq(docComments.id, commentId),
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        return {
+          comment: yield* readOneComment(tx, actor, commentId),
+          notifyUserIds: yield* findDocCommentAudienceUserIds(tx, actor),
+        };
+      }),
+    );
+  }).pipe(Effect.withSpan("setDocCommentResolved"));

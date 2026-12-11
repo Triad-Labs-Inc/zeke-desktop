@@ -87,6 +87,20 @@ export {
   workspaceDocsPath,
 } from "./Docs.ts";
 export {
+  CreateDocCommentReplyRequest,
+  CreateDocCommentRequest,
+  DocComment,
+  DocCommentAnchor,
+  DocCommentId,
+  DocCommentList,
+  DocCommentNotFound,
+  DocCommentReply,
+  docCommentRepliesPath,
+  docCommentResolvePath,
+  docCommentsPath,
+  ResolveDocCommentRequest,
+} from "./DocComments.ts";
+export {
   conversationCompanyOf,
   conversationTitle,
   conversationTitleOf,
@@ -295,6 +309,7 @@ export {
   LivePersonPresence,
   LiveSlackChanged,
   LiveCustomEmojiChanged,
+  LiveDocCommentsChanged,
   LiveDocsChanged,
   LivePresence,
   LivePresenceChange,
