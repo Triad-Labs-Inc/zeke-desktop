@@ -91,7 +91,8 @@ export const anchorOf = (
  * A ref for a floating element, placed against `anchor` inside `container`
  * and kept within the container's width. "above" flips below when there is
  * no room. Written to the element's style directly, after measuring it, so
- * placing it needs no second render.
+ * placing it needs no second render. Placed again when the element itself
+ * resizes, such as the link form opening or showing an error.
  */
 export const usePlacement = <T extends HTMLElement>(
   container: RefObject<HTMLElement | null>,
@@ -112,17 +113,26 @@ export const usePlacement = <T extends HTMLElement>(
       bottom === undefined ||
       left === undefined
     ) {
-      return;
+      return undefined;
     }
-    const gap = 8;
-    const width = node.offsetWidth;
-    const height = node.offsetHeight;
-    const wanted = placement === "below-start" ? left : left - width / 2;
-    const x = Math.max(0, Math.min(wanted, box.clientWidth - width));
-    const above = top - height - gap;
-    const y = placement === "above" && above >= 0 ? above : bottom + gap;
-    node.style.left = `${Math.round(x)}px`;
-    node.style.top = `${Math.round(y)}px`;
+    const place = () => {
+      const gap = 8;
+      const width = node.offsetWidth;
+      const height = node.offsetHeight;
+      const wanted = placement === "below-start" ? left : left - width / 2;
+      const x = Math.max(0, Math.min(wanted, box.clientWidth - width));
+      const above = top - height - gap;
+      const y = placement === "above" && above >= 0 ? above : bottom + gap;
+      node.style.left = `${Math.round(x)}px`;
+      node.style.top = `${Math.round(y)}px`;
+    };
+    place();
+    // jsdom and older engines have no ResizeObserver.
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
+    observer?.observe(node);
+    return () => {
+      observer?.disconnect();
+    };
   }, [container, top, bottom, left, placement]);
   return floating;
 };

@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRef, Profiler, type ProfilerOnRenderCallback } from "react";
+import { createRef, Profiler, useRef, type ProfilerOnRenderCallback } from "react";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { DocEditor, type CommentSelection, type DocEditorHandle } from "../src/index.ts";
+import { usePlacement } from "../src/snapshot.ts";
 import { docOf, firstBlock, paragraph, renderDocEditor, seededDoc, text } from "./helpers.tsx";
 
 const taskDoc = () =>
@@ -410,5 +411,61 @@ describe("rendering", () => {
       paragraph(text("Fernhill orders ship with Kestrel Freight on Friday")),
     );
     expect(onRender).not.toHaveBeenCalled();
+  });
+});
+
+const Floating = () => {
+  const container = useRef<HTMLDivElement>(null);
+  const floating = usePlacement<HTMLDivElement>(
+    container,
+    { top: 40, bottom: 60, left: 300 },
+    "below-start",
+  );
+  return (
+    <div ref={container} data-testid="container">
+      <div ref={floating} data-testid="floating" />
+    </div>
+  );
+};
+const sizeOf = (element: HTMLElement, property: string, value: number) =>
+  Object.defineProperty(element, property, { configurable: true, value });
+
+describe("placing floating elements", () => {
+  it("places the element again when it resizes", () => {
+    const observed: Array<{ callback: () => void; disconnected: boolean }> = [];
+    class FakeResizeObserver {
+      readonly entry: { callback: () => void; disconnected: boolean };
+      constructor(callback: () => void) {
+        this.entry = { callback, disconnected: false };
+        observed.push(this.entry);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {
+        this.entry.disconnected = true;
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    try {
+      const view = render(<Floating />);
+      const box = screen.getByTestId("container");
+      const node = screen.getByTestId("floating");
+      expect(node.style.left).toBe("0px");
+      expect(observed).toHaveLength(1);
+
+      sizeOf(box, "clientWidth", 400);
+      sizeOf(node, "offsetWidth", 80);
+      act(() => observed[0]?.callback());
+      expect(node.style.left).toBe("300px");
+
+      sizeOf(node, "offsetWidth", 240);
+      act(() => observed[0]?.callback());
+      expect(node.style.left).toBe("160px");
+
+      view.unmount();
+      expect(observed[0]?.disconnected).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

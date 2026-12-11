@@ -96,6 +96,15 @@
   padding-left: 22px;
 }
 
+/* Tailwind's preflight removes list markers; put them back for ordinary lists. */
+.zeke-doc-editor .ProseMirror ul:not([data-type="taskList"]) {
+  list-style-type: disc;
+}
+
+.zeke-doc-editor .ProseMirror ol {
+  list-style-type: decimal;
+}
+
 .zeke-doc-editor .ProseMirror li > :is(ul, ol) {
   margin-top: 0;
 }
