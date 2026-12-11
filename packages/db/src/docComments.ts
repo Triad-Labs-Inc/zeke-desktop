@@ -5,7 +5,7 @@ import {
   normalizeDocCommentBody,
   normalizeDocCommentQuote,
 } from "@zeke/shared/docRules";
-import { and, asc, count, eq, inArray } from "drizzle-orm";
+import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { Effect, Schema } from "effect";
 import {
@@ -136,6 +136,25 @@ const inboxRecipients = (
 type Db = ReturnType<typeof drizzleOf> | Transaction;
 
 const resolvers = alias(users, "resolvers");
+
+/**
+ * The `created_at` of a new comment or reply on the doc `access` names,
+ * taken under the doc's lock: the clock now (`clock_timestamp()`, not the
+ * transaction's start, which can be before a wait on the lock), and always
+ * after every comment and reply already on the doc. So their times follow
+ * the lock's order, and a mark-read that saw none of this one's
+ * transaction (`markDocCommentInboxItemRead` stores the newest time it
+ * saw) leaves it unread.
+ */
+const nextDocEventAt = (access: DocAccess) => sql`greatest(
+  clock_timestamp(),
+  (select max(${docComments.createdAt}) from ${docComments}
+    where ${docComments.workspaceId} = ${access.workspaceId}::uuid
+      and ${docComments.docId} = ${access.docId}::uuid) + interval '1 microsecond',
+  (select max(${docCommentReplies.createdAt}) from ${docCommentReplies}
+    where ${docCommentReplies.workspaceId} = ${access.workspaceId}::uuid
+      and ${docCommentReplies.docId} = ${access.docId}::uuid) + interval '1 microsecond'
+)`;
 
 const refuseViewer = (access: DocAccess) =>
   canCommentWithDocRole(access.docRole) ? Effect.void : Effect.fail(new DocRoleNotAllowed());
@@ -391,6 +410,7 @@ export const createDocComment = (
             quote,
             body,
             mentionedUserIds,
+            createdAt: nextDocEventAt(actor),
           })
           .returning({ id: docComments.id })
           .pipe(Effect.mapError(toDatabaseError));
@@ -456,6 +476,7 @@ export const replyToDocComment = (
             authorId: actor.userId,
             body,
             mentionedUserIds,
+            createdAt: nextDocEventAt(actor),
           })
           .returning({ id: docCommentReplies.id })
           .pipe(Effect.mapError(toDatabaseError));

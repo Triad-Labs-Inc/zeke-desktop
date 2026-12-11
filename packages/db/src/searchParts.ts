@@ -31,15 +31,46 @@ export const searchQueryExpression = (parts: SearchTextParts): SQL | undefined =
   }
   const queries: Array<SQL> = [];
   if (parts.words.length > 0) {
-    queries.push(sql`to_tsquery('simple'::regconfig, (
-      select string_agg('''' || lexeme || ''':*', ' & ')
-      from unnest(tsvector_to_array(${asWords(parts.words.join(" "))})) as lexeme
-    ))`);
+    queries.push(searchWordsQuery(parts.words.join(" ")));
   }
   for (const phrase of parts.phrases) {
-    queries.push(sql`phraseto_tsquery('simple'::regconfig, ${searchTextOf(sql`${phrase}::text`)})`);
+    queries.push(searchPhraseQuery(phrase));
   }
   return sql`(${sql.join(queries, sql` && `)})`;
+};
+
+/** The `tsquery` of `text`'s words, each by its start, all of them, as {@link searchQueryExpression}. */
+export const searchWordsQuery = (text: string) => sql`to_tsquery('simple'::regconfig, (
+  select string_agg('''' || lexeme || ''':*', ' & ')
+  from unnest(tsvector_to_array(${asWords(text)})) as lexeme
+))`;
+
+/** The `tsquery` of one quoted phrase: its words in order. */
+export const searchPhraseQuery = (phrase: string) =>
+  sql`phraseto_tsquery('simple'::regconfig, ${searchTextOf(sql`${phrase}::text`)})`;
+
+/**
+ * One `tsquery` for each word and each phrase of `parts`, never null: a
+ * term with no lexeme (`½`) is the empty `tsquery`, which matches nothing
+ * and drops out of `||`, so the other terms still count.
+ */
+export const searchTermQueries = (parts: SearchTextParts): ReadonlyArray<SQL> =>
+  [
+    ...parts.words.map((word) => searchWordsQuery(word)),
+    ...parts.phrases.map((phrase) => searchPhraseQuery(phrase)),
+  ].map((term) => sql`coalesce(${term}, ''::tsquery)`);
+
+/**
+ * A `tsquery` that matches any one term of `parts` ({@link searchTermQueries}),
+ * for ranking and picking an excerpt when the terms may be spread over
+ * several texts; `undefined` with no free text. With no lexeme in any term
+ * it is empty (`numnode` 0).
+ */
+export const searchAnyTermQuery = (parts: SearchTextParts): SQL | undefined => {
+  if (!hasSearchText(parts)) {
+    return undefined;
+  }
+  return sql`(${sql.join([...searchTermQueries(parts)], sql` || `)})`;
 };
 
 /** Rows past the cursor in `order` (`rank desc, at desc, id desc`). */

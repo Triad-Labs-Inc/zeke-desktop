@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { InboxFilter } from "@zeke/shared/inboxFilters";
 import { and, eq, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import { Database, drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
 import { inboxStatement } from "../src/inbox.ts";
 import {
@@ -455,7 +455,7 @@ describe("doc comments in the Inbox", () => {
   );
 
   it.live(
-    "keeps a mention reason while an unread mention is not the newest event",
+    "shows the author, text and reason of one event: never an earlier mention as a later replier's",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -468,23 +468,199 @@ describe("doc comments in the Inbox", () => {
           yield* replyToDocComment(yield* accessOf(cora), created.comment.id, {
             body: "I can confirm too.",
           });
-          const { items } = yield* team.docItems(maya);
-          assert.strictEqual(items[0]?.reason, "mention");
-          assert.strictEqual(items[0]?.author.userId, cora);
-          // Under Mentions, the item is at the mention itself.
+          // Under All, the item is at Cora's reply, which does not mention Maya.
+          const all = yield* team.docItems(maya);
+          assert.strictEqual(all.items[0]?.author.userId, cora);
+          assert.strictEqual(all.items[0]?.excerpt, "I can confirm too.");
+          assert.strictEqual(all.items[0]?.reason, "reply");
+          assert.isTrue(all.items[0]?.isUnread);
+          // Under Mentions, the item is at Eli's mention itself.
           const mentions = yield* team.docItems(maya, "mentions");
           assert.strictEqual(mentions.items[0]?.author.userId, eli);
+          assert.strictEqual(mentions.items[0]?.excerpt, "Maya, please confirm.");
+          assert.strictEqual(mentions.items[0]?.reason, "mention");
           assert.strictEqual(
             mentions.items[0]?.activityAt.getTime(),
             created.comment.createdAt.getTime(),
           );
-          // Once read, a later plain reply is a reply.
-          yield* markDocCommentInboxItemRead(yield* accessOf(maya), created.comment.id);
-          yield* replyToDocComment(yield* accessOf(eli), created.comment.id, {
-            body: "Thanks.",
+          // A reply that mentions Maya is a mention by its own author.
+          yield* replyToDocComment(yield* accessOf(cora), created.comment.id, {
+            body: "Maya, one more thing.",
+            mentionedUserIds: [maya],
           });
-          const after = yield* team.docItems(maya);
-          assert.strictEqual(after.items[0]?.reason, "reply");
+          const mentioned = yield* team.docItems(maya);
+          assert.strictEqual(mentioned.items[0]?.author.userId, cora);
+          assert.strictEqual(mentioned.items[0]?.excerpt, "Maya, one more thing.");
+          assert.strictEqual(mentioned.items[0]?.reason, "mention");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "orders comment and reply times by the doc's lock, each after every earlier one",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { eli, cora, maya, accessOf } = yield* sharedDoc;
+          const created = yield* createDocComment(yield* accessOf(cora), {
+            body: "First.",
+            quote: "",
+          });
+          const times = [created.comment.createdAt.getTime()];
+          for (const [index, author] of [eli, maya, eli, cora, maya].entries()) {
+            const replied = yield* replyToDocComment(yield* accessOf(author), created.comment.id, {
+              body: `Reply ${index}.`,
+            });
+            times.push(replied.reply.createdAt.getTime());
+          }
+          const second = yield* createDocComment(yield* accessOf(eli), {
+            body: "Second.",
+            quote: "",
+          });
+          times.push(second.comment.createdAt.getTime());
+          // Milliseconds in JS: compare the exact microseconds in Postgres too.
+          const drizzle = drizzleOf(yield* Database);
+          const { rows } = yield* drizzle
+            .execute<{ readonly ordered: boolean }>(
+              sql`select bool_and(at > previous) as ordered from (
+                select at, lag(at) over (order by at, id) as previous from (
+                  select created_at as at, id from doc_comments where doc_id = ${created.comment.docId}::uuid
+                  union all
+                  select created_at, id from doc_comment_replies where doc_id = ${created.comment.docId}::uuid
+                ) as events
+              ) as pairs where previous is not null`,
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+          assert.isTrue(rows[0]?.ordered);
+          assert.deepStrictEqual(
+            times,
+            [...times].toSorted((a, b) => a - b),
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "leaves a reply unread that was waiting on the doc's lock while the item was marked read",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { team, maya, eli, cora, accessOf, docId } = yield* sharedDoc;
+          const created = yield* createDocComment(yield* accessOf(cora), {
+            body: "Please review.",
+            quote: "",
+          });
+          const drizzle = drizzleOf(yield* Database);
+          const holding = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          // Another doc write holds the doc's lock while Eli's reply starts.
+          const holder = yield* inTransaction(drizzle, (tx) =>
+            Effect.gen(function* () {
+              yield* tx.execute(sql`select id from docs where id = ${docId}::uuid for update`);
+              yield* Deferred.succeed(holding, undefined);
+              yield* Deferred.await(release);
+            }).pipe(Effect.mapError(toDatabaseError)),
+          ).pipe(Effect.forkChild);
+          yield* Deferred.await(holding);
+          const replying = yield* replyToDocComment(yield* accessOf(eli), created.comment.id, {
+            body: "Reviewed.",
+          }).pipe(Effect.forkChild);
+          // Wait until the reply's transaction is blocked on the lock.
+          const isBlocked = drizzle
+            .execute(
+              sql`select 1 from pg_stat_activity
+                where wait_event_type = 'Lock' and datname = current_database()
+                  and pid <> pg_backend_pid()`,
+            )
+            .pipe(
+              Effect.map((result) => result.rows.length > 0),
+              Effect.mapError(toDatabaseError),
+            );
+          let blocked = yield* isBlocked;
+          for (let tries = 0; !blocked && tries < 500; tries++) {
+            yield* Effect.sleep("10 millis");
+            blocked = yield* isBlocked;
+          }
+          if (!blocked) {
+            assert.fail("The reply never waited on the doc's lock.");
+          }
+          yield* markDocCommentInboxItemRead(yield* accessOf(maya), created.comment.id);
+          const read = yield* team.docItems(maya);
+          assert.isFalse(read.items[0]?.isUnread);
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(holder);
+          const replied = yield* Fiber.join(replying);
+
+          const { rows } = yield* drizzle
+            .execute<{ readonly read_at: Date; readonly after: boolean }>(
+              sql`select doc_read.read_at, reply.created_at > doc_read.read_at as after
+                from doc_comment_inbox_reads as doc_read
+                join doc_comment_replies as reply on reply.id = ${replied.reply.id}::uuid
+                where doc_read.comment_id = ${created.comment.id}::uuid
+                  and doc_read.user_id = ${maya}`,
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+          // Read up to the comment, the newest event it saw, not to its own time.
+          assert.strictEqual(
+            new Date(rows[0]?.read_at ?? 0).getTime(),
+            created.comment.createdAt.getTime(),
+          );
+          assert.isTrue(rows[0]?.after);
+          const again = yield* team.docItems(maya);
+          assert.isTrue(again.items[0]?.isUnread);
+          assert.strictEqual(again.items[0]?.excerpt, "Reviewed.");
+          assert.strictEqual(again.unreadCount, 1);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "refuses a mark read with access read before it was downgraded to view or removed",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { team, maya, eli, cora, accessOf, docId } = yield* sharedDoc;
+          const created = yield* createDocComment(yield* accessOf(eli), {
+            body: "Cora, look.",
+            quote: "",
+            mentionedUserIds: [cora],
+          });
+          const stale = yield* accessOf(cora);
+          assert.strictEqual(stale.docRole, "comment");
+          const drizzle = drizzleOf(yield* Database);
+          const readRows = drizzle
+            .execute<{ readonly count: number }>(
+              sql`select count(*)::int as count from doc_comment_inbox_reads
+                where comment_id = ${created.comment.id}::uuid and user_id = ${cora}`,
+            )
+            .pipe(
+              Effect.map((result) => result.rows[0]?.count),
+              Effect.mapError(toDatabaseError),
+            );
+          const owner = yield* team.docOf(maya, docId);
+
+          yield* shareDoc(owner, { target: user(cora), role: "view" });
+          const downgraded = yield* markDocCommentInboxItemRead(stale, created.comment.id).pipe(
+            Effect.flip,
+          );
+          assert.instanceOf(downgraded, InboxItemNotFound);
+          assert.strictEqual(yield* readRows, 0);
+
+          yield* shareDoc(owner, { target: user(cora), role: "comment" });
+          yield* unshareDoc(owner, { target: user(cora) });
+          const removed = yield* markDocCommentInboxItemRead(stale, created.comment.id).pipe(
+            Effect.flip,
+          );
+          assert.instanceOf(removed, InboxItemNotFound);
+          assert.strictEqual(yield* readRows, 0);
+
+          // With `comment` again, the same access marks it.
+          yield* shareDoc(owner, { target: user(cora), role: "comment" });
+          yield* markDocCommentInboxItemRead(stale, created.comment.id);
+          assert.strictEqual(yield* readRows, 1);
         }),
       ),
     timeout,

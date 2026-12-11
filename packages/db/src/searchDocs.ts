@@ -1,4 +1,5 @@
 import { docAccessRoles } from "@zeke/shared/docRules";
+import { hasSearchText, type SearchTextParts } from "@zeke/shared/searchQuery";
 import { sql, type SQL } from "drizzle-orm";
 import { grantedRankOf, reachableDocIds } from "./docReads.ts";
 import {
@@ -11,7 +12,12 @@ import {
   users,
 } from "./schema.ts";
 import type { WorkspaceSearchQuery } from "./search.ts";
-import { pastSearchCursor, searchOrderOf } from "./searchParts.ts";
+import {
+  pastSearchCursor,
+  searchAnyTermQuery,
+  searchOrderOf,
+  searchTermQueries,
+} from "./searchParts.ts";
 import { activeMemberCte, exactTime } from "./threadRowParts.ts";
 import type { WorkspaceMember } from "./workspaces.ts";
 
@@ -32,25 +38,29 @@ import type { WorkspaceMember } from "./workspaces.ts";
  *   on the access list (`canSeeChannelEntry`: every one for the owner,
  *   else those they are in).
  *
- * Free text matches the title or any block of the readable copy
- * (`doc_blocks`, through `doc_blocks_search_idx`), with the `tsquery` of
- * messages (`searchQueryExpression`). No free text, channel or owner finds
- * nothing, as the other tabs.
+ * Free text matches the doc as a whole: each word must be in its title or
+ * in any block of the readable copy (`doc_blocks`, through
+ * `doc_blocks_search_idx`), not all in one, so words split over the title
+ * and the body, or over two paragraphs, still find it. A quoted phrase
+ * must stay whole within the title or one block. The excerpt and the
+ * `relevant` rank use a query of any one term (`searchAnyTermQuery`). No
+ * free text, channel or owner finds nothing, as the other tabs.
  */
 
 /** A role's name by its rank (`grantedRankOf`), as an SQL array counted from 1. */
 const rolesByRank = sql.raw(`array[${docAccessRoles.map((role) => `'${role}'`).join(", ")}]`);
 
 /**
- * The statement of the Docs tab for `member`, matching `tsquery` (the
- * free text, `undefined` with none). Exported for the plan test; with no
- * free text, channel or owner, `undefined` (nothing is found).
+ * The statement of the Docs tab for `member`, matching the free text
+ * `parts`. Exported for the plan test; with no free text, channel or
+ * owner, `undefined` (nothing is found).
  */
 export const searchDocsStatement = (
   member: WorkspaceMember,
   query: WorkspaceSearchQuery,
-  tsquery: SQL | undefined,
+  parts: SearchTextParts,
 ): SQL | undefined => {
+  const tsquery = searchAnyTermQuery(parts);
   if (tsquery === undefined && query.channelId === undefined && query.authorUserId === undefined) {
     return undefined;
   }
@@ -77,12 +87,17 @@ export const searchDocsStatement = (
     sql`${docs.workspaceId} = ${member.workspaceId}::uuid`,
     sql`${docs.id} in (${reachableDocIds(member.workspaceId, member.userId)})`,
   ];
-  if (tsquery !== undefined) {
-    conditions.push(sql`(${titleVector} @@ ${tsquery} or exists (
-      select 1 from ${docBlocks} as matched
-      where matched.workspace_id = ${docs.workspaceId} and matched.doc_id = ${docs.id}
-        and ${searchVectorOf(sql`matched.text`)} @@ ${tsquery}
-    ))`);
+  if (tsquery !== undefined && hasSearchText(parts)) {
+    // No lexeme in any term finds nothing, as the other tabs' null query.
+    conditions.push(sql`numnode(${tsquery}) > 0`);
+    // A term with no lexeme (empty, `numnode` 0) asks for nothing.
+    for (const term of searchTermQueries(parts)) {
+      conditions.push(sql`(numnode(${term}) = 0 or ${titleVector} @@ ${term} or exists (
+        select 1 from ${docBlocks} as matched
+        where matched.workspace_id = ${docs.workspaceId} and matched.doc_id = ${docs.id}
+          and ${searchVectorOf(sql`matched.text`)} @@ ${term}
+      ))`);
+    }
   }
   if (query.channelId !== undefined) {
     const channelId = sql`${query.channelId}::uuid`;

@@ -50,11 +50,11 @@ const commentingRoles = sql.raw(
 
 /**
  * The docs of the workspace `member` has `comment` or `edit` on now, as
- * rows of `id` and `owner_id`: their own, those whose entry for them gives
- * at least `comment`, and those whose entry for a channel they are in
- * does. Each part reads through its own index.
+ * rows of `id`, `owner_id` and `title`: their own, those whose entry for
+ * them gives at least `comment`, and those whose entry for a channel they
+ * are in does. Each part reads through its own index.
  */
-export const commentableDocsOf = (member: WorkspaceMember) => sql`(
+export const commentableDocsOf = (member: WorkspaceMember | DocAccess) => sql`(
   select ${docs.id} as id, ${docs.ownerId} as owner_id, ${docs.title} as title from ${docs}
   where ${docs.workspaceId} = ${member.workspaceId}::uuid and ${docs.ownerId} = ${member.userId}
   union
@@ -129,10 +129,6 @@ export const docCommentItemJoin = (member: WorkspaceMember, mentionsOnly: boolea
     sql`noted_doc.owner_id`,
     mentionsOnly,
   );
-  const readUntil = sql`greatest((select mark.at from mark), coalesce((
-    select doc_read.read_at from ${docCommentInboxReads} as doc_read
-    where doc_read.comment_id = noted.id and doc_read.user_id = ${member.userId}
-  ), '-infinity'::timestamptz))`;
   return sql`left join lateral (
     select noted_doc.id as doc_id, noted_doc.title as doc_title, noted.id as comment_id,
       left(noted.quote, ${excerptLength}) as doc_quote,
@@ -142,11 +138,10 @@ export const docCommentItemJoin = (member: WorkspaceMember, mentionsOnly: boolea
       doc_author.image as doc_author_image,
       left(newest.body, ${excerptLength}) as doc_excerpt,
       char_length(newest.body) > ${excerptLength} as doc_excerpt_cut,
+      -- The reason of the newest event itself, as its author and text are:
+      -- an earlier mention by someone else is never shown as theirs.
       case
-        when newest.mentions or exists (
-          select 1 from ${events} as unread_event
-          where unread_event.mentions and unread_event.at > ${readUntil}
-        ) then 'mention'
+        when newest.mentions then 'mention'
         when newest.reply_id is not null then 'reply'
         else 'comment'
       end as doc_reason
@@ -166,14 +161,18 @@ export const docCommentItemJoin = (member: WorkspaceMember, mentionsOnly: boolea
 
 /**
  * Marks the Inbox item of the comment `commentId` read for the person of
- * `access`, up to Postgres' time now, so a newer reply is unread again.
- * Marking twice keeps the later time.
+ * `access`, up to the newest of its events this statement sees, never
+ * Postgres' time now: a reply still waiting on the doc's lock, or not yet
+ * committed, takes a later time (`nextDocEventAt` in `docComments.ts`) and
+ * stays unread. Marking twice keeps the later time.
  *
  * A viewer, a comment of another doc or workspace, an id that is not a
  * uuid, and a comment with nothing that concerns the person all fail with
  * the one {@link InboxItemNotFound}, so nobody learns of comments they
- * may not see. Writes only the person's own row, in one statement, and
- * re-checks that their member row is still active.
+ * may not see. Writes only the person's own row, in one statement, which
+ * re-checks that their member row is still active and that they have
+ * `comment` or `edit` on the doc now ({@link commentableDocsOf}), so
+ * access lost since `access` was read refuses too.
  */
 export const markDocCommentInboxItemRead = (
   access: DocAccess,
@@ -188,14 +187,14 @@ export const markDocCommentInboxItemRead = (
     const [row] = yield* drizzle
       .execute<{ readonly comment_id: string }>(
         sql`insert into ${docCommentInboxReads} (workspace_id, doc_id, comment_id, user_id, read_at)
-          select target.workspace_id, target.doc_id, target.id, ${access.userId}, now()
+          select target.workspace_id, target.doc_id, target.id, ${access.userId}, newest.at
           from ${docComments} as target
-          join ${docs} as target_doc
-            on target_doc.id = target.doc_id and target_doc.workspace_id = target.workspace_id
+          join ${commentableDocsOf(access)} as target_doc on target_doc.id = target.doc_id
+          cross join lateral (select max(event.at) as at from ${events} as event) as newest
           where target.id = ${commentId}::uuid
             and target.doc_id = ${access.docId}::uuid
             and target.workspace_id = ${access.workspaceId}::uuid
-            and exists (select 1 from ${events} as event)
+            and newest.at is not null
             and exists (
               select 1 from ${workspaceMembers}
               where ${workspaceMembers.workspaceId} = ${access.workspaceId}::uuid

@@ -494,9 +494,7 @@ export const searchWorkspace = (
     }
     if (query.tab === "docs") {
       const parts = searchTextParts(query.text);
-      const rows = yield* rowsOf<DocHitRow>(
-        searchDocsStatement(member, query, searchQueryExpression(parts)),
-      );
+      const rows = yield* rowsOf<DocHitRow>(searchDocsStatement(member, query, parts));
       return pageOf(query, rows, (row) => toDocHit(row, parts));
     }
     if (query.tab === "files") {

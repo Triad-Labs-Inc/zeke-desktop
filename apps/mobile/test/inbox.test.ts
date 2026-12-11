@@ -9,7 +9,7 @@ import {
   mergedInboxHead,
   withReadMarks,
 } from "../src/lib/inboxModel.ts";
-import { readInboxItem, type InboxItem } from "../src/lib/wire.ts";
+import { readInboxItem, type InboxDocComment, type InboxItem } from "../src/lib/wire.ts";
 import { createInboxController } from "../src/state/inboxController.ts";
 import { adaInAcme, fakeHub, workspaceSnapshot } from "./chatServer.ts";
 import { uuidOf } from "./chatSamples.ts";
@@ -75,7 +75,12 @@ const page = (
 const range = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, index) => from + index);
 
-const setup = async (first: ReturnType<typeof page>) => {
+/** A first page, of mentions and doc comments as the server sends them. */
+type FirstPage = Omit<ReturnType<typeof page>, "items"> & {
+  readonly items: ReadonlyArray<ReturnType<typeof mention> | InboxDocComment>;
+};
+
+const setup = async (first: FirstPage) => {
   const net = scriptedFetch(serverOrigin);
   const api = createApiClient({
     serverOrigin,
@@ -245,6 +250,29 @@ describe("doc comment rows", () => {
     expect(untitled).toMatchObject({ place: "Untitled", detail: null });
     // Any other row has no hint.
     expect(docRowOf(item(1)).hint).toBeNull();
+  });
+
+  it("name the author of the event they show, with its own reason", () => {
+    // Under All, a plain reply after someone else's mention is shown as the reply.
+    const reply = docRowOf(
+      docCommentItem({
+        reason: "reply",
+        author: { _tag: "Person", userId: "coraUser03", name: "Cora", image: null },
+        excerpt: "I can confirm too.",
+      }),
+    );
+    expect(reply.headline).toBe("Cora replied to a comment");
+    expect(reply.excerpt).toBe("I can confirm too.");
+    expect(reply.headline).not.toMatch(/mentioned/);
+    // Under Mentions, the mention is shown with its own author.
+    const mentioned = docRowOf(
+      docCommentItem({
+        author: { _tag: "Person", userId: "eliUser04", name: "Eli", image: null },
+        excerpt: `<@${ada.id}> please confirm.`,
+      }),
+    );
+    expect(mentioned.headline).toBe("Eli mentioned you in a comment");
+    expect(mentioned.excerpt).toBe("@Ada please confirm.");
   });
 
   it("go nowhere when tapped, and are marked read by their doc and comment only elsewhere", () => {
@@ -618,5 +646,74 @@ describe("inbox controller", () => {
     expect(inbox.getSnapshot().unreadCount).toBe(0);
     expect(inbox.getSnapshot().items).toHaveLength(10);
     expect(inbox.getSnapshot().items.every((entry) => !entry.isUnread)).toBe(true);
+  });
+});
+
+/** A doc comment item, as the server sends it, on the doc `docN`. */
+const docComment = (n: number, docN: number): InboxDocComment => ({
+  _tag: "InboxDocComment",
+  itemKey: `doc_comment:${uuidOf(n, 8)}`,
+  activityAt: timeOf(n),
+  isUnread: true,
+  docId: uuidOf(docN, 9),
+  docTitle: "Board update",
+  commentId: uuidOf(n, 8),
+  reason: "comment",
+  author: { _tag: "Person", userId: bram.id, name: bram.name, image: null },
+  quote: "",
+  excerpt: "Is this final?",
+  excerptCut: false,
+  replyCount: 0,
+});
+
+describe("inbox controller and docs", () => {
+  it("reads every loaded page again when docs change, so comments of a doc lost go", async () => {
+    const first = page(range(1, 9), { hasMore: true, unreadCount: 20 });
+    const context = await setup({ ...first, items: [docComment(0, 1), ...first.items] });
+    const { net, inbox, hub } = context;
+    await loadPages(context, 2, 30);
+    expect(inbox.getSnapshot().items.some((shown) => shown["_tag"] === "InboxDocComment")).toBe(
+      true,
+    );
+
+    // The doc was unshared: its comment item is gone from the answer.
+    hub.emit({ _tag: "DocsChanged" });
+    await settle();
+    net
+      .next(`GET ${inboxPath}`)
+      .answer(200, page(range(1, 10), { hasMore: true, unreadCount: 19 }));
+    await settle();
+    net
+      .next(`GET ${inboxPath}?beforeActivityAt=`)
+      .answer(200, page(range(11, 20), { hasMore: true }));
+    await settle();
+    expect(net.held(`GET ${inboxPath}`)).toHaveLength(0);
+    expect(inbox.getSnapshot().items.some((shown) => shown["_tag"] === "InboxDocComment")).toBe(
+      false,
+    );
+    expect(inbox.getSnapshot().unreadCount).toBe(19);
+  });
+
+  it("reads the loaded pages again when the comments of a doc shown change, and only then", async () => {
+    const first = page(range(1, 9), { hasMore: false, unreadCount: 10 });
+    const { net, inbox, hub } = await setup({
+      ...first,
+      items: [docComment(0, 1), ...first.items],
+    });
+
+    // Another doc's comments: nothing shown is on it.
+    hub.emit({ _tag: "DocCommentsChanged", docId: uuidOf(2, 9) });
+    await settle();
+    expect(net.held(`GET ${inboxPath}`)).toHaveLength(0);
+
+    hub.emit({ _tag: "DocCommentsChanged", docId: uuidOf(1, 9) });
+    await settle();
+    net.next(`GET ${inboxPath}`).answer(200, page(range(1, 9), { unreadCount: 9 }));
+    await settle();
+    expect(net.held(`GET ${inboxPath}`)).toHaveLength(0);
+    expect(inbox.getSnapshot().items.some((shown) => shown["_tag"] === "InboxDocComment")).toBe(
+      false,
+    );
+    expect(inbox.getSnapshot().unreadCount).toBe(9);
   });
 });

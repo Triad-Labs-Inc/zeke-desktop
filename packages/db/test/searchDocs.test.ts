@@ -19,7 +19,6 @@ import {
 import { type WorkspaceRole, workspaceMembers } from "../src/schema.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
 import { searchDocsStatement } from "../src/searchDocs.ts";
-import { searchQueryExpression } from "../src/searchParts.ts";
 import { searchTextParts } from "@zeke/shared/searchQuery";
 import {
   analyzePlanDatabase,
@@ -155,6 +154,65 @@ describe("searching docs", () => {
 
           // No free text, channel or owner finds nothing.
           assert.deepStrictEqual(yield* team.idsOf(maya), []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "finds words split over the title and the body or over two blocks, but keeps a phrase whole",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam();
+          const maya = yield* team.add("Maya");
+          const titled = yield* team.write(maya, "Payments", ["An intro.", "The March rollout."]);
+          const split = yield* team.write(maya, "Plans", [
+            "Payments first.",
+            "Then March comes.",
+            "Rollout later.",
+          ]);
+
+          // Each word in the title or any block: both docs match.
+          assert.sameMembers(yield* team.idsOf(maya, { text: "payments march" }), [
+            titled.docId,
+            split.docId,
+          ]);
+          // The excerpt is still the best matching block, not the first.
+          const [titleHit] = (yield* team.hitsOf(maya, { text: "payments march" })).filter(
+            (hit) => hit.docId === titled.docId,
+          );
+          assert.strictEqual(titleHit?.excerpt, "The March rollout.");
+          // A word missing everywhere still finds nothing.
+          assert.deepStrictEqual(yield* team.idsOf(maya, { text: "payments april" }), []);
+
+          // A quoted phrase stays within one block or the title.
+          assert.deepStrictEqual(yield* team.idsOf(maya, { text: '"march rollout"' }), [
+            titled.docId,
+          ]);
+          assert.deepStrictEqual(yield* team.idsOf(maya, { text: '"march rollout" payments' }), [
+            titled.docId,
+          ]);
+          assert.deepStrictEqual(yield* team.idsOf(maya, { text: '"comes rollout"' }), []);
+
+          // Relevant order still ranks across the spread terms.
+          assert.sameMembers(
+            yield* team.idsOf(maya, { text: "payments march", sort: "relevant" }),
+            [titled.docId, split.docId],
+          );
+
+          // A term with no lexeme asks for nothing; the others still count.
+          assert.sameMembers(yield* team.idsOf(maya, { text: "payments ½" }), [
+            titled.docId,
+            split.docId,
+          ]);
+          assert.sameMembers(yield* team.idsOf(maya, { text: 'rollout "½"', sort: "relevant" }), [
+            titled.docId,
+            split.docId,
+          ]);
+          // Only such terms find nothing, as the other tabs.
+          assert.deepStrictEqual(yield* team.idsOf(maya, { text: "½" }), []);
+          assert.deepStrictEqual(yield* team.idsOf(maya, { text: '"½"' }), []);
         }),
       ),
     timeout,
@@ -401,12 +459,12 @@ describe("the Docs tab's plan", () => {
             sort: "relevant",
             limit: 20,
           };
-          const explain = (userId: string) =>
+          const explain = (userId: string, text = query.text) =>
             Effect.gen(function* () {
               const statement = searchDocsStatement(
                 yield* team.memberOf(userId),
-                query,
-                searchQueryExpression(searchTextParts(query.text)),
+                { ...query, text },
+                searchTextParts(text),
               );
               if (statement === undefined) {
                 return assert.fail("Free text always makes a statement.");
@@ -432,6 +490,10 @@ describe("the Docs tab's plan", () => {
           const graces = yield* explain(grace);
           assert.include(indexesOf(graces), "doc_blocks_search_idx");
           assert.deepStrictEqual(seqScansOf(graces, "doc_blocks"), []);
+          // Every term of several words and a phrase reads through it too.
+          const gracesMany = yield* explain(grace, 'needle here "the needle"');
+          assert.include(indexesOf(gracesMany), "doc_blocks_search_idx");
+          assert.deepStrictEqual(seqScansOf(gracesMany, "doc_blocks"), []);
 
           assert.lengthOf(yield* team.idsOf(maya, { text: "needle" }), 40);
           assert.lengthOf(yield* team.idsOf(grace, { text: "needle", limit: 50 }), 40);
