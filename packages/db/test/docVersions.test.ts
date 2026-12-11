@@ -94,36 +94,46 @@ const countVersionRows = (docId: string) =>
 
 describe("keeping doc versions", () => {
   it.live(
-    "keeps version 1, rewrites it in place within the interval, and keeps version 2 after it",
+    "keeps version 1, replaces it with a new id within the interval, and keeps version 2 after it",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
           const doc = yield* makeDoc();
           yield* doc.project([block("a", "One")], at(0), bytes(1, 2, 3));
           const [first] = yield* listDocVersions(doc.access);
-          assert.strictEqual(first?.byteLength, 3);
-          assert.deepStrictEqual(first?.createdAt, at(0));
+          if (first === undefined) {
+            throw new Error("version 1 was not kept");
+          }
+          assert.strictEqual(first.byteLength, 3);
+          assert.deepStrictEqual(first.createdAt, at(0));
 
-          // Within the interval: the same version (id and number) now holds the end state.
+          // Within the interval: version 1 now holds the end state, under a new id.
           yield* renameDoc(doc.access, { title: "Plan B" });
           yield* doc.project([block("a", "One!")], at(0.5), bytes(4, 5));
           const versions = yield* listDocVersions(doc.access);
           assert.deepStrictEqual(versionNumbersOf(versions), [1]);
-          assert.strictEqual(versions[0]?.id, first?.id);
-          assert.strictEqual(versions[0]?.title, "Plan B");
-          assert.strictEqual(versions[0]?.byteLength, 2);
-          assert.deepStrictEqual(versions[0]?.createdAt, at(0.5));
-          if (first === undefined) {
-            throw new Error("version 1 was not kept");
+          const replaced = versions[0];
+          if (replaced === undefined) {
+            throw new Error("version 1 was not replaced");
           }
-          const rewritten = yield* getDocVersion(doc.access, first.id);
-          assert.deepStrictEqual(rewritten.snapshot, bytes(4, 5));
+          assert.notStrictEqual(replaced.id, first.id);
+          assert.strictEqual(replaced.title, "Plan B");
+          assert.strictEqual(replaced.byteLength, 2);
+          assert.deepStrictEqual(replaced.createdAt, at(0.5));
+          assert.deepStrictEqual(
+            (yield* getDocVersion(doc.access, replaced.id)).snapshot,
+            bytes(4, 5),
+          );
+          // The id a client previewed never names the newer state.
+          const superseded = yield* Effect.flip(getDocVersion(doc.access, first.id));
+          assert.instanceOf(superseded, DocVersionNotFound);
 
           yield* doc.project([block("a", "One!!")], at(1.5), bytes(6, 7, 8, 9));
           const later = yield* listDocVersions(doc.access);
           assert.deepStrictEqual(versionNumbersOf(later), [2, 1]);
           assert.strictEqual(later[0]?.byteLength, 4);
-          assert.deepStrictEqual(later[1]?.createdAt, at(0.5), "version 1 stays as it was");
+          assert.strictEqual(later[1]?.id, replaced.id, "version 1 stays as it was");
+          assert.deepStrictEqual(later[1]?.createdAt, at(0.5));
           assert.strictEqual(
             at(1.5).getTime() - at(0.5).getTime(),
             docVersionMinIntervalMs,
@@ -135,7 +145,44 @@ describe("keeping doc versions", () => {
   );
 
   it.live(
-    "keeps nothing for an unchanged or shrink-blocked projection, or without usable bytes",
+    "keeps a formatting-only edit, whose blocks are unchanged, and skips a state already kept",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const doc = yield* makeDoc();
+          const plain = yield* doc.project([block("a", "Launch plan")], at(0), bytes(1, 2));
+          assert.strictEqual(plain.kind, "updated");
+          const [first] = yield* listDocVersions(doc.access);
+
+          // "plan" made bold: the same text, a different Yjs state, much later.
+          const bold = yield* doc.project([block("a", "Launch plan")], at(5), bytes(1, 2, 3));
+          assert.strictEqual(bold.kind, "unchanged");
+          const versions = yield* listDocVersions(doc.access);
+          assert.deepStrictEqual(versionNumbersOf(versions), [2, 1]);
+          assert.strictEqual(versions[1]?.id, first?.id);
+          const newest = versions[0];
+          if (newest === undefined) {
+            throw new Error("the formatting edit kept no version");
+          }
+          assert.deepStrictEqual(
+            (yield* getDocVersion(doc.access, newest.id)).snapshot,
+            bytes(1, 2, 3),
+          );
+
+          // The same state again, even an interval later: nothing is written.
+          yield* doc.project([block("a", "Launch plan")], at(10), bytes(1, 2, 3));
+          const again = yield* listDocVersions(doc.access);
+          assert.deepStrictEqual(
+            again.map((version) => [version.id, version.createdAt]),
+            versions.map((version) => [version.id, version.createdAt]),
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "keeps nothing for a shrink-blocked projection or without usable bytes",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -146,14 +193,13 @@ describe("keeping doc versions", () => {
           yield* doc.project([...many, block("x", "X")], at(5), new Uint8Array());
           assert.deepStrictEqual(yield* listDocVersions(doc.access), []);
 
-          const unchanged = yield* doc.project([...many, block("x", "X")], at(10), bytes(1));
-          assert.strictEqual(unchanged.kind, "unchanged");
           const shrunk = yield* doc.project([block("b0", "L0")], at(20), bytes(2));
           assert.strictEqual(shrunk.kind, "shrink_blocked");
           assert.deepStrictEqual(yield* listDocVersions(doc.access), []);
 
-          const updated = yield* doc.project([...many, block("y", "Y")], at(30), bytes(3));
-          assert.strictEqual(updated.kind, "updated");
+          // Unchanged blocks with a state not kept yet: the state is kept.
+          const unchanged = yield* doc.project([...many, block("x", "X")], at(30), bytes(1));
+          assert.strictEqual(unchanged.kind, "unchanged");
           assert.deepStrictEqual(versionNumbersOf(yield* listDocVersions(doc.access)), [1]);
         }),
       ),

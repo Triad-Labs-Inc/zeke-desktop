@@ -43,8 +43,9 @@ export const docFormatVersion = 1;
 
 /**
  * The shortest time between two versions the server keeps of one doc, in
- * milliseconds: a change projected sooner after the newest version updates
- * that version in place, so it keeps the end state of an editing burst.
+ * milliseconds: a change projected sooner after the newest version replaces
+ * it with a new version (a new id, the same number), so it keeps the end
+ * state of an editing burst and never changes a version's bytes under its id.
  */
 export const docVersionMinIntervalMs = 60_000;
 

@@ -383,6 +383,52 @@ describe("doc version routes", () => {
   );
 
   it.live(
+    "answers 404 for a version a newer edit replaced, instead of copying text never previewed",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const doc = yield* createDoc(team, team.linus, { title: "Launch plan" });
+          const project = (snapshot: Uint8Array, editedAt: Date) =>
+            onDatabase(
+              team.database,
+              projectDocBlocks({
+                workspaceId: team.workspaceId,
+                docId: doc.id,
+                formatVersion: 1,
+                blocks: [{ blockId: "b-1", kind: "paragraph", text: `Plan ${editedAt.getTime()}` }],
+                editedAt,
+                snapshot,
+              }),
+            );
+          yield* project(commentedState(), new Date("2030-01-01T00:00:00Z"));
+          const [previewed] = (yield* listVersions(team, team.linus, doc.id)).versions;
+          if (previewed === undefined) {
+            throw new Error("no version was kept");
+          }
+          // Another editor's change within the interval replaces version 1.
+          yield* project(commentedState(), new Date("2030-01-01T00:00:30Z"));
+          const [replaced, ...others] = (yield* listVersions(team, team.linus, doc.id)).versions;
+          assert.deepStrictEqual(others, []);
+          assert.strictEqual(replaced?.versionNumber, 1);
+          assert.notStrictEqual(replaced?.id, previewed.id);
+
+          yield* expectJson(
+            yield* readVersion(team, team.linus, doc.id, previewed.id),
+            404,
+            DocVersionNotFound,
+          );
+          yield* expectJson(
+            yield* copyVersion(team, team.linus, doc.id, previewed.id),
+            404,
+            DocVersionNotFound,
+          );
+          assert.deepStrictEqual(team.recordedDocRooms.seeds, []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "answers 400 for a version whose stored state cannot be read, and creates no doc",
     () =>
       withTeam((team) =>
