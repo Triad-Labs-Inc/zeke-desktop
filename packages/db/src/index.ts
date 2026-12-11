@@ -34,7 +34,9 @@
 // `projectDocBlocks` writes it for nobody: the doc projection queue's
 // consumer calls it with the workspace and doc ids its own doc room
 // stored and confirmed, never ids from a request, and it writes only that
-// doc's rows in that workspace, under the lock of its `docs` row.
+// doc's rows in that workspace, under the lock of its `docs` row. It also
+// keeps the doc's versions (`docVersions.ts`), which are read with a
+// `DocAccess` and never written back over the live doc.
 //
 // A conversation (`conversations.ts`) is a channel row of another kind: an
 // operation on one takes a `ChannelAccess` too, and the ones that start or
@@ -179,6 +181,13 @@ export {
   shareDoc,
   unshareDoc,
 } from "./docSharing.ts";
+export {
+  DocVersionNotFound,
+  type DocVersionDetailRow,
+  type DocVersionSummaryRow,
+  getDocVersion,
+  listDocVersions,
+} from "./docVersions.ts";
 export { postDocCard } from "./docCards.ts";
 export {
   createDocComment,

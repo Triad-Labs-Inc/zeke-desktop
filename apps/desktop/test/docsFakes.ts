@@ -97,6 +97,18 @@ export interface FakeComment {
   readonly replies: Array<Record<string, unknown>>;
 }
 
+/** A kept version of a doc on the fake server, as the routes answer it (with its state). */
+export interface FakeVersion {
+  readonly id: string;
+  readonly docId: string;
+  readonly versionNumber: number;
+  readonly title: string;
+  readonly formatVersion: number;
+  readonly createdAt: string;
+  /** The whole Yjs state, base64. */
+  readonly snapshot: string;
+}
+
 /** The update that changes nothing, as a viewer answers the room's `SyncStep1`. */
 const isEmptyUpdate = (update: Uint8Array) =>
   update.length === 2 && update[0] === 0 && update[1] === 0;
@@ -112,6 +124,10 @@ export const installDocRoutes = (server: FakeServer) => {
     comments: [] as Array<FakeComment>,
     /** The anchor each comment was made with, as the room would get it. */
     commentAnchors: new Map<string, { readonly start: string; readonly end: string } | null>(),
+    /** Kept versions, newest first, each naming its doc. */
+    versions: [] as Array<FakeVersion>,
+    /** The version each copy was made from, by the new doc's id. */
+    copiedFrom: new Map<string, string>(),
     next: 100,
     /** Adds a doc of `owner`'s in `workspaceId`; returns it. */
     addDoc(workspaceId: string, owner: TestUser, title: string): FakeDoc {
@@ -332,6 +348,34 @@ export const installDocRoutes = (server: FakeServer) => {
         comment.resolvedByUserId = resolved ? user.id : null;
         comment.resolvedByName = resolved ? user.name : null;
         return json(200, comment);
+      }
+      return new Response("Not found", { status: 404 });
+    }
+    if (action !== undefined && /^versions(?:\/|$)/.test(action)) {
+      // Only an editor may read the versions and copy one.
+      if (role !== "edit") return json(403, { _tag: "DocActionNotAllowed", message: "No." });
+      const summaryOf = ({ snapshot: _snapshot, ...version }: FakeVersion) => ({
+        _tag: "DocVersionSummary",
+        ...version,
+      });
+      if (action === "versions" && method === "GET") {
+        return json(200, {
+          _tag: "DocVersionList",
+          versions: routes.versions.filter((each) => each.docId === doc.id).map(summaryOf),
+        });
+      }
+      const [, versionId, step] = action.split("/");
+      const version = routes.versions.find(
+        (each) => each.id === versionId && each.docId === doc.id,
+      );
+      if (version === undefined) return notFound("DocVersionNotFound");
+      if (step === undefined && method === "GET") {
+        return json(200, { ...version, _tag: "DocVersionDetail" });
+      }
+      if (step === "copy" && method === "POST") {
+        const copy = routes.addDoc(workspace.id, user, `${version.title} (copy)`);
+        routes.copiedFrom.set(copy.id, version.id);
+        return json(200, docOf(copy, user.id));
       }
       return new Response("Not found", { status: 404 });
     }

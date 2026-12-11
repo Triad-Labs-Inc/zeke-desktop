@@ -99,6 +99,8 @@ export const makeDocProjection = (deps: {
             formatVersion: snapshot.formatVersion,
             blocks,
             editedAt: new Date(snapshot.updatedAt),
+            // Keeps a version of the doc when one is due.
+            snapshot: snapshot.update,
           }),
         ),
       );

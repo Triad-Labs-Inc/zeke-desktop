@@ -1,0 +1,430 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "102b51f8-9462-4213-a8ca-ede4cf9f455a",
+  "prevIds": [
+    "f63a68a0-887f-4f1b-a893-1b640ee9747b"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_versions"
+      ],
+      "writes": [
+        "s|tbl|public.doc_versions",
+        "n|tbl|public.doc_versions",
+        "e|tbl|public.doc_versions",
+        "n|rel|public.doc_versions",
+        "n|type|public.doc_versions",
+        "n|rel|public.doc_versions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_versions",
+        "doc_versions_doc_id_version_number_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_versions_doc_id_version_number_idx",
+        "n|idx|public.doc_versions_doc_id_version_number_idx",
+        "e|idx|public.doc_versions_doc_id_version_number_idx",
+        "n|rel|public.doc_versions_doc_id_version_number_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_versions",
+        "n|sch|public",
+        "n|col|public.doc_versions.doc_id",
+        "n|col|public.doc_versions.version_number"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_versions",
+        "doc_versions_workspace_id_doc_id_version_number_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_versions_workspace_id_doc_id_version_number_idx",
+        "n|idx|public.doc_versions_workspace_id_doc_id_version_number_idx",
+        "e|idx|public.doc_versions_workspace_id_doc_id_version_number_idx",
+        "n|rel|public.doc_versions_workspace_id_doc_id_version_number_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_versions",
+        "n|sch|public",
+        "n|col|public.doc_versions.workspace_id",
+        "n|col|public.doc_versions.doc_id",
+        "n|col|public.doc_versions.version_number"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_versions"
+      ],
+      "writes": [
+        "s|fk|public.doc_versions.doc_versions_workspace_id_workspaces_id_fkey",
+        "n|fk|public.doc_versions.doc_versions_workspace_id_workspaces_id_fkey",
+        "e|fk|public.doc_versions.doc_versions_workspace_id_workspaces_id_fkey",
+        "n|con|public.doc_versions.doc_versions_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_versions",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.doc_versions.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_versions"
+      ],
+      "writes": [
+        "s|fk|public.doc_versions.doc_versions_doc_fkey",
+        "n|fk|public.doc_versions.doc_versions_doc_fkey",
+        "e|fk|public.doc_versions.doc_versions_doc_fkey",
+        "n|con|public.doc_versions.doc_versions_doc_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_versions",
+        "n|sch|public",
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|col|public.doc_versions.doc_id",
+        "n|col|public.doc_versions.workspace_id",
+        "n|col|public.docs.id",
+        "n|col|public.docs.workspace_id",
+        "e|uniqueness|public.docs.id.workspace_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "doc_versions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "doc_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "version_number",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "format_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "snapshot",
+        "type": "bytea",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "byte_length",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "doc_versions_doc_id_version_number_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "doc_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "version_number",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "doc_versions_workspace_id_doc_id_version_number_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "doc_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "version_number",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "doc_versions_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "doc_versions_doc_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "doc_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "docs",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "doc_versions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "doc_versions_version_number_check",
+        "value": "\"version_number\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "doc_versions_format_version_check",
+        "value": "\"format_version\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_versions",
+        "name": "doc_versions_byte_length_check",
+        "value": "\"byte_length\" >= 0",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

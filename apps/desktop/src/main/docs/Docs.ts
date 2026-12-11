@@ -9,6 +9,8 @@ import type {
   DocRole,
   DocShareTarget,
   DocsView,
+  DocVersionDetail,
+  DocVersionList,
 } from "@zeke/shared";
 import { DocFolderNotFound, DocNotFound } from "@zeke/shared";
 import {
@@ -75,6 +77,10 @@ import {
  *   for them while it shows the doc to someone who may comment, and
  *   reads them again when `DocCommentsChanged` names the doc (or after a
  *   catch-up, when a notice may have been lost; `DocsListener`).
+ * - A doc's older versions are not kept here either: the window reads
+ *   them while its History panel is open. Opening one as a new doc adds
+ *   that new Private doc to the list; nothing here writes to the doc it
+ *   came from.
  *
  * Nothing here logs an id, a title or a name: fixed sentences, with at
  * most a failure's name.
@@ -109,6 +115,10 @@ export interface NewDocCommentReply {
 export const docsReloadDelay = Duration.millis(400);
 
 const refused = (message: string) => ({ status: "error", message }) as const;
+
+/** `answer`, with the generic failure sentence replaced by `sentence`. */
+const withFallback = <A>(answer: DocsAnswer<A>, sentence: string): DocsAnswer<A> =>
+  answer.status === "done" || answer.message !== docNotices.failed ? answer : refused(sentence);
 
 /** Runs `then` with the title as it is stored, or refuses one that cannot be. */
 const withTitle = <A>(
@@ -461,10 +471,7 @@ const makeDocs = Effect.gen(function* () {
         ask(accountId, workspaceId, "Loading a doc's comments", (token) =>
           server.listDocComments(token, workspaceId, docId),
         ),
-        (answer) =>
-          answer.status === "done" || answer.message !== docNotices.failed
-            ? answer
-            : refused(docNotices.commentsNotLoaded),
+        (answer) => withFallback(answer, docNotices.commentsNotLoaded),
       ),
     createComment: (accountId, workspaceId, docId, request) =>
       withCommentBody(request.body, (body) => {
@@ -494,6 +501,31 @@ const makeDocs = Effect.gen(function* () {
         resolved ? "Resolving a doc comment" : "Reopening a doc comment",
         (token) => server.setDocCommentResolved(token, workspaceId, docId, commentId, resolved),
       ),
+    listVersions: (accountId, workspaceId, docId) =>
+      Effect.map(
+        ask(accountId, workspaceId, "Loading a doc's versions", (token) =>
+          server.listDocVersions(token, workspaceId, docId),
+        ),
+        (answer) => withFallback(answer, docNotices.versionsNotLoaded),
+      ),
+    getVersion: (accountId, workspaceId, docId, versionId) =>
+      Effect.map(
+        ask(accountId, workspaceId, "Reading a doc version", (token) =>
+          server.getDocVersion(token, workspaceId, docId, versionId),
+        ),
+        (answer) => withFallback(answer, docNotices.versionNotLoaded),
+      ),
+    copyVersion: (accountId, workspaceId, docId, versionId) =>
+      Effect.gen(function* () {
+        const answer = yield* act(
+          accountId,
+          workspaceId,
+          "Opening a doc version as a new doc",
+          (token) => server.copyDocVersion(token, workspaceId, docId, versionId),
+          withDoc,
+        );
+        return withFallback(answer, docNotices.versionCopyFailed);
+      }),
   });
 });
 
@@ -619,6 +651,26 @@ export class Docs extends Context.Service<
       commentId: string,
       resolved: boolean,
     ): Effect.Effect<DocsAnswer<DocComment>>;
+    /** The doc's older versions, newest first; editors only (`edit` role). */
+    listVersions(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+    ): Effect.Effect<DocsAnswer<DocVersionList>>;
+    /** One older version with its Yjs state, to show read-only. */
+    getVersion(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      versionId: string,
+    ): Effect.Effect<DocsAnswer<DocVersionDetail>>;
+    /** Opens the version as a new Private doc of the person's own; it joins the list. */
+    copyVersion(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      versionId: string,
+    ): Effect.Effect<DocsAnswer<Doc>>;
   }
 >()("@zeke/desktop/Docs") {
   static readonly layer = Layer.effect(Docs, makeDocs);

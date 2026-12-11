@@ -238,8 +238,9 @@ describe("A doc the person may only view", () => {
     );
     expect(within(page).queryByRole("textbox", { name: "Title" })).toBeNull();
     expect(within(page).getByRole("heading", { level: 1, name: "Pricing" })).toBeTruthy();
-    expect(within(page).queryByRole("button", { name: "Doc options" })).toBeNull();
     expect(body.getAttribute("contenteditable")).toBe("false");
+    // A viewer has no ⋯ at all: nothing to rename, move or delete, and no Version history.
+    expect(within(page).queryByRole("button", { name: "Doc options" })).toBeNull();
 
     await user.click(body);
     await user.keyboard("No edits");
@@ -258,6 +259,8 @@ describe("A doc the person may only view", () => {
     render(<App />);
     const { page } = await openDoc(user, "Pricing");
     expect(within(page).getByText("You can comment")).toBeTruthy();
+    // No Version history either, so no ⋯ for a doc they can't rename, move or delete.
+    expect(within(page).queryByRole("button", { name: "Doc options" })).toBeNull();
   });
 });
 

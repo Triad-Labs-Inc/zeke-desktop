@@ -10,6 +10,7 @@ import {
   createCollaborativeDocExtensions,
   docYjsFragmentName,
   readProseMirrorDocFromYDoc,
+  stripCommentMarksFromYjsUpdate,
 } from "../src/index.ts";
 
 const editors: Editor[] = [];
@@ -329,5 +330,117 @@ describe("applyCommentMarkToYDoc", () => {
 
     expect(updates).toEqual([]);
     expect(Y.encodeStateVector(room)).toEqual(stateBefore);
+  });
+});
+
+/** A doc with `html` typed in an editor and comments `c-1` (1..7) and `c-2` (4..10) marked by the room. */
+const commentedDoc = (html: string) => {
+  const ydoc = new Y.Doc();
+  const editor = mountEditor(ydoc);
+  editor.commands.setContent(html);
+  const room = roomCopyOf(ydoc);
+  for (const [commentId, from, to] of [
+    ["c-1", 1, 7],
+    ["c-2", 4, 10],
+  ] as const) {
+    const update = applyCommentMarkToYDoc(room, anchorOf(editor, from, to), commentId);
+    expect(update).not.toBeNull();
+    applyFromRoom(ydoc, update ?? new Uint8Array());
+  }
+  return { ydoc, editor, room };
+};
+
+describe("stripCommentMarksFromYjsUpdate", () => {
+  it("takes off single and overlapping comments and keeps bold, links, code and block ids", () => {
+    const { editor, room } = commentedDoc(
+      '<p>abcdefghij <strong>bold</strong> <a href="https://example.com">link</a></p><pre><code>let x = 1</code></pre><p>Run <code>pnpm</code></p>',
+    );
+    expect(editor.getHTML()).toContain("data-comment-id");
+    const idsBefore = blockIdsOf(editor);
+
+    const stripped = stripCommentMarksFromYjsUpdate(Y.encodeStateAsUpdate(room));
+    const copy = new Y.Doc();
+    Y.applyUpdate(copy, stripped);
+    const copyEditor = mountEditor(copy);
+
+    const html = copyEditor.getHTML();
+    expect(html).not.toContain("data-comment-id");
+    expect(copyEditor.view.dom.querySelectorAll("[data-comment-id]")).toHaveLength(0);
+    expect(html).toContain("<strong>bold</strong>");
+    expect(html).toMatch(/<a [^>]*href="https:\/\/example.com"[^>]*>link<\/a>/);
+    expect(html).toContain("<code>pnpm</code>");
+    expect(copyEditor.getJSON().content?.map((node) => node.type)).toEqual([
+      "paragraph",
+      "codeBlock",
+      "paragraph",
+    ]);
+    expect(blockIdsOf(copyEditor)).toEqual(idsBefore);
+    expect(commentRuns(copyEditor).every((run) => run.commentIds.length === 0)).toBe(true);
+    const read = readProseMirrorDocFromYDoc(copy);
+    expect(() => read.check()).not.toThrow();
+    expect(read.textContent).toBe(readProseMirrorDocFromYDoc(room).textContent);
+  });
+
+  it("leaves the source update untouched", () => {
+    const { room } = commentedDoc("<p>abcdefghij</p>");
+    const source = Y.encodeStateAsUpdate(room);
+    const sourceCopy = source.slice();
+    stripCommentMarksFromYjsUpdate(source);
+    expect(source).toEqual(sourceCopy);
+  });
+
+  it("keeps content the schema does not know exactly as it was", () => {
+    const ydoc = new Y.Doc();
+    const fragment = ydoc.getXmlFragment(docYjsFragmentName);
+    const paragraph = new Y.XmlElement("paragraph");
+    const text = new Y.XmlText();
+    const mystery = new Y.XmlElement("mysteryWidget");
+    const mysteryText = new Y.XmlText();
+    ydoc.transact(() => {
+      fragment.insert(0, [paragraph, mystery]);
+      paragraph.setAttribute("blockId", "b-1");
+      paragraph.insert(0, [text]);
+      text.insert(0, "Known text");
+      mystery.setAttribute("payload", "keep me");
+      mystery.insert(0, [mysteryText]);
+      mysteryText.insert(0, "Unknown inside", { mysteryMark: { level: 3 } });
+    });
+    applyCommentMarkToYDoc(ydoc, { start: encode(text, 0), end: encode(text, 5) }, "c-1");
+    text.format(6, 4, { bold: true });
+
+    const copy = new Y.Doc();
+    Y.applyUpdate(copy, stripCommentMarksFromYjsUpdate(Y.encodeStateAsUpdate(ydoc)));
+    const copyFragment = copy.getXmlFragment(docYjsFragmentName);
+    const copyParagraph = copyFragment.get(0);
+    const copyMystery = copyFragment.get(1);
+    if (!(copyParagraph instanceof Y.XmlElement) || !(copyMystery instanceof Y.XmlElement)) {
+      throw new Error("The copy lost its elements.");
+    }
+    const copyText = copyParagraph.get(0);
+    const copyMysteryText = copyMystery.get(0);
+    if (!(copyText instanceof Y.XmlText) || !(copyMysteryText instanceof Y.XmlText)) {
+      throw new Error("The copy lost its text.");
+    }
+
+    expect(copyFragment.length).toBe(2);
+    expect(copyParagraph.getAttribute("blockId")).toBe("b-1");
+    expect(copyText.toDelta()).toEqual([
+      { insert: "Known " },
+      { insert: "text", attributes: { bold: true } },
+    ]);
+    expect(copyMystery.nodeName).toBe("mysteryWidget");
+    expect(copyMystery.getAttribute("payload")).toBe("keep me");
+    expect(copyMysteryText.toDelta()).toEqual([
+      { insert: "Unknown inside", attributes: { mysteryMark: { level: 3 } } },
+    ]);
+  });
+
+  it("answers a doc with no comments unchanged in content", () => {
+    const ydoc = new Y.Doc();
+    const editor = mountEditor(ydoc);
+    editor.commands.setContent("<p>Plain <em>text</em></p>");
+    const copy = new Y.Doc();
+    Y.applyUpdate(copy, stripCommentMarksFromYjsUpdate(Y.encodeStateAsUpdate(ydoc)));
+    expect(mountEditor(copy).getHTML()).toBe(editor.getHTML());
   });
 });

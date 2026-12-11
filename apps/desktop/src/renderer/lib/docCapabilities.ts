@@ -21,6 +21,12 @@ export interface DocCapabilities {
   readonly canComment: boolean;
   /** Whether the title may change: `edit`, a format this app knows, the doc not ended. */
   readonly titleEditable: boolean;
+  /**
+   * Whether the person may see the doc's older versions: `edit` only, the
+   * doc not ended. An older version can hold text removed before the doc
+   * was shared, which a viewer or commenter must not see.
+   */
+  readonly canSeeHistory: boolean;
   /** Who may only read or comment says so in the bar; `null` for an editor. */
   readonly roleChip: "view" | "comment" | null;
   /** The doc is gone for the person with nothing to rescue: the page shows only that. */
@@ -65,6 +71,7 @@ export function docCapabilitiesOf(
     canComment:
       gone === null && !ended && role !== undefined && role !== null && canCommentWithDocRole(role),
     titleEditable: !ended && !unsupported && role === "edit",
+    canSeeHistory: !ended && role === "edit",
     roleChip: unsupported ? "view" : role === "view" || role === "comment" ? role : null,
     gone,
   };

@@ -29,6 +29,11 @@ import {
   ResolveDocCommentRequest,
   ShareDocRequest,
   UnshareDocRequest,
+  DocVersionDetail,
+  DocVersionList,
+  docVersionCopyPath,
+  docVersionPath,
+  docVersionsPath,
   workspaceDocFoldersPath,
   workspaceDocsPath,
 } from "@zeke/shared";
@@ -38,6 +43,7 @@ import {
   noSuchDoc,
   noSuchDocComment,
   noSuchDocFolder,
+  noSuchDocVersion,
   noSuchWorkspace,
 } from "../serverRefusals.ts";
 import {
@@ -69,11 +75,15 @@ const decodeDocCommentReply = Schema.decodeUnknownEffect(DocCommentReply);
 const encodeCreateComment = Schema.encodeEffect(CreateDocCommentRequest);
 const encodeCreateReply = Schema.encodeEffect(CreateDocCommentReplyRequest);
 const encodeResolveComment = Schema.encodeEffect(ResolveDocCommentRequest);
+const decodeDocVersionList = Schema.decodeUnknownEffect(DocVersionList);
+const decodeDocVersionDetail = Schema.decodeUnknownEffect(DocVersionDetail);
 
 /** What a doc route can refuse with, besides a role on the workspace and a bad request. */
 const docRefusals = [noSuchWorkspace, noSuchDoc, docNotAllowed];
 /** What a route of one comment can refuse with, likewise. */
 const commentRefusals = [...docRefusals, noSuchDocComment];
+/** What a route of one kept version can refuse with, likewise. */
+const versionRefusals = [...docRefusals, noSuchDocVersion];
 /** What a folder route can refuse with, likewise. */
 const folderRefusals = [noSuchWorkspace, noSuchDocFolder];
 
@@ -192,6 +202,26 @@ export interface DocsApi {
     commentId: string,
     resolved: boolean,
   ): Effect.Effect<DocComment, DocsCallFailure>;
+  /** The doc's kept versions, newest first, without their state. */
+  listDocVersions(
+    token: string,
+    workspaceId: string,
+    docId: string,
+  ): Effect.Effect<DocVersionList, DocsCallFailure>;
+  /** One kept version with its Yjs state in base64. */
+  getDocVersion(
+    token: string,
+    workspaceId: string,
+    docId: string,
+    versionId: string,
+  ): Effect.Effect<DocVersionDetail, DocsCallFailure>;
+  /** Opens the version as a brand-new Private doc of the person's own; answers that doc. */
+  copyDocVersion(
+    token: string,
+    workspaceId: string,
+    docId: string,
+    versionId: string,
+  ): Effect.Effect<Doc, DocsCallFailure>;
 }
 
 export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsApi => ({
@@ -361,4 +391,28 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
         decodeDocComment,
       );
     }),
+
+  listDocVersions: (token, workspaceId, docId) =>
+    sendReadingRefusals(
+      docVersionsPath(workspaceId, docId),
+      { method: "GET", headers: bearer(token) },
+      docRefusals,
+      decodeDocVersionList,
+    ),
+
+  getDocVersion: (token, workspaceId, docId, versionId) =>
+    sendReadingRefusals(
+      docVersionPath(workspaceId, docId, versionId),
+      { method: "GET", headers: bearer(token) },
+      versionRefusals,
+      decodeDocVersionDetail,
+    ),
+
+  copyDocVersion: (token, workspaceId, docId, versionId) =>
+    sendReadingRefusals(
+      docVersionCopyPath(workspaceId, docId, versionId),
+      jsonRequest("POST", "{}", bearer(token)),
+      versionRefusals,
+      decodeDoc,
+    ),
 });

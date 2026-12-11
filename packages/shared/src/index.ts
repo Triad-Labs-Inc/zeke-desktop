@@ -102,6 +102,16 @@ export {
   ResolveDocCommentRequest,
 } from "./DocComments.ts";
 export {
+  DocVersionDetail,
+  DocVersionId,
+  DocVersionList,
+  DocVersionNotFound,
+  DocVersionSummary,
+  docVersionCopyPath,
+  docVersionPath,
+  docVersionsPath,
+} from "./DocVersions.ts";
+export {
   conversationCompanyOf,
   conversationTitle,
   conversationTitleOf,

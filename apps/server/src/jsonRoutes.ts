@@ -71,6 +71,7 @@ import {
   DocActionNotAllowed,
   DocCommentNotFound,
   DocFolderNotFound,
+  DocVersionNotFound,
   DocNotFound,
 } from "@zeke/shared";
 import { ByteSize, Effect, Schema } from "effect";
@@ -296,6 +297,7 @@ const routeFailures = [
   routeFailure(DocFolderNotFound, refusalStatuses.DocFolderNotFound),
   routeFailure(DocActionNotAllowed, refusalStatuses.DocActionNotAllowed),
   routeFailure(DocCommentNotFound, refusalStatuses.DocCommentNotFound),
+  routeFailure(DocVersionNotFound, refusalStatuses.DocVersionNotFound),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

@@ -11,6 +11,7 @@ import type {
   DocCommentNotFound,
   DocFolderNotFound,
   DocNotFound,
+  DocVersionNotFound,
   DownloadingTooFast,
   EmailInvitesDisabled,
   EmailInviteSendFailed,
@@ -381,6 +382,7 @@ export type DocsCallFailure =
   | DocFolderNotFound
   | DocActionNotAllowed
   | DocCommentNotFound
+  | DocVersionNotFound
   | RequestNotEncoded;
 
 /** Every way previewing an invite code can fail. It needs no sign-in. */

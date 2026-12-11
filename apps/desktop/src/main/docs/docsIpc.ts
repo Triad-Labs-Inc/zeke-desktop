@@ -11,6 +11,8 @@ import {
   DocShareTarget,
   DocsView,
   type DocsViewEncoded,
+  DocVersionDetail,
+  DocVersionList,
   WorkspaceId,
 } from "@zeke/shared";
 import { isDocCursorPosition } from "@zeke/shared/docSyncProtocol";
@@ -25,6 +27,8 @@ import type {
   DocOpenAnswer,
   DocsAnswer,
   DocShareSlackPerson,
+  DocVersionDetailEncoded,
+  DocVersionListEncoded,
 } from "../../docsIpc.ts";
 import { IpcChannel } from "../../ipc.ts";
 import { Docs } from "./Docs.ts";
@@ -47,6 +51,8 @@ const encodeDetails = Schema.encodeSync(DocDetails);
 const encodeComment = Schema.encodeSync(DocComment);
 const encodeCommentList = Schema.encodeSync(DocCommentList);
 const encodeCommentReply = Schema.encodeSync(DocCommentReply);
+const encodeVersionList = Schema.encodeSync(DocVersionList);
+const encodeVersionDetail = Schema.encodeSync(DocVersionDetail);
 
 const Uuid = Schema.String.check(Schema.isUUID());
 const Workspace = { accountId: AccountId, workspaceId: WorkspaceId };
@@ -113,6 +119,9 @@ const decodeNewReply = Schema.decodeUnknownOption(
 const decodeResolve = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, docId: Uuid, commentId: Uuid, resolved: Schema.Boolean }),
 );
+const decodeVersionCall = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, docId: Uuid, versionId: Uuid }),
+);
 const decodeSession = Schema.decodeUnknownOption(Schema.Struct({ sessionId: Uuid }));
 /** One edit of the window: raw Yjs bytes, structured-cloned as a `Uint8Array`. */
 const decodeDocUpdate = Schema.decodeUnknownOption(
@@ -151,6 +160,9 @@ interface DocsIpcAnswers {
   readonly [IpcChannel.createDocComment]: DocsAnswer<DocCommentEncoded>;
   readonly [IpcChannel.replyToDocComment]: DocsAnswer<DocCommentReplyEncoded>;
   readonly [IpcChannel.setDocCommentResolved]: DocsAnswer<DocCommentEncoded>;
+  readonly [IpcChannel.listDocVersions]: DocsAnswer<DocVersionListEncoded>;
+  readonly [IpcChannel.getDocVersion]: DocsAnswer<DocVersionDetailEncoded>;
+  readonly [IpcChannel.copyDocVersion]: DocsAnswer<DocEncoded>;
   /** Sent without an answer (`ipcMain.on`). */
   readonly [IpcChannel.sendDocUpdate]: void;
   /** Sent without an answer (`ipcMain.on`). */
@@ -347,6 +359,33 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
           docs
             .setCommentResolved(accountId, workspaceId, docId, commentId, resolved)
             .pipe(Effect.map(encoded(encodeComment))),
+      ),
+    [IpcChannel.listDocVersions]: (input) =>
+      onValid(
+        decodeDocCall(input),
+        "a doc's versions to read",
+        ({ accountId, workspaceId, docId }) =>
+          docs
+            .listVersions(accountId, workspaceId, docId)
+            .pipe(Effect.map(encoded(encodeVersionList))),
+      ),
+    [IpcChannel.getDocVersion]: (input) =>
+      onValid(
+        decodeVersionCall(input),
+        "a doc version to read",
+        ({ accountId, workspaceId, docId, versionId }) =>
+          docs
+            .getVersion(accountId, workspaceId, docId, versionId)
+            .pipe(Effect.map(encoded(encodeVersionDetail))),
+      ),
+    [IpcChannel.copyDocVersion]: (input) =>
+      onValid(
+        decodeVersionCall(input),
+        "a doc version to open as a new doc",
+        ({ accountId, workspaceId, docId, versionId }) =>
+          docs
+            .copyVersion(accountId, workspaceId, docId, versionId)
+            .pipe(Effect.map(encoded(encodeDoc))),
       ),
     // Queued at once; `DocSync` checks the bytes' size and content.
     [IpcChannel.sendDocUpdate]: (input) => {

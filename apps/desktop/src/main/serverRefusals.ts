@@ -10,6 +10,7 @@ import {
   DocCommentNotFound,
   DocFolderNotFound,
   DocNotFound,
+  DocVersionNotFound,
   SlackEmojiScopeMissing,
   SlackEmojiTryLater,
   DownloadingTooFast,
@@ -211,6 +212,8 @@ export const noSuchDoc = new DocNotFound({ message: "No such doc." });
 export const noSuchDocFolder = new DocFolderNotFound({ message: "No such folder." });
 /** The comment routes' one answer for a comment that is not on the doc (`DocCommentNotFound`). */
 export const noSuchDocComment = new DocCommentNotFound({ message: "No such comment." });
+/** The version routes' one answer for a version that is not on the doc (`DocVersionNotFound`). */
+export const noSuchDocVersion = new DocVersionNotFound({ message: "No such version." });
 /** The person sees the doc, but their role does not allow this (`DocActionNotAllowed`). */
 export const docNotAllowed = new DocActionNotAllowed({ message: "Not allowed on this doc." });
 /** Only reading a workspace's picture answers it: the workspace has none now. */

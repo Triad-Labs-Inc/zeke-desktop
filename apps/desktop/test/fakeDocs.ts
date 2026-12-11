@@ -10,7 +10,9 @@ import type {
   DocSessionEvent,
   DocSessionState,
   DocShareSlackPerson,
+  DocsAnswer,
   DocsZekeApi,
+  DocVersionDetailEncoded,
 } from "../src/docsIpc.ts";
 
 /**
@@ -24,7 +26,11 @@ import type {
  * `pushDocSessionEvent` reaches its listeners as main would. Comments
  * live in `comments` (each names its doc): the comment calls read and
  * change them as the server would (a viewer is refused), and
- * `pushDocCommentsChanged` tells the window as main would.
+ * `pushDocCommentsChanged` tells the window as main would. Kept versions
+ * live in `versions` (each names its doc, newest first): the calls answer
+ * whoever asks (the window offers History to editors only), and copying
+ * one adds a new Private doc of the person's own to the list. `holdVersionReads` keeps each read out
+ * until the test releases it, and `failVersions` makes a call refuse.
  */
 
 export type DocsCall = Exclude<
@@ -52,6 +58,17 @@ export interface FakeDocsOptions {
   readonly shareSlackPeople?: ReadonlyArray<DocShareSlackPerson>;
   /** The comments on the server at the start, each naming its doc. */
   readonly comments?: ReadonlyArray<DocCommentEncoded>;
+  /** The kept versions on the server, each naming its doc, newest first. */
+  readonly versions?: ReadonlyArray<DocVersionDetailEncoded>;
+}
+
+/** The version calls a test can make refuse with a sentence. */
+export type VersionCall = "list" | "read" | "copy";
+
+/** A version read the test holds: answer it when the test says. */
+export interface HeldVersionRead {
+  readonly versionId: string;
+  readonly release: () => void;
 }
 
 export const emptyDocs: DocsViewEncoded = { _tag: "DocsView", workspace: null };
@@ -117,6 +134,25 @@ export const fakeComment = (
   ...extra,
 });
 
+/** A kept version of `docId` with `snapshot`, its whole Yjs state in base64. */
+export const fakeVersion = (
+  id: string,
+  docId: string,
+  versionNumber: number,
+  snapshot: string,
+  extra: Partial<DocVersionDetailEncoded> = {},
+): DocVersionDetailEncoded => ({
+  _tag: "DocVersionDetail",
+  id,
+  docId,
+  versionNumber,
+  title: "",
+  formatVersion: 1,
+  createdAt: at,
+  snapshot,
+  ...extra,
+});
+
 /** The docs view of one workspace. */
 export const docsView = (
   accountId: string,
@@ -154,6 +190,10 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
   const commentListeners = new Set<(event: DocCommentsChangedEvent) => void>();
   let comments: ReadonlyArray<DocCommentEncoded> = options.comments ?? [];
   let commentsMade = 0;
+  const versions: ReadonlyArray<DocVersionDetailEncoded> = options.versions ?? [];
+  const failingVersionCalls = new Map<VersionCall, string>();
+  let holdingVersionReads = false;
+  const heldVersionReads: Array<HeldVersionRead> = [];
   let created = 0;
   let sessions = 0;
   const refused = { status: "error", message: "Not in this test." } as const;
@@ -394,6 +434,51 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       }));
       return Promise.resolve(changed === undefined ? refused : { status: "done", value: changed });
     },
+    listDocVersions: (...args) => {
+      record("listDocVersions", args);
+      const failure = failingVersionCalls.get("list");
+      if (failure !== undefined) return Promise.resolve({ status: "error", message: failure });
+      return Promise.resolve({
+        status: "done",
+        value: {
+          _tag: "DocVersionList",
+          versions: versions
+            .filter((version) => version.docId === args[2])
+            .map(({ snapshot: _snapshot, ...version }) => ({
+              ...version,
+              _tag: "DocVersionSummary",
+            })),
+        },
+      });
+    },
+    getDocVersion: (...args) => {
+      record("getDocVersion", args);
+      const [, , docId, versionId] = args;
+      const answer = (): DocsAnswer<DocVersionDetailEncoded> => {
+        const failure = failingVersionCalls.get("read");
+        if (failure !== undefined) return { status: "error", message: failure };
+        const version = versions.find((each) => each.id === versionId && each.docId === docId);
+        return version === undefined
+          ? { status: "error", message: "This version is not available any more." }
+          : { status: "done", value: version };
+      };
+      if (!holdingVersionReads) return Promise.resolve(answer());
+      return new Promise((resolve) => {
+        heldVersionReads.push({ versionId, release: () => resolve(answer()) });
+      });
+    },
+    copyDocVersion: (...args) => {
+      record("copyDocVersion", args);
+      const [, , docId, versionId] = args;
+      const failure = failingVersionCalls.get("copy");
+      if (failure !== undefined) return Promise.resolve({ status: "error", message: failure });
+      const version = versions.find((each) => each.id === versionId && each.docId === docId);
+      if (version === undefined) return Promise.resolve(refused);
+      created += 1;
+      const doc = fakeDoc(`d-version-copy-${created}`, `${version.title} (copy)`);
+      change((docs) => ({ docs: [doc, ...docs] }));
+      return Promise.resolve({ status: "done", value: doc });
+    },
     onDocCommentsChanged: (listener) => {
       commentListeners.add(listener);
       return () => {
@@ -427,9 +512,21 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       listener(event);
     }
   };
+  /** Makes `call` refuse with `message` from now on, or answer again (`null`). */
+  const failVersions = (call: VersionCall, message: string | null) => {
+    if (message === null) failingVersionCalls.delete(call);
+    else failingVersionCalls.set(call, message);
+  };
+  /** Holds each version read from now on until the test releases it (`heldVersionReads`). */
+  const holdVersionReads = () => {
+    holdingVersionReads = true;
+  };
   return {
     api,
     docCalls,
+    failVersions,
+    holdVersionReads,
+    heldVersionReads,
     setComments,
     pushDocCommentsChanged,
     docUpdates,

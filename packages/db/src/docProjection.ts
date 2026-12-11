@@ -1,5 +1,11 @@
-import type { DocBlockKind, DocChangeKind } from "@zeke/shared/docRules";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import {
+  type DocBlockKind,
+  type DocChangeKind,
+  docMaxVersionsPerDoc,
+  docVersionMinIntervalMs,
+} from "@zeke/shared/docRules";
+import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
+import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
@@ -9,7 +15,7 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import type { DocAccess } from "./docs.ts";
-import { docBlocks, docChangeMaxBlockIds, docChanges, docs } from "./schema.ts";
+import { docBlocks, docChangeMaxBlockIds, docChanges, docs, docVersions } from "./schema.ts";
 import { uuidShape } from "./workspaces.ts";
 
 /**
@@ -197,6 +203,14 @@ const insertChunk = 1000;
  *
  * With `unchanged` and `updated`, `docs.edited_at` moves to `editedAt`
  * when later: an edit that leaves the text as it was is still an edit.
+ *
+ * With `updated` and a `snapshot` (the room's whole Yjs state the blocks
+ * were read from, 1 to `docMaxEncodedBytes` bytes), it also keeps a
+ * version of the doc (`doc_versions`) when the doc has none yet or its
+ * latest is at least `versionMinIntervalMs` older than `editedAt`, and
+ * deletes the oldest past `maxVersions`. Sooner than that, it rewrites
+ * the latest version in place (same id and number) with this state and
+ * time, so the end of every editing burst is kept.
  */
 export const projectDocBlocks = (input: {
   readonly workspaceId: string;
@@ -204,6 +218,11 @@ export const projectDocBlocks = (input: {
   readonly formatVersion: number;
   readonly blocks: ReadonlyArray<DocBlockInput>;
   readonly editedAt: Date;
+  readonly snapshot?: Uint8Array | undefined;
+  /** Defaults to `docVersionMinIntervalMs`. */
+  readonly versionMinIntervalMs?: number | undefined;
+  /** Defaults to `docMaxVersionsPerDoc`; a test lowers it. */
+  readonly maxVersions?: number | undefined;
 }): Effect.Effect<DocProjectionResult, DatabaseError, Database> =>
   Effect.gen(function* () {
     if (!uuidShape.test(input.workspaceId) || !uuidShape.test(input.docId)) {
@@ -218,7 +237,7 @@ export const projectDocBlocks = (input: {
           eq(docBlocks.docId, input.docId),
         );
         const [doc] = yield* tx
-          .select({ formatVersion: docs.formatVersion, editedAt: docs.editedAt })
+          .select({ formatVersion: docs.formatVersion, editedAt: docs.editedAt, title: docs.title })
           .from(docs)
           .where(and(eq(docs.workspaceId, input.workspaceId), eq(docs.id, input.docId)))
           .for("update")
@@ -339,6 +358,71 @@ export const projectDocBlocks = (input: {
           .pipe(Effect.mapError(toDatabaseError));
         if (later) {
           yield* moveEditedAt;
+        }
+        const snapshot = input.snapshot;
+        if (
+          snapshot !== undefined &&
+          snapshot.byteLength > 0 &&
+          snapshot.byteLength <= docMaxEncodedBytes
+        ) {
+          const versionScope = and(
+            eq(docVersions.workspaceId, input.workspaceId),
+            eq(docVersions.docId, input.docId),
+          );
+          const [latest] = yield* tx
+            .select({
+              id: docVersions.id,
+              versionNumber: docVersions.versionNumber,
+              createdAt: docVersions.createdAt,
+            })
+            .from(docVersions)
+            .where(versionScope)
+            .orderBy(desc(docVersions.versionNumber))
+            .limit(1)
+            .pipe(Effect.mapError(toDatabaseError));
+          const minIntervalMs = input.versionMinIntervalMs ?? docVersionMinIntervalMs;
+          if (
+            latest === undefined ||
+            input.editedAt.getTime() - latest.createdAt.getTime() >= minIntervalMs
+          ) {
+            const versionNumber = (latest?.versionNumber ?? 0) + 1;
+            yield* tx
+              .insert(docVersions)
+              .values({
+                workspaceId: input.workspaceId,
+                docId: input.docId,
+                versionNumber,
+                title: doc.title,
+                formatVersion: input.formatVersion,
+                snapshot,
+                byteLength: snapshot.byteLength,
+                createdAt: input.editedAt,
+              })
+              .pipe(Effect.mapError(toDatabaseError));
+            const maxVersions = input.maxVersions ?? docMaxVersionsPerDoc;
+            // Numbers count up by one and only the oldest are ever deleted,
+            // so the newest `maxVersions` are the numbers above this.
+            if (versionNumber > maxVersions) {
+              yield* tx
+                .delete(docVersions)
+                .where(
+                  and(versionScope, lte(docVersions.versionNumber, versionNumber - maxVersions)),
+                )
+                .pipe(Effect.mapError(toDatabaseError));
+            }
+          } else {
+            yield* tx
+              .update(docVersions)
+              .set({
+                title: doc.title,
+                formatVersion: input.formatVersion,
+                snapshot,
+                byteLength: snapshot.byteLength,
+                createdAt: input.editedAt,
+              })
+              .where(and(versionScope, eq(docVersions.id, latest.id)))
+              .pipe(Effect.mapError(toDatabaseError));
+          }
         }
         return {
           kind: "updated",

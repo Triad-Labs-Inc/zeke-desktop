@@ -30,6 +30,7 @@ export const docRoomsFromNamespace = (
       accessChanged: (docId, changes) =>
         rooms.getByName(docId).accessChanged(changes).pipe(inWorker),
       addCommentMark: (input) => rooms.getByName(input.docId).addCommentMark(input).pipe(inWorker),
+      seedSnapshot: (input) => rooms.getByName(input.docId).seedSnapshot(input).pipe(inWorker),
       docDeleted: (docId) => rooms.getByName(docId).docDeleted().pipe(inWorker),
       readSnapshot: (docId) => rooms.getByName(docId).readSnapshot().pipe(inWorker),
       inBackground: (effect) => Cloudflare.waitUntil(effect).pipe(inWorker),

@@ -4655,6 +4655,52 @@ export const docChanges = pgTable(
 );
 
 /**
+ * The versions kept of a doc (`docVersions.ts`): its whole Yjs state
+ * (`Y.encodeStateAsUpdate`) as a projection read it, at most one per
+ * `docVersionMinIntervalMs` and at most `docMaxVersionsPerDoc` per doc,
+ * written by `projectDocBlocks` under the lock of the doc's `docs` row.
+ * `version_number` counts up from 1 per doc and is never reused; the
+ * oldest rows are deleted past the cap. A version is only read, or copied
+ * into a new doc: it never replaces the live doc.
+ *
+ * The foreign key to `docs` ties a version to its doc's workspace, and
+ * deleting the doc deletes its versions.
+ */
+export const docVersions = pgTable(
+  "doc_versions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    docId: uuid("doc_id").notNull(),
+    versionNumber: integer("version_number").notNull(),
+    title: text("title").notNull(),
+    formatVersion: integer("format_version").notNull(),
+    snapshot: bytes("snapshot").notNull(),
+    byteLength: integer("byte_length").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: "doc_versions_doc_fkey",
+      columns: [table.docId, table.workspaceId],
+      foreignColumns: [docs.id, docs.workspaceId],
+    }).onDelete("cascade"),
+    uniqueIndex("doc_versions_doc_id_version_number_idx").on(table.docId, table.versionNumber),
+    // One doc's versions in order, scoped by its workspace (`listDocVersions`).
+    index("doc_versions_workspace_id_doc_id_version_number_idx").on(
+      table.workspaceId,
+      table.docId,
+      table.versionNumber,
+    ),
+    check("doc_versions_version_number_check", sql`${table.versionNumber} >= 1`),
+    check("doc_versions_format_version_check", sql`${table.formatVersion} >= 1`),
+    check("doc_versions_byte_length_check", sql`${table.byteLength} >= 0`),
+  ],
+);
+
+/**
  * A comment on a doc (`docComments.ts`). Its text, author, mentions and
  * replies live here only: the doc's Yjs copy holds just a `comment` mark
  * with the comment's id, which the doc's room adds (`@zeke/doc-format`).

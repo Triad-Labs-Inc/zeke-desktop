@@ -637,6 +637,12 @@ const api: ZekeApi = {
       commentId,
       resolved,
     }),
+  listDocVersions: (accountId, workspaceId, docId) =>
+    ipcRenderer.invoke(IpcChannel.listDocVersions, { accountId, workspaceId, docId }),
+  getDocVersion: (accountId, workspaceId, docId, versionId) =>
+    ipcRenderer.invoke(IpcChannel.getDocVersion, { accountId, workspaceId, docId, versionId }),
+  copyDocVersion: (accountId, workspaceId, docId, versionId) =>
+    ipcRenderer.invoke(IpcChannel.copyDocVersion, { accountId, workspaceId, docId, versionId }),
   onDocCommentsChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, event: DocCommentsChangedEvent) => listener(event);
     ipcRenderer.on(IpcChannel.docCommentsChanged, handler);
