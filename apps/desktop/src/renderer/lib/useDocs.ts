@@ -143,8 +143,11 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
   if (state.key !== key) {
     setState((previous) => ({ ...previous, key, notice: null, titleFocus: null }));
   }
-  const setNotice = (notice: string | null) =>
-    setState((previous) => (previous.notice === notice ? previous : { ...previous, notice }));
+  /** The notice of workspace `about`: dropped once another workspace is on screen. */
+  const setNotice = (about: string, notice: string | null) =>
+    setState((previous) =>
+      previous.key !== about || previous.notice === notice ? previous : { ...previous, notice },
+    );
   const openIn = (workspaceKey: string, docId: string | null) =>
     setState((previous) =>
       (previous.open[workspaceKey] ?? null) === docId
@@ -163,7 +166,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     if (entry === undefined || key === null) {
       return { ok: false, error: noAnswer };
     }
-    setNotice(null);
+    setNotice(key, null);
     let error = noAnswer;
     try {
       const answer = await call(entry.accountId, entry.workspace.id);
@@ -175,7 +178,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
       console.error("A docs call failed", cause);
     }
     if (!inDialog) {
-      setNotice(error);
+      setNotice(key, error);
     }
     return { ok: false, error };
   };

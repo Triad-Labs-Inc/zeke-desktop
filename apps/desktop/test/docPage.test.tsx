@@ -406,6 +406,33 @@ describe("A doc lost with edits not saved", () => {
     expect(zeke.docCalls.filter((call) => call.name === "openDoc")).toHaveLength(2);
   });
 
+  it("opens again by itself, to sync its unsent edits, when access comes back", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(),
+      docs: engineDocs([boardNotes]),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const { page } = await openDoc(user, "Board notes");
+    act(() => zeke.pushDocs(engineDocs([], [], ["d-board"])));
+    lose(zeke, "access-ended");
+    expect((await within(page).findByRole("alert")).textContent).toContain(
+      "You no longer have access to this doc.",
+    );
+    expect(zeke.docCalls.filter((call) => call.name === "openDoc")).toHaveLength(1);
+
+    act(() => zeke.pushDocs(engineDocs([boardNotes], [], ["d-board"])));
+    await waitFor(() =>
+      expect(zeke.docCalls.filter((call) => call.name === "openDoc")).toHaveLength(2),
+    );
+    await waitFor(() => expect(zeke.closedDocSessions).toEqual(["s-1"]));
+    const reopened = screen.getByRole("main", { name: "Board notes" });
+    await waitFor(() => expect(reopened.querySelector(".ProseMirror")).not.toBeNull());
+    expect(within(reopened).queryByRole("alert")).toBeNull();
+  });
+
   it("explains a doc too large to sync, and a newer format", async () => {
     const zeke = stubZeke({
       view: oneAccount,

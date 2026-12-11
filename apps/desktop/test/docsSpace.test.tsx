@@ -412,4 +412,57 @@ describe("The Shared section", () => {
     expect(within(nav).getByRole("button", { name: "My notes, not synced yet" })).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "Other" })).toBeTruthy();
   });
+  it("keeps a row for a doc the list lost with edits not synced, and opens its rescue", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(),
+      docs: engineDocs([notes], [], ["d-lost"]),
+      openState: (base) =>
+        base.docId === "d-lost"
+          ? {
+              ...base,
+              status: "access-ended",
+              canEdit: false,
+              unsentCount: 2,
+              hasUnsentRescue: true,
+            }
+          : base,
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await openDocsPlace(user);
+    const lost = within(nav).getByRole("list", { name: "Not synced" });
+    expect(rowTitles(lost)).toEqual(["Unsent edits"]);
+
+    await user.click(within(lost).getByRole("button", { name: "Unsent edits" }));
+    const banner = await screen.findByRole("alert");
+    expect(banner.textContent).toContain("You no longer have access to this doc.");
+    expect(within(banner).getByRole("button", { name: "Save as a new private doc" })).toBeTruthy();
+    expect(within(banner).getByRole("button", { name: "Discard" })).toBeTruthy();
+    expect(zeke.docCalls.filter((call) => call.name === "openDoc").at(-1)?.args).toEqual([
+      adaAccount.id,
+      engineId,
+      "d-lost",
+    ]);
+
+    // Its row again leaves the banner as it is.
+    await user.click(within(lost).getByRole("button", { name: "Unsent edits" }));
+    expect(zeke.docCalls.filter((call) => call.name === "openDoc")).toHaveLength(1);
+    expect(zeke.closedDocSessions).toEqual([]);
+    expect(screen.getByRole("alert")).toBe(banner);
+  });
+
+  it("lists nothing under Not synced while every unsent doc is listed", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(),
+      docs: engineDocs([notes], [], ["d-notes"]),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await openDocsPlace(user);
+    expect(within(nav).queryByRole("list", { name: "Not synced" })).toBeNull();
+  });
 });

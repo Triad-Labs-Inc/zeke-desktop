@@ -104,6 +104,19 @@ export function docsTree(
   };
 }
 
+/**
+ * Docs with edits not synced that the list no longer has (access ended or
+ * deleted while this window was elsewhere): the sidebar keeps a row for
+ * each, so their page can still save or discard what is unsent.
+ */
+export function unsentMissingDocIds(
+  docs: ReadonlyArray<DocEncoded>,
+  unsentDocIds: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  const listed = new Set(docs.map((doc) => doc.id));
+  return [...new Set(unsentDocIds)].filter((docId) => !listed.has(docId));
+}
+
 /** A list's rows: all of them once expanded, else the first few and how many more. */
 export function shownRows<A>(
   rows: ReadonlyArray<A>,

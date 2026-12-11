@@ -1,4 +1,12 @@
-import { FolderIcon, HashIcon, LockIcon, PlusIcon, UsersIcon } from "lucide-react";
+import {
+  CloudOffIcon,
+  FileTextIcon,
+  FolderIcon,
+  HashIcon,
+  LockIcon,
+  PlusIcon,
+  UsersIcon,
+} from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { isConversation } from "../lib/conversations.ts";
@@ -8,6 +16,7 @@ import {
   docTitleOf,
   isPrivateDoc,
   shownRows,
+  unsentMissingDocIds,
 } from "../lib/docsSidebar.ts";
 import { useDocsSidebarOpenState } from "../lib/docsSidebarPreferences.ts";
 import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
@@ -33,8 +42,9 @@ import { DropdownMenuItem } from "./ui/dropdown-menu.tsx";
  * The Docs place's sidebar, from the boards "1 · Private: only you" and
  * "3 · Shared: everything the workspace can see": Private (its docs, then
  * the person's folders, each opening onto its docs), then Shared (the docs
- * shared with people only, then one group per channel), and New doc pinned
- * at the foot. Each heading opens its section's newest doc. Long lists end
+ * shared with people only, then one group per channel), Not synced (only
+ * while a doc the list lost still has unsent edits), and New doc pinned at
+ * the foot. Each heading opens its section's newest doc. Long lists end
  * in a quiet "N more". Which folders and channel groups are closed is
  * remembered on this computer (`docsSidebarPreferences.ts`).
  */
@@ -59,7 +69,9 @@ export function DocsSidebar({
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
   const privateHeading = useId();
   const sharedHeading = useId();
+  const unsentHeading = useId();
   const unsent = new Set(workspace?.unsentDocIds ?? []);
+  const unsentMissing = unsentMissingDocIds(workspace?.docs ?? [], workspace?.unsentDocIds ?? []);
   const role = entry.workspace.role;
   const currentId = pages.page === "docs" ? docs.openDocId : null;
   const current = workspace?.docs.find((doc) => doc.id === docs.openDocId);
@@ -237,6 +249,26 @@ export function DocsSidebar({
             <QuietLine>Docs shared with you or your channels show here.</QuietLine>
           ) : null}
         </section>
+        {unsentMissing.length === 0 ? null : (
+          <section aria-labelledby={unsentHeading} className="flex flex-col pt-3">
+            <h3
+              id={unsentHeading}
+              className="flex h-7 items-center gap-1.5 px-2.5 text-xs/4 font-semibold text-muted-foreground [&_svg]:shrink-0"
+            >
+              <CloudOffIcon aria-hidden="true" className="size-3" strokeWidth={2.2} />
+              <span className="truncate">Not synced</span>
+            </h3>
+            <ul aria-labelledby={unsentHeading} className="flex flex-col gap-px">
+              {unsentMissing.map((docId) => (
+                <UnsentRow
+                  key={docId}
+                  current={docId === currentId}
+                  onOpen={() => openDoc(docId)}
+                />
+              ))}
+            </ul>
+          </section>
+        )}
       </nav>
       <NewDocButton pending={docs.creating} onCreate={() => createDoc(null)} />
       <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />
@@ -282,6 +314,32 @@ function SectionHeading({
       </h3>
       {actions}
     </div>
+  );
+}
+
+/**
+ * A doc the list no longer has, whose edits were never synced: its page
+ * offers to save them as a new private doc or discard them. Its title went
+ * with the list, so the row names what is left.
+ */
+function UnsentRow({ current, onOpen }: { current: boolean; onOpen: () => void }) {
+  return (
+    <li>
+      <button
+        type="button"
+        aria-current={current ? "page" : undefined}
+        onClick={onOpen}
+        className={cn(
+          "flex h-[30px] w-full min-w-0 items-center gap-1.5 rounded-sm pr-2 pl-[26px] text-left text-sm/5 font-medium text-sidebar-foreground",
+          "hover:not-aria-[current=page]:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+          "aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-semibold",
+          "[&_svg]:shrink-0 [&_svg]:text-muted-foreground aria-[current=page]:[&_svg]:text-sidebar-foreground",
+        )}
+      >
+        <FileTextIcon aria-hidden="true" className="size-[15px]" strokeWidth={1.9} />
+        <span className="min-w-0 flex-1 truncate">Unsent edits</span>
+      </button>
+    </li>
   );
 }
 

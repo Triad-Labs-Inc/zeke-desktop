@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
-import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
+import { docCapabilitiesOf, isEnded, rescueWhyOf } from "../lib/docCapabilities.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
 import type { DocsController } from "../lib/useDocs.ts";
@@ -72,10 +72,21 @@ function OpenDocPage({
     store,
     (snapshot) => docCapabilitiesOf(snapshot.state, undefined).gone,
   );
-  const ended = useDocSessionValue(store, (snapshot) => snapshot.error !== null) || gone !== null;
+  // Ended with unsent edits too, while the page offers to save or discard
+  // them (`gone` is `null` then).
+  const ended = useDocSessionValue(
+    store,
+    (snapshot) => snapshot.error !== null || isEnded(snapshot.state),
+  );
+  const endedWithRescue = useDocSessionValue(
+    store,
+    (snapshot) => isEnded(snapshot.state) && rescueWhyOf(snapshot.state) !== null,
+  );
   // Opening this doc again (its row, or the list showing it again after it
   // left) opens a new session only once this one ended: a live editor is
-  // never rebuilt by a click on its own row.
+  // never rebuilt by a click on its own row. Nor is the save-or-discard
+  // banner of a doc still missing from the list: a new session could only
+  // end the same way.
   const [seenRequest, setSeenRequest] = useState(docs.openRequest);
   const [wasListed, setWasListed] = useState(listed !== undefined);
   const [reopening, setReopening] = useState(false);
@@ -83,7 +94,9 @@ function OpenDocPage({
     setSeenRequest(docs.openRequest);
     setWasListed(listed !== undefined);
     const relisted = !wasListed && listed !== undefined;
-    if (ended && (seenRequest !== docs.openRequest || relisted)) {
+    const clicked = seenRequest !== docs.openRequest;
+    const rescuing = endedWithRescue && listed === undefined;
+    if (ended && (relisted || (clicked && !rescuing))) {
       setReopening(true);
     }
   }
@@ -121,27 +134,29 @@ function OpenDocPage({
         {gone !== null ? (
           <DocGone status={gone} />
         ) : (
-          <article className="mx-auto flex w-full max-w-[680px] flex-col px-6 pt-7 pb-24 box-content">
-            <DocBanners
-              store={store}
-              onSaveCopy={() => docs.saveUnsentCopy(docId, title)}
-              onDiscard={() => docs.discardUnsent(docId)}
-            />
-            <DocTitle
-              docId={docId}
-              doc={doc}
-              docs={docs}
-              store={store}
-              titleRef={titleRef}
-              editorRef={editorRef}
-            />
-            {doc === undefined ? (
-              <div className="h-[26px]" />
-            ) : (
-              <EditedLine editedAt={doc.editedAt} />
-            )}
-            <DocBody store={store} editorRef={editorRef} />
-          </article>
+          <div className="px-6 pt-7 pb-24">
+            <article className="mx-auto flex w-full max-w-[680px] flex-col">
+              <DocBanners
+                store={store}
+                onSaveCopy={() => docs.saveUnsentCopy(docId, title)}
+                onDiscard={() => docs.discardUnsent(docId)}
+              />
+              <DocTitle
+                docId={docId}
+                doc={doc}
+                docs={docs}
+                store={store}
+                titleRef={titleRef}
+                editorRef={editorRef}
+              />
+              {doc === undefined ? (
+                <div className="h-[26px]" />
+              ) : (
+                <EditedLine editedAt={doc.editedAt} />
+              )}
+              <DocBody store={store} editorRef={editorRef} />
+            </article>
+          </div>
         )}
       </div>
     </main>
