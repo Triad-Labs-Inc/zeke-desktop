@@ -32,6 +32,13 @@ export const docUnsharePath = (workspaceId: string, docId: string) =>
   `${docPath(workspaceId, docId)}/unshare`;
 
 /**
+ * `POST` with `{}` removes every entry from the doc's access list, so it is
+ * Private again; its owner only. Answers the doc's `DocDetails`.
+ */
+export const docMakePrivatePath = (workspaceId: string, docId: string) =>
+  `${docPath(workspaceId, docId)}/make-private`;
+
+/**
  * `GET` with `Upgrade: websocket` and a bearer token opens the doc's live
  * connection (the frames are in `docSyncProtocol.ts`).
  */

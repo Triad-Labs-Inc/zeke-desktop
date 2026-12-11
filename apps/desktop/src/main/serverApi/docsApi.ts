@@ -12,6 +12,7 @@ import {
   DocLiveChecked,
   docLiveCheckPath,
   docPath,
+  docMakePrivatePath,
   docSharePath,
   docUnsharePath,
   MoveDocRequest,
@@ -104,6 +105,11 @@ export interface DocsApi {
     workspaceId: string,
     docId: string,
     request: typeof UnshareDocRequest.Type,
+  ): Effect.Effect<DocDetails, DocsCallFailure>;
+  makeDocPrivate(
+    token: string,
+    workspaceId: string,
+    docId: string,
   ): Effect.Effect<DocDetails, DocsCallFailure>;
   createDocFolder(
     token: string,
@@ -214,6 +220,14 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
         decodeDocDetails,
       );
     }),
+
+  makeDocPrivate: (token, workspaceId, docId) =>
+    sendReadingRefusals(
+      docMakePrivatePath(workspaceId, docId),
+      bodylessJsonRequest("POST", bearer(token)),
+      docRefusals,
+      decodeDocDetails,
+    ),
 
   createDocFolder: (token, workspaceId, name) =>
     Effect.gen(function* () {

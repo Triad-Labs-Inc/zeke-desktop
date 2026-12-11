@@ -70,6 +70,7 @@ const toThreadSummary = (summary: ThreadSummaryDetails): ThreadSummary => ({
  */
 export const toMessage = (message: ChannelMessage, byPosition: boolean): Message => {
   const isLinkLine = message.event?.kind === "slack-linked";
+  const docCard = message.event?.kind === "doc-shared" ? message.event : null;
   const deletedAt = byPosition && isLinkLine ? null : message.deletedAt;
   return {
     _tag: "Message",
@@ -79,7 +80,7 @@ export const toMessage = (message: ChannelMessage, byPosition: boolean): Message
     ...(byPosition ? { position: message.position } : {}),
     clientMessageId: message.clientMessageId,
     author: message.author === null ? null : { _tag: "Person", ...message.author },
-    text: message.text,
+    text: docCard === null ? message.text : docCardLine(docCard.title),
     createdAt: DateTime.fromDateUnsafe(message.createdAt),
     event: toEvent(message, byPosition),
     thread: message.thread === null ? null : toThreadSummary(message.thread),
@@ -125,8 +126,17 @@ export const toMessage = (message: ChannelMessage, byPosition: boolean): Message
       ? { linkPreviews: message.linkPreviews }
       : {}),
     ...(byPosition && message.linkPreviewsRemoved ? { linkPreviewsRemoved: true } : {}),
+    ...(byPosition && docCard !== null
+      ? { docShared: { docId: docCard.docId, title: docCard.title, role: docCard.role } }
+      : {}),
   };
 };
+
+/**
+ * A doc card's text on the wire: the line an app from before cards shows
+ * in its place, which is all an answer by sequence carries of it.
+ */
+const docCardLine = (title: string) => `Shared a doc: ${title.trim() === "" ? "Untitled" : title}`;
 
 /**
  * A Slack file on the wire: why it stays in Slack (`reason`) only by
@@ -161,6 +171,10 @@ const toMentions = (
 const toEvent = (message: ChannelMessage, byPosition: boolean): Message["event"] => {
   const event = message.event;
   if (event === null) {
+    return null;
+  }
+  if (event.kind === "doc-shared") {
+    // `docShared` carries it: an app from before refuses an event it does not know.
     return null;
   }
   if (event.kind === "slack-linked") {

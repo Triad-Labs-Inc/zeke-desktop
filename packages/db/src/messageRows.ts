@@ -1,4 +1,5 @@
 import { messagePageMaxLimit, SlackFile, threadExcerptLength } from "@zeke/shared";
+import { docAccessRoles } from "@zeke/shared/docRules";
 import { maxReactionPeopleNamed } from "@zeke/shared/reactionEmoji";
 import { fileKinds, mediaKinds } from "@zeke/shared/messageFileRules";
 import { slackFileDownloadReasons } from "@zeke/shared/slackFiles";
@@ -42,6 +43,7 @@ import {
   writtenExcerptWith,
 } from "./messageRowParts.ts";
 import {
+  type DocSharedEvent,
   isSlackDmChannel,
   type MessageKind,
   messageFiles,
@@ -95,7 +97,8 @@ export type ChannelMessageEvent =
       readonly slackChannelName: string;
       /** Auto-sync made the channel and its link (`slackAutoSync.ts`). */
       readonly automatic: boolean;
-    };
+    }
+  | ({ readonly kind: "doc-shared" } & DocSharedEvent);
 
 /**
  * A thread's state, stored on its parent (see `messages` in `schema.ts`),
@@ -548,6 +551,15 @@ const SlackLinkedEventRow = Schema.Struct({
 
 const decodeSlackLinkedEvent = Schema.decodeUnknownSync(SlackLinkedEventRow);
 
+/** What a `doc-shared` row holds in `event`, checked as a history line's is. */
+const DocSharedEventRow = Schema.Struct({
+  docId: Schema.String,
+  title: Schema.String,
+  role: Schema.Literals(docAccessRoles),
+});
+
+const decodeDocSharedEvent = Schema.decodeUnknownSync(DocSharedEventRow);
+
 /**
  * What a row mentions, from `mentions` and the people read with it, checked
  * as an event is: a row that does not match is a defect.
@@ -631,6 +643,7 @@ export const storedMentionsOf = (row: MessageRow): StoredMentions | null =>
 type DecodedEvent =
   | { readonly kind: "people-added"; readonly event: PeopleAddedEvent }
   | { readonly kind: "slack-linked"; readonly event: SlackLinkedEvent }
+  | { readonly kind: "doc-shared"; readonly event: DocSharedEvent }
   | null;
 
 /**
@@ -648,9 +661,41 @@ const decodeEvent = (row: MessageRow): DecodedEvent => {
       return { kind, event: decodePeopleAddedEvent(row.event) };
     case "slack-linked":
       return { kind, event: decodeSlackLinkedEvent(row.event) };
+    case "doc-shared":
+      return { kind, event: decodeDocSharedEvent(row.event) };
     default:
       return unknownKind(kind);
   }
+};
+
+/** A decoded event as a message reads it, with the added people's current `names`. */
+const eventOf = (
+  decoded: NonNullable<DecodedEvent>,
+  names: ReadonlyMap<string, string>,
+): ChannelMessageEvent => {
+  if (decoded.kind === "slack-linked") {
+    return {
+      kind: "slack-linked",
+      slackChannelName: decoded.event.slackChannelName,
+      automatic: decoded.event.automatic === true,
+    };
+  }
+  if (decoded.kind === "doc-shared") {
+    return {
+      kind: "doc-shared",
+      docId: decoded.event.docId,
+      title: decoded.event.title,
+      role: decoded.event.role,
+    };
+  }
+  return {
+    kind: "people-added",
+    people: decoded.event.addedUserIds.flatMap((userId) => {
+      const name = names.get(userId);
+      return name === undefined ? [] : [{ userId, name }];
+    }),
+    sharedHistory: decoded.event.sharedHistory,
+  };
 };
 
 /** The end of {@link decodeEvent}'s switch: `never` for every kind TypeScript knows. */
@@ -805,23 +850,7 @@ export const toChannelMessages = (
             : { userId: row.authorUserId, name: row.authorName, image: row.authorImage },
         text: deleted ? "" : row.text,
         createdAt: row.createdAt,
-        event:
-          decoded === null
-            ? null
-            : decoded.kind === "slack-linked"
-              ? {
-                  kind: "slack-linked",
-                  slackChannelName: decoded.event.slackChannelName,
-                  automatic: decoded.event.automatic === true,
-                }
-              : {
-                  kind: "people-added",
-                  people: decoded.event.addedUserIds.flatMap((userId) => {
-                    const name = names.get(userId);
-                    return name === undefined ? [] : [{ userId, name }];
-                  }),
-                  sharedHistory: decoded.event.sharedHistory,
-                },
+        event: decoded === null ? null : eventOf(decoded, names),
         thread: toSummary(
           {
             replyCount: row.replyCount,

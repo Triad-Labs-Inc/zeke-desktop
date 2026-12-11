@@ -1,0 +1,552 @@
+import type { DocRole, DocShareTarget } from "@zeke/shared";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  GlobeIcon,
+  HashIcon,
+  LockIcon,
+  SearchIcon,
+} from "lucide-react";
+import { type KeyboardEvent, useCallback, useEffect, useId, useRef, useState } from "react";
+import type { DocDetailsEncoded, DocShareSlackPerson, DocsAnswer } from "../../docsIpc.ts";
+import {
+  candidateKey,
+  type DocShareSources,
+  entryKey,
+  entryName,
+  entryTarget,
+  roleWords,
+  type ShareCandidate,
+  shareCandidates,
+  shareRoles,
+} from "../lib/docShare.ts";
+import { docTitleOf } from "../lib/docsSidebar.ts";
+import { cn } from "../lib/utils.ts";
+import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { InitialAvatar } from "./person-avatar.tsx";
+import { Button } from "./ui/button.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "./ui/dropdown-menu.tsx";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
+
+/**
+ * The doc owner's Share button and its menu, from the boards "A1 ·
+ * Share", "A2 · Roles" and "A10 · Picking who": add a person or a channel
+ * with a role, change or remove each entry's role, move the doc back to
+ * Private, and the public link (off until it is built). No explanatory
+ * text, as the owner asked: only names, roles and plain actions.
+ */
+
+/** How long typing settles before people only on Slack are asked for. */
+const slackSearchDelayMs = 200;
+
+/**
+ * The doc's details (its access list) as the owner sees them, read again
+ * whenever `version` changes (the list heard the doc changed) and when
+ * `readAgain` is called (the Share menu opened: another device may have
+ * changed the list without changing the doc's row). A read answered after
+ * the menu set newer details (`setDetails`) is dropped.
+ */
+export function useDocDetails(entry: AccountWorkspace, docId: string, version: string | null) {
+  const [details, setDetailsState] = useState<DocDetailsEncoded | null>(null);
+  // Counts every read and every write: only the latest one's answer is kept.
+  const latest = useRef(0);
+  const { accountId } = entry;
+  const workspaceId = entry.workspace.id;
+  const readAgain = useCallback(() => {
+    const turn = ++latest.current;
+    void window.zeke.getDocDetails(accountId, workspaceId, docId).then((answer) => {
+      if (latest.current === turn && answer.status === "done") {
+        setDetailsState(answer.value);
+      }
+    });
+  }, [accountId, workspaceId, docId]);
+  useEffect(() => {
+    if (version === null) {
+      return undefined;
+    }
+    readAgain();
+    return () => {
+      latest.current += 1;
+    };
+  }, [readAgain, version]);
+  const setDetails = useCallback((next: DocDetailsEncoded) => {
+    latest.current += 1;
+    setDetailsState(next);
+  }, []);
+  return [details, setDetails, readAgain] as const;
+}
+
+export function DocShareButton({
+  entry,
+  title,
+  details,
+  onDetails,
+  onOpen,
+  sources,
+}: {
+  entry: AccountWorkspace;
+  title: string;
+  details: DocDetailsEncoded | null;
+  onDetails: (details: DocDetailsEncoded) => void;
+  /** The menu opened: its details are read again. */
+  onOpen: () => void;
+  sources: DocShareSources;
+}) {
+  const headingId = useId();
+  return (
+    <Popover
+      onOpenChange={(open) => {
+        if (open) {
+          onOpen();
+        }
+      }}
+    >
+      <PopoverTrigger
+        render={
+          <Button
+            className="h-7 rounded-[7px] px-3 text-sm/5 font-semibold"
+            aria-haspopup="dialog"
+          />
+        }
+      >
+        Share
+      </PopoverTrigger>
+      <PopoverContent
+        aria-labelledby={headingId}
+        side="bottom"
+        align="end"
+        className="flex w-[400px] flex-col rounded-xl p-2 shadow-lg"
+      >
+        <ShareMenu
+          headingId={headingId}
+          entry={entry}
+          title={title}
+          details={details}
+          onDetails={onDetails}
+          sources={sources}
+        />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export function ShareMenu({
+  headingId,
+  entry,
+  title,
+  details,
+  onDetails,
+  sources,
+}: {
+  /** The header's id, which names the menu. */
+  headingId: string;
+  entry: AccountWorkspace;
+  title: string;
+  details: DocDetailsEncoded | null;
+  onDetails: (details: DocDetailsEncoded) => void;
+  sources: DocShareSources;
+}) {
+  const [query, setQuery] = useState("");
+  const [role, setRole] = useState<DocRole>("edit");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const slackPeople = useSlackPeople(entry, query);
+  const entries = details?.entries ?? [];
+  const candidates = shareCandidates({
+    query,
+    people: sources.people,
+    channels: sources.channels,
+    slackPeople,
+    entries,
+  });
+  const docId = details?.id;
+
+  const run = async (call: (docId: string) => Promise<DocsAnswer<DocDetailsEncoded>>) => {
+    if (docId === undefined || busy) {
+      return false;
+    }
+    setBusy(true);
+    const answer = await call(docId);
+    setBusy(false);
+    if (answer.status === "error") {
+      setProblem(answer.message);
+      return false;
+    }
+    setProblem(null);
+    onDetails(answer.value);
+    return true;
+  };
+  const account = entry.accountId;
+  const workspace = entry.workspace.id;
+  const share = (target: DocShareTarget, newRole: DocRole) =>
+    run((id) => window.zeke.shareDoc(account, workspace, id, target, newRole));
+  const pick = async (candidate: ShareCandidate) => {
+    if (candidate.kind === "slack") {
+      return;
+    }
+    const target: DocShareTarget =
+      candidate.kind === "user"
+        ? { kind: "user", userId: candidate.userId }
+        : { kind: "channel", channelId: candidate.channelId };
+    if (await share(target, role)) {
+      setQuery("");
+    }
+  };
+
+  return (
+    <>
+      <p
+        id={headingId}
+        className="flex h-[30px] items-center px-2 text-sm/5 font-semibold text-foreground"
+      >
+        <span className="truncate">Share “{docTitleOf(title)}”</span>
+      </p>
+      <div className="relative flex gap-2 pt-1">
+        <SharePicker
+          query={query}
+          onQuery={setQuery}
+          candidates={candidates}
+          onPick={(candidate) => void pick(candidate)}
+        />
+        <RoleSelect role={role} onRole={setRole} />
+      </div>
+      <div className="flex flex-col pt-2.5 pb-1.5">
+        <p className="px-2 pb-1 text-xs/4 font-medium text-muted-foreground">Who can open this</p>
+        <ul className="flex max-h-64 flex-col overflow-y-auto">
+          <li className="flex h-10 items-center gap-2.5 px-2">
+            <InitialAvatar
+              userId={entry.accountId}
+              name={details?.ownerName ?? "You"}
+              size="quote"
+            />
+            <span className="min-w-0 flex-1 truncate text-sm/5 font-medium">You</span>
+            <span className="text-[13px]/5 text-muted-foreground">Owner</span>
+          </li>
+          {entries.map((each) => (
+            <li key={entryKey(each)} className="flex h-10 items-center gap-2.5 px-2">
+              {each.kind === "user" ? (
+                <InitialAvatar userId={each.userId} name={each.name} size="quote" />
+              ) : (
+                <ChannelTile />
+              )}
+              <span className="min-w-0 flex-1 truncate text-sm/5 font-medium">{each.name}</span>
+              <EntryRoleMenu
+                name={entryName(each)}
+                role={each.role}
+                onRole={(next) => void share(entryTarget(each), next)}
+                onRemove={() =>
+                  void run((id) =>
+                    window.zeke.unshareDoc(account, workspace, id, entryTarget(each)),
+                  )
+                }
+              />
+            </li>
+          ))}
+        </ul>
+        {entries.length > 0 ? (
+          <Button
+            variant="ghost"
+            className="mx-1 mt-1 h-8 justify-start px-2 text-[13px]/5 font-medium"
+            onClick={() => void run((id) => window.zeke.makeDocPrivate(account, workspace, id))}
+          >
+            <LockIcon aria-hidden="true" className="text-muted-foreground" />
+            Move to Private
+          </Button>
+        ) : null}
+        {problem === null ? null : (
+          <p role="alert" className="px-2 pt-1 text-[13px]/5 text-destructive">
+            {problem}
+          </p>
+        )}
+      </div>
+      <div className="flex items-center gap-2.5 border-t border-border px-2 pt-3 pb-1.5">
+        <GlobeIcon
+          aria-hidden="true"
+          strokeWidth={1.8}
+          className="size-[18px] text-muted-foreground"
+        />
+        <span className="flex-1 text-sm/5 font-medium">Public link</span>
+        <Button variant="outline" disabled className="h-[30px] rounded-lg px-3 font-semibold">
+          Turn on
+        </Button>
+      </div>
+    </>
+  );
+}
+
+/** People only on Slack whose name holds `query`, asked for once typing settles. */
+function useSlackPeople(entry: AccountWorkspace, query: string) {
+  const [people, setPeople] = useState<ReadonlyArray<DocShareSlackPerson>>([]);
+  const trimmed = query.trim();
+  useEffect(() => {
+    if (trimmed === "") {
+      return undefined;
+    }
+    let live = true;
+    const timer = setTimeout(() => {
+      void window.zeke
+        .searchDocShareSlackPeople(entry.accountId, entry.workspace.id, trimmed)
+        .then((found) => {
+          if (live) {
+            setPeople(found);
+          }
+        });
+    }, slackSearchDelayMs);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [entry.accountId, entry.workspace.id, trimmed]);
+  return trimmed === "" ? [] : people;
+}
+
+/** The search box and, while it holds words, one mixed list under it (board A10). */
+function SharePicker({
+  query,
+  onQuery,
+  candidates,
+  onPick,
+}: {
+  query: string;
+  onQuery: (query: string) => void;
+  candidates: ReadonlyArray<ShareCandidate>;
+  onPick: (candidate: ShareCandidate) => void;
+}) {
+  const listId = useId();
+  const pickable = candidates.filter((candidate) => candidate.kind !== "slack");
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const active =
+    pickable.find((candidate) => candidateKey(candidate) === activeKey) ?? pickable[0] ?? null;
+  const open = query.trim() !== "" && candidates.length > 0;
+  const move = (step: number) => {
+    if (pickable.length === 0) {
+      return;
+    }
+    const index = active === null ? -1 : pickable.indexOf(active);
+    const next = pickable[(index + step + pickable.length) % pickable.length];
+    setActiveKey(next === undefined ? null : candidateKey(next));
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      move(1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      move(-1);
+    } else if (event.key === "Enter" && open && active !== null) {
+      event.preventDefault();
+      onPick(active);
+    } else if (event.key === "Escape" && query !== "") {
+      // Clears the words first; the next Escape closes the menu.
+      event.preventDefault();
+      event.stopPropagation();
+      onQuery("");
+    }
+  };
+  return (
+    <>
+      <label className="flex h-[34px] min-w-0 flex-1 items-center gap-2 rounded-lg border border-border px-2.5 focus-within:border-foreground">
+        <SearchIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+        <input
+          role="combobox"
+          aria-expanded={open}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={
+            open && active !== null ? `${listId}-${candidateKey(active)}` : undefined
+          }
+          aria-label="Add a person or a channel"
+          placeholder="Add a person or a channel"
+          value={query}
+          onChange={(event) => onQuery(event.target.value)}
+          onKeyDown={onKeyDown}
+          className="min-w-0 flex-1 bg-transparent text-sm/5 outline-hidden placeholder:text-muted-foreground"
+        />
+      </label>
+      {open ? (
+        <ul
+          id={listId}
+          role="listbox"
+          aria-label="People and channels"
+          className="absolute top-full left-0 z-10 mt-1 flex w-[284px] flex-col rounded-[10px] border border-border bg-popover p-1.5 shadow-lg"
+        >
+          {candidates.map((candidate) => {
+            const key = candidateKey(candidate);
+            const isActive = active !== null && candidateKey(active) === key;
+            return (
+              <li
+                key={key}
+                id={`${listId}-${key}`}
+                role="option"
+                aria-selected={isActive}
+                aria-disabled={candidate.kind === "slack" ? true : undefined}
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseEnter={() => candidate.kind !== "slack" && setActiveKey(key)}
+                onClick={() => onPick(candidate)}
+                className={cn(
+                  "flex items-center gap-2.5 rounded-[7px] px-2 py-[7px]",
+                  candidate.kind === "slack" ? "cursor-default" : "cursor-pointer",
+                  isActive && "bg-muted",
+                )}
+              >
+                <CandidateRow candidate={candidate} />
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </>
+  );
+}
+
+function CandidateRow({ candidate }: { candidate: ShareCandidate }) {
+  if (candidate.kind === "user") {
+    return (
+      <>
+        <InitialAvatar userId={candidate.userId} name={candidate.name} size="quote" />
+        <span className="min-w-0 truncate text-sm/5 font-medium">{candidate.name}</span>
+      </>
+    );
+  }
+  if (candidate.kind === "channel") {
+    return (
+      <>
+        <ChannelTile isPrivate={candidate.visibility === "private"} />
+        <span className="flex min-w-0 items-baseline gap-2">
+          <span className="truncate text-sm/5 font-medium">{candidate.name}</span>
+          <span className="shrink-0 text-xs/4 text-muted-foreground">
+            {candidate.memberCount === 1 ? "1 person" : `${candidate.memberCount} people`}
+          </span>
+        </span>
+      </>
+    );
+  }
+  // Greyed by colour, not opacity: someone only on Slack cannot open docs.
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-[11px]/[14px] font-semibold text-muted-foreground"
+      >
+        {candidate.name.trim().charAt(0).toUpperCase()}
+      </span>
+      <span className="flex min-w-0 flex-col">
+        <span className="truncate text-sm/5 font-medium text-muted-foreground">
+          {candidate.name}
+        </span>
+        <span className="text-xs/4 text-muted-foreground">Only on Slack</span>
+      </span>
+    </>
+  );
+}
+
+function ChannelTile({ isPrivate = false }: { isPrivate?: boolean }) {
+  const Icon = isPrivate ? LockIcon : HashIcon;
+  return (
+    <span
+      aria-hidden="true"
+      className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
+    >
+      <Icon className="size-3.5" />
+    </span>
+  );
+}
+
+/** The role new entries get: "Can edit ▾". */
+function RoleSelect({ role, onRole }: { role: DocRole; onRole: (role: DocRole) => void }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant="outline"
+            className="h-[34px] gap-1 rounded-lg border-border px-2.5 text-[13px]/5 font-medium"
+          />
+        }
+      >
+        {roleWords[role]}
+        <ChevronDownIcon
+          aria-hidden="true"
+          strokeWidth={2.4}
+          className="size-3! text-muted-foreground"
+        />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent size="sm" className="w-44">
+        {shareRoles.map((each) => (
+          <RoleItem key={each} role={each} selected={each === role} onRole={onRole} />
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** An entry's role trigger and its menu (board A2): the roles, then "Remove <name>". */
+function EntryRoleMenu({
+  name,
+  role,
+  onRole,
+  onRemove,
+}: {
+  name: string;
+  role: DocRole;
+  onRole: (role: DocRole) => void;
+  onRemove: () => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant="ghost"
+            aria-label={`${roleWords[role]}, ${name}`}
+            className="h-7 gap-1 px-1.5 text-[13px]/5 font-medium"
+          />
+        }
+      >
+        {roleWords[role]}
+        <ChevronDownIcon
+          aria-hidden="true"
+          strokeWidth={2.4}
+          className="size-3! text-muted-foreground"
+        />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent size="sm" className="w-56">
+        {shareRoles.map((each) => (
+          <RoleItem
+            key={each}
+            role={each}
+            selected={each === role}
+            onRole={(next) => next !== role && onRole(next)}
+          />
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem variant="destructive" onClick={onRemove}>
+          Remove {name}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function RoleItem({
+  role,
+  selected,
+  onRole,
+}: {
+  role: DocRole;
+  selected: boolean;
+  onRole: (role: DocRole) => void;
+}) {
+  return (
+    <DropdownMenuItem onClick={() => onRole(role)} className={cn(selected && "font-semibold")}>
+      <span className="flex-1">{roleWords[role]}</span>
+      {selected ? <CheckIcon aria-hidden="true" strokeWidth={2.4} /> : <span className="size-4" />}
+    </DropdownMenuItem>
+  );
+}

@@ -7,6 +7,7 @@ import {
   messageTextProblem,
   threadExcerptLength,
 } from "./messageText.ts";
+import { docAccessRoles } from "./docRules.ts";
 import { maxMentionedPeople } from "./mentionTokens.ts";
 import { isReactionEmoji, isShownEmoji } from "./reactionEmoji.ts";
 import { fileNameMaxLength, maxFilesPerMessage } from "./messageFileRules.ts";
@@ -494,6 +495,20 @@ export const SlackLinkedEvent = Schema.TaggedStruct("SlackLinked", {
 
 export type SlackLinkedEvent = typeof SlackLinkedEvent.Type;
 
+/**
+ * The card of a doc its author shared with the channel, or with the other
+ * person of a one-to-one: the doc, its title and the role the share gave
+ * when it was posted. Opening it goes through the doc check like any
+ * other way in, so a card grants nothing.
+ */
+export const DocSharedCard = Schema.Struct({
+  docId: Schema.String,
+  title: Schema.String,
+  role: Schema.Literals(docAccessRoles),
+});
+
+export type DocSharedCard = typeof DocSharedCard.Type;
+
 // How many characters of a parent's text a reply carries: in
 // `messageText.ts`, so the window reads it without bundling Effect.
 export { excerptOf, threadExcerptLength };
@@ -913,6 +928,14 @@ export const Message = Schema.TaggedStruct("Message", {
    * Never sent for a deleted message or a message from Slack.
    */
   linkPreviewsRemoved: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Only in an answer by position: the message is a doc card
+   * ({@link DocSharedCard}), with no event. Its `text` is then a plain
+   * line naming the doc, which an app from before cards shows instead
+   * (a new event would make its page fail). Nobody edits, deletes,
+   * reacts to or replies to a card. Missing for every other message.
+   */
+  docShared: Schema.optionalKey(DocSharedCard),
 });
 
 export type Message = typeof Message.Type;

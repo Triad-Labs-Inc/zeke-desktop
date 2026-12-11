@@ -1,4 +1,11 @@
-import type { DocDetails as DocDetailsRow, DocFolder as DocFolderRow, DocSummary } from "@zeke/db";
+import type {
+  DocDetails as DocDetailsRow,
+  DocFolder as DocFolderRow,
+  DocSharedEvent,
+  DocShareTarget,
+  DocSummary,
+  WorkspaceMember,
+} from "@zeke/db";
 import {
   CreateDocFolderRequest,
   CreateDocRequest,
@@ -19,6 +26,8 @@ import {
 import { docMaxPresenceNameLength } from "@zeke/shared/docSyncProtocol";
 import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { Channels } from "./Channels.ts";
+import { Conversations } from "./Conversations.ts";
 import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
 import {
@@ -34,7 +43,7 @@ import {
   signedInMember,
 } from "./signedInRequests.ts";
 import { tellDocAccessChanged, tellDocsDeleted } from "./tellDocRooms.ts";
-import { tellDocsChanged } from "./tellRooms.ts";
+import { tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts";
 
 /**
  * The routes of a workspace's docs and of a person's doc folders, under
@@ -44,7 +53,10 @@ import { tellDocsChanged } from "./tellRooms.ts";
  * - `GET`, `PATCH` and `DELETE docs/<docId>`: one doc with its access
  *   list; renaming it; deleting it.
  * - `PUT docs/<docId>/folder`: moving it into or out of a folder.
- * - `POST docs/<docId>/share` and `…/unshare`: its access list.
+ * - `POST docs/<docId>/share` and `…/unshare`: its access list. A new
+ *   entry also posts a doc card in the channel, or in the one-to-one with
+ *   the person ({@link postCardFor}).
+ * - `POST docs/<docId>/make-private`: every entry removed at once.
  * - `POST doc-folders`, `PATCH` and `DELETE doc-folders/<folderId>`.
  * - `GET docs/<docId>/live` with `Upgrade: websocket`: the doc's live
  *   connection; the answer is its room's 101. `POST docs/<docId>/live/check`
@@ -219,12 +231,49 @@ const deleteDoc = (rawWorkspaceId: string, rawDocId: string) =>
     return yield* encodeDocDeleted({ _tag: "DocDeleted", id: deleted.id }, privateResponse);
   });
 
+/**
+ * Posts the card of a doc just shared: in the channel, or in the sharer's
+ * one-to-one with the person, opened (or made) here. The share already
+ * committed, so nothing here fails the request: a channel the sharer is
+ * not in, or any other refusal, is logged and skipped.
+ */
+const postCardFor = (member: WorkspaceMember, target: DocShareTarget, card: DocSharedEvent) =>
+  Effect.gen(function* () {
+    const channelId =
+      target.kind === "channel"
+        ? target.channelId
+        : (yield* (yield* Conversations).start(member, [target.userId])).conversation.id;
+    const channelAccess = yield* (yield* Channels).accessTo(member, channelId);
+    const posted = yield* (yield* Docs).postCard(channelAccess, card);
+    yield* tellDocCardPosted(channelAccess, posted);
+  }).pipe(
+    Effect.catchCause(() => Effect.logWarning("Posting a doc card failed; the share stands.")),
+  );
+
 /** `POST /api/workspaces/<id>/docs/<docId>/share`. */
 const shareDoc = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
     const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
     const body = yield* decodeJsonBody(ShareDocRequest, invalidShareRequest);
     const changed = yield* (yield* Docs).share(access, body);
+    yield* tellDocsChanged(member.workspaceId, changed.affectedUserIds);
+    yield* tellDocAccessChanged(access, changed.affectedUserIds);
+    if (changed.added) {
+      yield* postCardFor(member, body.target, {
+        docId: changed.doc.id,
+        title: changed.doc.title,
+        role: body.role,
+      });
+    }
+    return yield* encodeDocDetails(toDocDetails(changed.doc), privateResponse);
+  });
+
+/** `POST /api/workspaces/<id>/docs/<docId>/make-private`. */
+const makeDocPrivate = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    yield* requireJsonContentType;
+    const changed = yield* (yield* Docs).makePrivate(access);
     yield* tellDocsChanged(member.workspaceId, changed.affectedUserIds);
     yield* tellDocAccessChanged(access, changed.affectedUserIds);
     return yield* encodeDocDetails(toDocDetails(changed.doc), privateResponse);
@@ -377,6 +426,9 @@ export const routeDocs = (method: string, workspaceId: string, segments: Readonl
     }
     if (action === "unshare") {
       return method === "POST" ? answerFailures(unshareDoc(workspaceId, item)) : undefined;
+    }
+    if (action === "make-private") {
+      return method === "POST" ? answerFailures(makeDocPrivate(workspaceId, item)) : undefined;
     }
     return undefined;
   }

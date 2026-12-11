@@ -187,7 +187,11 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
   // A message from Slack is the person's own when its Slack author is
   // matched to them: Zeke changes it in Slack as them (the server checks
   // that their connected Slack account is its author).
-  const own = message.author?.userId === accountId && message.event === null && !deleted;
+  const own =
+    message.author?.userId === accountId &&
+    message.event === null &&
+    message.docShared === undefined &&
+    !deleted;
   return encodeMessageView({
     id: message.id,
     sequence: message.sequence,
@@ -290,6 +294,7 @@ export const toMessageView = (message: Message, accountId: string): MessageViewE
       : { slackFiles: message.slackFiles.map(slackFileViewOf) }),
     ...(message.slackHistory === true ? { slackHistory: true } : {}),
     ...(message.copiedFromSlack === true ? { copiedFromSlack: true } : {}),
+    ...(deleted || message.docShared === undefined ? {} : { docShared: message.docShared }),
     // Missing for none, as the view says; a deleted message has none.
     ...(deleted || message.linkPreviews === undefined || message.linkPreviews.length === 0
       ? {}

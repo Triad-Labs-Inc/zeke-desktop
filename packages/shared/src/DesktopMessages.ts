@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { slackFileStates } from "./slackFiles.ts";
 import { FileKind } from "./MessageFiles.ts";
 import { mediaKinds } from "./messageFileRules.ts";
-import { MessageId, ShownEmoji } from "./Messages.ts";
+import { DocSharedCard, MessageId, ShownEmoji } from "./Messages.ts";
 
 /**
  * What the desktop window may know about the messages of the channel on
@@ -428,6 +428,12 @@ export const MessageView = Schema.Struct({
   slackHistory: Schema.optionalKey(Schema.Literal(true)),
   /** Any message the Slack history copy wrote (never "NEW"); missing otherwise. */
   copiedFromSlack: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * A doc card (`Message.docShared`): the row draws the card with Open in
+   * place of its text, and offers no edit, delete, reaction or reply.
+   * Missing for every other message.
+   */
+  docShared: Schema.optionalKey(DocSharedCard),
   /**
    * Its link previews, in the order of its links, at most three
    * ({@link LinkPreviewView}); missing for none (a deleted message has

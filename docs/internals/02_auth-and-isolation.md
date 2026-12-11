@@ -34,8 +34,13 @@ it exists; every refusal is the same `NoDocAccess` as a doc that does not exist.
   with a guest only on the same condition (`canShareDocWithPerson`), as for conversations. Owners
   and admins share with any active member. Every refusal is the same `DocShareTargetInvalid`, so a
   guest cannot probe for people outside their channels.
-- Only the owner changes the access list or the folder. Removing the last entry makes the doc
-  Private again. A person's entries cascade with their membership (foreign key to
+- Only the owner changes the access list or the folder. Removing the last entry (or every entry at
+  once, "Move to Private") makes the doc Private again.
+- A new entry posts a doc card (`doc-shared` message) in the channel, or in the owner's one-to-one
+  with the person. The card grants nothing: opening it still goes through `findDocAccess`. It
+  rides on the wire as the optional `Message.docShared` key with a plain fallback `text`, never as
+  a new `event` tag, because apps from before cards refuse a page holding an event they do not
+  know. A person's entries cascade with their membership (foreign key to
   `workspace_members`), so rejoining does not restore the docs that were shared with them.
 - Workspace owners and admins may delete a **Shared** doc they are not on, without being able to
   open it, so a workspace can remove a doc someone shared and left behind.

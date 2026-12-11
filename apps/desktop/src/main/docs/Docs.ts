@@ -2,7 +2,7 @@ import type { Doc, DocDetails, DocFolder, DocRole, DocShareTarget, DocsView } fr
 import { DocFolderNotFound, DocNotFound } from "@zeke/shared";
 import { normalizeDocFolderName, normalizeDocTitle } from "@zeke/shared/docRules";
 import { Context, Duration, Effect, Layer, Result } from "effect";
-import type { DocsAnswer } from "../../docsIpc.ts";
+import type { DocsAnswer, DocShareSlackPerson } from "../../docsIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -328,6 +328,37 @@ const makeDocs = Effect.gen(function* () {
         (token) => server.unshareDoc(token, workspaceId, docId, { target }),
         withDetails,
       ),
+    makeDocPrivate: (accountId, workspaceId, docId) =>
+      act(
+        accountId,
+        workspaceId,
+        "Moving a doc to Private",
+        (token) => server.makeDocPrivate(token, workspaceId, docId),
+        withDetails,
+      ),
+    searchShareSlackPeople: (accountId, workspaceId, query) =>
+      Effect.gen(function* () {
+        const lookup = yield* findSession(accounts, accountId);
+        if (!lookup.found) {
+          return [];
+        }
+        // The server refuses guests and a workspace with no Slack: both show no one.
+        const page = yield* server
+          .listSlackPeople(lookup.session.token, workspaceId, {
+            query,
+            cursor: null,
+            show: { tab: "members", filter: "all" },
+          })
+          .pipe(Effect.result);
+        if (Result.isFailure(page)) {
+          return [];
+        }
+        return page.success.people.flatMap((person) =>
+          person.match === null && !person.external && person.kind === "person"
+            ? [{ id: person.id, name: person.name }]
+            : [],
+        );
+      }),
     saveUnsentDocCopy: (accountId, workspaceId, docId, title) =>
       Effect.gen(function* () {
         const answer = yield* docSync.saveUnsentDocCopy(accountId, workspaceId, docId, title);
@@ -412,6 +443,22 @@ export class Docs extends Context.Service<
       docId: string,
       target: DocShareTarget,
     ): Effect.Effect<DocsAnswer<DocDetails>>;
+    /** Removes every entry from the doc's access list; it is Private again. */
+    makeDocPrivate(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+    ): Effect.Effect<DocsAnswer<DocDetails>>;
+    /**
+     * People only on Slack whose name holds `query`, matched to no member,
+     * for the share picker to show greyed out. Empty when the server
+     * refuses (a guest, no Slack).
+     */
+    searchShareSlackPeople(
+      accountId: string,
+      workspaceId: string,
+      query: string,
+    ): Effect.Effect<ReadonlyArray<DocShareSlackPerson>>;
     /** See `DocSync.saveUnsentDocCopy`; the new doc joins the list. */
     saveUnsentDocCopy(
       accountId: string,

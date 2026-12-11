@@ -1,11 +1,13 @@
 import type { DocsViewEncoded } from "@zeke/shared";
 import * as Y from "yjs";
 import type {
+  DocDetailsEncoded,
   DocEncoded,
   DocFolderEncoded,
   DocOpenAnswer,
   DocSessionEvent,
   DocSessionState,
+  DocShareSlackPerson,
   DocsZekeApi,
 } from "../src/docsIpc.ts";
 
@@ -33,6 +35,13 @@ export interface FakeDocsOptions {
   readonly openState?: (base: DocSessionState) => DocSessionState;
   /** What `openDoc` answers instead of opening. */
   readonly openDocAnswer?: DocOpenAnswer;
+  /**
+   * The doc's details, for `getDocDetails` and every sharing call, which
+   * are recorded; those calls are refused without it.
+   */
+  readonly details?: (docId: string) => DocDetailsEncoded;
+  /** People only on Slack the share picker finds. */
+  readonly shareSlackPeople?: ReadonlyArray<DocShareSlackPerson>;
 }
 
 export const emptyDocs: DocsViewEncoded = { _tag: "DocsView", workspace: null };
@@ -134,6 +143,10 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
   };
   const findDoc = (docId: string) => view.workspace?.docs.find((doc) => doc.id === docId);
   const record = (name: DocsCall, args: ReadonlyArray<unknown>) => docCalls.push({ name, args });
+  const detailsAnswer = (docId: string) =>
+    options.details === undefined
+      ? refused
+      : ({ status: "done", value: options.details(docId) } as const);
 
   const api: DocsZekeApi = {
     docs: () => Promise.resolve(view),
@@ -195,9 +208,23 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       }));
       return Promise.resolve({ status: "done", value: null });
     },
-    getDocDetails: () => Promise.resolve(refused),
-    shareDoc: () => Promise.resolve(refused),
-    unshareDoc: () => Promise.resolve(refused),
+    getDocDetails: (...args) => Promise.resolve(detailsAnswer(args[2])),
+    shareDoc: (...args) => {
+      record("shareDoc", args);
+      return Promise.resolve(detailsAnswer(args[2]));
+    },
+    unshareDoc: (...args) => {
+      record("unshareDoc", args);
+      return Promise.resolve(detailsAnswer(args[2]));
+    },
+    makeDocPrivate: (...args) => {
+      record("makeDocPrivate", args);
+      return Promise.resolve(detailsAnswer(args[2]));
+    },
+    searchDocShareSlackPeople: (...args) => {
+      record("searchDocShareSlackPeople", args);
+      return Promise.resolve(options.shareSlackPeople ?? []);
+    },
     openDoc: (...args) => {
       record("openDoc", args);
       if (options.openDocAnswer !== undefined) {

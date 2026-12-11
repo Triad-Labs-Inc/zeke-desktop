@@ -21,6 +21,7 @@ import { useNow } from "../lib/useNow.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { DocBanners, DocGone } from "./doc-banners.tsx";
 import { DocPageBar } from "./doc-page-bar.tsx";
+import type { DocShareSources } from "../lib/docShare.ts";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -40,6 +41,8 @@ export function DocPage(props: {
   docs: DocsController;
   docId: string;
   notices: ReactNode;
+  /** The people and channels the share menu offers. */
+  shareSources: DocShareSources;
 }) {
   // Each attempt is a page and a session of its own.
   const [attempt, setAttempt] = useState(0);
@@ -52,12 +55,14 @@ function OpenDocPage({
   docs,
   docId,
   notices,
+  shareSources,
   onReopen,
 }: {
   entry: AccountWorkspace;
   docs: DocsController;
   docId: string;
   notices: ReactNode;
+  shareSources: DocShareSources;
   onReopen: () => void;
 }) {
   const store = useDocSession(entry.accountId, entry.workspace.id, docId);
@@ -124,6 +129,7 @@ function OpenDocPage({
         doc={doc}
         docs={docs}
         store={store}
+        shareSources={shareSources}
         onRename={() => {
           titleRef.current?.focus();
           titleRef.current?.select();
