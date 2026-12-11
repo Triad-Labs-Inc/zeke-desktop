@@ -1,7 +1,7 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { RuntimeContext } from "alchemy";
-import { Effect, Option, Stream } from "effect";
-import { queueRetryDelay } from "../slack/slackLiveQueue.ts";
+import { Effect, Stream } from "effect";
+import { queueRetryDelay, runJobBatch } from "../queueBatch.ts";
 import { decodePushJob, type DelayedPushJob, type PushJob, type PushWork } from "./pushJobs.ts";
 import type { PushResult } from "./pushService.ts";
 
@@ -14,7 +14,7 @@ import type { PushResult } from "./pushService.ts";
  *
  * - A small batch (10) with a 1 second wait: a push waits at most about a
  *   second before it is sent, and a batch's jobs go out side by side.
- * - A person's badge jobs in one batch go once (`isRepeatedBadge`).
+ * - A person's badge jobs in one batch go once (`badgeRepeatKey`).
  * - A job tried again is a `retry` of its message with APNs' delay; after
  *   `maxRetries` the queue drops it: a push hours late is worse than none.
  */
@@ -86,20 +86,12 @@ export const connectPushQueue = Effect.gen(function* () {
 });
 
 /**
- * Whether `job` is a person's badge job after their first in the batch
- * (`seen` keeps whose came): one count and one push serve them all. A
- * retry for one device is never repeated.
+ * The key a person's badge jobs share in a batch: one count and one push
+ * serve them all. A retry for one device, or any other job, has none and
+ * is never a repeat.
  */
-export const isRepeatedBadge = (job: PushJob, seen: Set<string>) => {
-  if (job.kind !== "badge" || job.targetDeviceId !== undefined) {
-    return false;
-  }
-  if (seen.has(job.userId)) {
-    return true;
-  }
-  seen.add(job.userId);
-  return false;
-};
+export const badgeRepeatKey = (job: PushJob): string | undefined =>
+  job.kind === "badge" && job.targetDeviceId === undefined ? job.userId : undefined;
 
 /** Consumes the queue with `deliver`: each job of a batch on its own, a person's badges once. */
 export const consumePushQueue = (
@@ -107,26 +99,14 @@ export const consumePushQueue = (
   deliver: (job: PushJob) => Effect.Effect<PushResult>,
 ) =>
   Cloudflare.Queues.consumeQueueMessages(queue, pushQueueSettings, (stream) =>
-    Effect.gen(function* () {
-      const messages = Array.from(yield* Stream.runCollect(stream));
-      const badgeUsers = new Set<string>();
-      yield* Effect.forEach(
-        messages,
-        (message) =>
-          Effect.gen(function* () {
-            const job = decodePushJob(message.body);
-            if (Option.isNone(job) || isRepeatedBadge(job.value, badgeUsers)) {
-              message.ack();
-              return;
-            }
-            const result = yield* deliver(job.value);
-            if (result.retryInSeconds === null) {
-              message.ack();
-            } else {
-              message.retry({ delaySeconds: queueRetryDelay(result.retryInSeconds) });
-            }
-          }),
-        { concurrency: 5, discard: true },
-      );
-    }),
+    Stream.runCollect(stream).pipe(
+      Effect.flatMap((messages) =>
+        runJobBatch(Array.from(messages), {
+          decode: decodePushJob,
+          repeatKey: badgeRepeatKey,
+          handle: (job) => deliver(job).pipe(Effect.map((result) => result.retryInSeconds)),
+          concurrency: 5,
+        }),
+      ),
+    ),
   );

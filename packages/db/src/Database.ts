@@ -108,7 +108,8 @@ export const isUniqueViolation = (error: DatabaseError, constraint: string) => {
 /**
  * Whether `error` is a statement Postgres refused for its data, which the
  * same statement would be refused for again: a constraint (SQLSTATE class
- * 23) or a data exception (class 22, such as a NUL in a text). A caller
+ * 23), a data exception (class 22, such as a NUL in a text), or a value
+ * past a Postgres limit (54000, such as a `tsvector` over 1 MB). A caller
  * that tries again later uses it to give up at once on those, and to keep
  * trying on everything else (a lost connection, a deadlock, a timeout).
  */
@@ -136,7 +137,7 @@ export const isDeterministicDatabaseError = (error: DatabaseError) => {
   return (
     Predicate.hasProperty(pgError, "code") &&
     typeof pgError.code === "string" &&
-    pgError.code.startsWith("22")
+    (pgError.code.startsWith("22") || pgError.code === "54000")
   );
 };
 

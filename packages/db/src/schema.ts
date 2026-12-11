@@ -48,6 +48,8 @@ import { slackHistoryFailures, slackHistoryWaitings } from "@zeke/shared/slackHi
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import {
   docAccessRoles,
+  docBlockKinds,
+  docChangeKinds,
   docFolderNameMaxLength,
   docFormatVersion,
   docTitleMaxLength,
@@ -4520,6 +4522,108 @@ export const docAccess = pgTable(
     check(
       "doc_access_target_check",
       sql`(${table.userId} is not null and ${table.channelId} is null) or (${table.userId} is null and ${table.channelId} is not null)`,
+    ),
+  ],
+);
+
+/**
+ * The readable copy of a doc (`docProjection.ts`): one row per block that
+ * carries text, in document order, projected from the doc room's editing
+ * copy by the doc projection queue (`apps/server/src/docs/`). The room's
+ * Yjs updates stay the doc's authoritative copy; these rows are what
+ * Postgres can read and search, and they lag the room by a few seconds.
+ *
+ * `block_id` is the block's permanent `blockId` from `@zeke/doc-format`,
+ * or an `unassigned:<position>` stand-in while the block has none, so no
+ * readable text is dropped.
+ */
+export const docBlocks = pgTable(
+  "doc_blocks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    docId: uuid("doc_id").notNull(),
+    blockId: text("block_id").notNull(),
+    kind: text("kind", { enum: docBlockKinds }).notNull(),
+    position: integer("position").notNull(),
+    text: text("text").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: "doc_blocks_doc_fkey",
+      columns: [table.docId, table.workspaceId],
+      foreignColumns: [docs.id, docs.workspaceId],
+    }).onDelete("cascade"),
+    uniqueIndex("doc_blocks_doc_id_block_id_idx").on(table.docId, table.blockId),
+    uniqueIndex("doc_blocks_doc_id_position_idx").on(table.docId, table.position),
+    // One doc's blocks in order, scoped by its workspace (`listDocBlocks`).
+    index("doc_blocks_workspace_id_doc_id_position_idx").on(
+      table.workspaceId,
+      table.docId,
+      table.position,
+    ),
+    // The words of a doc's text, over the same expression as
+    // `messages_search_idx`, for a doc search to come.
+    index("doc_blocks_search_idx").using("gin", searchVectorOf(table.text)),
+    // The same list as `docBlockKinds` in `@zeke/shared/docRules`.
+    check("doc_blocks_kind_check", sql`${table.kind} in ${valueList(docBlockKinds)}`),
+    check("doc_blocks_position_check", sql`${table.position} >= 0`),
+  ],
+);
+
+/** The most block ids one `doc_changes` row lists; its counts still say how many changed. */
+export const docChangeMaxBlockIds = 200;
+
+/**
+ * Each change of a doc's readable copy (`docProjection.ts`), in order: a
+ * projection that changed `doc_blocks` (`updated`), or one the shrink
+ * guard refused (`shrink_blocked`, with `block_count` the blocks kept).
+ * Append-only. `seq` counts up from 1 per doc, issued under the lock of
+ * the doc's `docs` row.
+ */
+export const docChanges = pgTable(
+  "doc_changes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    docId: uuid("doc_id").notNull(),
+    seq: integer("seq").notNull(),
+    kind: text("kind", { enum: docChangeKinds }).notNull(),
+    blockCount: integer("block_count").notNull(),
+    blocksAdded: integer("blocks_added").notNull(),
+    blocksUpdated: integer("blocks_updated").notNull(),
+    blocksRemoved: integer("blocks_removed").notNull(),
+    changedBlockIds: text("changed_block_ids")
+      .array()
+      .default(sql`'{}'::text[]`)
+      .notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: "doc_changes_doc_fkey",
+      columns: [table.docId, table.workspaceId],
+      foreignColumns: [docs.id, docs.workspaceId],
+    }).onDelete("cascade"),
+    uniqueIndex("doc_changes_doc_id_seq_idx").on(table.docId, table.seq),
+    // One doc's changes in order, scoped by its workspace (`listDocChanges`).
+    index("doc_changes_workspace_id_doc_id_seq_idx").on(table.workspaceId, table.docId, table.seq),
+    // A workspace's changes by time, for the readers of the feed to come.
+    index("doc_changes_workspace_id_created_at_idx").on(table.workspaceId, table.createdAt),
+    check("doc_changes_seq_check", sql`${table.seq} >= 1`),
+    check("doc_changes_kind_check", sql`${table.kind} in ${valueList(docChangeKinds)}`),
+    check(
+      "doc_changes_counts_check",
+      sql`${table.blockCount} >= 0 and ${table.blocksAdded} >= 0 and ${table.blocksUpdated} >= 0 and ${table.blocksRemoved} >= 0`,
+    ),
+    check(
+      "doc_changes_changed_block_ids_check",
+      sql`cardinality(${table.changedBlockIds}) <= ${sql.raw(String(docChangeMaxBlockIds))}`,
     ),
   ],
 );

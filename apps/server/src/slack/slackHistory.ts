@@ -194,7 +194,7 @@ export class CopyBroken extends Data.TaggedError("CopyBroken")<{}> {}
 
 /**
  * What a failed query of the copy becomes: a statement Postgres refuses
- * for its data (classes 22 and 23, `isDeterministicDatabaseError`) would
+ * for its data (classes 22 and 23, and 54000: `isDeterministicDatabaseError`) would
  * fail the same way every time, so the copy is given up (`CopyBroken`);
  * any other failure tries the step again later.
  */

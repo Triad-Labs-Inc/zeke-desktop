@@ -26,23 +26,28 @@ export interface RecordedDocRooms {
 
 export const makeRecordingDocRooms = (
   transport: Partial<DocRoomTransport> = {},
+  retryDocDeleted?: (docId: string) => Effect.Effect<void>,
 ): RecordedDocRooms => {
   const connects: RecordedDocRooms["connects"] = [];
   const checks: RecordedDocRooms["checks"] = [];
   const accessChanges: RecordedDocRooms["accessChanges"] = [];
   const deleted: Array<string> = [];
-  const docRooms = DocRooms.make({
-    forward: (docId, request) =>
-      Effect.sync(() => {
-        connects.push({ docId, headers: request.headers });
-        return HttpServerResponse.text("doc room", { status: fakeRoomStatus });
-      }),
-    check: (docId, input) => Effect.sync(() => void checks.push({ docId, input })),
-    accessChanged: (docId, changes) =>
-      Effect.sync(() => void accessChanges.push({ docId, changes })),
-    docDeleted: (docId) => Effect.sync(() => void deleted.push(docId)),
-    inBackground: (effect) => effect,
-    ...transport,
-  });
+  const docRooms = DocRooms.make(
+    {
+      forward: (docId, request) =>
+        Effect.sync(() => {
+          connects.push({ docId, headers: request.headers });
+          return HttpServerResponse.text("doc room", { status: fakeRoomStatus });
+        }),
+      check: (docId, input) => Effect.sync(() => void checks.push({ docId, input })),
+      accessChanged: (docId, changes) =>
+        Effect.sync(() => void accessChanges.push({ docId, changes })),
+      docDeleted: (docId) => Effect.sync(() => void deleted.push(docId)),
+      readSnapshot: () => Effect.succeed(null),
+      inBackground: (effect) => effect,
+      ...transport,
+    },
+    retryDocDeleted,
+  );
   return { docRooms, connects, checks, accessChanges, deleted };
 };

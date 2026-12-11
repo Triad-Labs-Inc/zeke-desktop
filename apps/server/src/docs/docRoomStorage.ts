@@ -9,6 +9,12 @@ import * as Y from "yjs";
  *
  * - `doc_meta`: one row (`id = 1`): which doc this room holds, so a room
  *   can never serve another workspace's doc under the same name.
+ * - `doc_projection`: one row (`id = 1`): how many edits the room stored
+ *   (`edits`), how many of them a doc projection job already covers
+ *   (`enqueued`), and when the oldest uncovered one came, so the readable
+ *   copy in Postgres is brought up to date after an edit even across
+ *   evictions (`docProjectionSchedule.ts`). `edits` moves in the same
+ *   transaction as the edit's row.
  * - `doc_updates`: the updates as they arrived, in order. Compaction
  *   replaces them with one row, in one transaction, once there are many
  *   ({@link compactAfterRows}, {@link compactAfterBytes}) or the doc went
@@ -49,6 +55,26 @@ export interface DocMeta {
   readonly formatVersion: number;
   readonly updatedAt: number;
 }
+
+/**
+ * Whether the doc's readable copy waits for a projection job: `edits`
+ * stored edits, of which `enqueued` are covered by a job already sent,
+ * the newest at `lastEditAt` and the oldest uncovered at
+ * `firstUncoveredAt` (epoch milliseconds, or `null` with none).
+ */
+export interface DocProjectionState {
+  readonly edits: number;
+  readonly enqueued: number;
+  readonly lastEditAt: number | null;
+  readonly firstUncoveredAt: number | null;
+}
+
+const noProjection: DocProjectionState = {
+  edits: 0,
+  enqueued: 0,
+  lastEditAt: null,
+  firstUncoveredAt: null,
+};
 
 /** What {@link DocRoomStorage.append} did with an update. */
 export type AppendResult =
@@ -95,6 +121,9 @@ const toBytes = (value: DocSqlValue | undefined): Uint8Array => {
   }
   throw new Error("A doc update row holds no bytes.");
 };
+
+const nullableNumber = (value: DocSqlValue | undefined): number | null =>
+  typeof value === "number" ? value : null;
 
 const toNumber = (value: DocSqlValue | undefined): number => {
   if (typeof value === "number") {
@@ -144,8 +173,29 @@ export const makeDocRoomStorage = (sql: DocSql) => {
     )`,
   );
 
+  sql.exec(
+    `create table if not exists doc_projection (
+      id integer primary key check (id = 1),
+      edits integer not null,
+      enqueued integer not null,
+      last_edit_at integer,
+      first_uncovered_at integer
+    )`,
+  );
+
+  // A room that stored edits before `doc_projection` existed has no row:
+  // one uncovered edit makes its next wake project the readable copy.
+  sql.exec(
+    `insert into doc_projection (id, edits, enqueued, last_edit_at, first_uncovered_at)
+     select 1, 1, 0, updated_at, updated_at from doc_meta
+     where id = 1
+       and exists (select 1 from doc_updates)
+       and not exists (select 1 from doc_projection)`,
+  );
+
   // Read from SQLite once per wake, then kept up to date by every write.
   let totals: Totals | undefined;
+  let projection: DocProjectionState | undefined;
   // The compaction of every row, while no write changed them since.
   let snapshot: Uint8Array | undefined;
 
@@ -193,8 +243,49 @@ export const makeDocRoomStorage = (sql: DocSql) => {
     );
   };
 
+  const readProjection = (): DocProjectionState => {
+    if (projection === undefined) {
+      const [row] = sql.exec(
+        "select edits, enqueued, last_edit_at, first_uncovered_at from doc_projection where id = 1",
+      );
+      projection =
+        row === undefined
+          ? noProjection
+          : {
+              edits: toNumber(row["edits"]),
+              enqueued: toNumber(row["enqueued"]),
+              lastEditAt: nullableNumber(row["last_edit_at"]),
+              firstUncoveredAt: nullableNumber(row["first_uncovered_at"]),
+            };
+    }
+    return projection;
+  };
+
+  /**
+   * Marks the doc edited: its `updated_at`, and one more edit for the
+   * projection to cover. Called inside the edit's transaction; the cached
+   * state is dropped by {@link noteEdited} once it commits. `updated_at`
+   * grows strictly with every edit, even when the clock stands still or
+   * steps back, so `projectDocBlocks` can tell an older snapshot from a
+   * newer one by it alone.
+   */
   const touchMeta = (now: number) => {
-    sql.exec("update doc_meta set updated_at = ? where id = 1", now);
+    sql.exec("update doc_meta set updated_at = max(?, updated_at + 1) where id = 1", now);
+    sql.exec(
+      `insert into doc_projection (id, edits, enqueued, last_edit_at, first_uncovered_at)
+       values (1, 1, 0, ?, ?)
+       on conflict (id) do update set
+         edits = edits + 1,
+         last_edit_at = excluded.last_edit_at,
+         first_uncovered_at = case when edits <= enqueued
+           then excluded.first_uncovered_at else first_uncovered_at end`,
+      now,
+      now,
+    );
+  };
+
+  const noteEdited = () => {
+    projection = undefined;
   };
 
   /**
@@ -211,6 +302,9 @@ export const makeDocRoomStorage = (sql: DocSql) => {
     });
     totals = { rows: 1, bytes: compacted.length, baseBytes: compacted.length, lastWriteAt: now };
     snapshot = compacted;
+    if (edited) {
+      noteEdited();
+    }
   };
 
   /**
@@ -285,6 +379,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
         insertRow(update, now);
         touchMeta(now);
       });
+      noteEdited();
       const after: Totals = {
         rows: before.rows + 1,
         bytes: before.bytes + update.length,
@@ -301,14 +396,43 @@ export const makeDocRoomStorage = (sql: DocSql) => {
 
     compact,
 
-    /** Forgets the doc: every row of both tables. */
+    /** Whether the readable copy waits for a projection job (see {@link DocProjectionState}). */
+    projection: readProjection,
+
+    /**
+     * Records that a projection job sent after `edits` edits covers them.
+     * An edit stored while the job was being sent stays uncovered, dated
+     * by the newest edit: it came after the job was taken. Never more than
+     * the stored edits, so a doc destroyed meanwhile stays at none.
+     */
+    markEnqueued: (edits: number) => {
+      sql.exec(
+        `update doc_projection set
+           enqueued = min(edits, max(enqueued, ?)),
+           first_uncovered_at = case when max(enqueued, ?) >= edits then null else last_edit_at end
+         where id = 1`,
+        edits,
+        edits,
+      );
+      const before = readProjection();
+      const enqueued = Math.min(before.edits, Math.max(before.enqueued, edits));
+      projection = {
+        ...before,
+        enqueued,
+        firstUncoveredAt: enqueued >= before.edits ? null : before.lastEditAt,
+      };
+    },
+
+    /** Forgets the doc: every row of every table. */
     destroy: () => {
       sql.transaction(() => {
         sql.exec("delete from doc_updates");
         sql.exec("delete from doc_meta");
+        sql.exec("delete from doc_projection");
       });
       totals = noRows;
       snapshot = undefined;
+      projection = noProjection;
     },
   };
 };

@@ -16,6 +16,7 @@ import {
 import * as Y from "yjs";
 import type { DocRoleNow, DocRolesRead } from "@zeke/db";
 import type { DocRoomAttachment, DocRoomCheck, DocRoomConnectRequest } from "./docRoomProtocol.ts";
+import { type DocProjectionDue, makeDocProjectionSchedule } from "./docProjectionSchedule.ts";
 import { type DocRoomStorage, readYjsUpdate } from "./docRoomStorage.ts";
 
 /**
@@ -36,6 +37,9 @@ import { type DocRoomStorage, readYjsUpdate } from "./docRoomStorage.ts";
  *   `docCheckDeadlineSeconds`, its session expires, or its heartbeat stops;
  *   `accessEnded` when a check or a write finds the person lost the doc;
  *   `docDeleted` when the doc is deleted.
+ * - After an edit the room sends a doc projection job (ids only) so the
+ *   readable copy in Postgres catches up, when `docProjectionSchedule.ts`
+ *   says it is due.
  * - Every role comes with when Postgres read it (`readAtMicros`, its one
  *   clock, so the Worker's and the room's clocks never matter). Connects,
  *   checks and a write's notices (`accessChanged`) reach the room in any
@@ -80,6 +84,17 @@ export const idleCompactionMs = 60_000;
 export const roleChangeMemoryMs = 60_000;
 
 const checkDeadlineMs = docCheckDeadlineSeconds * 1000;
+
+/** The room's editing copy as the projection reads it: never written by that read. */
+export interface DocRoomSnapshot {
+  readonly workspaceId: string;
+  readonly docId: string;
+  readonly formatVersion: number;
+  /** The doc's whole state as one Yjs update. */
+  readonly update: Uint8Array;
+  /** When the doc was last edited (epoch milliseconds). */
+  readonly updatedAt: number;
+}
 
 const errorMessages: Record<DocSyncErrorCode, string> = {
   read_only: "You do not have edit access to this document.",
@@ -150,6 +165,7 @@ export const makeDocRoomCore = (input: {
   let deleted = false;
   // So a compaction that throws is retried after a quiet spell, not at once.
   let compactTriedAt = 0;
+  const projection = makeDocProjectionSchedule(storage);
 
   const openSockets = (): Array<OpenSocket> =>
     input.sockets().flatMap((socket) => {
@@ -290,6 +306,9 @@ export const makeDocRoomCore = (input: {
     }
     return Math.max(totals.lastWriteAt ?? 0, compactTriedAt) + idleCompactionMs;
   };
+
+  /** When a projection job is due, or `undefined` when none is (`docProjectionSchedule.ts`). */
+  const projectionAt = () => (deleted ? undefined : projection.dueAt(openSockets().length > 0));
 
   const compact = (now: number) => {
     compactTriedAt = now;
@@ -519,14 +538,49 @@ export const makeDocRoomCore = (input: {
     },
 
     /**
+     * The projection job to send now, or `null` when none is due
+     * (`docProjectionSchedule.ts`). The caller sends it, then reports
+     * {@link projectionDone}.
+     */
+    takeProjection: (now: number): DocProjectionDue | null =>
+      deleted ? null : projection.take(now, openSockets().length > 0),
+
+    /** The job {@link takeProjection} gave was sent (`ok`) or could not be. */
+    projectionDone: (due: DocProjectionDue, ok: boolean, now: number) =>
+      projection.done(due, ok, now),
+
+    /** The editing copy, read only: `null` before the first connection or after a delete. */
+    readSnapshot: (): DocRoomSnapshot | null => {
+      if (deleted) {
+        return null;
+      }
+      const meta = storage.readMeta();
+      if (meta === undefined) {
+        return null;
+      }
+      return {
+        workspaceId: meta.workspaceId,
+        docId: meta.docId,
+        formatVersion: meta.formatVersion,
+        update: storage.readSnapshot(),
+        updatedAt: meta.updatedAt,
+      };
+    },
+
+    /**
      * When the alarm should fire next, or `null` when nothing is due: no
-     * open connection and nothing to compact, so the room can stay asleep.
+     * open connection, nothing to compact and no projection job waiting,
+     * so the room can stay asleep.
      */
     nextAlarmAt: (): number | null => {
       const due = openSockets().map(closesAt);
       const compactAt = compactionAt();
       if (compactAt !== undefined) {
         due.push(compactAt);
+      }
+      const projectAt = projectionAt();
+      if (projectAt !== undefined) {
+        due.push(projectAt);
       }
       return due.length === 0 ? null : Math.min(...due);
     },

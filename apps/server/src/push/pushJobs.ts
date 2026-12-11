@@ -47,7 +47,7 @@ export type BadgePushJob = typeof BadgePushJob.Type;
 /**
  * How long a badge job waits on the queue (which adds a second,
  * `queueRetryDelay`): reads a few seconds apart cost one push, as a batch
- * keeps one badge job per person (`isRepeatedBadge`) and a count the phone
+ * keeps one badge job per person (`badgeRepeatKey`) and a count the phone
  * was already sent sends nothing.
  */
 export const badgeJobDelaySeconds = 3;

@@ -33,6 +33,19 @@ merging concurrent edits needs one place that applies every update in order. It 
 copy to Postgres for search and listings. Who may open a doc (owner, `doc_access`, folders) and its
 metadata stay in Postgres, so a doc room checks access through the Worker and never decides it.
 
+The readable copy (`doc_blocks`, with its change feed `doc_changes`) lags the room by seconds: a
+room sends an ids-only job to the doc projection queue a few seconds after the last edit (at most
+30 seconds while typing goes on, or at once when its last connection closes), and the consumer
+reads the room's snapshot without writing to it. An edit counts as covered only once a job sent
+after it reached the queue, so a failed _queue send_ is tried again from the room's own SQLite, even
+after an eviction. Once a job is on the queue, a consumer that fails retries under the queue's
+retry policy and is dropped after its `maxRetries`; the room's next edit sends a new job. A doc
+delete that cannot reach the doc's room at once leaves an ids-only `delete` job on the same queue,
+so the room's bytes are still wiped. A projection that would drop more than 80% of a doc
+with ten blocks or more is refused (`shrink_blocked`) and leaves the copy as it was: a broken or
+empty read must never wipe what search and agents see. Content the doc format cannot read is
+skipped, never repaired, so the room keeps it intact for a newer client.
+
 Message `sequence` numbers are allocated per channel by Postgres inside the write transaction, and
 the server tells clients where to connect, so an individual hot channel can later move to its own
 Durable Object room without changing message semantics.

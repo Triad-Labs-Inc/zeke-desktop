@@ -16,13 +16,22 @@ const inWorker = Effect.provide(RuntimeContext.phantom);
  * room per doc, named by the doc's id (a uuid, unique across workspaces;
  * the room still refuses a connection for another workspace's doc).
  * `Server.ts` builds it from `yield* DocRoom`. Background work goes to the
- * request's `waitUntil`.
+ * request's `waitUntil`; a delete that cannot reach its room goes to
+ * `retryDocDeleted` (see `DocRooms.make`).
  */
-export const docRoomsFromNamespace = (rooms: Cloudflare.DurableObject<DocRoom>) =>
-  DocRooms.make({
-    forward: (docId, request) => rooms.getByName(docId).fetch(request),
-    check: (docId, input) => rooms.getByName(docId).check(input).pipe(inWorker),
-    accessChanged: (docId, changes) => rooms.getByName(docId).accessChanged(changes).pipe(inWorker),
-    docDeleted: (docId) => rooms.getByName(docId).docDeleted().pipe(inWorker),
-    inBackground: (effect) => Cloudflare.waitUntil(effect).pipe(inWorker),
-  });
+export const docRoomsFromNamespace = (
+  rooms: Cloudflare.DurableObject<DocRoom>,
+  retryDocDeleted?: (docId: string) => Effect.Effect<void>,
+) =>
+  DocRooms.make(
+    {
+      forward: (docId, request) => rooms.getByName(docId).fetch(request),
+      check: (docId, input) => rooms.getByName(docId).check(input).pipe(inWorker),
+      accessChanged: (docId, changes) =>
+        rooms.getByName(docId).accessChanged(changes).pipe(inWorker),
+      docDeleted: (docId) => rooms.getByName(docId).docDeleted().pipe(inWorker),
+      readSnapshot: (docId) => rooms.getByName(docId).readSnapshot().pipe(inWorker),
+      inBackground: (effect) => Cloudflare.waitUntil(effect).pipe(inWorker),
+    },
+    retryDocDeleted,
+  );

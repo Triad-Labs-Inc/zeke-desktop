@@ -111,6 +111,32 @@ export const databaseKindFromEnvironment = (
 const deployedAfterMigrationBindingName = "ZEKE_DEPLOYED_AFTER_MIGRATION";
 
 /**
+ * The Worker's database kind, in either phase, without declaring or
+ * binding anything: the plan's kind while planning, the binding inside
+ * the running Worker (dying on a value only a bug in this file could
+ * bind). {@link connectServerDatabase} and {@link hasServerDatabase} both
+ * read it, so they never disagree.
+ */
+const serverDatabaseKind = Effect.gen(function* () {
+  // oxlint-disable-next-line no-underscore-dangle -- the name is Alchemy's
+  if (globalThis.__ALCHEMY_RUNTIME__) {
+    const kind = databaseKindFromEnvironment(yield* WorkerEnvironment);
+    if (Option.isNone(kind)) {
+      return yield* Effect.die(`${databaseKindBindingName} holds an unknown database kind.`);
+    }
+    return kind.value;
+  }
+  return yield* planDatabaseKind;
+});
+
+/**
+ * Whether this Worker has a database, for what is decided by the same
+ * kind outside the Worker's own setup, such as a doc room's projection
+ * queue (`docs/docProjectionQueue.ts`).
+ */
+export const hasServerDatabase = Effect.map(serverDatabaseKind, (kind) => kind !== "none");
+
+/**
  * A database the Worker connects to: its kind, and its connection string as
  * an effect to run per request (`makeDatabase` in `@zeke/db` says why).
  */
@@ -141,17 +167,14 @@ export const connectServerDatabase = Effect.gen(function* () {
   // from nowhere else in the Worker.
   // oxlint-disable-next-line no-underscore-dangle -- the name is Alchemy's
   if (globalThis.__ALCHEMY_RUNTIME__) {
-    const kind = databaseKindFromEnvironment(yield* WorkerEnvironment);
-    if (Option.isNone(kind)) {
-      return yield* Effect.die(`${databaseKindBindingName} holds an unknown database kind.`);
-    }
-    if (kind.value === "none") {
+    const kind = yield* serverDatabaseKind;
+    if (kind === "none") {
       return noDatabase;
     }
-    return { kind: kind.value, connectionString: yield* connectionStringFromBinding };
+    return { kind, connectionString: yield* connectionStringFromBinding };
   }
 
-  const kind = yield* planDatabaseKind;
+  const kind = yield* serverDatabaseKind;
   if (kind === "none") {
     return noDatabase;
   }
