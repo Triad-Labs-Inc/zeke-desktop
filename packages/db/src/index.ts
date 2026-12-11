@@ -22,6 +22,14 @@
 // `threadReads.ts`) takes a
 // `ChannelAccess`, never a bare channel id.
 //
+// The doc check is `findDocAccess` in `docs.ts`, built on a
+// `WorkspaceMember`, and it is the only way to get a `DocAccess`, whose
+// class is not exported either. An operation on one doc (`docs.ts`,
+// `docReads.ts`, `docSharing.ts`) takes a `DocAccess`; `deleteDoc` takes
+// the `WorkspaceMember`, since an owner or admin may delete a Shared doc
+// they have no role on. A person's doc folders (`docFolders.ts`) take
+// their `WorkspaceMember` and reach only their own.
+//
 // A conversation (`conversations.ts`) is a channel row of another kind: an
 // operation on one takes a `ChannelAccess` too, and the ones that start or
 // find one take the asker's `WorkspaceMember`.
@@ -112,6 +120,38 @@ export {
   unregisterPushDevice,
 } from "./pushDevices.ts";
 export { makeAuthDatabase } from "./authDatabase.ts";
+export {
+  createDocFolder,
+  type DocFolder,
+  DocFolderNameNotValid,
+  DocFolderNotFound,
+  deleteDocFolder,
+  renameDocFolder,
+} from "./docFolders.ts";
+export {
+  createDoc,
+  type DeletedDoc,
+  type DocAccess,
+  DocRoleNotAllowed,
+  DocShareTargetInvalid,
+  DocTitleNotValid,
+  deleteDoc,
+  findDocAccess,
+  getDoc,
+  moveDocToFolder,
+  NoDocAccess,
+  renameDoc,
+  type RenamedDoc,
+} from "./docs.ts";
+export {
+  type DocAccessEntry,
+  type DocDetails,
+  type DocList,
+  type DocSummary,
+  listDocAudienceUserIds,
+  listDocs,
+} from "./docReads.ts";
+export { type DocShareTarget, type DocSharingChanged, shareDoc, unshareDoc } from "./docSharing.ts";
 export {
   addChannelMember,
   type ChannelAccess,

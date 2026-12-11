@@ -38,6 +38,7 @@ import {
   canRenameWorkspace,
   canSeeChannel,
   canSeeMembers,
+  canShareDocWithPerson,
   canSetGuestAccessEnd,
   canUnarchiveChannel,
   conversationPeopleLimit,
@@ -1087,5 +1088,45 @@ describe("the rules of one conversation", () => {
     );
     assert.isTrue(canPostInConversation({ people: [inWorkspace, gone, inWorkspace] }));
     assert.isTrue(canPostInConversation({ people: [inWorkspace, gone, gone] }));
+  });
+});
+
+describe("canShareDocWithPerson", () => {
+  it("lets an owner or admin share with anyone, guests included", () => {
+    for (const actorRole of ["owner", "admin"] as const) {
+      for (const targetRole of roles) {
+        assert.isTrue(
+          canShareDocWithPerson({ actorRole, targetRole, shareAChannel: false }),
+          `${actorRole}, ${targetRole}`,
+        );
+      }
+    }
+  });
+
+  it("lets a member share with any non-guest, and with a guest only through a shared channel", () => {
+    for (const targetRole of ["owner", "admin", "member"] as const) {
+      assert.isTrue(
+        canShareDocWithPerson({ actorRole: "member", targetRole, shareAChannel: false }),
+      );
+    }
+    assert.isFalse(
+      canShareDocWithPerson({ actorRole: "member", targetRole: "guest", shareAChannel: false }),
+    );
+    assert.isTrue(
+      canShareDocWithPerson({ actorRole: "member", targetRole: "guest", shareAChannel: true }),
+    );
+  });
+
+  it("lets a guest share only with people who share a channel with them", () => {
+    for (const targetRole of roles) {
+      assert.isFalse(
+        canShareDocWithPerson({ actorRole: "guest", targetRole, shareAChannel: false }),
+        targetRole,
+      );
+      assert.isTrue(
+        canShareDocWithPerson({ actorRole: "guest", targetRole, shareAChannel: true }),
+        targetRole,
+      );
+    }
   });
 });

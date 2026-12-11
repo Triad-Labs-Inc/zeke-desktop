@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest";
+import {
+  canCommentWithDocRole,
+  canEditWithDocRole,
+  docAccessRoles,
+  docFolderNameMaxLength,
+  docTitleMaxLength,
+  normalizeDocFolderName,
+  normalizeDocTitle,
+} from "../src/docRules.ts";
+
+describe("doc roles", () => {
+  it("are listed lowest first", () => {
+    expect(docAccessRoles).toEqual(["view", "comment", "edit"]);
+  });
+
+  it("let only editors edit, and editors and commenters comment", () => {
+    expect(docAccessRoles.filter(canEditWithDocRole)).toEqual(["edit"]);
+    expect(docAccessRoles.filter(canCommentWithDocRole)).toEqual(["comment", "edit"]);
+  });
+});
+
+describe("doc titles", () => {
+  it("are trimmed, may be empty, and count characters rather than code units", () => {
+    expect(normalizeDocTitle("  Kestrel Freight plan  ")).toBe("Kestrel Freight plan");
+    expect(normalizeDocTitle("   ")).toBe("");
+    expect(normalizeDocTitle("a".repeat(docTitleMaxLength))).toBe("a".repeat(docTitleMaxLength));
+    expect(normalizeDocTitle("a".repeat(docTitleMaxLength + 1))).toBeNull();
+    // Each emoji is two UTF-16 code units but one character, as Postgres counts.
+    expect(normalizeDocTitle("🌿".repeat(docTitleMaxLength))).toBe("🌿".repeat(docTitleMaxLength));
+  });
+
+  it("refuse a NUL character and a lone surrogate, which Postgres cannot store", () => {
+    expect(normalizeDocTitle("Plan\u0000")).toBeNull();
+    expect(normalizeDocTitle("Plan \ud83c")).toBeNull();
+    expect(normalizeDocTitle("\udf3f Plan")).toBeNull();
+  });
+});
+
+describe("doc folder names", () => {
+  it("are trimmed and 1 to the limit long", () => {
+    expect(normalizeDocFolderName(" Fernhill ")).toBe("Fernhill");
+    expect(normalizeDocFolderName("  ")).toBeNull();
+    expect(normalizeDocFolderName("")).toBeNull();
+    expect(normalizeDocFolderName("b".repeat(docFolderNameMaxLength))).toBe(
+      "b".repeat(docFolderNameMaxLength),
+    );
+    expect(normalizeDocFolderName("b".repeat(docFolderNameMaxLength + 1))).toBeNull();
+  });
+
+  it("refuse a NUL character and a lone surrogate", () => {
+    expect(normalizeDocFolderName("Ops\u0000")).toBeNull();
+    expect(normalizeDocFolderName("Ops \ud83c")).toBeNull();
+    expect(normalizeDocFolderName("\udf3f")).toBeNull();
+  });
+});

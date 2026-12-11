@@ -3,7 +3,7 @@ import { drizzle as drizzleOnClient } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
-import { Context, Effect, Redacted } from "effect";
+import { Context, Effect, Redacted, Schema } from "effect";
 import { drizzleOf } from "../src/Database.ts";
 import { Database, makeDatabase } from "../src/index.ts";
 import { users } from "../src/schema.ts";
@@ -102,6 +102,35 @@ export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Inse
 export const analyzePlanDatabase = Effect.gen(function* () {
   yield* drizzleOf(yield* Database).execute(sql`vacuum (analyze)`);
 });
+
+/** A node of an `explain (analyze, format json)` plan, with what the plan tests read. */
+export interface PlanNode {
+  readonly "Node Type": string;
+  readonly "Relation Name"?: string;
+  readonly "Index Name"?: string;
+  readonly "Actual Rows"?: number;
+  readonly Plans?: ReadonlyArray<PlanNode>;
+}
+const PlanNode: Schema.Codec<PlanNode> = Schema.Struct({
+  "Node Type": Schema.String,
+  "Relation Name": Schema.optionalKey(Schema.String),
+  "Index Name": Schema.optionalKey(Schema.String),
+  "Actual Rows": Schema.optionalKey(Schema.Finite),
+  Plans: Schema.optionalKey(Schema.Array(Schema.suspend(() => PlanNode))),
+});
+
+/** The rows of one `explain (analyze, format json)`: one plan. */
+export const decodeExplained = Schema.decodeUnknownSync(
+  Schema.Tuple([
+    Schema.Struct({ "QUERY PLAN": Schema.Tuple([Schema.Struct({ Plan: PlanNode })]) }),
+  ]),
+);
+
+/** Every node of a plan, depth first. */
+export const planNodes = (node: PlanNode): ReadonlyArray<PlanNode> => [
+  node,
+  ...(node.Plans ?? []).flatMap(planNodes),
+];
 
 const planDatabasePrefix = "zeke_plan_";
 

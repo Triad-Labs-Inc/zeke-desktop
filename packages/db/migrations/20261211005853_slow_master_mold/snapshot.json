@@ -1,0 +1,1418 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "12fc913b-d362-4efc-a007-d536c75e5709",
+  "prevIds": [
+    "7dee2476-5f60-4d81-ab6c-d138405d3ba8"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_access"
+      ],
+      "writes": [
+        "s|tbl|public.doc_access",
+        "n|tbl|public.doc_access",
+        "e|tbl|public.doc_access",
+        "n|rel|public.doc_access",
+        "n|type|public.doc_access",
+        "n|rel|public.doc_access_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_folders"
+      ],
+      "writes": [
+        "s|tbl|public.doc_folders",
+        "n|tbl|public.doc_folders",
+        "e|tbl|public.doc_folders",
+        "n|rel|public.doc_folders",
+        "n|type|public.doc_folders",
+        "n|rel|public.doc_folders_pkey",
+        "n|rel|public.doc_folders_id_workspace_id_owner_id_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "docs"
+      ],
+      "writes": [
+        "s|tbl|public.docs",
+        "n|tbl|public.docs",
+        "e|tbl|public.docs",
+        "n|rel|public.docs",
+        "n|type|public.docs",
+        "n|rel|public.docs_pkey",
+        "n|rel|public.docs_id_workspace_id_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_access",
+        "doc_access_doc_id_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_access_doc_id_user_id_idx",
+        "n|idx|public.doc_access_doc_id_user_id_idx",
+        "e|idx|public.doc_access_doc_id_user_id_idx",
+        "n|rel|public.doc_access_doc_id_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_access",
+        "n|sch|public",
+        "n|col|public.doc_access.doc_id",
+        "n|col|public.doc_access.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_access",
+        "doc_access_doc_id_channel_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_access_doc_id_channel_id_idx",
+        "n|idx|public.doc_access_doc_id_channel_id_idx",
+        "e|idx|public.doc_access_doc_id_channel_id_idx",
+        "n|rel|public.doc_access_doc_id_channel_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_access",
+        "n|sch|public",
+        "n|col|public.doc_access.doc_id",
+        "n|col|public.doc_access.channel_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_access",
+        "doc_access_doc_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_access_doc_id_idx",
+        "n|idx|public.doc_access_doc_id_idx",
+        "e|idx|public.doc_access_doc_id_idx",
+        "n|rel|public.doc_access_doc_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_access",
+        "n|sch|public",
+        "n|col|public.doc_access.doc_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_access",
+        "doc_access_workspace_id_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_access_workspace_id_user_id_idx",
+        "n|idx|public.doc_access_workspace_id_user_id_idx",
+        "e|idx|public.doc_access_workspace_id_user_id_idx",
+        "n|rel|public.doc_access_workspace_id_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_access",
+        "n|sch|public",
+        "n|col|public.doc_access.workspace_id",
+        "n|col|public.doc_access.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_access",
+        "doc_access_workspace_id_channel_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_access_workspace_id_channel_id_idx",
+        "n|idx|public.doc_access_workspace_id_channel_id_idx",
+        "e|idx|public.doc_access_workspace_id_channel_id_idx",
+        "n|rel|public.doc_access_workspace_id_channel_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_access",
+        "n|sch|public",
+        "n|col|public.doc_access.workspace_id",
+        "n|col|public.doc_access.channel_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_folders",
+        "doc_folders_workspace_id_owner_id_name_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_folders_workspace_id_owner_id_name_idx",
+        "n|idx|public.doc_folders_workspace_id_owner_id_name_idx",
+        "e|idx|public.doc_folders_workspace_id_owner_id_name_idx",
+        "n|rel|public.doc_folders_workspace_id_owner_id_name_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_folders",
+        "n|sch|public",
+        "n|col|public.doc_folders.workspace_id",
+        "n|col|public.doc_folders.owner_id",
+        "n|col|public.doc_folders.name"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "docs",
+        "docs_workspace_id_owner_id_updated_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.docs_workspace_id_owner_id_updated_at_idx",
+        "n|idx|public.docs_workspace_id_owner_id_updated_at_idx",
+        "e|idx|public.docs_workspace_id_owner_id_updated_at_idx",
+        "n|rel|public.docs_workspace_id_owner_id_updated_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|col|public.docs.workspace_id",
+        "n|col|public.docs.owner_id",
+        "n|col|public.docs.updated_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "docs",
+        "docs_workspace_id_folder_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.docs_workspace_id_folder_id_idx",
+        "n|idx|public.docs_workspace_id_folder_id_idx",
+        "e|idx|public.docs_workspace_id_folder_id_idx",
+        "n|rel|public.docs_workspace_id_folder_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|col|public.docs.workspace_id",
+        "n|col|public.docs.folder_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_access"
+      ],
+      "writes": [
+        "s|fk|public.doc_access.doc_access_workspace_id_workspaces_id_fkey",
+        "n|fk|public.doc_access.doc_access_workspace_id_workspaces_id_fkey",
+        "e|fk|public.doc_access.doc_access_workspace_id_workspaces_id_fkey",
+        "n|con|public.doc_access.doc_access_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_access",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.doc_access.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_access"
+      ],
+      "writes": [
+        "s|fk|public.doc_access.doc_access_doc_fkey",
+        "n|fk|public.doc_access.doc_access_doc_fkey",
+        "e|fk|public.doc_access.doc_access_doc_fkey",
+        "n|con|public.doc_access.doc_access_doc_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_access",
+        "n|sch|public",
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|col|public.doc_access.doc_id",
+        "n|col|public.doc_access.workspace_id",
+        "n|col|public.docs.id",
+        "n|col|public.docs.workspace_id",
+        "e|uniqueness|public.docs.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_access"
+      ],
+      "writes": [
+        "s|fk|public.doc_access.doc_access_workspace_member_fkey",
+        "n|fk|public.doc_access.doc_access_workspace_member_fkey",
+        "e|fk|public.doc_access.doc_access_workspace_member_fkey",
+        "n|con|public.doc_access.doc_access_workspace_member_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_access",
+        "n|sch|public",
+        "n|tbl|public.workspace_members",
+        "n|sch|public",
+        "n|col|public.doc_access.workspace_id",
+        "n|col|public.doc_access.user_id",
+        "n|col|public.workspace_members.workspace_id",
+        "n|col|public.workspace_members.user_id",
+        "e|uniqueness|public.workspace_members.user_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_access"
+      ],
+      "writes": [
+        "s|fk|public.doc_access.doc_access_channel_fkey",
+        "n|fk|public.doc_access.doc_access_channel_fkey",
+        "e|fk|public.doc_access.doc_access_channel_fkey",
+        "n|con|public.doc_access.doc_access_channel_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_access",
+        "n|sch|public",
+        "n|tbl|public.channels",
+        "n|sch|public",
+        "n|col|public.doc_access.channel_id",
+        "n|col|public.doc_access.workspace_id",
+        "n|col|public.channels.id",
+        "n|col|public.channels.workspace_id",
+        "e|uniqueness|public.channels.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_folders"
+      ],
+      "writes": [
+        "s|fk|public.doc_folders.doc_folders_workspace_id_workspaces_id_fkey",
+        "n|fk|public.doc_folders.doc_folders_workspace_id_workspaces_id_fkey",
+        "e|fk|public.doc_folders.doc_folders_workspace_id_workspaces_id_fkey",
+        "n|con|public.doc_folders.doc_folders_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_folders",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.doc_folders.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_folders"
+      ],
+      "writes": [
+        "s|fk|public.doc_folders.doc_folders_owner_id_users_id_fkey",
+        "n|fk|public.doc_folders.doc_folders_owner_id_users_id_fkey",
+        "e|fk|public.doc_folders.doc_folders_owner_id_users_id_fkey",
+        "n|con|public.doc_folders.doc_folders_owner_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_folders",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.doc_folders.owner_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "docs"
+      ],
+      "writes": [
+        "s|fk|public.docs.docs_workspace_id_workspaces_id_fkey",
+        "n|fk|public.docs.docs_workspace_id_workspaces_id_fkey",
+        "e|fk|public.docs.docs_workspace_id_workspaces_id_fkey",
+        "n|con|public.docs.docs_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.docs.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "docs"
+      ],
+      "writes": [
+        "s|fk|public.docs.docs_owner_id_users_id_fkey",
+        "n|fk|public.docs.docs_owner_id_users_id_fkey",
+        "e|fk|public.docs.docs_owner_id_users_id_fkey",
+        "n|con|public.docs.docs_owner_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.docs.owner_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "docs"
+      ],
+      "writes": [
+        "s|fk|public.docs.docs_folder_fkey",
+        "n|fk|public.docs.docs_folder_fkey",
+        "e|fk|public.docs.docs_folder_fkey",
+        "n|con|public.docs.docs_folder_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|tbl|public.doc_folders",
+        "n|sch|public",
+        "n|col|public.docs.folder_id",
+        "n|col|public.docs.workspace_id",
+        "n|col|public.docs.owner_id",
+        "n|col|public.doc_folders.id",
+        "n|col|public.doc_folders.workspace_id",
+        "n|col|public.doc_folders.owner_id",
+        "e|uniqueness|public.doc_folders.id.owner_id.workspace_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "doc_access",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "doc_folders",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "docs",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "doc_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "channel_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "role",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_folders",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_folders",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_folders",
+        "name": "owner_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_folders",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_folders",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_folders",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "owner_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "folder_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "''",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "format_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "edited_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "doc_access_doc_id_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "doc_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"user_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "doc_access_doc_id_channel_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "doc_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "channel_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"channel_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "doc_access_doc_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "doc_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "doc_access_workspace_id_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"user_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "doc_access_workspace_id_channel_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "channel_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"channel_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_folders",
+        "name": "doc_folders_workspace_id_owner_id_name_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "owner_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_workspace_id_owner_id_updated_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "owner_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "updated_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_workspace_id_folder_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "folder_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"folder_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "doc_access_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "doc_access_doc_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "doc_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "docs",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "doc_access_workspace_member_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_id",
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspace_members",
+        "columnsTo": [
+          "workspace_id",
+          "user_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "doc_access_channel_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "channel_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "channels",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_folders",
+        "name": "doc_folders_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_folders",
+        "name": "doc_folders_owner_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "owner_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_owner_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "owner_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_folder_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "folder_id",
+          "workspace_id",
+          "owner_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "doc_folders",
+        "columnsTo": [
+          "id",
+          "workspace_id",
+          "owner_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "doc_access_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_folders",
+        "name": "doc_folders_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_folders",
+        "name": "doc_folders_id_workspace_id_owner_id_key",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "workspace_id",
+          "owner_id"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_id_workspace_id_key",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "workspace_id"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "doc_access_role_check",
+        "value": "\"role\" in ('view', 'comment', 'edit')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_access",
+        "name": "doc_access_target_check",
+        "value": "(\"user_id\" is not null and \"channel_id\" is null) or (\"user_id\" is null and \"channel_id\" is not null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_folders",
+        "name": "doc_folders_name_check",
+        "value": "\"name\" = btrim(\"name\") and char_length(\"name\") between 1 and 100",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_title_check",
+        "value": "\"title\" = btrim(\"title\") and char_length(\"title\") <= 200",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_format_version_check",
+        "value": "\"format_version\" >= 1",
+        "entityType": "checks"
+      }
+    }
+  ]
+}
