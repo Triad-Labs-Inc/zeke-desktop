@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Doc, type DocsView, DocsView as DocsViewSchema, workspaceDocsPath } from "@zeke/shared";
-import { Effect, Layer, Random, Schema } from "effect";
+import { Effect, Fiber, Layer, Random, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -17,6 +17,7 @@ import {
   ada,
   grace,
   holdRequests,
+  requestUrl,
   makeWorld,
   scheme,
   sealForTest,
@@ -260,6 +261,50 @@ describe("Docs", () => {
           const deleted = yield* docs.deleteDoc(ada.id, setup.engine, created.value.id);
           assert.strictEqual(deleted.status, "done");
           assert.deepStrictEqual(titles(yield* docs.view), ["Notes"]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("a slow read started before a rename does not put the old title back", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const docs = yield* Docs;
+          const cache = yield* Cache;
+          // The read's answer is made now, with the old title, and held.
+          const answering = setup.world.server.answer;
+          const release = Promise.withResolvers<void>();
+          let held = 0;
+          setup.world.server.answer = async (input, init) => {
+            const isListRead =
+              (init?.method ?? "GET") === "GET" &&
+              requestUrl(input).pathname === workspaceDocsPath(setup.engine);
+            if (!isListRead || held > 0) return answering(input, init);
+            held += 1;
+            const response = await answering(input, init);
+            await release.promise;
+            return response;
+          };
+          const refresh = yield* Effect.forkChild(docs.refresh(ada.id, setup.engine));
+          yield* waitUntil("the read is out", () => held === 1);
+          const renamed = yield* docs.renameDoc(ada.id, setup.engine, setup.notes.id, "Minutes");
+          assert.strictEqual(renamed.status, "done");
+          const before = listReads(setup);
+          release.resolve();
+          yield* Fiber.join(refresh);
+          assert.deepStrictEqual(titles(yield* docs.view), ["Minutes"]);
+          assert.isFalse((yield* docs.view).workspace?.reloading);
+          assert.deepStrictEqual(
+            (yield* cache.docList(ada.id, setup.engine))?.docs.map((doc) => doc.title),
+            ["Minutes"],
+          );
+          // It reads the list again a moment later, for anything else that changed.
+          yield* TestClock.adjust("500 millis");
+          yield* waitUntil("read again", () => listReads(setup) > before);
+          yield* waitForDocs((view) => view.workspace?.reloading === false);
+          assert.deepStrictEqual(titles(yield* docs.view), ["Minutes"]);
         }),
       );
     }),

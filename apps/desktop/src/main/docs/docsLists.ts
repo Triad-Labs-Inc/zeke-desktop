@@ -6,7 +6,10 @@ import type { CachedDocList } from "../cache/cacheDocs.ts";
  * The selected workspace's docs as `Docs.ts` holds them, and every change
  * to them, as plain functions over plain values. Loads are numbered: an
  * answer older than the latest load started is dropped, so a slow answer
- * never puts back a list a newer one replaced.
+ * never puts back a list a newer one replaced. So is the answer of a load
+ * that started before an action of the person changed the list (a rename,
+ * say): it may not have the change yet. `Docs.ts` reads the list again
+ * then.
  */
 export interface DocsState {
   readonly accountId: string;
@@ -20,6 +23,8 @@ export interface DocsState {
   readonly unsentDocIds: ReadonlyArray<string>;
   /** The latest load started. */
   readonly load: number;
+  /** The latest load started when an action last changed the list: its answer, and older ones', is stale. */
+  readonly changedDuring: number;
 }
 
 export const docsFor = (accountId: string, workspaceId: string): DocsState => ({
@@ -33,6 +38,7 @@ export const docsFor = (accountId: string, workspaceId: string): DocsState => ({
   error: null,
   unsentDocIds: [],
   load: 0,
+  changedDuring: -1,
 });
 
 export const isDocsOf = (
@@ -56,19 +62,30 @@ export const withLoadStarted = (state: DocsState, load: number): DocsState => ({
   reloading: state.status === "loaded",
 });
 
-/** The server's list, for load `load`. */
+/** An action of the person changed the list: loads started before now answer stale lists. */
+export const withActionApplied = (state: DocsState): DocsState => ({
+  ...state,
+  changedDuring: state.load,
+});
+
+/** Whether load `load` started before an action changed the list (see {@link withActionApplied}). */
+export const isStaleLoad = (state: DocsState, load: number) => load <= state.changedDuring;
+
+/** The server's list, for load `load`; a stale one only ends the reload. */
 export const withLoaded = (state: DocsState, load: number, list: CachedDocList): DocsState =>
   load < state.load
     ? state
-    : {
-        ...state,
-        docs: list.docs,
-        folders: list.folders,
-        status: "loaded",
-        fromCache: false,
-        reloading: false,
-        error: null,
-      };
+    : isStaleLoad(state, load)
+      ? { ...state, reloading: false }
+      : {
+          ...state,
+          docs: list.docs,
+          folders: list.folders,
+          status: "loaded",
+          fromCache: false,
+          reloading: false,
+          error: null,
+        };
 
 /** Load `load` failed: a list shown stays, with `error` beside it. */
 export const withLoadFailed = (state: DocsState, load: number, error: string): DocsState =>

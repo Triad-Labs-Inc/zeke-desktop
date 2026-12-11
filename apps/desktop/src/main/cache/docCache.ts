@@ -13,7 +13,11 @@ import type { CachedDoc, CachedDocList } from "./cacheDocs.ts";
 export interface DocCacheMethods {
   /** The workspace's docs and folders as last listed, or `undefined` when none was saved. */
   docList(accountId: string, workspaceId: string): Effect.Effect<CachedDocList | undefined>;
-  /** Makes the workspace's list the one the server just answered (or the app changed). */
+  /**
+   * Makes the workspace's list the one the server just answered (or the
+   * app changed), and takes away the snapshots of docs it no longer has,
+   * unless they have unsent edits.
+   */
   saveDocList(accountId: string, workspaceId: string, list: CachedDocList): Effect.Effect<void>;
   /** The doc's snapshot and its unsent edits, oldest first; nothing for none. */
   cachedDoc(accountId: string, workspaceId: string, docId: string): Effect.Effect<CachedDoc>;
@@ -80,10 +84,10 @@ export const makeDocCache = ({ withFile, write, isHidden }: DocCacheFiles): DocC
         return;
       }
       const now = yield* Clock.currentTimeMillis;
-      yield* write(accountId, false, (database) => {
-        database.docs.saveDocList(workspaceId, list, now);
-        return false;
-      });
+      // It also takes away the copies of docs no longer listed (`saveDocList`).
+      yield* write(accountId, false, (database) =>
+        database.docs.saveDocList(workspaceId, list, now),
+      );
     }),
   cachedDoc: (accountId, workspaceId, docId) =>
     isHidden(accountId, workspaceId)

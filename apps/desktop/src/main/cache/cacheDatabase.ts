@@ -14,8 +14,11 @@ import { DatabaseSync } from "node:sqlite";
 import { isChangedParent, makeMessageRows } from "./cacheMessages.ts";
 import {
   allUnsentDocUpdatesSql,
-  type CarriedDocUpdate,
+  type CarriedDocs,
+  carriedDocSnapshotsSql,
+  noCarriedDocs,
   makeDocRows,
+  toCarriedDocSnapshots,
   toCarriedDocUpdates,
 } from "./cacheDocs.ts";
 import { cacheLayoutVersion, docsLayoutVersion, migrations } from "./cacheMigrations.ts";
@@ -235,7 +238,8 @@ const encodeUnsentFiles = Schema.encodeSync(Schema.Array(MessageFile));
 
 /**
  * Reads only what a file holds of the person's own writing, the queue of
- * unsent messages and the unsent doc edits (`cacheDocs.ts`), from the file
+ * unsent messages and the unsent doc edits with their docs' snapshots
+ * (`cacheDocs.ts`), from the file
  * at `filePath`: a file kept aside because it could not be used, or the
  * file of an account whose cache must go (see `Cache.ts`). It changes
  * nothing in it: it is opened read-only, so not even closing it can write
@@ -260,10 +264,13 @@ export const readCarriedFrom = (filePath: string, accountId: string) => {
       version < 2
         ? []
         : toUnsentMessages(database.prepare(unsentQueueQueryFor(version)).all(), accountId);
-    let docUpdates: ReadonlyArray<CarriedDocUpdate> = [];
+    let docs: CarriedDocs = noCarriedDocs;
     if (version >= docsLayoutVersion) {
       try {
-        docUpdates = toCarriedDocUpdates(database.prepare(allUnsentDocUpdatesSql).all());
+        docs = {
+          updates: toCarriedDocUpdates(database.prepare(allUnsentDocUpdatesSql).all()),
+          snapshots: toCarriedDocSnapshots(database.prepare(carriedDocSnapshotsSql).all()),
+        };
       } catch (error) {
         // A damaged doc table must not cost the queue read above; its rows
         // cannot be recovered. A passing failure is tried again.
@@ -272,7 +279,7 @@ export const readCarriedFrom = (filePath: string, accountId: string) => {
         }
       }
     }
-    return { queue, docUpdates };
+    return { queue, docs };
   } finally {
     database.close();
   }

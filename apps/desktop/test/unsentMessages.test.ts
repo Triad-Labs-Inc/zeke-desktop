@@ -27,6 +27,7 @@ import {
   renameCacheFile,
 } from "../src/main/cache/cacheFiles.ts";
 import { maxKeptFileTries, reduceToQueue, writeQueueFile } from "../src/main/cache/queueFiles.ts";
+import { noCarriedDocs } from "../src/main/cache/cacheDocs.ts";
 import { asPosition, type PlacedMessage, sentStretch } from "../src/main/cache/messageRuns.ts";
 import { keptFileRetryPause } from "../src/main/cache/queueKeeper.ts";
 import {
@@ -656,7 +657,13 @@ describe("the queue and the account's files", () => {
         mkdirSync(folder, { recursive: true });
         // A complete queue-only file, and no account's file: the rename
         // into its place failed.
-        writeQueueFile(folder, cacheFileName(ada), [unsent(1), unsent(2)], undefined, []);
+        writeQueueFile(
+          folder,
+          cacheFileName(ada),
+          [unsent(1), unsent(2)],
+          undefined,
+          noCarriedDocs,
+        );
         const queue = yield* withCache(folder, (cache) => cache.unsentMessages(ada));
         assert.deepStrictEqual(textsOf(queue), ["Unsent 1", "Unsent 2"]);
         assert.deepStrictEqual(queueOnDisk(folder), ["Unsent 1 waiting", "Unsent 2 waiting"]);
@@ -668,7 +675,7 @@ describe("the queue and the account's files", () => {
     const folder = makeCacheFolder();
     mkdirSync(folder, { recursive: true });
     const fileName = cacheFileName(ada);
-    writeQueueFile(folder, fileName, [unsent(1), unsent(2)], undefined, []);
+    writeQueueFile(folder, fileName, [unsent(1), unsent(2)], undefined, noCarriedDocs);
     // The retry has not read the files (memory is not the whole queue) and
     // holds only a message queued meanwhile.
     const { queue } = reduceToQueue({
@@ -699,7 +706,13 @@ describe("the queue and the account's files", () => {
         // A new sign-in started a new file with message 3, while the older
         // queue (1 and 2) still waited in a complete queue-only file.
         yield* writeAdaQueue(folder, [3]);
-        writeQueueFile(folder, cacheFileName(ada), [unsent(1), unsent(2)], undefined, []);
+        writeQueueFile(
+          folder,
+          cacheFileName(ada),
+          [unsent(1), unsent(2)],
+          undefined,
+          noCarriedDocs,
+        );
         const queue = yield* withCache(folder, (cache) =>
           Effect.gen(function* () {
             yield* cache.keepOnlyAccounts([ada]);
@@ -724,7 +737,7 @@ describe("the queue and the account's files", () => {
         mkdirSync(folder, { recursive: true });
         const fileName = cacheFileName(ada);
         // Written to the end, but under the name of a write in progress.
-        writeQueueFile(folder, fileName, [unsent(1)], undefined, []);
+        writeQueueFile(folder, fileName, [unsent(1)], undefined, noCarriedDocs);
         renameSync(
           path.join(folder, queueFileName(fileName)),
           path.join(folder, queueWritingFileName(fileName)),

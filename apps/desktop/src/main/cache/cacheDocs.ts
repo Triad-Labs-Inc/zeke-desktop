@@ -1,6 +1,7 @@
 import { Doc, DocFolder } from "@zeke/shared";
 import { Schema } from "effect";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
+import * as Y from "yjs";
 import {
   CacheFileUnusable,
   inTransaction,
@@ -23,7 +24,9 @@ import {
  * - The unsent edits (`unsent_doc_updates`): Yjs updates the person made
  *   that the doc's room has not stored yet. Only this computer has them,
  *   so every write of them is durable (`durably`), as the send queue's is;
- *   a reduction to the queue keeps them (`queueFiles.ts`).
+ *   a reduction to the queue keeps them (`queueFiles.ts`), with the
+ *   snapshots of their docs: a Yjs update may build on items that only the
+ *   snapshot holds, so the edits alone may not rebuild the text.
  *
  * Values go in as bound parameters only; nothing here puts a value in an
  * error, so no doc's text can reach a log.
@@ -47,13 +50,40 @@ export interface CachedDoc {
   readonly unsent: ReadonlyArray<UnsentDocUpdate>;
 }
 
-/** An unsent edit as a reduction carries it to another file (`queueFiles.ts`). */
+/**
+ * An unsent edit as a reduction carries it to another file (`queueFiles.ts`).
+ * Its `seq` goes with it: an open doc may have sent it with that number as
+ * its `clientSeq`, and takes it out by that number when the room stores it.
+ */
 export interface CarriedDocUpdate {
+  readonly seq: number;
   readonly workspaceId: string;
   readonly docId: string;
   readonly update: Uint8Array;
   readonly createdAt: number;
 }
+
+/** The snapshot of a doc with unsent edits, carried with them. */
+export interface CarriedDocSnapshot {
+  readonly workspaceId: string;
+  readonly docId: string;
+  readonly snapshot: Uint8Array;
+  readonly updatedAt: number;
+}
+
+/** What a reduction carries of a file's docs: the unsent edits and their docs' snapshots. */
+export interface CarriedDocs {
+  readonly updates: ReadonlyArray<CarriedDocUpdate>;
+  readonly snapshots: ReadonlyArray<CarriedDocSnapshot>;
+}
+
+export const noCarriedDocs: CarriedDocs = { updates: [], snapshots: [] };
+
+/** `a`'s edits and snapshots, then `b`'s. */
+export const joinCarriedDocs = (a: CarriedDocs, b: CarriedDocs): CarriedDocs => ({
+  updates: [...a.updates, ...b.updates],
+  snapshots: [...a.snapshots, ...b.snapshots],
+});
 
 const decodeDoc = unusableOnFailure(Schema.decodeUnknownSync(Doc));
 const decodeFolder = unusableOnFailure(Schema.decodeUnknownSync(DocFolder));
@@ -73,8 +103,19 @@ const updateOf = (value: SQLOutputValue | undefined): Uint8Array | undefined =>
   value instanceof Uint8Array && value.length > 0 ? Uint8Array.from(value) : undefined;
 
 /** Every unsent edit of a file, oldest first: for a reduction, which may read any file of layout 27 or later. */
-export const allUnsentDocUpdatesSql = `SELECT workspace_id, doc_id, update_bytes, created_at
+export const allUnsentDocUpdatesSql = `SELECT seq, workspace_id, doc_id, update_bytes, created_at
   FROM unsent_doc_updates ORDER BY seq`;
+
+/**
+ * The snapshots of the docs with unsent edits, for a reduction: only
+ * those, since a doc without unsent edits is a server copy, which goes.
+ */
+export const carriedDocSnapshotsSql = `SELECT workspace_id, doc_id, snapshot, updated_at
+  FROM doc_snapshots s
+  WHERE EXISTS (
+    SELECT 1 FROM unsent_doc_updates u
+    WHERE u.workspace_id = s.workspace_id AND u.doc_id = s.doc_id
+  )`;
 
 /**
  * The rows of {@link allUnsentDocUpdatesSql}, read. A row not as this app
@@ -85,17 +126,49 @@ export const toCarriedDocUpdates = (
   rows: ReadonlyArray<Record<string, SQLOutputValue>>,
 ): ReadonlyArray<CarriedDocUpdate> =>
   rows.flatMap((row) => {
+    const seq = row["seq"];
     const workspaceId = row["workspace_id"];
     const docId = row["doc_id"];
     const update = updateOf(row["update_bytes"]);
     const createdAt = row["created_at"];
-    return typeof workspaceId === "string" &&
+    return typeof seq === "number" &&
+      typeof workspaceId === "string" &&
       typeof docId === "string" &&
       update !== undefined &&
       typeof createdAt === "number"
-      ? [{ workspaceId, docId, update, createdAt }]
+      ? [{ seq, workspaceId, docId, update, createdAt }]
       : [];
   });
+
+/** The rows of {@link carriedDocSnapshotsSql}, read; a row not as this app writes it is left out. */
+export const toCarriedDocSnapshots = (
+  rows: ReadonlyArray<Record<string, SQLOutputValue>>,
+): ReadonlyArray<CarriedDocSnapshot> =>
+  rows.flatMap((row) => {
+    const workspaceId = row["workspace_id"];
+    const docId = row["doc_id"];
+    const snapshot = updateOf(row["snapshot"]);
+    const updatedAt = row["updated_at"];
+    return typeof workspaceId === "string" &&
+      typeof docId === "string" &&
+      snapshot !== undefined &&
+      typeof updatedAt === "number"
+      ? [{ workspaceId, docId, snapshot, updatedAt }]
+      : [];
+  });
+
+/**
+ * Two snapshots of one doc as one: Yjs merges them, so neither loses an
+ * item the other's edits build on. One that Yjs cannot read leaves the
+ * other.
+ */
+const mergedSnapshot = (held: Uint8Array, carried: Uint8Array) => {
+  try {
+    return Y.mergeUpdates([held, carried]);
+  } catch {
+    return held;
+  }
+};
 
 /**
  * The doc statements of the open file `database`. `durably` runs a write
@@ -136,6 +209,16 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
       "DELETE FROM doc_snapshots WHERE workspace_id = ? AND doc_id = ?",
     ),
     deleteSnapshotsOf: database.prepare("DELETE FROM doc_snapshots WHERE workspace_id = ?"),
+    // Copies of docs the list no longer has, unless their unsent edits still need them.
+    deleteUnlistedSnapshots: database.prepare(
+      `DELETE FROM doc_snapshots
+       WHERE workspace_id = ?
+         AND doc_id NOT IN (SELECT doc_id FROM doc_list_docs WHERE workspace_id = ?)
+         AND NOT EXISTS (
+           SELECT 1 FROM unsent_doc_updates u
+           WHERE u.workspace_id = doc_snapshots.workspace_id AND u.doc_id = doc_snapshots.doc_id
+         )`,
+    ),
     unsent: database.prepare(
       `SELECT seq, update_bytes FROM unsent_doc_updates
        WHERE workspace_id = ? AND doc_id = ? ORDER BY seq`,
@@ -147,6 +230,13 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
       `INSERT INTO unsent_doc_updates (workspace_id, doc_id, update_bytes, created_at)
        VALUES (?, ?, ?, ?)`,
     ),
+    insertUnsentAt: database.prepare(
+      `INSERT INTO unsent_doc_updates (seq, workspace_id, doc_id, update_bytes, created_at)
+       VALUES (?, ?, ?, ?, ?) ON CONFLICT (seq) DO NOTHING`,
+    ),
+    unsentAt: database.prepare(
+      "SELECT workspace_id, doc_id, update_bytes FROM unsent_doc_updates WHERE seq = ?",
+    ),
     deleteUnsentRow: database.prepare(
       "DELETE FROM unsent_doc_updates WHERE seq = ? AND workspace_id = ? AND doc_id = ?",
     ),
@@ -157,6 +247,55 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
       "DELETE FROM unsent_doc_updates WHERE workspace_id = ?",
     ),
     deleteAllUnsent: database.prepare("DELETE FROM unsent_doc_updates"),
+    deleteAllSnapshots: database.prepare("DELETE FROM doc_snapshots"),
+  };
+
+  /**
+   * Adds a carried edit under its own `seq`. When the file has that `seq`
+   * already: the same edit (a carry tried again) is not added twice;
+   * another edit keeps its number, and this one takes the next free one
+   * (past every `seq` of the file), so no number an open doc holds is
+   * given to a different edit.
+   */
+  const insertCarriedUpdate = (each: CarriedDocUpdate) => {
+    const inserted = statements.insertUnsentAt.run(
+      each.seq,
+      each.workspaceId,
+      each.docId,
+      each.update,
+      each.createdAt,
+    );
+    if (Number(inserted.changes) > 0) {
+      return;
+    }
+    const held = statements.unsentAt.get(each.seq);
+    const heldUpdate = updateOf(held?.["update_bytes"]);
+    if (
+      held?.["workspace_id"] === each.workspaceId &&
+      held["doc_id"] === each.docId &&
+      heldUpdate !== undefined &&
+      Buffer.from(heldUpdate).equals(each.update)
+    ) {
+      return;
+    }
+    statements.insertUnsent.run(each.workspaceId, each.docId, each.update, each.createdAt);
+  };
+
+  /** Adds a carried snapshot, merged with the one the file holds of that doc. */
+  const insertCarriedSnapshot = (each: CarriedDocSnapshot) => {
+    const held = statements.snapshot.get(each.workspaceId, each.docId);
+    const snapshot =
+      held === undefined ? each.snapshot : mergedSnapshot(bytesOf(held["snapshot"]), each.snapshot);
+    statements.saveSnapshot.run(each.workspaceId, each.docId, snapshot, each.updatedAt);
+  };
+
+  const insertCarried = (docs: CarriedDocs) => {
+    for (const each of docs.updates) {
+      insertCarriedUpdate(each);
+    }
+    for (const each of docs.snapshots) {
+      insertCarriedSnapshot(each);
+    }
   };
 
   return {
@@ -173,8 +312,13 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
       };
     },
 
-    /** Makes the workspace's list exactly `list`, in its order, in one transaction. */
-    saveDocList: (workspaceId: string, list: CachedDocList, now: number) =>
+    /**
+     * Makes the workspace's list exactly `list`, in its order, in one
+     * transaction, and takes away the snapshots of docs not in it (the
+     * person lost them, or they were deleted), unless they have unsent
+     * edits, which keep theirs for a rescue. Returns whether it took any.
+     */
+    saveDocList: (workspaceId: string, list: CachedDocList, now: number): boolean =>
       inTransaction(database, () => {
         statements.deleteListDocs.run(workspaceId);
         statements.deleteListFolders.run(workspaceId);
@@ -195,6 +339,7 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
           );
         });
         statements.markListSaved.run(workspaceId, now);
+        return Number(statements.deleteUnlistedSnapshots.run(workspaceId, workspaceId).changes) > 0;
       }),
 
     /** The doc's snapshot and its unsent edits, oldest first. */
@@ -269,39 +414,25 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
     },
 
     /**
-     * Makes the file's unsent edits exactly `updates`, in their order, in
-     * one durable transaction: for a file a reduction writes
-     * (`writeQueueFile`).
+     * Makes the file's unsent edits and snapshots exactly `docs`, in one
+     * durable transaction: for a file a reduction writes (`writeQueueFile`).
      */
-    replaceUnsent: (updates: ReadonlyArray<CarriedDocUpdate>) =>
+    replaceCarried: (docs: CarriedDocs) =>
       durably(() =>
         inTransaction(database, () => {
           statements.deleteAllUnsent.run();
-          for (const each of updates) {
-            statements.insertUnsent.run(each.workspaceId, each.docId, each.update, each.createdAt);
-          }
+          statements.deleteAllSnapshots.run();
+          insertCarried(docs);
         }),
       ),
 
     /**
-     * Adds `updates` after the file's unsent edits, in their order, in one
-     * durable transaction: the edits of a kept file carried over
-     * (`queueKeeper.ts`).
+     * Adds `docs` to the file's unsent edits and snapshots, in one durable
+     * transaction: the edits of a kept file carried over (`queueKeeper.ts`).
      */
-    carryUnsent: (updates: ReadonlyArray<CarriedDocUpdate>) =>
-      updates.length === 0
+    carryDocs: (docs: CarriedDocs) =>
+      docs.updates.length === 0 && docs.snapshots.length === 0
         ? undefined
-        : durably(() =>
-            inTransaction(database, () => {
-              for (const each of updates) {
-                statements.insertUnsent.run(
-                  each.workspaceId,
-                  each.docId,
-                  each.update,
-                  each.createdAt,
-                );
-              }
-            }),
-          ),
+        : durably(() => inTransaction(database, () => insertCarried(docs))),
   };
 };

@@ -21,6 +21,7 @@ import {
   sealForTest,
   settle,
   type TestWorld,
+  holdRequests,
   waitForView,
 } from "./accountsFakes.ts";
 import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
@@ -60,6 +61,7 @@ interface Setup {
   readonly room: FakeDocRoom;
   readonly engine: string;
   readonly notes: FakeDoc;
+  readonly token: string;
 }
 
 /** Ada, signed in, owns the Analytical Engine with Grace, and her doc "Notes" there. */
@@ -77,7 +79,7 @@ const adaWorld = (): Setup => {
     [grace, "member"],
   ]);
   const notes = routes.addDoc(engine, ada, "Notes");
-  return { world, routes, room, engine, notes };
+  return { world, routes, room, engine, notes, token };
 };
 
 /** Ada's own doc "Plan", shared with her by Grace with `role`. */
@@ -761,5 +763,35 @@ describe("DocSync", () => {
         }),
       );
     }),
+  );
+  it.effect(
+    "keeps the open doc while its account is checked again, and closes it once the token goes",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        yield* run(setup, (events) =>
+          Effect.gen(function* () {
+            const accounts = yield* Accounts;
+            yield* openAsAda(setup, setup.notes);
+            yield* waitForState(events, "live", (state) => state.status === "live");
+            // Another account's 401 makes `Accounts` check every account: Ada's is `checking`, its token still held.
+            const held = holdRequests(setup.world, "/api/me");
+            const checking = yield* Effect.forkChild(accounts.checkAccounts);
+            yield* waitForView((view) => view.accounts[0]?.status === "checking");
+            yield* settle;
+            assert.notStrictEqual(lastState(events)?.status, "closed");
+            assert.lengthOf(setup.room.openSockets(), 1);
+            held.release();
+            yield* Fiber.join(checking);
+            yield* waitForView((view) => view.accounts[0]?.status === "signed-in");
+            assert.notStrictEqual(lastState(events)?.status, "closed");
+            // Now the server refuses the token: `Accounts` drops it, and the doc closes.
+            setup.world.server.sessions.delete(setup.token);
+            yield* accounts.checkAccounts;
+            yield* waitForState(events, "closed", (state) => state.status === "closed");
+            yield* waitUntil("its socket closed", () => setup.room.openSockets().length === 0);
+          }),
+        );
+      }),
   );
 });

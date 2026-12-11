@@ -149,8 +149,9 @@ export const makeQueueKeeper = Effect.gen(function* () {
   /**
    * Reads the account's kept files: merges their queues into memory,
    * older first (kept files are older than the account's file), and adds
-   * their unsent doc edits to the account's open file, durably, so they
-   * are on it before the kept file goes. A kept file whose queue memory
+   * their unsent doc edits (under their own `seq`s, which an open doc may
+   * hold) and those docs' snapshots to the account's open file, durably,
+   * so they are on it before the kept file goes. A kept file whose queue memory
    * holds already gives only its doc edits; one whose doc edits are on the
    * file already is skipped. One whose rows cannot be read at all
    * (damaged, not a database) holds nothing that can be recovered and does
@@ -179,7 +180,7 @@ export const makeQueueKeeper = Effect.gen(function* () {
       const read = attempt(() => readCarriedFrom(path.join(folder, kept), accountId));
       if (read.ok) {
         // Not on the open file: the kept file stays, and earlier ones' queues still merge below.
-        const wrote = attempt(() => database.docs.carryUnsent(read.value.docUpdates));
+        const wrote = attempt(() => database.docs.carryDocs(read.value.docs));
         if (!wrote.ok) {
           report.passing = wrote.error;
           tryAgain = true;

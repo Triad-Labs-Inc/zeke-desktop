@@ -16,11 +16,13 @@ import {
   docsFor,
   docsViewOf,
   isDocsOf,
+  isStaleLoad,
   noticeChangesDocs,
   withCached,
   withDetails,
   withDoc,
   withFolder,
+  withActionApplied,
   withLoaded,
   withLoadFailed,
   withLoadStarted,
@@ -44,7 +46,8 @@ import {
  *   moment later, so a burst reads it once, never emptying what is shown
  *   meanwhile.
  * - An action (create, rename, move, delete, folders, sharing) asks the
- *   server and applies its answer to the list and the cache; it answers a
+ *   server and applies its answer to the list and the cache, and a load
+ *   that started before it is not applied (`docsLists.ts`); it answers a
  *   calm sentence when it fails, never a thrown error. An action may name
  *   any workspace of a signed-in account (the server decides); only the
  *   one on screen has a list to change.
@@ -155,6 +158,16 @@ const makeDocs = Effect.gen(function* () {
         yield* updateFor(accountId, workspaceId, (latest) =>
           withLoaded(latest, number, answer.success),
         );
+        const latest = yield* current;
+        if (
+          isDocsOf(latest, accountId, workspaceId) &&
+          latest.load === number &&
+          isStaleLoad(latest, number)
+        ) {
+          // An action changed the list while this load was out, so its answer
+          // was dropped: read it again for any other change it held.
+          yield* list.reloadSoon(accountId, workspaceId);
+        }
       } else {
         yield* Effect.logWarning(`Loading the docs failed: ${describeFailure(answer.failure)}`);
         yield* list.noteRefusal(answer.failure, session);
@@ -194,7 +207,9 @@ const makeDocs = Effect.gen(function* () {
         }
         return refused(docsNoticeOf(answer.failure));
       }
-      yield* updateFor(accountId, workspaceId, (latest) => apply(latest, answer.success));
+      yield* updateFor(accountId, workspaceId, (latest) =>
+        withActionApplied(apply(latest, answer.success)),
+      );
       return { status: "done", value: answer.success } as const;
     });
 
@@ -317,7 +332,9 @@ const makeDocs = Effect.gen(function* () {
       Effect.gen(function* () {
         const answer = yield* docSync.saveUnsentDocCopy(accountId, workspaceId, docId, title);
         if (answer.status === "done") {
-          yield* updateFor(accountId, workspaceId, (latest) => withDoc(latest, answer.value));
+          yield* updateFor(accountId, workspaceId, (latest) =>
+            withActionApplied(withDoc(latest, answer.value)),
+          );
           yield* list.reloadSoon(accountId, workspaceId);
         }
         return answer;

@@ -5,9 +5,11 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach } from "vitest";
+import * as Y from "yjs";
 import { Cache } from "../src/main/cache/Cache.ts";
 import { openCacheDatabase, readCarriedFrom } from "../src/main/cache/cacheDatabase.ts";
-import { makeDocRows } from "../src/main/cache/cacheDocs.ts";
+import { makeDocRows, noCarriedDocs } from "../src/main/cache/cacheDocs.ts";
+import { mergedDocState } from "../src/main/docs/docSession.ts";
 import {
   cacheFileName,
   keptCacheFiles,
@@ -37,7 +39,30 @@ const engine = "00000000-0000-4000-8000-000000000001";
 const compilers = "00000000-0000-4000-8000-000000000002";
 const notesId = "30000000-0000-4000-8000-000000000001";
 const planId = "30000000-0000-4000-8000-000000000002";
+const otherId = "30000000-0000-4000-8000-000000000003";
 const folderId = "40000000-0000-4000-8000-000000000001";
+
+/** A Yjs doc whose text is `text`, as one update. */
+const textState = (text: string) => {
+  const ydoc = new Y.Doc();
+  ydoc.getText("t").insert(0, text);
+  return { ydoc, state: Y.encodeStateAsUpdate(ydoc) };
+};
+
+/** The update that appends `text` to `ydoc`'s text. */
+const appendText = (ydoc: Y.Doc, text: string) => {
+  const before = Y.encodeStateVector(ydoc);
+  const field = ydoc.getText("t");
+  field.insert(field.length, text);
+  return Y.encodeStateAsUpdate(ydoc, before);
+};
+
+/** The text of a merged Yjs state. */
+const textOfState = (state: Uint8Array) => {
+  const ydoc = new Y.Doc();
+  Y.applyUpdate(ydoc, state);
+  return ydoc.getText("t").toJSON();
+};
 
 const at = DateTime.makeUnsafe(Date.UTC(2026, 11, 1, 12, 0, 0));
 
@@ -201,7 +226,7 @@ describe("the doc tables", () => {
     const seq = rows.appendUnsent(engine, notesId, bytes(1), 1);
     rows.deleteUnsent(engine, notesId, [seq]);
     rows.forgetDoc(engine, notesId);
-    rows.replaceUnsent([]);
+    rows.replaceCarried(noCarriedDocs);
     assert.strictEqual(durable.length, 4);
     rows.saveSnapshot(engine, notesId, bytes(2), 2);
     rows.saveDocList(engine, { docs: [], folders: [] }, 3);
@@ -307,45 +332,54 @@ describe("the doc cache, through Cache", () => {
     }),
   );
 
-  it.effect("keeps unsent doc edits, and nothing else of docs, when a token is dropped", () =>
-    Effect.gen(function* () {
-      const folderPath = makeCacheFolder();
-      yield* withCache(folderPath, (cache) =>
-        Effect.gen(function* () {
-          yield* seed(cache);
-          yield* cache.saveDocList(ada, engine, { docs: [doc(notesId, "Notes")], folders: [] });
-          yield* cache.saveDocSnapshot(ada, engine, notesId, bytes(1));
-          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(2, 2));
-          yield* cache.appendUnsentDocUpdate(ada, compilers, planId, bytes(3));
-          // A 401: server copies go, the person's own writing stays.
-          yield* cache.forgetAccount(ada, { keepUnsent: true });
-        }),
-      );
-      const filePath = path.join(folderPath, cacheFileName(ada));
-      assert.deepStrictEqual(
-        readCarriedFrom(filePath, "").docUpdates.map((each) => [each.docId, each.update]),
-        [
-          [notesId, bytes(2, 2)],
-          [planId, bytes(3)],
-        ],
-      );
-      // Signed in again: the edits are there to send, the copies are not.
-      const back = yield* withCache(folderPath, (cache) =>
-        Effect.gen(function* () {
-          yield* cache.allowAccount(ada);
-          return {
-            list: yield* cache.docList(ada, engine),
-            doc: yield* cache.cachedDoc(ada, engine, notesId),
-          };
-        }),
-      );
-      assert.isUndefined(back.list);
-      assert.isUndefined(back.doc.snapshot);
-      assert.deepStrictEqual(
-        back.doc.unsent.map((each) => each.update),
-        [bytes(2, 2)],
-      );
-    }),
+  it.effect(
+    "keeps unsent doc edits and their docs' snapshots, and nothing else, when a token is dropped",
+    () =>
+      Effect.gen(function* () {
+        const folderPath = makeCacheFolder();
+        yield* withCache(folderPath, (cache) =>
+          Effect.gen(function* () {
+            yield* seed(cache);
+            yield* cache.saveDocList(ada, engine, {
+              docs: [doc(notesId, "Notes"), doc(otherId, "Other")],
+              folders: [],
+            });
+            yield* cache.saveDocSnapshot(ada, engine, notesId, bytes(1));
+            yield* cache.saveDocSnapshot(ada, engine, otherId, bytes(5));
+            yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(2, 2));
+            yield* cache.appendUnsentDocUpdate(ada, compilers, planId, bytes(3));
+            // A 401: server copies go, the person's own writing stays.
+            yield* cache.forgetAccount(ada, { keepUnsent: true });
+          }),
+        );
+        const filePath = path.join(folderPath, cacheFileName(ada));
+        assert.deepStrictEqual(
+          readCarriedFrom(filePath, "").docs.updates.map((each) => [each.docId, each.update]),
+          [
+            [notesId, bytes(2, 2)],
+            [planId, bytes(3)],
+          ],
+        );
+        // Signed in again: the edits are there to send, with the snapshot they
+        // may build on; the other copies are not.
+        const back = yield* withCache(folderPath, (cache) =>
+          Effect.gen(function* () {
+            yield* cache.allowAccount(ada);
+            return {
+              list: yield* cache.docList(ada, engine),
+              doc: yield* cache.cachedDoc(ada, engine, notesId),
+              other: yield* cache.cachedDoc(ada, engine, otherId),
+            };
+          }),
+        );
+        assert.isUndefined(back.list);
+        assert.deepStrictEqual(back.doc.snapshot, bytes(1));
+        assert.deepStrictEqual(back.other, { snapshot: undefined, unsent: [] });
+        assert.deepStrictEqual(
+          back.doc.unsent.map((each) => each.update),
+          [bytes(2, 2)],
+        );
+      }),
   );
 
   it.effect("carries unsent doc edits over when a damaged file is built again during the run", () =>
@@ -354,7 +388,11 @@ describe("the doc cache, through Cache", () => {
       const after = yield* withCache(folderPath, (cache) =>
         Effect.gen(function* () {
           yield* seed(cache);
+          // An open doc holds seqs 2 and 3, sent; 1 was stored by the room.
+          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(1));
           yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(2, 2));
+          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(3, 3));
+          yield* cache.deleteUnsentDocUpdates(ada, engine, notesId, [1]);
           // Memory holds the file's whole queue, so the file kept aside is held.
           yield* cache.unsentMessages(ada);
           // The file is damaged under the running app: kept aside, built again.
@@ -362,13 +400,19 @@ describe("the doc cache, through Cache", () => {
           raw.exec("DROP TABLE channels");
           raw.close();
           yield* cache.channels(ada, engine);
-          return yield* cache.cachedDoc(ada, engine, notesId);
+          const carried = yield* cache.cachedDoc(ada, engine, notesId);
+          return {
+            ...carried,
+            next: yield* cache.appendUnsentDocUpdate(ada, engine, notesId, bytes(4, 4)),
+          };
         }),
       );
-      assert.deepStrictEqual(
-        after.unsent.map((each) => each.update),
-        [bytes(2, 2)],
-      );
+      // The same seqs on the new file, so the open doc's acks still name them.
+      assert.deepStrictEqual(after.unsent, [
+        { seq: 2, update: bytes(2, 2) },
+        { seq: 3, update: bytes(3, 3) },
+      ]);
+      assert.strictEqual(after.next, 4);
       // On the new file, so the kept file could go.
       assert.deepStrictEqual(keptCacheFiles(folderPath, cacheFileName(ada)), []);
       const reopened = yield* withCache(folderPath, (cache) =>
@@ -376,7 +420,7 @@ describe("the doc cache, through Cache", () => {
       );
       assert.deepStrictEqual(
         reopened.unsent.map((each) => each.update),
-        [bytes(2, 2)],
+        [bytes(2, 2), bytes(3, 3), bytes(4, 4)],
       );
     }),
   );
@@ -453,7 +497,7 @@ describe("the doc cache, through Cache", () => {
           ...database,
           docs: {
             ...database.docs,
-            carryUnsent: (updates: Parameters<typeof database.docs.carryUnsent>[0]) => {
+            carryDocs: (docs: Parameters<typeof database.docs.carryDocs>[0]) => {
               carries += 1;
               if (carries === 2) {
                 throw Object.assign(new Error("database or disk is full"), {
@@ -461,7 +505,7 @@ describe("the doc cache, through Cache", () => {
                   errcode: 13,
                 });
               }
-              database.docs.carryUnsent(updates);
+              database.docs.carryDocs(docs);
             },
           },
         };
@@ -491,6 +535,119 @@ describe("the doc cache, through Cache", () => {
         database.close();
       }),
   );
+
+  it.effect("rebuilds unsent text that builds on its snapshot after a token is dropped", () =>
+    Effect.gen(function* () {
+      const folderPath = makeCacheFolder();
+      // "A" is in the snapshot (the room has it); "B", typed after it, is unsent.
+      const { ydoc, state } = textState("A");
+      const typedB = appendText(ydoc, "B");
+      yield* withCache(folderPath, (cache) =>
+        Effect.gen(function* () {
+          yield* seed(cache);
+          yield* cache.saveDocSnapshot(ada, engine, notesId, state);
+          yield* cache.appendUnsentDocUpdate(ada, engine, notesId, typedB);
+          // Another doc's copy, with nothing unsent: a server copy.
+          yield* cache.saveDocSnapshot(ada, engine, otherId, textState("Secret").state);
+          // A 401: the file is reduced to the queue (`reduceToQueue`).
+          yield* cache.forgetAccount(ada, { keepUnsent: true });
+        }),
+      );
+      // The other doc's snapshot is gone from the reduced file itself.
+      const raw = new DatabaseSync(path.join(folderPath, cacheFileName(ada)), { readOnly: true });
+      const kept = raw
+        .prepare("SELECT doc_id FROM doc_snapshots ORDER BY doc_id")
+        .all()
+        .map((row) => row["doc_id"]);
+      raw.close();
+      assert.deepStrictEqual(kept, [notesId]);
+      const [notes, other] = yield* withCache(folderPath, (cache) =>
+        Effect.gen(function* () {
+          yield* cache.allowAccount(ada);
+          return [
+            yield* cache.cachedDoc(ada, engine, notesId),
+            yield* cache.cachedDoc(ada, engine, otherId),
+          ] as const;
+        }),
+      );
+      assert.strictEqual(textOfState(mergedDocState(notes.snapshot, notes.unsent)), "AB");
+      assert.deepStrictEqual(other, { snapshot: undefined, unsent: [] });
+    }),
+  );
+
+  it("carry unsent edits over under their own seqs, once, and the next edit after them", () => {
+    const from = openFresh();
+    from.database.docs.appendUnsent(engine, notesId, bytes(1), 1);
+    const second = from.database.docs.appendUnsent(engine, notesId, bytes(2), 2);
+    const third = from.database.docs.appendUnsent(engine, notesId, bytes(3), 3);
+    from.database.docs.deleteUnsent(engine, notesId, [1]);
+    from.database.close();
+    assert.deepStrictEqual([second, third], [2, 3]);
+    const carried = readCarriedFrom(from.filePath, ada).docs;
+
+    const to = openFresh();
+    to.database.docs.carryDocs(carried);
+    // A carry tried again (its kept file did not go) adds nothing twice.
+    to.database.docs.carryDocs(carried);
+    assert.deepStrictEqual(to.database.docs.cachedDoc(engine, notesId).unsent, [
+      { seq: 2, update: bytes(2) },
+      { seq: 3, update: bytes(3) },
+    ]);
+    assert.strictEqual(to.database.docs.appendUnsent(engine, notesId, bytes(4), 4), 4);
+
+    // Into a file that holds another edit under seq 2: that one keeps it.
+    const busy = openFresh();
+    busy.database.docs.appendUnsent(engine, planId, bytes(9), 1);
+    busy.database.docs.appendUnsent(engine, planId, bytes(9, 9), 1);
+    busy.database.docs.carryDocs(carried);
+    assert.deepStrictEqual(busy.database.docs.cachedDoc(engine, planId).unsent, [
+      { seq: 1, update: bytes(9) },
+      { seq: 2, update: bytes(9, 9) },
+    ]);
+    assert.deepStrictEqual(busy.database.docs.cachedDoc(engine, notesId).unsent, [
+      { seq: 3, update: bytes(2) },
+      { seq: 4, update: bytes(3) },
+    ]);
+    to.database.close();
+    busy.database.close();
+  });
+
+  it("drop the snapshots of docs a refreshed list no longer has, unless they have unsent edits", () => {
+    const { database } = openFresh();
+    database.docs.saveDocList(
+      engine,
+      { docs: [doc(notesId, "Notes"), doc(planId, "Plan"), doc(otherId, "Other")], folders: [] },
+      1,
+    );
+    database.docs.saveSnapshot(engine, notesId, bytes(1), 1);
+    database.docs.saveSnapshot(engine, planId, bytes(2), 1);
+    database.docs.saveSnapshot(engine, otherId, bytes(3), 1);
+    database.docs.saveSnapshot(compilers, notesId, bytes(4), 1);
+    const unsent = database.docs.appendUnsent(engine, planId, bytes(5), 1);
+    // Notes and Plan were unshared from Ada: neither is listed now.
+    const removed = database.docs.saveDocList(
+      engine,
+      { docs: [doc(otherId, "Other")], folders: [] },
+      2,
+    );
+    assert.isTrue(removed);
+    assert.deepStrictEqual(database.docs.cachedDoc(engine, notesId), {
+      snapshot: undefined,
+      unsent: [],
+    });
+    // Plan keeps its copy and its edit, for a rescue.
+    assert.deepStrictEqual(database.docs.cachedDoc(engine, planId), {
+      snapshot: bytes(2),
+      unsent: [{ seq: unsent, update: bytes(5) }],
+    });
+    assert.deepStrictEqual(database.docs.cachedDoc(engine, otherId).snapshot, bytes(3));
+    // Another workspace's copies are not this list's.
+    assert.deepStrictEqual(database.docs.cachedDoc(compilers, notesId).snapshot, bytes(4));
+    assert.isFalse(
+      database.docs.saveDocList(engine, { docs: [doc(otherId, "Other")], folders: [] }, 3),
+    );
+    database.close();
+  });
 
   it.effect("leaves no file behind when a token is dropped with nothing unsent", () =>
     Effect.gen(function* () {

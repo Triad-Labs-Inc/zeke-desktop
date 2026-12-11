@@ -68,6 +68,8 @@ type OpenDocPhase = "open" | "ended" | "closed";
 /** One doc open here. */
 interface OpenDoc {
   readonly session: DocSession;
+  /** The account's token when the doc opened: the doc closes once the account no longer holds it. */
+  readonly token: string;
   /** Serializes the steps of the connection and of the window's edits, so frames leave in order. */
   readonly lock: Semaphore.Semaphore;
   /** The window's edits, oldest first, applied one at a time. */
@@ -392,6 +394,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           });
           const open: OpenDoc = {
             session,
+            token: lookup.session.token,
             lock: yield* Semaphore.make(1),
             local: yield* Queue.unbounded<Uint8Array>(),
             phase: "open",
@@ -568,7 +571,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         }),
       );
 
-    /** Closes an open doc whose account is no longer signed in, or whose workspace is gone. */
+    /** Closes an open doc whose account no longer holds the token it opened with, or whose workspace is gone. */
     const followSignIns = oneAtATime(
       Effect.gen(function* () {
         const open = current;
@@ -576,8 +579,11 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           return;
         }
         const { accountId, workspaceId } = open.session;
-        if ((yield* tokenOf(accountId)) === undefined) {
-          // Signed out, or its token dropped: its cache is going, so nothing is written.
+        // `holdsToken`, not `signedInSessions`: a check of every account
+        // (after another account's 401) makes this one `checking` for a
+        // moment, and its doc must not close then.
+        if (!(yield* accounts.holdsToken({ accountId, token: open.token }))) {
+          // Signed out, its token dropped or replaced: its cache is going, so nothing is written.
           yield* closeOpen(open, false);
           return;
         }
