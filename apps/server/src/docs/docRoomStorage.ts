@@ -1,0 +1,314 @@
+import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
+import * as Y from "yjs";
+
+/**
+ * A doc's authoritative editing copy, in its room's own SQLite storage (the
+ * owner-approved exception to "Postgres is the single source of truth":
+ * see `docs/internals/01_architecture.md`). Who may open the doc stays in
+ * Postgres; this keeps only the Yjs updates.
+ *
+ * - `doc_meta`: one row (`id = 1`): which doc this room holds, so a room
+ *   can never serve another workspace's doc under the same name.
+ * - `doc_updates`: the updates as they arrived, in order. Compaction
+ *   replaces them with one row, in one transaction, once there are many
+ *   ({@link compactAfterRows}, {@link compactAfterBytes}) or the doc went
+ *   quiet (the room's alarm). It rebuilds the doc with garbage collection
+ *   ({@link compactUpdates}), so deleted text stops counting against
+ *   `docMaxEncodedBytes`.
+ *
+ * Everything is synchronous, as Durable Object SQLite is: the room's
+ * output gate holds every frame it sends until these writes are durable,
+ * so an `Ack` never runs ahead of its row. {@link DocSql} is the thin seam:
+ * `DocRoom.ts` passes the room's `ctx.storage.sql`, tests an in-memory
+ * `node:sqlite` database.
+ */
+
+/** A value SQLite stores or binds. Cloudflare reads a BLOB back as an `ArrayBuffer`. */
+export type DocSqlValue = string | number | null | Uint8Array | ArrayBuffer;
+
+/** The SQL the storage needs: one statement at a time, and a synchronous transaction. */
+export interface DocSql {
+  readonly exec: (
+    query: string,
+    ...bindings: ReadonlyArray<string | number | null | Uint8Array>
+  ) => ReadonlyArray<Record<string, DocSqlValue>>;
+  /** Runs `run` in one transaction: every write or none, when it throws. */
+  readonly transaction: <T>(run: () => T) => T;
+}
+
+/** Compact once this many updates wait. */
+export const compactAfterRows = 50;
+
+/** Or once the updates since the last compaction hold this many bytes. */
+export const compactAfterBytes = 256 * 1024;
+
+/** Which doc the room holds. Times are epoch milliseconds by the room's clock. */
+export interface DocMeta {
+  readonly workspaceId: string;
+  readonly docId: string;
+  readonly formatVersion: number;
+  readonly updatedAt: number;
+}
+
+/** What {@link DocRoomStorage.append} did with an update. */
+export type AppendResult =
+  { readonly kind: "stored" } | { readonly kind: "invalid" } | { readonly kind: "too_large" };
+
+/** The encoding of a Yjs update that changes nothing. */
+export const emptyYjsUpdate = new Uint8Array([0, 0]);
+
+/** Whether `update` is a Yjs update this room can merge: `null` when it is not, else whether it is empty. */
+export const readYjsUpdate = (update: Uint8Array): { readonly empty: boolean } | null => {
+  try {
+    const decoded = Y.decodeUpdate(update);
+    return { empty: decoded.structs.length === 0 && decoded.ds.clients.size === 0 };
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The doc `updates` make, in order, encoded as one update with deleted
+ * content garbage-collected. `Y.mergeUpdates` keeps every deleted
+ * character, so a doc whose text was typed and deleted would only ever
+ * grow towards `docMaxEncodedBytes` and lock. Updates still missing what
+ * they depend on are kept as they are.
+ */
+export const compactUpdates = (updates: ReadonlyArray<Uint8Array>): Uint8Array => {
+  const ydoc = new Y.Doc({ gc: true });
+  try {
+    for (const update of updates) {
+      Y.applyUpdate(ydoc, update);
+    }
+    return Y.encodeStateAsUpdate(ydoc);
+  } finally {
+    ydoc.destroy();
+  }
+};
+
+const toBytes = (value: DocSqlValue | undefined): Uint8Array => {
+  if (value instanceof Uint8Array) {
+    return value;
+  }
+  if (value instanceof ArrayBuffer) {
+    return new Uint8Array(value);
+  }
+  throw new Error("A doc update row holds no bytes.");
+};
+
+const toNumber = (value: DocSqlValue | undefined): number => {
+  if (typeof value === "number") {
+    return value;
+  }
+  throw new Error("A doc row holds no number where one belongs.");
+};
+
+const toText = (value: DocSqlValue | undefined): string => {
+  if (typeof value === "string") {
+    return value;
+  }
+  throw new Error("A doc row holds no text where text belongs.");
+};
+
+/** The size of what is stored, kept in memory between writes. */
+interface Totals {
+  readonly rows: number;
+  readonly bytes: number;
+  /** The bytes of the oldest row: the last compaction's result, when there was one. */
+  readonly baseBytes: number;
+  /** When the newest row was written (epoch milliseconds), or `null` with none. */
+  readonly lastWriteAt: number | null;
+}
+
+const noRows: Totals = { rows: 0, bytes: 0, baseBytes: 0, lastWriteAt: null };
+
+export type DocRoomStorage = ReturnType<typeof makeDocRoomStorage>;
+
+/** The storage over `sql`, its tables created if missing. */
+export const makeDocRoomStorage = (sql: DocSql) => {
+  sql.exec(
+    `create table if not exists doc_meta (
+      id integer primary key check (id = 1),
+      workspace_id text not null,
+      doc_id text not null,
+      format_version integer not null,
+      updated_at integer not null
+    )`,
+  );
+  sql.exec(
+    `create table if not exists doc_updates (
+      seq integer primary key autoincrement,
+      data blob not null,
+      bytes integer not null,
+      created_at integer not null
+    )`,
+  );
+
+  // Read from SQLite once per wake, then kept up to date by every write.
+  let totals: Totals | undefined;
+  // The compaction of every row, while no write changed them since.
+  let snapshot: Uint8Array | undefined;
+
+  const readTotals = (): Totals => {
+    if (totals === undefined) {
+      const [sums] = sql.exec(
+        `select count(*) as row_count, coalesce(sum(bytes), 0) as byte_count,
+           max(created_at) as last_write from doc_updates`,
+      );
+      const [oldest] = sql.exec("select bytes from doc_updates order by seq limit 1");
+      const lastWrite = sums?.["last_write"];
+      totals = {
+        rows: toNumber(sums?.["row_count"]),
+        bytes: toNumber(sums?.["byte_count"]),
+        baseBytes: oldest === undefined ? 0 : toNumber(oldest["bytes"]),
+        lastWriteAt: typeof lastWrite === "number" ? lastWrite : null,
+      };
+    }
+    return totals;
+  };
+
+  const readUpdates = () =>
+    sql.exec("select data from doc_updates order by seq").map((row) => toBytes(row["data"]));
+
+  const readMeta = (): DocMeta | undefined => {
+    const [row] = sql.exec(
+      "select workspace_id, doc_id, format_version, updated_at from doc_meta where id = 1",
+    );
+    return row === undefined
+      ? undefined
+      : {
+          workspaceId: toText(row["workspace_id"]),
+          docId: toText(row["doc_id"]),
+          formatVersion: toNumber(row["format_version"]),
+          updatedAt: toNumber(row["updated_at"]),
+        };
+  };
+
+  const insertRow = (data: Uint8Array, now: number) => {
+    sql.exec(
+      "insert into doc_updates (data, bytes, created_at) values (?, ?, ?)",
+      data,
+      data.length,
+      now,
+    );
+  };
+
+  const touchMeta = (now: number) => {
+    sql.exec("update doc_meta set updated_at = ? where id = 1", now);
+  };
+
+  /**
+   * Replaces every row with `compacted`, in one transaction; with `edited`,
+   * the doc's `updated_at` moves too (`compacted` holds a new update).
+   */
+  const replaceRows = (compacted: Uint8Array, now: number, edited: boolean) => {
+    sql.transaction(() => {
+      sql.exec("delete from doc_updates");
+      insertRow(compacted, now);
+      if (edited) {
+        touchMeta(now);
+      }
+    });
+    totals = { rows: 1, bytes: compacted.length, baseBytes: compacted.length, lastWriteAt: now };
+    snapshot = compacted;
+  };
+
+  /**
+   * Replaces every row with their compaction, when there is more than one.
+   * It always stores the result: the rows it replaces already hold at
+   * least that doc, and `append` keeps the compacted doc under
+   * `docMaxEncodedBytes`.
+   */
+  const compact = (now: number): void => {
+    if (readTotals().rows <= 1) {
+      return;
+    }
+    replaceRows(compactUpdates(readUpdates()), now, false);
+  };
+
+  return {
+    readMeta,
+
+    /** Records which doc this room holds, on its first connection. */
+    writeMeta: (meta: DocMeta) => {
+      sql.exec(
+        `insert into doc_meta (id, workspace_id, doc_id, format_version, updated_at)
+         values (1, ?, ?, ?, ?)
+         on conflict (id) do update set format_version = excluded.format_version`,
+        meta.workspaceId,
+        meta.docId,
+        meta.formatVersion,
+        meta.updatedAt,
+      );
+    },
+
+    /** How many update rows wait, their bytes, and when the newest was written. */
+    totals: readTotals,
+
+    /** The doc's whole state: the compaction of every row (an empty update for none). */
+    readSnapshot: (): Uint8Array => {
+      if (snapshot === undefined) {
+        const updates = readUpdates();
+        snapshot =
+          updates.length === 0
+            ? emptyYjsUpdate
+            : updates.length === 1 && updates[0] !== undefined
+              ? updates[0]
+              : compactUpdates(updates);
+      }
+      return snapshot;
+    },
+
+    /**
+     * Stores one update, already read by {@link readYjsUpdate}, unless the
+     * doc with it would pass `docMaxEncodedBytes` once compacted. The sum
+     * of the rows' sizes bounds the compaction from above, so it is
+     * computed only near the limit; then the update is stored compacted
+     * with the rest. Compacts when enough updates wait.
+     */
+    append: (update: Uint8Array, now: number): AppendResult => {
+      const before = readTotals();
+      if (before.bytes + update.length > docMaxEncodedBytes) {
+        let compacted: Uint8Array;
+        try {
+          compacted = compactUpdates([...readUpdates(), update]);
+        } catch {
+          return { kind: "invalid" };
+        }
+        if (compacted.length > docMaxEncodedBytes) {
+          return { kind: "too_large" };
+        }
+        replaceRows(compacted, now, true);
+        return { kind: "stored" };
+      }
+      sql.transaction(() => {
+        insertRow(update, now);
+        touchMeta(now);
+      });
+      const after: Totals = {
+        rows: before.rows + 1,
+        bytes: before.bytes + update.length,
+        baseBytes: before.rows === 0 ? update.length : before.baseBytes,
+        lastWriteAt: now,
+      };
+      totals = after;
+      snapshot = undefined;
+      if (after.rows >= compactAfterRows || after.bytes - after.baseBytes >= compactAfterBytes) {
+        compact(now);
+      }
+      return { kind: "stored" };
+    },
+
+    compact,
+
+    /** Forgets the doc: every row of both tables. */
+    destroy: () => {
+      sql.transaction(() => {
+        sql.exec("delete from doc_updates");
+        sql.exec("delete from doc_meta");
+      });
+      totals = noRows;
+      snapshot = undefined;
+    },
+  };
+};

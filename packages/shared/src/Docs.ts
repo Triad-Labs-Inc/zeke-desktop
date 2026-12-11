@@ -31,6 +31,31 @@ export const docSharePath = (workspaceId: string, docId: string) =>
 export const docUnsharePath = (workspaceId: string, docId: string) =>
   `${docPath(workspaceId, docId)}/unshare`;
 
+/**
+ * `GET` with `Upgrade: websocket` and a bearer token opens the doc's live
+ * connection (the frames are in `docSyncProtocol.ts`).
+ */
+export const docLiveSocketPath = (workspaceId: string, docId: string) =>
+  `${docPath(workspaceId, docId)}/live`;
+
+/**
+ * `POST` with a bearer token reads the person's access to the doc again
+ * and hands it to the doc's room; answers {@link DocLiveChecked}. An open
+ * doc calls it every `docCheckIntervalSeconds`.
+ */
+export const docLiveCheckPath = (workspaceId: string, docId: string) =>
+  `${docLiveSocketPath(workspaceId, docId)}/check`;
+
+/**
+ * The WebSocket address of a doc on the server at `serverOrigin`: the same
+ * host, with `ws:` for `http:` and `wss:` for `https:`, as `liveSocketUrl`.
+ */
+export const docLiveSocketUrl = (serverOrigin: string, workspaceId: string, docId: string) => {
+  const url = new URL(docLiveSocketPath(workspaceId, docId), serverOrigin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.toString();
+};
+
 /** `POST` with {@link CreateDocFolderRequest} creates a folder of the person's own. */
 export const workspaceDocFoldersPath = (workspaceId: string) =>
   `${workspacePath(workspaceId)}/doc-folders`;
@@ -154,6 +179,14 @@ export const DocList = Schema.TaggedStruct("DocList", {
 });
 
 export type DocList = typeof DocList.Type;
+
+/** The answer to {@link docLiveCheckPath}: the person's role on the doc now, and its stored format. */
+export const DocLiveChecked = Schema.TaggedStruct("DocLiveChecked", {
+  role: DocRole,
+  formatVersion: Schema.Int,
+});
+
+export type DocLiveChecked = typeof DocLiveChecked.Type;
 
 /** `DELETE` {@link docPath}: the doc is gone for everyone who had it. */
 export const DocDeleted = Schema.TaggedStruct("DocDeleted", { id: Schema.String });

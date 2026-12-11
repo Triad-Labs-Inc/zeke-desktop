@@ -77,6 +77,10 @@ One `Room` Durable Object per workspace (`apps/server/src/live/Room.ts`) holds h
 WebSockets. Doc rooms (`DocRoom`, one per doc) are separate: they carry a doc's editing traffic and
 hold its editing copy, while the workspace `Room` only tells people that their list of docs changed,
 routed to the doc's audience (`listDocAudienceUserIds`) so a Private doc never reaches anyone else.
+A doc room's guarantee for lost access is its check deadline (`docCheckDeadlineSeconds`): a
+connection whose app has not re-checked by then closes. Writes that change who has a doc also tell
+its room each person's role read again from Postgres (`tellDocRooms.ts`), but that is best-effort,
+capped per person, and skipped on sign-out, so never rely on it alone.
 The workspace `Room`:
 
 - **Bodiless notices only:** The room never receives or stores message text; it broadcasts small

@@ -153,6 +153,14 @@ export {
 } from "./docReads.ts";
 export { type DocShareTarget, type DocSharingChanged, shareDoc, unshareDoc } from "./docSharing.ts";
 export {
+  type DocRoleNow,
+  type DocRoleOnDoc,
+  listDocIdsForWorkspaceMember,
+  listDocIdsSharedWithChannel,
+  readDocRolesForUsers,
+  readDocRolesOfUser,
+} from "./docLiveAccess.ts";
+export {
   addChannelMember,
   type ChannelAccess,
   ChannelArchived,

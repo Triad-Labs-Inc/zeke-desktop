@@ -18,6 +18,7 @@
     "./desktopSignIn": "./src/desktopSignIn.ts",
     "./desktopSlackLinks": "./src/desktopSlackLinks.ts",
     "./docRules": "./src/docRules.ts",
+    "./docSyncProtocol": "./src/docSyncProtocol.ts",
     "./draftKeys": "./src/draftKeys.ts",
     "./fileSizes": "./src/fileSizes.ts",
     "./imageSizes": "./src/imageSizes.ts",

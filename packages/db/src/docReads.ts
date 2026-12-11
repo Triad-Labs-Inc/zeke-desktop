@@ -142,6 +142,13 @@ const roleRank = sql<number>`case ${docAccess.role} ${sql.join(
 const roleOfRank = (rank: number | null): DocAccessRole | null =>
   rank === null ? null : (docAccessRoles[rank - 1] ?? null);
 
+/** Someone's role on a doc: its owner's `edit`, else the highest of their entries (`grantedRank`), else `null`. */
+export const roleFor = (
+  ownerId: string,
+  userId: string,
+  grantedRank: number | null,
+): DocAccessRole | null => (ownerId === userId ? "edit" : roleOfRank(grantedRank));
+
 /**
  * Whether someone sees a channel entry of a doc: its owner sees every one,
  * anyone else only those of channels they are in.
@@ -152,8 +159,14 @@ const canSeeChannelEntry = (isOwner: boolean, isInChannel: boolean) => isOwner |
 const isInChannelOf = (workspaceId: string, userId: string) =>
   sql<boolean>`exists (select 1 from ${channelMembers} where ${channelMembers.workspaceId} = ${workspaceId} and ${channelMembers.channelId} = ${docAccess.channelId} and ${channelMembers.userId} = ${userId})`;
 
+/**
+ * Whose role a rank is read for: one user id, or the column of the outer
+ * query that holds it (`docLiveAccess.ts` reads several people at once).
+ */
+type RankUser = string | AnyPgColumn;
+
 /** The channels `userId` is in, in `workspaceId`. */
-const channelsOf = (workspaceId: string, userId: string) =>
+const channelsOf = (workspaceId: string, userId: RankUser) =>
   sql`select ${channelMembers.channelId} from ${channelMembers} where ${channelMembers.workspaceId} = ${workspaceId} and ${channelMembers.userId} = ${userId}`;
 
 /**
@@ -161,7 +174,7 @@ const channelsOf = (workspaceId: string, userId: string) =>
  * `docs` row: their own entry and those of the channels they are in.
  * `null` for none. The one place the highest role is decided.
  */
-const grantedRankOf = (workspaceId: string, userId: string) =>
+export const grantedRankOf = (workspaceId: string, userId: RankUser) =>
   sql<
     number | null
   >`(select max(${roleRank}) from ${docAccess} where ${docAccess.workspaceId} = ${workspaceId} and ${docAccess.docId} = ${docs.id} and (${docAccess.userId} = ${userId} or ${docAccess.channelId} in (${channelsOf(workspaceId, userId)})))`;
@@ -217,8 +230,7 @@ export const readDocAccess = (
       return { kind: "not-found" };
     }
     const doc = { id: row.docId, ownerId: row.ownerId };
-    const isOwner = row.ownerId === userId;
-    const docRole = isOwner ? "edit" : roleOfRank(row.grantedRank);
+    const docRole = roleFor(row.ownerId, userId, row.grantedRank);
     if (docRole === null) {
       return { kind: "no-access", doc, isShared: row.isShared };
     }
@@ -232,7 +244,7 @@ export const readDocAccess = (
         userId,
         workspaceRole: row.workspaceRole,
         docRole,
-        isOwner,
+        isOwner: row.ownerId === userId,
         isShared: row.isShared,
         formatVersion: row.formatVersion,
       },
@@ -308,7 +320,7 @@ const summaryOf = (
   sharedChannelIds: ReadonlyArray<string>,
 ): DocSummary | null => {
   const isOwner = row.ownerId === userId;
-  const role = isOwner ? "edit" : roleOfRank(row.grantedRank);
+  const role = roleFor(row.ownerId, userId, row.grantedRank);
   if (role === null) {
     return null;
   }

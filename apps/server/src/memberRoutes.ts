@@ -1,4 +1,4 @@
-import type { WorkspaceMemberDetails } from "@zeke/db";
+import type { WorkspaceMember, WorkspaceMemberDetails } from "@zeke/db";
 import {
   ChangeMemberRequest,
   InvalidWorkspaceRequest,
@@ -6,6 +6,7 @@ import {
   MemberList,
   WorkspaceList,
 } from "@zeke/shared";
+import { canManageMembers } from "@zeke/shared/workspacePermissions";
 import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
@@ -17,6 +18,7 @@ import {
 } from "./jsonRoutes.ts";
 import { Members } from "./Members.ts";
 import { Slack } from "./Slack.ts";
+import { docIdsBeforeChange, tellDocRolesOfUser } from "./tellDocRooms.ts";
 import { tellAccessEnded, tellNotesChanged } from "./tellRooms.ts";
 import { Workspaces } from "./Workspaces.ts";
 
@@ -39,7 +41,9 @@ import { Workspaces } from "./Workspaces.ts";
  * a removed or departed person's connections close, and everyone reloads
  * the members. A removed or departed person's Slack tokens are revoked at
  * Slack in the background (`Slack.revokeQueuedSoon`); the hourly sweep
- * tries again whatever that misses.
+ * tries again whatever that misses. The docs the person had are read
+ * before the write, and each doc's room hears their role after it
+ * (`tellDocRooms.ts`), so an open doc closes at once.
  */
 
 const encodeMember = HttpServerResponse.schemaJson(Member);
@@ -50,6 +54,16 @@ const invalidChangeRequest = new InvalidWorkspaceRequest({
   message:
     'Send JSON with exactly one change: { "role": "admin" | "member" | "guest" } or { "accessEndsAt": "<ISO date-time>" | null }.',
 });
+
+/**
+ * The docs `targetUserId` has, read before a change `member` makes to
+ * them; none when `member` may not manage people, whose write is refused
+ * anyway, so their request reads nothing more.
+ */
+const docIdsBeforeManaging = (member: WorkspaceMember, targetUserId: string) =>
+  canManageMembers(member.role)
+    ? docIdsBeforeChange(member, targetUserId)
+    : Effect.succeed<ReadonlyArray<string>>([]);
 
 const toMember = (member: WorkspaceMemberDetails): Member => ({
   _tag: "Member",
@@ -82,6 +96,7 @@ export const changeMember = (rawWorkspaceId: string, targetUserId: string) =>
     const member = yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
     const body = yield* decodeJsonBody(ChangeMemberRequest, invalidChangeRequest);
     const members = yield* Members;
+    const docIds = yield* docIdsBeforeManaging(member, targetUserId);
     const changed =
       body.role !== undefined
         ? yield* members.changeRole(member, targetUserId, body.role)
@@ -92,6 +107,7 @@ export const changeMember = (rawWorkspaceId: string, targetUserId: string) =>
           );
     // A guest who became a member is now in "general" too.
     yield* tellNotesChanged(member, [targetUserId], { membersChanged: true });
+    yield* tellDocRolesOfUser(member, targetUserId, docIds);
     return yield* encodeMember(toMember(changed), privateResponse);
   });
 
@@ -102,9 +118,11 @@ export const removeMember = (rawWorkspaceId: string, targetUserId: string) =>
     const member = yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
     yield* requireJsonContentType;
     const members = yield* Members;
+    const docIds = yield* docIdsBeforeManaging(member, targetUserId);
     const queuedRevokes = yield* members.remove(member, targetUserId);
     yield* (yield* Slack).revokeQueuedSoon(queuedRevokes);
     yield* tellAccessEnded(member, targetUserId);
+    yield* tellDocRolesOfUser(member, targetUserId, docIds);
     return yield* memberListResponse(yield* members.list(member));
   });
 
@@ -115,9 +133,11 @@ export const leave = (rawWorkspaceId: string) =>
     const workspaces = yield* Workspaces;
     const member = yield* workspaces.memberOf(user, rawWorkspaceId);
     yield* requireJsonContentType;
+    const docIds = yield* docIdsBeforeChange(member, member.userId);
     const queuedRevokes = yield* (yield* Members).leave(member);
     yield* (yield* Slack).revokeQueuedSoon(queuedRevokes);
     yield* tellAccessEnded(member, member.userId);
+    yield* tellDocRolesOfUser(member, member.userId, docIds);
     const remaining = yield* workspaces.list(user);
     return yield* encodeWorkspaceList(
       { _tag: "WorkspaceList", workspaces: remaining.map(toWorkspace) },

@@ -1,4 +1,5 @@
 import {
+  type ChannelAccess,
   createDoc,
   createDocFolder,
   type Database,
@@ -7,6 +8,8 @@ import {
   type DocDetails,
   type DocFolder,
   type DocList,
+  type DocRoleNow,
+  type DocRoleOnDoc,
   type DocShareTarget,
   type DocSharingChanged,
   type DocSummary,
@@ -14,8 +17,12 @@ import {
   deleteDocFolder,
   findDocAccess,
   getDoc,
+  listDocIdsForWorkspaceMember,
+  listDocIdsSharedWithChannel,
   listDocs,
   moveDocToFolder,
+  readDocRolesForUsers,
+  readDocRolesOfUser,
   type RenamedDoc,
   renameDoc,
   renameDocFolder,
@@ -84,6 +91,14 @@ const roleNotAllowed = { DocRoleNotAllowed: () => Effect.fail(docActionNotAllowe
 const folderNotFound = () => Effect.fail(docFolderNotFound);
 
 type Unavailable = WorkspaceNotFound | WorkspacesUnavailable;
+
+/**
+ * The most docs one write tells the doc rooms about for one person: their
+ * most recently edited. The rooms' check deadline closes the rest
+ * (`docCheckDeadlineSeconds`), and each room told is one more call the
+ * request's background work makes.
+ */
+export const docRoomsToldPerPerson = 200;
 
 /**
  * Docs and doc folders. The routes in `docRoutes.ts` use this service
@@ -182,6 +197,37 @@ export class Docs extends Context.Service<
       member: WorkspaceMember,
       rawFolderId: string,
     ) => Effect.Effect<ReadonlyArray<string>, DocFolderNotFound | Unavailable>;
+
+    /**
+     * The roles `userIds` have on the doc `access` names now, for its room
+     * after a write to its access list (`readDocRolesForUsers`).
+     */
+    readonly rolesOf: (
+      access: DocAccess,
+      userIds: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<DocRoleNow>, WorkspacesUnavailable>;
+
+    /**
+     * The docs `userId` has in `member`'s workspace, at most
+     * {@link docRoomsToldPerPerson}, most recently edited first: read
+     * before a write that may take them away (`listDocIdsForWorkspaceMember`).
+     */
+    readonly docIdsOf: (
+      member: WorkspaceMember,
+      userId: string,
+    ) => Effect.Effect<ReadonlyArray<string>, WorkspacesUnavailable>;
+
+    /** The role `userId` has now on each of `docIds` (`readDocRolesOfUser`). */
+    readonly rolesOnDocs: (
+      scope: WorkspaceMember | ChannelAccess,
+      userId: string,
+      docIds: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<DocRoleOnDoc>, WorkspacesUnavailable>;
+
+    /** The docs shared with the channel `access` names (`listDocIdsSharedWithChannel`). */
+    readonly docIdsSharedWith: (
+      access: ChannelAccess,
+    ) => Effect.Effect<ReadonlyArray<string>, WorkspacesUnavailable>;
   }
 >()("@zeke/server/Docs") {
   /**
@@ -202,6 +248,10 @@ export class Docs extends Context.Service<
     createFolder: () => Effect.fail(workspacesUnavailable),
     renameFolder: () => Effect.fail(workspacesUnavailable),
     deleteFolder: () => Effect.fail(workspacesUnavailable),
+    rolesOf: () => Effect.fail(workspacesUnavailable),
+    docIdsOf: () => Effect.fail(workspacesUnavailable),
+    rolesOnDocs: () => Effect.fail(workspacesUnavailable),
+    docIdsSharedWith: () => Effect.fail(workspacesUnavailable),
   });
 
   /** For a server with a database. */
@@ -293,6 +343,20 @@ export class Docs extends Context.Service<
         run(deleteDocFolder(member, { folderId: rawFolderId })).pipe(
           Effect.catchTags({ ...memberFailures, DocFolderNotFound: folderNotFound }),
         ),
+
+      rolesOf: (access, userIds) =>
+        run(readDocRolesForUsers(access, userIds)).pipe(Effect.catchTags(databaseFailures)),
+
+      docIdsOf: (member, userId) =>
+        run(listDocIdsForWorkspaceMember(member, userId, docRoomsToldPerPerson)).pipe(
+          Effect.catchTags(databaseFailures),
+        ),
+
+      rolesOnDocs: (scope, userId, docIds) =>
+        run(readDocRolesOfUser(scope, userId, docIds)).pipe(Effect.catchTags(databaseFailures)),
+
+      docIdsSharedWith: (access) =>
+        run(listDocIdsSharedWithChannel(access)).pipe(Effect.catchTags(databaseFailures)),
     });
   };
 }

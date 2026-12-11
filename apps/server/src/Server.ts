@@ -8,7 +8,10 @@ import { Channels } from "./Channels.ts";
 import { Conversations } from "./Conversations.ts";
 import { CustomEmoji } from "./CustomEmoji.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
+import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
+import { docRoomsFromNamespace } from "./docs/cloudflareDocRooms.ts";
+import DocRoom from "./docs/DocRoom.ts";
 import { Downloads } from "./Downloads.ts";
 import { connectReleaseDownloads } from "./downloads/releasesBucket.ts";
 import { Email } from "./email/Email.ts";
@@ -250,6 +253,10 @@ export default class Server extends Cloudflare.Worker<Server>()(
     // Object namespace, declared on every stage. Without a database nothing
     // reaches them, since every live route asks `Auth` first.
     const rooms = roomsFromNamespace(yield* Room);
+    // The docs' rooms, one per doc, which hold each doc's editing copy in
+    // their own SQLite storage (`docs/DocRoom.ts`): declared on every stage
+    // too, and reached only after the doc routes ask `Auth` and `Docs`.
+    const docRooms = docRoomsFromNamespace(yield* DocRoom);
 
     // Which database this Worker has: local under `alchemy dev`,
     // PlanetScale on the `prod` stage, none elsewhere (`serverDatabase.ts`).
@@ -400,34 +407,36 @@ export default class Server extends Cloudflare.Worker<Server>()(
       serverDatabase.kind === "production" ? yield* connectReleaseDownloads : Downloads.none;
 
     return {
-      fetch: handleRequest.pipe(Effect.provideService(Docs, docs)).pipe(
-        Effect.provideService(DatabaseHealth, databaseHealth),
-        Effect.provideService(Auth, auth),
-        Effect.provideService(Workspaces, workspaces),
-        Effect.provideService(Members, members),
-        Effect.provideService(Invites, invites),
-        Effect.provideService(Channels, channels),
-        Effect.provideService(Conversations, conversations),
-        Effect.provideService(Messages, messages),
-        Effect.provideService(MessageFiles, messageFiles),
-        Effect.provideService(FileStore, fileStore),
-        Effect.provideService(CustomEmoji, customEmoji),
-        // One provide for the account's services: a pipe takes at most 20 steps.
-        Effect.provide(
-          Context.make(NotificationSettings, notificationSettings).pipe(
-            Context.add(PushDevices, pushDevices),
-            Context.add(Push, push),
+      fetch: handleRequest
+        .pipe(Effect.provideService(Docs, docs), Effect.provideService(DocRooms, docRooms))
+        .pipe(
+          Effect.provideService(DatabaseHealth, databaseHealth),
+          Effect.provideService(Auth, auth),
+          Effect.provideService(Workspaces, workspaces),
+          Effect.provideService(Members, members),
+          Effect.provideService(Invites, invites),
+          Effect.provideService(Channels, channels),
+          Effect.provideService(Conversations, conversations),
+          Effect.provideService(Messages, messages),
+          Effect.provideService(MessageFiles, messageFiles),
+          Effect.provideService(FileStore, fileStore),
+          Effect.provideService(CustomEmoji, customEmoji),
+          // One provide for the account's services: a pipe takes at most 20 steps.
+          Effect.provide(
+            Context.make(NotificationSettings, notificationSettings).pipe(
+              Context.add(PushDevices, pushDevices),
+              Context.add(Push, push),
+            ),
           ),
+          Effect.provideService(Inbox, inbox),
+          Effect.provideService(Search, search),
+          Effect.provideService(RoutingNotes, routingNotes),
+          Effect.provideService(Rooms, rooms),
+          Effect.provideService(Downloads, downloads),
+          Effect.provideService(AppleAppSiteAssociation, appleAppSiteAssociation),
+          Effect.provideService(Slack, slack),
+          Effect.provideService(LinkPreviews, linkPreviews),
         ),
-        Effect.provideService(Inbox, inbox),
-        Effect.provideService(Search, search),
-        Effect.provideService(RoutingNotes, routingNotes),
-        Effect.provideService(Rooms, rooms),
-        Effect.provideService(Downloads, downloads),
-        Effect.provideService(AppleAppSiteAssociation, appleAppSiteAssociation),
-        Effect.provideService(Slack, slack),
-        Effect.provideService(LinkPreviews, linkPreviews),
-      ),
     };
   }).pipe(
     Effect.provide([

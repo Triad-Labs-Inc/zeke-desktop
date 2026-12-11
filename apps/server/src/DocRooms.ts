@@ -1,0 +1,201 @@
+import type { DocRoleNow } from "@zeke/db";
+import type { WorkspacesUnavailable } from "@zeke/shared";
+import { Context, Duration, Effect, Option } from "effect";
+import * as Headers from "effect/http/Headers";
+import { HttpServerRequest } from "effect/http/HttpServerRequest";
+import type * as HttpServerResponse from "effect/http/HttpServerResponse";
+import {
+  type DocRoomCheck,
+  type DocRoomConnectRequest,
+  docConnectionHeader,
+  encodeDocConnectRequest,
+} from "./docs/docRoomProtocol.ts";
+import { liveUnavailable } from "./Rooms.ts";
+
+/** How long a doc's room may take to accept a WebSocket. */
+const connectTimeout = Duration.seconds(10);
+
+/** How long a check may wait for the room: the app is waiting for its answer. */
+const checkTimeout = Duration.seconds(2);
+
+/** How long one notice to a room may take before it is given up. */
+const tellTimeout = Duration.seconds(2);
+
+/**
+ * How long a write's background work for the doc rooms (reading roles
+ * again, then telling each room) may take: under the 30 seconds a Worker
+ * keeps running after its answer. What it misses, the rooms' check
+ * deadline closes (`docCheckDeadlineSeconds`).
+ */
+const backgroundTimeout = Duration.seconds(25);
+
+/** How many doc rooms one write's background work tells at once. */
+export const docRoomsAtOnce = 8;
+
+/**
+ * How a {@link DocRooms} reaches the doc rooms: `Server.ts` builds one over
+ * the Durable Object namespace (`docs/cloudflareDocRooms.ts`), tests build
+ * their own. Every effect may fail or hang; {@link DocRooms.make} bounds
+ * and absorbs that.
+ */
+export interface DocRoomTransport {
+  readonly forward: (
+    docId: string,
+    request: HttpServerRequest,
+  ) => Effect.Effect<HttpServerResponse.HttpServerResponse, unknown>;
+  readonly check: (docId: string, input: DocRoomCheck) => Effect.Effect<void, unknown>;
+  readonly accessChanged: (
+    docId: string,
+    changes: ReadonlyArray<DocRoleNow>,
+  ) => Effect.Effect<void, unknown>;
+  readonly docDeleted: (docId: string) => Effect.Effect<void, unknown>;
+  /** Runs `effect` after the current request without delaying its answer (a Worker's `waitUntil`). */
+  readonly inBackground: (effect: Effect.Effect<void>) => Effect.Effect<void>;
+}
+
+/**
+ * The headers of the upgrade a doc's room gets: the client's, without its
+ * credentials and without anything that could pass for the checked
+ * access, plus the access the Worker read. The room never sees a token.
+ */
+const forwardedHeaders = (headers: Headers.Headers, connectRequest: string) => {
+  let forwarded = headers;
+  for (const name of Object.keys(headers)) {
+    if (name === "authorization" || name === "cookie" || name.startsWith("x-zeke-")) {
+      forwarded = Headers.remove(forwarded, name);
+    }
+  }
+  return Headers.set(forwarded, docConnectionHeader, connectRequest);
+};
+
+/**
+ * `call` bounded by `timeout`; a failure or a timeout is logged as a fixed
+ * sentence and dropped.
+ */
+const bounded = (call: Effect.Effect<void, unknown>, timeout: Duration.Input, what: string) =>
+  call.pipe(
+    Effect.timeoutOption(timeout),
+    Effect.flatMap((done) =>
+      Option.isNone(done) ? Effect.logWarning(`${what} failed: it timed out.`) : Effect.void,
+    ),
+    // A fixed sentence, never the cause: it could hold an id.
+    Effect.catchCause(() => Effect.logWarning(`${what} failed.`)),
+  );
+
+/**
+ * `call` bounded by `timeout`; a failure or a timeout is logged as the
+ * fixed `sentence` and fails with `WorkspacesUnavailable` (503).
+ */
+const reach = <A>(call: Effect.Effect<A, unknown>, timeout: Duration.Input, sentence: string) =>
+  call.pipe(
+    Effect.timeout(timeout),
+    Effect.catchCause(() =>
+      Effect.logWarning(sentence).pipe(Effect.andThen(Effect.fail(liveUnavailable))),
+    ),
+  );
+
+/**
+ * The docs' rooms, which hold each doc's editing copy and its live
+ * connections (`docs/DocRoom.ts`). The doc routes and the writes that
+ * change who has a doc use this service; it names no vendor.
+ *
+ * Only ever pass a doc id read from our rows or checked by `Docs.accessOf`:
+ * each id names a room, and an id from a request would create rooms at will.
+ *
+ * Nothing here logs an id: a failure is logged as a fixed sentence.
+ */
+export class DocRooms extends Context.Service<
+  DocRooms,
+  {
+    /**
+     * Hands the current request, a WebSocket upgrade, to the doc's room
+     * with the person's checked access, and answers the room's response.
+     * Fails with `WorkspacesUnavailable` when the room cannot be reached.
+     */
+    readonly connect: (
+      input: DocRoomConnectRequest,
+    ) => Effect.Effect<
+      HttpServerResponse.HttpServerResponse,
+      WorkspacesUnavailable,
+      HttpServerRequest
+    >;
+
+    /**
+     * Hands the room one person's fresh access after a check, and waits for
+     * it (at most two seconds). Fails with `WorkspacesUnavailable` when the
+     * room cannot be reached.
+     */
+    readonly check: (
+      docId: string,
+      input: DocRoomCheck,
+    ) => Effect.Effect<void, WorkspacesUnavailable>;
+
+    /**
+     * Tells the room these people's roles now; never fails (two seconds,
+     * then logged and dropped: the room's check deadline catches up).
+     */
+    readonly accessChanged: (
+      docId: string,
+      changes: ReadonlyArray<DocRoleNow>,
+    ) => Effect.Effect<void>;
+
+    /** Tells the room its doc was deleted; never fails, as {@link accessChanged}. */
+    readonly docDeleted: (docId: string) => Effect.Effect<void>;
+
+    /**
+     * Runs `work` after the current request, without delaying its answer.
+     * It returns at once and never fails; `work` has 25 seconds, and
+     * anything that goes wrong in it is logged as a fixed sentence and
+     * dropped, so a committed write never answers 500 because of it.
+     */
+    readonly inBackground: (work: Effect.Effect<void, unknown>) => Effect.Effect<void>;
+  }
+>()("@zeke/server/DocRooms") {
+  /** For a server without doc rooms: connecting and checking answer 503; telling does nothing. */
+  static readonly none = DocRooms.of({
+    connect: () => Effect.fail(liveUnavailable),
+    check: () => Effect.fail(liveUnavailable),
+    accessChanged: () => Effect.void,
+    docDeleted: () => Effect.void,
+    inBackground: () => Effect.void,
+  });
+
+  /** The rooms `transport` reaches, with the timeouts, the logging and the background work. */
+  static readonly make = (transport: DocRoomTransport) =>
+    DocRooms.of({
+      connect: (input) =>
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest;
+          const forwarded = request.modify({
+            headers: forwardedHeaders(request.headers, encodeDocConnectRequest(input)),
+          });
+          return yield* reach(
+            transport.forward(input.docId, forwarded),
+            connectTimeout,
+            "Opening a doc's live connection failed.",
+          );
+        }),
+
+      check: (docId, input) =>
+        reach(
+          transport.check(docId, input),
+          checkTimeout,
+          "Checking a doc's live connections failed.",
+        ),
+
+      accessChanged: (docId, changes) =>
+        changes.length === 0
+          ? Effect.void
+          : bounded(
+              transport.accessChanged(docId, changes),
+              tellTimeout,
+              "Telling a doc's room about access",
+            ),
+
+      docDeleted: (docId) =>
+        bounded(transport.docDeleted(docId), tellTimeout, "Telling a doc's room it was deleted"),
+
+      inBackground: (work) =>
+        transport.inBackground(bounded(work, backgroundTimeout, "Doc room work after a write")),
+    });
+}

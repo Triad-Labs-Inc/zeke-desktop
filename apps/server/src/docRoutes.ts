@@ -8,6 +8,7 @@ import {
   DocFolder,
   DocFolderDeleted,
   DocList,
+  DocLiveChecked,
   InvalidWorkspaceRequest,
   MoveDocRequest,
   RenameDocFolderRequest,
@@ -15,8 +16,9 @@ import {
   ShareDocRequest,
   UnshareDocRequest,
 } from "@zeke/shared";
-import { DateTime, Effect } from "effect";
+import { Clock, DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
 import {
   answerFailures,
@@ -25,7 +27,12 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "./jsonRoutes.ts";
-import { signedInMember } from "./signedInRequests.ts";
+import {
+  bearerMemberWithSession,
+  requireWebSocketUpgrade,
+  signedInMember,
+} from "./signedInRequests.ts";
+import { tellDocAccessChanged, tellDocsDeleted } from "./tellDocRooms.ts";
 import { tellDocsChanged } from "./tellRooms.ts";
 
 /**
@@ -38,6 +45,11 @@ import { tellDocsChanged } from "./tellRooms.ts";
  * - `PUT docs/<docId>/folder`: moving it into or out of a folder.
  * - `POST docs/<docId>/share` and `…/unshare`: its access list.
  * - `POST doc-folders`, `PATCH` and `DELETE doc-folders/<folderId>`.
+ * - `GET docs/<docId>/live` with `Upgrade: websocket`: the doc's live
+ *   connection; the answer is its room's 101. `POST docs/<docId>/live/check`
+ *   hands the room the person's role read again, and answers it. Both take
+ *   the session from a bearer token only, never a cookie, as the
+ *   workspace's live routes do (`withoutCookies`).
  *
  * Every route checks in the order of `workspaceRoutes.ts`: sign-in, then
  * membership, then (for a route that names one doc) the doc check
@@ -49,7 +61,9 @@ import { tellDocsChanged } from "./tellRooms.ts";
  *
  * Each write then tells the room `DocsChanged` for exactly the people who
  * had or have the doc; a folder, and a doc while it is Private, are its
- * owner's alone, so only they hear of them.
+ * owner's alone, so only they hear of them. A change of the access list
+ * also tells the doc's room everyone's role now, and a delete closes it
+ * (`tellDocRooms.ts`).
  */
 
 const encodeDoc = HttpServerResponse.schemaJson(Doc);
@@ -58,6 +72,7 @@ const encodeDocList = HttpServerResponse.schemaJson(DocList);
 const encodeDocDeleted = HttpServerResponse.schemaJson(DocDeleted);
 const encodeDocFolder = HttpServerResponse.schemaJson(DocFolder);
 const encodeDocFolderDeleted = HttpServerResponse.schemaJson(DocFolderDeleted);
+const encodeDocLiveChecked = HttpServerResponse.schemaJson(DocLiveChecked);
 
 const invalidCreateRequest = new InvalidWorkspaceRequest({
   message: 'Send JSON like { "title": "…", "folderId": null }; both are optional.',
@@ -199,6 +214,7 @@ const deleteDoc = (rawWorkspaceId: string, rawDocId: string) =>
     yield* tellDocsChanged(member.workspaceId, [
       ...new Set([...deleted.affectedUserIds, member.userId]),
     ]);
+    yield* tellDocsDeleted([deleted.id]);
     return yield* encodeDocDeleted({ _tag: "DocDeleted", id: deleted.id }, privateResponse);
   });
 
@@ -209,6 +225,7 @@ const shareDoc = (rawWorkspaceId: string, rawDocId: string) =>
     const body = yield* decodeJsonBody(ShareDocRequest, invalidShareRequest);
     const changed = yield* (yield* Docs).share(access, body);
     yield* tellDocsChanged(member.workspaceId, changed.affectedUserIds);
+    yield* tellDocAccessChanged(access, changed.affectedUserIds);
     return yield* encodeDocDetails(toDocDetails(changed.doc), privateResponse);
   });
 
@@ -219,7 +236,57 @@ const unshareDoc = (rawWorkspaceId: string, rawDocId: string) =>
     const body = yield* decodeJsonBody(UnshareDocRequest, invalidUnshareRequest);
     const changed = yield* (yield* Docs).unshare(access, body.target);
     yield* tellDocsChanged(member.workspaceId, changed.affectedUserIds);
+    yield* tellDocAccessChanged(access, changed.affectedUserIds);
     return yield* encodeDocDetails(toDocDetails(changed.doc), privateResponse);
+  });
+
+/** Sign-in with a bearer token only, membership, then the doc check. */
+const bearerDocAccess = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const { session, member } = yield* bearerMemberWithSession(rawWorkspaceId);
+    const access = yield* (yield* Docs).accessOf(member, rawDocId);
+    return { session, access };
+  });
+
+/** `GET /api/workspaces/<id>/docs/<docId>/live`. */
+const openDocLive = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    // Before the read, so the room can tell it from a role change it heard of since.
+    const checkedAt = yield* Clock.currentTimeMillis;
+    const { session, access } = yield* bearerDocAccess(rawWorkspaceId, rawDocId);
+    const notUpgrade = yield* requireWebSocketUpgrade;
+    if (notUpgrade !== undefined) {
+      return notUpgrade;
+    }
+    return yield* (yield* DocRooms).connect({
+      workspaceId: access.workspaceId,
+      docId: access.docId,
+      userId: access.userId,
+      sessionId: session.sessionId,
+      sessionExpiresAt: session.expiresAt.getTime(),
+      role: access.docRole,
+      formatVersion: access.formatVersion,
+      checkedAt,
+    });
+  });
+
+/** `POST /api/workspaces/<id>/docs/<docId>/live/check`. */
+const checkDocLive = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const checkedAt = yield* Clock.currentTimeMillis;
+    const { session, access } = yield* bearerDocAccess(rawWorkspaceId, rawDocId);
+    yield* requireJsonContentType;
+    yield* (yield* DocRooms).check(access.docId, {
+      userId: access.userId,
+      sessionId: session.sessionId,
+      sessionExpiresAt: session.expiresAt.getTime(),
+      role: access.docRole,
+      checkedAt,
+    });
+    return yield* encodeDocLiveChecked(
+      { _tag: "DocLiveChecked", role: access.docRole, formatVersion: access.formatVersion },
+      privateResponse,
+    );
   });
 
 /** `POST /api/workspaces/<id>/doc-folders`. */
@@ -262,10 +329,19 @@ const deleteFolder = (rawWorkspaceId: string, rawFolderId: string) =>
  */
 export const routeDocs = (method: string, workspaceId: string, segments: ReadonlyArray<string>) => {
   const [collection, rawItem, action, ...rest] = segments;
+  const item = rawItem === undefined ? undefined : decodeSegment(rawItem);
+  if (collection === "docs" && item !== undefined && action === "live") {
+    if (rest.length === 0) {
+      return method === "GET" ? answerFailures(openDocLive(workspaceId, item)) : undefined;
+    }
+    if (rest.length === 1 && rest[0] === "check") {
+      return method === "POST" ? answerFailures(checkDocLive(workspaceId, item)) : undefined;
+    }
+    return undefined;
+  }
   if (rest.length > 0) {
     return undefined;
   }
-  const item = rawItem === undefined ? undefined : decodeSegment(rawItem);
   if (collection === "docs") {
     if (item === undefined) {
       if (method === "GET") return answerFailures(listDocs(workspaceId));

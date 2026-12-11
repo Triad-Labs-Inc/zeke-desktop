@@ -15,6 +15,7 @@ import { Auth } from "../src/Auth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { DocRooms } from "../src/DocRooms.ts";
 import { Docs } from "../src/Docs.ts";
 import { Downloads, DownloadsUnavailable } from "../src/Downloads.ts";
 import { requestedRangeOf, spanOf } from "../src/downloads/byteRanges.ts";
@@ -133,34 +134,39 @@ const failingDownloads = Downloads.of(
 const fetchWith = (downloads: Downloads["Service"], path: string, init?: RequestInit) =>
   Effect.promise(() =>
     HttpEffect.toWebHandler(
-      handleRequest.pipe(Effect.provideService(Docs, Docs.unavailable)).pipe(
-        Effect.provideService(DatabaseHealth, DatabaseHealth.none),
-        Effect.provideService(Auth, Auth.unavailable),
-        Effect.provideService(Workspaces, Workspaces.unavailable),
-        Effect.provideService(Members, Members.unavailable),
-        Effect.provideService(Invites, Invites.unavailable),
-        Effect.provideService(Channels, Channels.unavailable),
-        Effect.provideService(Conversations, Conversations.unavailable),
-        Effect.provideService(Messages, Messages.unavailable),
-        Effect.provideService(MessageFiles, MessageFiles.unavailable),
-        Effect.provideService(FileStore, FileStore.unavailable),
-        Effect.provideService(CustomEmoji, CustomEmoji.unavailable),
-        // One provide for the account's services: a pipe takes at most 20 steps.
-        Effect.provide(
-          Context.make(NotificationSettings, NotificationSettings.unavailable).pipe(
-            Context.add(PushDevices, PushDevices.unavailable),
-            Context.add(Push, Push.none),
+      handleRequest
+        .pipe(
+          Effect.provideService(Docs, Docs.unavailable),
+          Effect.provideService(DocRooms, DocRooms.none),
+        )
+        .pipe(
+          Effect.provideService(DatabaseHealth, DatabaseHealth.none),
+          Effect.provideService(Auth, Auth.unavailable),
+          Effect.provideService(Workspaces, Workspaces.unavailable),
+          Effect.provideService(Members, Members.unavailable),
+          Effect.provideService(Invites, Invites.unavailable),
+          Effect.provideService(Channels, Channels.unavailable),
+          Effect.provideService(Conversations, Conversations.unavailable),
+          Effect.provideService(Messages, Messages.unavailable),
+          Effect.provideService(MessageFiles, MessageFiles.unavailable),
+          Effect.provideService(FileStore, FileStore.unavailable),
+          Effect.provideService(CustomEmoji, CustomEmoji.unavailable),
+          // One provide for the account's services: a pipe takes at most 20 steps.
+          Effect.provide(
+            Context.make(NotificationSettings, NotificationSettings.unavailable).pipe(
+              Context.add(PushDevices, PushDevices.unavailable),
+              Context.add(Push, Push.none),
+            ),
           ),
+          Effect.provideService(Inbox, Inbox.unavailable),
+          Effect.provideService(Search, Search.unavailable),
+          Effect.provideService(RoutingNotes, RoutingNotes.unavailable),
+          Effect.provideService(Rooms, Rooms.unavailable),
+          Effect.provideService(Downloads, downloads),
+          Effect.provideService(AppleAppSiteAssociation, AppleAppSiteAssociation.none),
+          Effect.provideService(Slack, Slack.unavailable),
+          Effect.provideService(LinkPreviews, LinkPreviews.none),
         ),
-        Effect.provideService(Inbox, Inbox.unavailable),
-        Effect.provideService(Search, Search.unavailable),
-        Effect.provideService(RoutingNotes, RoutingNotes.unavailable),
-        Effect.provideService(Rooms, Rooms.unavailable),
-        Effect.provideService(Downloads, downloads),
-        Effect.provideService(AppleAppSiteAssociation, AppleAppSiteAssociation.none),
-        Effect.provideService(Slack, Slack.unavailable),
-        Effect.provideService(LinkPreviews, LinkPreviews.none),
-      ),
     )(new Request(`https://server.example${path}`, init)),
   );
 

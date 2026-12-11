@@ -1,29 +1,22 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
-  Channel,
-  ChannelMemberList,
-  channelMembersPath,
   conversationsPath,
   Doc,
   DocActionNotAllowed,
   DocDeleted,
-  DocDetails,
   DocFolder,
   DocFolderDeleted,
   DocFolderNotFound,
   docFolderPath,
   docFolderPlacePath,
-  DocList,
   DocNotFound,
   docPath,
-  type DocShareTarget,
   docSharePath,
   docUnsharePath,
   InvalidWorkspaceRequest,
   NotSignedIn,
   OpenedConversation,
   Workspace,
-  workspaceChannelsPath,
   workspaceDocFoldersPath,
   workspaceDocsPath,
   WorkspaceActionNotAllowed,
@@ -35,14 +28,29 @@ import { Effect } from "effect";
 import type { RoomCommand } from "../src/live/roomProtocol.ts";
 import type { TestSession } from "./testBetterAuth.ts";
 import {
+  addToChannel,
+  channel,
+  createChannel,
+  createDoc,
+  createFolder,
+  detailsOf,
+  get,
+  listOf,
+  remove,
+  send,
+  share,
+  shared,
+  unshared,
+  user,
+} from "./testDocRoutes.ts";
+import {
   bearer,
   bodyText,
   expectJson,
   jsonHeaders,
-  jsonRequest,
-  type Team,
   timeout,
   withTeam,
+  type Team,
 } from "./testRoutes.ts";
 
 /**
@@ -50,77 +58,6 @@ import {
  * sessions (see `testRoutes.ts`): Ada owns the team, Grace is an admin,
  * Linus a member, Mary a guest (in no channel), Eve outside it.
  */
-
-const send = (team: Team, session: TestSession, method: string, path: string, body?: unknown) =>
-  team.fetch(path, jsonRequest(method, session.token, body));
-
-const get = (team: Team, session: TestSession, path: string) =>
-  team.fetch(path, { headers: bearer(session.token) });
-
-const remove = (team: Team, session: TestSession, path: string) =>
-  team.fetch(path, { method: "DELETE", headers: jsonHeaders(session.token) });
-
-const createDoc = (team: Team, session: TestSession, body: unknown = {}) =>
-  Effect.flatMap(send(team, session, "POST", workspaceDocsPath(team.workspaceId), body), (answer) =>
-    expectJson(answer, 200, Doc),
-  );
-
-const createFolder = (team: Team, session: TestSession, name: string) =>
-  Effect.flatMap(
-    send(team, session, "POST", workspaceDocFoldersPath(team.workspaceId), { name }),
-    (answer) => expectJson(answer, 200, DocFolder),
-  );
-
-const listOf = (team: Team, session: TestSession) =>
-  Effect.flatMap(get(team, session, workspaceDocsPath(team.workspaceId)), (answer) =>
-    expectJson(answer, 200, DocList),
-  );
-
-const detailsOf = (team: Team, session: TestSession, docId: string) =>
-  Effect.flatMap(get(team, session, docPath(team.workspaceId, docId)), (answer) =>
-    expectJson(answer, 200, DocDetails),
-  );
-
-const share = (
-  team: Team,
-  session: TestSession,
-  docId: string,
-  target: DocShareTarget,
-  role: "view" | "comment" | "edit",
-) => send(team, session, "POST", docSharePath(team.workspaceId, docId), { target, role });
-
-const shared = (
-  team: Team,
-  session: TestSession,
-  docId: string,
-  target: DocShareTarget,
-  role: "view" | "comment" | "edit",
-) =>
-  Effect.flatMap(share(team, session, docId, target, role), (answer) =>
-    expectJson(answer, 200, DocDetails),
-  );
-
-const unshared = (team: Team, session: TestSession, docId: string, target: DocShareTarget) =>
-  Effect.flatMap(
-    send(team, session, "POST", docUnsharePath(team.workspaceId, docId), { target }),
-    (answer) => expectJson(answer, 200, DocDetails),
-  );
-
-const user = (session: TestSession): DocShareTarget => ({ kind: "user", userId: session.user.id });
-
-const channel = (channelId: string): DocShareTarget => ({ kind: "channel", channelId });
-
-const createChannel = (team: Team, session: TestSession, name: string, visibility: string) =>
-  Effect.flatMap(
-    send(team, session, "POST", workspaceChannelsPath(team.workspaceId), { name, visibility }),
-    (answer) => expectJson(answer, 200, Channel),
-  );
-
-const addToChannel = (team: Team, session: TestSession, channelId: string, userId: string) =>
-  Effect.flatMap(
-    send(team, session, "POST", channelMembersPath(team.workspaceId, channelId), { userId }),
-    (answer) => expectJson(answer, 200, ChannelMemberList),
-  );
 
 type DocsChangedCommand = Extract<RoomCommand, { readonly kind: "DocsChanged" }>;
 
