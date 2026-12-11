@@ -1,4 +1,8 @@
-import { type DocSyncFrame, docSyncCloseCodes } from "@zeke/shared/docSyncProtocol";
+import {
+  type DocSyncFrame,
+  docMaxCursorConnections,
+  docSyncCloseCodes,
+} from "@zeke/shared/docSyncProtocol";
 import { describe, expect, it } from "vitest";
 import { makeDocRoomCore } from "../src/docs/docRoomCore.ts";
 import { maxCursorFramesPerWindow } from "../src/docs/docRoomPresence.ts";
@@ -153,6 +157,44 @@ describe("cursors in a doc", () => {
     expect(alex.closedWith).toBeUndefined();
     expect(lastCursorConnections(priya)).toEqual([idOf(priya)]);
     expect(remoteCursors(priya)).toHaveLength(relayed);
+  });
+
+  it("after hibernation, relays a blur so peers drop a cursor the room forgot", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya" });
+    const jonah = room.connect("edit", { userId: "jonah" });
+    room.core.receive(jonah, cursor("AQID"), start + 1);
+    const woken = wake(room);
+    woken.receive(jonah, cursor(null), start + 2);
+    expect(remoteCursors(priya).at(-1)).toMatchObject({
+      connectionId: idOf(jonah),
+      anchor: null,
+      head: null,
+    });
+    expect(remoteCursors(jonah)).toEqual([]);
+  });
+
+  it("keeps no cursor from a connection past the listed ones until it is listed", () => {
+    const room = makeRoom();
+    const editors = Array.from({ length: docMaxCursorConnections + 1 }, (_, index) =>
+      room.connect("edit", { userId: `editor-${index}`, now: start + index }),
+    );
+    const first = editors[0]!;
+    const last = editors.at(-1)!;
+    expect(lastCursorConnections(first)).not.toContain(idOf(last));
+    const now = start + docMaxCursorConnections + 1;
+
+    room.core.receive(last, cursor("AQID"), now);
+    expect(remoteCursors(first)).toEqual([]);
+    const late = room.connect("view", { userId: "late", now });
+    expect(remoteCursors(late)).toEqual([]);
+
+    const second = editors[1]!;
+    second.close(1000, "bye");
+    room.core.socketClosed(second, now + 1);
+    expect(lastCursorConnections(first)).toContain(idOf(last));
+    room.core.receive(last, cursor("AQIE"), now + 2);
+    expect(remoteCursors(first)).toMatchObject([{ connectionId: idOf(last), anchor: "AQIE" }]);
   });
 
   it("relays a cursor to the others with who sent it, never back to its sender", () => {

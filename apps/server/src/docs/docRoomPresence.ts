@@ -21,7 +21,8 @@ import type { DocRoomAttachment } from "./docRoomProtocol.ts";
  *   connection `Presence` does not list, so a cursor this room forgot in
  *   hibernation still leaves the others' screens when its connection goes.
  * - The room stamps who sent a cursor from the connection, relays it to
- *   the others only, and ignores a viewer's. Cursor frames have their own
+ *   the others only, and ignores a viewer's and one from a connection
+ *   `Presence` does not list. Cursor frames have their own
  *   rate window, because typing moves the cursor as often as it edits.
  */
 
@@ -94,6 +95,15 @@ export const makeDocRoomPresence = (input: {
   const cursors = new Map<string, DocRemoteCursor>();
   const cursorWindows = new Map<string, FrameWindow>();
   let toldKey: string | undefined;
+  // The connections `Presence` last listed for cursors, `undefined` after a
+  // wake until worked out again. Peers clear only cursors this list drops, so
+  // the room stores, relays and replays no cursor outside it.
+  let listed: ReadonlySet<string> | undefined;
+
+  const listedNow = (): ReadonlySet<string> => {
+    listed ??= new Set(cursorConnectionsOf(openSockets().map((each) => each.attachment)));
+    return listed;
+  };
 
   /** Sends `cursor` to every open connection but its own. */
   const relay = (cursor: DocRemoteCursor) => {
@@ -116,23 +126,24 @@ export const makeDocRoomPresence = (input: {
 
   /**
    * After connections came, went or changed role: clears the cursors this
-   * room still holds for connections gone, then tells everyone who is here
-   * when that changed. Answers the `Presence` frame.
+   * room still holds for connections no longer listed, then tells everyone
+   * who is here when that changed. Answers the `Presence` frame.
    */
   const settle = (): DocSyncFrame => {
     const open = openSockets();
-    const openIds = new Set(open.map((each) => each.attachment.connectionId));
+    const attachments = open.map((each) => each.attachment);
+    const cursorConnections = cursorConnectionsOf(attachments);
+    listed = new Set(cursorConnections);
     // Deleting the entry being visited is safe while iterating a Map.
     for (const connectionId of cursors.keys()) {
-      if (!openIds.has(connectionId)) {
+      if (!listed.has(connectionId)) {
         drop(connectionId);
       }
     }
-    const attachments = open.map((each) => each.attachment);
     const frame: DocSyncFrame = {
       kind: "Presence",
       people: peopleOf(attachments),
-      cursorConnections: cursorConnectionsOf(attachments),
+      cursorConnections,
     };
     const key = JSON.stringify([
       frame.people.map((person) => [person.userId, person.name]),
@@ -168,8 +179,9 @@ export const makeDocRoomPresence = (input: {
 
     /**
      * A cursor from `open`: stamped from its attachment, kept, and relayed;
-     * a viewer's is ignored. Whether it was within its rate window: when not,
-     * the caller closes the connection.
+     * a viewer's, or one from a connection `Presence` does not list, is
+     * ignored. Whether it was within its rate window: when not, the caller
+     * closes the connection.
      */
     receiveCursor: (
       open: OpenSocket,
@@ -183,11 +195,16 @@ export const makeDocRoomPresence = (input: {
       if (!showsCursor(open.attachment)) {
         return true;
       }
+      if (!listedNow().has(connectionId)) {
+        cursors.delete(connectionId);
+        return true;
+      }
       const cursor = cursorOf(open.attachment, frame.anchor, frame.head);
       if (cursor.anchor === null) {
-        if (cursors.delete(connectionId)) {
-          relay(cursor);
-        }
+        // Relayed even with nothing kept: after a wake, peers may still show
+        // the cursor this room forgot.
+        cursors.delete(connectionId);
+        relay(cursor);
         return true;
       }
       cursors.set(connectionId, cursor);
@@ -211,6 +228,7 @@ export const makeDocRoomPresence = (input: {
     reset: () => {
       cursors.clear();
       cursorWindows.clear();
+      listed = undefined;
     },
   };
 };
