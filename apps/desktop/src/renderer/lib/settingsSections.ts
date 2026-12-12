@@ -3,11 +3,13 @@ import {
   canAddCustomEmoji,
   canChangeLinkPreviews,
   canDeleteWorkspace,
+  canManagePublicDocLinks,
 } from "@zeke/shared/workspacePermissions";
 import {
   BellIcon,
   Building2Icon,
   CircleArrowUpIcon,
+  FileTextIcon,
   MessageSquareIcon,
   SettingsIcon,
   SmileIcon,
@@ -91,6 +93,13 @@ const settingsSections = {
     width: "wide",
     // Guests use the emoji, in messages and reactions, but add none.
     listedFor: canAddCustomEmoji,
+  },
+  docs: {
+    label: "Docs",
+    icon: FileTextIcon,
+    group: "workspace",
+    // Every doc's public link, and the workspace's switch: owners and admins.
+    listedFor: canManagePublicDocLinks,
   },
 } satisfies Record<string, SettingsSectionEntry>;
 

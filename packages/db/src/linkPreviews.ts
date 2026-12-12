@@ -137,6 +137,7 @@ export const setWorkspaceLinkPreviews = (
             readonly id: string;
             readonly name: string;
             readonly message_retention: RetentionChoice | null;
+            readonly public_doc_links_enabled: boolean;
             readonly icon_version: number | null;
             readonly changed: boolean;
           }>(
@@ -145,7 +146,7 @@ export const setWorkspaceLinkPreviews = (
               )
               update ${workspaces} set link_previews = ${on}
               where id = ${member.workspaceId}::uuid
-              returning id, name, message_retention,
+              returning id, name, message_retention, public_doc_links_enabled,
                 ${iconVersionOf} as icon_version,
                 (select link_previews from before) <> ${on} as changed`,
             "objects",
@@ -162,6 +163,7 @@ export const setWorkspaceLinkPreviews = (
             role: actor.role,
             linkPreviews: on,
             messageRetention: row.message_retention ?? retentionForever,
+            publicDocLinksEnabled: row.public_doc_links_enabled,
             iconVersion: row.icon_version,
           },
           changed: row.changed,

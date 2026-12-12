@@ -177,6 +177,7 @@ describe("listWorkspacesOf", () => {
               role: "owner",
               linkPreviews: true,
               messageRetention: "forever",
+              publicDocLinksEnabled: true,
               iconVersion: null,
             },
             {
@@ -185,6 +186,7 @@ describe("listWorkspacesOf", () => {
               role: "owner",
               linkPreviews: true,
               messageRetention: "forever",
+              publicDocLinksEnabled: true,
               iconVersion: null,
             },
             {
@@ -193,6 +195,7 @@ describe("listWorkspacesOf", () => {
               role: "guest",
               linkPreviews: true,
               messageRetention: "forever",
+              publicDocLinksEnabled: true,
               iconVersion: null,
             },
           ]);
@@ -203,6 +206,7 @@ describe("listWorkspacesOf", () => {
               role: "owner",
               linkPreviews: true,
               messageRetention: "forever",
+              publicDocLinksEnabled: true,
               iconVersion: null,
             },
           ]);
@@ -297,6 +301,7 @@ describe("a guest's end date", () => {
               role: "guest",
               linkPreviews: true,
               messageRetention: "forever",
+              publicDocLinksEnabled: true,
               iconVersion: null,
             },
           ]);
@@ -326,6 +331,7 @@ describe("renameWorkspace", () => {
             role: "owner",
             linkPreviews: true,
             messageRetention: "forever",
+            publicDocLinksEnabled: true,
             iconVersion: null,
           });
           assert.strictEqual(yield* storedName(created.id), "New");
@@ -941,6 +947,7 @@ describe("the workspace tables", () => {
               role: "admin",
               linkPreviews: true,
               messageRetention: "forever",
+              publicDocLinksEnabled: true,
               iconVersion: null,
             },
           ]);

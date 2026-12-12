@@ -1600,6 +1600,8 @@ export function stubZeke(
     pushDocSessionEvent: docs.pushDocSessionEvent,
     setDocComments: docs.setComments,
     failDocVersions: docs.failVersions,
+    failPublicDocLinks: docs.failPublicLinks,
+    setPublicDocLinks: docs.setPublicLinks,
     holdDocVersionReads: docs.holdVersionReads,
     heldDocVersionReads: docs.heldVersionReads,
     pushDocCommentsChanged: docs.pushDocCommentsChanged,

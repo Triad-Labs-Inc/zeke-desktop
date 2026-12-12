@@ -36,8 +36,12 @@ import {
   docVersionCopyPath,
   docVersionPath,
   docVersionsPath,
+  SetWorkspacePublicDocLinksRequest,
   workspaceDocFoldersPath,
   workspaceDocsPath,
+  workspacePublicDocLinkPath,
+  WorkspacePublicDocLinks,
+  workspacePublicDocLinksPath,
 } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import {
@@ -46,7 +50,9 @@ import {
   noSuchDocComment,
   noSuchDocFolder,
   noSuchDocVersion,
+  noSuchPublicDocLink,
   noSuchWorkspace,
+  publicDocLinksDisabled,
 } from "../serverRefusals.ts";
 import {
   bearer,
@@ -80,6 +86,8 @@ const encodeCreateReply = Schema.encodeEffect(CreateDocCommentReplyRequest);
 const encodeResolveComment = Schema.encodeEffect(ResolveDocCommentRequest);
 const decodeDocVersionList = Schema.decodeUnknownEffect(DocVersionList);
 const decodeDocVersionDetail = Schema.decodeUnknownEffect(DocVersionDetail);
+const decodePublicLinks = Schema.decodeUnknownEffect(WorkspacePublicDocLinks);
+const encodeSetPublicLinks = Schema.encodeEffect(SetWorkspacePublicDocLinksRequest);
 
 /** What a doc route can refuse with, besides a role on the workspace and a bad request. */
 const docRefusals = [noSuchWorkspace, noSuchDoc, docNotAllowed];
@@ -232,6 +240,30 @@ export interface DocsApi {
     docId: string,
     versionId: string,
   ): Effect.Effect<Doc, DocsCallFailure>;
+  /**
+   * The workspace's public links switch and every doc with a link on, by
+   * title; owners and admins only (`WorkspaceActionNotAllowed` for the
+   * rest).
+   */
+  listWorkspacePublicDocLinks(
+    token: string,
+    workspaceId: string,
+  ): Effect.Effect<WorkspacePublicDocLinks, DocsCallFailure>;
+  /** Turns public links on or off for the workspace; off turns every link off. */
+  setWorkspacePublicDocLinks(
+    token: string,
+    workspaceId: string,
+    enabled: boolean,
+  ): Effect.Effect<WorkspacePublicDocLinks, DocsCallFailure>;
+  /**
+   * Turns one doc's public link off, whether or not the person has the
+   * doc; `PublicDocLinkNotFound` for every doc without one.
+   */
+  revokeWorkspacePublicDocLink(
+    token: string,
+    workspaceId: string,
+    docId: string,
+  ): Effect.Effect<WorkspacePublicDocLinks, DocsCallFailure>;
 }
 
 export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsApi => ({
@@ -329,7 +361,7 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
       return yield* sendReadingRefusals(
         docPublicLinkPath(workspaceId, docId),
         jsonRequest("POST", body, bearer(token)),
-        docRefusals,
+        [...docRefusals, publicDocLinksDisabled],
         decodeDocDetails,
       );
     }),
@@ -435,5 +467,32 @@ export const makeDocsApi = ({ sendReadingRefusals }: ServerApiTransport): DocsAp
       jsonRequest("POST", "{}", bearer(token)),
       versionRefusals,
       decodeDoc,
+    ),
+
+  listWorkspacePublicDocLinks: (token, workspaceId) =>
+    sendReadingRefusals(
+      workspacePublicDocLinksPath(workspaceId),
+      { method: "GET", headers: bearer(token) },
+      [noSuchWorkspace],
+      decodePublicLinks,
+    ),
+
+  setWorkspacePublicDocLinks: (token, workspaceId, enabled) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeSetPublicLinks({ enabled }));
+      return yield* sendReadingRefusals(
+        workspacePublicDocLinksPath(workspaceId),
+        jsonRequest("PATCH", body, bearer(token)),
+        [noSuchWorkspace],
+        decodePublicLinks,
+      );
+    }),
+
+  revokeWorkspacePublicDocLink: (token, workspaceId, docId) =>
+    sendReadingRefusals(
+      workspacePublicDocLinkPath(workspaceId, docId),
+      bodylessJsonRequest("DELETE", bearer(token)),
+      [noSuchWorkspace, noSuchPublicDocLink],
+      decodePublicLinks,
     ),
 });

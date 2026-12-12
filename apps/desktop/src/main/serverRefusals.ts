@@ -11,6 +11,8 @@ import {
   DocFolderNotFound,
   DocNotFound,
   DocVersionNotFound,
+  PublicDocLinkNotFound,
+  PublicDocLinksDisabled,
   SlackEmojiScopeMissing,
   SlackEmojiTryLater,
   DownloadingTooFast,
@@ -216,6 +218,12 @@ export const noSuchDocComment = new DocCommentNotFound({ message: "No such comme
 export const noSuchDocVersion = new DocVersionNotFound({ message: "No such version." });
 /** The person sees the doc, but their role does not allow this (`DocActionNotAllowed`). */
 export const docNotAllowed = new DocActionNotAllowed({ message: "Not allowed on this doc." });
+/** The workspace's owner or admins turned public links off (`PublicDocLinksDisabled`). */
+export const publicDocLinksDisabled = new PublicDocLinksDisabled({
+  message: "Public links are off.",
+});
+/** Settings' one answer for a doc without a public link to turn off (`PublicDocLinkNotFound`). */
+export const noSuchPublicDocLink = new PublicDocLinkNotFound({ message: "No such public link." });
 /** Only reading a workspace's picture answers it: the workspace has none now. */
 export const noWorkspaceIcon = new WorkspaceIconNotFound({ message: "No picture." });
 /**

@@ -116,6 +116,7 @@ const toView = ({
   role,
   linkPreviews,
   messageRetention,
+  publicDocLinksEnabled,
   iconVersion,
 }: Workspace): WorkspaceView => ({
   id,
@@ -123,6 +124,7 @@ const toView = ({
   role,
   ...(linkPreviews === undefined ? {} : { linkPreviews }),
   ...(messageRetention === undefined ? {} : { messageRetention }),
+  ...(publicDocLinksEnabled === undefined ? {} : { publicDocLinksEnabled }),
   ...(iconVersion === undefined || iconVersion === null ? {} : { iconVersion }),
 });
 

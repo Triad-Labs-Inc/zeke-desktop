@@ -42,8 +42,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
  * or removes each entry's role, and moves the doc back to Private (which
  * also turns its public link off). Every editor turns the public link on
  * or off and copies it; an editor who is not the owner sees one line
- * saying turning it on notifies the owner. No other explanatory text:
- * only names, roles and plain actions.
+ * saying turning it on notifies the owner. While the workspace has public
+ * links turned off (Settings › Docs), there is no Turn on, only one line
+ * saying so. No other explanatory text: only names, roles and plain
+ * actions.
  */
 
 /** How long typing settles before people only on Slack are asked for. */
@@ -284,6 +286,7 @@ export function ShareMenu({
       <PublicLinkSection
         link={details?.publicLink ?? null}
         isOwner={isOwner}
+        allowed={entry.workspace.publicDocLinksEnabled !== false}
         ready={details !== null && !busy}
         onTurn={(enabled) =>
           void run((id) => window.zeke.setDocPublicLink(account, workspace, id, enabled))
@@ -298,16 +301,20 @@ type PublicLink = NonNullable<DocDetailsEncoded["publicLink"]>;
 /**
  * The menu's foot (board A3): "Public link" and Turn on while it is off;
  * once on, its address to copy, what it gives, and Turn off link. An
- * editor who is not the owner is told the owner hears of it.
+ * editor who is not the owner is told the owner hears of it. While the
+ * workspace allows no public links, an off link has no Turn on.
  */
 function PublicLinkSection({
   link,
   isOwner,
+  allowed,
   ready,
   onTurn,
 }: {
   link: PublicLink | null;
   isOwner: boolean;
+  /** The workspace allows public links (`publicDocLinksEnabled`). */
+  allowed: boolean;
   /** The details are read and no change is on its way. */
   ready: boolean;
   onTurn: (enabled: boolean) => void;
@@ -330,20 +337,26 @@ function PublicLinkSection({
         {globe}
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="text-sm/5 font-medium">Public link</span>
-          {isOwner ? null : (
+          {!allowed ? (
+            <span className="text-[13px]/[18px] text-muted-foreground">
+              Public links are turned off for this workspace.
+            </span>
+          ) : isOwner ? null : (
             <span className="text-[13px]/[18px] text-muted-foreground">
               Turning this on notifies the doc owner.
             </span>
           )}
         </span>
-        <Button
-          variant="outline"
-          disabled={!ready}
-          onClick={() => onTurn(true)}
-          className="h-[30px] rounded-lg px-3 font-semibold"
-        >
-          Turn on
-        </Button>
+        {allowed ? (
+          <Button
+            variant="outline"
+            disabled={!ready}
+            onClick={() => onTurn(true)}
+            className="h-[30px] rounded-lg px-3 font-semibold"
+          >
+            Turn on
+          </Button>
+        ) : null}
       </div>
     );
   }

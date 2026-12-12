@@ -1,0 +1,2 @@
+ALTER TABLE "workspaces" ADD COLUMN "public_doc_links_enabled" boolean DEFAULT true NOT NULL;--> statement-breakpoint
+CREATE INDEX "doc_public_links_workspace_enabled_idx" ON "doc_public_links" ("workspace_id","enabled_at");

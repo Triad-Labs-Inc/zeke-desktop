@@ -14,6 +14,7 @@ import {
   DocVersionDetail,
   DocVersionList,
   WorkspaceId,
+  WorkspacePublicDocLinks,
 } from "@zeke/shared";
 import { isDocCursorPosition } from "@zeke/shared/docSyncProtocol";
 import { Effect, Option, Schema } from "effect";
@@ -29,6 +30,7 @@ import type {
   DocShareSlackPerson,
   DocVersionDetailEncoded,
   DocVersionListEncoded,
+  WorkspacePublicDocLinksEncoded,
 } from "../../docsIpc.ts";
 import { IpcChannel } from "../../ipc.ts";
 import { Docs } from "./Docs.ts";
@@ -53,6 +55,7 @@ const encodeCommentList = Schema.encodeSync(DocCommentList);
 const encodeCommentReply = Schema.encodeSync(DocCommentReply);
 const encodeVersionList = Schema.encodeSync(DocVersionList);
 const encodeVersionDetail = Schema.encodeSync(DocVersionDetail);
+const encodePublicLinks = Schema.encodeSync(WorkspacePublicDocLinks);
 
 const Uuid = Schema.String.check(Schema.isUUID());
 const Workspace = { accountId: AccountId, workspaceId: WorkspaceId };
@@ -125,6 +128,9 @@ const decodeResolve = Schema.decodeUnknownOption(
 const decodeVersionCall = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, docId: Uuid, versionId: Uuid }),
 );
+const decodeWorkspaceSwitch = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, enabled: Schema.Boolean }),
+);
 const decodeSession = Schema.decodeUnknownOption(Schema.Struct({ sessionId: Uuid }));
 /** One edit of the window: raw Yjs bytes, structured-cloned as a `Uint8Array`. */
 const decodeDocUpdate = Schema.decodeUnknownOption(
@@ -167,6 +173,9 @@ interface DocsIpcAnswers {
   readonly [IpcChannel.listDocVersions]: DocsAnswer<DocVersionListEncoded>;
   readonly [IpcChannel.getDocVersion]: DocsAnswer<DocVersionDetailEncoded>;
   readonly [IpcChannel.copyDocVersion]: DocsAnswer<DocEncoded>;
+  readonly [IpcChannel.listWorkspacePublicDocLinks]: DocsAnswer<WorkspacePublicDocLinksEncoded>;
+  readonly [IpcChannel.setWorkspacePublicDocLinks]: DocsAnswer<WorkspacePublicDocLinksEncoded>;
+  readonly [IpcChannel.revokeWorkspacePublicDocLink]: DocsAnswer<WorkspacePublicDocLinksEncoded>;
   /** Sent without an answer (`ipcMain.on`). */
   readonly [IpcChannel.sendDocUpdate]: void;
   /** Sent without an answer (`ipcMain.on`). */
@@ -399,6 +408,33 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
           docs
             .copyVersion(accountId, workspaceId, docId, versionId)
             .pipe(Effect.map(encoded(encodeDoc))),
+      ),
+    [IpcChannel.listWorkspacePublicDocLinks]: (input) =>
+      onValid(
+        decodeWorkspace(input),
+        "a workspace's public doc links to read",
+        ({ accountId, workspaceId }) =>
+          docs
+            .listWorkspacePublicLinks(accountId, workspaceId)
+            .pipe(Effect.map(encoded(encodePublicLinks))),
+      ),
+    [IpcChannel.setWorkspacePublicDocLinks]: (input) =>
+      onValid(
+        decodeWorkspaceSwitch(input),
+        "a workspace's public doc links to change",
+        ({ accountId, workspaceId, enabled }) =>
+          docs
+            .setWorkspacePublicLinks(accountId, workspaceId, enabled)
+            .pipe(Effect.map(encoded(encodePublicLinks))),
+      ),
+    [IpcChannel.revokeWorkspacePublicDocLink]: (input) =>
+      onValid(
+        decodeDocCall(input),
+        "a doc's public link to turn off",
+        ({ accountId, workspaceId, docId }) =>
+          docs
+            .revokeWorkspacePublicLink(accountId, workspaceId, docId)
+            .pipe(Effect.map(encoded(encodePublicLinks))),
       ),
     // Queued at once; `DocSync` checks the bytes' size and content.
     [IpcChannel.sendDocUpdate]: (input) => {

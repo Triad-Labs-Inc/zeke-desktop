@@ -903,6 +903,7 @@ export const acceptInvite = (input: {
             workspaceName: workspaces.name,
             linkPreviews: workspaces.linkPreviews,
             messageRetention: workspaces.messageRetention,
+            publicDocLinksEnabled: workspaces.publicDocLinksEnabled,
             iconVersion: iconVersionOf,
             role: workspaceInvites.role,
             guestAccessEndsAt: workspaceInvites.guestAccessEndsAt,
@@ -923,6 +924,7 @@ export const acceptInvite = (input: {
           name: invite.workspaceName,
           linkPreviews: invite.linkPreviews,
           messageRetention: invite.messageRetention ?? retentionForever,
+          publicDocLinksEnabled: invite.publicDocLinksEnabled,
           iconVersion: invite.iconVersion,
         };
 

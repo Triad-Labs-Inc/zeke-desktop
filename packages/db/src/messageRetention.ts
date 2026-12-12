@@ -16,6 +16,7 @@ import {
   inTransaction,
   type Transaction,
   toDatabaseError,
+  uuidArray,
 } from "./Database.ts";
 import {
   type ChannelAccess,
@@ -177,17 +178,6 @@ export const joinedChannelCutoff = channelCutoffOf(
 const choiceOf = (value: unknown): RetentionChoice =>
   isRetentionChoice(value) ? value : retentionForever;
 
-/** `ids` as an SQL `uuid[]`, each checked to be a uuid. */
-const uuidArray = (ids: ReadonlyArray<string>) => {
-  const checked = ids.filter((id) => uuidShape.test(id));
-  return checked.length === 0
-    ? sql`'{}'::uuid[]`
-    : sql`array[${sql.join(
-        checked.map((id) => sql`${id}`),
-        sql`, `,
-      )}]::uuid[]`;
-};
-
 /**
  * The channel's cutoff now, as microseconds since the epoch (a Slack
  * `ts`'s scale), or `null` when it keeps everything: for the Slack writers
@@ -280,6 +270,7 @@ export const setWorkspaceMessageRetention = (
             readonly id: string;
             readonly name: string;
             readonly link_previews: boolean;
+            readonly public_doc_links_enabled: boolean;
             readonly icon_version: number | null;
             readonly changed: boolean;
           }>(
@@ -288,7 +279,7 @@ export const setWorkspaceMessageRetention = (
               )
               update ${workspaces} set message_retention = ${stored}
               where id = ${member.workspaceId}::uuid
-              returning id, name, link_previews,
+              returning id, name, link_previews, public_doc_links_enabled,
                 ${iconVersionOf} as icon_version,
                 (select message_retention from before) is distinct from ${stored}::text as changed`,
             "objects",
@@ -305,6 +296,7 @@ export const setWorkspaceMessageRetention = (
             role: actor.role,
             linkPreviews: row.link_previews,
             messageRetention: keep,
+            publicDocLinksEnabled: row.public_doc_links_enabled,
             iconVersion: row.icon_version,
           },
           changed: row.changed,
@@ -514,7 +506,7 @@ export const retentionDueStatement = (
       where channel.message_retention is not null and workspace.message_retention is null
     ) as kept
     where kept.keep <> 'forever'
-      ${onlyWorkspaceIds === undefined ? sql`` : sql`and kept.workspace_id = any(${uuidArray(onlyWorkspaceIds)})`}
+      ${onlyWorkspaceIds === undefined ? sql`` : sql`and kept.workspace_id = any(${uuidArray(onlyWorkspaceIds.filter((id) => uuidShape.test(id)))})`}
       and exists (
         select 1 from ${messages}
         where ${messages.channelId} = kept.id

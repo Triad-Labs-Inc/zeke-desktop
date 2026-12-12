@@ -28,6 +28,8 @@ import { Notice } from "./notice.tsx";
 import { ReleaseNotesList } from "./release-notes.tsx";
 import { SlackSettings } from "./slack-settings.tsx";
 import { MessagesSettings } from "./messages-settings.tsx";
+import { DocsSettings } from "./docs-settings.tsx";
+import type { DocsController } from "../lib/useDocs.ts";
 import { EmojiSettings } from "./emoji-settings.tsx";
 import type { CustomEmojiController } from "../lib/useCustomEmoji.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
@@ -61,6 +63,7 @@ export function SettingsPage({
   members,
   channels,
   customEmoji,
+  docs,
 }: {
   section: SettingsSection;
   settings: SettingsController;
@@ -77,6 +80,8 @@ export function SettingsPage({
   members: MembersPageController;
   channels: ChannelsController;
   customEmoji: CustomEmojiController;
+  /** The docs list on screen, whose public-link marks Docs follows. */
+  docs: DocsController;
 }) {
   const titleId = useId();
   const title = useRef<HTMLHeadingElement>(null);
@@ -178,6 +183,7 @@ export function SettingsPage({
             />
           ) : null}
           {section === "messages" ? <MessagesSettings workspaces={workspaces} /> : null}
+          {section === "docs" ? <DocsSettings workspaces={workspaces} docs={docs} /> : null}
           {section === "emoji" ? (
             <EmojiSettings
               customEmoji={customEmoji}

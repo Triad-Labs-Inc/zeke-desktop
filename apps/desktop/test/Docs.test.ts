@@ -1,5 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Doc, type DocsView, DocsView as DocsViewSchema, workspaceDocsPath } from "@zeke/shared";
+import {
+  Doc,
+  type DocsView,
+  DocsView as DocsViewSchema,
+  workspaceDocsPath,
+  workspacePublicDocLinkPath,
+  workspacePublicDocLinksPath,
+} from "@zeke/shared";
 import { Effect, Fiber, Layer, Random, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { readFileSync } from "node:fs";
@@ -13,6 +20,7 @@ import { docNotices } from "../src/main/docs/docNotices.ts";
 import { makeDocsIpcHandlers, notValidSentence } from "../src/main/docs/docsIpc.ts";
 import { DocSync, DocSyncListener } from "../src/main/docs/DocSync.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
+import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
   ada,
   grace,
@@ -90,7 +98,7 @@ const run = <A, E>(
   use: (
     views: Array<DocsView>,
     commentChanges: Array<DocCommentsChange>,
-  ) => Effect.Effect<A, E, Docs | DocSync | Cache>,
+  ) => Effect.Effect<A, E, Docs | DocSync | Cache | Workspaces>,
   done: (view: DocsView) => boolean = (view) =>
     view.workspace?.status === "loaded" && !view.workspace.fromCache,
 ) => {
@@ -550,6 +558,127 @@ describe("Docs", () => {
           assert.isNull(off.value.publicLink);
           assert.isFalse(hasLink((yield* docs.view).workspace?.docs));
           assert.isFalse(hasLink((yield* cache.docList(ada.id, setup.engine))?.docs));
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "an owner lists and turns off the workspace's public links, and turns them off for everyone",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        yield* run(setup, () =>
+          Effect.gen(function* () {
+            const docs = yield* Docs;
+            const workspaces = yield* Workspaces;
+            const engineOf = Effect.map(workspaces.view, (view) =>
+              view.accounts
+                .flatMap((list) => list.workspaces)
+                .find((workspace) => workspace.id === setup.engine),
+            );
+
+            const on = yield* docs.setDocPublicLink(ada.id, setup.engine, setup.notes.id, true);
+            assert.strictEqual(on.status, "done");
+            const listed = yield* docs.listWorkspacePublicLinks(ada.id, setup.engine);
+            if (listed.status !== "done") throw new Error(listed.message);
+            assert.isTrue(listed.value.enabled);
+            assert.deepStrictEqual(
+              listed.value.links.map((link) => [link.docId, link.title, link.enabledByName]),
+              [[setup.notes.id, "Notes", ada.name]],
+            );
+
+            const revoked = yield* docs.revokeWorkspacePublicLink(
+              ada.id,
+              setup.engine,
+              setup.notes.id,
+            );
+            if (revoked.status !== "done") throw new Error(revoked.message);
+            assert.deepStrictEqual(revoked.value.links, []);
+            const request = setup.world.server.requests.at(-1);
+            assert.strictEqual(request?.method, "DELETE");
+            assert.strictEqual(
+              request?.path,
+              workspacePublicDocLinkPath(setup.engine, setup.notes.id),
+            );
+            assert.strictEqual(request?.headers["content-type"], "application/json");
+            // The docs are read again: Notes' mark goes.
+            yield* TestClock.adjust("1 second");
+            yield* waitForDocs(
+              (view) =>
+                view.workspace?.docs.find((doc) => doc.id === setup.notes.id)?.hasPublicLink ===
+                false,
+            );
+
+            // A link already off is one calm sentence, and reads the docs
+            // again, so a stale mark in the list goes.
+            const docsReads = () =>
+              setup.world.server.requests.filter(
+                (each) => each.method === "GET" && each.path === workspaceDocsPath(setup.engine),
+              ).length;
+            const readsBefore = docsReads();
+            const again = yield* docs.revokeWorkspacePublicLink(
+              ada.id,
+              setup.engine,
+              setup.notes.id,
+            );
+            assert.deepStrictEqual(again, { status: "error", message: docNotices.publicLinkGone });
+            yield* TestClock.adjust("1 second");
+            yield* waitUntil("the docs read again", () => docsReads() > readsBefore);
+
+            yield* docs.setDocPublicLink(ada.id, setup.engine, setup.notes.id, true);
+            const off = yield* docs.setWorkspacePublicLinks(ada.id, setup.engine, false);
+            if (off.status !== "done") throw new Error(off.message);
+            assert.isFalse(off.value.enabled);
+            assert.deepStrictEqual(off.value.links, []);
+            const patch = setup.world.server.requests.findLast(
+              (each) => each.path === workspacePublicDocLinksPath(setup.engine),
+            );
+            assert.strictEqual(patch?.method, "PATCH");
+            assert.strictEqual(patch?.body, JSON.stringify({ enabled: false }));
+            // The workspaces were read again, so the Share menu follows the switch.
+            assert.isFalse((yield* engineOf)?.publicDocLinksEnabled);
+
+            const refused = yield* docs.setDocPublicLink(
+              ada.id,
+              setup.engine,
+              setup.notes.id,
+              true,
+            );
+            assert.deepStrictEqual(refused, {
+              status: "error",
+              message: docNotices.publicLinksOff,
+            });
+
+            const backOn = yield* docs.setWorkspacePublicLinks(ada.id, setup.engine, true);
+            assert.strictEqual(backOn.status, "done");
+            assert.isTrue((yield* engineOf)?.publicDocLinksEnabled);
+          }),
+        );
+      }),
+  );
+
+  it.effect("refuses Settings › Docs to a member with the server's sentence", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const docs = yield* Docs;
+          setup.world.server.workspaces
+            .find((workspace) => workspace.id === setup.engine)
+            ?.roles.set(ada.id, "member");
+          const listed = yield* docs.listWorkspacePublicLinks(ada.id, setup.engine);
+          assert.deepStrictEqual(listed, {
+            status: "error",
+            message: "Only owners and admins can do that.",
+          });
+          const handlers = yield* makeDocsIpcHandlers;
+          const bad = yield* handlers[IpcChannel.setWorkspacePublicDocLinks]({
+            accountId: ada.id,
+            workspaceId: setup.engine,
+            enabled: "no",
+          });
+          assert.deepStrictEqual(bad, { status: "error", message: notValidSentence });
         }),
       );
     }),

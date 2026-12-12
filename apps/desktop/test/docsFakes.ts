@@ -28,6 +28,8 @@ import {
  * real order (sign-in, membership, the doc, the body; `docRoutes.ts`), and
  * a fake doc room behind `DocSocket.layerWith` that plays the room's part
  * (`docRoomCore.ts`) on each socket the app opens, over a real Yjs doc.
+ * The workspace's public links routes (Settings › Docs) answer its owners
+ * and admins, and follow the workspace's `publicDocLinksEnabled`.
  */
 
 /** A doc on the fake server. */
@@ -43,6 +45,8 @@ export interface FakeDoc {
   deleted: boolean;
   /** The public link's address while it is on. */
   publicLinkUrl: string | null;
+  /** Who turned the public link on, while it is on. */
+  publicLinkBy?: TestUser;
 }
 
 export interface FakeFolder {
@@ -206,9 +210,88 @@ export const installDocRoutes = (server: FakeServer) => {
     updatedAt: at,
   });
 
+  const publicLinksOf = (workspaceId: string, enabled: boolean) => ({
+    _tag: "WorkspacePublicDocLinks",
+    enabled,
+    links: routes.docs
+      .filter(
+        (doc) => doc.workspaceId === workspaceId && !doc.deleted && doc.publicLinkUrl !== null,
+      )
+      .map((doc) => ({
+        docId: doc.id,
+        title: doc.title,
+        enabledByUserId: doc.publicLinkBy?.id ?? doc.ownerId,
+        enabledByName: doc.publicLinkBy?.name ?? "Owner",
+        enabledAt: at,
+      })),
+  });
+
   const answering = server.answer;
   server.answer = async (input, init) => {
     const url = requestUrl(input);
+    const settings = /^\/api\/workspaces\/([^/]+)\/public-doc-links(?:\/([^/]+))?$/.exec(
+      url.pathname,
+    );
+    if (settings !== null) {
+      const [, workspaceId, docId] = settings;
+      const method = init?.method ?? "GET";
+      const headers = Object.fromEntries(new Headers(init?.headers).entries());
+      const body = typeof init?.body === "string" ? init.body : undefined;
+      server.requests.push({ method, path: url.pathname, headers, body });
+      if (server.mode === "down") throw new TypeError("fetch failed");
+      const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+      const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+      if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+      const workspace = server.workspaces.find(
+        (candidate) => candidate.id === workspaceId && isActiveMember(candidate, user.id),
+      );
+      if (workspace === undefined) return notFound("WorkspaceNotFound");
+      const role = workspace.roles.get(user.id);
+      if (role !== "owner" && role !== "admin") {
+        return json(403, {
+          _tag: "WorkspaceActionNotAllowed",
+          message: "Only owners and admins can do that.",
+        });
+      }
+      const enabled = () => workspace.publicDocLinksEnabled !== false;
+      if (docId === undefined && method === "GET") {
+        return json(200, publicLinksOf(workspace.id, enabled()));
+      }
+      if (docId === undefined && method === "PATCH") {
+        const parsed = Option.getOrElse(
+          body === undefined ? Option.none() : Schema.decodeUnknownOption(RouteBody)(body),
+          (): typeof RouteBody.Type => ({}),
+        );
+        if (parsed.enabled === undefined) {
+          return json(400, { _tag: "InvalidWorkspaceRequest", message: "Send enabled." });
+        }
+        workspace.publicDocLinksEnabled = parsed.enabled;
+        if (!parsed.enabled) {
+          for (const doc of routes.docs) {
+            if (doc.workspaceId === workspace.id) doc.publicLinkUrl = null;
+          }
+        }
+        return json(200, publicLinksOf(workspace.id, enabled()));
+      }
+      if (docId !== undefined && method === "DELETE") {
+        if (headers["content-type"] !== "application/json") {
+          return json(400, { _tag: "InvalidWorkspaceRequest", message: "Send JSON." });
+        }
+        const doc = routes.docs.find(
+          (candidate) =>
+            candidate.id === docId &&
+            candidate.workspaceId === workspace.id &&
+            !candidate.deleted &&
+            candidate.publicLinkUrl !== null,
+        );
+        if (doc === undefined) {
+          return json(404, { _tag: "PublicDocLinkNotFound", message: "No link." });
+        }
+        doc.publicLinkUrl = null;
+        return json(200, publicLinksOf(workspace.id, enabled()));
+      }
+      return new Response("Not found", { status: 404 });
+    }
     const match = /^\/api\/workspaces\/([^/]+)\/(docs|doc-folders)(?:\/([^/]+))?(?:\/(.+))?$/.exec(
       url.pathname,
     );
@@ -411,8 +494,15 @@ export const installDocRoutes = (server: FakeServer) => {
     }
     if (action === "public-link" && method === "POST") {
       if (role !== "edit") return json(403, { _tag: "DocActionNotAllowed", message: "No." });
+      if (parsed.enabled === true && workspace.publicDocLinksEnabled === false) {
+        return json(403, {
+          _tag: "PublicDocLinksDisabled",
+          message: "Public links are turned off for this workspace.",
+        });
+      }
       routes.next += 1;
       doc.publicLinkUrl = parsed.enabled === true ? `https://zeke.test/p/link${routes.next}` : null;
+      doc.publicLinkBy = user;
       return json(200, detailsOf(doc, user.id));
     }
     if ((action === "share" || action === "unshare") && method === "POST") {

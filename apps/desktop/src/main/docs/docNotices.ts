@@ -6,6 +6,8 @@ import {
   DocVersionNotFound,
   InvalidWorkspaceRequest,
   NotSignedIn,
+  PublicDocLinkNotFound,
+  PublicDocLinksDisabled,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
@@ -42,6 +44,9 @@ export const docNotices = {
   versionNotLoaded: "Zeke could not open this version.",
   versionGone: "This version is not available any more.",
   versionCopyFailed: "Zeke could not open this version as a new doc. Try again in a moment.",
+  publicLinksOff: "Public links are turned off for this workspace.",
+  publicLinkGone: "This doc's public link is already off.",
+  publicLinksNotLoaded: "Zeke could not load the public links.",
 } as const;
 
 /** The sentence for a failed docs call. */
@@ -63,6 +68,12 @@ export const docsNoticeOf = (failure: DocsCallFailure): string => {
   }
   if (failure instanceof DocVersionNotFound) {
     return docNotices.versionGone;
+  }
+  if (failure instanceof PublicDocLinksDisabled) {
+    return docNotices.publicLinksOff;
+  }
+  if (failure instanceof PublicDocLinkNotFound) {
+    return docNotices.publicLinkGone;
   }
   if (failure instanceof DocActionNotAllowed) {
     return docNotices.notAllowed;

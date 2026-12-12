@@ -33,6 +33,10 @@ export type WorkspaceListStatus = typeof WorkspaceListStatus.Type;
  * `Workspace.messageRetention`), which its conversations and the channels
  * without a choice of their own follow; missing means forever (a server
  * from before it, which deletes nothing).
+ * `publicDocLinksEnabled` is whether its docs may have public links
+ * (`Workspace.publicDocLinksEnabled`): `false` when an owner or admin
+ * turned them off; missing means allowed (a server from before the
+ * switch, or a list from this computer's cache, which does not keep it).
  * `iconVersion` is its picture's version (`Workspace.iconVersion`);
  * missing means no picture, and the window shows the name's initial.
  */
@@ -42,6 +46,7 @@ export const WorkspaceView = Schema.Struct({
   role: WorkspaceRole,
   linkPreviews: Schema.optionalKey(Schema.Boolean),
   messageRetention: Schema.optionalKey(RetentionChoice),
+  publicDocLinksEnabled: Schema.optionalKey(Schema.Boolean),
   iconVersion: Schema.optionalKey(WorkspaceIconVersion),
 });
 

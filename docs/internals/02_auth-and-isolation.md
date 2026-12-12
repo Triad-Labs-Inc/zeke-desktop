@@ -24,7 +24,11 @@ Slack webhook — treat external IDs strictly as lookup keys against our own row
 
 Docs follow Google Docs' sharing model, with one stricter rule: a **Private** doc (no `doc_access`
 entries) belongs to its owner alone. Workspace owners and admins cannot open it, delete it, or learn
-it exists; every refusal is the same `NoDocAccess` as a doc that does not exist.
+it exists; every refusal is the same `NoDocAccess` as a doc that does not exist. The one
+owner-approved exception is a doc with a public link on: anyone with the address can already read
+it, so Settings › Docs shows owners and admins every such doc in the workspace, by title, who turned
+the link on, and when (never the doc's text or the link's address), so they can turn any one link
+off, or turn public links off for the whole workspace.
 
 - An entry gives `view`, `comment`, or `edit` to one active member, or to everyone in one named
   channel (never a conversation), guests included while their access lasts. The highest role across
@@ -48,9 +52,12 @@ it exists; every refusal is the same `NoDocAccess` as a doc that does not exist.
   shared doc's `folder_id` stays on record, hidden from everyone but its owner, so the doc is back
   in that folder once unshared.
 - A **public link** (`doc_public_links`) lets anyone with its address read the doc's latest text at
-  `/p/<token>`, signed in or not. Owners and editors turn it on and off; each time it is turned on it
-  gets a new random token, so a link turned off never works again. "Move to Private" and deleting
-  the doc remove it. The page is served before any session check, shows only the title, the text
+  `/p/<token>`, signed in or not. Owners and editors turn it on and off, and workspace owners and
+  admins can turn it off from Settings without having the doc; each time it is turned on it gets a
+  new random token, so a link turned off never works again. "Move to Private" and deleting the doc
+  remove it. Workspace owners and admins can turn public links off for the whole workspace: that
+  deletes every link in the same write, so every address answers 404 at once, and none comes back
+  when links are allowed again. The page is served before any session check, shows only the title, the text
   without comments, and when it was updated (never the owner, workspace, access list, or any id),
   and every address that shows no doc answers the same 404. Only editors read the token back;
   everyone else sees only whether a link is on (see `packages/db/src/docReads.ts`).

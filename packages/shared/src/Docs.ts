@@ -278,6 +278,25 @@ export class DocNotFound extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("DocNotFound", { message: Schema.String }) {}
 
+/**
+ * The workspace's owner or admins turned public links off, so no doc's
+ * link can be turned on.
+ */
+export class PublicDocLinksDisabled extends Schema.TaggedError<
+  PublicDocLinksDisabled,
+  { readonly brand: unique symbol }
+>()("PublicDocLinksDisabled", { message: Schema.String }) {}
+
+/**
+ * No doc of the workspace has a public link with this id: one answer for
+ * a doc with no link, a Private doc and no doc at all, so an owner or
+ * admin never learns a doc exists.
+ */
+export class PublicDocLinkNotFound extends Schema.TaggedError<
+  PublicDocLinkNotFound,
+  { readonly brand: unique symbol }
+>()("PublicDocLinkNotFound", { message: Schema.String }) {}
+
 /** The folder does not exist or is someone else's: one answer for every case. */
 export class DocFolderNotFound extends Schema.TaggedError<
   DocFolderNotFound,

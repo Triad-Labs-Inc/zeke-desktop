@@ -29,6 +29,7 @@ import {
 import { routeLive } from "./liveRoutes.ts";
 import { changeMember, leave, listMembers, removeMember } from "./memberRoutes.ts";
 import { routeWorkspaceRetention } from "./messageRetentionRoutes.ts";
+import { routePublicDocLinkSettings } from "./publicDocLinkSettingsRoutes.ts";
 import { routeWorkspaceSlack } from "./slack/slackRoutes.ts";
 import { Slack } from "./Slack.ts";
 import { tellNotesChanged, tellWorkspaceDeleted } from "./tellRooms.ts";
@@ -90,6 +91,9 @@ import { Workspaces } from "./Workspaces.ts";
  *   `<id>/emoji`, the import from Slack included.
  * - The doc routes (`docRoutes.ts`): everything under `<id>/docs` and
  *   `<id>/doc-folders`.
+ * - The public doc links in Settings (`publicDocLinkSettingsRoutes.ts`):
+ *   `GET` and `PATCH <id>/public-doc-links`, `DELETE
+ *   <id>/public-doc-links/<docId>`.
  *
  * Success is 200, never 201: the desktop app reads a success's body only
  * from a 200. A refusal (400, 403, 404, 409) must carry its tagged JSON
@@ -240,6 +244,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === "inbox") {
     return routeWorkspaceInbox(method, workspaceId, underWorkspace.slice(1));
+  }
+  if (collection === "public-doc-links") {
+    return routePublicDocLinkSettings(method, workspaceId, underWorkspace.slice(1));
   }
   if (rest.length > 0) {
     return undefined;

@@ -73,6 +73,8 @@ import {
   DocFolderNotFound,
   DocVersionNotFound,
   DocNotFound,
+  PublicDocLinkNotFound,
+  PublicDocLinksDisabled,
 } from "@zeke/shared";
 import { ByteSize, Effect, Schema } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -298,6 +300,8 @@ const routeFailures = [
   routeFailure(DocActionNotAllowed, refusalStatuses.DocActionNotAllowed),
   routeFailure(DocCommentNotFound, refusalStatuses.DocCommentNotFound),
   routeFailure(DocVersionNotFound, refusalStatuses.DocVersionNotFound),
+  routeFailure(PublicDocLinksDisabled, refusalStatuses.PublicDocLinksDisabled),
+  routeFailure(PublicDocLinkNotFound, refusalStatuses.PublicDocLinkNotFound),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

@@ -107,6 +107,7 @@ const changeIcon = (
             readonly id: string;
             readonly name: string;
             readonly link_previews: boolean;
+            readonly public_doc_links_enabled: boolean;
             readonly message_retention: RetentionChoice | null;
             readonly icon_version: number | null;
             readonly previous_key: string | null;
@@ -121,7 +122,7 @@ const changeIcon = (
                   then icon_version + 1 else icon_version end,
                 icon_dismissed = ${set.dismissed}
               where id = ${member.workspaceId}::uuid
-              returning id, name, link_previews, message_retention,
+              returning id, name, link_previews, public_doc_links_enabled, message_retention,
                 ${iconVersionOf} as icon_version,
                 (select icon_key from before) as previous_key`,
             "objects",
@@ -138,6 +139,7 @@ const changeIcon = (
             role: actor.role,
             linkPreviews: row.link_previews,
             messageRetention: row.message_retention ?? retentionForever,
+            publicDocLinksEnabled: row.public_doc_links_enabled,
             iconVersion: row.icon_version,
           },
           replacedKey: changed ? row.previous_key : null,

@@ -89,8 +89,8 @@ describe("The rail's Settings gear", () => {
 
 describe("The Settings sidebar's groups", () => {
   it.each([
-    ["owner", engine.id, ["Workspace", "Slack", "Messages", "Emoji"]],
-    ["admin", engine.id, ["Workspace", "Slack", "Messages", "Emoji"]],
+    ["owner", engine.id, ["Workspace", "Slack", "Messages", "Emoji", "Docs"]],
+    ["admin", engine.id, ["Workspace", "Slack", "Messages", "Emoji", "Docs"]],
     ["member", mill.id, ["Slack", "Emoji"]],
     ["guest", loom.id, ["Slack"]],
   ] as const)("lists an %s's workspace sections, in order", async (role, workspaceId, rows) => {
@@ -271,6 +271,8 @@ describe("Choosing the section after Settings' switcher moves", () => {
     expect(sectionAfterSwitch("messages", "member")).toBe("slack");
     expect(sectionAfterSwitch("emoji", "guest")).toBe("slack");
     expect(sectionAfterSwitch("workspace", "guest")).toBe("slack");
+    expect(sectionAfterSwitch("docs", "owner")).toBe("docs");
+    expect(sectionAfterSwitch("docs", "member")).toBe("slack");
   });
 });
 
@@ -279,6 +281,7 @@ describe("The Settings page's measure", () => {
     ["general", "General", "max-w-[640px]"],
     ["notifications", "Notifications", "max-w-[640px]"],
     ["messages", "Messages", "max-w-[640px]"],
+    ["docs", "Docs", "max-w-[640px]"],
     ["slack", "Slack", "max-w-[760px]"],
     ["emoji", "Emoji", "max-w-[760px]"],
   ] as const)("is %s wide as its section asks", async (section, title, measure) => {

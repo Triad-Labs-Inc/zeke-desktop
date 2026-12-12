@@ -9,6 +9,9 @@ import {
   workspaceNameMaxLength,
   WorkspaceNotFound,
   workspacePath,
+  WorkspacePublicDocLinks,
+  workspacePublicDocLinkPath,
+  workspacePublicDocLinksPath,
 } from "../src/index.ts";
 
 const decodeName = Schema.decodeUnknownEffect(WorkspaceName);
@@ -164,6 +167,38 @@ describe("workspacePath", () => {
   });
 });
 
+describe("the public doc links paths", () => {
+  it("name the list and one doc under the workspace, each value in its own segment", () => {
+    assert.strictEqual(workspacePublicDocLinksPath("w"), "/api/workspaces/w/public-doc-links");
+    assert.strictEqual(
+      workspacePublicDocLinkPath("w", "a/b"),
+      "/api/workspaces/w/public-doc-links/a%2Fb",
+    );
+  });
+});
+
+describe("WorkspacePublicDocLinks", () => {
+  it.effect("decodes the encoded form and encodes it back unchanged", () =>
+    Effect.gen(function* () {
+      const encoded = {
+        _tag: "WorkspacePublicDocLinks",
+        enabled: true,
+        links: [
+          {
+            docId: "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+            title: "Launch plan",
+            enabledByUserId: "u1",
+            enabledByName: "Ada",
+            enabledAt: "2026-01-02T03:04:05.000Z",
+          },
+        ],
+      } as const;
+      const decoded = yield* Schema.decodeEffect(WorkspacePublicDocLinks)(encoded);
+      assert.deepStrictEqual(yield* Schema.encodeEffect(WorkspacePublicDocLinks)(decoded), encoded);
+    }),
+  );
+});
+
 describe("Workspace and WorkspaceList", () => {
   it.effect("decode the encoded form and encode it back unchanged", () =>
     Effect.gen(function* () {
@@ -175,6 +210,13 @@ describe("Workspace and WorkspaceList", () => {
             id: "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
             name: "Acme",
             role: "owner",
+          },
+          {
+            _tag: "Workspace",
+            id: "4f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+            name: "Beta",
+            role: "admin",
+            publicDocLinksEnabled: false,
           },
         ],
       } as const;
