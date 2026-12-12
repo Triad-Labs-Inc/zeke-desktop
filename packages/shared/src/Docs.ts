@@ -1,0 +1,196 @@
+import { Schema } from "effect";
+import { docAccessRoles } from "./docRules.ts";
+import { workspacePath } from "./Workspaces.ts";
+
+/**
+ * The wire contracts of a workspace's docs and of a person's doc folders.
+ * The rules of who has a doc are at the top of `packages/db/src/docs.ts`;
+ * the limits a title or a folder name must keep are in `docRules.ts`. The
+ * doc's text is not here: it lives in the doc's room.
+ *
+ * Every id in a path is percent-encoded into its own segment, as in
+ * `workspacePath`.
+ */
+
+/** `GET` lists the person's docs and their own folders (`DocList`); `POST` creates a doc. */
+export const workspaceDocsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/docs`;
+
+/** One doc: `GET` reads it with its access list, `PATCH` renames it, `DELETE` deletes it. */
+export const docPath = (workspaceId: string, docId: string) =>
+  `${workspaceDocsPath(workspaceId)}/${encodeURIComponent(docId)}`;
+
+/** `PUT` with {@link MoveDocRequest} moves the doc into one of its owner's folders, or out. */
+export const docFolderPlacePath = (workspaceId: string, docId: string) =>
+  `${docPath(workspaceId, docId)}/folder`;
+
+/** `POST` with {@link ShareDocRequest} adds an entry to the doc's access list, or changes its role. */
+export const docSharePath = (workspaceId: string, docId: string) =>
+  `${docPath(workspaceId, docId)}/share`;
+
+/** `POST` with {@link UnshareDocRequest} removes an entry from the doc's access list. */
+export const docUnsharePath = (workspaceId: string, docId: string) =>
+  `${docPath(workspaceId, docId)}/unshare`;
+
+/** `POST` with {@link CreateDocFolderRequest} creates a folder of the person's own. */
+export const workspaceDocFoldersPath = (workspaceId: string) =>
+  `${workspacePath(workspaceId)}/doc-folders`;
+
+/** One of the person's folders: `PATCH` renames it, `DELETE` deletes it (its docs stay). */
+export const docFolderPath = (workspaceId: string, folderId: string) =>
+  `${workspaceDocFoldersPath(workspaceId)}/${encodeURIComponent(folderId)}`;
+
+/** A role an access list entry gives: `view`, `comment` or `edit`. */
+export const DocRole = Schema.Literals(docAccessRoles);
+
+export type DocRole = typeof DocRole.Type;
+
+/** Who an access list entry names: one member of the workspace, or everyone in one named channel. */
+export const DocShareTarget = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("user"), userId: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("channel"), channelId: Schema.String }),
+]);
+
+export type DocShareTarget = typeof DocShareTarget.Type;
+
+/**
+ * `POST` to {@link workspaceDocsPath}: a Private doc of the person's own,
+ * optionally in one of their folders. A missing title is an empty one,
+ * which the apps show as "Untitled".
+ */
+export const CreateDocRequest = Schema.Struct({
+  title: Schema.optionalKey(Schema.String),
+  folderId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+/** `PATCH` to {@link docPath}. */
+export const RenameDocRequest = Schema.Struct({ title: Schema.String });
+
+/** `PUT` to {@link docFolderPlacePath}: `null` takes the doc out of any folder. */
+export const MoveDocRequest = Schema.Struct({ folderId: Schema.NullOr(Schema.String) });
+
+/** `POST` to {@link docSharePath}. */
+export const ShareDocRequest = Schema.Struct({ target: DocShareTarget, role: DocRole });
+
+/** `POST` to {@link docUnsharePath}. */
+export const UnshareDocRequest = Schema.Struct({ target: DocShareTarget });
+
+/** `POST` to {@link workspaceDocFoldersPath}. */
+export const CreateDocFolderRequest = Schema.Struct({ name: Schema.String });
+
+/** `PATCH` to {@link docFolderPath}. */
+export const RenameDocFolderRequest = Schema.Struct({ name: Schema.String });
+
+const docFields = {
+  id: Schema.String,
+  title: Schema.String,
+  ownerId: Schema.String,
+  isOwner: Schema.Boolean,
+  /** Whether the doc has any access list entry; Private when not. */
+  isShared: Schema.Boolean,
+  /** The person's role on it: `edit` for its owner. */
+  role: DocRole,
+  /** The owner's own folder, for the owner only; `null` for everyone else. */
+  folderId: Schema.NullOr(Schema.String),
+  /** The channels on its access list the person may know of. */
+  sharedChannelIds: Schema.Array(Schema.String),
+  /** The stored document format; a client that meets a higher one than it knows opens it read-only. */
+  formatVersion: Schema.Int,
+  createdAt: Schema.DateTimeUtcFromString,
+  updatedAt: Schema.DateTimeUtcFromString,
+  editedAt: Schema.DateTimeUtcFromString,
+};
+
+/** A doc as the signed-in person sees it in their list. */
+export const Doc = Schema.TaggedStruct("Doc", docFields);
+
+export type Doc = typeof Doc.Type;
+
+/** One entry of a doc's access list. */
+export const DocAccessEntry = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("user"),
+    userId: Schema.String,
+    name: Schema.String,
+    image: Schema.NullOr(Schema.String),
+    role: DocRole,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("channel"),
+    channelId: Schema.String,
+    name: Schema.String,
+    role: DocRole,
+  }),
+]);
+
+export type DocAccessEntry = typeof DocAccessEntry.Type;
+
+/**
+ * One doc with its owner and access list. Its owner sees every entry;
+ * anyone else sees the people on it and only the channels they are in.
+ */
+export const DocDetails = Schema.TaggedStruct("DocDetails", {
+  ...docFields,
+  ownerName: Schema.String,
+  ownerImage: Schema.NullOr(Schema.String),
+  entries: Schema.Array(DocAccessEntry),
+});
+
+export type DocDetails = typeof DocDetails.Type;
+
+/** One of the signed-in person's own folders. Nobody else ever sees it. */
+export const DocFolder = Schema.TaggedStruct("DocFolder", {
+  id: Schema.String,
+  name: Schema.String,
+  createdAt: Schema.DateTimeUtcFromString,
+  updatedAt: Schema.DateTimeUtcFromString,
+});
+
+export type DocFolder = typeof DocFolder.Type;
+
+/** `GET` {@link workspaceDocsPath}: the person's docs, most recently changed first, and their folders. */
+export const DocList = Schema.TaggedStruct("DocList", {
+  docs: Schema.Array(Doc),
+  folders: Schema.Array(DocFolder),
+});
+
+export type DocList = typeof DocList.Type;
+
+/** `DELETE` {@link docPath}: the doc is gone for everyone who had it. */
+export const DocDeleted = Schema.TaggedStruct("DocDeleted", { id: Schema.String });
+
+export type DocDeleted = typeof DocDeleted.Type;
+
+/** `DELETE` {@link docFolderPath}: the folder is gone; `movedDocIds` are now at the top level. */
+export const DocFolderDeleted = Schema.TaggedStruct("DocFolderDeleted", {
+  id: Schema.String,
+  movedDocIds: Schema.Array(Schema.String),
+});
+
+export type DocFolderDeleted = typeof DocFolderDeleted.Type;
+
+/**
+ * The doc does not exist or the person may not see it: one answer for
+ * every case (an id that is not a uuid, a doc of another workspace, a
+ * Private doc of someone else), so nobody learns a doc exists.
+ */
+export class DocNotFound extends Schema.TaggedError<
+  DocNotFound,
+  { readonly brand: unique symbol }
+>()("DocNotFound", { message: Schema.String }) {}
+
+/** The folder does not exist or is someone else's: one answer for every case. */
+export class DocFolderNotFound extends Schema.TaggedError<
+  DocFolderNotFound,
+  { readonly brand: unique symbol }
+>()("DocFolderNotFound", { message: Schema.String }) {}
+
+/**
+ * The person sees the doc, but their role does not allow this: a viewer
+ * or commenter renaming it, anyone but its owner moving it or changing
+ * its access list, or deleting it without being its owner, or an owner or
+ * admin of the workspace.
+ */
+export class DocActionNotAllowed extends Schema.TaggedError<
+  DocActionNotAllowed,
+  { readonly brand: unique symbol }
+>()("DocActionNotAllowed", { message: Schema.String }) {}

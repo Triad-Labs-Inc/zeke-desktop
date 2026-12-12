@@ -37,6 +37,7 @@ import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { Docs } from "../src/Docs.ts";
 import { Downloads } from "../src/Downloads.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { Invites } from "../src/Invites.ts";
@@ -747,6 +748,7 @@ const fetchWithRooms = (
   });
   const handler = HttpEffect.toWebHandler(
     handleRequest
+      .pipe(Effect.provideService(Docs, Docs.unavailable))
       .pipe(Effect.provideService(AppleAppSiteAssociation, AppleAppSiteAssociation.none))
       .pipe(
         Effect.provideService(DatabaseHealth, DatabaseHealth.none),

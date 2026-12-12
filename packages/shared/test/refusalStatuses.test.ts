@@ -39,6 +39,7 @@ import {
   SlackTextTooLong,
   TooManyReactions,
 } from "../src/Messages.ts";
+import { DocActionNotAllowed, DocFolderNotFound, DocNotFound } from "../src/Docs.ts";
 import { refusalStatuses } from "../src/refusalStatuses.ts";
 import {
   SlackAlreadyConnected,
@@ -144,6 +145,9 @@ describe("refusalStatuses", () => {
       new SlackSharedChannelInvalidEmail({ message: "" }),
       new SlackSharedChannelTryLater({ message: "" }),
       new SlackSharedChannelFailed({ message: "" }),
+      new DocNotFound({ message: "" }),
+      new DocFolderNotFound({ message: "" }),
+      new DocActionNotAllowed({ message: "" }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });

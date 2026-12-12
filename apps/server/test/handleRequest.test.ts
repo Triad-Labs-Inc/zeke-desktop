@@ -8,6 +8,7 @@ import { Auth } from "../src/Auth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { Docs } from "../src/Docs.ts";
 import { Downloads } from "../src/Downloads.ts";
 import { handleRequest } from "../src/handleRequest.ts";
 import { iconStyle, iconStyleHash } from "../src/pageIcon.ts";
@@ -36,7 +37,7 @@ import { fakeSignedInAuth as fakeAvailableAuth } from "./testBetterAuth.ts";
  */
 const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.unavailable) =>
   HttpEffect.toWebHandler(
-    handleRequest.pipe(
+    handleRequest.pipe(Effect.provideService(Docs, Docs.unavailable)).pipe(
       Effect.provideService(DatabaseHealth, DatabaseHealth.of({ check: Effect.succeed(status) })),
       Effect.provideService(Auth, auth),
       Effect.provideService(Workspaces, Workspaces.unavailable),

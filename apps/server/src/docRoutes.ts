@@ -1,0 +1,301 @@
+import type { DocDetails as DocDetailsRow, DocFolder as DocFolderRow, DocSummary } from "@zeke/db";
+import {
+  CreateDocFolderRequest,
+  CreateDocRequest,
+  Doc,
+  DocDeleted,
+  DocDetails,
+  DocFolder,
+  DocFolderDeleted,
+  DocList,
+  InvalidWorkspaceRequest,
+  MoveDocRequest,
+  RenameDocFolderRequest,
+  RenameDocRequest,
+  ShareDocRequest,
+  UnshareDocRequest,
+} from "@zeke/shared";
+import { DateTime, Effect } from "effect";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { Docs } from "./Docs.ts";
+import {
+  answerFailures,
+  decodeJsonBody,
+  decodeSegment,
+  privateResponse,
+  requireJsonContentType,
+} from "./jsonRoutes.ts";
+import { signedInMember } from "./signedInRequests.ts";
+import { tellDocsChanged } from "./tellRooms.ts";
+
+/**
+ * The routes of a workspace's docs and of a person's doc folders, under
+ * `/api/workspaces/<id>` (the paths are in `Docs.ts` of `@zeke/shared`):
+ *
+ * - `GET docs`, `POST docs`: the person's docs and folders; a new Private doc.
+ * - `GET`, `PATCH` and `DELETE docs/<docId>`: one doc with its access
+ *   list; renaming it; deleting it.
+ * - `PUT docs/<docId>/folder`: moving it into or out of a folder.
+ * - `POST docs/<docId>/share` and `…/unshare`: its access list.
+ * - `POST doc-folders`, `PATCH` and `DELETE doc-folders/<folderId>`.
+ *
+ * Every route checks in the order of `workspaceRoutes.ts`: sign-in, then
+ * membership, then (for a route that names one doc) the doc check
+ * (`Docs.accessOf`), then the body. So someone who may not see a doc gets
+ * 404 `DocNotFound` whatever their body holds. Deleting skips the doc
+ * check: an owner or admin may delete a Shared doc they have no role on,
+ * and `Docs.delete` answers `DocNotFound` for a Private doc of someone
+ * else itself.
+ *
+ * Each write then tells the room `DocsChanged` for exactly the people who
+ * had or have the doc; a folder, and a doc while it is Private, are its
+ * owner's alone, so only they hear of them.
+ */
+
+const encodeDoc = HttpServerResponse.schemaJson(Doc);
+const encodeDocDetails = HttpServerResponse.schemaJson(DocDetails);
+const encodeDocList = HttpServerResponse.schemaJson(DocList);
+const encodeDocDeleted = HttpServerResponse.schemaJson(DocDeleted);
+const encodeDocFolder = HttpServerResponse.schemaJson(DocFolder);
+const encodeDocFolderDeleted = HttpServerResponse.schemaJson(DocFolderDeleted);
+
+const invalidCreateRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "title": "…", "folderId": null }; both are optional.',
+});
+
+const invalidRenameRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "title": "…" }.',
+});
+
+const invalidMoveRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "folderId": "…" }, or { "folderId": null } for no folder.',
+});
+
+const invalidShareRequest = new InvalidWorkspaceRequest({
+  message:
+    'Send JSON like { "target": { "kind": "user", "userId": "…" }, "role": "view" }, with a target of kind "user" or "channel" and a role of "view", "comment" or "edit".',
+});
+
+const invalidUnshareRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "target": { "kind": "channel", "channelId": "…" } }.',
+});
+
+const invalidFolderRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "name": "…" }.',
+});
+
+const summaryFields = (doc: DocSummary) => ({
+  id: doc.id,
+  title: doc.title,
+  ownerId: doc.ownerId,
+  isOwner: doc.isOwner,
+  isShared: doc.isShared,
+  role: doc.role,
+  folderId: doc.folderId,
+  sharedChannelIds: doc.sharedChannelIds,
+  formatVersion: doc.formatVersion,
+  createdAt: DateTime.fromDateUnsafe(doc.createdAt),
+  updatedAt: DateTime.fromDateUnsafe(doc.updatedAt),
+  editedAt: DateTime.fromDateUnsafe(doc.editedAt),
+});
+
+const toDoc = (doc: DocSummary): Doc => ({ _tag: "Doc", ...summaryFields(doc) });
+
+const toDocDetails = (doc: DocDetailsRow): DocDetails => ({
+  _tag: "DocDetails",
+  ...summaryFields(doc),
+  ownerName: doc.ownerName,
+  ownerImage: doc.ownerImage,
+  entries: doc.entries.map((entry) =>
+    entry.kind === "user"
+      ? {
+          kind: "user",
+          userId: entry.userId,
+          name: entry.name,
+          image: entry.image,
+          role: entry.role,
+        }
+      : { kind: "channel", channelId: entry.channelId, name: entry.name, role: entry.role },
+  ),
+});
+
+const toDocFolder = (folder: DocFolderRow): DocFolder => ({
+  _tag: "DocFolder",
+  id: folder.id,
+  name: folder.name,
+  createdAt: DateTime.fromDateUnsafe(folder.createdAt),
+  updatedAt: DateTime.fromDateUnsafe(folder.updatedAt),
+});
+
+/** Sign-in, membership, then the doc check for the doc the path names. */
+const signedInDocAccess = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const access = yield* (yield* Docs).accessOf(member, rawDocId);
+    return { member, access };
+  });
+
+/** `GET /api/workspaces/<id>/docs`. */
+const listDocs = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const listed = yield* (yield* Docs).list(member);
+    return yield* encodeDocList(
+      {
+        _tag: "DocList",
+        docs: listed.docs.map(toDoc),
+        folders: listed.folders.map(toDocFolder),
+      },
+      privateResponse,
+    );
+  });
+
+/** `POST /api/workspaces/<id>/docs`. */
+const createDoc = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const body = yield* decodeJsonBody(CreateDocRequest, invalidCreateRequest);
+    const doc = yield* (yield* Docs).create(member, body);
+    yield* tellDocsChanged(member.workspaceId, [member.userId]);
+    return yield* encodeDoc(toDoc(doc), privateResponse);
+  });
+
+/** `GET /api/workspaces/<id>/docs/<docId>`. */
+const readDoc = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const { access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const details = yield* (yield* Docs).get(access);
+    return yield* encodeDocDetails(toDocDetails(details), privateResponse);
+  });
+
+/** `PATCH /api/workspaces/<id>/docs/<docId>`. */
+const renameDoc = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const body = yield* decodeJsonBody(RenameDocRequest, invalidRenameRequest);
+    const renamed = yield* (yield* Docs).rename(access, body.title);
+    yield* tellDocsChanged(member.workspaceId, renamed.affectedUserIds);
+    return yield* encodeDoc(toDoc(renamed.doc), privateResponse);
+  });
+
+/** `PUT /api/workspaces/<id>/docs/<docId>/folder`. */
+const moveDoc = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const body = yield* decodeJsonBody(MoveDocRequest, invalidMoveRequest);
+    const doc = yield* (yield* Docs).move(access, body.folderId);
+    // The folder is its owner's alone: nobody else's list changed.
+    yield* tellDocsChanged(member.workspaceId, [member.userId]);
+    return yield* encodeDoc(toDoc(doc), privateResponse);
+  });
+
+/** `DELETE /api/workspaces/<id>/docs/<docId>`. */
+const deleteDoc = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    yield* requireJsonContentType;
+    const deleted = yield* (yield* Docs).delete(member, rawDocId);
+    // An admin deleting a Shared doc may not have had it themselves.
+    yield* tellDocsChanged(member.workspaceId, [
+      ...new Set([...deleted.affectedUserIds, member.userId]),
+    ]);
+    return yield* encodeDocDeleted({ _tag: "DocDeleted", id: deleted.id }, privateResponse);
+  });
+
+/** `POST /api/workspaces/<id>/docs/<docId>/share`. */
+const shareDoc = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const body = yield* decodeJsonBody(ShareDocRequest, invalidShareRequest);
+    const changed = yield* (yield* Docs).share(access, body);
+    yield* tellDocsChanged(member.workspaceId, changed.affectedUserIds);
+    return yield* encodeDocDetails(toDocDetails(changed.doc), privateResponse);
+  });
+
+/** `POST /api/workspaces/<id>/docs/<docId>/unshare`. */
+const unshareDoc = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const body = yield* decodeJsonBody(UnshareDocRequest, invalidUnshareRequest);
+    const changed = yield* (yield* Docs).unshare(access, body.target);
+    yield* tellDocsChanged(member.workspaceId, changed.affectedUserIds);
+    return yield* encodeDocDetails(toDocDetails(changed.doc), privateResponse);
+  });
+
+/** `POST /api/workspaces/<id>/doc-folders`. */
+const createFolder = (rawWorkspaceId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const body = yield* decodeJsonBody(CreateDocFolderRequest, invalidFolderRequest);
+    const folder = yield* (yield* Docs).createFolder(member, body.name);
+    yield* tellDocsChanged(member.workspaceId, [member.userId]);
+    return yield* encodeDocFolder(toDocFolder(folder), privateResponse);
+  });
+
+/** `PATCH /api/workspaces/<id>/doc-folders/<folderId>`. */
+const renameFolder = (rawWorkspaceId: string, rawFolderId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    const body = yield* decodeJsonBody(RenameDocFolderRequest, invalidFolderRequest);
+    const folder = yield* (yield* Docs).renameFolder(member, rawFolderId, body.name);
+    yield* tellDocsChanged(member.workspaceId, [member.userId]);
+    return yield* encodeDocFolder(toDocFolder(folder), privateResponse);
+  });
+
+/** `DELETE /api/workspaces/<id>/doc-folders/<folderId>`. */
+const deleteFolder = (rawWorkspaceId: string, rawFolderId: string) =>
+  Effect.gen(function* () {
+    const member = yield* signedInMember(rawWorkspaceId);
+    yield* requireJsonContentType;
+    const movedDocIds = yield* (yield* Docs).deleteFolder(member, rawFolderId);
+    yield* tellDocsChanged(member.workspaceId, [member.userId]);
+    return yield* encodeDocFolderDeleted(
+      { _tag: "DocFolderDeleted", id: rawFolderId.toLowerCase(), movedDocIds },
+      privateResponse,
+    );
+  });
+
+/**
+ * The route for `segments` under `/api/workspaces/<id>/` that start with
+ * `docs` or `doc-folders`, with its failures answered, or `undefined`
+ * when there is none.
+ */
+export const routeDocs = (method: string, workspaceId: string, segments: ReadonlyArray<string>) => {
+  const [collection, rawItem, action, ...rest] = segments;
+  if (rest.length > 0) {
+    return undefined;
+  }
+  const item = rawItem === undefined ? undefined : decodeSegment(rawItem);
+  if (collection === "docs") {
+    if (item === undefined) {
+      if (method === "GET") return answerFailures(listDocs(workspaceId));
+      if (method === "POST") return answerFailures(createDoc(workspaceId));
+      return undefined;
+    }
+    if (action === undefined) {
+      if (method === "GET") return answerFailures(readDoc(workspaceId, item));
+      if (method === "PATCH") return answerFailures(renameDoc(workspaceId, item));
+      if (method === "DELETE") return answerFailures(deleteDoc(workspaceId, item));
+      return undefined;
+    }
+    if (action === "folder") {
+      return method === "PUT" ? answerFailures(moveDoc(workspaceId, item)) : undefined;
+    }
+    if (action === "share") {
+      return method === "POST" ? answerFailures(shareDoc(workspaceId, item)) : undefined;
+    }
+    if (action === "unshare") {
+      return method === "POST" ? answerFailures(unshareDoc(workspaceId, item)) : undefined;
+    }
+    return undefined;
+  }
+  if (collection === "doc-folders" && action === undefined) {
+    if (item === undefined) {
+      return method === "POST" ? answerFailures(createFolder(workspaceId)) : undefined;
+    }
+    if (method === "PATCH") return answerFailures(renameFolder(workspaceId, item));
+    if (method === "DELETE") return answerFailures(deleteFolder(workspaceId, item));
+    return undefined;
+  }
+  return undefined;
+};

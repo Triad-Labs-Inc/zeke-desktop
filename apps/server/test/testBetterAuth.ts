@@ -17,6 +17,7 @@ import { authFromBetterAuth, type BetterAuthServer, makeBetterAuth } from "../sr
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { Docs } from "../src/Docs.ts";
 import { Downloads } from "../src/Downloads.ts";
 import { CustomEmoji } from "../src/CustomEmoji.ts";
 import { FileStore } from "../src/FileStore.ts";
@@ -84,6 +85,7 @@ export interface TestServices {
   readonly invites?: Invites["Service"];
   readonly channels?: Channels["Service"];
   readonly conversations?: Conversations["Service"];
+  readonly docs?: Docs["Service"];
   readonly messages?: Messages["Service"];
   readonly messageFiles?: MessageFiles["Service"];
   readonly fileStore?: FileStore["Service"];
@@ -117,7 +119,9 @@ export const makeTestHandler = (
   const withLogs = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     logLines === undefined ? effect : effect.pipe(Effect.provide(Logger.layer([collect])));
   const handler = HttpEffect.toWebHandler(
-    withLogs(handleRequest).pipe(
+    withLogs(
+      handleRequest.pipe(Effect.provideService(Docs, services.docs ?? Docs.unavailable)),
+    ).pipe(
       Effect.provideService(DatabaseHealth, DatabaseHealth.none),
       Effect.provideService(Auth, auth),
       Effect.provideService(Workspaces, services.workspaces ?? Workspaces.unavailable),
@@ -215,6 +219,7 @@ export const makeSignInServer = Effect.gen(function* () {
     invites: Invites.fromDatabase(database, localServerOrigin, fakeEmail.email),
     channels: Channels.fromDatabase(database),
     conversations: Conversations.fromDatabase(database),
+    docs: Docs.fromDatabase(database),
     messages: Messages.fromDatabase(database),
     messageFiles: MessageFiles.fromDatabase(database),
     fileStore: fileStore.store,

@@ -68,6 +68,9 @@ import {
   CustomEmojiNotFound,
   SlackEmojiScopeMissing,
   SlackEmojiTryLater,
+  DocActionNotAllowed,
+  DocFolderNotFound,
+  DocNotFound,
 } from "@zeke/shared";
 import { ByteSize, Effect, Schema } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -288,6 +291,9 @@ const routeFailures = [
   routeFailure(SlackSharedChannelInvalidEmail, refusalStatuses.SlackSharedChannelInvalidEmail),
   routeFailure(SlackSharedChannelTryLater, refusalStatuses.SlackSharedChannelTryLater),
   routeFailure(SlackSharedChannelFailed, refusalStatuses.SlackSharedChannelFailed),
+  routeFailure(DocNotFound, refusalStatuses.DocNotFound),
+  routeFailure(DocFolderNotFound, refusalStatuses.DocFolderNotFound),
+  routeFailure(DocActionNotAllowed, refusalStatuses.DocActionNotAllowed),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

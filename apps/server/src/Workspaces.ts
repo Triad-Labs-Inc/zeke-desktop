@@ -86,6 +86,16 @@ export const databaseFailures = {
 };
 
 /**
+ * {@link databaseFailures} plus the answer for a person no longer in the
+ * workspace: 404 `WorkspaceNotFound`, which tells the desktop app to drop
+ * it. Used by `Conversations.ts` and `Docs.ts`.
+ */
+export const memberFailures = {
+  ...databaseFailures,
+  NotAWorkspaceMember: () => Effect.fail(workspaceNotFound),
+};
+
+/**
  * {@link databaseFailures} plus the answers every write that takes a
  * `WorkspaceMember` shares: a person no longer in the workspace is 404
  * `WorkspaceNotFound`, a role that may not do this is 403. Used here and in
