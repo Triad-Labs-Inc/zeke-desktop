@@ -68,7 +68,6 @@ function ChannelChat({
   const place = useChatPlace(channelId, chat);
   const { workspace, actions: workspaceActions } = useWorkspace();
   const [choosingNotify, setChoosingNotify] = useState(false);
-  usePushFocus(channelId);
   const { attachments, sendWith } = useAttachments(channelId, null);
   const notify = workspace.notify.get(channelId) ?? "usual";
   const [selected, setSelected] = useState<Message | null>(null);
@@ -99,6 +98,12 @@ function ChannelChat({
   if (conversationDocs === null && pickedTab !== "messages") {
     setPickedTab("messages");
   }
+  // Behind the Docs tab the messages are hidden: they are not read, and their pushes show.
+  const viewingMessages = tab === "messages";
+  usePushFocus(channelId, null, viewingMessages);
+  useEffect(() => {
+    actions.setMessagesVisible(viewingMessages);
+  }, [actions, viewingMessages]);
 
   useEffect(() => {
     if (chat.status === "closed") {
