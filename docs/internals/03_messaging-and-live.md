@@ -74,7 +74,10 @@ follow the workspace).
 ## Live delivery (Durable Object `Room`)
 
 One `Room` Durable Object per workspace (`apps/server/src/live/Room.ts`) holds hibernating
-WebSockets:
+WebSockets. Doc rooms (`DocRoom`, one per doc) are separate: they carry a doc's editing traffic and
+hold its editing copy, while the workspace `Room` only tells people that their list of docs changed,
+routed to the doc's audience (`listDocAudienceUserIds`) so a Private doc never reaches anyone else.
+The workspace `Room`:
 
 - **Bodiless notices only:** The room never receives or stores message text; it broadcasts small
   notices (`channelId`, `sequence`, `change`, typing, presence, unread/settings changes) and clients

@@ -23,9 +23,15 @@ Postgres access inside `packages/db`.
 
 ## Single source of truth and room scaling
 
-Postgres is the single source of truth for all durable state. A Durable Object `Room` holds only
-ephemeral WebSocket connections, presence/typing state, and cached routing notes, and can be evicted
-at any time while hibernating sockets remain open.
+Postgres is the single source of truth for all durable state. A workspace's Durable Object `Room`
+holds only ephemeral WebSocket connections, presence/typing state, and cached routing notes, and can
+be evicted at any time while hibernating sockets remain open.
+
+The one owner-approved exception is a doc's text. A doc room (`DocRoom`, one Durable Object per doc)
+holds the authoritative editing copy (Yjs updates) in its Durable Object SQLite storage, because
+merging concurrent edits needs one place that applies every update in order. It projects a readable
+copy to Postgres for search and listings. Who may open a doc (owner, `doc_access`, folders) and its
+metadata stay in Postgres, so a doc room checks access through the Worker and never decides it.
 
 Message `sequence` numbers are allocated per channel by Postgres inside the write transaction, and
 the server tells clients where to connect, so an individual hot channel can later move to its own

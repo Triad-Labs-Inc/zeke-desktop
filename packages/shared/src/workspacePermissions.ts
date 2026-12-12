@@ -76,6 +76,14 @@ import type { WorkspaceRole } from "./Workspaces.ts";
  *   other person is no longer an active member of the workspace.
  * - Nobody renames, joins, leaves, or adds or removes people from a
  *   conversation through the channel actions.
+ *
+ * Docs (who has one is at the top of `packages/db/src/docs.ts`):
+ *
+ * - A Private doc is its owner's alone; owners and admins delete a Shared
+ *   doc of someone else's without being able to open it.
+ * - An owner or admin shares their doc with any active member. Otherwise,
+ *   when the doc's owner or the person is a guest, the two must share at
+ *   least one named channel, as in a conversation.
  */
 
 /**
@@ -94,6 +102,30 @@ export interface PersonInWorkspace {
 }
 
 const runsWorkspace = (role: WorkspaceRole) => role === "owner" || role === "admin";
+
+/**
+ * Deleting a Shared doc someone else owns, without being on its access
+ * list. A Private doc stays its owner's alone: nobody else can delete it,
+ * or learn it exists (`findDocAccess` in `packages/db/src/docs.ts`).
+ */
+export const canDeleteOthersSharedDoc = (role: WorkspaceRole) => runsWorkspace(role);
+
+/**
+ * A doc's owner giving a role on it to one other active member, as the
+ * guest rule for conversations ({@link canConverse}) has it: an owner or
+ * admin shares with anyone; otherwise, when either of the two is a guest,
+ * they must be in at least one same named channel (`shareAChannel`), so a
+ * guest never reaches someone through a doc they could not reach in a
+ * channel.
+ */
+export const canShareDocWithPerson = (input: {
+  readonly actorRole: WorkspaceRole;
+  readonly targetRole: WorkspaceRole;
+  readonly shareAChannel: boolean;
+}) =>
+  runsWorkspace(input.actorRole) ||
+  (input.actorRole !== "guest" && input.targetRole !== "guest") ||
+  input.shareAChannel;
 
 /** Renaming the workspace is the owner's alone. */
 export const canRenameWorkspace = (role: WorkspaceRole) => role === "owner";

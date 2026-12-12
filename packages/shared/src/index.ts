@@ -730,6 +730,7 @@ export {
   canRenameWorkspace,
   canSeeChannel,
   canSeeMembers,
+  canShareDocWithPerson,
   canSetGuestAccessEnd,
   canUnarchiveChannel,
   conversationHistoryCopyLimit,

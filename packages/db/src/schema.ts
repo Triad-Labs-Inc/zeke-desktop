@@ -46,6 +46,12 @@ import { slackPosters } from "@zeke/shared/slackBot";
 import { slackNotSentReasons } from "@zeke/shared/slackNotSent";
 import { slackHistoryFailures, slackHistoryWaitings } from "@zeke/shared/slackHistoryFailures";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
+import {
+  docAccessRoles,
+  docFolderNameMaxLength,
+  docFormatVersion,
+  docTitleMaxLength,
+} from "@zeke/shared/docRules";
 import { retentionChoices } from "@zeke/shared/messageRetention";
 import { grantableRoles } from "@zeke/shared/workspacePermissions";
 import { defineRelationsPart, type SQL, sql } from "drizzle-orm";
@@ -4339,6 +4345,181 @@ export const slackSharedInvites = pgTable(
     check(
       "slack_shared_invites_lengths_check",
       sql`char_length(${table.slackInviteId}) between 1 and 64 and char_length(${table.recipientEmail}) between 3 and 254`,
+    ),
+  ],
+);
+
+/**
+ * One person's folder of their own docs in one workspace (`docFolders.ts`).
+ * Folders are private: nobody else sees them, owners and admins included,
+ * and they hold one level only. The unique `(id, workspace_id, owner_id)`
+ * is what `docs` references, so a doc can only sit in its own owner's
+ * folder in its own workspace.
+ */
+export const docFolders = pgTable(
+  "doc_folders",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    unique("doc_folders_id_workspace_id_owner_id_key").on(
+      table.id,
+      table.workspaceId,
+      table.ownerId,
+    ),
+    // One person's folders in one workspace, by name (`listDocs`).
+    index("doc_folders_workspace_id_owner_id_name_idx").on(
+      table.workspaceId,
+      table.ownerId,
+      table.name,
+    ),
+    // `docFolderNameMaxLength` in `@zeke/shared/docRules`; change both together.
+    check(
+      "doc_folders_name_check",
+      sql`${table.name} = btrim(${table.name}) and char_length(${table.name}) between 1 and ${sql.raw(String(docFolderNameMaxLength))}`,
+    ),
+  ],
+);
+
+/**
+ * A doc (`docs.ts`): its metadata. Who has it is its owner plus its
+ * `doc_access` entries; with none it is Private.
+ *
+ * `folder_id` is its owner's own folder. It stays on record while the doc
+ * is shared, hidden from everyone but its owner, so the doc is back in
+ * that folder among its owner's Private docs once unshared. The foreign key to `doc_folders` has no
+ * `ON DELETE` action: Postgres' `SET NULL` without a column list would
+ * null `workspace_id` and `owner_id` too, so `deleteDocFolder` clears
+ * `folder_id` itself before deleting the folder.
+ *
+ * `updated_at` moves with any change of the row; `edited_at` with a change
+ * of the text.
+ */
+export const docs = pgTable(
+  "docs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    folderId: uuid("folder_id"),
+    title: text("title").default("").notNull(),
+    formatVersion: integer("format_version").default(docFormatVersion).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+    editedAt: timestamp("edited_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: "docs_folder_fkey",
+      columns: [table.folderId, table.workspaceId, table.ownerId],
+      foreignColumns: [docFolders.id, docFolders.workspaceId, docFolders.ownerId],
+    }),
+    // What `doc_access` references, so an entry always shares its doc's workspace.
+    unique("docs_id_workspace_id_key").on(table.id, table.workspaceId),
+    // One person's own docs in one workspace, most recent first (`listDocs`).
+    index("docs_workspace_id_owner_id_updated_at_idx").on(
+      table.workspaceId,
+      table.ownerId,
+      table.updatedAt,
+    ),
+    // The docs in one folder (`deleteDocFolder`, and the foreign key above).
+    index("docs_workspace_id_folder_id_idx")
+      .on(table.workspaceId, table.folderId)
+      .where(sql`${table.folderId} is not null`),
+    // `docTitleMaxLength` in `@zeke/shared/docRules`; change both together.
+    check(
+      "docs_title_check",
+      sql`${table.title} = btrim(${table.title}) and char_length(${table.title}) <= ${sql.raw(String(docTitleMaxLength))}`,
+    ),
+    check("docs_format_version_check", sql`${table.formatVersion} >= 1`),
+  ],
+);
+
+/**
+ * A doc's access list (`docs.ts`): each entry gives one role to one person
+ * or to everyone in one named channel, never both. A doc with no entries is
+ * Private.
+ *
+ * A person's entry references their `workspace_members` row, as
+ * `channel_members` does: removing someone from the workspace, or their
+ * leaving it, cascades to their entries, so rejoining does not restore the
+ * docs that were shared with them.
+ * A channel's entry references the channel in the same workspace; that it
+ * is a named channel, not a conversation, is checked by `shareDoc`.
+ */
+export const docAccess = pgTable(
+  "doc_access",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    docId: uuid("doc_id").notNull(),
+    userId: text("user_id"),
+    channelId: uuid("channel_id"),
+    role: text("role", { enum: docAccessRoles }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: "doc_access_doc_fkey",
+      columns: [table.docId, table.workspaceId],
+      foreignColumns: [docs.id, docs.workspaceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "doc_access_workspace_member_fkey",
+      columns: [table.workspaceId, table.userId],
+      foreignColumns: [workspaceMembers.workspaceId, workspaceMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "doc_access_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+    uniqueIndex("doc_access_doc_id_user_id_idx")
+      .on(table.docId, table.userId)
+      .where(sql`${table.userId} is not null`),
+    uniqueIndex("doc_access_doc_id_channel_id_idx")
+      .on(table.docId, table.channelId)
+      .where(sql`${table.channelId} is not null`),
+    // A doc's whole list (`getDoc`, its audience, whether it is shared).
+    index("doc_access_doc_id_idx").on(table.docId),
+    // The docs shared with one person, and the foreign key to their member row.
+    index("doc_access_workspace_id_user_id_idx")
+      .on(table.workspaceId, table.userId)
+      .where(sql`${table.userId} is not null`),
+    // The docs shared with one channel, and the foreign key to it.
+    index("doc_access_workspace_id_channel_id_idx")
+      .on(table.workspaceId, table.channelId)
+      .where(sql`${table.channelId} is not null`),
+    // The same list as `docAccessRoles` in `@zeke/shared/docRules`.
+    check("doc_access_role_check", sql`${table.role} in ${valueList(docAccessRoles)}`),
+    check(
+      "doc_access_target_check",
+      sql`(${table.userId} is not null and ${table.channelId} is null) or (${table.userId} is null and ${table.channelId} is not null)`,
     ),
   ],
 );

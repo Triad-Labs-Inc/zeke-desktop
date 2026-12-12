@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { channelToken, personToken } from "@zeke/shared/mentionTokens";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { and, eq, sql } from "drizzle-orm";
-import { Effect, Schema } from "effect";
+import { Effect } from "effect";
 import { badgeRowsQuery } from "../src/badgeCounts.ts";
 import { Database, drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
 import {
@@ -25,7 +25,9 @@ import {
   analyzePlanDatabase,
   atLocalDatabase,
   atPlanDatabase,
+  decodeExplained,
   insertUser,
+  planNodes,
   planTestTimeout,
   timeout,
 } from "./testDatabase.ts";
@@ -173,29 +175,6 @@ describe("the app badge", () => {
     timeout,
   );
 });
-
-/** A node of an `explain (analyze, format json)` plan, with what the test reads. */
-interface PlanNode {
-  readonly "Node Type": string;
-  readonly "Relation Name"?: string;
-  readonly "Actual Rows"?: number;
-  readonly Plans?: ReadonlyArray<PlanNode>;
-}
-const PlanNode: Schema.Codec<PlanNode> = Schema.Struct({
-  "Node Type": Schema.String,
-  "Relation Name": Schema.optionalKey(Schema.String),
-  "Actual Rows": Schema.optionalKey(Schema.Number),
-  Plans: Schema.optionalKey(Schema.Array(Schema.suspend(() => PlanNode))),
-});
-const decodeExplained = Schema.decodeUnknownSync(
-  Schema.Tuple([
-    Schema.Struct({ "QUERY PLAN": Schema.Tuple([Schema.Struct({ Plan: PlanNode })]) }),
-  ]),
-);
-const planNodes = (node: PlanNode): ReadonlyArray<PlanNode> => [
-  node,
-  ...(node.Plans ?? []).flatMap(planNodes),
-];
 
 describe("the app badge's query", () => {
   it.live(

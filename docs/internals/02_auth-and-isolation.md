@@ -11,12 +11,37 @@ values that only its own lookups can construct:
   channel- and conversation-scoped operations; verifies active workspace membership and channel
   visibility (non-guests can see public channels before joining; writes verify channel membership
   separately).
+- **`DocAccess`** (`findDocAccess` in `packages/db/src/docs.ts`): required by doc-scoped
+  operations; verifies active workspace membership and the person's role on the doc (see below).
 - **`LinkedChannel`** (`findLinkedChannel` / `findLinkedChannelOfLink` in
   `packages/db/src/slack/slackLinks.ts`): required by Slack-to-Zeke writers; built only from an active
   link on a connected Slack workspace whose Slack channel is not deleted, archived, or gone.
 
 Never trust a workspace ID, channel ID, or user ID from a request payload, WebSocket message, or
 Slack webhook — treat external IDs strictly as lookup keys against our own rows.
+
+### Docs and doc folders
+
+Docs follow Google Docs' sharing model, with one stricter rule: a **Private** doc (no `doc_access`
+entries) belongs to its owner alone. Workspace owners and admins cannot open it, delete it, or learn
+it exists; every refusal is the same `NoDocAccess` as a doc that does not exist.
+
+- An entry gives `view`, `comment`, or `edit` to one active member, or to everyone in one named
+  channel (never a conversation), guests included while their access lasts. The highest role across
+  someone's entries wins. People who exist only on Slack have no member row, so no entry reaches
+  them.
+- A guest shares a doc with a person only if the two share a named channel, and a member shares
+  with a guest only on the same condition (`canShareDocWithPerson`), as for conversations. Owners
+  and admins share with any active member. Every refusal is the same `DocShareTargetInvalid`, so a
+  guest cannot probe for people outside their channels.
+- Only the owner changes the access list or the folder. Removing the last entry makes the doc
+  Private again. A person's entries cascade with their membership (foreign key to
+  `workspace_members`), so rejoining does not restore the docs that were shared with them.
+- Workspace owners and admins may delete a **Shared** doc they are not on, without being able to
+  open it, so a workspace can remove a doc someone shared and left behind.
+- Doc folders are private to their owner, one level, and never visible to owners or admins. A
+  shared doc's `folder_id` stays on record, hidden from everyone but its owner, so the doc is back
+  in that folder once unshared.
 
 ### Scoped exceptions (background work and account-level state)
 
