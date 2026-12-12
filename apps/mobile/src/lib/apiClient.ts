@@ -32,7 +32,7 @@ import {
   type FollowedThreadsCursor,
   type FoundConversation,
   type InboxCursor,
-  type InboxItemKind,
+  type InboxMessageItemKind,
   type InboxItemRead,
   type InboxMarkedAllRead,
   type InboxPage,
@@ -403,6 +403,9 @@ export const apiPaths = {
       query.set("beforeActivityAt", options.before.activityAt);
       query.set("beforeItemKey", options.before.itemKey);
     }
+    if (options.includeDocs === true) {
+      query.set("includeDocs", "1");
+    }
     const text = query.toString();
     const path = `${workspacePath(workspaceId)}/inbox`;
     return text === "" ? path : `${path}?${text}`;
@@ -410,7 +413,10 @@ export const apiPaths = {
   /** `workspaceInboxReadPath` in `Inbox.ts`. */
   inboxRead: (workspaceId: string) => `${workspacePath(workspaceId)}/inbox/read`,
   /** `workspaceInboxMarkAllReadPath` in `Inbox.ts`. */
-  inboxMarkAllRead: (workspaceId: string) => `${workspacePath(workspaceId)}/inbox/mark-all-read`,
+  inboxMarkAllRead: (workspaceId: string, options: { readonly includeDocs?: boolean } = {}) => {
+    const path = `${workspacePath(workspaceId)}/inbox/mark-all-read`;
+    return options.includeDocs === true ? `${path}?includeDocs=1` : path;
+  },
   /** `channelNotifyPath` in `NotificationSettings.ts`. */
   channelNotify: (workspaceId: string, channelId: string) =>
     `${channelPath(workspaceId, channelId)}/notification-setting`,
@@ -519,16 +525,24 @@ export interface FileReadRequest {
 export interface InboxQuery {
   readonly filter?: InboxFilter;
   readonly unreadsOnly?: boolean;
+  /** Doc comment items in the page and its unread count; `listInbox` always asks. */
+  readonly includeDocs?: boolean;
   readonly before?: InboxCursor;
 }
 
-/** An item to mark read: `lastReplySequence` is the last reply of a thread the person saw. */
-export interface InboxReadTarget {
-  readonly kind: InboxItemKind;
-  readonly channelId: string;
-  readonly messageId: string;
-  readonly lastReplySequence?: number;
-}
+/**
+ * An item to mark read: an item about a message by its channel and
+ * message (`lastReplySequence` is the last reply of a thread the person
+ * saw), or a doc comment by its doc and comment.
+ */
+export type InboxReadTarget =
+  | {
+      readonly kind: InboxMessageItemKind;
+      readonly channelId: string;
+      readonly messageId: string;
+      readonly lastReplySequence?: number;
+    }
+  | { readonly kind: "doc_comment"; readonly docId: string; readonly commentId: string };
 
 /** The whole account settings `PUT` takes; fields of a newer server pass through untouched. */
 export interface NotificationSettingsSave {
@@ -1784,7 +1798,12 @@ export const createApiClient = (options: ApiClientOptions) => {
       query: InboxQuery = {},
     ): Promise<ApiResult<InboxPage>> =>
       call(
-        { method: "GET", path: apiPaths.inbox(workspaceId, query), token },
+        {
+          method: "GET",
+          // This build reads doc comment items, so it asks for them.
+          path: apiPaths.inbox(workspaceId, { ...query, includeDocs: true }),
+          token,
+        },
         workspaceItemRefusals,
         readInboxPage,
       ),
@@ -1800,14 +1819,19 @@ export const createApiClient = (options: ApiClientOptions) => {
           method: "POST",
           path: apiPaths.inboxRead(workspaceId),
           token,
-          body: JSON.stringify({
-            kind: item.kind,
-            channelId: item.channelId,
-            messageId: item.messageId,
-            ...(item.lastReplySequence === undefined
-              ? {}
-              : { lastReplySequence: item.lastReplySequence }),
-          }),
+          body: JSON.stringify(
+            item.kind === "doc_comment"
+              ? { kind: item.kind, docId: item.docId, commentId: item.commentId }
+              : {
+                  kind: item.kind,
+                  channelId: item.channelId,
+                  messageId: item.messageId,
+                  ...(item.lastReplySequence === undefined
+                    ? {}
+                    : { lastReplySequence: item.lastReplySequence }),
+                  includeDocs: true,
+                },
+          ),
         },
         messageRefusals,
         readInboxItemRead,
@@ -1819,7 +1843,11 @@ export const createApiClient = (options: ApiClientOptions) => {
       workspaceId: string,
     ): Promise<ApiResult<InboxMarkedAllRead>> =>
       call(
-        { method: "POST", path: apiPaths.inboxMarkAllRead(workspaceId), token },
+        {
+          method: "POST",
+          path: apiPaths.inboxMarkAllRead(workspaceId, { includeDocs: true }),
+          token,
+        },
         workspaceItemRefusals,
         readInboxMarkedAllRead,
       ),

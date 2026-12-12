@@ -1,9 +1,15 @@
-import { inboxCursorItemKey, type InboxItemDetails, type InboxQuery } from "@zeke/db";
+import {
+  inboxCursorItemKey,
+  type InboxItemDetails,
+  type InboxQuery,
+  type WorkspaceMember,
+} from "@zeke/db";
 import {
   InboxItemRead,
   InboxMarkedAllRead,
   InboxPage,
   InvalidWorkspaceRequest,
+  type MarkInboxDocCommentReadRequest,
   MarkInboxItemReadRequest,
 } from "@zeke/shared";
 import { inboxMaxLimit, inboxPageSize, isInboxFilter } from "@zeke/shared/inboxFilters";
@@ -12,6 +18,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { wireConversationSlackPeople } from "./channelLists.ts";
 import { Channels } from "./Channels.ts";
+import { Docs } from "./Docs.ts";
 import { Inbox } from "./Inbox.ts";
 import {
   answerFailures,
@@ -19,7 +26,7 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "./jsonRoutes.ts";
-import { readListQuery } from "./listQueries.ts";
+import { onlyKnownNamesOnce, readListQuery } from "./listQueries.ts";
 import { signedInMember } from "./signedInRequests.ts";
 import { tellInboxChanged, tellThreadRead } from "./tellOwnRooms.ts";
 import { wirePersonOf, wireThreadOf } from "./threadRoutes.ts";
@@ -28,20 +35,28 @@ import { wirePersonOf, wireThreadOf } from "./threadRoutes.ts";
  * The Inbox routes, under `/api/workspaces/<id>/inbox`:
  *
  * - `GET …/inbox`, with an optional `filter` (`all`, `mentions`,
- *   `threads`, `reactions`), `unreadsOnly=1`, `limit` (1 to
+ *   `threads`, `reactions`), `unreadsOnly=1`, `includeDocs=1`, `limit` (1 to
  *   `inboxMaxLimit`) and the cursor `beforeActivityAt` with
  *   `beforeItemKey`, both or neither, as the page before answered them
  *   (`workspaceInboxPath`): answers `InboxPage`, the person's Inbox across
- *   the workspace, only of what they may read now. Any other or repeated
+ *   the workspace, only of what they may read now. Doc comment items, and
+ *   their part of the unread count, only with `includeDocs=1`: builds from
+ *   before doc comments reject a whole page with an item they do not know.
+ *   Any other or repeated
  *   query name, or a value not of its form, is 400 `InvalidWorkspaceRequest`.
  * - `POST …/inbox/read` with `MarkInboxItemReadRequest`: marks that item
  *   read and answers `InboxItemRead`. The channel is checked as every
  *   channel route checks it (`Channels.accessTo`), after the body, so a
  *   channel the person may not see is the one 404 `ChannelNotFound`; an
- *   item that is not theirs there is the one 404 `MessageNotFound`.
+ *   item that is not theirs there is the one 404 `MessageNotFound`. A doc
+ *   comment item's doc is checked as every doc route checks it
+ *   (`Docs.accessOf`, 404 `DocNotFound`); a viewer, or a comment that is
+ *   not theirs there, is the one 404 `DocCommentNotFound`. The unread
+ *   count answered counts doc comments for a doc comment item, or with
+ *   `includeDocs: true` in the body.
  * - `POST …/inbox/mark-all-read`, with no body
- *   (`content-type: application/json`): marks the whole Inbox read and
- *   answers `InboxMarkedAllRead`.
+ *   (`content-type: application/json`) and an optional `includeDocs=1`
+ *   query: marks the whole Inbox read and answers `InboxMarkedAllRead`.
  *
  * After a mark the person's own connections in the workspace hear
  * `InboxChanged` (and `ThreadRead` for a thread's seen position);
@@ -55,12 +70,16 @@ const encodeMarkedAllRead = HttpServerResponse.schemaJson(InboxMarkedAllRead);
 
 const invalidInboxRequest = new InvalidWorkspaceRequest({
   message:
-    "Ask for the Inbox with no query, or with a filter, unreadsOnly=1, a limit, and beforeActivityAt with beforeItemKey as the page before answered them.",
+    "Ask for the Inbox with no query, or with a filter, unreadsOnly=1, includeDocs=1, a limit, and beforeActivityAt with beforeItemKey as the page before answered them.",
+});
+
+const invalidMarkAllReadRequest = new InvalidWorkspaceRequest({
+  message: "Mark the Inbox read with no query, or with includeDocs=1.",
 });
 
 const invalidReadRequest = new InvalidWorkspaceRequest({
   message:
-    'Send JSON like { "kind": "mention" | "thread" | "reaction", "channelId": "<uuid>", "messageId": "<uuid>" }.',
+    'Send JSON like { "kind": "mention" | "thread" | "reaction", "channelId": "<uuid>", "messageId": "<uuid>" }, or { "kind": "doc_comment", "docId": "<uuid>", "commentId": "<uuid>" }.',
 });
 
 /**
@@ -70,13 +89,18 @@ const invalidReadRequest = new InvalidWorkspaceRequest({
  */
 const readInboxQuery = (query: URLSearchParams): InboxQuery | undefined => {
   const read = readListQuery(query, {
-    ownNames: ["filter"],
+    ownNames: ["filter", "includeDocs"],
     cursorNames: ["beforeActivityAt", "beforeItemKey"],
     pageSize: inboxPageSize,
     maxLimit: inboxMaxLimit,
   });
   const filter = query.get("filter") ?? "all";
-  if (read === undefined || !isInboxFilter(filter)) {
+  const includeDocs = query.get("includeDocs");
+  if (
+    read === undefined ||
+    !isInboxFilter(filter) ||
+    (includeDocs !== null && includeDocs !== "1")
+  ) {
     return undefined;
   }
   const before =
@@ -86,12 +110,44 @@ const readInboxQuery = (query: URLSearchParams): InboxQuery | undefined => {
   if (before !== undefined && !inboxCursorItemKey.test(before.itemKey)) {
     return undefined;
   }
-  return { filter, unreadsOnly: read.unreadsOnly, limit: read.limit, before };
+  return {
+    filter,
+    unreadsOnly: read.unreadsOnly,
+    includeDocs: includeDocs === "1",
+    limit: read.limit,
+    before,
+  };
 };
+
+/**
+ * Whether the query of `POST mark-all-read` asks for doc comments in the
+ * count (`includeDocs=1`), or `undefined` for any other query.
+ */
+const readMarkAllReadQuery = (query: URLSearchParams): boolean | undefined => {
+  if (!onlyKnownNamesOnce(query, markAllReadNames)) {
+    return undefined;
+  }
+  const includeDocs = query.get("includeDocs");
+  if (includeDocs !== null && includeDocs !== "1") {
+    return undefined;
+  }
+  return includeDocs === "1";
+};
+
+const markAllReadNames: ReadonlySet<string> = new Set(["includeDocs"]);
 
 /** An item as the wire carries it. */
 const toWireItem = (item: InboxItemDetails) => {
   const activityAt = DateTime.fromDateUnsafe(item.activityAt);
+  if (item.kind === "doc_comment") {
+    const { kind: _kind, ...rest } = item;
+    return {
+      ...rest,
+      _tag: "InboxDocComment" as const,
+      activityAt,
+      author: { _tag: "Person" as const, ...item.author },
+    };
+  }
   if (item.kind === "mention") {
     const { kind: _kind, ...rest } = item;
     return {
@@ -139,11 +195,35 @@ const listInbox = (rawWorkspaceId: string) =>
     );
   });
 
+/** `POST /api/workspaces/<id>/inbox/read` for a doc comment item. */
+const markDocCommentRead = (member: WorkspaceMember, body: MarkInboxDocCommentReadRequest) =>
+  Effect.gen(function* () {
+    const access = yield* (yield* Docs).accessOf(member, body.docId);
+    const inbox = yield* Inbox;
+    const marked = yield* inbox.markDocCommentRead(access, body.commentId);
+    yield* tellInboxChanged(member);
+    const unreadCount = yield* inbox.unreadCount(member, true);
+    // The answer names the ids as stored, never as the body wrote them.
+    return yield* encodeInboxItemRead(
+      {
+        _tag: "InboxItemRead",
+        kind: "doc_comment",
+        docId: access.docId,
+        commentId: marked.commentId,
+        unreadCount,
+      },
+      privateResponse,
+    );
+  });
+
 /** `POST /api/workspaces/<id>/inbox/read`. */
 const markItemRead = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
     const body = yield* decodeJsonBody(MarkInboxItemReadRequest, invalidReadRequest);
+    if (body.kind === "doc_comment") {
+      return yield* markDocCommentRead(member, body);
+    }
     const access = yield* (yield* Channels).accessTo(member, body.channelId);
     const inbox = yield* Inbox;
     const marked = yield* inbox.markRead(
@@ -156,7 +236,7 @@ const markItemRead = (rawWorkspaceId: string) =>
       yield* tellThreadRead(access, marked.thread);
     }
     yield* tellInboxChanged(member);
-    const unreadCount = yield* inbox.unreadCount(member);
+    const unreadCount = yield* inbox.unreadCount(member, body.includeDocs === true);
     // The answer names the message's id as stored, never as the body wrote it.
     return yield* encodeInboxItemRead(
       {
@@ -175,10 +255,15 @@ const markAllRead = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
     yield* requireJsonContentType;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const includeDocs = readMarkAllReadQuery(new URL(request.originalUrl).searchParams);
+    if (includeDocs === undefined) {
+      return yield* invalidMarkAllReadRequest;
+    }
     const inbox = yield* Inbox;
     const { markedAllReadAt } = yield* inbox.markAllRead(member);
     yield* tellInboxChanged(member);
-    const unreadCount = yield* inbox.unreadCount(member);
+    const unreadCount = yield* inbox.unreadCount(member, includeDocs);
     return yield* encodeMarkedAllRead(
       {
         _tag: "InboxMarkedAllRead",

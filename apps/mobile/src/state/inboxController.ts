@@ -94,9 +94,19 @@ const mayBeItem = (notice: Extract<LiveNotice, { _tag: "ChannelMessage" }>, view
   return mentionsViewer || notice.isReply !== false;
 };
 
-/** Whether a notice can change items already loaded, on any page. */
-const changesLoadedItems = (notice: LiveNotice) => {
+/**
+ * Whether a notice can change items already loaded, on any page. A doc
+ * deleted, unshared, or the person's role on it now `view` takes its
+ * comment items away (`DocsChanged`); a doc's comments changing touches
+ * only the items on that doc.
+ */
+const changesLoadedItems = (notice: LiveNotice, items: ReadonlyArray<InboxItem>) => {
   switch (notice["_tag"]) {
+    case "DocCommentsChanged":
+      return items.some(
+        (item) => item["_tag"] === "InboxDocComment" && item.docId === notice.docId,
+      );
+    case "DocsChanged":
     case "InboxChanged":
     case "ChannelRead":
     case "ThreadRead":
@@ -324,7 +334,7 @@ export const createInboxController = (services: InboxServices) => {
     if (binding === null) {
       return;
     }
-    if (changesLoadedItems(notice)) {
+    if (changesLoadedItems(notice, snapshot.items)) {
       fullRefresh();
     } else if (notice["_tag"] === "ChannelMessage" && mayBeItem(notice, binding.accountId)) {
       void refresh();

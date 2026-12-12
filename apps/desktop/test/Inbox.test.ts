@@ -31,7 +31,7 @@ import {
 } from "./accountsFakes.ts";
 import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
-import { inboxUuid, mentionItem, reactionItem, threadItem } from "./inboxFakes.ts";
+import { docCommentItem, inboxUuid, mentionItem, reactionItem, threadItem } from "./inboxFakes.ts";
 import { installInboxRoutes } from "./inboxRoutes.ts";
 import { type LiveWorld, liveLayer, makeLiveWorld, waitForLive, waitUntil } from "./liveFakes.ts";
 import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
@@ -262,6 +262,7 @@ describe("The Inbox's list", () => {
           const first = yield* inbox.view;
           assert.strictEqual(shownKeys(first).length, 30);
           assert.isTrue(first.workspace?.hasMore);
+          assert.strictEqual(setup.inboxRoutes.listQueries.at(-1)?.get("includeDocs"), "1");
 
           yield* inbox.loadMore(ada.id, setup.engine);
           const all = yield* inbox.view;
@@ -351,7 +352,55 @@ describe("Marking read", () => {
             request.path.endsWith("/inbox/read"),
           );
           assert.strictEqual(sent.length, 1);
-          assert.include(sent[0]?.body, setup.plan.id);
+          assert.deepStrictEqual(JSON.parse(sent[0]?.body ?? "{}"), {
+            kind: "mention",
+            channelId: setup.general.id,
+            messageId: setup.plan.id,
+            includeDocs: true,
+          });
+        }),
+      );
+    }),
+  );
+
+  it.effect("lists a doc comment item and marks it read by its doc and comment", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const docId = inboxUuid(70);
+      const commentId = inboxUuid(71);
+      setup.inboxRoutes.items = [docCommentItem(commentId, docId), ...setup.inboxRoutes.items];
+      yield* run(
+        setup.world,
+        setup.liveWorld,
+        Effect.gen(function* () {
+          const inbox = yield* Inbox;
+          yield* inbox.refresh(ada.id, setup.engine);
+          yield* settleALot;
+          const listed = yield* inbox.view;
+          assert.deepStrictEqual(unreadKeys(listed), [
+            `doc_comment:${commentId}`,
+            `mention:${setup.plan.id}`,
+            `thread:${setup.question.id}`,
+          ]);
+          assert.strictEqual(listed.workspace?.unreadCount, 3);
+
+          yield* inbox.markItemRead(ada.id, setup.engine, {
+            kind: "doc_comment",
+            docId,
+            commentId,
+          });
+          const view = yield* inbox.view;
+          assert.notInclude(unreadKeys(view), `doc_comment:${commentId}`);
+          assert.strictEqual(view.workspace?.unreadCount, 2);
+          const sent = setup.world.server.requests.filter((request) =>
+            request.path.endsWith("/inbox/read"),
+          );
+          assert.strictEqual(sent.length, 1);
+          assert.deepStrictEqual(JSON.parse(sent[0]?.body ?? "{}"), {
+            kind: "doc_comment",
+            docId,
+            commentId,
+          });
         }),
       );
     }),
@@ -481,6 +530,30 @@ describe("What arrives live", () => {
             channelId: setup.general.id,
             setting: "nothing",
           });
+        }),
+      );
+    }),
+  );
+
+  it.effect("reads it again when a doc changes, or the comments of a doc an item is on", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const docId = inboxUuid(72);
+      setup.inboxRoutes.items = [docCommentItem(inboxUuid(73), docId), ...setup.inboxRoutes.items];
+      yield* run(
+        setup.world,
+        setup.liveWorld,
+        Effect.gen(function* () {
+          // A doc deleted, unshared, or Ada's role on it now `view`.
+          yield* readsAgainAfter(setup, { _tag: "DocsChanged" });
+          yield* readsAgainAfter(setup, { _tag: "DocCommentsChanged", docId });
+          // Comments of a doc no item is on change nothing here.
+          const queries = setup.inboxRoutes.listQueries.length;
+          roomSays(setup, { _tag: "DocCommentsChanged", docId: inboxUuid(74) });
+          yield* settleALot;
+          yield* TestClock.adjust("500 millis");
+          yield* settleALot;
+          assert.strictEqual(setup.inboxRoutes.listQueries.length, queries);
         }),
       );
     }),

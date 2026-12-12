@@ -4,9 +4,11 @@ import {
   type SearchFileType,
   type SearchTextParts,
 } from "@zeke/shared/searchQuery";
+import { FileTextIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import type { SearchHitEncoded } from "../../searchIpc.ts";
 import { formatDay } from "../lib/days.ts";
+import { docTitleOf } from "../lib/docsSidebar.ts";
 import { threadPlaceOf, writerOf } from "../lib/followedThreads.ts";
 import { type NamedPerson, plainExcerpt } from "../lib/mentions.ts";
 import { shortRelativeTime } from "../lib/relativeTime.ts";
@@ -24,13 +26,16 @@ import { Button } from "./ui/button.tsx";
  * The cards of the search results, one per hit: a message (where, when,
  * who, its excerpt with the words found marked, and Jump), a file (its
  * type's tile, name, size, who sent it where, and Jump to its message), a
- * channel and a person (each a row to open). Every highlight is React
+ * doc (its title, who it is shared with, its owner, when edited, and the
+ * text found; opens it in Docs), a channel and a person (each a row to
+ * open). Every highlight is React
  * text in `<mark>` (`Highlighted`), never HTML.
  */
 
 type HitOf<Tag extends SearchHitEncoded["_tag"]> = Extract<SearchHitEncoded, { _tag: Tag }>;
 export type MessageHit = HitOf<"SearchMessageHit">;
 export type FileHit = HitOf<"SearchFileHit">;
+export type DocHit = HitOf<"SearchDocHit">;
 export type ChannelHit = HitOf<"SearchChannelHit">;
 export type PersonHit = HitOf<"SearchPersonHit">;
 
@@ -197,6 +202,91 @@ export function FileCard({
       </div>
       <WhereAndWhen hit={hit} context={context} />
     </article>
+  );
+}
+
+/**
+ * Who a doc found is shared with, in a few words: "Private" (only its
+ * owner, or people by name), the channels named ("#design, #eng"), or
+ * "Shared".
+ */
+export function docAudienceWords(hit: DocHit): string {
+  if (!hit.isShared) {
+    return "Private";
+  }
+  return hit.sharedChannelNames.length === 0
+    ? "Shared"
+    : hit.sharedChannelNames.map((name) => `#${name}`).join(", ");
+}
+
+/** A doc found: one button, opening it in Docs. */
+export function DocCard({
+  hit,
+  context,
+  onOpen,
+}: {
+  hit: DocHit;
+  context: CardContext;
+  onOpen: () => void;
+}) {
+  const title = docTitleOf(hit.title);
+  const edited = Date.parse(hit.editedAt);
+  return (
+    <button
+      type="button"
+      data-search-hit="doc"
+      onClick={onOpen}
+      className="flex w-full flex-col gap-1.5 rounded-lg border border-border bg-background px-4 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <FileTextIcon
+          aria-hidden="true"
+          className="size-4 shrink-0 text-muted-foreground"
+          strokeWidth={1.9}
+        />
+        <span className="min-w-0 flex-1 truncate text-[13px]/[18px] font-medium">
+          <span className="sr-only">Doc </span>
+          <Highlighted
+            segments={highlightSegments(title, context.parts)}
+            markClassName={markClass}
+          />
+        </span>
+      </span>
+      <span
+        data-doc-meta=""
+        className="flex min-w-0 items-center gap-1.5 text-[11.5px]/4 text-muted-foreground"
+      >
+        <span className="min-w-0 truncate">
+          <span className="sr-only">, </span>
+          {docAudienceWords(hit)}
+        </span>
+        <span aria-hidden="true">·</span>
+        <span className="shrink-0">
+          <span className="sr-only">, owner </span>
+          {hit.isOwner ? "You" : hit.ownerName}
+        </span>
+        {Number.isNaN(edited) ? null : (
+          <>
+            <span aria-hidden="true">·</span>
+            <time dateTime={hit.editedAt} title={formatDay(hit.editedAt)} className="shrink-0">
+              <span className="sr-only">, edited </span>
+              {shortRelativeTime(edited, context.now)}
+            </time>
+          </>
+        )}
+      </span>
+      {hit.excerpt === "" ? null : (
+        <span className="line-clamp-2 text-[13px]/[18px] break-words text-foreground">
+          <span className="sr-only">, </span>
+          {hit.excerptCutBefore ? "…" : null}
+          <Highlighted
+            segments={highlightSegments(hit.excerpt, context.parts)}
+            markClassName={markClass}
+          />
+          {hit.excerptCut ? "…" : null}
+        </span>
+      )}
+    </button>
   );
 }
 

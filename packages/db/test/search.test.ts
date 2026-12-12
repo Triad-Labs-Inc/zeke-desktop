@@ -141,10 +141,13 @@ const makeTeam = Effect.gen(function* () {
   };
 });
 
-/** A hit's own id: the message's, file's, channel's or person's. */
+/** A hit's own id: the message's, doc's, file's, channel's or person's. */
 const idOf = (hit: SearchHitDetails) => {
   if (hit.kind === "message") {
     return hit.messageId;
+  }
+  if (hit.kind === "doc") {
+    return hit.docId;
   }
   if (hit.kind === "file") {
     return hit.fileId;

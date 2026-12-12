@@ -2,17 +2,20 @@ import {
   type ChannelAccess,
   countInboxUnread,
   type Database,
+  type DocAccess,
   type InboxItemMarked,
   type InboxItemToRead,
   type InboxPageDetails,
   type InboxQuery,
   listWorkspaceInbox,
   markAllInboxRead,
+  markDocCommentInboxItemRead,
   markInboxItemRead,
   type WorkspaceMember,
 } from "@zeke/db";
 import {
   type ChannelNotFound,
+  DocCommentNotFound,
   MessageNotFound,
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
@@ -28,6 +31,15 @@ import { databaseFailures, runOn, workspaceNotFound, workspacesUnavailable } fro
  */
 const inboxItemNotFound = new MessageNotFound({
   message: "This item is not in your Inbox in this channel.",
+});
+
+/**
+ * The one answer for a doc comment item that is not the person's on the
+ * doc named: a viewer, a comment of another doc, or one that does not
+ * concern them, so nobody learns of comments they may not see.
+ */
+const docCommentItemNotFound = new DocCommentNotFound({
+  message: "This comment is not in your Inbox on this doc.",
 });
 
 /**
@@ -60,6 +72,16 @@ export class Inbox extends Context.Service<
     ) => Effect.Effect<InboxItemMarked, ChannelNotFound | MessageNotFound | WorkspacesUnavailable>;
 
     /**
+     * Marks the doc comment item of `commentId` read on the doc `access`
+     * names (`Docs.accessOf`), up to now. 404 {@link docCommentItemNotFound}
+     * for a viewer, or a comment that is not the person's there.
+     */
+    readonly markDocCommentRead: (
+      access: DocAccess,
+      commentId: string,
+    ) => Effect.Effect<{ readonly commentId: string }, DocCommentNotFound | WorkspacesUnavailable>;
+
+    /**
      * "Mark all as read": answers the time stored. A person no longer in
      * the workspace gets 404 `WorkspaceNotFound`.
      */
@@ -70,8 +92,14 @@ export class Inbox extends Context.Service<
       WorkspaceNotFound | WorkspacesUnavailable
     >;
 
-    /** How many items of the person's whole Inbox are unread, up to `unreadCountCap`. */
-    readonly unreadCount: (member: WorkspaceMember) => Effect.Effect<number, WorkspacesUnavailable>;
+    /**
+     * How many items of the person's whole Inbox are unread, up to
+     * `unreadCountCap`; doc comments only with `includeDocs`.
+     */
+    readonly unreadCount: (
+      member: WorkspaceMember,
+      includeDocs: boolean,
+    ) => Effect.Effect<number, WorkspacesUnavailable>;
   }
 >()("@zeke/server/Inbox") {
   /**
@@ -82,6 +110,7 @@ export class Inbox extends Context.Service<
   static readonly unavailable = Inbox.of({
     list: () => Effect.fail(workspacesUnavailable),
     markRead: () => Effect.fail(workspacesUnavailable),
+    markDocCommentRead: () => Effect.fail(workspacesUnavailable),
     markAllRead: () => Effect.fail(workspacesUnavailable),
     unreadCount: () => Effect.fail(workspacesUnavailable),
   });
@@ -100,6 +129,13 @@ export class Inbox extends Context.Service<
             InboxItemNotFound: () => Effect.fail(inboxItemNotFound),
           }),
         ),
+      markDocCommentRead: (access, commentId) =>
+        run(markDocCommentInboxItemRead(access, commentId)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            InboxItemNotFound: () => Effect.fail(docCommentItemNotFound),
+          }),
+        ),
       markAllRead: (member) =>
         run(markAllInboxRead(member)).pipe(
           Effect.catchTags({
@@ -107,8 +143,8 @@ export class Inbox extends Context.Service<
             InboxMemberGone: () => Effect.fail(workspaceNotFound),
           }),
         ),
-      unreadCount: (member) =>
-        run(countInboxUnread(member)).pipe(Effect.catchTags(databaseFailures)),
+      unreadCount: (member, includeDocs) =>
+        run(countInboxUnread(member, includeDocs)).pipe(Effect.catchTags(databaseFailures)),
     });
   };
 }

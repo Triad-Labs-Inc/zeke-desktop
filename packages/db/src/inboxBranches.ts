@@ -1,6 +1,8 @@
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { sql, type SQL } from "drizzle-orm";
+import { commentableDocsOf, docCommentEventsOf, docCommentUnread } from "./inboxDocComments.ts";
 import {
+  docComments,
   inboxItemReads,
   inboxReads,
   isChangedOwnRow,
@@ -23,7 +25,7 @@ import type { WorkspaceMember } from "./workspaces.ts";
  * The branches of the Inbox's statement (`inbox.ts`), one per kind of
  * item, each answering the same columns for the page and the unread
  * count: `kind`, `id` (the message: a mention, a thread's parent, or the
- * reacted message), `activity_at`, `item_key`, `is_unread` and `seen` (a
+ * reacted message; the comment for a doc comment), `activity_at`, `item_key`, `is_unread` and `seen` (a
  * thread's seen position, else 0).
  *
  * Each branch reads from the person's own rows through its own index and
@@ -35,13 +37,17 @@ import type { WorkspaceMember } from "./workspaces.ts";
  *   with a reply by someone else;
  * - reactions: their own messages that took a change
  *   (`messages_author_changed_idx`), each with the newest reaction of
- *   someone else, read through the reactions' primary keys.
+ *   someone else, read through the reactions' primary keys;
+ * - doc comments: the comments on the docs they have `comment` or `edit`
+ *   on now, each with its newest event that concerns them
+ *   (`inboxDocComments.ts`, which says who a comment concerns).
  *
  * Every branch keeps only the channels the person may read now
  * (`readablePlace`), not muted (`channel_members.notify` `nothing`), and
  * only while their member row is active (`me`, empty otherwise). Never a deleted message, a history
  * line, or the person's own message (a reaction item is about their own
- * message, and never counts their own reaction).
+ * message, and never counts their own reaction). A doc comment item never
+ * counts the person's own comment or reply, and never reaches a viewer.
  */
 
 /** Which branches a request reads. */
@@ -49,6 +55,8 @@ export interface Branches {
   readonly mentions: boolean;
   readonly threads: boolean;
   readonly reactions: boolean;
+  /** Doc comment items: every event that concerns the person, only mentions, or none. */
+  readonly docComments: "all" | "mentions" | false;
 }
 
 /**
@@ -221,6 +229,33 @@ const reactionsBranch = (filters: BranchFilters) => {
   )`;
 };
 
+/** The comments on docs the person may comment on, by their newest event that concerns them. */
+const docCommentsBranch = (filters: BranchFilters, mentionsOnly: boolean) => {
+  const { member } = filters;
+  const comment = sql`${docComments}`;
+  const events = docCommentEventsOf(member.userId, comment, sql`doc.owner_id`, mentionsOnly);
+  const isUnread = docCommentUnread(member.userId, comment, sql`newest.at`);
+  const itemKey = keyOf("doc_comment", sql`${docComments.id}`);
+  return sql`(
+    select 'doc_comment' as kind, ${docComments.id} as id, newest.at as activity_at,
+      ${itemKey} as item_key, ${isUnread} as is_unread, 0::bigint as seen
+    from me
+    cross join mark
+    cross join ${commentableDocsOf(member)} as doc
+    join ${docComments}
+      on ${docComments.workspaceId} = ${member.workspaceId}::uuid
+      and ${docComments.docId} = doc.id
+    cross join lateral (
+      select max(event.at) as at from ${events} as event
+    ) as newest
+    where newest.at is not null
+      ${pastCursor(sql`newest.at`, itemKey, filters.before)}
+      ${onlyUnread(filters, isUnread)}
+    order by newest.at desc, item_key desc
+    limit ${filters.limit}
+  )`;
+};
+
 /** The branches `which` names, as one `union all`, each cut to `filters.limit`. */
 export const inboxBranches = (which: Branches, filters: BranchFilters) => {
   const parts: Array<SQL> = [];
@@ -233,23 +268,29 @@ export const inboxBranches = (which: Branches, filters: BranchFilters) => {
   if (which.reactions) {
     parts.push(reactionsBranch(filters));
   }
+  if (which.docComments !== false) {
+    parts.push(docCommentsBranch(filters, which.docComments === "mentions"));
+  }
   return sql.join(parts, sql` union all `);
 };
 
-const allBranches: Branches = { mentions: true, threads: true, reactions: true };
-
 /**
  * How many items of the whole Inbox are unread, up to `unreadCountCap`:
- * each branch stops at the cap, and the count at the cap too.
+ * each branch stops at the cap, and the count at the cap too. Doc comments
+ * count only with `includeDocs`, so a client that cannot show them is never
+ * left with an unread count it cannot clear.
  */
-export const unreadCountOf = (member: WorkspaceMember) => sql`(
+export const unreadCountOf = (member: WorkspaceMember, includeDocs: boolean) => sql`(
   select count(*) from (
-    select 1 from (${inboxBranches(allBranches, {
-      member,
-      before: undefined,
-      unreadsOnly: true,
-      limit: unreadCountCap,
-    })}) as unread
+    select 1 from (${inboxBranches(
+      { mentions: true, threads: true, reactions: true, docComments: includeDocs ? "all" : false },
+      {
+        member,
+        before: undefined,
+        unreadsOnly: true,
+        limit: unreadCountCap,
+      },
+    )}) as unread
     limit ${unreadCountCap}
   ) as counted
 )`;

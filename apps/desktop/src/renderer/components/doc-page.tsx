@@ -18,7 +18,7 @@ import { type CommentFilter, openCommentIdsOf } from "../lib/docComments.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
 import { type DocCommentsController, useDocComments } from "../lib/useDocComments.ts";
-import type { DocsController } from "../lib/useDocs.ts";
+import type { CommentFocus, DocsController } from "../lib/useDocs.ts";
 import { type DocSessionStore, useDocSession, useDocSessionValue } from "../lib/useDocSession.ts";
 import { useNow } from "../lib/useNow.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -142,6 +142,15 @@ function OpenDocPage({
     canComment,
   });
   const side = useCommentsSide(canComment, comments, editorRef);
+  const viewsOnly = useDocSessionValue(store, (snapshot) => snapshot.state?.role === "view");
+  useCommentFocus(
+    docs.commentFocus !== null && docs.commentFocus.docId === docId ? docs.commentFocus : null,
+    canComment,
+    viewsOnly,
+    comments,
+    side.focusComment,
+    docs.clearCommentFocus,
+  );
 
   const title = doc?.title ?? "";
   return (
@@ -227,6 +236,38 @@ function OpenDocPage({
 const noCommentIds: ReadonlySet<string> = new Set();
 
 /**
+ * Shows the comment `focus` asks for (an Inbox doc comment) once the
+ * comments have loaded: once per request, and only for someone who may
+ * comment. Set while rendering, React's way to follow a value without an
+ * effect. Once shown, or once the doc's room says the person only views,
+ * the request is cleared (`clearCommentFocus`), so opening the doc again
+ * later never replays it.
+ */
+function useCommentFocus(
+  focus: CommentFocus | null,
+  canComment: boolean,
+  viewsOnly: boolean,
+  comments: DocCommentsController,
+  focusComment: (commentId: string, resolved: boolean) => void,
+  clearCommentFocus: (request: number) => void,
+) {
+  const [handled, setHandled] = useState<number | null>(null);
+  if (focus !== null && focus.request !== handled && canComment && !comments.loading) {
+    setHandled(focus.request);
+    const comment = comments.comments.find((each) => each.id === focus.commentId);
+    focusComment(focus.commentId, comment !== undefined && comment.resolvedAt !== null);
+  }
+  const request = focus?.request ?? null;
+  const done = request !== null && (request === handled || (viewsOnly && !canComment));
+  // The request lives in `useDocs`' state, a parent's: cleared after render.
+  useEffect(() => {
+    if (done && request !== null) {
+      clearCommentFocus(request);
+    }
+  }, [done, request, clearCommentFocus]);
+}
+
+/**
  * What the comments beside the doc show: whether they are open, the new
  * comment being written and its text in the doc, the selected comment,
  * and the filter. All of it is dropped, in the same render, once the
@@ -279,6 +320,23 @@ function useCommentsSide(
     setActiveCommentId(commentId);
     setFocusRequest((current) => current + 1);
   }, []);
+  // From the Inbox: the comment selected, under the filter that lists it,
+  // its card focused (which scrolls it into view) and its text in view.
+  const [scrollTo, setScrollTo] = useState<{ readonly commentId: string } | null>(null);
+  const focusComment = useCallback((commentId: string, resolved: boolean) => {
+    setOpen(true);
+    setDraft(null);
+    setFilter(resolved ? "resolved" : "open");
+    setActiveCommentId(commentId);
+    setFocusRequest((current) => current + 1);
+    // A resolved comment has no mark in the text to bring into view.
+    setScrollTo(resolved ? null : { commentId });
+  }, []);
+  useEffect(() => {
+    if (scrollTo !== null) {
+      editorRef.current?.scrollToComment(scrollTo.commentId);
+    }
+  }, [scrollTo, editorRef]);
   const selectFromList = useCallback(
     (commentId: string) => {
       setActiveCommentId(commentId);
@@ -313,6 +371,7 @@ function useCommentsSide(
     endDraft,
     selectFromDoc,
     selectFromList,
+    focusComment,
     close,
     toggle,
   };

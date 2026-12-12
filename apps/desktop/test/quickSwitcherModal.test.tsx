@@ -695,7 +695,7 @@ describe("The quick switcher in the window", () => {
       within(results)
         .getAllByRole("tab")
         .map((tab) => tab.textContent),
-    ).toEqual(["Messages", "Files", "Channels", "People"]);
+    ).toEqual(["Messages", "Docs", "Files", "Channels", "People"]);
     await waitFor(() =>
       expect(zeke.searchCalls.at(-1)?.options).toEqual({
         q: "deploy",

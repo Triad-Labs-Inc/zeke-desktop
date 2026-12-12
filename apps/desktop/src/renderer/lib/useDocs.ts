@@ -35,6 +35,11 @@ export interface DocsController {
    */
   readonly titleFocus: { readonly docId: string; readonly request: number } | null;
   /**
+   * Bumped by `openComment`, so the doc's page opens its comments with
+   * that comment selected and in view, once they load; `null` otherwise.
+   */
+  readonly commentFocus: CommentFocus | null;
+  /**
    * Bumped by every `open`, even of the doc already open, so a doc page
    * whose session ended (access ended, deleted, failed to open) can open
    * it again; a page whose doc is live ignores it.
@@ -42,6 +47,13 @@ export interface DocsController {
   readonly openRequest: number;
   /** Opens a doc in Docs (closing the one open), or none. */
   readonly open: (docId: string | null) => void;
+  /** Opens a doc in Docs with comment `commentId` selected (an Inbox doc comment). */
+  readonly openComment: (docId: string, commentId: string) => void;
+  /**
+   * Drops `commentFocus` once its page has handled request `request`, so
+   * opening the doc again later never shows that comment again.
+   */
+  readonly clearCommentFocus: (request: number) => void;
   /** A new Private doc, optionally in a folder, opened with its title focused. */
   readonly createDoc: (
     folderId?: string | null,
@@ -69,6 +81,13 @@ export interface DocsController {
   readonly discardUnsent: (docId: string) => Promise<boolean>;
   /** Reads the workspace's docs again (Try again). */
   readonly reload: () => void;
+}
+
+/** A comment to show once its doc's page opens (see `DocsController.commentFocus`). */
+export interface CommentFocus {
+  readonly docId: string;
+  readonly commentId: string;
+  readonly request: number;
 }
 
 const getDocs = () => window.zeke.docs();
@@ -120,6 +139,7 @@ interface DocsState {
    */
   readonly open: Readonly<Record<string, string>>;
   readonly titleFocus: DocsController["titleFocus"];
+  readonly commentFocus: CommentFocus | null;
   readonly openRequest: number;
   /** How many `createDoc` calls are on their way. */
   readonly creating: number;
@@ -140,12 +160,19 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     notice: null,
     open: {},
     titleFocus: null,
+    commentFocus: null,
     openRequest: 0,
     creating: 0,
   });
   // Another workspace: its own notice, React's way to follow a value without an effect.
   if (state.key !== key) {
-    setState((previous) => ({ ...previous, key, notice: null, titleFocus: null }));
+    setState((previous) => ({
+      ...previous,
+      key,
+      notice: null,
+      titleFocus: null,
+      commentFocus: null,
+    }));
   }
   /** The notice of workspace `about`: dropped once another workspace is on screen. */
   const setNotice = (about: string, notice: string | null) =>
@@ -201,6 +228,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     notice: state.key === key ? state.notice : null,
     openDocId,
     titleFocus: state.key === key ? state.titleFocus : null,
+    commentFocus: state.key === key ? state.commentFocus : null,
     openRequest: state.openRequest,
     open: (docId) => {
       if (key !== null) {
@@ -208,6 +236,24 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
         setState((previous) => ({ ...previous, openRequest: previous.openRequest + 1 }));
       }
     },
+    openComment: (docId, commentId) => {
+      if (key !== null) {
+        openIn(key, docId);
+        setState((previous) => ({
+          ...previous,
+          openRequest: previous.openRequest + 1,
+          commentFocus: {
+            docId,
+            commentId,
+            request: (previous.commentFocus?.request ?? 0) + 1,
+          },
+        }));
+      }
+    },
+    clearCommentFocus: (request) =>
+      setState((previous) =>
+        previous.commentFocus?.request === request ? { ...previous, commentFocus: null } : previous,
+      ),
     createDoc: async (folderId = null, options) => {
       setState((previous) => ({ ...previous, creating: previous.creating + 1 }));
       const created = await run(

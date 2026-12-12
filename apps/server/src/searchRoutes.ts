@@ -30,10 +30,11 @@ import { wirePersonOf } from "./threadRoutes.ts";
  *   resolves `in:` and `from:` to the ids below first);
  * - `tab` (`searchTabs`, `messages` by default), `sort` (`searchSorts`,
  *   `newest` by default), `fileType` (`searchFileTypes`, `all` by default);
- * - `channelId` (a uuid), `authorUserId`, `hasFile=1`, `hasLink=1`;
+ * - `channelId` (a uuid), `authorUserId`, `hasFile=1`, `hasLink=1`
+ *   (docs read only `channelId` and `authorUserId`);
  * - `limit`: 1 to `searchMaxLimit` (`searchPageSize` by default);
  * - `afterKey` with `afterId`, both or neither, and `afterRank` exactly
- *   for `relevant` messages or files: the `nextCursor` of the page before.
+ *   for `relevant` messages, docs or files: the `nextCursor` of the page before.
  *
  * Any other or repeated name, or a value not of its form, is 400
  * `InvalidWorkspaceRequest`. Nothing here logs the words searched.
@@ -141,6 +142,15 @@ const toWireHit = (hit: SearchHitDetails) => {
       _tag: "SearchMessageHit" as const,
       author: wirePersonOf(hit.author),
       createdAt: DateTime.fromDateUnsafe(hit.createdAt),
+    };
+  }
+  if (hit.kind === "doc") {
+    const { kind: _kind, ...rest } = hit;
+    return {
+      ...rest,
+      _tag: "SearchDocHit" as const,
+      editedAt: DateTime.fromDateUnsafe(hit.editedAt),
+      updatedAt: DateTime.fromDateUnsafe(hit.updatedAt),
     };
   }
   if (hit.kind === "file") {

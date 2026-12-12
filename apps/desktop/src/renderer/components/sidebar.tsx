@@ -187,6 +187,7 @@ export function Sidebar({
             entry={entry}
             pages={pages}
             inbox={inbox}
+            docs={docs}
             notificationSettings={notificationSettings}
           />
         );

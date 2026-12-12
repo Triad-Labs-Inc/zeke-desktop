@@ -32,6 +32,8 @@ import {
   type SearchPersonName,
   searchPlanOf,
   sortLabels,
+  tabNarrows,
+  tabTakesHas,
   withoutFilter,
 } from "../lib/searchResults.ts";
 import { usePublicChannelsForSearch } from "../lib/usePublicChannelsForSearch.ts";
@@ -58,9 +60,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs.tsx";
 /**
  * Search results for the whole workspace, in the main column (the rail and
  * the sidebar stay): the search box with its filters as removable tokens
- * and quick ways to add one, the tabs (Messages, Files, Channels, People),
- * Sort on Messages and Files and Type on Files, then the results
- * (`SearchResultsBody`).
+ * and quick ways to add one, the tabs (Messages, Docs, Files, Channels,
+ * People), Sort on Messages, Docs and Files and Type on Files, then the
+ * results (`SearchResultsBody`). Docs take `in:` (shared with that
+ * channel) and `from:` (their owner), never `has:`, whose quick filters
+ * leave while Docs shows.
  *
  * The box holds the free text; Enter searches it, operators typed there
  * joining the tokens, and the search is remembered among the quick
@@ -89,6 +93,7 @@ export function SearchResultsPage({
   channels,
   members,
   pages,
+  onOpenDoc,
   initialQuery,
   notices,
 }: {
@@ -96,6 +101,8 @@ export function SearchResultsPage({
   channels: ChannelsController;
   members: MembersController;
   pages: WorkspacePageController;
+  /** Leaves the results for a doc found, open in Docs. */
+  onOpenDoc: (docId: string) => void;
   /** The query the results opened with, as the box writes it. */
   initialQuery: string;
   notices: ReactNode;
@@ -257,7 +264,7 @@ export function SearchResultsPage({
     pages.closeSearch();
   };
 
-  const narrows = controls.tab === "messages" || controls.tab === "files";
+  const narrows = tabNarrows(controls.tab);
   return (
     <main
       aria-label="Search results"
@@ -327,6 +334,7 @@ export function SearchResultsPage({
           onChange={(next) => runQuery(next, false)}
           onPickAuthor={pickAuthor}
           onOpenChannels={publicChannels.loadForMenu}
+          takesHas={tabTakesHas(controls.tab)}
         />
       </header>
       <div className="flex flex-col gap-2 px-6 pt-3 empty:hidden">{notices}</div>
@@ -380,6 +388,7 @@ export function SearchResultsPage({
                 controls={controls}
                 plan={plan}
                 search={search}
+                onOpenDoc={onOpenDoc}
                 context={{
                   viewerId: accountId,
                   parts: searchTextParts(query.text),
@@ -442,7 +451,10 @@ function ChoiceSelect<T extends string>({
 const quickClass =
   "h-6 gap-1 rounded-[5px] border border-dashed border-border bg-background px-2 font-mono text-[11px]/[14px] text-muted-foreground hover:bg-accent hover:text-foreground [&_svg]:size-3";
 
-/** `+ in:`, `+ from:`, `+ has:file`, `+ has:link`: each adds its filter, or picks its name. */
+/**
+ * `+ in:`, `+ from:`, `+ has:file`, `+ has:link` (the last two only on a
+ * tab that takes them): each adds its filter, or picks its name.
+ */
 function QuickFilters({
   query,
   channelNames,
@@ -452,6 +464,7 @@ function QuickFilters({
   onChange,
   onPickAuthor,
   onOpenChannels,
+  takesHas,
 }: {
   query: ParsedSearchQuery;
   channelNames: ReadonlyArray<NamedChannel>;
@@ -464,6 +477,8 @@ function QuickFilters({
   onPickAuthor: (person: SearchPersonName) => void;
   /** `+ in:` opened: the public channels load if they are not there yet. */
   onOpenChannels: () => void;
+  /** Whether the tab shown takes `has:file` and `has:link` (not Docs). */
+  takesHas: boolean;
 }) {
   const others = people
     .filter((person) => person.userId !== viewerId)
@@ -549,16 +564,20 @@ function QuickFilters({
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
-      <ToggleFilter
-        label="has:file"
-        on={query.hasFile}
-        onToggle={() => onChange({ ...query, hasFile: !query.hasFile })}
-      />
-      <ToggleFilter
-        label="has:link"
-        on={query.hasLink}
-        onToggle={() => onChange({ ...query, hasLink: !query.hasLink })}
-      />
+      {takesHas ? (
+        <>
+          <ToggleFilter
+            label="has:file"
+            on={query.hasFile}
+            onToggle={() => onChange({ ...query, hasFile: !query.hasFile })}
+          />
+          <ToggleFilter
+            label="has:link"
+            on={query.hasLink}
+            onToggle={() => onChange({ ...query, hasLink: !query.hasLink })}
+          />
+        </>
+      ) : null}
     </div>
   );
 }

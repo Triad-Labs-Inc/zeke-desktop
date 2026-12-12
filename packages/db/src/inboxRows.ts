@@ -1,3 +1,4 @@
+import type { DocCommentInboxReason } from "@zeke/shared/inboxFilters";
 import { Schema } from "effect";
 import type { MessageAuthorDetails, SlackAuthorDetails } from "./messageRowParts.ts";
 import {
@@ -61,8 +62,26 @@ export interface InboxReactionDetails extends ItemBase {
   readonly lastReactedAt: Date;
 }
 
+/** A doc comment that concerns the person, by its newest such comment or reply. */
+export interface InboxDocCommentDetails {
+  readonly kind: "doc_comment";
+  readonly itemKey: string;
+  readonly activityAt: Date;
+  readonly isUnread: boolean;
+  readonly docId: string;
+  readonly docTitle: string;
+  readonly commentId: string;
+  readonly reason: DocCommentInboxReason;
+  readonly author: MessageAuthorDetails;
+  readonly quote: string;
+  readonly excerpt: string;
+  readonly excerptCut: boolean;
+  readonly replyCount: number;
+}
+
 /** One item of the Inbox. */
-export type InboxItemDetails = InboxMentionDetails | InboxThreadDetails | InboxReactionDetails;
+export type InboxItemDetails =
+  InboxMentionDetails | InboxThreadDetails | InboxReactionDetails | InboxDocCommentDetails;
 
 /** The single row answered when the page is empty: the unread count alone. */
 interface CountRow {
@@ -73,7 +92,7 @@ interface CountRow {
 /** One item row of the statement. */
 interface ItemRow extends PlaceRow, MessageRow {
   readonly unread_count: string | number;
-  readonly kind: "mention" | "thread" | "reaction";
+  readonly kind: "mention" | "thread" | "reaction" | "doc_comment";
   readonly message_id: string;
   readonly is_unread: boolean;
   readonly last_seen_sequence: string | number;
@@ -102,6 +121,17 @@ interface ItemRow extends PlaceRow, MessageRow {
   readonly emojis: unknown;
   readonly reactors: unknown;
   readonly total_reactors: string | number | null;
+  /** A doc comment item's (`docCommentItemJoin`). */
+  readonly doc_id: string | null;
+  readonly doc_title: string | null;
+  readonly doc_quote: string | null;
+  readonly doc_reply_count: string | number | null;
+  readonly doc_author_id: string | null;
+  readonly doc_author_name: string | null;
+  readonly doc_author_image: string | null;
+  readonly doc_excerpt: string | null;
+  readonly doc_excerpt_cut: boolean | null;
+  readonly doc_reason: DocCommentInboxReason | null;
 }
 
 export type InboxRow = CountRow | ItemRow;
@@ -116,8 +146,32 @@ const decodeReactors = Schema.decodeUnknownSync(
   Schema.Array(Schema.Struct({ userId: Schema.String, name: Schema.String })),
 );
 
+/** A doc comment item's row as its item. */
+const toDocCommentItem = (row: ItemRow): InboxDocCommentDetails => ({
+  kind: "doc_comment",
+  itemKey: row.item_key,
+  activityAt: new Date(row.activity_at),
+  isUnread: row.is_unread,
+  docId: present(row.doc_id, "doc_id"),
+  docTitle: present(row.doc_title, "doc_title"),
+  commentId: row.message_id,
+  reason: present(row.doc_reason, "doc_reason"),
+  author: {
+    userId: present(row.doc_author_id, "doc_author_id"),
+    name: present(row.doc_author_name, "doc_author_name"),
+    image: row.doc_author_image,
+  },
+  quote: present(row.doc_quote, "doc_quote"),
+  excerpt: present(row.doc_excerpt, "doc_excerpt"),
+  excerptCut: present(row.doc_excerpt_cut, "doc_excerpt_cut"),
+  replyCount: Number(present(row.doc_reply_count, "doc_reply_count")),
+});
+
 /** A row of {@link isItemRow} as its item. */
 export const toInboxItem = (row: ItemRow): InboxItemDetails => {
+  if (row.kind === "doc_comment") {
+    return toDocCommentItem(row);
+  }
   const base: ItemBase = {
     itemKey: row.item_key,
     activityAt: new Date(row.activity_at),

@@ -110,6 +110,8 @@ function Leading({ hit }: { readonly hit: SearchHit }) {
       );
     case "SearchChannelHit":
       return <RowAvatar kind="channel" isPrivate={hit.visibility === "private"} people={[]} />;
+    case "SearchDocHit":
+      return <Avatar name={hit.ownerName} tintKey={hit.ownerId} size={32} shape="circle" />;
     default:
       return <Avatar name={hit.name} tintKey={hit.userId} size={32} shape="circle" />;
   }

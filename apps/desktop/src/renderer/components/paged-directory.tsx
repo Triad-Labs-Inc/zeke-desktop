@@ -1,3 +1,4 @@
+import { FileTextIcon } from "lucide-react";
 import { type ReactNode, useId } from "react";
 import { formatDay } from "../lib/days.ts";
 import type { ThreadPlace } from "../lib/followedThreads.ts";
@@ -183,7 +184,7 @@ export function DirectoryCardTop({
   now,
   tag = null,
 }: {
-  place: ThreadPlace;
+  place: CardPlace;
   unread: boolean;
   timestamp: string;
   now: number;
@@ -219,8 +220,23 @@ export function DirectoryCardTop({
   );
 }
 
-/** Where a card's item is: a channel's mark and name (and "private"), or a conversation's title. */
-export function PlaceLabel({ place }: { place: ThreadPlace }) {
+/** Where a card's item is: a channel or conversation, or a doc (an Inbox doc comment). */
+export type CardPlace = ThreadPlace | { readonly kind: "doc"; readonly title: string };
+
+/**
+ * Where a card's item is: a channel's mark and name (and "private"), a
+ * conversation's title, or a doc's icon and title.
+ */
+export function PlaceLabel({ place }: { place: CardPlace }) {
+  if (place.kind === "doc") {
+    return (
+      <span className="flex min-w-0 flex-1 items-center gap-1">
+        <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={1.9} />
+        <span className="sr-only">Doc </span>
+        <span className="truncate font-medium">{place.title}</span>
+      </span>
+    );
+  }
   return place.kind === "channel" ? (
     <span className="flex min-w-0 flex-1 items-center gap-1">
       <ChannelMark visibility={place.visibility} />

@@ -188,13 +188,20 @@ export default function Inbox() {
         }
         renderItem={({ item }) => {
           const row = inboxRowOf(item, { viewerId, now, nameOf });
+          const path = inboxItemPath(item);
           return (
             <Pressable
-              accessibilityRole="button"
+              // A row this app cannot open (a doc comment) is no button:
+              // a tap neither opens it nor marks it read.
+              accessibilityRole={path === null ? "text" : "button"}
               accessibilityLabel={row.accessibilityLabel}
+              disabled={path === null}
               onPress={() => {
+                if (path === null) {
+                  return;
+                }
                 void actions.markRead(item);
-                router.push(inboxItemPath(item));
+                router.push(path);
               }}
               style={({ pressed }) => ({
                 paddingHorizontal: spacing.lg,
@@ -227,6 +234,11 @@ export default function Inbox() {
               {row.detail === null || row.detail === "" ? null : (
                 <AppText variant="footnote" color="secondary" numberOfLines={1}>
                   {row.detail}
+                </AppText>
+              )}
+              {row.hint === null ? null : (
+                <AppText variant="caption" color="secondary">
+                  {row.hint}
                 </AppText>
               )}
             </Pressable>

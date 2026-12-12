@@ -108,6 +108,16 @@ describe("the Inbox", () => {
     );
     assert.strictEqual(workspaceInboxReadPath(workspaceId), `${base}/read`);
     assert.strictEqual(workspaceInboxMarkAllReadPath(workspaceId), `${base}/mark-all-read`);
+    // Doc comment items only for a build that asks: older builds refuse a page with one.
+    assert.strictEqual(
+      workspaceInboxPath(workspaceId, { filter: "mentions", includeDocs: true }),
+      `${base}?filter=mentions&includeDocs=1`,
+    );
+    assert.strictEqual(workspaceInboxPath(workspaceId, { includeDocs: false }), base);
+    assert.strictEqual(
+      workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true }),
+      `${base}/mark-all-read?includeDocs=1`,
+    );
   });
 
   it("names its filters and keys", () => {

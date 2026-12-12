@@ -346,6 +346,8 @@ const reloadingTags = [
   "ChannelUnread",
   "ChannelsChanged",
   "MembersChanged",
+  // A doc deleted, unshared, or their role on it now `view`: its comment items go.
+  "DocsChanged",
 ] as const;
 
 /** Whether `mentions` may name `userId` (by name, `@channel` or `@here`). */
@@ -353,9 +355,13 @@ const mayMention = (mentions: LiveMentionNotice | undefined, userId: string) =>
   mentions !== undefined &&
   (mentions.userIds.includes(userId) || mentions.channel || mentions.here);
 
+/** Whether a doc comment item shown is on `docId`. */
+const showsDoc = (state: InboxState, docId: string) =>
+  state.items.some((item) => item["_tag"] === "InboxDocComment" && item.docId === docId);
+
 /** Whether an item shown is in `channelId`. */
 const showsChannel = (state: InboxState, channelId: string) =>
-  state.items.some((item) => item.channelId === channelId);
+  state.items.some((item) => item["_tag"] !== "InboxDocComment" && item.channelId === channelId);
 
 /**
  * Whether a live notice (or the catch-up after a connection opened) may
@@ -371,8 +377,8 @@ const showsChannel = (state: InboxState, channelId: string) =>
  * - what the person did on another computer: Inbox items marked read,
  *   a thread followed or unfollowed, a channel muted or unmuted, a channel
  *   marked unread; and a channel or thread read, while anything is unread;
- * - their channels or the workspace's members changing (what they may
- *   read).
+ * - their channels, docs, or the workspace's members changing (what they
+ *   may read), or the comments of a doc an item shown is on.
  */
 export const noticeChangesInbox = (state: InboxState, notice: LiveNotice | "caught-up") => {
   if (notice === "caught-up") {
@@ -397,6 +403,9 @@ export const noticeChangesInbox = (state: InboxState, notice: LiveNotice | "caug
   }
   if (Predicate.isTagged(notice, "MessageReacted")) {
     return notice.reactorUserId !== own;
+  }
+  if (Predicate.isTagged(notice, "DocCommentsChanged")) {
+    return showsDoc(state, notice.docId);
   }
   if (Predicate.isTagged(notice, "ChannelRead") || Predicate.isTagged(notice, "ThreadRead")) {
     return state.unreadCount > 0;

@@ -33,7 +33,9 @@ import { signedInMember } from "./signedInRequests.ts";
  * check, then the body. A viewer gets 403 `DocActionNotAllowed` on every
  * one: comments are for people with `comment` or `edit`. Each write tells
  * the workspace's room `DocCommentsChanged` for exactly the people with
- * `comment` or `edit` now, never a viewer.
+ * `comment` or `edit` now, never a viewer. A new comment or reply also
+ * tells `InboxChanged` to each person whose Inbox it reached
+ * (`inboxUserIds`), never its author or a viewer.
  */
 
 const encodeDocComment = HttpServerResponse.schemaJson(DocComment);
@@ -110,6 +112,22 @@ const tellDocCommentsChanged = (
     );
   });
 
+/**
+ * Tells each of `userIds` (the `inboxUserIds` of a new comment or reply:
+ * never a viewer, never its author) that their Inbox changed
+ * (`InboxChanged`), so their badge and open Inbox read it again.
+ * `Rooms.tell` runs in the background and never fails the write.
+ */
+const tellDocCommentInboxChanged = (workspaceId: string, userIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const rooms = yield* Rooms;
+    yield* Effect.forEach(
+      userIds,
+      (userId) => rooms.tell(workspaceId, { kind: "InboxChanged", userId }),
+      { discard: true },
+    );
+  });
+
 /** The bytes of one end of an anchor, or `undefined` when they are not base64 of an allowed size. */
 const anchorBytes = (base64: string): Uint8Array | undefined => {
   let binary: string;
@@ -179,6 +197,7 @@ const createComment = (rawWorkspaceId: string, rawDocId: string) =>
       });
     }
     yield* tellDocCommentsChanged(access.workspaceId, access.docId, created.notifyUserIds);
+    yield* tellDocCommentInboxChanged(access.workspaceId, created.inboxUserIds);
     return yield* encodeDocComment(toComment(created.comment), privateResponse);
   });
 
@@ -194,6 +213,7 @@ const replyToComment = (rawWorkspaceId: string, rawDocId: string, rawCommentId: 
       ...(body.mentionedUserIds === undefined ? {} : { mentionedUserIds: body.mentionedUserIds }),
     });
     yield* tellDocCommentsChanged(access.workspaceId, access.docId, replied.notifyUserIds);
+    yield* tellDocCommentInboxChanged(access.workspaceId, replied.inboxUserIds);
     return yield* encodeDocCommentReply(toReply(replied.reply), privateResponse);
   });
 

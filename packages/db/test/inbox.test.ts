@@ -98,6 +98,7 @@ const makeTeam = Effect.gen(function* () {
       listWorkspaceInbox(member, {
         filter: input.filter ?? "all",
         unreadsOnly: input.unreadsOnly ?? false,
+        includeDocs: true,
         limit: input.limit ?? 100,
         before: input.before,
       }),
@@ -433,6 +434,7 @@ describe("listWorkspaceInbox", () => {
           const after = yield* listWorkspaceInbox(member, {
             filter: "all",
             unreadsOnly: false,
+            includeDocs: true,
             limit: 10,
           });
           assert.deepStrictEqual(after.items, []);
@@ -735,6 +737,7 @@ describe("the Inbox's plan", () => {
           const statement = inboxStatement(member, {
             filter: "all",
             unreadsOnly: false,
+            includeDocs: false,
             limit: 30,
           });
           const plan = yield* inTransaction(drizzle, (tx) =>

@@ -183,6 +183,7 @@ export { postDocCard } from "./docCards.ts";
 export {
   createDocComment,
   DocCommentBodyNotValid,
+  type DocCommentCreated,
   DocCommentLimitReached,
   DocCommentNotFound,
   DocCommentQuoteNotValid,
@@ -748,6 +749,7 @@ export {
   countInboxUnread,
   type InboxCursor,
   inboxCursorItemKey,
+  type InboxDocCommentDetails,
   type InboxItemDetails,
   type InboxPageDetails,
   type InboxPlaceDetails,
@@ -758,6 +760,7 @@ export {
   isSearchCursorOf,
   type SearchChannelHitDetails,
   type SearchCursorDetails,
+  type SearchDocHitDetails,
   type SearchFileHitDetails,
   type SearchHitDetails,
   type SearchMessageHitDetails,
@@ -774,6 +777,7 @@ export {
   markAllInboxRead,
   markInboxItemRead,
 } from "./inboxReads.ts";
+export { markDocCommentInboxItemRead } from "./inboxDocComments.ts";
 export {
   listThreadReplies,
   ParentMessageNotFound,

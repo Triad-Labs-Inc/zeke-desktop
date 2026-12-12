@@ -25,6 +25,7 @@ import {
   searchPlanOf,
   sortLabels,
   tabNarrows,
+  tabTakesHas,
   withoutFilter,
 } from "@zeke/shared/searchResolution";
 
@@ -47,6 +48,8 @@ export {
   sameName,
   searchPlanOf,
   sortLabels,
+  tabNarrows,
+  tabTakesHas,
   withoutFilter,
 };
 
@@ -78,21 +81,25 @@ export type RecoveryAction =
   | { readonly kind: "messages"; readonly label: string };
 
 /**
- * The one-click ways out of no results: drop each filter (`Remove
- * in:#design filter`), the Files tab's type, or, off Messages, search
- * messages instead. Channels and People take no filters.
+ * The one-click ways out of no results: drop each filter the tab takes
+ * (`Remove in:#design filter`; Docs takes no `has:`), the Files tab's
+ * type, or, off Messages, search messages instead. Channels and People
+ * take no filters.
  */
 export function recoveryActionsOf(
   query: ParsedSearchQuery,
   controls: SearchControls,
 ): ReadonlyArray<RecoveryAction> {
   const narrows = tabNarrows(controls.tab);
+  const takesHas = tabTakesHas(controls.tab);
   const actions: Array<RecoveryAction> = narrows
-    ? filterTokensOf(query).map((token) => ({
-        kind: "remove",
-        filter: token.key,
-        label: `Remove ${token.label} filter`,
-      }))
+    ? filterTokensOf(query)
+        .filter((token) => takesHas || token.key === "in" || token.key === "from")
+        .map((token) => ({
+          kind: "remove",
+          filter: token.key,
+          label: `Remove ${token.label} filter`,
+        }))
     : [];
   if (controls.tab === "files" && controls.fileType !== "all") {
     actions.push({ kind: "reset-type", label: "Reset file type" });

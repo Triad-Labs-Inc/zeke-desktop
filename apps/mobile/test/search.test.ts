@@ -21,6 +21,7 @@ import {
   searchPeopleOf,
   searchPlanOf,
   searchRowOf,
+  searchTabOptions,
   textWithAuthor,
   textWithHasFilter,
   textWithOperatorStarted,
@@ -341,6 +342,18 @@ describe("search model: what a search asks", () => {
 });
 
 const targetAt = (status: MessageTarget["status"]) => ({ messageId: uuidOf(1, 1), status });
+
+describe("search model: tabs", () => {
+  it("offers every tab but Docs, which this app cannot open yet", () => {
+    expect(searchTabOptions.map((option) => option.value)).toEqual([
+      "messages",
+      "files",
+      "channels",
+      "people",
+    ]);
+    expect(searchTabOptions.some((option) => option.value === "docs")).toBe(false);
+  });
+});
 
 describe("search model: hits", () => {
   it("keys hits by kind and id, and appends a page without listing a hit twice", () => {

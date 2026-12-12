@@ -4592,7 +4592,7 @@ export const docBlocks = pgTable(
       table.position,
     ),
     // The words of a doc's text, over the same expression as
-    // `messages_search_idx`, for a doc search to come.
+    // `messages_search_idx`, for the Docs tab of search (`searchDocs.ts`).
     index("doc_blocks_search_idx").using("gin", searchVectorOf(table.text)),
     // The same list as `docBlockKinds` in `@zeke/shared/docRules`.
     check("doc_blocks_kind_check", sql`${table.kind} in ${valueList(docBlockKinds)}`),
@@ -4773,5 +4773,44 @@ export const docCommentReplies = pgTable(
       "doc_comment_replies_mentioned_user_ids_check",
       sql`cardinality(${table.mentionedUserIds}) <= ${sql.raw(String(docCommentMaxMentions))}`,
     ),
+  ],
+);
+
+/**
+ * The doc comment Inbox items a person marked read one by one
+ * (`inboxDocComments.ts`): the comment and its replies are read up to
+ * `read_at`, Postgres' time then, so a newer reply is unread again.
+ *
+ * The comment's foreign key cascades, so the rows go with the comment,
+ * its doc or its workspace; the person's `workspace_members` key cascades
+ * too, so they go when the person leaves the workspace, as
+ * `inbox_item_reads` rows go. Whether the person may still see the item
+ * is never read from here: the Inbox checks their role on the doc live.
+ */
+export const docCommentInboxReads = pgTable(
+  "doc_comment_inbox_reads",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    docId: uuid("doc_id").notNull(),
+    commentId: uuid("comment_id").notNull(),
+    userId: text("user_id").notNull(),
+    readAt: timestamp("read_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    // The Inbox joins each comment to the reader's row by this key, and it
+    // serves the comment's foreign key when a comment row is deleted.
+    primaryKey({ columns: [table.commentId, table.userId] }),
+    foreignKey({
+      name: "doc_comment_inbox_reads_comment_fkey",
+      columns: [table.commentId, table.docId, table.workspaceId],
+      foreignColumns: [docComments.id, docComments.docId, docComments.workspaceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "doc_comment_inbox_reads_workspace_member_fkey",
+      columns: [table.workspaceId, table.userId],
+      foreignColumns: [workspaceMembers.workspaceId, workspaceMembers.userId],
+    }).onDelete("cascade"),
+    // The foreign key to `workspace_members` when a member row is deleted.
+    index("doc_comment_inbox_reads_workspace_member_idx").on(table.workspaceId, table.userId),
   ],
 );

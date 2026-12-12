@@ -4,8 +4,9 @@
  */
 
 /**
- * What the Inbox lists: everything, mentions of the person, replies in the
- * threads they follow, or reactions to their own messages.
+ * What the Inbox lists: everything, mentions of the person (in messages
+ * and in doc comments), replies in the threads they follow, or reactions
+ * to their own messages.
  */
 export const inboxFilterValues = ["all", "mentions", "threads", "reactions"] as const;
 
@@ -33,13 +34,28 @@ export const inboxMaxLimit = 100;
 export const inboxReactorsNamed = 5;
 
 /**
- * The kinds of item, as the first part of an item's key
- * (`<kind>:<message id>`): a key orders the items of one instant, and
- * names an item uniquely within the person's Inbox.
+ * The kinds of item, as the first part of an item's key (`<kind>:<id>`,
+ * the id a message's, or a doc comment's for `doc_comment`): a key orders
+ * the items of one instant, and names an item uniquely within the
+ * person's Inbox.
  */
-export const inboxItemKinds = ["mention", "thread", "reaction"] as const;
+export const inboxItemKinds = ["mention", "thread", "reaction", "doc_comment"] as const;
 
 export type InboxItemKind = (typeof inboxItemKinds)[number];
 
-/** The key of the item of `kind` about message `messageId`. */
-export const inboxItemKeyOf = (kind: InboxItemKind, messageId: string) => `${kind}:${messageId}`;
+/** The kinds of item about a message, marked read by channel and message. */
+export const inboxMessageItemKinds = ["mention", "thread", "reaction"] as const;
+
+export type InboxMessageItemKind = (typeof inboxMessageItemKinds)[number];
+
+/** The key of the item of `kind` about message (or doc comment) `id`. */
+export const inboxItemKeyOf = (kind: InboxItemKind, id: string) => `${kind}:${id}`;
+
+/**
+ * Why a doc comment is in someone's Inbox, by its latest activity that
+ * concerns them: they were `@mentioned`, someone commented on their doc,
+ * or someone replied in a comment they own, wrote in, or are on the doc of.
+ */
+export const docCommentInboxReasons = ["mention", "comment", "reply"] as const;
+
+export type DocCommentInboxReason = (typeof docCommentInboxReasons)[number];

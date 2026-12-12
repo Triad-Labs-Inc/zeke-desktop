@@ -1363,6 +1363,23 @@ describe("inbox, notification settings and push device wire contracts", () => {
     totalReactorCount: 2,
     lastReactedAt: "2026-12-09T08:30:00.000Z",
   };
+  const docId = uuidOf(1, 8);
+  const commentId = uuidOf(2, 8);
+  const docComment = {
+    _tag: "InboxDocComment",
+    itemKey: `doc_comment:${commentId}`,
+    activityAt: "2026-12-09T08:00:00.000Z",
+    isUnread: true,
+    docId,
+    docTitle: "Board update",
+    commentId,
+    reason: "mention",
+    author: { _tag: "Person", userId: "bramUser02", name: "Bram", image: null },
+    quote: "Beta activation",
+    excerpt: "Is this the 7-day number?",
+    excerptCut: false,
+    replyCount: 1,
+  };
   const inboxPage = {
     _tag: "InboxPage",
     items: [mention, thread, reaction],
@@ -1402,11 +1419,16 @@ describe("inbox, notification settings and push device wire contracts", () => {
       { filter: "reactions", unreadsOnly: true },
       { filter: "threads", unreadsOnly: true, before },
       { unreadsOnly: false, before },
+      { includeDocs: true },
+      { filter: "mentions", unreadsOnly: true, includeDocs: true, before },
     ] as const) {
       expect(apiPaths.inbox(workspaceId, options)).toBe(workspaceInboxPath(workspaceId, options));
     }
     expect(apiPaths.inboxRead(workspaceId)).toBe(workspaceInboxReadPath(workspaceId));
     expect(apiPaths.inboxMarkAllRead(workspaceId)).toBe(workspaceInboxMarkAllReadPath(workspaceId));
+    expect(apiPaths.inboxMarkAllRead(workspaceId, { includeDocs: true })).toBe(
+      workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true }),
+    );
     expect(apiPaths.channelNotify(workspaceId, channelId)).toBe(
       channelNotifyPath(workspaceId, channelId),
     );
@@ -1438,6 +1460,7 @@ describe("inbox, notification settings and push device wire contracts", () => {
       messageId: parentMessageId,
       lastReplySequence: 7,
     });
+    await api.markInboxItemRead("t", workspaceId, { kind: "doc_comment", docId, commentId });
     await api.setChannelNotify("t", workspaceId, channelId, "nothing");
     await api.saveNotificationSettings("t", saveRequestOf(server, { pausedUntil: null }));
     for (const bundleId of mobileBundleIds) {
@@ -1445,6 +1468,7 @@ describe("inbox, notification settings and push device wire contracts", () => {
     }
     await api.unregisterPushDevice("t", device);
     const schemas = [
+      MarkInboxItemReadRequest,
       MarkInboxItemReadRequest,
       MarkInboxItemReadRequest,
       SetChannelNotifyRequest,
@@ -1460,13 +1484,41 @@ describe("inbox, notification settings and push device wire contracts", () => {
         accepted: true,
       });
     }
+    // This app shows doc comments, so the unread count answered counts them.
+    expect(bodies[0]).toEqual({ kind: "mention", channelId, messageId, includeDocs: true });
     expect(bodies[1]).toEqual({
       kind: "thread",
       channelId,
       messageId: parentMessageId,
       lastReplySequence: 7,
+      includeDocs: true,
     });
-    expect(bodies[3]).toMatchObject({ futureField: 1, pausedUntil: null });
+    expect(bodies[2]).toEqual({ kind: "doc_comment", docId, commentId });
+    expect(bodies[4]).toMatchObject({ futureField: 1, pausedUntil: null });
+  });
+
+  it("asks for doc comment items, and counts them when marking read", async () => {
+    const { fetch, requests } = fakeFetch((request) =>
+      request.method === "GET"
+        ? json(200, inboxPage)
+        : json(200, {
+            _tag: "InboxMarkedAllRead",
+            markedAllReadAt: "2026-12-09T10:00:00.000Z",
+            unreadCount: 0,
+          }),
+    );
+    const api = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch,
+      getRetries: 0,
+    });
+    await api.listInbox("t", workspaceId, { filter: "mentions" });
+    await api.markAllInboxRead("t", workspaceId);
+    expect(requests.map((request) => request.url)).toEqual([
+      `https://work.zeke.so${workspaceInboxPath(workspaceId, { filter: "mentions", includeDocs: true })}`,
+      `https://work.zeke.so${workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true })}`,
+    ]);
   });
 
   it("reads every answer the server writes, as the shared Schemas decode it, and again from the cache", () => {
@@ -1480,8 +1532,18 @@ describe("inbox, notification settings and push device wire contracts", () => {
         readInboxPage,
       ],
       [
+        SharedInboxPage,
+        { ...inboxPage, items: [docComment, { ...docComment, docTitle: "", reason: "reply" }] },
+        readInboxPage,
+      ],
+      [
         SharedInboxItemRead,
         { _tag: "InboxItemRead", kind: "thread", channelId, messageId, unreadCount: 0 },
+        readInboxItemRead,
+      ],
+      [
+        SharedInboxItemRead,
+        { _tag: "InboxItemRead", kind: "doc_comment", docId, commentId, unreadCount: 3 },
         readInboxItemRead,
       ],
       [
@@ -1539,6 +1601,19 @@ describe("inbox, notification settings and push device wire contracts", () => {
       parentSlackAuthor: { name: "Lin" },
     });
     expect(page?.items[1]).not.toHaveProperty("following");
+    expect(readInboxPage({ ...inboxPage, items: [docComment] })?.items[0]).toEqual({
+      ...docComment,
+      author: { _tag: "Person", userId: "bramUser02", name: "Bram", image: null },
+    });
+    expect(
+      readInboxItemRead({
+        _tag: "InboxItemRead",
+        kind: "doc_comment",
+        docId,
+        commentId,
+        unreadCount: 3,
+      }),
+    ).toEqual({ _tag: "InboxItemRead", kind: "doc_comment", docId, commentId, unreadCount: 3 });
   });
 
   it("refuses what the shared Schemas refuse", () => {
@@ -1579,6 +1654,28 @@ describe("inbox, notification settings and push device wire contracts", () => {
       [
         SharedInboxItemRead,
         { _tag: "InboxItemRead", kind: "file", channelId, messageId, unreadCount: 0 },
+        readInboxItemRead,
+      ],
+      [SharedInboxPage, { ...inboxPage, items: [{ ...docComment, docId: "d-1" }] }, readInboxPage],
+      [
+        SharedInboxPage,
+        { ...inboxPage, items: [{ ...docComment, reason: "resolve" }] },
+        readInboxPage,
+      ],
+      [SharedInboxPage, { ...inboxPage, items: [{ ...docComment, author: null }] }, readInboxPage],
+      [
+        SharedInboxPage,
+        { ...inboxPage, items: [{ ...docComment, replyCount: -1 }] },
+        readInboxPage,
+      ],
+      [
+        SharedInboxItemRead,
+        { _tag: "InboxItemRead", kind: "doc_comment", docId, commentId: "c-1", unreadCount: 0 },
+        readInboxItemRead,
+      ],
+      [
+        SharedInboxItemRead,
+        { _tag: "InboxItemRead", kind: "doc_comment", channelId, messageId, unreadCount: 0 },
         readInboxItemRead,
       ],
       [
@@ -1748,6 +1845,22 @@ describe("workspace search wire contracts", () => {
     role: "guest",
     isSelf: true,
   };
+  const docHit = {
+    _tag: "SearchDocHit",
+    docId: uuidOf(3, 8),
+    title: "Board update",
+    ownerId: "graceUser03",
+    ownerName: "Grace",
+    isOwner: false,
+    isShared: true,
+    role: "comment",
+    sharedChannelNames: ["design", "general"],
+    excerpt: "We will deploy in March",
+    excerptCutBefore: false,
+    excerptCut: true,
+    editedAt: "2026-12-09T10:00:00.000Z",
+    updatedAt: "2026-12-09T10:00:00.123Z",
+  };
   const results = (hits: ReadonlyArray<unknown>, change: Record<string, unknown> = {}) => ({
     _tag: "SearchResults",
     tab: "messages",
@@ -1859,6 +1972,9 @@ describe("workspace search wire contracts", () => {
         nextCursor: { key: "general", id: channelId, rank: null },
       }),
       results([personHit], { tab: "people", nextCursor: null }),
+      results([docHit, { ...docHit, title: "", role: "edit", sharedChannelNames: [] }], {
+        tab: "docs",
+      }),
       // The union is per hit, not per tab, as the Schema reads it.
       results([messageHit, fileHit, channelHit, personHit]),
       // Fields of a newer server are ignored.
@@ -1892,6 +2008,7 @@ describe("workspace search wire contracts", () => {
       slackPeople: [{ id: "U123", external: true }],
     });
     expect(page?.hits[0]).not.toHaveProperty("futureField");
+    expect(readSearchResults(results([docHit], { tab: "docs" }))?.hits).toEqual([docHit]);
     expect(readSearchResults(results([fileHit, imageHit]))?.hits).toMatchObject([
       { kind: null, media: "pdf", fileType: "pdf", size: 2048 },
       { kind: "png", media: null, fileType: "image", size: 1 },
@@ -1923,6 +2040,11 @@ describe("workspace search wire contracts", () => {
       results([{ ...personHit, role: "boss" }]),
       results([{ ...personHit, isSelf: null }]),
       results([{ ...personHit, _tag: "SearchSomethingNew" }]),
+      results([{ ...docHit, docId: "d-1" }], { tab: "docs" }),
+      results([{ ...docHit, role: "owner" }], { tab: "docs" }),
+      results([{ ...docHit, sharedChannelNames: [1] }], { tab: "docs" }),
+      results([{ ...docHit, editedAt: "yesterday" }], { tab: "docs" }),
+      results([{ ...docHit, excerptCutBefore: null }], { tab: "docs" }),
       results([messageHit], { tab: "everything" }),
       results([messageHit], { nextCursor: { key: "k", id: "i", rank: 1 } }),
       results([messageHit], { nextCursor: { key: "k" } }),
