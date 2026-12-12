@@ -177,7 +177,8 @@ const base64Pattern = /^[A-Za-z0-9+/]+={0,2}$/;
 const isName = (value: unknown): value is string =>
   typeof value === "string" && value.length <= docMaxPresenceNameLength;
 
-const isId = (value: unknown): value is string =>
+/** Whether `value` is a user or connection id a presence frame may carry: short, never empty. */
+export const isDocPresenceId = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= docMaxPresenceIdLength;
 
 /** Whether `value` is a cursor position a frame may carry: short base64, or `null`. */
@@ -361,13 +362,17 @@ export const decodeDocSyncFrame = (bytes: Uint8Array): DocSyncFrame | null => {
         people.length > docMaxPresencePeople ||
         !Array.isArray(cursorConnections) ||
         cursorConnections.length > docMaxCursorConnections ||
-        !(cursorConnections as ReadonlyArray<unknown>).every(isId)
+        !(cursorConnections as ReadonlyArray<unknown>).every(isDocPresenceId)
       ) {
         return null;
       }
       const read: Array<DocPresencePerson> = [];
       for (const person of people as ReadonlyArray<unknown>) {
-        if (!isJsonObject(person) || !isId(person["userId"]) || !isName(person["name"])) {
+        if (
+          !isJsonObject(person) ||
+          !isDocPresenceId(person["userId"]) ||
+          !isName(person["name"])
+        ) {
           return null;
         }
         read.push({ userId: person["userId"], name: person["name"] });
@@ -393,8 +398,8 @@ export const decodeDocSyncFrame = (bytes: Uint8Array): DocSyncFrame | null => {
       const json = readJsonObject(body);
       if (
         json === null ||
-        !isId(json["connectionId"]) ||
-        !isId(json["userId"]) ||
+        !isDocPresenceId(json["connectionId"]) ||
+        !isDocPresenceId(json["userId"]) ||
         !isName(json["name"]) ||
         !isDocCursorPosition(json["anchor"]) ||
         !isDocCursorPosition(json["head"])

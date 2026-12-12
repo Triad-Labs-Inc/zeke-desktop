@@ -95,6 +95,12 @@ export type DocEditorProps = {
    * they may only view.
    */
   readonly onLocalCursorChange?: (cursor: LocalCursor | null) => void;
+  /**
+   * Whether the others' name flags flip to whichever side of their caret
+   * stays inside the body (default `false`). The iPhone turns it on: its
+   * narrow page clips a flag at the end of a line.
+   */
+  readonly fitCursorFlags?: boolean;
 };
 
 export const defaultDocPlaceholder = "Start writing, or type / for blocks…";
@@ -134,6 +140,7 @@ export function DocEditor({
   editorRef,
   remoteCursors,
   onLocalCursorChange,
+  fitCursorFlags = false,
   openCommentIds = noOpenComments,
   activeCommentId = null,
   draftCommentRange = null,
@@ -182,6 +189,7 @@ export function DocEditor({
         store: remoteCursors ?? null,
         sharesCursor: () => cursorMode.get() !== "view",
         onLocalCursorChange: cursorCallback.get,
+        fitFlags: fitCursorFlags,
       }),
       CommentHighlights.configure({ read: comments.get, onSelectComment: selectComment.get }),
     ],
@@ -190,6 +198,7 @@ export function DocEditor({
       keyRouter,
       placeholderText,
       remoteCursors,
+      fitCursorFlags,
       cursorMode,
       cursorCallback,
       comments,

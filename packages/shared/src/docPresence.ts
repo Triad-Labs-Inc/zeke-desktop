@@ -48,3 +48,42 @@ export const docPresenceColorOf = (userId: string): DocPresenceColor => {
 
 /** The name a face and a flag show: the person's name, or a calm fallback. */
 export const docPresenceName = (name: string): string => name.trim() || "Someone";
+
+/** The first character of a name, as a face shows it. */
+export const docPresenceInitial = (name: string): string =>
+  Array.from(name)[0]?.toLocaleUpperCase() ?? "?";
+
+/**
+ * "Priya is here", "Priya and Jonah are here", "Priya, Jonah and Alex are
+ * here", "Priya, Jonah and 3 others are here"; `null` for nobody.
+ */
+export const docPresenceLabel = (names: ReadonlyArray<string>): string | null => {
+  const [first, second, third] = names;
+  if (first === undefined) {
+    return null;
+  }
+  if (second === undefined) {
+    return `${first} is here`;
+  }
+  if (third === undefined) {
+    return `${first} and ${second} are here`;
+  }
+  if (names.length === 3) {
+    return `${first}, ${second} and ${third} are here`;
+  }
+  return `${first}, ${second} and ${names.length - 2} others are here`;
+};
+
+/** A person in a doc, as the room lists them (`DocPresencePerson`), without importing it. */
+interface DocPresencePersonLike {
+  readonly userId: string;
+  readonly name: string;
+}
+
+/** Whether two lists name the same people, in the same order, with the same names. */
+export const sameDocPresencePeople = (
+  a: ReadonlyArray<DocPresencePersonLike>,
+  b: ReadonlyArray<DocPresencePersonLike>,
+): boolean =>
+  a.length === b.length &&
+  a.every((person, index) => person.userId === b[index]?.userId && person.name === b[index]?.name);

@@ -1,4 +1,6 @@
-import type { DocSessionState } from "@zeke/doc-sync";
+import type { DocPresenceNow, DocSessionState } from "@zeke/doc-sync";
+import { sameDocPresencePeople } from "@zeke/shared/docPresence";
+import type { DocPresencePerson, DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
 import {
   base64ToBytes,
   bytesToBase64,
@@ -16,6 +18,13 @@ import {
   type LinkPrompt,
   linkPromptFor,
 } from "../lib/docFormattingModel.ts";
+import {
+  noCursors,
+  othersInDoc,
+  prunedCursors,
+  type RemoteCursors,
+  withCursor,
+} from "../lib/docPresenceModel.ts";
 import {
   type DocStatusPill,
   docEditorConfig,
@@ -38,6 +47,11 @@ import type { DocSync } from "./docSyncController.ts";
  * the other way through the outbox, which holds them until the page says
  * `ready`. When iOS ends the page's process, the screen loads a new page
  * (`pageKey`) and the page gets the doc's whole copy again on its `ready`.
+ *
+ * Presence, as the desktop's `useDocSession.ts` keeps it: who else is
+ * here goes to the header's faces, and their cursors to the page, only
+ * while the doc is live; both clear whenever it is not (Paper M20). The
+ * page's own cursor goes to the sync, which sends it to the room.
  */
 
 export const docProblemCopy = {
@@ -46,12 +60,16 @@ export const docProblemCopy = {
 } as const;
 
 /** What the link uses of an open doc. */
-export type LinkedDocSync = Pick<DocSync, "applyLocalUpdate" | "currentCopy" | "close">;
+export type LinkedDocSync = Pick<
+  DocSync,
+  "applyLocalUpdate" | "currentCopy" | "sendCursor" | "close"
+>;
 
 /** What the link uses of the session's doc services. */
 export interface DocEditorLinkDocs {
   readonly openDoc: (request: OpenDocOptions) => Promise<LinkedDocSync | null>;
   readonly listedDoc: DocServices["listedDoc"];
+  readonly viewerId: DocServices["viewerId"];
   readonly docDetails: DocServices["docDetails"];
   readonly renameDoc: DocServices["renameDoc"];
   readonly onDocsChanged: DocServices["onDocsChanged"];
@@ -97,7 +115,14 @@ export interface DocEditorLinkView {
   readonly linkPrompt: LinkPrompt | null;
   /** The page's `key`: a new one loads a new page, after iOS ended the last one's process. */
   readonly pageKey: number;
+  /**
+   * Who else is in the doc now, in the room's order (Paper M2, M3); the
+   * same list until it changes, and nobody while the doc is not live.
+   */
+  readonly others: ReadonlyArray<DocPresencePerson>;
 }
+
+const noPeople: ReadonlyArray<DocPresencePerson> = [];
 
 const sameConfig = (left: EditorConfig, right: EditorConfig) =>
   left.mode === right.mode &&
@@ -145,6 +170,12 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   let detailsShown = 0;
   /** The config the page was last given. */
   let sentConfig: EditorConfig | null = null;
+  /** Everyone else in the doc, while it is live. */
+  let others: ReadonlyArray<DocPresencePerson> = noPeople;
+  /** Their cursors, while it is live: what the page draws. */
+  let cursors: RemoteCursors = noCursors;
+  /** Whether the page's own cursor went to the sync, and was not cleared since. */
+  let sharingCursor = false;
 
   /** Sends a button of the formatting bar to the page, while the person may edit. */
   const command = (next: FormatCommand) => {
@@ -156,6 +187,42 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   const configNow = () => {
     const config = docEditorConfig({ state, doc, meta: docMetaOf(doc, now), theme });
     return requestedTitle === undefined ? config : { ...config, title: requestedTitle };
+  };
+
+  const live = () => state?.status === "live";
+
+  /** Gives the page the others' cursors now. */
+  const sendCursors = () => {
+    outbox.send({ type: "cursors", cursors: [...cursors.values()] });
+  };
+
+  const setCursors = (next: RemoteCursors) => {
+    if (next === cursors) return;
+    cursors = next;
+    sendCursors();
+  };
+
+  /** Who else is here: the header renders only when the list changes. */
+  const setOthers = (people: ReadonlyArray<DocPresencePerson>) => {
+    // The person's own face never shows; signed out, nobody's does.
+    const viewer = docs.viewerId();
+    const next = viewer === null ? noPeople : othersInDoc(people, viewer);
+    if (sameDocPresencePeople(others, next)) return false;
+    others = next;
+    return true;
+  };
+
+  /** The doc is not live: no faces, no cursors, so none outlives the connection. */
+  const forgetPresence = () => {
+    setCursors(noCursors);
+    setOthers(noPeople);
+  };
+
+  /** The page's cursor leaves the doc, for the others. */
+  const clearOwnCursor = () => {
+    if (!sharingCursor) return;
+    sharingCursor = false;
+    sync?.sendCursor(null, null);
   };
 
   const viewNow = (): DocEditorLinkView => {
@@ -174,6 +241,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       commentNotice: commentEnabled ? commentNotice : null,
       linkPrompt: config.mode === "edit" ? linkPrompt : null,
       pageKey,
+      others: live() ? others : noPeople,
     };
   };
 
@@ -186,6 +254,13 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     if (sentConfig === null || !sameConfig(sentConfig, view.config)) {
       sentConfig = view.config;
       outbox.send({ type: "config", config: view.config });
+    }
+    if (view.config.mode === "view") {
+      // A viewer has no caret to show: the one they had leaves (the page clears its own too).
+      clearOwnCursor();
+    }
+    if (!live()) {
+      forgetPresence();
     }
     if (!view.commentEnabled && (pendingComment !== null || commentNotice !== null)) {
       // Comments are no longer allowed: the draft is cancelled, never revived if they come back.
@@ -343,9 +418,16 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
               state = docState;
               changed();
             },
-            // Faces and others' cursors come with presence on the phone.
-            presence: () => undefined,
-            cursor: () => undefined,
+            presence: (here: DocPresenceNow) => {
+              if (leaving.signal.aborted || !live()) return;
+              // A cursor the room forgot (it hibernated) is dropped here, not by a frame.
+              setCursors(prunedCursors(cursors, here.cursorConnections));
+              if (setOthers(here.people)) changed();
+            },
+            cursor: (cursor: DocRemoteCursor) => {
+              if (leaving.signal.aborted || !live()) return;
+              setCursors(withCursor(cursors, cursor));
+            },
           },
         })
         .then(
@@ -380,6 +462,8 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
         leaving.abort();
         stopDocsChanged();
         sync = null;
+        sharingCursor = false;
+        // Closing ends the doc's connection: the room drops this phone's cursor with it.
         void opened?.close();
       };
     },
@@ -443,6 +527,18 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
           problem = docProblemCopy.page;
           changed();
           return;
+        case "cursor": {
+          if (sync === null) return;
+          if (message.anchor === null || message.head === null) {
+            clearOwnCursor();
+            return;
+          }
+          // As the desktop's editor: a viewer shares no caret.
+          if (view.config.mode === "view") return;
+          sharingCursor = true;
+          sync.sendCursor(message.anchor, message.head);
+          return;
+        }
         default:
           return;
       }
@@ -455,6 +551,9 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
      */
     pageEnded: () => {
       outbox.reset();
+      // The page that had the caret is gone: its cursor leaves, and the new page draws the others'.
+      clearOwnCursor();
+      if (cursors.size > 0) sendCursors();
       needsCopy = true;
       editing = false;
       bodyFocused = false;

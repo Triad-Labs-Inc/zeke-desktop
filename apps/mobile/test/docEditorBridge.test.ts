@@ -19,6 +19,14 @@ import {
   type ToolbarState,
 } from "../src/lib/docEditorBridge.ts";
 import { initialToolbarState } from "../src/lib/docFormattingModel.ts";
+import { localCursorThrottleMs } from "@zeke/doc-editor";
+import { docPresenceColorOf } from "@zeke/shared/docPresence";
+import {
+  docMaxCursorConnections,
+  docMaxCursorPositionLength,
+  docMaxPresenceIdLength,
+  docMaxPresenceNameLength,
+} from "@zeke/shared/docSyncProtocol";
 
 const editConfig: EditorConfig = {
   mode: "edit",
@@ -236,6 +244,79 @@ describe("reading messages", () => {
   });
 });
 
+const priyaCursor = {
+  connectionId: "conn-priya",
+  userId: "priyaUser02",
+  name: "Priya",
+  anchor: "AQID",
+  head: "BAUG",
+};
+
+/** A `cursors` message, as JSON, with whatever it is given. */
+const listOf = (...cursors: ReadonlyArray<unknown>) => JSON.stringify({ type: "cursors", cursors });
+
+/** A base64 Yjs relative position at `index` in the room's first paragraph. */
+const positionIn = (room: Y.Doc, index: number) => {
+  const paragraph = room.getXmlFragment("default").get(0);
+  const text = paragraph instanceof Y.XmlElement ? paragraph.get(0) : undefined;
+  if (!(text instanceof Y.XmlText)) throw new Error("No text in the room.");
+  return bytesToBase64(
+    Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, index)),
+  );
+};
+const cursorsOf = (cursors: ReadonlyArray<typeof priyaCursor>) =>
+  encodeMessage({ type: "cursors", cursors });
+/** Past the editor's ten-a-second pace for the person's own cursor. */
+const afterThrottle = () =>
+  new Promise<void>((resolve) => setTimeout(resolve, localCursorThrottleMs + 50));
+
+describe("presence messages", () => {
+  it("reads the others' cursors from the screen, refusing any that is malformed or unbounded", () => {
+    const messages: ReadonlyArray<NativeToEditorMessage> = [
+      { type: "cursors", cursors: [] },
+      { type: "cursors", cursors: [priyaCursor, { ...priyaCursor, connectionId: "conn-2" }] },
+    ];
+    for (const message of messages) {
+      expect(readNativeToEditor(encodeMessage(message))).toEqual(message);
+    }
+    for (const bad of [
+      '{"type":"cursors"}',
+      '{"type":"cursors","cursors":{}}',
+      listOf({ ...priyaCursor, anchor: null }),
+      listOf({ ...priyaCursor, head: "!!" }),
+      listOf({ ...priyaCursor, anchor: "A".repeat(docMaxCursorPositionLength + 1) }),
+      listOf({ ...priyaCursor, connectionId: "" }),
+      listOf({ ...priyaCursor, userId: "u".repeat(docMaxPresenceIdLength + 1) }),
+      listOf({ ...priyaCursor, name: "n".repeat(docMaxPresenceNameLength + 1) }),
+      listOf({ ...priyaCursor, name: 7 }),
+      listOf(priyaCursor, "Priya"),
+      listOf(...Array.from({ length: docMaxCursorConnections + 1 }, () => priyaCursor)),
+    ]) {
+      expect(readNativeToEditor(bad)).toBeUndefined();
+    }
+  });
+
+  it("reads the page's own cursor, both positions or neither", () => {
+    const messages: ReadonlyArray<EditorToNativeMessage> = [
+      { type: "cursor", anchor: "AQID", head: "BAUG" },
+      { type: "cursor", anchor: null, head: null },
+    ];
+    for (const message of messages) {
+      expect(readEditorToNative(encodeMessage(message))).toEqual(message);
+    }
+    for (const bad of [
+      '{"type":"cursor","anchor":"AQID"}',
+      '{"type":"cursor","anchor":"AQID","head":null}',
+      '{"type":"cursor","anchor":"!!","head":"AQID"}',
+      '{"type":"cursor","anchor":"","head":""}',
+      `{"type":"cursor","anchor":"${"A".repeat(docMaxCursorPositionLength + 4)}","head":"AQID"}`,
+      '{"type":"cursor","anchor":3,"head":4}',
+    ]) {
+      expect(readEditorToNative(bad)).toBeUndefined();
+    }
+  });
+});
+
 describe("the screen's outbox", () => {
   it("holds messages until ready, keeping only the latest snapshot and what follows it", () => {
     const posted: Array<string> = [];
@@ -256,6 +337,22 @@ describe("the screen's outbox", () => {
     expect(posted.map((text) => readNativeToEditor(text)?.type)).toEqual(["snapshot", "update"]);
     outbox.send({ type: "update", update: "CgsM" });
     expect(posted).toHaveLength(3);
+  });
+
+  it("keeps the latest cursors waiting, even past a snapshot, which they outlive", () => {
+    const posted: Array<string> = [];
+    const outbox = createEditorOutbox((text) => posted.push(text));
+    outbox.send({ type: "cursors", cursors: [priyaCursor] });
+    outbox.send({ type: "update", update: "AQID" });
+    outbox.send({ type: "cursors", cursors: [] });
+    outbox.send({ type: "snapshot", update: "AAA=", config: editConfig });
+    outbox.send({ type: "config", config: viewConfig });
+    expect(outbox.pending()).toEqual([
+      { type: "snapshot", update: "AAA=", config: viewConfig },
+      { type: "cursors", cursors: [] },
+    ]);
+    outbox.ready();
+    expect(posted.map((text) => readNativeToEditor(text)?.type)).toEqual(["snapshot", "cursors"]);
   });
 
   it("keeps only the latest config when no snapshot waits, and holds again after a reset", () => {
@@ -856,5 +953,79 @@ describe("the editor's page", () => {
       { type: "focus", focused: true, body: true },
       { type: "focus", focused: false, body: false },
     ]);
+  });
+
+  const ownCursors = () => posted.filter((message) => message.type === "cursor");
+
+  it("draws each other person's caret with their name, and their selection, in their colour", async () => {
+    const room = docWith("Kestrel Freight ships on Friday");
+    send(snapshotOf(room));
+    const jonah = {
+      connectionId: "conn-jonah",
+      userId: "jonahUser03",
+      name: "Jonah",
+      anchor: positionIn(room, 8),
+      head: positionIn(room, 15),
+    };
+    send(
+      cursorsOf([
+        { ...priyaCursor, anchor: positionIn(room, 3), head: positionIn(room, 3) },
+        jonah,
+      ]),
+    );
+    await settle();
+    const flags = [...bodyElement().querySelectorAll(".zeke-remote-caret__flag")];
+    expect(flags.map((flag) => flag.textContent)).toEqual(["Priya", "Jonah"]);
+    const selection = bodyElement().querySelector<HTMLElement>(".zeke-remote-selection");
+    expect(selection?.textContent).toBe("Freight");
+    expect(selection?.getAttribute("style")).toContain(
+      `--zeke-presence-strong: ${docPresenceColorOf("jonahUser03").strong}`,
+    );
+    // The text never changes under a caret.
+    expect(editor().state.doc.content.size).toBe(33);
+
+    // A new doc keeps the others' cursors; an empty list takes them away.
+    send(snapshotOf(room));
+    await settle();
+    expect(bodyElement().querySelectorAll(".zeke-remote-caret")).toHaveLength(2);
+    send(cursorsOf([]));
+    await settle();
+    expect(bodyElement().querySelectorAll(".zeke-remote-caret")).toHaveLength(0);
+    expect(bodyElement().querySelector(".zeke-remote-selection")).toBeNull();
+  });
+
+  it("tells the screen the editor's caret, then none once the body loses the focus", async () => {
+    const room = docWith("Kestrel Freight");
+    send(snapshotOf(room));
+    bodyElement().focus();
+    editor().commands.setTextSelection({ from: 1, to: 8 });
+    await afterThrottle();
+    const [shared] = ownCursors();
+    if (shared?.type !== "cursor" || shared.anchor === null || shared.head === null) {
+      throw new Error("No cursor was shared.");
+    }
+    expect(anchorIn(room, shared.anchor)).toEqual({ text: "Kestrel Freight", index: 0 });
+    expect(anchorIn(room, shared.head)).toEqual({ text: "Kestrel Freight", index: 7 });
+
+    bodyElement().blur();
+    await settle();
+    expect(ownCursors().at(-1)).toEqual({ type: "cursor", anchor: null, head: null });
+  });
+
+  it("shares no caret for a viewer, and clears an editor's when they become one", async () => {
+    const room = docWith("Kestrel Freight");
+    send(snapshotOf(room));
+    bodyElement().focus();
+    editor().commands.setTextSelection(4);
+    await afterThrottle();
+    expect(ownCursors()).toHaveLength(1);
+    send(encodeMessage({ type: "config", config: viewConfig }));
+    await afterThrottle();
+    expect(ownCursors().at(-1)).toEqual({ type: "cursor", anchor: null, head: null });
+
+    posted.length = 0;
+    editor().commands.setTextSelection(6);
+    await afterThrottle();
+    expect(ownCursors().filter((message) => message.anchor !== null)).toEqual([]);
   });
 });

@@ -86,6 +86,8 @@ const noCopy = () => Promise.reject(new Error("closed"));
 
 const fakeSync = () => {
   const applied: Array<Uint8Array> = [];
+  /** The page's cursors given to the sync, as `[anchor, head]`. */
+  const cursorsSent: Array<readonly [string | null, string | null]> = [];
   let copies = 0;
   let closes = 0;
   let copy: () => Promise<{ readonly update: Uint8Array; readonly state: DocSessionState }> =
@@ -98,6 +100,9 @@ const fakeSync = () => {
       copies += 1;
       return copy();
     },
+    sendCursor: (anchor, head) => {
+      cursorsSent.push([anchor, head]);
+    },
     close: () => {
       closes += 1;
       return Promise.resolve();
@@ -106,6 +111,7 @@ const fakeSync = () => {
   return {
     sync,
     applied,
+    cursorsSent,
     copies: () => copies,
     closes: () => closes,
     failCopies: () => {
@@ -113,6 +119,9 @@ const fakeSync = () => {
     },
   };
 };
+
+/** The signed-in person in these tests: the `accountId` of `liveState`. */
+const viewer = "ada";
 
 const setup = (options: { readonly listed?: Doc } = {}) => {
   const posted: Array<NativeToEditorMessage> = [];
@@ -131,6 +140,7 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
       return opening.promise;
     },
     listedDoc: () => Promise.resolve(options.listed),
+    viewerId: () => viewer,
     docDetails: () => {
       const answer = deferred<ActionResult<DocDetails>>();
       detailsAnswers.push(answer);
@@ -722,5 +732,146 @@ describe("the formatting bar and Comment", () => {
     // A refusal from the page that ended prompts for nothing.
     context.fromPage({ type: "linkRejected", message: "That link can’t be used." });
     expect(context.link.view().linkPrompt).toBeNull();
+  });
+});
+
+/** The cursors the page was given, latest last. */
+const cursorLists = (context: ReturnType<typeof setup>) =>
+  context.posted.flatMap((message) => (message.type === "cursors" ? [message.cursors] : []));
+
+describe("who else is in the doc, and their cursors", () => {
+  const priya = { userId: "priyaUser02", name: "Priya" };
+  const jonah = { userId: "jonahUser03", name: "Jonah" };
+  const ada = { userId: viewer, name: "Ada" };
+  const priyaCursor = {
+    connectionId: "conn-priya",
+    userId: priya.userId,
+    name: priya.name,
+    anchor: "AQID",
+    head: "BAUG",
+  };
+  const jonahCursor = {
+    connectionId: "conn-jonah",
+    userId: jonah.userId,
+    name: jonah.name,
+    anchor: "BwgJ",
+    head: "BwgJ",
+  };
+
+  it("shows everyone else in the room's order, never the person, and keeps the list until it changes", async () => {
+    const { context } = await openedAs("edit");
+    const listener = context.requests[0]!.listener;
+    expect(context.link.view().others).toEqual([]);
+
+    listener.presence({ people: [jonah, ada, priya], cursorConnections: [] });
+    const shown = context.link.view().others;
+    expect(shown).toEqual([jonah, priya]);
+
+    // The same people again render nothing new.
+    listener.presence({ people: [jonah, ada, priya], cursorConnections: [] });
+    expect(context.link.view().others).toBe(shown);
+
+    listener.presence({ people: [ada], cursorConnections: [] });
+    expect(context.link.view().others).toEqual([]);
+  });
+
+  it("hides every face and cursor while offline, and shows them again once live (M20)", async () => {
+    const { context } = await openedAs("edit");
+    const listener = context.requests[0]!.listener;
+    listener.presence({ people: [ada, priya], cursorConnections: [priyaCursor.connectionId] });
+    listener.cursor(priyaCursor);
+    expect(cursorLists(context).at(-1)).toEqual([priyaCursor]);
+
+    listener.state(liveState({ status: "offline" }));
+    expect(context.link.view()).toMatchObject({ pill: "offline", others: [] });
+    expect(cursorLists(context).at(-1)).toEqual([]);
+
+    // Nothing the room said before the connection dropped shows while offline.
+    listener.presence({ people: [ada, priya], cursorConnections: [priyaCursor.connectionId] });
+    listener.cursor(priyaCursor);
+    expect(context.link.view().others).toEqual([]);
+    expect(cursorLists(context).at(-1)).toEqual([]);
+
+    listener.state(liveState({ status: "connecting" }));
+    listener.state(liveState());
+    listener.presence({ people: [ada, priya], cursorConnections: [priyaCursor.connectionId] });
+    listener.cursor(priyaCursor);
+    expect(context.link.view().others).toEqual([priya]);
+    expect(cursorLists(context).at(-1)).toEqual([priyaCursor]);
+  });
+
+  it("gives the page each change to the others' cursors, and drops those the room forgot", async () => {
+    const { context } = await openedAs("edit");
+    const listener = context.requests[0]!.listener;
+    listener.cursor(priyaCursor);
+    listener.cursor(jonahCursor);
+    expect(cursorLists(context).at(-1)).toEqual([priyaCursor, jonahCursor]);
+
+    // The same cursor again gives the page nothing.
+    const before = context.posted.length;
+    listener.cursor(priyaCursor);
+    expect(context.posted).toHaveLength(before);
+
+    // Jonah's cursor left the doc.
+    listener.cursor({ ...jonahCursor, anchor: null, head: null });
+    expect(cursorLists(context).at(-1)).toEqual([priyaCursor]);
+
+    // The room woke without Priya's connection's cursor.
+    listener.presence({ people: [ada, priya], cursorConnections: [] });
+    expect(cursorLists(context).at(-1)).toEqual([]);
+  });
+
+  it("gives a page that loaded again the others' cursors with the doc", async () => {
+    const { context } = await openedAs("edit");
+    const listener = context.requests[0]!.listener;
+    listener.cursor(priyaCursor);
+    context.link.pageEnded();
+    const before = context.posted.length;
+    listener.cursor(jonahCursor);
+    expect(context.posted).toHaveLength(before);
+
+    context.fromPage({ type: "ready" });
+    await settle();
+    const after = context.posted.slice(before).map((message) => message.type);
+    expect(after).toEqual(["cursors", "snapshot"]);
+    expect(cursorLists(context).at(-1)).toEqual([priyaCursor, jonahCursor]);
+  });
+
+  it("gives the page's own cursor to the sync while the person may edit or comment", async () => {
+    const { context, sync } = await openedAs("comment");
+    context.fromPage({ type: "cursor", anchor: "AQID", head: "BAUG" });
+    context.link.receive('{"type":"cursor","anchor":"!!","head":"AQID"}');
+    context.link.receive('{"type":"cursor","anchor":"AQID","head":null}');
+    context.fromPage({ type: "cursor", anchor: null, head: null });
+    // Cleared once: a second blur sends nothing.
+    context.fromPage({ type: "cursor", anchor: null, head: null });
+    expect(sync.cursorsSent).toEqual([
+      ["AQID", "BAUG"],
+      [null, null],
+    ]);
+  });
+
+  it("clears the person's cursor when the page ends or they may only view, and never shares a viewer's", async () => {
+    const { context, sync } = await openedAs("edit");
+    const listener = context.requests[0]!.listener;
+    context.fromPage({ type: "cursor", anchor: "AQID", head: "AQID" });
+    context.link.pageEnded();
+    expect(sync.cursorsSent).toEqual([
+      ["AQID", "AQID"],
+      [null, null],
+    ]);
+
+    context.fromPage({ type: "ready" });
+    await settle();
+    context.fromPage({ type: "cursor", anchor: "BAUG", head: "BAUG" });
+    listener.state(liveState({ role: "view", canEdit: false }));
+    expect(context.link.view().config.mode).toBe("view");
+    context.fromPage({ type: "cursor", anchor: "BwgJ", head: "BwgJ" });
+    expect(sync.cursorsSent).toEqual([
+      ["AQID", "AQID"],
+      [null, null],
+      ["BAUG", "BAUG"],
+      [null, null],
+    ]);
   });
 });

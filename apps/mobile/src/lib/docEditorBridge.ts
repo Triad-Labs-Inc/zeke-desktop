@@ -17,6 +17,13 @@
  */
 
 import { docCommentAnchorMaxBytes, docCommentQuoteMaxLength } from "@zeke/shared/docRules";
+import {
+  type DocRemoteCursor,
+  docMaxCursorConnections,
+  docMaxPresenceNameLength,
+  isDocCursorPosition,
+  isDocPresenceId,
+} from "@zeke/shared/docSyncProtocol";
 import type { DocCommentAnchor } from "./wire.ts";
 
 /** What the body lets the person do: `DocEditor`'s mode. */
@@ -128,7 +135,12 @@ export type NativeToEditorMessage =
   /** Comment was tapped (iOS's selection menu or the bar): the page reads the selection. */
   | { readonly type: "requestComment" }
   /** Highlights the text a comment is being written about, or nothing. */
-  | { readonly type: "draftComment"; readonly range: DocRange | null };
+  | { readonly type: "draftComment"; readonly range: DocRange | null }
+  /**
+   * Everyone else's caret or selection to draw now, replacing the last
+   * list; empty while the doc is not live. Each has both positions.
+   */
+  | { readonly type: "cursors"; readonly cursors: ReadonlyArray<DocRemoteCursor> };
 
 /** Why the editor reports an error: never any of the doc's text. */
 export type EditorErrorReason = "snapshot" | "update" | "render";
@@ -152,6 +164,12 @@ export type EditorToNativeMessage =
   | { readonly type: "commentUnavailable"; readonly reason: CommentRefusal }
   /** The link typed cannot be used; `message` says why. */
   | { readonly type: "linkRejected"; readonly message: string }
+  /**
+   * The person's own caret or selection in the body, as base64 Yjs
+   * relative positions, at most ten a second; both `null` when the body
+   * lost the focus or they may only view.
+   */
+  | { readonly type: "cursor"; readonly anchor: string | null; readonly head: string | null }
   /** Something unexpected happened in the editor. */
   | { readonly type: "error"; readonly reason: EditorErrorReason };
 
@@ -369,6 +387,39 @@ const readCommentSelection = (value: unknown): CommentSelection | undefined => {
     : undefined;
 };
 
+/** A position a cursor in a list has: never `null` (a cursor without one is not drawn). */
+const isCursorPosition = (value: unknown): value is string =>
+  typeof value === "string" && isDocCursorPosition(value);
+
+const readRemoteCursor = (value: unknown): DocRemoteCursor | undefined => {
+  const field = fieldsOfValue(value);
+  const connectionId = field?.("connectionId");
+  const userId = field?.("userId");
+  const name = field?.("name");
+  const anchor = field?.("anchor");
+  const head = field?.("head");
+  return isDocPresenceId(connectionId) &&
+    isDocPresenceId(userId) &&
+    typeof name === "string" &&
+    name.length <= docMaxPresenceNameLength &&
+    isCursorPosition(anchor) &&
+    isCursorPosition(head)
+    ? { connectionId, userId, name, anchor, head }
+    : undefined;
+};
+
+/** The others' cursors, all well formed and no more than the room lists; else `undefined`. */
+const readRemoteCursors = (value: unknown): ReadonlyArray<DocRemoteCursor> | undefined => {
+  if (!Array.isArray(value) || value.length > docMaxCursorConnections) return undefined;
+  const cursors: Array<DocRemoteCursor> = [];
+  for (const each of value) {
+    const cursor = readRemoteCursor(each);
+    if (cursor === undefined) return undefined;
+    cursors.push(cursor);
+  }
+  return cursors;
+};
+
 const readConfig = (value: unknown): EditorConfig | undefined => {
   const field = fieldsOfValue(value);
   if (field === undefined) {
@@ -419,6 +470,10 @@ export const readNativeToEditor = (text: string): NativeToEditorMessage | undefi
       const value = field?.("range");
       const range = value === null ? null : readRange(value);
       return range === undefined ? undefined : { type: "draftComment", range };
+    }
+    case "cursors": {
+      const cursors = readRemoteCursors(field?.("cursors"));
+      return cursors === undefined ? undefined : { type: "cursors", cursors };
     }
     default:
       return undefined;
@@ -471,6 +526,14 @@ export const readEditorToNative = (text: string): EditorToNativeMessage | undefi
       const message = field("message");
       return isShortText(message) ? { type: "linkRejected", message } : undefined;
     }
+    case "cursor": {
+      const anchor = field("anchor");
+      const head = field("head");
+      if (anchor === null && head === null) return { type: "cursor", anchor, head };
+      return isCursorPosition(anchor) && isCursorPosition(head)
+        ? { type: "cursor", anchor, head }
+        : undefined;
+    }
     case "error": {
       const reason = field("reason");
       return isErrorReason(reason) ? { type: "error", reason } : undefined;
@@ -488,9 +551,11 @@ export const encodeMessage = (message: NativeToEditorMessage | EditorToNativeMes
 /**
  * Holds the screen's messages until the editor is `ready`, then sends
  * them in order; after that, sends each at once. A `snapshot` replaces
- * the whole doc, so one queued drops everything queued before it; a
- * `config` queued after a snapshot goes into it. When the WebView loads
- * again (its process ended), `reset` holds messages until it is ready.
+ * the whole doc, so one queued drops everything queued before it but the
+ * others' cursors, which outlive the doc's copy; a `config` queued after
+ * a snapshot goes into it; only the latest `cursors` waits. When the
+ * WebView loads again (its process ended), `reset` holds messages until
+ * it is ready.
  */
 export const createEditorOutbox = (post: (text: string) => void) => {
   let ready = false;
@@ -499,7 +564,10 @@ export const createEditorOutbox = (post: (text: string) => void) => {
   const enqueue = (message: NativeToEditorMessage) => {
     switch (message.type) {
       case "snapshot":
-        queued = [message];
+        queued = [message, ...queued.filter((each) => each.type === "cursors")];
+        return;
+      case "cursors":
+        queued = [...queued.filter((each) => each.type !== "cursors"), message];
         return;
       case "config": {
         const first = queued[0];

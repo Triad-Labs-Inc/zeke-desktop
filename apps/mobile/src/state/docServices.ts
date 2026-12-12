@@ -229,6 +229,9 @@ export const createDocServices = (options: DocServicesOptions) => {
   };
 
   return {
+    /** The signed-in person's user id, for leaving their own face out of a doc's; `null` signed out. */
+    viewerId: (): string | null => binding?.accountId ?? null,
+
     /** The workspace the person is in now, with its token; `null` signed out or between workspaces. */
     bind: (next: WorkspaceBinding | null) => {
       const moved = binding !== null && !samePlace(binding, next);

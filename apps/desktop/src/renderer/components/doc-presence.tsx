@@ -1,38 +1,17 @@
 import {
   docPresenceColorOf,
   docPresenceDarkTintPercent,
+  docPresenceInitial,
+  docPresenceLabel,
   docPresenceName,
+  sameDocPresencePeople,
 } from "@zeke/shared/docPresence";
 import type { CSSProperties } from "react";
 import type { DocPresencePerson } from "../../docsIpc.ts";
-import { type DocSessionStore, samePeople, useDocSessionValue } from "../lib/useDocSession.ts";
+import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.ts";
 
 /** Faces shown at most; the label still counts everyone. */
 export const maxPresenceFaces = 5;
-
-/**
- * "Priya is here", "Priya and Jonah are here", "Priya, Jonah and Alex are
- * here", "Priya, Jonah and 3 others are here"; `null` for nobody.
- */
-export function presenceLabelOf(names: ReadonlyArray<string>): string | null {
-  const [first, second, third] = names;
-  if (first === undefined) {
-    return null;
-  }
-  if (second === undefined) {
-    return `${first} is here`;
-  }
-  if (third === undefined) {
-    return `${first} and ${second} are here`;
-  }
-  if (names.length === 3) {
-    return `${first}, ${second} and ${third} are here`;
-  }
-  return `${first}, ${second} and ${names.length - 2} others are here`;
-}
-
-/** The first letter of a name, as a face shows it. */
-const initialOf = (name: string) => Array.from(name)[0]?.toLocaleUpperCase() ?? "?";
 
 /**
  * Who else is in the open doc, at the right of the page bar (boards C1
@@ -44,9 +23,9 @@ export function DocPresence({ store, userId }: { store: DocSessionStore; userId:
   const others = useDocSessionValue(
     store,
     (snapshot) => snapshot.people.filter((person) => person.userId !== userId),
-    samePeople,
+    sameDocPresencePeople,
   );
-  const label = presenceLabelOf(others.map((person) => docPresenceName(person.name)));
+  const label = docPresenceLabel(others.map((person) => docPresenceName(person.name)));
   if (label === null) {
     return null;
   }
@@ -76,7 +55,7 @@ function Face({ person }: { person: DocPresencePerson }) {
       style={style}
       className="flex size-6 items-center justify-center rounded-full border-2 border-(--presence-strong) bg-(--presence-tint) text-[10px]/3 font-semibold text-foreground dark:bg-(--presence-dark-tint)"
     >
-      {initialOf(name)}
+      {docPresenceInitial(name)}
     </li>
   );
 }

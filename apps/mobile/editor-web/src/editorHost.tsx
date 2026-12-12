@@ -2,11 +2,14 @@ import {
   activeBlockKind,
   commentableSelectionOf,
   commentRefusalOf,
+  createRemoteCursorStore,
   DocEditor,
   type DocEditorHandle,
   domSelectionRange,
   isSafeDocLinkUrl,
+  type LocalCursor,
   parseLinkInput,
+  type RemoteCursorStore,
   setBlockKind,
 } from "@zeke/doc-editor";
 import { docTitleMaxLength } from "@zeke/shared/docRules";
@@ -51,6 +54,10 @@ import { darkColors, lightColors } from "../../src/theme/tokens.ts";
  * with any made in the same task, so a keystroke never waits on the
  * bridge. The room's edits are applied with the `remote` origin and never
  * posted back.
+ *
+ * The others' carets and selections come as a whole list (`cursors`) into
+ * one store for the page's life, which the editor draws without rendering
+ * React, as on the desktop; the person's own goes back as `cursor`.
  */
 
 /** The origin of every change the screen sends: never posted back. */
@@ -391,11 +398,15 @@ function EditorPage({
   send,
   editorRef,
   reportToolbar,
+  remoteCursors,
+  reportCursor,
 }: {
   readonly shown: Shown;
   readonly send: (message: EditorToNativeMessage) => void;
   readonly editorRef: RefObject<DocEditorHandle | null>;
   readonly reportToolbar: (state: ToolbarState) => void;
+  readonly remoteCursors: RemoteCursorStore;
+  readonly reportCursor: (cursor: LocalCursor | null) => void;
 }) {
   const { ydoc, config, draftRange } = shown;
   return (
@@ -420,6 +431,9 @@ function EditorPage({
         editorRef={editorRef}
         draftCommentRange={draftRange}
         onOpenLink={(href) => send({ type: "openLink", href })}
+        remoteCursors={remoteCursors}
+        onLocalCursorChange={reportCursor}
+        fitCursorFlags
       />
       {config.mode === "edit" ? (
         // Keyed by the doc: a snapshot brings a new editor to watch.
@@ -454,6 +468,11 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
   let stopUpdates: () => void = nothing;
 
   const send = (message: EditorToNativeMessage) => post(encodeMessage(message));
+
+  const remoteCursors = createRemoteCursorStore();
+  /** The person's caret, from the editor (throttled there), or `null` when it has none. */
+  const reportCursor = (cursor: LocalCursor | null) =>
+    send({ type: "cursor", anchor: cursor?.anchor ?? null, head: cursor?.head ?? null });
 
   const reportError = (reason: EditorErrorReason) => send({ type: "error", reason });
 
@@ -608,6 +627,9 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
           show({ ...shown, draftRange: message.range });
         }
         return;
+      case "cursors":
+        remoteCursors.replace(message.cursors);
+        return;
     }
   };
 
@@ -620,7 +642,14 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
       () => shown,
     );
     return current === null ? null : (
-      <EditorPage shown={current} send={send} editorRef={editorRef} reportToolbar={reportToolbar} />
+      <EditorPage
+        shown={current}
+        send={send}
+        editorRef={editorRef}
+        reportToolbar={reportToolbar}
+        remoteCursors={remoteCursors}
+        reportCursor={reportCursor}
+      />
     );
   }
 

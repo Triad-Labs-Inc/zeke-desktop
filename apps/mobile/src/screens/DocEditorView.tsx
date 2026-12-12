@@ -16,10 +16,12 @@ import { BackButton } from "../ui/BackButton.tsx";
 import { Banner } from "../ui/Banner.tsx";
 import { Eye, MessageSquare, WifiOff } from "../ui/icons.ts";
 import { DocKeyboardBar } from "./DocKeyboardBar.tsx";
+import { DocPresenceFaces } from "./DocPresenceFaces.tsx";
 
 /**
- * A doc on the phone (Paper M2, M3, M10, M11, M20): a header with Back and
- * a quiet pill for what the person may do or that they are offline, and
+ * A doc on the phone (Paper M2, M3, M10, M11, M20): a header with Back, a
+ * quiet pill for what the person may do or that they are offline, and the
+ * faces of whoever else is in the doc (none while offline), and
  * the doc's editor in a WebView (`editor-web/`), inside the selection
  * menu's container (`modules/selection-menu`).
  *
@@ -119,6 +121,7 @@ export function DocEditorView({ docId }: { readonly docId: string }) {
     pendingComment,
     commentNotice,
     linkPrompt,
+    others,
   } = useSyncExternalStore(link.subscribe, link.view);
 
   // Each prompt the link asks for shows once (a refused address asks again, with why).
@@ -167,6 +170,7 @@ export function DocEditorView({ docId }: { readonly docId: string }) {
               <AppText
                 variant="footnote"
                 color={pill === "offline" ? "onSurface" : "secondary"}
+                numberOfLines={1}
                 style={pill === "offline" ? styles.pillStrong : styles.pillText}
               >
                 {docStatusLabels[pill]}
@@ -174,6 +178,7 @@ export function DocEditorView({ docId }: { readonly docId: string }) {
             </View>
           )}
         </View>
+        <DocPresenceFaces others={others} />
         {editing ? (
           <Pressable
             accessibilityRole="button"
@@ -275,8 +280,10 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   back: { width: 44, height: 44, justifyContent: "center", paddingLeft: 8 },
-  middle: { flex: 1, flexDirection: "row", alignItems: "center" },
+  // The pill gives way (its words end in "…") so the faces and Done always fit, at any text size.
+  middle: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center" },
   pill: {
+    flexShrink: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
@@ -284,8 +291,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     borderRadius: 999,
   },
-  pillText: { fontSize: 13, lineHeight: 16, fontWeight: "500" },
-  pillStrong: { fontSize: 13, lineHeight: 16, fontWeight: "600" },
-  done: { height: 44, justifyContent: "center", paddingHorizontal: 8 },
+  pillText: { flexShrink: 1, fontSize: 13, lineHeight: 16, fontWeight: "500" },
+  pillStrong: { flexShrink: 1, fontSize: 13, lineHeight: 16, fontWeight: "600" },
+  done: { flexShrink: 0, height: 44, justifyContent: "center", paddingHorizontal: 8 },
   doneText: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
 });

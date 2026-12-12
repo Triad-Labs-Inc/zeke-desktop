@@ -19,5 +19,6 @@ export { isSafeDocLinkUrl } from "@zeke/doc-format";
 export {
   createRemoteCursorStore,
   type LocalCursor,
+  localCursorThrottleMs,
   type RemoteCursorStore,
 } from "./remoteCursors.ts";

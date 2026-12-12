@@ -45,12 +45,17 @@ interface WritableRemoteCursorStore extends RemoteCursorStore {
   /** Forgets every cursor whose connection is not in `connectionIds`. */
   readonly prune: (connectionIds: ReadonlyArray<string>) => void;
   readonly clear: () => void;
+  /**
+   * Keeps exactly `cursors` (any without positions left out), for a caller
+   * given the whole list each time, as the iPhone's page is.
+   */
+  readonly replace: (cursors: ReadonlyArray<DocRemoteCursor>) => void;
 }
 
 export const createRemoteCursorStore = (): WritableRemoteCursorStore => {
   let cursors: ReadonlyMap<string, DocRemoteCursor> = new Map();
   const listeners = new Set<() => void>();
-  const replace = (next: ReadonlyMap<string, DocRemoteCursor>) => {
+  const publish = (next: ReadonlyMap<string, DocRemoteCursor>) => {
     cursors = next;
     for (const listener of listeners) {
       listener();
@@ -73,18 +78,29 @@ export const createRemoteCursorStore = (): WritableRemoteCursorStore => {
       } else {
         next.set(cursor.connectionId, cursor);
       }
-      replace(next);
+      publish(next);
     },
     prune: (connectionIds) => {
       const allowed = new Set(connectionIds);
       const next = new Map([...cursors].filter(([connectionId]) => allowed.has(connectionId)));
       if (next.size !== cursors.size) {
-        replace(next);
+        publish(next);
       }
     },
     clear: () => {
       if (cursors.size > 0) {
-        replace(new Map());
+        publish(new Map());
+      }
+    },
+    replace: (list) => {
+      const next = new Map<string, DocRemoteCursor>();
+      for (const cursor of list) {
+        if (cursor.anchor !== null && cursor.head !== null) {
+          next.set(cursor.connectionId, cursor);
+        }
+      }
+      if (next.size > 0 || cursors.size > 0) {
+        publish(next);
       }
     },
   };
@@ -178,6 +194,37 @@ const caretElement = (cursor: DocRemoteCursor, flagEnd: boolean) => {
   return caret;
 };
 
+/**
+ * Hangs each name flag in `dom` on whichever side of its caret it fits
+ * inside `dom`: its own side (`data-end`) when that fits, else the side
+ * with more room, as `data-side`. A phone's narrow page clips anything
+ * past its edge, so a flag at the end of a line would lose letters.
+ * The flag's own `max-width` and ellipsis cap a name too long for either.
+ */
+export const fitCursorFlags = (dom: HTMLElement) => {
+  const flags = dom.querySelectorAll<HTMLElement>(".zeke-remote-caret__flag");
+  if (flags.length === 0) {
+    return;
+  }
+  const bounds = dom.getBoundingClientRect();
+  for (const flag of flags) {
+    const caret = flag.parentElement;
+    if (caret === null) {
+      continue;
+    }
+    const at = caret.getBoundingClientRect();
+    const width = flag.getBoundingClientRect().width;
+    const roomRight = bounds.right - at.left;
+    const roomLeft = at.right - bounds.left;
+    const ownLeft = flag.dataset["end"] === "true";
+    const fitsOwn = width <= (ownLeft ? roomLeft : roomRight);
+    const side = (fitsOwn ? ownLeft : roomLeft > roomRight) ? "left" : "right";
+    if (flag.dataset["side"] !== side) {
+      flag.dataset["side"] = side;
+    }
+  }
+};
+
 const decorationsOf = (state: EditorState, cursors: ReadonlyMap<string, DocRemoteCursor>) => {
   const decorations: Array<Decoration> = [];
   for (const cursor of cursors.values()) {
@@ -227,6 +274,8 @@ export interface RemoteCursorsOptions {
   readonly sharesCursor: () => boolean;
   /** Reads the caller's callback at call time, so a new one needs no new editor. */
   readonly onLocalCursorChange: () => ((cursor: LocalCursor | null) => void) | undefined;
+  /** Whether each name flag is kept inside the body ({@link fitCursorFlags}). */
+  readonly fitFlags: boolean;
 }
 
 /** Sends the window's cursor, at most once per {@link localCursorThrottleMs}, and `null` on blur. */
@@ -315,10 +364,33 @@ const remoteCursorsPlugin = (options: RemoteCursorsOptions) => {
       const stop = options.store?.subscribe(() => {
         view.dispatch(view.state.tr.setMeta(remoteCursorsKey, true));
       });
+      // Measured once a frame at most, before it paints, so a keystroke
+      // never forces a layout of its own: when the doc or the cursors
+      // change, and when the page resizes (a phone turning) and lines wrap anew.
+      let frame: number | undefined;
+      const fit = options.fitFlags
+        ? () => {
+            frame ??= requestAnimationFrame(() => {
+              frame = undefined;
+              fitCursorFlags(view.dom);
+            });
+          }
+        : undefined;
+      if (fit !== undefined) {
+        fit();
+        window.addEventListener("resize", fit);
+      }
       let shares = options.sharesCursor();
       return {
         // A mode change dispatches too (`DocEditor`), so sharing stops at once.
         update: (next, previous) => {
+          if (
+            fit !== undefined &&
+            (next.state.doc !== previous.doc ||
+              remoteCursorsKey.getState(next.state) !== remoteCursorsKey.getState(previous))
+          ) {
+            fit();
+          }
           const sharesNow = options.sharesCursor();
           const moved = !next.state.selection.eq(previous.selection);
           if (sharesNow !== shares || (moved && next.hasFocus())) {
@@ -328,6 +400,12 @@ const remoteCursorsPlugin = (options: RemoteCursorsOptions) => {
         },
         destroy: () => {
           stop?.();
+          if (fit !== undefined) {
+            window.removeEventListener("resize", fit);
+          }
+          if (frame !== undefined) {
+            cancelAnimationFrame(frame);
+          }
           sender.destroy();
         },
       };
@@ -342,6 +420,7 @@ export const RemoteCursors = Extension.create<RemoteCursorsOptions>({
     store: null,
     sharesCursor: () => false,
     onLocalCursorChange: () => undefined,
+    fitFlags: false,
   }),
   addProseMirrorPlugins() {
     return [remoteCursorsPlugin(this.options)];

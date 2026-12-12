@@ -3,7 +3,7 @@ import { Profiler, type ProfilerOnRenderCallback } from "react";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createRemoteCursorStore, DocEditor, type LocalCursor } from "../src/index.ts";
-import { localCursorThrottleMs } from "../src/remoteCursors.ts";
+import { fitCursorFlags, localCursorThrottleMs } from "../src/remoteCursors.ts";
 import { paragraph, renderDocEditor, seededDoc, text } from "./helpers.tsx";
 
 /**
@@ -61,6 +61,92 @@ describe("the remote cursor store", () => {
     // Nothing to drop: no news.
     store.prune(["c-2"]);
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("replacing the remote cursors", () => {
+  const at = { anchor: "AQID", head: "AQID" };
+  const priya = { connectionId: "c-1", userId: "u-1", name: "Priya", ...at };
+  const jonah = { connectionId: "c-2", userId: "u-2", name: "Jonah", ...at };
+
+  it("keeps exactly the list given, leaving out any without positions", () => {
+    const store = createRemoteCursorStore();
+    store.set(priya);
+    const listener = vi.fn<() => void>();
+    store.subscribe(listener);
+    store.replace([jonah, { ...priya, connectionId: "c-3", anchor: null, head: null }]);
+    expect([...store.get().values()]).toEqual([jonah]);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells nobody when an empty list replaces an empty one", () => {
+    const store = createRemoteCursorStore();
+    const listener = vi.fn<() => void>();
+    store.subscribe(listener);
+    store.replace([]);
+    expect(listener).not.toHaveBeenCalled();
+    store.replace([priya]);
+    store.replace([]);
+    expect(store.get().size).toBe(0);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+});
+
+/** A 335px body (a 375pt phone less its margins) with one caret at `x`, its flag `width` wide. */
+const bodyWithCaret = (x: number, width: number, end: boolean) => {
+  const body = document.createElement("div");
+  const caret = document.createElement("span");
+  const flag = document.createElement("span");
+  flag.className = "zeke-remote-caret__flag";
+  flag.dataset["end"] = end ? "true" : "false";
+  caret.append(flag);
+  body.append(caret);
+  body.getBoundingClientRect = () => new DOMRect(20, 0, 335, 600);
+  caret.getBoundingClientRect = () => new DOMRect(x - 1, 100, 2, 24);
+  flag.getBoundingClientRect = () => new DOMRect(0, 0, width, 18);
+  return { body, flag };
+};
+
+describe("keeping name flags inside the body", () => {
+  it("hangs a flag on its own side while it fits there", () => {
+    const right = bodyWithCaret(60, 120, false);
+    fitCursorFlags(right.body);
+    expect(right.flag.dataset["side"]).toBe("right");
+    const left = bodyWithCaret(300, 120, true);
+    fitCursorFlags(left.body);
+    expect(left.flag.dataset["side"]).toBe("left");
+  });
+
+  it("flips a flag at the end of a line to the left of its caret, and one at the start to the right", () => {
+    const end = bodyWithCaret(340, 120, false);
+    fitCursorFlags(end.body);
+    expect(end.flag.dataset["side"]).toBe("left");
+    const start = bodyWithCaret(30, 120, true);
+    fitCursorFlags(start.body);
+    expect(start.flag.dataset["side"]).toBe("right");
+  });
+
+  it("is off by default, as on the desktop, and on when asked", async () => {
+    const { mine, theirs } = linkedDocs("Kestrel Freight");
+    const cursor = await priyasCursor(theirs, 8, 8);
+    const store = createRemoteCursorStore();
+    const desktop = renderDocEditor(mine, { mode: "view", remoteCursors: store });
+    act(() => store.set(remote(cursor)));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const flag = desktop.body().querySelector<HTMLElement>(".zeke-remote-caret__flag");
+    expect(flag?.dataset["side"]).toBeUndefined();
+    desktop.unmount();
+
+    const phone = renderDocEditor(mine, {
+      mode: "view",
+      remoteCursors: store,
+      fitCursorFlags: true,
+    });
+    await vi.waitFor(() =>
+      expect(
+        phone.body().querySelector<HTMLElement>(".zeke-remote-caret__flag")?.dataset["side"],
+      ).toBe("right"),
+    );
   });
 });
 
