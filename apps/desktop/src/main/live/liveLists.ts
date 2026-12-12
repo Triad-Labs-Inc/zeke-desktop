@@ -35,9 +35,9 @@ import { activeAccountIdOf } from "../workspaces/workspaceLists.ts";
  * - A connection that drops reconnects by itself after a pause that grows
  *   from one second, doubling up to thirty, each with up to half of it
  *   added or taken away at random, so a thousand apps that lost the server
- *   together do not come back together (`reconnectDelayMillis` in `sockets/connectionTimings.ts`). A
- *   connection that stayed up for `stableAfterMillis` starts the pauses
- *   again from the shortest.
+ *   together do not come back together (`reconnectDelayMillis` in
+ *   `@zeke/shared/reconnectTimings`). A connection that stayed up for
+ *   `stableAfterMillis` starts the pauses again from the shortest.
  * - Each close code has its own answer (`reactionToClose`); see the code
  *   list in `packages/shared/src/Live.ts`.
  * - A token the server refused (401, or the room's "session ended") is not

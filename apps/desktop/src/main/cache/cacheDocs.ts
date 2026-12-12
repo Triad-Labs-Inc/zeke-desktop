@@ -1,3 +1,4 @@
+import type { UnsentDocUpdate } from "@zeke/doc-sync";
 import { Doc, DocFolder } from "@zeke/shared";
 import { Schema } from "effect";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
@@ -31,12 +32,6 @@ import {
  * Values go in as bound parameters only; nothing here puts a value in an
  * error, so no doc's text can reach a log.
  */
-
-/** One unsent edit: its place in the file's order (`clientSeq` on the wire) and its Yjs bytes. */
-export interface UnsentDocUpdate {
-  readonly seq: number;
-  readonly update: Uint8Array;
-}
 
 /** A workspace's docs and the person's folders, as last listed. */
 export interface CachedDocList {

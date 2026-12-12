@@ -201,6 +201,40 @@
       }
     },
     {
+      // A doc's sync rules run in the desktop main process, and are kept
+      // ES2022 and free of Effect so the iPhone app (Hermes) can bundle them.
+      "files": ["packages/doc-sync/src/**"],
+      "rules": {
+        "unicorn/no-array-sort": "off",
+        "unicorn/no-array-reverse": "off",
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "effect",
+                "message": "@zeke/doc-sync stays free of Effect so the iPhone app can bundle it."
+              },
+              {
+                "name": "@zeke/shared",
+                "message": "@zeke/shared's entry brings Effect. Import the Effect-free module, such as @zeke/shared/docSyncProtocol."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["effect/*", "@effect/*"],
+                "message": "@zeke/doc-sync stays free of Effect so the iPhone app can bundle it."
+              },
+              {
+                "regex": "^@zeke/shared/[A-Z]",
+                "message": "PascalCase @zeke/shared modules pull in Effect. Import only Effect-free lowercase modules."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       // The doc editor mounts in the desktop window and, later, straight in
       // the iPhone WebView, so it brings no Effect and no third-party
       // component library: its menus are its own.

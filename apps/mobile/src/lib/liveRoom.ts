@@ -1,3 +1,9 @@
+import {
+  openWithinMillis,
+  pauseBeforeReconnect,
+  pongWithinMillis,
+  stableAfterMillis,
+} from "@zeke/shared/reconnectTimings";
 import type { ApiResult } from "./apiClient.ts";
 import { liveSocketUrl } from "./apiClient.ts";
 import {
@@ -99,22 +105,7 @@ export interface LiveRoomOptions {
   readonly onSessionEnded: () => void;
 }
 
-/** `openWithinMillis` in the desktop app: how long a socket may take to open. */
-export const openWithinMillis = 15_000;
-
-/** `pongWithinMillis`: how long after a `ping` something must arrive, within the heartbeat. */
-export const pongWithinMillis = 10_000;
-
-/** `stableAfterMillis`: a connection up this long starts the pauses again from the shortest. */
-export const stableAfterMillis = 30_000;
-
 const heartbeatMillis = liveHeartbeatSeconds * 1000;
-const reconnectBaseMillis = 1000;
-const reconnectMaxMillis = 30_000;
-
-/** `reconnectDelayMillis`: the pause after `attempt` failed tries in a row, with jitter. */
-export const reconnectDelayMillis = (attempt: number, random: number) =>
-  Math.round(Math.min(reconnectMaxMillis, reconnectBaseMillis * 2 ** attempt) * (0.5 + random));
 
 /** `checkDelayMillis`: the pause before the next check, 80% to 100% of the interval. */
 export const checkDelayMillis = (random: number) =>
@@ -300,10 +291,7 @@ export const createLiveRoom = (options: LiveRoomOptions) => {
       halt(reaction);
       return;
     }
-    const pause =
-      reaction === "reconnect-now" && attempt === 0
-        ? 0
-        : reconnectDelayMillis(attempt, services.random());
+    const pause = pauseBeforeReconnect(reaction === "reconnect-now", attempt, services.random());
     attempt += 1;
     // Catch up whenever a connection recovers, including after an offline launch.
     catchUpOnOpen = true;

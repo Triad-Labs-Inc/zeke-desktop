@@ -1,28 +1,20 @@
-import { assert, describe, it } from "@effect/vitest";
-import { docTitleMaxLength } from "@zeke/shared/docRules";
 import {
   decodeDocSyncFrame,
   type DocSyncFrame,
   docMaxFrameBytes,
-  docSyncCloseCodes,
   docSyncProtocolVersion,
   encodeDocSyncFrame,
 } from "@zeke/shared/docSyncProtocol";
+import { assert, describe, it } from "vitest";
 import * as Y from "yjs";
-import { docNotices } from "../src/main/docs/docNotices.ts";
-import { makeDocSession } from "../src/main/docs/docSession.ts";
-import {
-  copyTitleOf,
-  docMaxUpdateBytes,
-  docReactionToClose,
-  groupForFrames,
-} from "../src/main/docs/docSyncRules.ts";
+import { docSyncNotices, docSyncNoticesFor, type DocSyncNotices } from "../src/docNotices.ts";
+import { makeDocSession } from "../src/docSession.ts";
+import { docMaxUpdateBytes } from "../src/docSyncRules.ts";
 
 /**
- * The open doc's state machine (`docSession.ts`) and the rules beside it
- * (`docSyncRules.ts`), without Effect or I/O: what each frame of the room
- * leads to, how unsent edits are framed and acknowledged, and a rescued
- * copy's title.
+ * The open doc's state machine (`docSession.ts`), without Effect or I/O:
+ * what each frame of the room leads to, and how unsent edits are framed
+ * and acknowledged.
  */
 
 const hello = (
@@ -60,39 +52,6 @@ const session = (listedRole: "view" | "edit" | null = "edit") =>
     unsent: [],
     listed: listedRole === null ? undefined : { role: listedRole, formatVersion: 1 },
   });
-
-describe("docSyncRules", () => {
-  it("reads the room's close codes", () => {
-    assert.strictEqual(docReactionToClose(docSyncCloseCodes.accessEnded), "access-ended");
-    assert.strictEqual(docReactionToClose(docSyncCloseCodes.docDeleted), "deleted");
-    assert.strictEqual(docReactionToClose(docSyncCloseCodes.checkAgain), "check-again");
-    assert.strictEqual(docReactionToClose(docSyncCloseCodes.policyViolation), "reconnect-later");
-    assert.strictEqual(docReactionToClose(1006), "reconnect-later");
-  });
-
-  it("titles a rescued copy within the limit", () => {
-    assert.strictEqual(copyTitleOf("Plan"), "Plan (copy)");
-    assert.strictEqual(copyTitleOf("   "), "Untitled (copy)");
-    const long = copyTitleOf("🙂".repeat(300));
-    assert.strictEqual(Array.from(long).length, docTitleMaxLength);
-    assert.isTrue(long.endsWith(" (copy)"));
-  });
-
-  it("groups updates into frames within the frame limit", () => {
-    const small = { update: new Uint8Array(10) };
-    const big = { update: new Uint8Array(docMaxUpdateBytes - 5) };
-    // The big one fits with neither neighbour.
-    assert.deepStrictEqual(
-      groupForFrames([small, small, big, small]).map((group) => group.length),
-      [2, 1, 1],
-    );
-    assert.deepStrictEqual(
-      groupForFrames([small, small, small]).map((group) => group.length),
-      [3],
-    );
-    assert.deepStrictEqual(groupForFrames([]), []);
-  });
-});
 
 describe("docSession", () => {
   it("opens with the cached snapshot and unsent edits merged", () => {
@@ -317,7 +276,7 @@ describe("docSession", () => {
     // Nothing of it entered the copy or the unsent edits.
     assert.deepStrictEqual(doc.encode(), before);
     assert.strictEqual(doc.state().unsentCount, 1);
-    assert.strictEqual(doc.state().problem, docNotices.editTooLarge);
+    assert.strictEqual(doc.state().problem, docSyncNotices.editTooLarge);
     assert.isTrue(doc.state().canEdit);
 
     const next = typed(w, " more");
@@ -333,8 +292,8 @@ describe("docSession", () => {
   it("clears why it went offline once a new try starts", () => {
     const doc = session();
     doc.receive(hello("edit"));
-    assert.isTrue(doc.offline(docNotices.sessionEnded).stateChanged);
-    assert.strictEqual(doc.state().problem, docNotices.sessionEnded);
+    assert.isTrue(doc.offline(docSyncNotices.sessionEnded).stateChanged);
+    assert.strictEqual(doc.state().problem, docSyncNotices.sessionEnded);
     assert.isTrue(doc.connecting().stateChanged);
     assert.strictEqual(doc.state().status, "connecting");
     assert.isNull(doc.state().problem);
@@ -350,10 +309,10 @@ describe("docSession", () => {
       doc.applyLocal(typed(new Y.Doc(), "x".repeat(docMaxUpdateBytes + 1))),
       "too-large",
     );
-    doc.offline(docNotices.sessionEnded);
-    assert.strictEqual(doc.state().problem, docNotices.sessionEnded);
+    doc.offline(docSyncNotices.sessionEnded);
+    assert.strictEqual(doc.state().problem, docSyncNotices.sessionEnded);
     doc.connecting();
-    assert.strictEqual(doc.state().problem, docNotices.editTooLarge);
+    assert.strictEqual(doc.state().problem, docSyncNotices.editTooLarge);
     // Down to view: no edit can clear it any more.
     doc.receive(hello("view"));
     assert.isNull(doc.state().problem);
@@ -401,6 +360,30 @@ describe("docSession", () => {
     large.applyLocal(update);
     large.addPending(update, 3);
     assert.deepStrictEqual(large.flush().frames, []);
+  });
+
+  it("says read-only in the notices it was given, and this computer's by default", () => {
+    const update = typed(new Y.Doc(), "x");
+    const unsent = [{ seq: 1, update }];
+    const opened = (notices?: DocSyncNotices) =>
+      makeDocSession({
+        sessionId: "s",
+        accountId: "a",
+        workspaceId: "w",
+        docId: "d",
+        snapshot: undefined,
+        unsent,
+        listed: { role: "edit", formatVersion: 1 },
+        ...(notices === undefined ? {} : { notices }),
+      });
+    const computer = opened();
+    computer.receive(hello("view"));
+    assert.strictEqual(computer.state().unsentConflict, "read-only");
+    assert.strictEqual(computer.state().problem, docSyncNotices.readOnly);
+    const phone = opened(docSyncNoticesFor("phone"));
+    phone.receive(hello("view"));
+    assert.strictEqual(phone.state().problem, docSyncNoticesFor("phone").readOnly);
+    assert.include(phone.state().problem ?? "", "this phone");
   });
 
   it("ends with a rescue only when edits are unsent, and a reset clears it", () => {

@@ -1,31 +1,41 @@
-import { docLiveSocketUrl, DocNotFound, NotSignedIn, WorkspaceNotFound } from "@zeke/shared";
-import { docPing } from "@zeke/shared/docSyncProtocol";
-import { Clock, Effect, Queue, Random, Ref, Result, type Scope } from "effect";
-import { describeFailure } from "../accounts/accountSessions.ts";
-import type { ServerApi } from "../ServerApi.ts";
 import {
-  heartbeat,
+  type DocCheckFailureKind,
+  docCheckDelayMillis,
+  type DocConnectionEnd,
+  type DocConnectionReaction,
+  docHeartbeatMillis,
+  type DocOpenEnd,
+  docReactionToCheckFailure,
+  docReactionToTryOutcome,
+  type DocTryOutcome,
+} from "@zeke/doc-sync";
+import { DocNotFound, NotSignedIn, WorkspaceNotFound } from "@zeke/shared";
+import { docPing } from "@zeke/shared/docSyncProtocol";
+import { docLiveSocketUrl } from "@zeke/shared/docUrls";
+import {
   openWithinMillis,
   pauseBeforeReconnect,
   stableAfterMillis,
-} from "../sockets/connectionTimings.ts";
+} from "@zeke/shared/reconnectTimings";
+import { Clock, Effect, Queue, Random, Ref, Result, type Scope } from "effect";
+import { describeFailure } from "../accounts/accountSessions.ts";
+import type { ServerApi } from "../ServerApi.ts";
+import { heartbeat } from "../sockets/connectionTimings.ts";
 import type { DocSocket, DocSocketConnection } from "./DocSocket.ts";
-import { docCheckDelayMillis, docHeartbeatMillis, docReactionToClose } from "./docSyncRules.ts";
 
 /**
  * One open doc's connection to its room, from opening a socket to deciding
  * what to do after it ended, and again, until it is told to stop (its
  * fiber is interrupted) or it ends for good ({@link DocConnectionEnd}).
  * `DocSync` runs one per open doc and hears about it through
- * {@link DocConnectionHooks}; what a frame means is `docSession.ts`'s.
+ * {@link DocConnectionHooks}; what a frame means is
+ * `docSession.ts`'s, in `@zeke/doc-sync`.
  *
  * A try opens a socket, waits for it to open, and then races three loops
  * until one ends it: reading the socket, the heartbeat, and the regular
- * check. After the try, the close code decides what comes next
- * (`docReactionToClose`); when the socket never opened, or the room asked
- * to check again, the check route says why, which tells a lost network
- * from a lost session (401) or a lost doc (404), since a WebSocket's
- * error says nothing about the handshake's answer.
+ * check. After the try, `docConnectionRules.ts` in `@zeke/doc-sync`
+ * decides what comes next, asking the check route first when the socket
+ * never opened or the room asked to check again.
  *
  * Nothing here logs a token, an id or a frame: fixed sentences, with at
  * most a failure's name.
@@ -37,13 +47,6 @@ interface DocTarget {
   readonly workspaceId: string;
   readonly docId: string;
 }
-
-/**
- * How a connection ended for good: the person lost the doc, it was
- * deleted, the server refused the account's token, or the account has no
- * signed-in session to connect with.
- */
-export type DocConnectionEnd = "access-ended" | "deleted" | "session-ended" | "no-session";
 
 /** How `DocSync` hears about one connection. */
 export interface DocConnectionHooks {
@@ -60,26 +63,12 @@ export interface DocConnectionHooks {
   readonly down: Effect.Effect<void>;
 }
 
-/** How the open part of a try ended. */
-type OpenEnd =
-  | { readonly kind: "closed"; readonly code: number }
-  | { readonly kind: "lost" }
-  | { readonly kind: "refused" }
-  | { readonly kind: "access-ended" };
-
-type TryOutcome =
-  | { readonly kind: "not-opened" }
-  | { readonly kind: "ended"; readonly end: OpenEnd; readonly upMillis: number };
-
-/** What to do after a try. */
-type Reaction = DocConnectionEnd | "reconnect-now" | "reconnect-later";
-
 /** Reads the socket until it closes, keeping `heard` at the time anything last arrived. */
 const readSocket = (
   socket: DocSocketConnection,
   heard: Ref.Ref<number>,
   hooks: DocConnectionHooks,
-): Effect.Effect<OpenEnd> =>
+): Effect.Effect<DocOpenEnd> =>
   Effect.gen(function* () {
     for (;;) {
       const event = yield* Queue.take(socket.events);
@@ -94,15 +83,15 @@ const readSocket = (
     }
   });
 
-/** A check's failure, as what to do next. */
-const reactionToCheckFailure = (failure: unknown): Reaction => {
+/** Why a check failed, as the shared rules read it. */
+const checkFailureKind = (failure: unknown): DocCheckFailureKind => {
   if (failure instanceof NotSignedIn) {
-    return "session-ended";
+    return "unauthorized";
   }
   if (failure instanceof DocNotFound || failure instanceof WorkspaceNotFound) {
-    return "access-ended";
+    return "not-found";
   }
-  return "reconnect-later";
+  return "other";
 };
 
 /**
@@ -118,17 +107,21 @@ export const makeDocConnectionRunner = (options: {
 }) => {
   const { server, docSocket, address, tokenOf } = options;
 
-  /** Asks the check route once: whether to reconnect, and how soon. */
-  const check = (target: DocTarget, token: string, what: string) =>
+  /** Asks the check route once: `passed`, or what its failure means. */
+  const check = (
+    target: DocTarget,
+    token: string,
+    what: string,
+  ): Effect.Effect<"passed" | DocConnectionReaction> =>
     Effect.gen(function* () {
       const answer = yield* server
         .checkDocLive(token, target.workspaceId, target.docId)
         .pipe(Effect.result);
       if (Result.isSuccess(answer)) {
-        return "reconnect-now" as const;
+        return "passed";
       }
       yield* Effect.logWarning(`${what}; its check failed: ${describeFailure(answer.failure)}`);
-      return reactionToCheckFailure(answer.failure);
+      return docReactionToCheckFailure(checkFailureKind(answer.failure));
     });
 
   /**
@@ -136,7 +129,7 @@ export const makeDocConnectionRunner = (options: {
    * closes a connection not checked within its deadline). Ends when the
    * answer says the session or the person's access ended.
    */
-  const checkRegularly = (target: DocTarget, token: string): Effect.Effect<OpenEnd> =>
+  const checkRegularly = (target: DocTarget, token: string): Effect.Effect<DocOpenEnd> =>
     Effect.gen(function* () {
       for (;;) {
         yield* Effect.sleep(docCheckDelayMillis(yield* Random.next));
@@ -155,7 +148,7 @@ export const makeDocConnectionRunner = (options: {
     target: DocTarget,
     token: string,
     hooks: DocConnectionHooks,
-  ): Effect.Effect<TryOutcome> =>
+  ): Effect.Effect<DocTryOutcome> =>
     Effect.scoped(
       Effect.gen(function* () {
         const socket = yield* docSocket.open(
@@ -185,31 +178,20 @@ export const makeDocConnectionRunner = (options: {
   const reactionTo = (
     target: DocTarget,
     token: string,
-    outcome: TryOutcome,
-  ): Effect.Effect<Reaction> =>
-    Effect.gen(function* () {
-      if (outcome.kind === "not-opened") {
-        const reaction = yield* check(target, token, "A doc's connection did not open");
-        // The check passed, so the trouble is the network or the room:
-        // wait before trying again.
-        return reaction === "reconnect-now" ? "reconnect-later" : reaction;
-      }
-      const end = outcome.end;
-      if (end.kind === "refused") {
-        return "session-ended";
-      }
-      if (end.kind === "access-ended") {
-        return "access-ended";
-      }
-      if (end.kind === "lost") {
-        return "reconnect-later";
-      }
-      const reaction = docReactionToClose(end.code);
-      if (reaction === "check-again") {
-        return yield* check(target, token, "A doc's room asked to check again");
-      }
-      return reaction;
-    });
+    outcome: DocTryOutcome,
+  ): Effect.Effect<DocConnectionReaction> => {
+    const next = docReactionToTryOutcome(outcome);
+    if (next.kind === "react") {
+      return Effect.succeed(next.reaction);
+    }
+    const what =
+      next.reason === "not-opened"
+        ? "A doc's connection did not open"
+        : "A doc's room asked to check again";
+    return check(target, token, what).pipe(
+      Effect.map((reaction) => (reaction === "passed" ? next.whenPassed : reaction)),
+    );
+  };
 
   /** The connection's life: tries, and decides after each what comes next. */
   return (target: DocTarget, hooks: DocConnectionHooks): Effect.Effect<DocConnectionEnd> =>

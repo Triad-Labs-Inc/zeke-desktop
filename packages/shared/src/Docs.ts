@@ -1,9 +1,17 @@
 import { Schema } from "effect";
 import { docAccessRoles } from "./docRules.ts";
+import {
+  docLiveCheckPath,
+  docLiveSocketPath,
+  docLiveSocketUrl,
+  docPath,
+  workspaceDocsPath,
+} from "./docUrls.ts";
 import { workspacePath } from "./Workspaces.ts";
 
 /**
  * The wire contracts of a workspace's docs and of a person's doc folders.
+ * A doc's addresses, its live connection's included, are in `docUrls.ts`.
  * The rules of who has a doc are at the top of `packages/db/src/docs.ts`;
  * the limits a title or a folder name must keep are in `docRules.ts`. The
  * doc's text is not here: it lives in the doc's room.
@@ -12,12 +20,7 @@ import { workspacePath } from "./Workspaces.ts";
  * `workspacePath`.
  */
 
-/** `GET` lists the person's docs and their own folders (`DocList`); `POST` creates a doc. */
-export const workspaceDocsPath = (workspaceId: string) => `${workspacePath(workspaceId)}/docs`;
-
-/** One doc: `GET` reads it with its access list, `PATCH` renames it, `DELETE` deletes it. */
-export const docPath = (workspaceId: string, docId: string) =>
-  `${workspaceDocsPath(workspaceId)}/${encodeURIComponent(docId)}`;
+export { docLiveCheckPath, docLiveSocketPath, docLiveSocketUrl, docPath, workspaceDocsPath };
 
 /** `PUT` with {@link MoveDocRequest} moves the doc into one of its owner's folders, or out. */
 export const docFolderPlacePath = (workspaceId: string, docId: string) =>
@@ -45,31 +48,6 @@ export const docMakePrivatePath = (workspaceId: string, docId: string) =>
  */
 export const docPublicLinkPath = (workspaceId: string, docId: string) =>
   `${docPath(workspaceId, docId)}/public-link`;
-
-/**
- * `GET` with `Upgrade: websocket` and a bearer token opens the doc's live
- * connection (the frames are in `docSyncProtocol.ts`).
- */
-export const docLiveSocketPath = (workspaceId: string, docId: string) =>
-  `${docPath(workspaceId, docId)}/live`;
-
-/**
- * `POST` with a bearer token reads the person's access to the doc again
- * and hands it to the doc's room; answers {@link DocLiveChecked}. An open
- * doc calls it every `docCheckIntervalSeconds`.
- */
-export const docLiveCheckPath = (workspaceId: string, docId: string) =>
-  `${docLiveSocketPath(workspaceId, docId)}/check`;
-
-/**
- * The WebSocket address of a doc on the server at `serverOrigin`: the same
- * host, with `ws:` for `http:` and `wss:` for `https:`, as `liveSocketUrl`.
- */
-export const docLiveSocketUrl = (serverOrigin: string, workspaceId: string, docId: string) => {
-  const url = new URL(docLiveSocketPath(workspaceId, docId), serverOrigin);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  return url.toString();
-};
 
 /** `POST` with {@link CreateDocFolderRequest} creates a folder of the person's own. */
 export const workspaceDocFoldersPath = (workspaceId: string) =>

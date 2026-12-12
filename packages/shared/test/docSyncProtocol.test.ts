@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { docLiveCheckPath, docLiveSocketPath, docLiveSocketUrl } from "../src/Docs.ts";
 import {
   decodeDocSyncFrame,
   type DocSyncFrame,
@@ -224,21 +223,5 @@ describe("doc sync frames", () => {
     const source = readFileSync(new URL("../src/docSyncProtocol.ts", import.meta.url), "utf8");
     const imports = [...source.matchAll(/from "([^"]+)"/g)].map((match) => match[1]);
     expect(imports).toEqual(["./docRules.ts"]);
-  });
-});
-
-describe("doc live paths", () => {
-  it("sit under the doc's path", () => {
-    expect(docLiveSocketPath("w 1", "d/2")).toBe("/api/workspaces/w%201/docs/d%2F2/live");
-    expect(docLiveCheckPath("w", "d")).toBe("/api/workspaces/w/docs/d/live/check");
-  });
-
-  it("use ws: for http: and wss: for https:", () => {
-    expect(docLiveSocketUrl("http://localhost:1337", "w", "d")).toBe(
-      "ws://localhost:1337/api/workspaces/w/docs/d/live",
-    );
-    expect(docLiveSocketUrl("https://example.com", "w", "d")).toBe(
-      "wss://example.com/api/workspaces/w/docs/d/live",
-    );
   });
 });

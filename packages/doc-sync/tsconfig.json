@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // Kept to ES2022 so the iPhone app can bundle this package: Hermes
+    // implements up to ES2022 (see `apps/mobile/tsconfig.app.json`): no
+    // `toSorted`, `with`, `isWellFormed` or `/v` RegExp flags. `DOM` brings `URL` and
+    // `TextEncoder`; nothing here touches a document.
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM"]
+  },
+  "include": ["src", "test", "vitest.config.ts"]
+}

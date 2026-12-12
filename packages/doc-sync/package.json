@@ -1,0 +1,21 @@
+{
+  "name": "@zeke/doc-sync",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@zeke/shared": "workspace:*",
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  }
+}
