@@ -9,6 +9,7 @@ export function AppText({
   color = "onSurface",
   align,
   numberOfLines,
+  maxFontSizeMultiplier,
   selectable,
   accessibilityRole,
   style,
@@ -18,6 +19,8 @@ export function AppText({
   readonly color?: keyof ColorTokens;
   readonly align?: TextStyle["textAlign"];
   readonly numberOfLines?: number;
+  /** Caps how far iOS text size scales this text, for labels in rows of fixed size. */
+  readonly maxFontSizeMultiplier?: number;
   readonly selectable?: boolean;
   /** `header` for a screen's or a section's title, so VoiceOver can jump between them. */
   readonly accessibilityRole?: "header";
@@ -29,6 +32,7 @@ export function AppText({
   return (
     <Text
       {...(numberOfLines === undefined ? {} : { numberOfLines })}
+      {...(maxFontSizeMultiplier === undefined ? {} : { maxFontSizeMultiplier })}
       {...(selectable === undefined ? {} : { selectable })}
       {...(accessibilityRole === undefined ? {} : { accessibilityRole })}
       style={[

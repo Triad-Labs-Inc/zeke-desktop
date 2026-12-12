@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { blockChoices, type FormatCommand, type ToolbarState } from "../lib/docEditorBridge.ts";
 import {
   blockChoiceLabels,
@@ -48,6 +48,8 @@ const iconStrokeWidth = 2;
  * (Paper M3, M4): the tray's toggle, bold, italic and the common blocks on
  * the left, in one row that fits a 390-point iPhone, and Comment at the
  * end, filled while the selection can take a comment and quiet otherwise.
+ * Where the row does not fit (a narrower window, larger iOS text) the
+ * formatting buttons scroll sideways and Comment stays whole at the end.
  * The tray opens over the bar, above the keyboard, with the rest of the
  * desktop's controls: strikethrough, inline code and link, then every
  * block kind.
@@ -110,17 +112,21 @@ export function DocKeyboardBar({
           {
             borderRadius: radii.sm,
             backgroundColor: active || pressed ? colors.selected : "transparent",
-            opacity: enabled ? 1 : 0.4,
           },
         ]}
       >
         <ButtonIcon
           size={button.id === "bold" || button.id === "italic" ? 18 : 19}
-          color={colors.onSurface}
+          color={enabled ? colors.onSurface : colors.disabled}
           strokeWidth={button.id === "bold" ? 2.4 : iconStrokeWidth}
         />
         {named ? (
-          <AppText variant="footnote" style={styles.namedLabel}>
+          <AppText
+            variant="footnote"
+            numberOfLines={1}
+            color={enabled ? "onSurface" : "disabled"}
+            style={styles.namedLabel}
+          >
             {button.label}
           </AppText>
         ) : null}
@@ -166,7 +172,7 @@ export function DocKeyboardBar({
                     },
                   ]}
                 >
-                  <AppText variant="body" style={styles.trayLabel}>
+                  <AppText variant="body" numberOfLines={1} style={styles.trayLabel}>
                     {blockChoiceLabels[choice]}
                   </AppText>
                   {active ? (
@@ -186,8 +192,16 @@ export function DocKeyboardBar({
           { backgroundColor: colors.surfacePaper, borderTopColor: colors.border },
         ]}
       >
-        {keyboardBarButtons.map((button) => renderButton(button, false))}
-        <View style={styles.spacer} />
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          bounces={false}
+          keyboardShouldPersistTaps="always"
+          style={styles.toolsScroll}
+          contentContainerStyle={styles.toolsContent}
+        >
+          {keyboardBarButtons.map((button) => renderButton(button, false))}
+        </ScrollView>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Comment"
@@ -211,6 +225,8 @@ export function DocKeyboardBar({
             />
             <AppText
               variant="footnote"
+              numberOfLines={1}
+              maxFontSizeMultiplier={commentMaxFontSizeMultiplier}
               style={[
                 styles.commentText,
                 {
@@ -228,6 +244,11 @@ export function DocKeyboardBar({
   );
 }
 
+// At 1.15× the 14-point label is about 76 points wide, so Comment is about
+// 120 points and the row about 385: a 390-point iPhone still shows every
+// button, and its 21-point line stays inside the 34-point button.
+const commentMaxFontSizeMultiplier = 1.15;
+
 // Paper M3, M4: a 48-point bar on the paper surface under a 1-point line,
 // as the screen's header, 36-point buttons 6 points in, a flush 1×22 line
 // between the marks and the blocks, and a 34-point Comment button.
@@ -241,7 +262,8 @@ const styles = StyleSheet.create({
   },
   button: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
   divider: { width: 1, height: 22 },
-  spacer: { flex: 1 },
+  toolsScroll: { flex: 1, minWidth: 0, alignSelf: "stretch" },
+  toolsContent: { alignItems: "center" },
   comment: { height: 34, borderWidth: 1, justifyContent: "center", paddingHorizontal: 10 },
   commentInner: { flexDirection: "row", alignItems: "center", gap: 6 },
   commentText: { fontSize: 14, lineHeight: 18 },
@@ -255,13 +277,14 @@ const styles = StyleSheet.create({
   },
   namedButton: {
     flex: 1,
-    height: 36,
+    minHeight: 36,
+    paddingHorizontal: 4,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
   },
-  namedLabel: { fontSize: 14, lineHeight: 18 },
+  namedLabel: { flexShrink: 1, fontSize: 14, lineHeight: 18 },
   trayBlocks: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -270,11 +293,12 @@ const styles = StyleSheet.create({
   },
   trayItem: {
     width: "50%",
-    height: 44,
+    minHeight: 44,
+    gap: 8,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 12,
   },
-  trayLabel: { fontSize: 16, lineHeight: 22 },
+  trayLabel: { flexShrink: 1, fontSize: 16, lineHeight: 22 },
 });
