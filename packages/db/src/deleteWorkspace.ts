@@ -52,7 +52,7 @@ export interface DeletedWorkspace {
  * Inside one transaction (following canonical lock order across the package:
  * `workspace_invites` in id order -> all `workspace_members` in user_id order
  * -> all `channels` in id order -> `lockSlackOf` -> `lockEmojiOf` ->
- * `workspaces` -> deleted `messages` with files -> `message_files` -> `doc_images`):
+ * `workspaces` -> deleted `messages` with files -> `doc_images` -> `message_files`):
  * 1. Locks all `workspace_invites`, `workspace_members`, and `channels` up
  *    front so the final `DELETE FROM workspaces` cascade never acquires locks
  *    out of order against concurrent member, invite, or channel writes.
@@ -67,11 +67,13 @@ export interface DeletedWorkspace {
  *    parameter-count ceiling.
  * 4. Locks the `workspaces` row, locks deleted `messages` with `file_count > 0`
  *    (matching `markFilesOfDeletedRemoving`'s `messages -> message_files` lock
- *    order), then detaches and marks every `message_files` row `removing` in
- *    `id` order via a single-parameter CTE, releasing the `ON DELETE RESTRICT`
- *    foreign key to `messages` so the hourly R2 sweep deletes all stored bytes
- *    with zero orphans, then marks every `doc_images` row `removing` in `id`
- *    order the same way (they have no foreign key to the workspace).
+ *    order), locks non-removing `doc_images` rows in `id` order before touching
+ *    `workspace_storage`, then detaches and marks every `message_files` row
+ *    `removing` in `id` order via a single-parameter CTE (releasing the
+ *    `ON DELETE RESTRICT` foreign key to `messages` so the hourly R2 sweep
+ *    deletes all stored bytes with zero orphans), then marks the locked
+ *    `doc_images` rows `removing` in `id` order (they have no foreign key to
+ *    the workspace).
  * 5. Deletes the `workspaces` row, cascading channels, messages, members,
  *    invites, and Slack metadata rows.
  */

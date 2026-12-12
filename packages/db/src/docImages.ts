@@ -408,18 +408,24 @@ export const markDocImagesRemoving = (
     }
     const drizzle = drizzleOf(yield* Database);
     const rows = yield* drizzle
-      .update(docImages)
-      .set({ status: "removing", removingAt: sql`now()` })
-      .where(
-        and(
-          sql`${docImages.id} = any(${uuidArray(ids)})`,
-          eq(docImages.workspaceId, access.workspaceId),
-          eq(docImages.docId, access.docId),
-          eq(docImages.uploaderUserId, access.userId),
-          eq(docImages.status, "ready"),
-        ),
+      .execute<{ readonly id: string }>(
+        sql`with locked as materialized (
+              select id from ${docImages}
+              where id = any(${uuidArray(ids)})
+                and workspace_id = ${access.workspaceId}::uuid
+                and doc_id = ${access.docId}::uuid
+                and uploader_user_id = ${access.userId}
+                and status = 'ready'
+              order by id
+              for update
+            )
+            update ${docImages} as image
+            set status = 'removing', removing_at = now()
+            from locked
+            where image.id = locked.id
+            returning image.id`,
+        "objects",
       )
-      .returning({ id: docImages.id })
       .pipe(Effect.mapError(toDatabaseError));
     return rows.length;
   }).pipe(Effect.withSpan("markDocImagesRemoving"));
