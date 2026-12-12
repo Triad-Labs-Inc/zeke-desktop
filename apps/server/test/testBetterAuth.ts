@@ -17,6 +17,7 @@ import { authFromBetterAuth, type BetterAuthServer, makeBetterAuth } from "../sr
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { DocRooms } from "../src/DocRooms.ts";
 import { Docs } from "../src/Docs.ts";
 import { Downloads } from "../src/Downloads.ts";
 import { CustomEmoji } from "../src/CustomEmoji.ts";
@@ -39,6 +40,7 @@ import { LinkPreviews } from "../src/LinkPreviews.ts";
 import { Workspaces } from "../src/Workspaces.ts";
 import { makeFakeEmail } from "./fakeEmail.ts";
 import { makeMemoryFileStore } from "./memoryFileStore.ts";
+import { makeRecordingDocRooms } from "./testDocRooms.ts";
 import { makeRecordingRooms } from "./testRooms.ts";
 
 /**
@@ -86,6 +88,7 @@ export interface TestServices {
   readonly channels?: Channels["Service"];
   readonly conversations?: Conversations["Service"];
   readonly docs?: Docs["Service"];
+  readonly docRooms?: DocRooms["Service"];
   readonly messages?: Messages["Service"];
   readonly messageFiles?: MessageFiles["Service"];
   readonly fileStore?: FileStore["Service"];
@@ -120,7 +123,10 @@ export const makeTestHandler = (
     logLines === undefined ? effect : effect.pipe(Effect.provide(Logger.layer([collect])));
   const handler = HttpEffect.toWebHandler(
     withLogs(
-      handleRequest.pipe(Effect.provideService(Docs, services.docs ?? Docs.unavailable)),
+      handleRequest.pipe(
+        Effect.provideService(Docs, services.docs ?? Docs.unavailable),
+        Effect.provideService(DocRooms, services.docRooms ?? DocRooms.none),
+      ),
     ).pipe(
       Effect.provideService(DatabaseHealth, DatabaseHealth.none),
       Effect.provideService(Auth, auth),
@@ -210,6 +216,7 @@ export const makeSignInServer = Effect.gen(function* () {
   const auth = authFromBetterAuth(betterAuth);
   const database = yield* makeScopedDatabaseForTests(testDatabaseUrl);
   const recordedRooms = makeRecordingRooms();
+  const recordedDocRooms = makeRecordingDocRooms();
   const fileStore = makeMemoryFileStore();
   const fakeEmail = makeFakeEmail();
   const pushWork = makeRecordingPushWork();
@@ -220,6 +227,7 @@ export const makeSignInServer = Effect.gen(function* () {
     channels: Channels.fromDatabase(database),
     conversations: Conversations.fromDatabase(database),
     docs: Docs.fromDatabase(database),
+    docRooms: recordedDocRooms.docRooms,
     messages: Messages.fromDatabase(database),
     messageFiles: MessageFiles.fromDatabase(database),
     fileStore: fileStore.store,
@@ -240,6 +248,7 @@ export const makeSignInServer = Effect.gen(function* () {
     betterAuth,
     database,
     recordedRooms,
+    recordedDocRooms,
     memoryFiles: fileStore,
     fakeEmail,
     pushWork,

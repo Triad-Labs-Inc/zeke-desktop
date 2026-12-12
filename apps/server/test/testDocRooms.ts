@@ -1,0 +1,48 @@
+import { Effect } from "effect";
+import type * as Headers from "effect/http/Headers";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import type { DocRoleNow, DocRolesRead } from "@zeke/db";
+import type { DocRoomCheck } from "../src/docs/docRoomProtocol.ts";
+import { DocRooms, type DocRoomTransport } from "../src/DocRooms.ts";
+import { fakeRoomStatus } from "./testRooms.ts";
+
+/**
+ * A `DocRooms` for route tests: the real `DocRooms.make` over a transport
+ * that records what reaches it. Background work runs inline, so a test
+ * sees what a route told the doc rooms as soon as the route has answered.
+ */
+
+export interface RecordedDocRooms {
+  readonly docRooms: DocRooms["Service"];
+  /** The doc and headers of every upgrade forwarded to a doc's room. */
+  readonly connects: Array<{ readonly docId: string; readonly headers: Headers.Headers }>;
+  readonly checks: Array<{ readonly docId: string; readonly input: DocRoomCheck }>;
+  readonly accessChanges: Array<{
+    readonly docId: string;
+    readonly changes: DocRolesRead<DocRoleNow>;
+  }>;
+  readonly deleted: Array<string>;
+}
+
+export const makeRecordingDocRooms = (
+  transport: Partial<DocRoomTransport> = {},
+): RecordedDocRooms => {
+  const connects: RecordedDocRooms["connects"] = [];
+  const checks: RecordedDocRooms["checks"] = [];
+  const accessChanges: RecordedDocRooms["accessChanges"] = [];
+  const deleted: Array<string> = [];
+  const docRooms = DocRooms.make({
+    forward: (docId, request) =>
+      Effect.sync(() => {
+        connects.push({ docId, headers: request.headers });
+        return HttpServerResponse.text("doc room", { status: fakeRoomStatus });
+      }),
+    check: (docId, input) => Effect.sync(() => void checks.push({ docId, input })),
+    accessChanged: (docId, changes) =>
+      Effect.sync(() => void accessChanges.push({ docId, changes })),
+    docDeleted: (docId) => Effect.sync(() => void deleted.push(docId)),
+    inBackground: (effect) => effect,
+    ...transport,
+  });
+  return { docRooms, connects, checks, accessChanges, deleted };
+};

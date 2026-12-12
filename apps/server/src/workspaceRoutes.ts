@@ -32,6 +32,7 @@ import { routeWorkspaceRetention } from "./messageRetentionRoutes.ts";
 import { routeWorkspaceSlack } from "./slack/slackRoutes.ts";
 import { Slack } from "./Slack.ts";
 import { tellNotesChanged, tellWorkspaceDeleted } from "./tellRooms.ts";
+import { tellDocsDeleted } from "./tellDocRooms.ts";
 import { routeWorkspaceInbox } from "./inboxRoutes.ts";
 import { routeWorkspaceSearch } from "./searchRoutes.ts";
 import { routeWorkspaceThreads } from "./threadRoutes.ts";
@@ -152,6 +153,7 @@ const deleteWorkspace = (rawWorkspaceId: string) =>
     const deleted = yield* workspaces.delete(member);
     yield* (yield* Slack).revokeQueuedSoon(deleted.revokedSlackTokens);
     yield* tellWorkspaceDeleted(member.workspaceId, deleted.memberUserIds);
+    yield* tellDocsDeleted(deleted.docIds);
     const remaining = yield* workspaces.list(user);
     return yield* encodeWorkspaceList(
       { _tag: "WorkspaceList", workspaces: remaining.map(toWorkspace) },

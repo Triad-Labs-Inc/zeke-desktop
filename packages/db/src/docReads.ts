@@ -96,6 +96,8 @@ export interface DocAccessFields {
   /** Whether the doc had any access list entry when this was read. */
   readonly isShared: boolean;
   readonly formatVersion: number;
+  /** When this was read, by Postgres' clock ({@link readAtMicrosNow}). */
+  readonly readAtMicros: number;
 }
 
 /** The doc row the doc check read. */
@@ -142,6 +144,13 @@ const roleRank = sql<number>`case ${docAccess.role} ${sql.join(
 const roleOfRank = (rank: number | null): DocAccessRole | null =>
   rank === null ? null : (docAccessRoles[rank - 1] ?? null);
 
+/** Someone's role on a doc: its owner's `edit`, else the highest of their entries (`grantedRank`), else `null`. */
+export const roleFor = (
+  ownerId: string,
+  userId: string,
+  grantedRank: number | null,
+): DocAccessRole | null => (ownerId === userId ? "edit" : roleOfRank(grantedRank));
+
 /**
  * Whether someone sees a channel entry of a doc: its owner sees every one,
  * anyone else only those of channels they are in.
@@ -152,8 +161,14 @@ const canSeeChannelEntry = (isOwner: boolean, isInChannel: boolean) => isOwner |
 const isInChannelOf = (workspaceId: string, userId: string) =>
   sql<boolean>`exists (select 1 from ${channelMembers} where ${channelMembers.workspaceId} = ${workspaceId} and ${channelMembers.channelId} = ${docAccess.channelId} and ${channelMembers.userId} = ${userId})`;
 
+/**
+ * Whose role a rank is read for: one user id, or the column of the outer
+ * query that holds it (`docLiveAccess.ts` reads several people at once).
+ */
+type RankUser = string | AnyPgColumn;
+
 /** The channels `userId` is in, in `workspaceId`. */
-const channelsOf = (workspaceId: string, userId: string) =>
+const channelsOf = (workspaceId: string, userId: RankUser) =>
   sql`select ${channelMembers.channelId} from ${channelMembers} where ${channelMembers.workspaceId} = ${workspaceId} and ${channelMembers.userId} = ${userId}`;
 
 /**
@@ -161,7 +176,7 @@ const channelsOf = (workspaceId: string, userId: string) =>
  * `docs` row: their own entry and those of the channels they are in.
  * `null` for none. The one place the highest role is decided.
  */
-const grantedRankOf = (workspaceId: string, userId: string) =>
+export const grantedRankOf = (workspaceId: string, userId: RankUser) =>
   sql<
     number | null
   >`(select max(${roleRank}) from ${docAccess} where ${docAccess.workspaceId} = ${workspaceId} and ${docAccess.docId} = ${docs.id} and (${docAccess.userId} = ${userId} or ${docAccess.channelId} in (${channelsOf(workspaceId, userId)})))`;
@@ -173,6 +188,16 @@ const grantedRankOf = (workspaceId: string, userId: string) =>
  * workspace instead of probing `doc_access_doc_id_idx` (the plan test).
  */
 const isSharedDoc = sql<boolean>`exists (select 1 from ${docAccess} where ${docAccess.docId} = ${docs.id})`;
+
+/**
+ * The start of the statement that holds it, by Postgres' clock, in epoch
+ * microseconds: whatever committed before it is in the statement's read,
+ * whose snapshot comes after. A doc's room compares these times so an
+ * older read of someone's role never undoes a newer one (`docRoomCore.ts`).
+ * As text, so no step through a float loses the microseconds (as
+ * `routingNotes.ts`).
+ */
+export const readAtMicrosNow = sql<string>`(extract(epoch from statement_timestamp()) * 1000000)::bigint::text`;
 
 /**
  * The doc check's one query: `userId`'s active member row in `workspaceId`,
@@ -188,6 +213,7 @@ export const docAccessQuery = (db: Db, workspaceId: string, userId: string, docI
       formatVersion: docs.formatVersion,
       isShared: isSharedDoc,
       grantedRank: grantedRankOf(workspaceId, userId),
+      readAtMicros: readAtMicrosNow,
     })
     .from(workspaceMembers)
     .leftJoin(docs, and(eq(docs.workspaceId, workspaceMembers.workspaceId), eq(docs.id, docId)))
@@ -217,8 +243,7 @@ export const readDocAccess = (
       return { kind: "not-found" };
     }
     const doc = { id: row.docId, ownerId: row.ownerId };
-    const isOwner = row.ownerId === userId;
-    const docRole = isOwner ? "edit" : roleOfRank(row.grantedRank);
+    const docRole = roleFor(row.ownerId, userId, row.grantedRank);
     if (docRole === null) {
       return { kind: "no-access", doc, isShared: row.isShared };
     }
@@ -232,9 +257,10 @@ export const readDocAccess = (
         userId,
         workspaceRole: row.workspaceRole,
         docRole,
-        isOwner,
+        isOwner: row.ownerId === userId,
         isShared: row.isShared,
         formatVersion: row.formatVersion,
+        readAtMicros: Number(row.readAtMicros),
       },
     };
   });
@@ -308,7 +334,7 @@ const summaryOf = (
   sharedChannelIds: ReadonlyArray<string>,
 ): DocSummary | null => {
   const isOwner = row.ownerId === userId;
-  const role = isOwner ? "edit" : roleOfRank(row.grantedRank);
+  const role = roleFor(row.ownerId, userId, row.grantedRank);
   if (role === null) {
     return null;
   }

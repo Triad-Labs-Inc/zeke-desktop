@@ -65,6 +65,7 @@ import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { DocRooms } from "../src/DocRooms.ts";
 import { Docs } from "../src/Docs.ts";
 import { Downloads } from "../src/Downloads.ts";
 import {
@@ -2325,7 +2326,10 @@ describe("the logs", () => {
           });
           const handler = HttpEffect.toWebHandler(
             handleRequest
-              .pipe(Effect.provideService(Docs, Docs.unavailable))
+              .pipe(
+                Effect.provideService(Docs, Docs.unavailable),
+                Effect.provideService(DocRooms, DocRooms.none),
+              )
               .pipe(Effect.provideService(AppleAppSiteAssociation, AppleAppSiteAssociation.none))
               .pipe(
                 Effect.provideService(DatabaseHealth, DatabaseHealth.none),

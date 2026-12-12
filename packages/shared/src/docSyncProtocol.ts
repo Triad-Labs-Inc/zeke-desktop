@@ -1,0 +1,270 @@
+import { type DocAccessRole, docAccessRoles } from "./docRules.ts";
+
+/**
+ * The binary protocol of a doc's live connection, between an app and the
+ * doc's room (`apps/server/src/docs/`). It imports nothing but
+ * `docRules.ts`, so the desktop main process, the desktop window, the
+ * server and the phone's editor can all use it without bundling Effect.
+ *
+ * Every frame is a binary WebSocket message: one kind byte, then its body.
+ * The Yjs payloads (state vectors and updates) travel as they are; the two
+ * small control frames (`Hello`, `Error`) carry UTF-8 JSON. Text messages
+ * are only the heartbeat: {@link docPing}, answered {@link docPong} by the
+ * runtime without waking the room.
+ *
+ * {@link decodeDocSyncFrame} reads bytes from the network and never throws:
+ * a truncated, unknown or malformed frame is `null`.
+ */
+
+/** Bumped when a frame changes shape; `Hello` carries it. */
+export const docSyncProtocolVersion = 1;
+
+/**
+ * The largest a doc may grow, in bytes of its merged Yjs update. Well
+ * under Cloudflare's 2 MB row and 8 MB BLOB limits, the room's 128 MB heap
+ * while it merges updates, and the size past which local workerd hangs
+ * on a Durable Object SQLite value (alchemy#4271).
+ */
+export const docMaxEncodedBytes = 1_500_000;
+
+/** The largest single frame a client may send. */
+export const docMaxFrameBytes = 1_500_000;
+
+/** The heartbeat's text message, and the runtime's answer. */
+export const docPing = "ping";
+export const docPong = "pong";
+
+/** How often an app sends {@link docPing}. */
+export const docHeartbeatSeconds = 30;
+
+/** How often an app asks the check route again while a doc is open. */
+export const docCheckIntervalSeconds = 3 * 60;
+
+/**
+ * How long after its last check the room keeps a connection open: an app
+ * that has not checked by then is closed with `checkAgain`.
+ */
+export const docCheckDeadlineSeconds = 5 * 60;
+
+/**
+ * Close codes the room uses. What an app does on each:
+ *
+ * - `accessEnded`: the person lost the doc (unshared, removed from the
+ *   workspace or a channel) or signed out; close the doc.
+ * - `checkAgain`: a check was missed, the session expired, or the
+ *   heartbeat went silent; check, then reconnect.
+ * - `policyViolation`: a malformed or oversized frame, or too many; do not
+ *   reconnect at once.
+ * - `docDeleted`: the doc was deleted for good; close it.
+ */
+export const docSyncCloseCodes = {
+  accessEnded: 4001,
+  checkAgain: 4002,
+  policyViolation: 4003,
+  docDeleted: 4004,
+} as const;
+
+/** Why the room refused a frame without closing the connection. */
+export const docSyncErrorCodes = ["read_only", "doc_too_large", "invalid_frame"] as const;
+
+export type DocSyncErrorCode = (typeof docSyncErrorCodes)[number];
+
+/**
+ * One frame:
+ *
+ * - `SyncStep1`: the sender's Yjs state vector; the other side answers
+ *   `SyncStep2` with what the sender lacks.
+ * - `SyncStep2`: a Yjs update answering a `SyncStep1`.
+ * - `Update`: a Yjs update. From a client, `clientSeq` > 0 asks for an
+ *   `Ack` once the room stored it; 0 asks for none. From the room it is
+ *   always 0.
+ * - `Hello`: from the room, on connect and whenever the person's role
+ *   changes.
+ * - `Error`: from the room: it refused a frame (`clientSeq` names it when
+ *   it had one).
+ * - `Ack`: from the room: the update with this `clientSeq` is stored.
+ */
+export type DocSyncFrame =
+  | { readonly kind: "SyncStep1"; readonly stateVector: Uint8Array }
+  | { readonly kind: "SyncStep2"; readonly update: Uint8Array }
+  | { readonly kind: "Update"; readonly clientSeq: number; readonly update: Uint8Array }
+  | {
+      readonly kind: "Hello";
+      readonly protocolVersion: number;
+      readonly role: DocAccessRole;
+      readonly formatVersion: number;
+      readonly maxDocBytes: number;
+    }
+  | {
+      readonly kind: "Error";
+      readonly code: DocSyncErrorCode;
+      readonly message: string;
+      readonly clientSeq?: number;
+    }
+  | { readonly kind: "Ack"; readonly clientSeq: number };
+
+const kindBytes = {
+  SyncStep1: 0x01,
+  SyncStep2: 0x02,
+  Update: 0x03,
+  Hello: 0x04,
+  Error: 0x05,
+  Ack: 0x06,
+} as const;
+
+const maxClientSeq = 0xffff_ffff;
+
+const isClientSeq = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= maxClientSeq;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
+const withKind = (kind: number, body: Uint8Array) => {
+  const frame = new Uint8Array(1 + body.length);
+  frame[0] = kind;
+  frame.set(body, 1);
+  return frame;
+};
+
+const withSeq = (kind: number, clientSeq: number, body: Uint8Array) => {
+  if (!isClientSeq(clientSeq)) {
+    throw new RangeError("A clientSeq must be a whole number from 0 to 4294967295.");
+  }
+  const frame = new Uint8Array(5 + body.length);
+  frame[0] = kind;
+  new DataView(frame.buffer).setUint32(1, clientSeq, false);
+  frame.set(body, 5);
+  return frame;
+};
+
+/** The bytes of `frame`. Throws only on a `clientSeq` out of range, which is a caller's bug. */
+export const encodeDocSyncFrame = (frame: DocSyncFrame): Uint8Array => {
+  switch (frame.kind) {
+    case "SyncStep1":
+      return withKind(kindBytes.SyncStep1, frame.stateVector);
+    case "SyncStep2":
+      return withKind(kindBytes.SyncStep2, frame.update);
+    case "Update":
+      return withSeq(kindBytes.Update, frame.clientSeq, frame.update);
+    case "Ack":
+      return withSeq(kindBytes.Ack, frame.clientSeq, new Uint8Array(0));
+    case "Hello":
+      return withKind(
+        kindBytes.Hello,
+        encoder.encode(
+          JSON.stringify({
+            protocolVersion: frame.protocolVersion,
+            role: frame.role,
+            formatVersion: frame.formatVersion,
+            maxDocBytes: frame.maxDocBytes,
+          }),
+        ),
+      );
+    case "Error":
+      return withKind(
+        kindBytes.Error,
+        encoder.encode(
+          JSON.stringify(
+            frame.clientSeq === undefined
+              ? { code: frame.code, message: frame.message }
+              : { code: frame.code, message: frame.message, clientSeq: frame.clientSeq },
+          ),
+        ),
+      );
+  }
+  return frame satisfies never;
+};
+
+const isJsonObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The JSON object a control frame's body holds, or `null`. */
+const readJsonObject = (body: Uint8Array): Record<string, unknown> | null => {
+  try {
+    const parsed: unknown = JSON.parse(decoder.decode(body));
+    return isJsonObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+const isWholeNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+const isRole = (value: unknown): value is DocAccessRole =>
+  typeof value === "string" && (docAccessRoles as ReadonlyArray<string>).includes(value);
+
+const isErrorCode = (value: unknown): value is DocSyncErrorCode =>
+  typeof value === "string" && (docSyncErrorCodes as ReadonlyArray<string>).includes(value);
+
+/**
+ * The frame `bytes` hold, or `null` for anything else: empty, an unknown
+ * kind, a body too short, or a control frame whose JSON is not exactly
+ * the expected shape. The Yjs payloads are not checked here; the room
+ * checks updates before storing them. Payloads are copies, never views of
+ * `bytes`.
+ */
+export const decodeDocSyncFrame = (bytes: Uint8Array): DocSyncFrame | null => {
+  if (bytes.length === 0) {
+    return null;
+  }
+  const kind = bytes[0];
+  const body = bytes.slice(1);
+  switch (kind) {
+    case kindBytes.SyncStep1:
+      return body.length === 0 ? null : { kind: "SyncStep1", stateVector: body };
+    case kindBytes.SyncStep2:
+      return body.length === 0 ? null : { kind: "SyncStep2", update: body };
+    case kindBytes.Update: {
+      if (body.length < 5) {
+        return null;
+      }
+      const clientSeq = new DataView(body.buffer, body.byteOffset, 4).getUint32(0, false);
+      return { kind: "Update", clientSeq, update: body.slice(4) };
+    }
+    case kindBytes.Ack: {
+      if (body.length !== 4) {
+        return null;
+      }
+      return {
+        kind: "Ack",
+        clientSeq: new DataView(body.buffer, body.byteOffset, 4).getUint32(0, false),
+      };
+    }
+    case kindBytes.Hello: {
+      const json = readJsonObject(body);
+      if (
+        json === null ||
+        !isWholeNumber(json["protocolVersion"]) ||
+        !isRole(json["role"]) ||
+        !isWholeNumber(json["formatVersion"]) ||
+        !isWholeNumber(json["maxDocBytes"])
+      ) {
+        return null;
+      }
+      return {
+        kind: "Hello",
+        protocolVersion: json["protocolVersion"],
+        role: json["role"],
+        formatVersion: json["formatVersion"],
+        maxDocBytes: json["maxDocBytes"],
+      };
+    }
+    case kindBytes.Error: {
+      const json = readJsonObject(body);
+      if (json === null || !isErrorCode(json["code"]) || typeof json["message"] !== "string") {
+        return null;
+      }
+      const clientSeq = json["clientSeq"];
+      if (clientSeq === undefined) {
+        return { kind: "Error", code: json["code"], message: json["message"] };
+      }
+      return isClientSeq(clientSeq)
+        ? { kind: "Error", code: json["code"], message: json["message"], clientSeq }
+        : null;
+    }
+    default:
+      return null;
+  }
+};

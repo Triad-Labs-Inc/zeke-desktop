@@ -12,6 +12,7 @@ import {
 import {
   channels,
   customEmoji,
+  docs,
   customEmojiNames,
   messageFiles,
   messages,
@@ -38,6 +39,8 @@ export interface DeletedWorkspace {
   readonly revokedSlackTokens: ReadonlyArray<string>;
   /** The store key of the workspace's picture, for the server to delete; `null` for none. */
   readonly iconKey: string | null;
+  /** The workspace's docs, which the delete cascades away, so the server wipes their rooms. */
+  readonly docIds: ReadonlyArray<string>;
 }
 
 /**
@@ -216,6 +219,14 @@ export const deleteWorkspace = (
           )
           .pipe(Effect.mapError(toDatabaseError));
 
+        // Under the workspace row's lock, which every doc insert's foreign
+        // key check waits on, so no doc is created between this and the delete.
+        const deletedDocs = yield* tx
+          .select({ id: docs.id })
+          .from(docs)
+          .where(eq(docs.workspaceId, member.workspaceId))
+          .pipe(Effect.mapError(toDatabaseError));
+
         yield* tx
           .delete(workspaces)
           .where(eq(workspaces.id, member.workspaceId))
@@ -225,6 +236,7 @@ export const deleteWorkspace = (
           memberUserIds: lockedMembers.map((row) => row.userId),
           revokedSlackTokens,
           iconKey: lockedWorkspace.iconKey,
+          docIds: deletedDocs.map((row) => row.id),
         };
       }),
     );

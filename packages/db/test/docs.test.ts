@@ -23,6 +23,10 @@ import {
   findWorkspaceMember,
   getDoc,
   leaveChannel,
+  listDocIdsForWorkspaceMember,
+  listDocIdsSharedWithChannel,
+  readDocRolesForUsers,
+  readDocRolesOfUser,
   listChannelsOf,
   listDocAudienceUserIds,
   listDocs,
@@ -768,7 +772,9 @@ describe("deleting a workspace", () => {
             target: channel(team.generalId),
             role: "view",
           });
-          yield* deleteWorkspace(yield* team.memberOf(team.owner));
+          const deleted = yield* deleteWorkspace(yield* team.memberOf(team.owner));
+          assert.strictEqual(deleted.docIds.length, 2);
+          assert.include(deleted.docIds, inFolder.id);
           const drizzle = drizzleOf(yield* Database);
           for (const [table, workspaceId] of [
             [docs, docs.workspaceId],
@@ -781,6 +787,114 @@ describe("deleting a workspace", () => {
               .where(eq(workspaceId, team.workspaceId));
             assert.strictEqual(left[0]?.count, 0);
           }
+        }),
+      ),
+    timeout,
+  );
+});
+
+describe("the reads that close doc rooms", () => {
+  it.live(
+    "read each person's role now, null once they lost the doc",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam("Fernhill");
+          const ada = yield* team.add("Ada", "admin");
+          const bram = yield* team.add("Bram");
+          const cleo = yield* team.add("Cleo");
+          const guest = yield* team.add("Guest", "guest");
+          const ops = yield* team.channel(ada, "ops", "private");
+          yield* team.addToChannel(ada, ops, bram);
+          yield* team.addToChannel(ada, ops, guest);
+          const owned = yield* team.owned(ada);
+          yield* shareDoc(owned, { target: channel(ops), role: "view" });
+          yield* shareDoc(owned, { target: user(bram), role: "edit" });
+          const first = yield* readDocRolesForUsers(owned, [
+            bram,
+            ada,
+            cleo,
+            guest,
+            bram,
+            "nobody",
+          ]);
+          assert.deepStrictEqual(first.roles, [
+            { userId: bram, role: "edit" },
+            { userId: ada, role: "edit" },
+            { userId: cleo, role: null },
+            { userId: guest, role: "view" },
+            { userId: "nobody", role: null },
+          ]);
+          assert.isAbove(first.readAtMicros, owned.readAtMicros);
+          yield* endGuestAccessForTests({ workspaceId: team.workspaceId, userId: guest });
+          yield* unshareDoc(owned, { target: user(bram) });
+          const second = yield* readDocRolesForUsers(owned, [bram, guest]);
+          assert.deepStrictEqual(second.roles, [
+            { userId: bram, role: "view" },
+            { userId: guest, role: null },
+          ]);
+          assert.isAbove(second.readAtMicros, first.readAtMicros);
+          // Nobody left in the workspace still gets a read time.
+          const nobody = yield* readDocRolesForUsers(owned, ["nobody"]);
+          assert.deepStrictEqual(nobody.roles, [{ userId: "nobody", role: null }]);
+          assert.isAbove(nobody.readAtMicros, second.readAtMicros);
+          assert.deepStrictEqual(yield* readDocRolesForUsers(owned, []), {
+            readAtMicros: 0,
+            roles: [],
+          });
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "list a member's docs, most recently edited first, and read their roles on them",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam("Fernhill");
+          const ada = yield* team.add("Ada", "admin");
+          const bram = yield* team.add("Bram");
+          const ops = yield* team.channel(ada, "ops", "private");
+          yield* team.addToChannel(ada, ops, bram);
+          const own = yield* team.owned(bram, "Own");
+          const viaPerson = yield* team.owned(ada, "Person");
+          const viaChannel = yield* team.owned(ada, "Channel");
+          const notShared = yield* team.owned(ada, "Private");
+          yield* shareDoc(viaPerson, { target: user(bram), role: "comment" });
+          yield* shareDoc(viaChannel, { target: channel(ops), role: "view" });
+          const adaMember = yield* team.memberOf(ada);
+          const listed = yield* listDocIdsForWorkspaceMember(adaMember, bram, 10);
+          assert.deepStrictEqual(
+            listed.toSorted(),
+            [own.docId, viaPerson.docId, viaChannel.docId].toSorted(),
+          );
+          assert.lengthOf(yield* listDocIdsForWorkspaceMember(adaMember, bram, 2), 2);
+          const read = yield* readDocRolesOfUser(adaMember, bram, [
+            own.docId,
+            viaPerson.docId,
+            viaChannel.docId,
+            notShared.docId,
+            "not-a-uuid",
+          ]);
+          assert.deepStrictEqual(read.roles, [
+            { docId: own.docId, role: "edit" },
+            { docId: viaPerson.docId, role: "comment" },
+            { docId: viaChannel.docId, role: "view" },
+            { docId: notShared.docId, role: null },
+          ]);
+          assert.isAbove(read.readAtMicros, viaChannel.readAtMicros);
+          const opsAccess = yield* team.channelAccessOf(bram, ops);
+          assert.deepStrictEqual(yield* listDocIdsSharedWithChannel(opsAccess), [viaChannel.docId]);
+          yield* leaveChannel(opsAccess);
+          assert.deepStrictEqual(
+            (yield* readDocRolesOfUser(opsAccess, bram, [viaChannel.docId])).roles,
+            [{ docId: viaChannel.docId, role: null }],
+          );
+          yield* removeWorkspaceMember(adaMember, bram);
+          const removed = yield* readDocRolesOfUser(adaMember, bram, [own.docId]);
+          assert.deepStrictEqual(removed.roles, [{ docId: own.docId, role: null }]);
+          assert.isAbove(removed.readAtMicros, read.readAtMicros);
         }),
       ),
     timeout,

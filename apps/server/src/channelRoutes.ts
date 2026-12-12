@@ -44,6 +44,7 @@ import {
 import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import { routeChannelThreads } from "./threadRoutes.ts";
 import { tellChannelRenamed, tellFavoriteChanged, tellNotesChanged } from "./tellRooms.ts";
+import { tellChannelDocsChanged } from "./tellDocRooms.ts";
 
 /**
  * The channel routes, under `/api/workspaces/<id>`; `workspaceRoutes.ts`
@@ -262,6 +263,9 @@ const joinOrLeaveChannel = (
       membersChanged: false,
       inChannel: access,
     });
+    if (action === "leave") {
+      yield* tellChannelDocsChanged(access, access.userId);
+    }
     return yield* channelListResponse(member);
   });
 
@@ -331,6 +335,7 @@ const removeChannelMember = (rawWorkspaceId: string, rawChannelId: string, userI
       membersChanged: false,
       inChannel: access,
     });
+    yield* tellChannelDocsChanged(access, userId);
     return yield* channelMemberListResponse(yield* channels.listMembers(access));
   });
 
