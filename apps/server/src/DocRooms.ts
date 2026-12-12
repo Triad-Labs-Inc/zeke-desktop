@@ -10,6 +10,7 @@ import {
   docConnectionHeader,
   encodeDocConnectRequest,
 } from "./docs/docRoomProtocol.ts";
+import type { DocRoomSnapshot } from "./docs/docRoomCore.ts";
 import { liveUnavailable } from "./Rooms.ts";
 
 /** How long a doc's room may take to accept a WebSocket. */
@@ -17,6 +18,9 @@ const connectTimeout = Duration.seconds(10);
 
 /** How long a check may wait for the room: the app is waiting for its answer. */
 const checkTimeout = Duration.seconds(2);
+
+/** How long the projection may wait for a room's editing copy. */
+const snapshotTimeout = Duration.seconds(10);
 
 /** How long one notice to a room may take before it is given up. */
 const tellTimeout = Duration.seconds(2);
@@ -49,6 +53,7 @@ export interface DocRoomTransport {
     changes: DocRolesRead<DocRoleNow>,
   ) => Effect.Effect<void, unknown>;
   readonly docDeleted: (docId: string) => Effect.Effect<void, unknown>;
+  readonly readSnapshot: (docId: string) => Effect.Effect<DocRoomSnapshot | null, unknown>;
   /** Runs `effect` after the current request without delaying its answer (a Worker's `waitUntil`). */
   readonly inBackground: (effect: Effect.Effect<void>) => Effect.Effect<void>;
 }
@@ -139,8 +144,30 @@ export class DocRooms extends Context.Service<
       changes: DocRolesRead<DocRoleNow>,
     ) => Effect.Effect<void>;
 
-    /** Tells the room its doc was deleted; never fails, as {@link accessChanged}. */
+    /**
+     * Tells the room its doc was deleted; never fails. A room it could not
+     * reach (two seconds) is handed to the `retryDocDeleted` that
+     * `DocRooms.make` was given, which leaves a `delete` job on the
+     * doc projection queue, so the room's bytes are still wiped.
+     */
     readonly docDeleted: (docId: string) => Effect.Effect<void>;
+
+    /**
+     * Tells the room its doc was deleted and waits for it to wipe itself,
+     * for the queue's `delete` job. Fails with `WorkspacesUnavailable`
+     * when the room cannot be reached (two seconds).
+     */
+    readonly wipeDeletedDoc: (docId: string) => Effect.Effect<void, WorkspacesUnavailable>;
+
+    /**
+     * The room's editing copy, read without changing it, for the doc
+     * projection queue's consumer: `null` for a room that never held the
+     * doc or whose doc was deleted. Fails with `WorkspacesUnavailable`
+     * when the room cannot be reached (ten seconds).
+     */
+    readonly readSnapshot: (
+      docId: string,
+    ) => Effect.Effect<DocRoomSnapshot | null, WorkspacesUnavailable>;
 
     /**
      * Runs `work` after the current request, without delaying its answer.
@@ -157,11 +184,20 @@ export class DocRooms extends Context.Service<
     check: () => Effect.fail(liveUnavailable),
     accessChanged: () => Effect.void,
     docDeleted: () => Effect.void,
+    wipeDeletedDoc: () => Effect.fail(liveUnavailable),
+    readSnapshot: () => Effect.fail(liveUnavailable),
     inBackground: () => Effect.void,
   });
 
-  /** The rooms `transport` reaches, with the timeouts, the logging and the background work. */
-  static readonly make = (transport: DocRoomTransport) =>
+  /**
+   * The rooms `transport` reaches, with the timeouts, the logging and the
+   * background work. `retryDocDeleted` leaves a doc whose room a delete
+   * could not reach for a later, durable try; it must never fail.
+   */
+  static readonly make = (
+    transport: DocRoomTransport,
+    retryDocDeleted?: (docId: string) => Effect.Effect<void>,
+  ) =>
     DocRooms.of({
       connect: (input) =>
         Effect.gen(function* () {
@@ -193,7 +229,21 @@ export class DocRooms extends Context.Service<
             ),
 
       docDeleted: (docId) =>
-        bounded(transport.docDeleted(docId), tellTimeout, "Telling a doc's room it was deleted"),
+        reach(
+          transport.docDeleted(docId),
+          tellTimeout,
+          "Telling a doc's room it was deleted failed.",
+        ).pipe(Effect.catch(() => retryDocDeleted?.(docId) ?? Effect.void)),
+
+      wipeDeletedDoc: (docId) =>
+        reach(transport.docDeleted(docId), tellTimeout, "Wiping a deleted doc's room failed."),
+
+      readSnapshot: (docId) =>
+        reach(
+          transport.readSnapshot(docId),
+          snapshotTimeout,
+          "Reading a doc's editing copy failed.",
+        ),
 
       inBackground: (work) =>
         transport.inBackground(bounded(work, backgroundTimeout, "Doc room work after a write")),

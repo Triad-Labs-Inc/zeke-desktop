@@ -1,5 +1,6 @@
 import type { Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
 import { yXmlFragmentToProsemirrorJSON } from "@tiptap/y-tiptap";
+import type { DocBlockKind } from "@zeke/shared/docRules";
 import * as Y from "yjs";
 import { blockIdOf, carriesBlockId } from "./blockIds.ts";
 import { buildDocSchema, docHeadingLevels, docYjsFragmentName } from "./docSchema.ts";
@@ -63,22 +64,6 @@ export const readProseMirrorDocFromYDoc = (
   node.check();
   return node;
 };
-
-/** The kinds of row in a doc's readable copy. */
-export const docBlockKinds = [
-  "paragraph",
-  "heading1",
-  "heading2",
-  "heading3",
-  "bulletItem",
-  "orderedItem",
-  "taskItem",
-  "blockquote",
-  "codeBlock",
-  "horizontalRule",
-] as const;
-
-export type DocBlockKind = (typeof docBlockKinds)[number];
 
 /**
  * One row of a doc's readable copy: one block that carries a `blockId`

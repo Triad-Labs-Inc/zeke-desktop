@@ -41,6 +41,35 @@ export const docFolderNameMaxLength = 100;
  */
 export const docFormatVersion = 1;
 
+/**
+ * The kinds of row in a doc's readable copy (`extractDocBlocks` in
+ * `@zeke/doc-format`). The `doc_blocks` CHECK constraint spells out the
+ * same list.
+ */
+export const docBlockKinds = [
+  "paragraph",
+  "heading1",
+  "heading2",
+  "heading3",
+  "bulletItem",
+  "orderedItem",
+  "taskItem",
+  "blockquote",
+  "codeBlock",
+  "horizontalRule",
+] as const;
+
+export type DocBlockKind = (typeof docBlockKinds)[number];
+
+/**
+ * The kinds of change in a doc's readable copy: it changed (`updated`), or
+ * the shrink guard kept it (`shrink_blocked`). The `doc_changes` CHECK
+ * constraint is built from this list.
+ */
+export const docChangeKinds = ["updated", "shrink_blocked"] as const;
+
+export type DocChangeKind = (typeof docChangeKinds)[number];
+
 const characterCount = (text: string) => Array.from(text).length;
 
 /**

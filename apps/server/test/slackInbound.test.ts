@@ -74,7 +74,7 @@ import {
   slackClientMessageId,
   uuidV5,
 } from "../src/slack/slackInbound.ts";
-import { queueRetryDelay, queueRetryMaxSeconds } from "../src/slack/slackLiveQueue.ts";
+import { queueRetryDelay, queueRetryMaxSeconds } from "../src/queueBatch.ts";
 import { type FakeSlackMessage, signedEventRequest, slackEvents } from "./fakeSlack.ts";
 import {
   connectUntilCode,

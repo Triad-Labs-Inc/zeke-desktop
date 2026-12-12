@@ -3,6 +3,7 @@ import { docPing, docPong, docSyncCloseCodes } from "@zeke/shared/docSyncProtoco
 import { Clock, Effect, Option } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { connectDocProjectionWriter } from "./docProjectionQueue.ts";
 import { type DocSocket, makeDocRoomCore } from "./docRoomCore.ts";
 import type { DocRoleNow, DocRolesRead } from "@zeke/db";
 import {
@@ -28,8 +29,11 @@ import { type DocSql, makeDocRoomStorage } from "./docRoomStorage.ts";
  * sleeps without one.
  *
  * Only the Worker reaches it: the upgrade it forwards with the checked
- * `DocRoomConnectRequest`, and the `check`, `accessChanged` and
- * `docDeleted` RPC methods. It never logs a doc's content or an id.
+ * `DocRoomConnectRequest`, the `check`, `accessChanged` and `docDeleted`
+ * RPC methods, and the projection consumer's read-only `readSnapshot`.
+ * After edits it sends a job to the doc projection queue
+ * (`docProjectionQueue.ts`), whose producer binding it declares here, on
+ * a Worker with a database only. It never logs a doc's content or an id.
  */
 
 /** A close code a WebSocket's `close` accepts, for echoing a close the client started. */
@@ -64,6 +68,8 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
   "DocRoom",
   Effect.gen(function* () {
     const roomState = yield* Cloudflare.DurableObjectState;
+    // Sends nowhere without a database: there is no readable copy to update.
+    const sendProjection = yield* connectDocProjectionWriter;
 
     // Runs each time the object is constructed, a wake from hibernation
     // included, under the runtime's concurrency gate.
@@ -129,12 +135,42 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
           }
         });
 
-      /** Reads the open sockets, runs `use` with them, then rearms. */
+      /**
+       * Sends the projection job that is due, if one is, and records
+       * whether it went: an edit is covered only by a job that was sent.
+       */
+      const flushProjection = Effect.gen(function* () {
+        const due = core.takeProjection(yield* Clock.currentTimeMillis);
+        if (due === null) {
+          return;
+        }
+        const sent = yield* sendProjection({
+          kind: "project",
+          workspaceId: due.workspaceId,
+          docId: due.docId,
+        }).pipe(
+          Effect.as(true),
+          // A fixed sentence, never the cause: it could hold an id.
+          Effect.catchCause(() =>
+            Effect.logWarning("A doc projection job could not be sent.").pipe(Effect.as(false)),
+          ),
+        );
+        core.projectionDone(due, sent, yield* Clock.currentTimeMillis);
+      });
+
+      /** After any event: sends a projection job that is due, then rearms. */
+      const afterChange = (exact: boolean) =>
+        Effect.gen(function* () {
+          yield* flushProjection;
+          yield* rearm(exact);
+        });
+
+      /** Reads the open sockets, runs `use` with them, then settles ({@link afterChange}). */
       const withSockets = <A>(use: (now: number) => A) =>
         Effect.gen(function* () {
           yield* readSockets;
           const result = use(yield* Clock.currentTimeMillis);
-          yield* rearm(false);
+          yield* afterChange(false);
           return result;
         });
 
@@ -187,14 +223,20 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
             yield* roomState.storage.deleteAll();
           }),
 
-        /** A deadline came, or updates waited long enough. */
+        /**
+         * The editing copy for the projection consumer, read without
+         * changing it; `null` before the first connection or after a delete.
+         */
+        readSnapshot: () => Effect.sync(() => core.readSnapshot()),
+
+        /** A deadline came, updates waited long enough, or a projection job is due. */
         alarm: () =>
           Effect.gen(function* () {
             // The alarm that just fired is spent.
             armedAt = null;
             yield* readSockets;
             core.alarm(yield* Clock.currentTimeMillis);
-            yield* rearm(true);
+            yield* afterChange(true);
           }),
 
         webSocketMessage: Effect.fn(function* (
@@ -209,6 +251,7 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
           code: number,
           reason: string,
         ) {
+          // The last connection gone sends a waiting projection job at once.
           yield* withSockets((now) => core.socketClosed(toDocSocket(socket, null), now));
           // Complete the closing handshake the client started.
           yield* socket

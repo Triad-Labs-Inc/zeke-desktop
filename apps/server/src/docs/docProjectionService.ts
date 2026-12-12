@@ -1,0 +1,134 @@
+import {
+  type Database,
+  DatabaseError,
+  type DocBlockInput,
+  isDeterministicDatabaseError,
+  projectDocBlocks,
+} from "@zeke/db";
+import {
+  decodeYDocFromUpdate,
+  docFormatVersion,
+  extractDocBlocks,
+  readProseMirrorDocFromYDoc,
+} from "@zeke/doc-format";
+import { Effect, Result } from "effect";
+import type { DocRoomSnapshot } from "./docRoomCore.ts";
+import type { DocProjectionJob } from "./docProjectionJobs.ts";
+import type { DocProjectionOutcome } from "./docProjectionQueue.ts";
+
+/**
+ * The doc projection queue's consumer: brings one doc's readable copy in
+ * Postgres (`doc_blocks`, `doc_changes`) up to date with its room's
+ * editing copy.
+ *
+ * It only reads the room (`readSnapshot`) and reads the Yjs update into a
+ * local `Y.Doc` of its own: the room's bytes are never written back, so
+ * content the doc format cannot read stays in the room as it was, and
+ * only the readable copy stays behind. A snapshot for another doc, a
+ * newer format than this server knows, or content that does not read is
+ * acknowledged with a warning, never retried: it would fail again. A room
+ * or a database that could not be reached is retried.
+ *
+ * A `delete` job wipes a deleted doc's room (`docDeleted`): acknowledged
+ * once the room confirms, retried while it cannot be reached.
+ *
+ * It never logs a doc's content or an id.
+ */
+
+/** The blocks of a doc's editing copy, or `null` when the doc format cannot read it. */
+export const readDocBlocks = (update: Uint8Array): ReadonlyArray<DocBlockInput> | null => {
+  let ydoc: ReturnType<typeof decodeYDocFromUpdate> | undefined;
+  try {
+    ydoc = decodeYDocFromUpdate(update);
+    return extractDocBlocks(readProseMirrorDocFromYDoc(ydoc));
+  } catch {
+    return null;
+  } finally {
+    ydoc?.destroy();
+  }
+};
+
+type ProjectJob = Extract<DocProjectionJob, { readonly kind: "project" }>;
+
+export const makeDocProjection = (deps: {
+  readonly readSnapshot: (docId: string) => Effect.Effect<DocRoomSnapshot | null, unknown>;
+  /** Wipes a deleted doc's room; fails while the room cannot be reached. */
+  readonly docDeleted: (docId: string) => Effect.Effect<void, unknown>;
+  /** Runs a Postgres operation: `runOn(database)` in `Server.ts`. */
+  readonly run: <A>(query: Effect.Effect<A, DatabaseError, Database>) => Effect.Effect<A, unknown>;
+}) => {
+  const wipe = (docId: string): Effect.Effect<DocProjectionOutcome> =>
+    deps.docDeleted(docId).pipe(
+      Effect.as<DocProjectionOutcome>("ack"),
+      Effect.catchCause(() =>
+        Effect.logWarning("A deleted doc's room could not be wiped; it will retry.").pipe(
+          Effect.as<DocProjectionOutcome>("retry"),
+        ),
+      ),
+    );
+
+  const project = (job: ProjectJob): Effect.Effect<DocProjectionOutcome> =>
+    Effect.gen(function* () {
+      const read = yield* Effect.result(deps.readSnapshot(job.docId));
+      if (Result.isFailure(read)) {
+        yield* Effect.logWarning("A doc projection could not read its room; it will retry.");
+        return "retry";
+      }
+      const snapshot = read.success;
+      if (snapshot === null) {
+        return "ack";
+      }
+      if (snapshot.workspaceId !== job.workspaceId || snapshot.docId !== job.docId) {
+        yield* Effect.logWarning("A doc projection found another doc in its room; skipped.");
+        return "ack";
+      }
+      if (snapshot.formatVersion > docFormatVersion) {
+        yield* Effect.logWarning("A doc projection met a newer doc format; skipped.");
+        return "ack";
+      }
+      const blocks = readDocBlocks(snapshot.update);
+      if (blocks === null) {
+        yield* Effect.logWarning("A doc projection could not read the doc's content; skipped.");
+        return "ack";
+      }
+      const projected = yield* Effect.result(
+        deps.run(
+          projectDocBlocks({
+            workspaceId: snapshot.workspaceId,
+            docId: snapshot.docId,
+            formatVersion: snapshot.formatVersion,
+            blocks,
+            editedAt: new Date(snapshot.updatedAt),
+          }),
+        ),
+      );
+      if (Result.isFailure(projected)) {
+        const error = projected.failure;
+        if (error instanceof DatabaseError && isDeterministicDatabaseError(error)) {
+          yield* Effect.logWarning("Postgres refused a doc projection; skipped.");
+          return "ack";
+        }
+        yield* Effect.logWarning("A doc projection could not reach Postgres; it will retry.");
+        return "retry";
+      }
+      switch (projected.success.kind) {
+        case "shrink_blocked":
+          yield* Effect.logWarning("The shrink guard kept a doc's readable copy.");
+          break;
+        case "unsupported_format":
+          yield* Effect.logWarning("A doc projection's format is newer than its doc's; skipped.");
+          break;
+        case "stale":
+          // A newer snapshot was already projected; this one is done.
+          break;
+        default:
+          break;
+      }
+      return "ack";
+    });
+
+  return {
+    handle: (job: DocProjectionJob): Effect.Effect<DocProjectionOutcome> =>
+      job.kind === "delete" ? wipe(job.docId) : project(job),
+  };
+};

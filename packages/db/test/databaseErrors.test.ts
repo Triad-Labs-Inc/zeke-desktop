@@ -20,6 +20,13 @@ describe("which database failures would fail the same way again", () => {
             .execute(sql`select ${'"\\u0000"'}::jsonb`)
             .pipe(Effect.mapError(toDatabaseError), Effect.flip);
           assert.isTrue(isDeterministicDatabaseError(nul));
+          // A tsvector past its 1 MB limit: SQLSTATE 54000.
+          const huge = yield* drizzle
+            .execute(
+              sql`select to_tsvector('simple', string_agg(md5(i::text), ' ')) from generate_series(1, 60000) as i`,
+            )
+            .pipe(Effect.mapError(toDatabaseError), Effect.flip);
+          assert.isTrue(isDeterministicDatabaseError(huge));
           assert.isFalse(
             isDeterministicDatabaseError(
               new DatabaseError({ reason: "connection", cause: new Error("no connection") }),

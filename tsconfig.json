@@ -1,6 +1,10 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
+    // The Stack reaches the Worker's code (`apps/server`), so it checks it
+    // under the server's own libs: `@zeke/doc-format`'s Tiptap types name
+    // DOM types (`HTMLElement`).
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "types": ["node"]
   },
   "include": ["alchemy.run.ts"]

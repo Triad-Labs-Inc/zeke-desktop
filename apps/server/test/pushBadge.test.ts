@@ -8,7 +8,7 @@ import {
 } from "@zeke/shared";
 import { personToken } from "@zeke/shared/mentionTokens";
 import { Effect } from "effect";
-import { isRepeatedBadge } from "../src/push/pushQueue.ts";
+import { badgeRepeatKey } from "../src/push/pushQueue.ts";
 import type { TestSession } from "./testBetterAuth.ts";
 import {
   devicesOf,
@@ -219,15 +219,13 @@ describe("badge-only pushes after a read elsewhere", () => {
   );
 
   it("go once per person in a batch, a device's retry aside", () => {
-    const seen = new Set<string>();
-    assert.isFalse(isRepeatedBadge({ kind: "badge", userId: "ada" }, seen));
-    assert.isTrue(isRepeatedBadge({ kind: "badge", userId: "ada" }, seen));
-    assert.isFalse(isRepeatedBadge({ kind: "badge", userId: "bram" }, seen));
-    assert.isFalse(
-      isRepeatedBadge({ kind: "badge", userId: "ada", targetDeviceId: "device-1" }, seen),
+    assert.strictEqual(badgeRepeatKey({ kind: "badge", userId: "ada" }), "ada");
+    assert.strictEqual(badgeRepeatKey({ kind: "badge", userId: "bram" }), "bram");
+    assert.isUndefined(
+      badgeRepeatKey({ kind: "badge", userId: "ada", targetDeviceId: "device-1" }),
     );
-    assert.isFalse(
-      isRepeatedBadge({ kind: "message", workspaceId: "w", channelId: "c", messageId: "m" }, seen),
+    assert.isUndefined(
+      badgeRepeatKey({ kind: "message", workspaceId: "w", channelId: "c", messageId: "m" }),
     );
   });
 });

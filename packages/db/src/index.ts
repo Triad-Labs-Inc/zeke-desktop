@@ -30,6 +30,12 @@
 // they have no role on. A person's doc folders (`docFolders.ts`) take
 // their `WorkspaceMember` and reach only their own.
 //
+// A doc's readable copy (`docProjection.ts`) is read with a `DocAccess`.
+// `projectDocBlocks` writes it for nobody: the doc projection queue's
+// consumer calls it with the workspace and doc ids its own doc room
+// stored and confirmed, never ids from a request, and it writes only that
+// doc's rows in that workspace, under the lock of its `docs` row.
+//
 // A conversation (`conversations.ts`) is a channel row of another kind: an
 // operation on one takes a `ChannelAccess` too, and the ones that start or
 // find one take the asker's `WorkspaceMember`.
@@ -151,6 +157,20 @@ export {
   listDocAudienceUserIds,
   listDocs,
 } from "./docReads.ts";
+export {
+  type DocBlock,
+  type DocBlockInput,
+  type DocChange,
+  type DocProjectionResult,
+  docBlockIdMaxLength,
+  docBlockTextMaxLength,
+  docShrinkGuardMinBlocks,
+  docShrinkGuardMinKeepRatio,
+  isDocShrinkBlocked,
+  listDocBlocks,
+  listDocChanges,
+  projectDocBlocks,
+} from "./docProjection.ts";
 export { type DocShareTarget, type DocSharingChanged, shareDoc, unshareDoc } from "./docSharing.ts";
 export {
   type DocRoleNow,

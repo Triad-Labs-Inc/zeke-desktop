@@ -1,5 +1,6 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { makeAuthDatabase, makeDatabase } from "@zeke/db";
+import { RuntimeContext } from "alchemy";
 import { Config, Context, Effect } from "effect";
 import { AppleAppSiteAssociation, readAppleAppSiteAssociation } from "./appleAppSiteAssociation.ts";
 import { Auth } from "./Auth.ts";
@@ -12,6 +13,13 @@ import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
 import { docRoomsFromNamespace } from "./docs/cloudflareDocRooms.ts";
 import DocRoom from "./docs/DocRoom.ts";
+import {
+  connectDocProjectionQueue,
+  connectDocProjectionWriter,
+  consumeDocProjectionQueue,
+  type DocProjectionOutcome,
+} from "./docs/docProjectionQueue.ts";
+import { makeDocProjection } from "./docs/docProjectionService.ts";
 import { Downloads } from "./Downloads.ts";
 import { connectReleaseDownloads } from "./downloads/releasesBucket.ts";
 import { Email } from "./email/Email.ts";
@@ -125,6 +133,7 @@ const makeDatabaseServices = (
   slackWork: SlackWork,
   fileStore: FileStore["Service"],
   pushWork: PushWork,
+  docRooms: DocRooms["Service"],
 ) =>
   Effect.gen(function* () {
     const database = yield* makeDatabase(connectionString);
@@ -168,6 +177,11 @@ const makeDatabaseServices = (
       notificationSettings: NotificationSettings.fromDatabase(database),
       pushDevices: PushDevices.fromDatabase(database),
       push: Push.make(pushWork, rooms.inBackground, PushDevices.fromDatabase(database).hasDevice),
+      projectDoc: makeDocProjection({
+        readSnapshot: docRooms.readSnapshot,
+        docDeleted: docRooms.wipeDeletedDoc,
+        run: runOn(database),
+      }).handle,
       deliverPush: makePushDelivery({
         run: runOn(database),
         apns:
@@ -214,6 +228,7 @@ const servicesWithoutDatabase = {
   pushDevices: PushDevices.unavailable,
   push: Push.none,
   deliverPush: (): Effect.Effect<PushResult> => Effect.succeed({ retryInSeconds: null }),
+  projectDoc: (): Effect.Effect<DocProjectionOutcome> => Effect.succeed("ack"),
   inbox: Inbox.unavailable,
   search: Search.unavailable,
   routingNotes: RoutingNotes.unavailable,
@@ -253,10 +268,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
     // Object namespace, declared on every stage. Without a database nothing
     // reaches them, since every live route asks `Auth` first.
     const rooms = roomsFromNamespace(yield* Room);
-    // The docs' rooms, one per doc, which hold each doc's editing copy in
-    // their own SQLite storage (`docs/DocRoom.ts`): declared on every stage
-    // too, and reached only after the doc routes ask `Auth` and `Docs`.
-    const docRooms = docRoomsFromNamespace(yield* DocRoom);
+    const docRoomNamespace = yield* DocRoom;
 
     // Which database this Worker has: local under `alchemy dev`,
     // PlanetScale on the `prod` stage, none elsewhere (`serverDatabase.ts`).
@@ -278,6 +290,26 @@ export default class Server extends Cloudflare.Worker<Server>()(
     // of mobile pushes the writes leave, consumed by this Worker.
     const pushQueue = serverDatabase.kind === "none" ? undefined : yield* connectPushQueue;
     const pushWork = pushQueue?.work ?? noPushWork;
+    // The doc projection queue (`docs/docProjectionQueue.ts`), decided the
+    // same way: the doc rooms send to it (their setup binds the producer),
+    // and this Worker consumes it into the docs' readable copies.
+    const docProjectionQueue =
+      serverDatabase.kind === "none" ? undefined : yield* connectDocProjectionQueue;
+    // The docs' rooms, one per doc, which hold each doc's editing copy in
+    // their own SQLite storage (`docs/DocRoom.ts`): declared on every stage
+    // too, and reached only after the doc routes ask `Auth` and `Docs`. A
+    // delete that cannot reach its doc's room at once leaves a `delete` job
+    // on the projection queue, so the room is still wiped.
+    const sendDocJob = yield* connectDocProjectionWriter;
+    const docRooms = docRoomsFromNamespace(docRoomNamespace, (docId) =>
+      sendDocJob({ kind: "delete", docId }).pipe(
+        Effect.provide(RuntimeContext.phantom),
+        // A fixed sentence, never the cause: it could hold an id.
+        Effect.catchCause(() =>
+          Effect.logWarning("A deleted doc's room could not be queued for wiping."),
+        ),
+      ),
+    );
     const slackWork: SlackWork =
       slackLive === undefined || slackHistory === undefined
         ? noSlackWork
@@ -316,6 +348,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       pushDevices,
       push,
       deliverPush,
+      projectDoc,
       inbox,
       search,
       routingNotes,
@@ -325,7 +358,14 @@ export default class Server extends Cloudflare.Worker<Server>()(
     } =
       serverDatabase.kind === "none"
         ? servicesWithoutDatabase
-        : yield* makeDatabaseServices(serverDatabase, rooms, slackWork, fileStore, pushWork);
+        : yield* makeDatabaseServices(
+            serverDatabase,
+            rooms,
+            slackWork,
+            fileStore,
+            pushWork,
+            docRooms,
+          );
     if (slackLive !== undefined) {
       yield* consumeSlackLiveQueue(
         slackLive.queue,
@@ -353,6 +393,10 @@ export default class Server extends Cloudflare.Worker<Server>()(
 
     if (pushQueue !== undefined) {
       yield* consumePushQueue(pushQueue.queue, deliverPush);
+    }
+
+    if (docProjectionQueue !== undefined) {
+      yield* consumeDocProjectionQueue(docProjectionQueue, projectDoc);
     }
 
     // The message files' hourly sweep (`files/fileRemoval.ts`), for exactly

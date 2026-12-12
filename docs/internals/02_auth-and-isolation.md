@@ -60,6 +60,10 @@ across workspaces or run in background sweeps/queues:
   devices re-read from Postgres at delivery), retention sweeps, and file/token revocation sweeps run
   strictly on IDs read from our own Postgres rows and re-verify state (connected workspace, active
   link, active DM sync, cutoff clock) inside locked transactions.
+- **Doc projection jobs:** a doc room sends its own stored workspace and doc ids; the consumer
+  re-reads the room's snapshot, refuses one naming another doc, and `projectDocBlocks` writes only
+  that doc's `doc_blocks` and `doc_changes` under the lock of its `docs` row, as `missing` when the
+  doc is gone or in another workspace. Reading the readable copy back takes a `DocAccess`.
 
 ## Sign-in and multi-account sessions
 
