@@ -162,10 +162,12 @@ export function DocRoleChip({
   role,
   onRole,
   accessibilityHint,
+  disabled = false,
 }: {
   readonly role: DocRole;
   readonly onRole: (role: DocRole) => void;
   readonly accessibilityHint: string;
+  readonly disabled?: boolean;
 }) {
   const { colors, radii, spacing } = useTheme();
   const trigger = useRef<ViewInstance>(null);
@@ -177,6 +179,8 @@ export function DocRoleChip({
         accessibilityRole="button"
         accessibilityLabel={`Role, ${roleWords[role]}`}
         accessibilityHint={accessibilityHint}
+        accessibilityState={{ disabled }}
+        disabled={disabled}
         onPress={() => measureAnchor(trigger.current, setAnchor)}
         style={({ pressed }) => [
           styles.chip,
@@ -185,6 +189,7 @@ export function DocRoleChip({
             borderColor: colors.border,
             paddingHorizontal: spacing.sm + 2,
             backgroundColor: pressed ? colors.hover : "transparent",
+            opacity: disabled ? 0.6 : 1,
           },
         ]}
       >

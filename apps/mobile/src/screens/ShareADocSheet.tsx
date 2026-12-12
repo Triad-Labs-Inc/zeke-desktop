@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { docTitleOf } from "../lib/docsListModel.ts";
 import {
@@ -40,22 +40,43 @@ export function ShareADocSheet({
   const [role, setRole] = useState<DocRole>(() => shareADocDefaultRole(place));
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // Each opening starts afresh: the place's own role, and no problem from before.
+  // Each opening starts afresh: the place's own role, no problem and nothing sending from before.
   const [wasVisible, setWasVisible] = useState(visible);
   if (wasVisible !== visible) {
     setWasVisible(visible);
     if (visible) {
       setRole(shareADocDefaultRole(place));
       setProblem(null);
+      setBusy(false);
     }
   }
+  // Counts each opening that ended (closed or unmounted): a share answered
+  // after its sheet closed never closes, or puts its problem in, a sheet
+  // opened since.
+  const opening = useRef(0);
+  useEffect(() => {
+    if (!visible) {
+      return undefined;
+    }
+    return () => {
+      opening.current += 1;
+    };
+  }, [visible]);
 
   const share = async (doc: Doc) => {
     if (busy) {
       return;
     }
+    const sentIn = opening.current;
     setBusy(true);
     const result = await docs.shareDoc(doc.id, shareADocTarget(place), role);
+    if (result.ok) {
+      // The tab lists the doc at once, without waiting for the room's notice.
+      void docsList.refresh();
+    }
+    if (sentIn !== opening.current) {
+      return;
+    }
     setBusy(false);
     if (!result.ok) {
       setProblem(result.problem);
@@ -63,8 +84,6 @@ export function ShareADocSheet({
     }
     setProblem(null);
     onClose();
-    // The tab lists the doc at once, without waiting for the room's notice.
-    void docsList.refresh();
   };
 
   return (
@@ -72,7 +91,8 @@ export function ShareADocSheet({
       visible={visible}
       title={shareADocTitle(place)}
       onClose={onClose}
-      leading={{ label: "Cancel", onPress: onClose }}
+      // A share on its way finishes before Cancel; a swipe down still closes, and its answer is dropped.
+      leading={{ label: "Cancel", disabled: busy, onPress: onClose }}
     >
       <View style={[styles.roleRow, { gap: spacing.sm }]}>
         <AppText variant="footnote" color="secondary" style={styles.fill}>
@@ -82,6 +102,7 @@ export function ShareADocSheet({
           role={role}
           onRole={setRole}
           accessibilityHint="Choose what they can do with the doc."
+          disabled={busy}
         />
       </View>
       {problem === null ? null : (

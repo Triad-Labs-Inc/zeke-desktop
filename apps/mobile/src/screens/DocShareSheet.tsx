@@ -527,6 +527,8 @@ function SharePicker({
             accessibilityLabel="Add a person or a channel"
             value={picker.query}
             onChangeText={controller.setQuery}
+            // The picker holds still while an add is with the server.
+            editable={!snapshot.busy}
             placeholder="Search people and channels"
             placeholderTextColor={colors.secondary}
             autoFocus
@@ -541,6 +543,7 @@ function SharePicker({
           role={picker.role}
           onRole={controller.setPickerRole}
           accessibilityHint="Choose what the people and channels you add can do."
+          disabled={snapshot.busy}
         />
       </View>
       {/* Full width, past the sheet's side padding (M13). */}
@@ -562,6 +565,7 @@ function SharePicker({
                   key={candidateKey(candidate)}
                   candidate={candidate}
                   picked={picked.has(candidateKey(candidate))}
+                  busy={snapshot.busy}
                   onPress={toggle}
                 />
               ))}
@@ -575,6 +579,7 @@ function SharePicker({
                   key={candidateKey(candidate)}
                   candidate={candidate}
                   picked={picked.has(candidateKey(candidate))}
+                  busy={snapshot.busy}
                   onPress={toggle}
                 />
               ))}
@@ -603,10 +608,13 @@ function SectionLabel({ label }: { readonly label: string }) {
 function PickerRow({
   candidate,
   picked,
+  busy,
   onPress,
 }: {
   readonly candidate: ShareCandidate;
   readonly picked: boolean;
+  /** An add is with the server: picks hold still until it answers. */
+  readonly busy: boolean;
   readonly onPress: (candidate: ShareCandidate) => void;
 }) {
   const { colors } = useTheme();
@@ -622,11 +630,11 @@ function PickerRow({
     <Pressable
       accessibilityRole="checkbox"
       accessibilityLabel={detail === null ? name : `${name}, ${detail}`}
-      accessibilityState={{ checked: picked, disabled: slack }}
+      accessibilityState={{ checked: picked, disabled: slack || busy }}
       {...(slack
         ? { accessibilityHint: "Only people in Zeke can open docs. Use the public link instead." }
         : {})}
-      disabled={slack}
+      disabled={slack || busy}
       onPress={() => onPress(candidate)}
       style={({ pressed }) => [
         styles.row,

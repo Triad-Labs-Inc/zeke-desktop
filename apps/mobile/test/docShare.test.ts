@@ -690,14 +690,52 @@ describe("the share controller", () => {
     const adding = context.controller.addPicked();
     context.controller.closePicker();
     context.controller.openPicker();
-    context.controller.togglePick(deepa);
     first.give({ ok: true, value: detailsOf() });
     expect(await adding).toBe(false);
+    expect(context.controller.getSnapshot().busy).toBe(false);
+    context.controller.togglePick(deepa);
     // Deepa was never sent, and the new picker keeps her picked.
     expect(context.calls.filter((call) => Array.isArray(call) && call[0] === "share")).toEqual([
       ["share", docId, { kind: "user", userId: "devon" }, "edit"],
     ]);
     expect(context.controller.getSnapshot().picker).toMatchObject({ picked: [deepa] });
+  });
+
+  it("holds the picks, role and words still for the whole add", async () => {
+    const context = setup();
+    context.controller.start();
+    await settle();
+    context.controller.openPicker();
+    const devon: ShareCandidate = { kind: "user", userId: "devon", name: "Devon Brooks" };
+    const deepa: ShareCandidate = { kind: "user", userId: "deepa", name: "Deepa Iyer" };
+    const dean: ShareCandidate = { kind: "user", userId: "dean", name: "Dean Ross" };
+    context.controller.togglePick(devon);
+    context.controller.togglePick(deepa);
+    const first = later<DocDetailsResult>();
+    const second = later<DocDetailsResult>();
+    context.answerWrites(first.promise, second.promise);
+    const adding = context.controller.addPicked();
+    const during = context.controller.getSnapshot();
+    expect(during.busy).toBe(true);
+    // Unchecking Deepa, checking Dean, another role or other words: none is kept.
+    context.controller.togglePick(deepa);
+    context.controller.togglePick(dean);
+    context.controller.setPickerRole("view");
+    context.controller.setQuery("de");
+    expect(context.controller.getSnapshot().picker).toBe(during.picker);
+    first.give({ ok: true, value: detailsOf() });
+    await settle();
+    // Still busy between one send and the next.
+    expect(context.controller.getSnapshot().busy).toBe(true);
+    context.controller.togglePick(dean);
+    second.give({ ok: true, value: detailsOf() });
+    expect(await adding).toBe(true);
+    await context.clock.advance(slackSearchDelayMs);
+    expect(context.calls.slice(1)).toEqual([
+      ["share", docId, { kind: "user", userId: "devon" }, "edit"],
+      ["share", docId, { kind: "user", userId: "deepa" }, "edit"],
+    ]);
+    expect(context.controller.getSnapshot()).toMatchObject({ busy: false, picker: null });
   });
 
   it("stops at the first failure, keeping what was not added picked", async () => {
@@ -751,6 +789,12 @@ describe("the share controller", () => {
     context.answerWrites(write.promise);
     const turning = context.controller.setPublicLink(true);
     stop();
+    // Closing leaves nothing passing behind.
+    expect(context.controller.getSnapshot()).toMatchObject({
+      busy: false,
+      picker: null,
+      pendingPublicLink: null,
+    });
     const reread = later<DocDetailsResult>();
     context.answerDetails(reread.promise);
     context.controller.start();

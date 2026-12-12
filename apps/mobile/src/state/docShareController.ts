@@ -226,6 +226,8 @@ export const createDocShareController = (docId: string, services: DocShareServic
         cancelCopied?.();
         cancelCopied = null;
         stopPlace();
+        // Nothing still on its way is kept, so nothing passing stays either.
+        update({ busy: false, picker: null, pendingPublicLink: null });
       };
     },
 
@@ -249,10 +251,14 @@ export const createDocShareController = (docId: string, services: DocShareServic
       update({ picker: null, problem: null });
     },
 
-    /** The picker's words; people only on Slack are asked for once typing settles. */
+    /**
+     * The picker's words; people only on Slack are asked for once typing
+     * settles. The words, role and picks hold still while an add is with
+     * the server, so what is sent is what the picker shows.
+     */
     setQuery: (query: string) => {
       const picker = snapshot.picker;
-      if (picker === null || !isOpen()) {
+      if (picker === null || !isOpen() || snapshot.busy) {
         return;
       }
       dropSearch();
@@ -273,12 +279,16 @@ export const createDocShareController = (docId: string, services: DocShareServic
     },
 
     /** The role the picked people and channels get. */
-    setPickerRole: (role: DocRole) => updatePicker({ role }),
+    setPickerRole: (role: DocRole) => {
+      if (!snapshot.busy) {
+        updatePicker({ role });
+      }
+    },
 
     /** Picks a row, or lets it go; someone only on Slack never is. */
     togglePick: (candidate: ShareCandidate) => {
       const picker = snapshot.picker;
-      if (picker !== null) {
+      if (picker !== null && !snapshot.busy) {
         updatePicker({ picked: togglePicked(picker.picked, candidate) });
       }
     },
@@ -288,20 +298,33 @@ export const createDocShareController = (docId: string, services: DocShareServic
      * after another (each new one gets the doc's card from the server). It
      * stops at the first failure, keeping what was not added picked; once
      * all are added the access list shows again. Closing the picker stops
-     * it too, and it never touches a picker opened after it.
+     * it too, and it never touches a picker opened after it. It stays busy
+     * from the first send to the last answer, so the picks and role cannot
+     * change under it.
      */
     addPicked: async (): Promise<boolean> => {
       const picker = snapshot.picker;
-      if (picker === null || picker.picked.length === 0 || !ownsDoc()) {
+      if (picker === null || picker.picked.length === 0 || !ownsDoc() || !canChange()) {
         return false;
       }
+      const run = generation;
       const opened = pickers;
       const { role } = picker;
+      update({ busy: true });
       for (const candidate of picker.picked) {
-        const added = await change(() =>
-          services.docs.shareDoc(docId, candidateTarget(candidate), role),
-        );
-        if (!added || opened !== pickers) {
+        turns += 1;
+        const result = await services.docs.shareDoc(docId, candidateTarget(candidate), role);
+        if (run !== generation || snapshot.status === "ended") {
+          return false;
+        }
+        if (!result.ok) {
+          update({ busy: false });
+          settle(result);
+          return false;
+        }
+        settle(result);
+        if (opened !== pickers) {
+          update({ busy: false });
           return false;
         }
         const key = candidateKey(candidate);
@@ -313,7 +336,7 @@ export const createDocShareController = (docId: string, services: DocShareServic
       }
       pickers += 1;
       dropSearch();
-      update({ picker: null });
+      update({ picker: null, busy: false });
       return true;
     },
 
