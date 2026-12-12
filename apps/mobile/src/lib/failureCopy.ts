@@ -281,6 +281,8 @@ export const docFailureSentence = (failure: ApiFailure): string => {
       return failure.message ?? "Your access to this doc can't do that.";
     case "DocFolderNotFound":
       return "That folder isn't there any more.";
+    case "PublicDocLinksDisabled":
+      return "Public links are turned off for this workspace.";
     case "InvalidWorkspaceRequest":
       // A title or folder name the server would not store: never the workspace-name copy.
       return "That didn't work. Check what you entered and try again.";
@@ -288,3 +290,13 @@ export const docFailureSentence = (failure: ApiFailure): string => {
       return failureSentence(failure);
   }
 };
+
+/**
+ * The sentence of a failed share (adding a person or channel, or changing
+ * their role): a bad request there is a target the server will not take,
+ * never something typed.
+ */
+export const docShareFailureSentence = (failure: ApiFailure): string =>
+  failure.kind === "refused" && failure.tag === "InvalidWorkspaceRequest"
+    ? "This doc cannot be shared with that person or channel."
+    : docFailureSentence(failure);

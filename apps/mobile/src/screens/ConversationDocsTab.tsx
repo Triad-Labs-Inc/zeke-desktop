@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import {
   type ConversationDocRow,
@@ -13,6 +13,7 @@ import { AppText } from "../ui/AppText.tsx";
 import { Banner } from "../ui/Banner.tsx";
 import { FileText, Lock, Plus, Users } from "../ui/icons.ts";
 import { useMinuteClock } from "../ui/useMinuteClock.ts";
+import { ShareADocSheet } from "./ShareADocSheet.tsx";
 import { useDocActions } from "./useDocActions.ts";
 
 export type ConversationTab = "messages" | "docs";
@@ -82,23 +83,37 @@ export function ConversationTabs({
  * What the Docs tab shows in place of the messages (boards M16, A5–A7):
  * the docs shared with the channel or between the two people, each with
  * who shared it, when it changed and the role it gives; or, in the notes,
- * every doc the person made, Private then Shared, with New doc.
+ * every doc the person made, Private then Shared, with New doc. A
+ * channel's or a one-to-one's list starts with "Share a doc" for the
+ * person's own docs not shared there yet, while online.
  * `notices` are the screen's banners that hold for docs too (offline, a
  * list that failed to load).
  */
 export function ConversationDocsTab({
   docs,
   loading,
+  online,
   notices,
 }: {
   readonly docs: ConversationDocs;
   /** The docs list has not loaded yet: the notes say nothing of having none. */
   readonly loading: boolean;
+  /** Whether the workspace is reachable: "Share a doc" hides while it is not. */
+  readonly online: boolean;
   readonly notices?: ReactNode;
 }) {
   const { colors, radii, spacing } = useTheme();
   const now = useMinuteClock();
   const actions = useDocActions();
+  const [sharing, setSharing] = useState(false);
+  const canShareADoc = docs.kind !== "notes" && online && docs.shareable.length > 0;
+  // The sheet closes once "Share a doc" goes (offline, or nothing left to share),
+  // and stays closed when it comes back.
+  const [couldShareADoc, setCouldShareADoc] = useState(canShareADoc);
+  if (couldShareADoc !== canShareADoc) {
+    setCouldShareADoc(canShareADoc);
+    if (!canShareADoc) setSharing(false);
+  }
   const newDoc = (
     <Pressable
       accessibilityRole="button"
@@ -193,11 +208,48 @@ export function ConversationDocsTab({
               )}
             </>
           ) : (
-            <Rows rows={docs.rows} now={now} showOwner onOpen={actions.openDoc} />
+            <>
+              {canShareADoc ? <ShareADocRow onPress={() => setSharing(true)} /> : null}
+              <Rows rows={docs.rows} now={now} showOwner onOpen={actions.openDoc} />
+              <ShareADocSheet
+                place={docs.place}
+                shareable={docs.shareable}
+                visible={sharing && canShareADoc}
+                onClose={() => setSharing(false)}
+              />
+            </>
           )}
         </>
       )}
     </ScrollView>
+  );
+}
+
+/** "Share a doc" (board M16): opens the sheet of the person's own docs to share here. */
+function ShareADocRow({ onPress }: { readonly onPress: () => void }) {
+  const { colors, spacing } = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Share a doc"
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.shareRow,
+        {
+          paddingHorizontal: spacing.lg,
+          gap: spacing.md,
+          borderTopColor: colors.border,
+          backgroundColor: pressed ? colors.hover : "transparent",
+        },
+      ]}
+    >
+      <View style={[styles.shareIcon, { borderColor: colors.border }]}>
+        <Plus size={18} color={colors.onSurface} strokeWidth={iconStroke.strong} />
+      </View>
+      <AppText numberOfLines={1} style={styles.fill}>
+        Share a doc
+      </AppText>
+    </Pressable>
   );
 }
 
@@ -314,6 +366,20 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth * 2,
   },
   rows: { borderTopWidth: StyleSheet.hairlineWidth },
+  shareRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 56,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  shareIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth * 2,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   row: {
     flexDirection: "row",
     alignItems: "center",

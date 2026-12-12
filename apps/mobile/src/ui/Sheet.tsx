@@ -4,11 +4,19 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "./AppText.tsx";
 
+/** A word in a sheet's header that does something: Cancel, Add, Done. */
+export interface SheetAction {
+  readonly label: string;
+  readonly onPress: () => void;
+  readonly disabled?: boolean;
+}
+
 /**
  * A page sheet with a title and Done, over the screen that opened it, that
  * moves up with the keyboard. A sheet whose content is its own list
  * (`scrollable={false}`) lays it out in the remaining height instead of
- * nesting it in a scroll view.
+ * nesting it in a scroll view. A sheet with its own header words
+ * (`leading`, `trailing`) centres its title between them, as iOS does.
  */
 export function Sheet({
   visible,
@@ -16,6 +24,8 @@ export function Sheet({
   onClose,
   onShow,
   scrollable = true,
+  leading,
+  trailing,
   children,
 }: {
   readonly visible: boolean;
@@ -24,9 +34,14 @@ export function Sheet({
   /** Called each time the sheet has opened. */
   readonly onShow?: () => void;
   readonly scrollable?: boolean;
+  /** A word on the left, such as Cancel. */
+  readonly leading?: SheetAction;
+  /** The word on the right in place of Done, set in bold, such as Add. */
+  readonly trailing?: SheetAction;
   readonly children: ReactNode;
 }) {
   const { colors, spacing } = useTheme();
+  const custom = leading !== undefined || trailing !== undefined;
   const content = {
     paddingHorizontal: spacing.lg,
     paddingBottom: spacing.xl,
@@ -41,16 +56,36 @@ export function Sheet({
       {...(onShow === undefined ? {} : { onShow })}
     >
       <SafeAreaView style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
-        <View style={[styles.header, { padding: spacing.lg }]}>
-          <AppText variant="headline" style={styles.title}>
-            {title}
-          </AppText>
-          <Pressable accessibilityRole="button" onPress={onClose} hitSlop={12}>
-            <AppText variant="callout" color="secondary">
-              Done
+        {custom ? (
+          <View style={[styles.header, styles.customHeader, { paddingHorizontal: spacing.lg }]}>
+            <View style={styles.side}>
+              {leading === undefined ? null : <HeaderAction action={leading} strong={false} />}
+            </View>
+            <AppText
+              variant="headline"
+              accessibilityRole="header"
+              numberOfLines={1}
+              align="center"
+              style={styles.title}
+            >
+              {title}
             </AppText>
-          </Pressable>
-        </View>
+            <View style={[styles.side, styles.end]}>
+              <HeaderAction action={trailing ?? { label: "Done", onPress: onClose }} strong />
+            </View>
+          </View>
+        ) : (
+          <View style={[styles.header, { padding: spacing.lg }]}>
+            <AppText variant="headline" style={styles.title}>
+              {title}
+            </AppText>
+            <Pressable accessibilityRole="button" onPress={onClose} hitSlop={12}>
+              <AppText variant="callout" color="secondary">
+                Done
+              </AppText>
+            </Pressable>
+          </View>
+        )}
         <KeyboardAvoidingView style={styles.fill} behavior="padding">
           {scrollable ? (
             <ScrollView
@@ -70,8 +105,46 @@ export function Sheet({
   );
 }
 
+/** A header word, 44 points tall to the touch; greyed and still while it cannot be used. */
+function HeaderAction({
+  action,
+  strong,
+}: {
+  readonly action: SheetAction;
+  readonly strong: boolean;
+}) {
+  const disabled = action.disabled === true;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={action.label}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={action.onPress}
+      hitSlop={8}
+      style={styles.action}
+    >
+      <AppText
+        variant="body"
+        color={disabled ? "disabled" : "onSurface"}
+        numberOfLines={1}
+        maxFontSizeMultiplier={1.4}
+        style={strong ? styles.strong : null}
+      >
+        {action.label}
+      </AppText>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   header: { flexDirection: "row", alignItems: "center" },
+  customHeader: { minHeight: 52, paddingTop: 4 },
   title: { flex: 1 },
+  // Equal sides keep the title centred whatever each word is.
+  side: { width: 76, flexDirection: "row" },
+  end: { justifyContent: "flex-end" },
+  action: { minHeight: 44, justifyContent: "center" },
+  strong: { fontWeight: "600" },
 });

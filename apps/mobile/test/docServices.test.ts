@@ -92,6 +92,13 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
     ok: false,
     error: { kind: "unauthorized" },
   };
+  /** What each share call sent, with its token: the screen never holds the token. */
+  const shareCalls: Array<unknown> = [];
+  let shareAnswer: ApiResult<DocDetails> | Promise<ApiResult<DocDetails>> = {
+    ok: false,
+    error: { kind: "offline", reason: "network" },
+  };
+  let slackAnswer: Promise<ReadonlyArray<{ id: string; name: string }>> = Promise.resolve([]);
   const docs = createDocServices({
     serverOrigin: "https://work.zeke.so",
     api: {
@@ -104,6 +111,22 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
       deleteDoc: () => Promise.resolve({ ok: true, value: { _tag: "DocDeleted", id: docId } }),
       renameDoc: () => Promise.resolve(renamed),
       getDocDetails: () => Promise.resolve(detailsAnswer),
+      shareDoc: (token, workspaceId, sharedDocId, target, role) => {
+        shareCalls.push(["share", token, workspaceId, sharedDocId, target, role]);
+        return Promise.resolve(shareAnswer);
+      },
+      unshareDoc: (token, workspaceId, sharedDocId, target) => {
+        shareCalls.push(["unshare", token, workspaceId, sharedDocId, target]);
+        return Promise.resolve(shareAnswer);
+      },
+      setDocPublicLink: (token, workspaceId, sharedDocId, enabled) => {
+        shareCalls.push(["publicLink", token, workspaceId, sharedDocId, enabled]);
+        return Promise.resolve(shareAnswer);
+      },
+      searchDocShareSlackPeople: (token, workspaceId, query) => {
+        shareCalls.push(["slack", token, workspaceId, query]);
+        return slackAnswer;
+      },
     },
     cache: () => served,
     openSocket: sockets.openSocket,
@@ -125,6 +148,13 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
     },
     answerDetails: (result: ApiResult<DocDetails> | Promise<ApiResult<DocDetails>>) => {
       detailsAnswer = result;
+    },
+    shareCalls,
+    answerShare: (result: ApiResult<DocDetails> | Promise<ApiResult<DocDetails>>) => {
+      shareAnswer = result;
+    },
+    answerSlack: (people: Promise<ReadonlyArray<{ id: string; name: string }>>) => {
+      slackAnswer = people;
     },
     holdSnapshots: (until: Promise<void>) => {
       snapshotsHeld = until;
@@ -458,6 +488,127 @@ describe("doc services", () => {
     stop();
     context.docs.heard({ _tag: "DocsChanged" });
     expect(changes).toBe(1);
+  });
+
+  it("shares, changes and removes access with the binding's token, keeping the answer for offline", async () => {
+    const context = await setup();
+    expect(await context.docs.shareDoc(docId, { kind: "user", userId: "brams" }, "edit")).toEqual({
+      ok: false,
+      problem: "You're no longer in this workspace.",
+    });
+    context.docs.bind(binding);
+    const shared = {
+      ...detailsOf("Fernhill launch plan"),
+      isShared: true,
+      entries: [
+        {
+          kind: "user" as const,
+          userId: "brams",
+          name: "Bram",
+          image: null,
+          role: "edit" as const,
+        },
+      ],
+    };
+    context.answerShare({ ok: true, value: shared });
+    expect(await context.docs.shareDoc(docId, { kind: "user", userId: "brams" }, "edit")).toEqual({
+      ok: true,
+      value: shared,
+    });
+    expect((await context.cache.loadCachedDocMeta(place))?.isShared).toBe(true);
+    await context.docs.unshareDoc(docId, { kind: "channel", channelId: "launch" });
+    await context.docs.setDocPublicLink(docId, true);
+    expect(context.shareCalls).toEqual([
+      [
+        "share",
+        "session-secret",
+        acmeWorkspace.id,
+        docId,
+        { kind: "user", userId: "brams" },
+        "edit",
+      ],
+      [
+        "unshare",
+        "session-secret",
+        acmeWorkspace.id,
+        docId,
+        { kind: "channel", channelId: "launch" },
+      ],
+      ["publicLink", "session-secret", acmeWorkspace.id, docId, true],
+    ]);
+  });
+
+  it("says a doc that is gone lost its access, and other refusals only calmly", async () => {
+    const context = await setup();
+    context.docs.bind(binding);
+    context.answerShare({
+      ok: false,
+      error: { kind: "refused", tag: "DocNotFound", status: 404 },
+    });
+    expect(await context.docs.setDocPublicLink(docId, true)).toEqual({
+      ok: false,
+      problem: "This doc isn't available any more.",
+      accessLost: true,
+    });
+    context.answerShare({
+      ok: false,
+      error: { kind: "refused", tag: "PublicDocLinksDisabled", status: 403 },
+    });
+    expect(await context.docs.setDocPublicLink(docId, true)).toEqual({
+      ok: false,
+      problem: "Public links are turned off for this workspace.",
+    });
+    // A target the server will not take reads as that, never as something mistyped.
+    context.answerShare({
+      ok: false,
+      error: { kind: "refused", tag: "InvalidWorkspaceRequest", status: 400 },
+    });
+    expect(await context.docs.shareDoc(docId, { kind: "user", userId: "brams" }, "edit")).toEqual({
+      ok: false,
+      problem: "This doc cannot be shared with that person or channel.",
+    });
+  });
+
+  it("finds people only on Slack in the bound workspace, and none after a move", async () => {
+    const context = await setup();
+    expect(await context.docs.searchDocShareSlackPeople("de")).toEqual([]);
+    context.docs.bind(binding);
+    context.answerSlack(Promise.resolve([{ id: "U1", name: "Dele Okafor" }]));
+    expect(await context.docs.searchDocShareSlackPeople("de")).toEqual([
+      { id: "U1", name: "Dele Okafor" },
+    ]);
+    let answer: (people: ReadonlyArray<{ id: string; name: string }>) => void = noop;
+    context.answerSlack(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const late = context.docs.searchDocShareSlackPeople("del");
+    context.docs.bind({ ...binding, workspaceId: "another-workspace" });
+    answer([{ id: "U1", name: "Dele Okafor" }]);
+    expect(await late).toEqual([]);
+    expect(context.shareCalls).toEqual([
+      ["slack", "session-secret", acmeWorkspace.id, "de"],
+      ["slack", "session-secret", acmeWorkspace.id, "del"],
+    ]);
+  });
+
+  it("tells share sheets when the account or workspace changes, or the person signs out", async () => {
+    const context = await setup();
+    let moves = 0;
+    const stop = context.docs.onPlaceChanged(() => {
+      moves += 1;
+    });
+    context.docs.bind(binding);
+    context.docs.bind(binding);
+    expect(moves).toBe(0);
+    context.docs.bind({ ...binding, workspaceId: "another-workspace" });
+    context.docs.bind(null);
+    expect(moves).toBe(2);
+    stop();
+    context.docs.bind(binding);
+    context.docs.bind(null);
+    expect(moves).toBe(2);
   });
 
   it("asks the account to check itself when the server refuses the token", async () => {
