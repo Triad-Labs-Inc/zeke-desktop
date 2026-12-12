@@ -1,12 +1,16 @@
-import { DocEditor, type DocEditorHandle } from "@zeke/doc-editor";
+import { DocEditor, type DocEditorHandle, isSafeDocLinkUrl } from "@zeke/doc-editor";
 import { docTitleMaxLength } from "@zeke/shared/docRules";
 import {
   type FocusEvent,
   type FormEvent,
   type KeyboardEvent,
+  type PointerEvent,
   type RefObject,
+  type MouseEvent as ReactMouseEvent,
+  useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import { createRoot } from "react-dom/client";
@@ -178,6 +182,89 @@ function DocTitle({
   );
 }
 
+/** What the chip names a link by: its site, or the address an email goes to. */
+const linkLabel = (href: string) => {
+  try {
+    const url = new URL(href);
+    return url.protocol === "mailto:" ? url.pathname : url.host;
+  } catch {
+    return href;
+  }
+};
+
+/** Keeps the focus where it is: tapping the chip leaves the caret, and the keyboard, up. */
+const keepFocus = (event: PointerEvent | ReactMouseEvent) => event.preventDefault();
+
+/**
+ * While editing, a tap on a link only places the caret (the editor opens
+ * one on Cmd/Ctrl-click, which a phone has no way to do). With the caret
+ * on a safe link, this chip under its line offers to open it.
+ */
+function LinkChip({
+  editorRef,
+  onOpen,
+}: {
+  readonly editorRef: RefObject<DocEditorHandle | null>;
+  readonly onOpen: (href: string) => void;
+}) {
+  const [link, setLink] = useState<{ readonly href: string; readonly top: number } | null>(null);
+  const chip = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    // The editor's handle is set before this effect runs: it is the page's sibling before this.
+    const editor = editorRef.current?.getEditor();
+    if (editor === undefined) return undefined;
+    const read = () => {
+      const raw: unknown = editor.isActive("link") ? editor.getAttributes("link")["href"] : null;
+      const href = typeof raw === "string" ? raw.trim() : "";
+      // The page holds the chip, and places it: the chip has no layout while hidden.
+      const page = chip.current?.parentElement;
+      if (!editor.isFocused || !isSafeDocLinkUrl(href) || page === null || page === undefined) {
+        setLink(null);
+        return;
+      }
+      const caret = editor.view.coordsAtPos(editor.state.selection.from);
+      // Derived: 8pt under the caret's line, in the page's own coordinates.
+      const top = caret.bottom - page.getBoundingClientRect().top + 8;
+      setLink((shown) => (shown?.href === href && shown.top === top ? shown : { href, top }));
+    };
+    read();
+    editor.on("selectionUpdate", read);
+    editor.on("update", read);
+    editor.on("focus", read);
+    editor.on("blur", read);
+    return () => {
+      editor.off("selectionUpdate", read);
+      editor.off("update", read);
+      editor.off("focus", read);
+      editor.off("blur", read);
+    };
+  }, [editorRef]);
+
+  return (
+    <div
+      ref={chip}
+      className="zeke-link-chip"
+      hidden={link === null}
+      style={link === null ? undefined : { top: `${String(link.top)}px` }}
+    >
+      <span className="zeke-link-chip__label">{link === null ? "" : linkLabel(link.href)}</span>
+      <button
+        type="button"
+        className="zeke-link-chip__open"
+        aria-label={link === null ? "Open link" : `Open ${linkLabel(link.href)}`}
+        onPointerDown={keepFocus}
+        onMouseDown={keepFocus}
+        onClick={() => {
+          if (link !== null) onOpen(link.href);
+        }}
+      >
+        Open
+      </button>
+    </div>
+  );
+}
+
 function EditorPage({
   shown,
   send,
@@ -210,6 +297,14 @@ function EditorPage({
         editorRef={editorRef}
         onOpenLink={(href) => send({ type: "openLink", href })}
       />
+      {config.mode === "edit" ? (
+        // Keyed by the doc: a snapshot brings a new editor to watch.
+        <LinkChip
+          key={`link:${ydoc.guid}`}
+          editorRef={editorRef}
+          onOpen={(href) => send({ type: "openLink", href })}
+        />
+      ) : null}
     </main>
   );
 }

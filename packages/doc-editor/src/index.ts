@@ -6,6 +6,7 @@ export {
   type DocEditorProps,
 } from "./DocEditor.tsx";
 export type { CommentAnchor, CommentSelection } from "./commentSelection.ts";
+export { isSafeDocLinkUrl } from "@zeke/doc-format";
 export {
   createRemoteCursorStore,
   type LocalCursor,

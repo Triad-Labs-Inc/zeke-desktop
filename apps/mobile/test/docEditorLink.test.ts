@@ -119,7 +119,8 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
   const links: Array<string> = [];
   const requests: Array<OpenDocOptions> = [];
   const opening = deferred<LinkedDocSync | null>();
-  const detailsAnswer = deferred<ActionResult<DocDetails>>();
+  const detailsAnswers: Array<ReturnType<typeof deferred<ActionResult<DocDetails>>>> = [];
+  const docsChanged = new Set<() => void>();
   const renames: Array<{
     readonly title: string;
     readonly answer: ReturnType<typeof deferred<ActionResult<Doc>>>;
@@ -130,11 +131,21 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
       return opening.promise;
     },
     listedDoc: () => Promise.resolve(options.listed),
-    docDetails: () => detailsAnswer.promise,
+    docDetails: () => {
+      const answer = deferred<ActionResult<DocDetails>>();
+      detailsAnswers.push(answer);
+      return answer.promise;
+    },
     renameDoc: (_docId, title) => {
       const answer = deferred<ActionResult<Doc>>();
       renames.push({ title, answer });
       return answer.promise;
+    },
+    onDocsChanged: (listener) => {
+      docsChanged.add(listener);
+      return () => {
+        docsChanged.delete(listener);
+      };
     },
   };
   const link = createDocEditorLink({
@@ -159,7 +170,16 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
     links,
     requests,
     opening,
-    detailsAnswer,
+    /** The first details, asked on start. */
+    detailsAnswer: {
+      resolve: (value: ActionResult<DocDetails>) => detailsAnswers[0]?.resolve(value),
+    },
+    detailsAnswers,
+    /** The workspace's room said its docs changed. */
+    docsChanged: () => {
+      for (const listener of docsChanged) listener();
+    },
+    docsChangedListeners: () => docsChanged.size,
     renames,
     fromPage,
     snapshot,
@@ -331,14 +351,20 @@ describe("the doc screen's link to its page", () => {
     expect(editor.link.view().config.title).toBe("");
   });
 
-  it("never lets an older answer undo a newer title", async () => {
+  it("sends one rename at a time, and the latest title asked meanwhile once it answers", async () => {
     const context = setup({ listed: plans });
     await opened(context);
     context.fromPage({ type: "rename", title: "Kestrel plan" });
+    context.fromPage({ type: "rename", title: "Kestrel plan v1" });
     context.fromPage({ type: "rename", title: "Kestrel plan v2" });
-    context.renames[1]?.answer.resolve({ ok: true, value: { ...plans, title: "Kestrel plan v2" } });
-    await settle();
+    expect(context.renames.map(({ title }) => title)).toEqual(["Kestrel plan"]);
+    expect(context.link.view().config.title).toBe("Kestrel plan v2");
     context.renames[0]?.answer.resolve({ ok: true, value: { ...plans, title: "Kestrel plan" } });
+    await settle();
+    // The page keeps the person's latest title while the server catches up.
+    expect(context.configs().at(-1)?.title).toBe("Kestrel plan v2");
+    expect(context.renames.map(({ title }) => title)).toEqual(["Kestrel plan", "Kestrel plan v2"]);
+    context.renames[1]?.answer.resolve({ ok: true, value: { ...plans, title: "Kestrel plan v2" } });
     await settle();
     expect(context.link.view().config.title).toBe("Kestrel plan v2");
 
@@ -350,6 +376,91 @@ describe("the doc screen's link to its page", () => {
       meta: "Shared by Ada · Edited just now",
     });
     expect(context.configs().at(-1)?.title).toBe("Kestrel plan v2");
+  });
+
+  it("sends a title changed back while the change is with the server, and ends on it", async () => {
+    const context = setup({ listed: plans });
+    await opened(context);
+    context.fromPage({ type: "rename", title: "Kestrel plan" });
+    context.fromPage({ type: "rename", title: "Fernhill launch plan" });
+    expect(context.renames.map(({ title }) => title)).toEqual(["Kestrel plan"]);
+    context.renames[0]?.answer.resolve({ ok: true, value: { ...plans, title: "Kestrel plan" } });
+    await settle();
+    expect(context.renames.map(({ title }) => title)).toEqual([
+      "Kestrel plan",
+      "Fernhill launch plan",
+    ]);
+    expect(context.configs().at(-1)?.title).toBe("Fernhill launch plan");
+    context.renames[1]?.answer.resolve({ ok: true, value: plans });
+    await settle();
+    expect(context.link.view().config.title).toBe("Fernhill launch plan");
+    expect(context.configs().at(-1)?.title).toBe("Fernhill launch plan");
+  });
+
+  it("sends nothing more when a refused rename's reversal is the server's title", async () => {
+    const context = setup({ listed: plans });
+    await opened(context);
+    context.fromPage({ type: "rename", title: "Kestrel plan" });
+    context.fromPage({ type: "rename", title: "Fernhill launch plan" });
+    context.renames[0]?.answer.resolve({ ok: false, problem: "Zeke couldn't rename this doc." });
+    await settle();
+    expect(context.renames).toHaveLength(1);
+    expect(context.link.view()).toMatchObject({ notice: null });
+    expect(context.link.view().config.title).toBe("Fernhill launch plan");
+  });
+
+  it("reads the doc's details again when the workspace's docs change: a teammate's rename shows", async () => {
+    const context = setup({ listed: plans });
+    const stop = context.link.start();
+    context.snapshot(Uint8Array.of(1));
+    context.opening.resolve(fakeSync().sync);
+    await settle();
+    context.fromPage({ type: "ready" });
+    context.detailsAnswer.resolve({ ok: true, value: details });
+    await settle();
+
+    context.docsChanged();
+    expect(context.detailsAnswers).toHaveLength(2);
+    context.detailsAnswers[1]?.resolve({ ok: true, value: { ...details, title: "Bram's plan" } });
+    await settle();
+    expect(context.configs().at(-1)?.title).toBe("Bram's plan");
+
+    // An older answer never replaces a newer one's.
+    context.docsChanged();
+    context.docsChanged();
+    context.detailsAnswers[3]?.resolve({ ok: true, value: { ...details, title: "Newest" } });
+    await settle();
+    context.detailsAnswers[2]?.resolve({ ok: true, value: { ...details, title: "Older" } });
+    await settle();
+    expect(context.link.view().config.title).toBe("Newest");
+
+    stop();
+    expect(context.docsChangedListeners()).toBe(0);
+  });
+
+  it("keeps the person's own rename over details read while it is with the server", async () => {
+    const context = setup({ listed: plans });
+    await opened(context);
+    context.detailsAnswer.resolve({ ok: true, value: details });
+    await settle();
+    context.fromPage({ type: "rename", title: "Kestrel plan" });
+    // Someone else changed the docs (or this rename did): details asked mid-rename.
+    context.docsChanged();
+    context.detailsAnswers[1]?.resolve({
+      ok: true,
+      value: { ...details, title: "Fernhill launch plan", sharedChannels: [] },
+    });
+    await settle();
+    expect(context.link.view().config.title).toBe("Kestrel plan");
+    context.renames[0]?.answer.resolve({ ok: true, value: { ...plans, title: "Kestrel plan" } });
+    await settle();
+    expect(context.link.view().config.title).toBe("Kestrel plan");
+
+    // The rename's own notice: details read after it settled carry its title, or a newer one.
+    context.docsChanged();
+    context.detailsAnswers[2]?.resolve({ ok: true, value: { ...details, title: "Bram's plan" } });
+    await settle();
+    expect(context.link.view().config.title).toBe("Bram's plan");
   });
 
   it("takes the details' title when nothing was renamed since", async () => {

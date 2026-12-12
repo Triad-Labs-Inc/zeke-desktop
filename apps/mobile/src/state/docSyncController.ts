@@ -68,7 +68,7 @@ export interface DocSyncServices {
   readonly cache: Pick<
     CacheDb,
     | "loadCachedDoc"
-    | "loadDocList"
+    | "loadCachedDocMeta"
     | "saveDocSnapshot"
     | "appendUnsentDocUpdate"
     | "deleteUnsentDocUpdates"
@@ -267,11 +267,8 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
   const cached = left()
     ? nothingCached
     : await services.cache.loadCachedDoc(place).catch(() => nothingCached);
-  const listed = left()
-    ? undefined
-    : (
-        await services.cache.loadDocList(place.accountId, place.workspaceId).catch(ignore)
-      )?.docs.find((doc) => doc.id === place.docId);
+  // The role and format the phone last heard, so an editor edits offline.
+  const listed = left() ? undefined : await services.cache.loadCachedDocMeta(place).catch(ignore);
   const session = makeDocSession({
     sessionId: services.newSessionId(),
     ...place,

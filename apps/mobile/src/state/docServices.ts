@@ -2,6 +2,7 @@ import type { ApiClient } from "../lib/apiClient.ts";
 import type { CacheDb } from "../lib/cacheDb.ts";
 import type { DocSocketFactory } from "../lib/docConnection.ts";
 import { docFailureSentence } from "../lib/failureCopy.ts";
+import type { LiveNotice } from "../lib/liveNotices.ts";
 import type { AppActivity, SetTimer } from "../lib/liveRoom.ts";
 import type { Doc, DocDetails } from "../lib/wire.ts";
 import { type DocSync, type DocSyncListener, openDocSync } from "./docSyncController.ts";
@@ -60,6 +61,27 @@ const samePlace = (left: WorkspaceBinding | null, right: WorkspaceBinding | null
 
 const notInWorkspace = "You're no longer in this workspace.";
 
+/** The doc as a docs list has it, from its details: what the phone keeps of it. */
+const listedOf = (details: DocDetails): Doc => ({
+  _tag: "Doc",
+  id: details.id,
+  title: details.title,
+  ownerId: details.ownerId,
+  ownerName: details.ownerName,
+  isOwner: details.isOwner,
+  isShared: details.isShared,
+  hasPublicLink: details.hasPublicLink,
+  role: details.role,
+  folderId: details.folderId,
+  sharedChannelIds: details.sharedChannelIds,
+  sharedChannels: details.sharedChannels,
+  sharedPeople: details.sharedPeople,
+  formatVersion: details.formatVersion,
+  createdAt: details.createdAt,
+  updatedAt: details.updatedAt,
+  editedAt: details.editedAt,
+});
+
 export const createDocServices = (options: DocServicesOptions) => {
   let binding: WorkspaceBinding | null = null;
   /** Open docs, with the workspace each belongs to. */
@@ -68,6 +90,8 @@ export const createDocServices = (options: DocServicesOptions) => {
   const opening = new Map<Opening, Promise<unknown>>();
   /** Closes still writing, so a later `closeAll` waits for them too. */
   const closing = new Set<Promise<void>>();
+  /** Open doc screens, told when the workspace's docs changed (a rename among them). */
+  const docsChangedListeners = new Set<() => void>();
 
   /** The current binding, while it is still the one of `accountId` and `workspaceId`. */
   const bindingOf = (accountId: string, workspaceId: string) =>
@@ -147,6 +171,24 @@ export const createDocServices = (options: DocServicesOptions) => {
     return tracked;
   };
 
+  /**
+   * Keeps what the server just said of a doc, so it reopens offline with
+   * its title and the person's role. Asked in the same tick as the
+   * binding's check: a sign-out's clear is queued behind it, never before.
+   */
+  const keepDoc = async (bound: WorkspaceBinding, doc: Doc) => {
+    const cache = options.cache();
+    if (cache === null || bindingOf(bound.accountId, bound.workspaceId) === null) {
+      return;
+    }
+    await cache
+      .saveCachedDocMeta(
+        { accountId: bound.accountId, workspaceId: bound.workspaceId, docId: doc.id },
+        doc,
+      )
+      .catch(() => undefined);
+  };
+
   return {
     /** The workspace the person is in now, with its token; `null` signed out or between workspaces. */
     bind: (next: WorkspaceBinding | null) => {
@@ -163,6 +205,28 @@ export const createDocServices = (options: DocServicesOptions) => {
      * the workspace).
      */
     closeAll,
+
+    /**
+     * A notice from the bound workspace's room. `DocsChanged` follows a
+     * rename (the doc's room carries no title), so open doc screens read
+     * their doc's details again.
+     */
+    heard: (notice: LiveNotice) => {
+      if (notice["_tag"] !== "DocsChanged" || binding === null) {
+        return;
+      }
+      for (const listener of docsChangedListeners) {
+        listener();
+      }
+    },
+
+    /** Calls `listener` on every `DocsChanged` of the bound workspace; the answer stops it. */
+    onDocsChanged: (listener: () => void) => {
+      docsChangedListeners.add(listener);
+      return () => {
+        docsChangedListeners.delete(listener);
+      };
+    },
 
     /** The account's session was confirmed again: docs that went offline for it reconnect. */
     sessionConfirmed: () => {
@@ -193,20 +257,19 @@ export const createDocServices = (options: DocServicesOptions) => {
       return opened;
     },
 
-    /** The doc as the phone's copy of the docs list has it, if it does. */
+    /** The doc as the phone last heard of it (a docs list, or opening it), if it did. */
     listedDoc: async (docId: string): Promise<Doc | undefined> => {
       const bound = binding;
       const cache = options.cache();
       if (bound === null || cache === null) {
         return undefined;
       }
-      const list = await cache
-        .loadDocList(bound.accountId, bound.workspaceId)
+      return cache
+        .loadCachedDocMeta({ accountId: bound.accountId, workspaceId: bound.workspaceId, docId })
         .catch(() => undefined);
-      return list?.docs.find((doc) => doc.id === docId);
     },
 
-    /** The doc's title, role and access, from the server. */
+    /** The doc's title, role and access, from the server; kept on the phone for offline. */
     docDetails: async (docId: string): Promise<ActionResult<DocDetails>> => {
       const bound = binding;
       if (bound === null) {
@@ -215,6 +278,9 @@ export const createDocServices = (options: DocServicesOptions) => {
       const result = await options.api.getDocDetails(bound.token, bound.workspaceId, docId);
       if (!result.ok && result.error.kind === "unauthorized") {
         options.onSessionEnded(bound.accountId);
+      }
+      if (result.ok) {
+        await keepDoc(bound, listedOf(result.value));
       }
       return result.ok
         ? { ok: true, value: result.value }
@@ -230,6 +296,9 @@ export const createDocServices = (options: DocServicesOptions) => {
       const result = await options.api.renameDoc(bound.token, bound.workspaceId, docId, title);
       if (!result.ok && result.error.kind === "unauthorized") {
         options.onSessionEnded(bound.accountId);
+      }
+      if (result.ok) {
+        await keepDoc(bound, result.value);
       }
       return result.ok
         ? { ok: true, value: result.value }

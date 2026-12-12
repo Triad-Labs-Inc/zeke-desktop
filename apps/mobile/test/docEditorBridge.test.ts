@@ -224,6 +224,7 @@ interface PageEditor {
   readonly commands: {
     readonly insertContent: (text: string) => boolean;
     readonly insertContentAt: (position: number, text: string) => boolean;
+    readonly setTextSelection: (position: number) => boolean;
   };
 }
 
@@ -236,6 +237,25 @@ const send = (text: string) => window.dispatchEvent(new MessageEvent("message", 
 const editor = (): PageEditor => {
   const found: unknown = Reflect.get(body() ?? {}, "editor");
   if (!isPageEditor(found)) throw new Error("The editor is not on the page.");
+  return found;
+};
+/** A paragraph of "See " and a link to `href` on "Fernhill site". */
+const linkedDoc = (href: string) => {
+  const room = new Y.Doc();
+  const line = new Y.XmlElement("paragraph");
+  const words = new Y.XmlText();
+  words.insert(0, "See ");
+  words.insert(4, "Fernhill site", { link: { href } });
+  line.insert(0, [words]);
+  room.getXmlFragment("default").push([line]);
+  return room;
+};
+const linkChip = () => root().querySelector<HTMLElement>(".zeke-link-chip");
+const linkChipOpen = () => linkChip()?.querySelector("button");
+/** The body, focused or blurred as a tap does (Tiptap's own focus waits for a frame jsdom never draws). */
+const bodyElement = () => {
+  const found = body();
+  if (!(found instanceof HTMLElement)) throw new Error("The body is not on the page.");
   return found;
 };
 /** Lets the page post the edits of this task. */
@@ -387,6 +407,45 @@ describe("the editor's page", () => {
     title.dispatchEvent(new Event("input", { bubbles: true }));
     title.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(posted).toContainEqual({ type: "rename", title: "Fernhill launch plan v2" });
+  });
+
+  it("offers an editor a tap to open the safe link under the caret, and only then", async () => {
+    send(snapshotOf(linkedDoc("https://fernhill.example"), editConfig));
+    expect(linkChip()?.hidden).toBe(true);
+    bodyElement().focus();
+    // Inside "Fernhill site": a tap there only places the caret while editing.
+    editor().commands.setTextSelection(8);
+    await settle();
+    expect(linkChip()?.hidden).toBe(false);
+    expect(linkChip()?.textContent).toContain("fernhill.example");
+    // Tapping the chip keeps the caret, and the keyboard, where they are.
+    const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    linkChipOpen()?.dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(true);
+    linkChipOpen()?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(posted).toContainEqual({ type: "openLink", href: "https://fernhill.example" });
+
+    // Out of the link, or out of the body: no chip.
+    editor().commands.setTextSelection(2);
+    await settle();
+    expect(linkChip()?.hidden).toBe(true);
+    editor().commands.setTextSelection(8);
+    await settle();
+    expect(linkChip()?.hidden).toBe(false);
+    bodyElement().blur();
+    await settle();
+    expect(linkChip()?.hidden).toBe(true);
+
+    // An address the doc never opens gets no chip.
+    send(snapshotOf(linkedDoc("ftp://fernhill.example"), editConfig));
+    bodyElement().focus();
+    editor().commands.setTextSelection(8);
+    await settle();
+    expect(linkChip()?.hidden ?? true).toBe(true);
+
+    // Whoever only reads opens a link with a plain tap, and gets no chip.
+    send(snapshotOf(linkedDoc("https://fernhill.example"), commentConfig));
+    expect(linkChip()).toBeNull();
   });
 
   it("never gives a viewer or a commenter the title's focus", async () => {

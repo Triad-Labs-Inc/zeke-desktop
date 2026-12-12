@@ -384,6 +384,13 @@ export const createSessionController = (services: SessionServices) => {
       void verifySession(accountId);
     },
   });
+  // The open workspace's room says when its docs changed: an open doc reads its title again.
+  // `bindControllers` binds the docs, with the workspace.
+  workspaceController.attach({
+    bind: () => undefined,
+    heard: docs.heard,
+    liveStatus: () => undefined,
+  });
 
   /** What the conversation, thread, Threads and Search controllers are made with. */
   const chat: ChatServices = {

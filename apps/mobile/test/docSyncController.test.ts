@@ -726,16 +726,16 @@ describe("doc sync controller", () => {
     expect(during.sockets.sockets).toHaveLength(0);
     expect(during.editor.stateCount()).toBe(0);
 
-    // Left while the last cache read (the docs list) ran: checked again after it.
+    // Left while the last cache read (the doc's details) ran: checked again after it.
     const leavingLate = new AbortController();
     const late = await setup({
       signal: leavingLate.signal,
       seed: seeded("Kestrel"),
       wrapCache: (cache) => ({
         ...cache,
-        loadDocList: (...args) => {
+        loadCachedDocMeta: (...args) => {
           leavingLate.abort();
-          return cache.loadDocList(...args);
+          return cache.loadCachedDocMeta(...args);
         },
       }),
     });

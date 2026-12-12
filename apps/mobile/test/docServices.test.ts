@@ -66,21 +66,22 @@ const gate = () => {
 const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => {
   const cache = await openCacheDb(nodeSqliteDriver());
   const slowDocList = options.slowDocList;
-  // The doc's sync reads the docs list last of the cache: held here, the doc is still opening.
+  // The doc's sync reads the doc's details last of the cache: held here, the doc is still opening.
   const served: typeof cache =
     slowDocList === undefined
       ? cache
       : {
           ...cache,
-          loadDocList: async (...args) => {
+          loadCachedDocMeta: async (...args) => {
             await slowDocList;
-            return cache.loadDocList(...args);
+            return cache.loadCachedDocMeta(...args);
           },
         };
   const clock = fakeClock();
   const sockets = fakeDocSockets({ autoPong: true });
   const sessionEnded: Array<string> = [];
   let renamed: ApiResult<Doc> = { ok: true, value: { ...plans, title: "Fernhill plan v2" } };
+  let detailsAnswer: ApiResult<DocDetails> = { ok: false, error: { kind: "unauthorized" } };
   const docs = createDocServices({
     serverOrigin: "https://work.zeke.so",
     api: {
@@ -92,7 +93,7 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
       createDoc: () => Promise.resolve({ ok: true, value: plans }),
       deleteDoc: () => Promise.resolve({ ok: true, value: { _tag: "DocDeleted", id: docId } }),
       renameDoc: () => Promise.resolve(renamed),
-      getDocDetails: () => Promise.resolve({ ok: false, error: { kind: "unauthorized" } }),
+      getDocDetails: () => Promise.resolve(detailsAnswer),
     },
     cache: () => served,
     openSocket: sockets.openSocket,
@@ -111,6 +112,9 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
     sessionEnded,
     refuseRename: (result: ApiResult<Doc>) => {
       renamed = result;
+    },
+    answerDetails: (result: ApiResult<DocDetails>) => {
+      detailsAnswer = result;
     },
   };
 };
@@ -241,6 +245,89 @@ describe("doc services", () => {
       ok: false,
       problem: "This doc isn't available any more.",
     });
+  });
+
+  it("reopens a doc offline with the title and role it had online, before any docs list was saved", async () => {
+    const context = await setup();
+    context.docs.bind(binding);
+    // Opened online: the room says the role, and the details give the title.
+    context.answerDetails({
+      ok: true,
+      value: {
+        ...plans,
+        _tag: "DocDetails",
+        title: "Kestrel plan",
+        isOwner: false,
+        ownerImage: null,
+        entries: [],
+        publicLink: null,
+      },
+    });
+    const online = await openAndEdit(context);
+    expect((await context.docs.docDetails(docId)).ok).toBe(true);
+    await online.close();
+    expect(await context.cache.loadDocList("ada", acmeWorkspace.id)).toBeUndefined();
+
+    // Reopened offline: the details fail and the room never answers.
+    context.answerDetails({ ok: false, error: { kind: "offline", reason: "network" } });
+    expect((await context.docs.docDetails(docId)).ok).toBe(false);
+    const offline = await context.docs.openDoc({ docId, listener });
+    await settle();
+    expect(offline?.state()).toMatchObject({ role: "edit", canEdit: true });
+    expect((await context.docs.listedDoc(docId))?.title).toBe("Kestrel plan");
+  });
+
+  it("keeps a rename for the doc's next offline open, and other listed docs as they were", async () => {
+    const context = await setup();
+    const other = { ...plans, id: "other-doc", title: "Other" };
+    await context.cache.saveDocList(
+      "ada",
+      acmeWorkspace.id,
+      { docs: [other, plans], folders: [] },
+      1,
+    );
+    context.docs.bind(binding);
+    expect((await context.docs.renameDoc(docId, "Fernhill plan v2")).ok).toBe(true);
+    expect((await context.docs.listedDoc(docId))?.title).toBe("Fernhill plan v2");
+    expect(
+      (await context.cache.loadDocList("ada", acmeWorkspace.id))?.docs.map(({ title }) => title),
+    ).toEqual(["Other", "Fernhill plan v2"]);
+  });
+
+  it("keeps nothing a signed-out account's answer brings back", async () => {
+    const context = await setup();
+    context.docs.bind(binding);
+    context.answerDetails({
+      ok: true,
+      value: {
+        ...plans,
+        _tag: "DocDetails",
+        ownerImage: null,
+        entries: [],
+        publicLink: null,
+      },
+    });
+    const asked = context.docs.docDetails(docId);
+    context.docs.bind(null);
+    expect((await asked).ok).toBe(true);
+    expect(await context.cache.loadCachedDocMeta(place)).toBeUndefined();
+  });
+
+  it("tells its listeners of DocsChanged while bound, until each stops", async () => {
+    const context = await setup();
+    let changes = 0;
+    const stop = context.docs.onDocsChanged(() => {
+      changes += 1;
+    });
+    context.docs.heard({ _tag: "DocsChanged" });
+    expect(changes).toBe(0);
+    context.docs.bind(binding);
+    context.docs.heard({ _tag: "ChannelsChanged" });
+    context.docs.heard({ _tag: "DocsChanged" });
+    expect(changes).toBe(1);
+    stop();
+    context.docs.heard({ _tag: "DocsChanged" });
+    expect(changes).toBe(1);
   });
 
   it("asks the account to check itself when the server refuses the token", async () => {

@@ -1044,6 +1044,46 @@ export const openCacheDb = async (driver: SqliteDriver) => {
         return removed.changes > 0;
       }),
 
+    /**
+     * One doc as the phone last heard of it (its title, role and format),
+     * from a saved list or from opening it; `undefined` when none was kept
+     * (or it no longer reads). Read without the list's `doc_lists` mark, so
+     * a doc opened here reopens offline before any list was saved.
+     */
+    loadCachedDocMeta: (place: DocPlace): Promise<Doc | undefined> =>
+      // Behind the writes, so a doc saved just before reads back.
+      serial(async () => {
+        const rows = await driver.all(
+          `SELECT payload FROM doc_list_docs
+           WHERE account_id = ? AND workspace_id = ? AND doc_id = ?`,
+          [place.accountId, place.workspaceId, place.docId],
+        );
+        return readPayloads(rows, readDoc)?.[0];
+      }),
+
+    /**
+     * Keeps one doc as the server just answered it, leaving every other
+     * listed doc as it was: a listed doc keeps its place, a new one goes
+     * last. The next `saveDocList` replaces it with the server's list.
+     */
+    saveCachedDocMeta: (place: DocPlace, doc: Doc) =>
+      write(
+        `INSERT INTO doc_list_docs (account_id, workspace_id, position, doc_id, payload)
+         VALUES (?, ?, (
+           SELECT COALESCE(MAX(position) + 1, 0) FROM doc_list_docs
+           WHERE account_id = ? AND workspace_id = ?
+         ), ?, ?)
+         ON CONFLICT (account_id, workspace_id, doc_id) DO UPDATE SET payload = excluded.payload`,
+        [
+          place.accountId,
+          place.workspaceId,
+          place.accountId,
+          place.workspaceId,
+          place.docId,
+          JSON.stringify(doc),
+        ],
+      ),
+
     /** The doc's snapshot and its unsent edits, oldest first; the bytes are copies. */
     loadCachedDoc: (place: DocPlace): Promise<CachedDoc> =>
       // Behind the writes, so the snapshot and the edits read as one moment's.

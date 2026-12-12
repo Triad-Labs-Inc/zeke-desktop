@@ -45,6 +45,7 @@ export interface DocEditorLinkDocs {
   readonly listedDoc: DocServices["listedDoc"];
   readonly docDetails: DocServices["docDetails"];
   readonly renameDoc: DocServices["renameDoc"];
+  readonly onDocsChanged: DocServices["onDocsChanged"];
 }
 
 export interface DocEditorLinkOptions {
@@ -94,12 +95,26 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   let needsCopy = false;
   /** The open doc's sync, once opened, while the screen shows it. */
   let sync: LinkedDocSync | null = null;
-  /** Counts renames asked: an older answer (or the first details) never undoes a newer one. */
+  /** Counts renames asked: details asked before one never undo its title. */
   let renames = 0;
+  /**
+   * The title the person asked for last, until the server has it: it is
+   * what the page shows, and what the next title is compared with, so
+   * `A` → `B` → `A` sends `A` again after `B`.
+   */
+  let requestedTitle: string | undefined;
+  /** Whether a rename is with the server: one at a time, the latest asked goes next. */
+  let renaming = false;
+  /** Counts details asked: an older answer never replaces a newer one's. */
+  let detailsAsked = 0;
+  let detailsShown = 0;
   /** The config the page was last given. */
   let sentConfig: EditorConfig | null = null;
 
-  const configNow = () => docEditorConfig({ state, doc, meta: docMetaOf(doc, now), theme });
+  const configNow = () => {
+    const config = docEditorConfig({ state, doc, meta: docMetaOf(doc, now), theme });
+    return requestedTitle === undefined ? config : { ...config, title: requestedTitle };
+  };
 
   const viewNow = (): DocEditorLinkView => {
     const config = configNow();
@@ -156,28 +171,67 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     );
   };
 
+  /** Sends `title` to the server; once it answers, the title asked meanwhile, if any, follows. */
+  const sendRename = (title: string) => {
+    renaming = true;
+    void docs.renameDoc(docId, title).then((result) => {
+      renaming = false;
+      const latest = requestedTitle;
+      if (result.ok) {
+        doc = result.value;
+        problem = null;
+      }
+      if (latest !== undefined && latest !== title) {
+        // The person asked for another title meanwhile: it is their last word,
+        // sent unless the server already has it.
+        if (latest === doc?.title) {
+          requestedTitle = undefined;
+        } else {
+          sendRename(latest);
+        }
+        changed();
+        return;
+      }
+      requestedTitle = undefined;
+      if (!result.ok) {
+        // The page shows the title it had.
+        problem = result.problem;
+      }
+      changed();
+    });
+  };
+
   const rename = (draft: string) => {
-    const title = renamedTitle(draft, doc?.title ?? "");
+    const title = renamedTitle(draft, requestedTitle ?? doc?.title ?? "");
     if (title === undefined || view.config.mode !== "edit") {
       return;
     }
     renames += 1;
-    const asked = renames;
-    void docs.renameDoc(docId, title).then((result) => {
-      if (asked !== renames) {
-        // A newer rename was asked meanwhile: its answer decides.
-        return;
-      }
-      if (result.ok) {
-        doc = result.value;
-        problem = null;
-        changed();
-      } else {
-        problem = result.problem;
-        changed();
-        // The page shows the title it had.
-        outbox.send({ type: "config", config: view.config });
-      }
+    requestedTitle = title;
+    if (!renaming) {
+      sendRename(title);
+    }
+    changed();
+  };
+
+  /**
+   * Reads the doc's title, role and sharing from the server. A rename
+   * asked since, or still with the server, is newer than these details'
+   * title: the doc keeps the title the person asked for.
+   */
+  const readDetails = (signal: AbortSignal) => {
+    detailsAsked += 1;
+    const asked = detailsAsked;
+    const renamesAsked = renames;
+    const renamingAsked = renaming;
+    void docs.docDetails(docId).then((result) => {
+      if (signal.aborted || !result.ok || asked < detailsShown) return;
+      detailsShown = asked;
+      const titleCurrent = renamesAsked === renames && !renamingAsked && !renaming;
+      doc = titleCurrent
+        ? result.value
+        : { ...result.value, title: doc?.title ?? result.value.title };
+      changed();
     });
   };
 
@@ -201,27 +255,20 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
 
     /**
      * Opens the doc from the phone's copy at once, and reads its title
-     * and role: the docs list's copy, then the server's. Answers the stop,
+     * and role: the phone's copy, then the server's, again whenever the
+     * workspace's docs change (someone renamed it). Answers the stop,
      * which closes the doc (writing its copies).
      */
     start: () => {
       const leaving = new AbortController();
-      const asked = renames;
       void docs.listedDoc(docId).then((listed) => {
         if (!leaving.signal.aborted && doc === undefined && listed !== undefined) {
           doc = listed;
           changed();
         }
       });
-      void docs.docDetails(docId).then((result) => {
-        if (leaving.signal.aborted || !result.ok) return;
-        // A rename since the ask is newer than these details' title.
-        doc =
-          asked === renames
-            ? result.value
-            : { ...result.value, title: doc?.title ?? result.value.title };
-        changed();
-      });
+      readDetails(leaving.signal);
+      const stopDocsChanged = docs.onDocsChanged(() => readDetails(leaving.signal));
 
       let opened: LinkedDocSync | null = null;
       docs
@@ -273,6 +320,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
 
       return () => {
         leaving.abort();
+        stopDocsChanged();
         sync = null;
         void opened?.close();
       };
