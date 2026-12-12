@@ -1,4 +1,14 @@
-import { DocEditor, type DocEditorHandle, isSafeDocLinkUrl } from "@zeke/doc-editor";
+import {
+  activeBlockKind,
+  commentableSelectionOf,
+  commentRefusalOf,
+  DocEditor,
+  type DocEditorHandle,
+  domSelectionRange,
+  isSafeDocLinkUrl,
+  parseLinkInput,
+  setBlockKind,
+} from "@zeke/doc-editor";
 import { docTitleMaxLength } from "@zeke/shared/docRules";
 import {
   type FocusEvent,
@@ -21,10 +31,14 @@ import {
   bytesToBase64,
   type EditorConfig,
   type EditorErrorReason,
+  type DocRange,
   type EditorToNativeMessage,
   encodeMessage,
+  type FormatCommand,
   readNativeToEditor,
+  type ToolbarState,
 } from "../../src/lib/docEditorBridge.ts";
+import { sameToolbarState } from "../../src/lib/docFormattingModel.ts";
 import { darkColors, lightColors } from "../../src/theme/tokens.ts";
 
 /**
@@ -47,6 +61,113 @@ const nothing = () => undefined;
 interface Shown {
   readonly ydoc: Y.Doc;
   readonly config: EditorConfig;
+  /** The text a comment is being written about, highlighted; `null` for none. */
+  readonly draftRange: DocRange | null;
+}
+
+type PageEditor = ReturnType<DocEditorHandle["getEditor"]>;
+
+/** What the keyboard's bar shows for the editor's selection now. */
+const toolbarStateOf = (editor: PageEditor): ToolbarState => {
+  const { from, to, empty } = editor.state.selection;
+  const link: unknown = editor.isActive("link") ? editor.getAttributes("link")["href"] : null;
+  return {
+    block: activeBlockKind(editor),
+    inCode: editor.isActive("codeBlock"),
+    bold: editor.isActive("bold"),
+    italic: editor.isActive("italic"),
+    strike: editor.isActive("strike"),
+    code: editor.isActive("code"),
+    link: typeof link === "string" ? link : null,
+    canComment: !empty && commentRefusalOf(editor.state, from, to) === null,
+  };
+};
+
+/** Runs a button of the keyboard's bar on the body, keeping its focus (and the keyboard) up. */
+const runCommand = (
+  editor: PageEditor,
+  command: FormatCommand,
+  reject: (message: string) => void,
+) => {
+  switch (command.kind) {
+    case "mark": {
+      const chain = editor.chain().focus();
+      switch (command.mark) {
+        case "bold":
+          chain.toggleBold().run();
+          return;
+        case "italic":
+          chain.toggleItalic().run();
+          return;
+        case "strike":
+          chain.toggleStrike().run();
+          return;
+        case "code":
+          chain.toggleCode().run();
+          return;
+      }
+      return;
+    }
+    case "block":
+      if (command.block === "divider") {
+        editor.chain().focus().setHorizontalRule().run();
+      } else {
+        setBlockKind(editor, command.block);
+      }
+      return;
+    case "setLink": {
+      const result = parseLinkInput(command.href);
+      if (!result.ok) {
+        reject(result.message);
+        return;
+      }
+      if (editor.state.selection.empty && !editor.isActive("link")) {
+        // A caret with no link under it: the address goes in as its own linked text.
+        editor
+          .chain()
+          .focus()
+          .insertContent({
+            type: "text",
+            text: result.href,
+            marks: [{ type: "link", attrs: { href: result.href } }],
+          })
+          .run();
+        return;
+      }
+      editor.chain().focus().extendMarkRange("link").setLink({ href: result.href }).run();
+      return;
+    }
+    case "unsetLink":
+      editor.chain().focus().extendMarkRange("link").unsetLink().run();
+      return;
+  }
+};
+
+/**
+ * Posts what the keyboard's bar shows whenever it changes: after each
+ * transaction (typing, a selection, a command) and on focus, but only
+ * when some value differs, so typing posts nothing.
+ */
+function ToolbarReporter({
+  editorRef,
+  report,
+}: {
+  readonly editorRef: RefObject<DocEditorHandle | null>;
+  readonly report: (state: ToolbarState) => void;
+}) {
+  useEffect(() => {
+    const editor = editorRef.current?.getEditor();
+    if (editor === undefined) return undefined;
+    const read = () => report(toolbarStateOf(editor));
+    read();
+    editor.on("transaction", read);
+    editor.on("focus", read);
+    return () => {
+      editor.off("transaction", read);
+      editor.off("focus", read);
+    };
+  }, [editorRef, report]);
+  return null;
 }
 
 interface EditorHostOptions {
@@ -269,12 +390,14 @@ function EditorPage({
   shown,
   send,
   editorRef,
+  reportToolbar,
 }: {
   readonly shown: Shown;
   readonly send: (message: EditorToNativeMessage) => void;
   readonly editorRef: RefObject<DocEditorHandle | null>;
+  readonly reportToolbar: (state: ToolbarState) => void;
 }) {
-  const { ydoc, config } = shown;
+  const { ydoc, config, draftRange } = shown;
   return (
     <main className="zeke-doc-page">
       <DocTitle
@@ -295,15 +418,23 @@ function EditorPage({
         showSelectionToolbar={false}
         showSlashMenu={false}
         editorRef={editorRef}
+        draftCommentRange={draftRange}
         onOpenLink={(href) => send({ type: "openLink", href })}
       />
       {config.mode === "edit" ? (
         // Keyed by the doc: a snapshot brings a new editor to watch.
-        <LinkChip
-          key={`link:${ydoc.guid}`}
-          editorRef={editorRef}
-          onOpen={(href) => send({ type: "openLink", href })}
-        />
+        <>
+          <LinkChip
+            key={`link:${ydoc.guid}`}
+            editorRef={editorRef}
+            onOpen={(href) => send({ type: "openLink", href })}
+          />
+          <ToolbarReporter
+            key={`toolbar:${ydoc.guid}`}
+            editorRef={editorRef}
+            report={reportToolbar}
+          />
+        </>
       ) : null}
     </main>
   );
@@ -325,6 +456,42 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
   const send = (message: EditorToNativeMessage) => post(encodeMessage(message));
 
   const reportError = (reason: EditorErrorReason) => send({ type: "error", reason });
+
+  /** The bar's state the screen has: a new one goes only when it differs. */
+  let toolbar: ToolbarState | null = null;
+  const reportToolbar = (state: ToolbarState) => {
+    if (toolbar !== null && sameToolbarState(toolbar, state)) return;
+    toolbar = state;
+    send({ type: "toolbarState", state });
+  };
+
+  /**
+   * Comment was tapped: the text selected on the page, which is the
+   * person's selection even where the body only reads (it never takes the
+   * focus, so the editor's own selection stays put), else the editor's
+   * while the body has the focus: with the title's, the editor's is an
+   * old one. Never for a viewer.
+   */
+  const requestComment = () => {
+    const editor = editorRef.current?.getEditor();
+    if (shown === null || editor === undefined) return;
+    if (shown.config.mode === "view" || !shown.config.showComments) return;
+    const { selection } = editor.state;
+    const range =
+      domSelectionRange(editor.view, document.getSelection()) ??
+      (!selection.empty && editor.view.hasFocus()
+        ? { from: selection.from, to: selection.to }
+        : null);
+    const result =
+      range === null
+        ? ({ ok: false, reason: "empty" } as const)
+        : commentableSelectionOf(editor, range.from, range.to);
+    send(
+      result.ok
+        ? { type: "commentRequested", selection: result.selection }
+        : { type: "commentUnavailable", reason: result.reason },
+    );
+  };
 
   /** Posts this task's local edits as one update, after the keystroke has drawn. */
   const flushLocal = () => {
@@ -384,7 +551,7 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
     const previous = shown?.ydoc;
     stopUpdates = watch(ydoc);
     applyTheme(document.documentElement, config.theme);
-    show({ ydoc, config });
+    show({ ydoc, config, draftRange: null });
     previous?.destroy();
   };
 
@@ -418,7 +585,7 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
       case "config":
         if (shown !== null) {
           applyTheme(document.documentElement, message.config.theme);
-          show({ ydoc: shown.ydoc, config: message.config });
+          show({ ...shown, config: message.config });
         }
         return;
       case "blur":
@@ -426,6 +593,20 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
           document.activeElement.blur();
         }
         editorRef.current?.getEditor().commands.blur();
+        return;
+      case "command": {
+        const editor = editorRef.current?.getEditor();
+        if (shown === null || editor === undefined || shown.config.mode !== "edit") return;
+        runCommand(editor, message.command, (why) => send({ type: "linkRejected", message: why }));
+        return;
+      }
+      case "requestComment":
+        requestComment();
+        return;
+      case "draftComment":
+        if (shown !== null) {
+          show({ ...shown, draftRange: message.range });
+        }
         return;
     }
   };
@@ -439,17 +620,22 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
       () => shown,
     );
     return current === null ? null : (
-      <EditorPage shown={current} send={send} editorRef={editorRef} />
+      <EditorPage shown={current} send={send} editorRef={editorRef} reportToolbar={reportToolbar} />
     );
   }
 
-  // The screen shows "Done" while the keyboard is up for the title or the body.
+  // The screen shows "Done" while the keyboard is up for the title or the
+  // body, and the formatting bar only for the body.
   let focused = false;
+  let bodyFocused = false;
   const onFocusChange = () => {
     const now = container.contains(document.activeElement);
-    if (now !== focused) {
+    const body =
+      now && (editorRef.current?.getEditor().view.dom.contains(document.activeElement) ?? false);
+    if (now !== focused || body !== bodyFocused) {
       focused = now;
-      send({ type: "focus", focused: now });
+      bodyFocused = body;
+      send({ type: "focus", focused: now, body });
     }
   };
   // `focusout` fires before the next element has the focus: read it a task later.

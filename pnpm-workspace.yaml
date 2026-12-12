@@ -18,3 +18,6 @@ allowBuilds:
   # (apps/mobile/editor-web/build.js). Its script only checks the platform
   # binary, which its optional `@esbuild/<platform>` package already holds.
   esbuild: false
+
+patchedDependencies:
+  react-native-webview@14.0.1: patches/react-native-webview@14.0.1.patch

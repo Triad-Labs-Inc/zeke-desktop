@@ -11,6 +11,8 @@ export interface ColorTokens {
   readonly border: string;
   readonly onSurface: string;
   readonly secondary: string;
+  /** Ink for a control that cannot be used now, such as Comment with nothing selected. */
+  readonly disabled: string;
   readonly primary: string;
   readonly primaryForeground: string;
   readonly tertiary: string;
@@ -36,6 +38,7 @@ export const lightColors: ColorTokens = {
   border: "#E9E9E7",
   onSurface: "#37352F",
   secondary: "#72716E",
+  disabled: "#B5B4B0",
   primary: "#37352F",
   primaryForeground: "#FFFFFF",
   tertiary: "#C2603F",
@@ -61,6 +64,7 @@ export const darkColors: ColorTokens = {
   border: "#2E2C2A",
   onSurface: "#F2F1EF",
   secondary: "#A39F9A",
+  disabled: "#6F6D69",
   primary: "#F2F1EF",
   primaryForeground: "#191816",
   tertiary: "#E08B6B",

@@ -5,9 +5,12 @@ import WebKit
 /// A container for the doc editor's web view that adds Comment to the
 /// text selection menu iOS shows over it.
 ///
-/// The web view's edit menu asks its responder chain to build the menu,
-/// and this view is on that chain, so overriding `buildMenu(with:)` is
-/// enough: no swizzling, no private API. Cut, Copy, Paste and Look Up
+/// Over editable text, the web view's edit menu asks its responder chain
+/// to build the menu, and this view is on that chain, so overriding
+/// `buildMenu(with:)` is enough: no swizzling, no private API. Over text
+/// that only reads, WebKit asks the web view alone; react-native-webview
+/// is patched to pass that on to the views around it
+/// (`patches/react-native-webview@14.0.1.patch`). Cut, Copy, Paste and Look Up
 /// stay as iOS builds them; Comment goes in its own inline group right
 /// after them, only while text is selected (the web view can copy) and
 /// the editor allows comments.
@@ -16,7 +19,7 @@ public final class SelectionMenuView: ExpoView {
   /// so the editor reads it itself.
   let onComment = EventDispatcher()
 
-  var commentEnabled = true
+  var commentEnabled = false
 
   private static let commentMenuIdentifier = UIMenu.Identifier("so.zeke.selectionMenu.comment")
 
