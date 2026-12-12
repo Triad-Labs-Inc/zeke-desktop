@@ -42,3 +42,44 @@ export const docLiveSocketUrl = (serverOrigin: string, workspaceId: string, docI
     .toString()
     .replace(/^https:/, "wss:")
     .replace(/^http:/, "ws:");
+
+/** `POST` with an image's bytes adds it to the doc (`DocImageUploaded`); editors only. */
+export const docImagesPath = (workspaceId: string, docId: string) =>
+  `${docPath(workspaceId, docId)}/images`;
+
+/** `GET` answers one image's bytes, for anyone who may open the doc. */
+export const docImagePath = (workspaceId: string, docId: string, imageId: string) =>
+  `${docImagesPath(workspaceId, docId)}/${encodeURIComponent(imageId)}`;
+
+/** A doc's link previews: see {@link docLinkPreviewsResolvePath} and {@link docLinkPreviewPicturePath}. */
+const docLinkPreviewsPath = (workspaceId: string, docId: string) =>
+  `${docPath(workspaceId, docId)}/link-previews`;
+
+/**
+ * `POST` with `ResolveDocLinkPreviewRequest` reads a link's page (or the
+ * workspace's cached read of it), lists it on the doc and answers
+ * `DocLinkPreviewResolved`; editors only.
+ */
+export const docLinkPreviewsResolvePath = (workspaceId: string, docId: string) =>
+  `${docLinkPreviewsPath(workspaceId, docId)}/resolve`;
+
+/** `GET` answers a listed page's image or its site's icon, for anyone who may open the doc. */
+export const docLinkPreviewPicturePath = (
+  workspaceId: string,
+  docId: string,
+  pageId: string,
+  picture: "image" | "icon",
+) =>
+  `${docLinkPreviewsPath(workspaceId, docId)}/${encodeURIComponent(pageId)}/${encodeURIComponent(picture)}`;
+
+/** The public page's address of one image of its doc. */
+export const publicDocImagePath = (token: string, imageId: string) =>
+  `/p/${encodeURIComponent(token)}/images/${encodeURIComponent(imageId)}`;
+
+/** The public page's address of a listed link preview page's image or icon. */
+export const publicDocLinkPreviewPicturePath = (
+  token: string,
+  pageId: string,
+  picture: "image" | "icon",
+) =>
+  `/p/${encodeURIComponent(token)}/link-previews/${encodeURIComponent(pageId)}/${encodeURIComponent(picture)}`;

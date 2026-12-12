@@ -29,6 +29,7 @@ import {
   toChannelMessage,
 } from "./messageRows.ts";
 import {
+  docLinkPreviews,
   type LinkPreviewContent,
   linkPreviewPages,
   messages,
@@ -569,9 +570,9 @@ export const linkPreviewPagesPerSweep = 500;
 
 /** What {@link sweepLinkPreviewPages} did. */
 export interface LinkPreviewPagesSwept {
-  /** Rows deleted: expired, and linked by no message of their workspace. */
+  /** Rows deleted: expired, linked by no message of their workspace and listed by no doc. */
   readonly removed: number;
-  /** Rows looked at and kept, since a message still links them. */
+  /** Rows looked at and kept, since a message still links them or a doc lists them. */
   readonly kept: number;
 }
 
@@ -597,7 +598,7 @@ export const sweepLinkPreviewPagesStatement = (
           options.onlyWorkspaceIds.filter((id) => uuidShape.test(id)),
         )}::uuid[])`;
   return sql`with candidates as materialized (
-            select page.workspace_id, page.url from ${linkPreviewPages} as page
+            select page.workspace_id, page.url, page.id from ${linkPreviewPages} as page
             where coalesce(page.expires_at, page.fetching_since) < now() - interval '1 day'
               and (page.fetching_since is null or page.fetching_since < now() - interval '1 day')
               ${ofWorkspaces}
@@ -612,6 +613,10 @@ export const sweepLinkPreviewPagesStatement = (
                   and message.link_previews @> jsonb_build_array(
                     jsonb_build_object('source', 'page', 'url', candidate.url))
                   and message.workspace_id = candidate.workspace_id
+              ) or exists (
+                select 1 from ${docLinkPreviews} as listed
+                where listed.page_id = candidate.id
+                  and listed.workspace_id = candidate.workspace_id
               ) as linked
             from candidates as candidate
           ),
@@ -637,7 +642,8 @@ export const sweepLinkPreviewPagesStatement = (
  * first read was lost over a day ago) and have no read out, those looked
  * at longest ago first (`link_preview_pages_sweep_idx`), it deletes the
  * ones no message of their workspace links (`messages_link_previews_idx`,
- * whose condition it repeats) and stamps the others' `sweep_checked_at`,
+ * whose condition it repeats) and no doc lists (`doc_link_previews_page_id_idx`),
+ * and stamps the others' `sweep_checked_at`,
  * so the next run looks at others. A message that links one later reads
  * the page again, as for a page never read. One statement, in a
  * transaction of its own with {@link sweepLinkPreviewPagesSettings}, rows locked

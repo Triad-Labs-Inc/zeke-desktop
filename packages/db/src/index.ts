@@ -44,6 +44,11 @@
 // capability, as an invite code is, and answers only what the public page
 // shows: never the owner, the workspace, the access list or comments.
 //
+// A doc's images (`docImages.ts`) and link previews (`docLinkPreviews.ts`)
+// are added with an editor's `DocAccess` and read with any `DocAccess`, or
+// with a public link's token alone, as the public page is. The images'
+// sweep acts for nobody on ids from our own rows.
+//
 // A conversation (`conversations.ts`) is a channel row of another kind: an
 // operation on one takes a `ChannelAccess` too, and the ones that start or
 // find one take the asker's `WorkspaceMember`.
@@ -154,6 +159,7 @@ export {
   createDoc,
   type DeletedDoc,
   type DocAccess,
+  type DocFormatRaised,
   DocRoleNotAllowed,
   DocShareTargetInvalid,
   DocTitleNotValid,
@@ -206,12 +212,41 @@ export {
 } from "./docVersions.ts";
 export { postDocCard } from "./docCards.ts";
 export {
+  cloneDocImagesForCopy,
+  createDocImage,
+  deleteRemovedDocImages,
+  type DocImageClone,
+  type DocImageCreated,
+  DocImageNotFound,
+  DocImageNotValid,
+  type DocImageRow,
+  type DocImagesCloned,
+  findDocImage,
+  findPublicDocImage,
+  listRemovingDocImages,
+  markDocImagesRemoving,
+  markOrphanDocImagesRemoving,
+  type RemovingDocImage,
+} from "./docImages.ts";
+export {
+  attachDocLinkPreview,
+  type DocLinkPreviewAttached,
+  DocLinkPreviewLimitReached,
+  DocLinkPreviewNotFound,
+  type DocLinkPreviewPage,
+  findDocLinkPreviewPage,
+  findPublicDocLinkPreviewPage,
+  listDocLinkPreviewPagesForUrls,
+  listPublicDocLinkPreviewPages,
+} from "./docLinkPreviews.ts";
+export {
   createDocComment,
   DocCommentBodyNotValid,
   type DocCommentCreated,
   DocCommentLimitReached,
   DocCommentNotFound,
   DocCommentQuoteNotValid,
+  DocCommentTargetNotValid,
   type DocCommentReplied,
   type DocCommentReplyRow,
   type DocCommentRow,

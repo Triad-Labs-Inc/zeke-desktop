@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { docMaxCommentsPerDoc } from "@zeke/shared/docRules";
 import { sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { Database, drizzleOf, toDatabaseError } from "../src/Database.ts";
 import {
   addChannelMember,
@@ -14,6 +14,7 @@ import {
   DocCommentLimitReached,
   DocCommentNotFound,
   DocCommentQuoteNotValid,
+  DocCommentTargetNotValid,
   DocRoleNotAllowed,
   findChannelAccess,
   findDocAccess,
@@ -388,6 +389,70 @@ describe("doc comments", () => {
           // Another doc keeps its own count.
           const otherDoc = yield* doc.team.owned(doc.maya, "Other doc");
           yield* createDocComment(otherDoc, { body: "Fine here", quote: "" });
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "keeps the block a comment stands on, and refuses a block id that is none or beside an anchor",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const doc = yield* sharedDoc;
+          const blockId = crypto.randomUUID();
+          const onImage = yield* createDocComment(doc.commenter, {
+            body: "Can we crop this?",
+            quote: "",
+            targetBlockId: blockId,
+          });
+          assert.strictEqual(onImage.comment.targetBlockId, blockId);
+          const onText = yield* createDocComment(doc.editor, {
+            body: "Typo",
+            quote: "teh",
+            targetBlockId: null,
+            anchored: true,
+          });
+          assert.isNull(onText.comment.targetBlockId);
+          const onDoc = yield* createDocComment(doc.owner, { body: "Looks good", quote: "" });
+          assert.isNull(onDoc.comment.targetBlockId);
+
+          const listed = yield* listDocComments(doc.owner);
+          assert.deepStrictEqual(
+            listed.map((comment) => comment.targetBlockId),
+            [blockId, null, null],
+          );
+          // Replies and resolving keep it.
+          yield* replyToDocComment(doc.editor, onImage.comment.id, { body: "Sure" });
+          const resolved = yield* setDocCommentResolved(doc.owner, onImage.comment.id, true);
+          assert.strictEqual(resolved.comment.targetBlockId, blockId);
+
+          for (const input of [
+            { targetBlockId: "unassigned:3" },
+            { targetBlockId: "" },
+            { targetBlockId: "a".repeat(65) },
+            { targetBlockId: "block one" },
+            { targetBlockId: blockId, anchored: true },
+          ]) {
+            assert.instanceOf(
+              yield* Effect.flip(
+                createDocComment(doc.commenter, { body: "Nope", quote: "", ...input }),
+              ),
+              DocCommentTargetNotValid,
+            );
+          }
+          assert.deepStrictEqual(yield* countCommentRows(doc.docId), { comments: 3, replies: 1 });
+
+          // Postgres holds the shape too.
+          const drizzle = drizzleOf(yield* Database);
+          const refused = yield* Effect.exit(
+            drizzle.execute(
+              sql`update doc_comments set target_block_id = 'unassigned:0'
+                where id = ${onImage.comment.id}::uuid`,
+            ),
+          );
+          assert.isTrue(Exit.isFailure(refused));
+          assert.include(String(refused), "doc_comments_target_block_id_check");
         }),
       ),
     timeout,

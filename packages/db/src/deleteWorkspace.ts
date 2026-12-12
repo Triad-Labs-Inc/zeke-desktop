@@ -14,6 +14,7 @@ import {
   customEmoji,
   docs,
   customEmojiNames,
+  docImages,
   messageFiles,
   messages,
   slackEmojiImportItems,
@@ -51,7 +52,7 @@ export interface DeletedWorkspace {
  * Inside one transaction (following canonical lock order across the package:
  * `workspace_invites` in id order -> all `workspace_members` in user_id order
  * -> all `channels` in id order -> `lockSlackOf` -> `lockEmojiOf` ->
- * `workspaces` -> deleted `messages` with files -> `message_files`):
+ * `workspaces` -> deleted `messages` with files -> `message_files` -> `doc_images`):
  * 1. Locks all `workspace_invites`, `workspace_members`, and `channels` up
  *    front so the final `DELETE FROM workspaces` cascade never acquires locks
  *    out of order against concurrent member, invite, or channel writes.
@@ -69,7 +70,8 @@ export interface DeletedWorkspace {
  *    order), then detaches and marks every `message_files` row `removing` in
  *    `id` order via a single-parameter CTE, releasing the `ON DELETE RESTRICT`
  *    foreign key to `messages` so the hourly R2 sweep deletes all stored bytes
- *    with zero orphans.
+ *    with zero orphans, then marks every `doc_images` row `removing` in `id`
+ *    order the same way (they have no foreign key to the workspace).
  * 5. Deletes the `workspaces` row, cascading channels, messages, members,
  *    invites, and Slack metadata rows.
  */
@@ -216,6 +218,24 @@ export const deleteWorkspace = (
                     attached_at = null
                 from locked
                 where file.id = locked.id`,
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+
+        // Doc images have no foreign key to the workspace (their bytes must
+        // be swept first): they turn removing in id order, as the files do,
+        // and the docs' cascade then clears their doc_id.
+        yield* tx
+          .execute(
+            sql`with locked as materialized (
+                  select id from ${docImages}
+                  where workspace_id = ${member.workspaceId}::uuid and status <> 'removing'
+                  order by id
+                  for update
+                )
+                update ${docImages} as image
+                set status = 'removing', removing_at = now()
+                from locked
+                where image.id = locked.id`,
           )
           .pipe(Effect.mapError(toDatabaseError));
 

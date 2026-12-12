@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  docBlockKinds,
+  docCommentTargetProblem,
+  docFormatVersion,
+  docMediaFormatVersion,
+  isValidDocBlockId,
   canCommentWithDocRole,
   canEditWithDocRole,
   docAccessRoles,
@@ -85,5 +90,41 @@ describe("doc public link tokens", () => {
     expect(publicDocPath("AbCdEfGhIjKlMnOpQrSt_-")).toBe("/p/AbCdEfGhIjKlMnOpQrSt_-");
     // The style sheet's name can never be a token.
     expect(isValidDocPublicLinkToken(publicDocStylePath.slice(3))).toBe(false);
+  });
+});
+
+describe("doc block kinds", () => {
+  it("include images and link previews", () => {
+    expect(docBlockKinds).toContain("image");
+    expect(docBlockKinds).toContain("linkPreview");
+  });
+
+  it("need a newer stored format once a doc holds media", () => {
+    expect(docMediaFormatVersion).toBeGreaterThan(docFormatVersion);
+  });
+});
+
+describe("doc block ids", () => {
+  it("are letters, digits, _ and - up to 64 characters", () => {
+    expect(isValidDocBlockId(crypto.randomUUID())).toBe(true);
+    expect(isValidDocBlockId("a_B-9")).toBe(true);
+    expect(isValidDocBlockId("a".repeat(64))).toBe(true);
+    expect(isValidDocBlockId("a".repeat(65))).toBe(false);
+    expect(isValidDocBlockId("")).toBe(false);
+    expect(isValidDocBlockId("unassigned:3")).toBe(false);
+    expect(isValidDocBlockId("block 1")).toBe(false);
+    expect(isValidDocBlockId("blöck")).toBe(false);
+  });
+});
+
+describe("a new comment's target", () => {
+  it("marks text or stands on a block, never both", () => {
+    const anchor = { start: "AA==", end: "AA==" };
+    expect(docCommentTargetProblem({})).toBeUndefined();
+    expect(docCommentTargetProblem({ anchor })).toBeUndefined();
+    expect(docCommentTargetProblem({ anchor, targetBlockId: null })).toBeUndefined();
+    expect(docCommentTargetProblem({ anchor: null, targetBlockId: "block-1" })).toBeUndefined();
+    expect(docCommentTargetProblem({ anchor, targetBlockId: "block-1" })).toBe("both");
+    expect(docCommentTargetProblem({ targetBlockId: "unassigned:0" })).toBe("block-id");
   });
 });

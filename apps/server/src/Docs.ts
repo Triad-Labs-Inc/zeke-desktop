@@ -145,6 +145,10 @@ const invalidCommentQuote = new InvalidWorkspaceRequest({
   message: `A comment's quote can be at most ${docCommentQuoteMaxLength} characters, with no NUL character.`,
 });
 
+const invalidCommentTarget = new InvalidWorkspaceRequest({
+  message: "A comment marks text or stands on one block by its id, never both.",
+});
+
 /** The one answer for a comment that is not on this doc. */
 export const docCommentNotFound = new DocCommentNotFound({
   message: "This comment does not exist.",
@@ -670,6 +674,7 @@ export class Docs extends Context.Service<
             ...roleNotAllowed,
             DocCommentBodyNotValid: () => Effect.fail(invalidCommentBody),
             DocCommentQuoteNotValid: () => Effect.fail(invalidCommentQuote),
+            DocCommentTargetNotValid: () => Effect.fail(invalidCommentTarget),
             DocCommentLimitReached: () => Effect.fail(commentLimitReached),
           }),
         ),

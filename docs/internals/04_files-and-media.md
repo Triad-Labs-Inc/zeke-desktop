@@ -20,8 +20,9 @@ Worker so channel access checks and limits cannot be bypassed:
 
 - Every workspace has a fair-use pool of **50 GB × active members** (minimum 50 GB, not advertised),
   counting files in channels, DMs, notes, and copied Slack files (`packages/shared/src/storagePool.ts`).
-- `workspace_storage` keeps a running byte total maintained by a Postgres trigger on `message_files`
-  so concurrent uploads cannot race past the cap.
+- `workspace_storage` keeps a running byte total maintained by Postgres triggers on `message_files`
+  and `doc_images` so concurrent uploads cannot race past the cap. Doc images count toward the same
+  pool.
 - When full, new uploads are refused with the `founders@triadlabs.ai` contact notice, and incoming
   Slack files stay in Slack as downloadable cards instead of being copied to R2.
 - Owners and admins view usage in **Settings › Messages**. Deleting messages or files frees space.

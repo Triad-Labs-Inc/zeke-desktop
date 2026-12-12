@@ -55,6 +55,7 @@ import {
   workspaceStorage,
   messageReactions,
   customEmoji,
+  docImages,
   slackEmojiImports,
 } from "./schema.ts";
 import { maxSlackHistoryHolds } from "./slack/slackHistory.ts";
@@ -176,6 +177,12 @@ export const deleteWorkspacesOfUserForTests = (
     yield* drizzle
       .delete(customEmoji)
       .where(inArray(customEmoji.workspaceId, workspaceIds))
+      .pipe(Effect.mapError(toDatabaseError));
+    // Doc images have no key to their workspace either; a test's bytes were
+    // in a test's store.
+    yield* drizzle
+      .delete(docImages)
+      .where(inArray(docImages.workspaceId, workspaceIds))
       .pipe(Effect.mapError(toDatabaseError));
     // Queued Slack tokens have no foreign key to cascade through (they
     // outlive their rows on purpose); a test's go with its workspaces.

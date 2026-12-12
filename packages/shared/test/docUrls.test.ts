@@ -1,11 +1,18 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import * as DocMedia from "../src/DocMedia.ts";
 import * as Docs from "../src/Docs.ts";
 import {
+  docImagePath,
+  docImagesPath,
+  docLinkPreviewPicturePath,
+  docLinkPreviewsResolvePath,
   docLiveCheckPath,
   docLiveSocketPath,
   docLiveSocketUrl,
   docPath,
+  publicDocImagePath,
+  publicDocLinkPreviewPicturePath,
   workspaceDocsPath,
 } from "../src/docUrls.ts";
 import { workspacePath } from "../src/Workspaces.ts";
@@ -42,7 +49,24 @@ describe("docUrls", () => {
     );
   });
 
-  it("are the ones Docs.ts gives", () => {
+  it("give a doc's images and link previews, each id in its own segment", () => {
+    expect(docImagesPath("w 1", "d/2")).toBe("/api/workspaces/w%201/docs/d%2F2/images");
+    expect(docImagePath("w", "d", "i/%")).toBe("/api/workspaces/w/docs/d/images/i%2F%25");
+    expect(docLinkPreviewsResolvePath("w", "d/2")).toBe(
+      "/api/workspaces/w/docs/d%2F2/link-previews/resolve",
+    );
+    expect(docLinkPreviewPicturePath("w", "d", "p/1", "icon")).toBe(
+      "/api/workspaces/w/docs/d/link-previews/p%2F1/icon",
+    );
+    expect(publicDocImagePath("tok/en", "i 1")).toBe("/p/tok%2Fen/images/i%201");
+    expect(publicDocLinkPreviewPicturePath("token", "p%", "image")).toBe(
+      "/p/token/link-previews/p%25/image",
+    );
+  });
+
+  it("are the ones Docs.ts and DocMedia.ts give", () => {
+    expect(DocMedia.docImagePath).toBe(docImagePath);
+    expect(DocMedia.publicDocLinkPreviewPicturePath).toBe(publicDocLinkPreviewPicturePath);
     expect(Docs.workspaceDocsPath).toBe(workspaceDocsPath);
     expect(Docs.docLiveSocketUrl).toBe(docLiveSocketUrl);
   });

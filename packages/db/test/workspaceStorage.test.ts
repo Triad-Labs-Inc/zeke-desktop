@@ -272,6 +272,12 @@ const totals = (client: Client) =>
     )
     .then((answer) => answer.rows);
 
+/** One raw `doc_images` row's values, for the migration's tests. */
+const imageValues = (workspaceId: string, size: number, removing = false) => {
+  const id = crypto.randomUUID();
+  return `('${id}', '${workspaceId}', 'doc-images/${workspaceId}/${id}', 'image/png', ${size}, 10, 10, '${removing ? "removing" : "ready"}', ${removing ? "now()" : "null"})`;
+};
+
 describe("the migration of workspace storage", () => {
   it.live(
     "fills every workspace's total from the rows that count, and runs twice to the same totals",
@@ -350,6 +356,94 @@ describe("the migration of workspace storage", () => {
           ]);
         } finally {
           rmSync(before, { recursive: true, force: true });
+          await withClient(testDatabaseUrl, (admin) =>
+            admin.query(`drop database if exists "${name}" with (force)`),
+          );
+        }
+      }),
+    planTestTimeout,
+  );
+
+  it.live(
+    "counts doc images too: the backfill adds both tables' rows, and the triggers count from then on",
+    () =>
+      Effect.promise(async () => {
+        const name = scratchName();
+        const url = testDatabaseUrlFor(name);
+        await withClient(testDatabaseUrl, (admin) => admin.query(`create database "${name}"`));
+        try {
+          await withClient(url, (client) =>
+            migrate(drizzleOnClient({ client }), { migrationsFolder }),
+          );
+          const [busy = "", other = ""] = [crypto.randomUUID(), crypto.randomUUID()].toSorted();
+          const channel = crypto.randomUUID();
+          const result = await withClient(url, async (client) => {
+            // Raw rows: their foreign keys are not the point.
+            await client.query("set session_replication_role = replica");
+            await client.query(
+              `insert into workspaces (id, name, created_by) values
+                ('${busy}', 'Busy', 'nobody'), ('${other}', 'Other', 'nobody')`,
+            );
+            await client.query(
+              `insert into message_files (workspace_id, channel_id, name, size, status, removing_at)
+              values ('${busy}', '${channel}', 'a', 100, 'ready', null)`,
+            );
+            await client.query(
+              `insert into doc_images
+                (id, workspace_id, r2_key, mime_type, size, width, height, status, removing_at)
+              values ${imageValues(busy, 7)}, ${imageValues(busy, 4000, true)}, ${imageValues(other, 30)}`,
+            );
+            // Replica mode fires no trigger: the totals are wrong until the backfill.
+            await client.query("set session_replication_role = origin");
+            await client.query(
+              `insert into workspace_storage (workspace_id, used_bytes)
+              values ('${busy}', 999), ('${other}', 999)`,
+            );
+            const trigger = readFileSync(
+              join(
+                migrationsFolder,
+                readdirSync(migrationsFolder).find((entry) =>
+                  entry.endsWith("_doc_images_workspace_storage"),
+                ) ?? "",
+                "migration.sql",
+              ),
+              "utf8",
+            );
+            const runTrigger = async () => {
+              await client.query("begin");
+              for (const statement of trigger.split("--> statement-breakpoint")) {
+                await client.query(statement);
+              }
+              await client.query("commit");
+            };
+            await runTrigger();
+            const first = await totals(client);
+            await runTrigger();
+            const again = await totals(client);
+            const added = crypto.randomUUID();
+            await client.query(
+              `insert into doc_images (id, workspace_id, r2_key, mime_type, size, width, height)
+              values ('${added}', '${other}', 'doc-images/${other}/${added}', 'image/gif', 5, 1, 1)`,
+            );
+            const inserted = await totals(client);
+            await client.query(
+              `update doc_images set status = 'removing', removing_at = now()
+              where workspace_id = '${other}'`,
+            );
+            const marked = await totals(client);
+            await client.query(`delete from doc_images where workspace_id = '${other}'`);
+            const deleted = await totals(client);
+            return { first, again, inserted, marked, deleted };
+          });
+          assert.deepStrictEqual(result.first, [
+            { workspace_id: busy, used_bytes: "107" },
+            { workspace_id: other, used_bytes: "30" },
+          ]);
+          assert.deepStrictEqual(result.again, result.first);
+          assert.deepStrictEqual(result.inserted[1], { workspace_id: other, used_bytes: "35" });
+          assert.deepStrictEqual(result.marked[1], { workspace_id: other, used_bytes: "0" });
+          assert.deepStrictEqual(result.deleted[1], { workspace_id: other, used_bytes: "0" });
+        } finally {
           await withClient(testDatabaseUrl, (admin) =>
             admin.query(`drop database if exists "${name}" with (force)`),
           );

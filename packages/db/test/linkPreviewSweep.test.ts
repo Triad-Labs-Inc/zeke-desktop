@@ -24,7 +24,8 @@ import {
 /**
  * The sweep of `link_preview_pages` (`sweepLinkPreviewPages`): whether a
  * message still links a page is read through `messages_link_previews_idx`,
- * never by walking a workspace's messages.
+ * never by walking a workspace's messages, and whether a doc lists it
+ * through `doc_link_previews_page_id_idx`.
  */
 
 describe("the sweep of link preview pages", () => {
@@ -70,6 +71,8 @@ describe("the sweep of link preview pages", () => {
             }).pipe(Effect.mapError(toDatabaseError)),
           );
           assert.include(plan, `"Index Name":"messages_link_previews_idx"`);
+          // Whether a doc lists the page, through its own index.
+          assert.include(plan, `"Index Name":"doc_link_previews_page_id_idx"`);
           // The rows are what the plan reads: the five pages no message links go.
           const swept = yield* sweepLinkPreviewPages({ onlyWorkspaceIds: [workspace.id] });
           assert.deepStrictEqual(swept, { removed: 5, kept: 45 });

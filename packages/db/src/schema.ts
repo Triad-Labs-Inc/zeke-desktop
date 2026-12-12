@@ -47,8 +47,15 @@ import { slackNotSentReasons } from "@zeke/shared/slackNotSent";
 import { slackHistoryFailures, slackHistoryWaitings } from "@zeke/shared/slackHistoryFailures";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import {
+  docImageContentTypes,
+  docImageMaxBytes,
+  docImageMaxPixels,
+  docImageMaxSide,
+} from "@zeke/shared/docImageRules";
+import {
   type DocAccessRole,
   docAccessRoles,
+  docTargetBlockIdMaxLength,
   docBlockKinds,
   docChangeKinds,
   docCommentBodyMaxLength,
@@ -1713,13 +1720,18 @@ export const messageMentions = pgTable(
  * The workspace's foreign key cascades. The hourly sweep
  * (`sweepLinkPreviewPages`) removes a row a day after it expired (or after
  * a read was lost on its first read) once no message of the workspace
- * links it; `sweep_checked_at` is when the sweep last found one that
+ * links it and no doc lists it (`doc_link_previews`); `sweep_checked_at` is when the sweep last found one that
  * still does, so each run looks at the rows looked at longest ago first
  * and a row still linked never holds the others back.
  */
 export const linkPreviewPages = pgTable(
   "link_preview_pages",
   {
+    // The page's own id, for a doc's list of pages (`doc_link_previews`) and
+    // the address of its pictures; a read again keeps it (the upsert is on
+    // the primary key). Filled by its default, so a Worker from before it
+    // inserts rows as it always did.
+    id: uuid("id").defaultRandom().notNull(),
     workspaceId: uuid("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
@@ -1739,6 +1751,9 @@ export const linkPreviewPages = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.url] }),
+    // What `doc_link_previews` references, so a doc lists only its own
+    // workspace's pages; it also finds a page by its id.
+    unique("link_preview_pages_id_workspace_id_key").on(table.id, table.workspaceId),
     // The sweep's walk: rows never looked at first, then the oldest look.
     index("link_preview_pages_sweep_idx").on(table.sweepCheckedAt.asc().nullsFirst()),
     check("link_preview_pages_state_check", sql`${table.state} in ('loading', 'ready', 'none')`),
@@ -2151,12 +2166,13 @@ export const isSearchableFileRow = searchableFileCondition(
 );
 
 /**
- * How many bytes of the file store each workspace's message files hold
- * (`workspaceStorage.ts` says the rules), for its fair-use pool
+ * How many bytes of the file store each workspace's message files and doc
+ * images hold (`workspaceStorage.ts` says the rules), for its fair-use pool
  * (`storagePool.ts` in `@zeke/shared`). A running total, never written by
- * the code: a trigger on `message_files` (the custom migration
- * `workspace_storage_trigger`) adds a row's `size` from its insert and
- * takes it away once the row turns `removing` or is deleted, so a Worker
+ * the code: triggers on `message_files` and `doc_images` (the custom
+ * migrations `workspace_storage_trigger` and `doc_images_workspace_storage`)
+ * add a row's `size` from its insert and take it away once the row turns
+ * `removing` or is deleted, so a Worker
  * from before the pool, during a deploy or after a rollback, is counted
  * too. A workspace has a row from its first file on (or from the first
  * upload start that locks it).
@@ -4712,6 +4728,10 @@ export const docVersions = pgTable(
  * The foreign key to `docs` ties a comment to its doc's workspace, and
  * deleting the doc deletes its comments. `resolved_by_user_id` is cleared
  * when that account is deleted; the comment stays resolved.
+ * `target_block_id` is the block (an image) the comment stands on as a
+ * whole, by its permanent `blockId`; null for a comment on text or on the
+ * doc. Nothing ties it to a block that still exists: the doc's text may
+ * lose the block, and the comment then stands on the doc.
  */
 export const docComments = pgTable(
   "doc_comments",
@@ -4734,6 +4754,7 @@ export const docComments = pgTable(
     resolvedByUserId: text("resolved_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
+    targetBlockId: text("target_block_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .defaultNow()
@@ -4775,6 +4796,11 @@ export const docComments = pgTable(
     check(
       "doc_comments_resolved_check",
       sql`${table.resolvedByUserId} is null or ${table.resolvedAt} is not null`,
+    ),
+    // `docBlockIdPattern` in `@zeke/shared/docRules`; change both together.
+    check(
+      "doc_comments_target_block_id_check",
+      sql`${table.targetBlockId} is null or ${table.targetBlockId} ~ ${sql.raw(`'^[A-Za-z0-9_-]{1,${docTargetBlockIdMaxLength}}$'`)}`,
     ),
   ],
 );
@@ -4901,5 +4927,140 @@ export const docPublicLinks = pgTable(
     index("doc_public_links_workspace_enabled_idx").on(table.workspaceId, table.enabledAt),
     // The foreign key to `users`, for deleting an account.
     index("doc_public_links_enabled_by_user_id_idx").on(table.enabledByUserId),
+  ],
+);
+
+/** Where a doc image's row stands: see {@link docImages}. */
+export const docImageStatuses = ["ready", "removing"] as const;
+
+export type DocImageStatus = (typeof docImageStatuses)[number];
+
+/**
+ * The images of docs (`docImages.ts` says the rules): one row per image,
+ * its bytes in the server's file store under `r2_key`, which is made from
+ * ids only (`doc-images/<workspace_id>/<id>`, `docImageStoreKey` in
+ * `@zeke/shared/docImageRules`) and never from a name.
+ *
+ * - No foreign key to the workspace, as `custom_emoji` and an unsent
+ *   upload have none: no cascade may take a row away while its bytes are
+ *   stored. `deleteWorkspace` marks a workspace's images `removing` first.
+ * - `doc_id` references `docs (id)` alone, with `ON DELETE SET NULL`:
+ *   deleting a doc keeps its images' rows, so their bytes are swept and
+ *   never orphaned. (A foreign key over `(doc_id, workspace_id)` would
+ *   null `workspace_id` too.) `deleteDoc` marks them `removing` before it
+ *   deletes the doc; a row a Worker from before images left `ready` with
+ *   no doc is marked by the sweep (`markOrphanDocImagesRemoving`). That the
+ *   doc is in `workspace_id` is the inserts' to keep: they take both from
+ *   one `DocAccess`.
+ * - `uploader_user_id` becomes null when that account is deleted.
+ * - `mime_type`, `size`, `width` and `height` are read from the bytes
+ *   (`docImageKindOf`, `imageSizeOf`), never taken from the app.
+ * - `status`: `ready` from its insert (the row is written before its
+ *   bytes, and marked `removing` when storing them fails), `removing` once
+ *   its removal began, with `removing_at`. A removing row is read by
+ *   nobody but the sweep, which deletes the bytes, then the row.
+ *
+ * Its `size` counts toward the workspace's storage pool from its insert
+ * until it turns `removing` or is deleted, through the triggers of the
+ * custom migration `doc_images_workspace_storage`, as a message file's does.
+ */
+export const docImages = pgTable(
+  "doc_images",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id").notNull(),
+    docId: uuid("doc_id").references(() => docs.id, { onDelete: "set null" }),
+    uploaderUserId: text("uploader_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    r2Key: text("r2_key").notNull(),
+    mimeType: text("mime_type", { enum: docImageContentTypes }).notNull(),
+    size: integer("size").notNull(),
+    width: integer("width").notNull(),
+    height: integer("height").notNull(),
+    status: text("status", { enum: docImageStatuses }).default("ready").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    removingAt: timestamp("removing_at", { withTimezone: true }),
+  },
+  (table) => [
+    // One doc's images (`deleteDoc`, a version's copy), and the foreign key
+    // to `docs` when a doc is deleted.
+    index("doc_images_doc_id_idx")
+      .on(table.docId)
+      .where(sql`${table.docId} is not null`),
+    // The sweep's removals, oldest first.
+    index("doc_images_removing_idx")
+      .on(table.removingAt)
+      .where(sql`${table.status} = 'removing'`),
+    // The sweep's rows left `ready` with no doc.
+    index("doc_images_orphan_idx")
+      .on(table.createdAt)
+      .where(sql`${table.docId} is null and ${table.status} <> 'removing'`),
+    // The foreign key to `users` when an account is deleted.
+    index("doc_images_uploader_user_id_idx")
+      .on(table.uploaderUserId)
+      .where(sql`${table.uploaderUserId} is not null`),
+    check(
+      "doc_images_r2_key_check",
+      sql`${table.r2Key} = 'doc-images/' || ${table.workspaceId}::text || '/' || ${table.id}::text`,
+    ),
+    // The same list as `docImageContentTypes` in `@zeke/shared/docImageRules`.
+    check(
+      "doc_images_mime_type_check",
+      sql`${table.mimeType} in ${valueList(docImageContentTypes)}`,
+    ),
+    check(
+      "doc_images_size_check",
+      sql`${table.size} between 1 and ${sql.raw(String(docImageMaxBytes))}`,
+    ),
+    check(
+      "doc_images_sides_check",
+      sql`${table.width} between 1 and ${sql.raw(String(docImageMaxSide))} and ${table.height} between 1 and ${sql.raw(String(docImageMaxSide))} and ${table.width}::bigint * ${table.height} <= ${sql.raw(String(docImageMaxPixels))}`,
+    ),
+    check("doc_images_status_check", sql`${table.status} in ${valueList(docImageStatuses)}`),
+    check(
+      "doc_images_removing_check",
+      sql`(${table.status} = 'removing') = (${table.removingAt} is not null)`,
+    ),
+  ],
+);
+
+/**
+ * The link preview pages a doc lists (`docLinkPreviews.ts`): the pages its
+ * preview blocks name, which someone who may open the doc, or anyone with
+ * its public link, may read. A row is added when an editor resolves a
+ * link in the doc and stays when the block is removed (an undo brings it
+ * back), at most `docMaxLinkPreviewsPerDoc` per doc.
+ *
+ * Both foreign keys carry the workspace, so a doc lists only its own
+ * workspace's pages, and both cascade: deleting the doc or its workspace
+ * deletes its rows. The sweep of `link_preview_pages` never deletes a page
+ * a doc lists (`sweepLinkPreviewPages`), so the page's cascade only runs
+ * with its workspace.
+ */
+export const docLinkPreviews = pgTable(
+  "doc_link_previews",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    docId: uuid("doc_id").notNull(),
+    pageId: uuid("page_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.docId, table.pageId] }),
+    foreignKey({
+      name: "doc_link_previews_doc_fkey",
+      columns: [table.docId, table.workspaceId],
+      foreignColumns: [docs.id, docs.workspaceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "doc_link_previews_page_fkey",
+      columns: [table.pageId, table.workspaceId],
+      foreignColumns: [linkPreviewPages.id, linkPreviewPages.workspaceId],
+    }).onDelete("cascade"),
+    // Whether any doc lists a page (`sweepLinkPreviewPages`), and the
+    // foreign key to `link_preview_pages`.
+    // (The primary key serves a doc's list and the foreign key to `docs`.)
+    index("doc_link_previews_page_id_idx").on(table.pageId, table.workspaceId),
   ],
 );
