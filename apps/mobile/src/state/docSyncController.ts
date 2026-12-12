@@ -293,10 +293,12 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
   let cancelSend: (() => void) | undefined;
   let cancelSnapshot: (() => void) | undefined;
   let stopActivity: () => void = ignore;
-  /** The editor's edits not applied yet, oldest first. */
-  let local: Array<Uint8Array> = [];
-  /** The run applying `local`, while one does. */
-  let draining: Promise<void> | undefined;
+  /**
+   * The editor's copy the queued edits were made on. It moves on when the
+   * editor's copy is replaced (an edit given back, a fresh start, a close
+   * that drops the copies): edits queued on the old copy are dropped.
+   */
+  let localEpoch = 0;
   /** The save of a rescue in hand, which a second ask shares. */
   let rescuing: Promise<DocsAnswer<Doc>> | undefined;
   /** Set as `close` is called: from then on nothing connects, queues or schedules. */
@@ -383,10 +385,13 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     }, docSendDelayMillis);
   };
 
-  /** One editor edit: applied here, written to the cache, and sent soon. Run as a step. */
-  const keepLocal = async (update: Uint8Array) => {
-    if (phase === "closed") {
-      // Closed without keeping copies: the edit goes with the cache.
+  /**
+   * One editor edit, made on the copy of `epoch`: applied here, written to
+   * the cache, and sent soon. Run as a step.
+   */
+  const keepLocal = async (update: Uint8Array, epoch: number) => {
+    if (epoch !== localEpoch || phase === "closed") {
+      // Made on a copy since replaced, or closed without keeping copies.
       return;
     }
     const outcome = session.applyLocal(update);
@@ -396,7 +401,7 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     if (outcome !== "applied") {
       // Edits queued behind it were made on the editor's copy that holds
       // the dropped one: the copy sent below replaces them.
-      local = [];
+      localEpoch += 1;
       // The editor already shows the edit: it gets this copy back, and `problem` says why.
       listener.snapshot(session.encode(), session.state());
       return;
@@ -414,29 +419,6 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     if (wasEmpty) {
       tellUnsent();
     }
-  };
-
-  /** Applies the queued edits, oldest first, one step each. */
-  const drainQueued = async () => {
-    for (let next = local.shift(); next !== undefined; next = local.shift()) {
-      const update = next;
-      // A failed step (a listener's throw) leaves the next edits to be applied.
-      await serially(() => keepLocal(update)).catch(ignore);
-    }
-  };
-
-  /** Applies the queued edits; answers when every edit queued so far is written. */
-  const drain = (): Promise<void> => {
-    if (draining === undefined && local.length > 0) {
-      // `finally` runs after `draining` is set, even when the run ends at once.
-      draining = drainQueued().finally(() => {
-        draining = undefined;
-        if (local.length > 0) {
-          void drain();
-        }
-      });
-    }
-    return draining ?? Promise.resolve();
   };
 
   /** The person lost the doc, or it was deleted: keep a rescue, or forget it. Run as a step. */
@@ -484,6 +466,8 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     if (closing !== undefined) {
       return;
     }
+    // A try that ends before it is `connecting` reads no earlier try's time.
+    openedAt = undefined;
     const made = createDocConnection({
       serverOrigin: options.serverOrigin,
       workspaceId: place.workspaceId,
@@ -540,7 +524,7 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
       return;
     }
     disconnect();
-    local = [];
+    localEpoch += 1;
     const snapshot = session.reset();
     listener.snapshot(snapshot, session.state());
     connect();
@@ -585,7 +569,7 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     if (closing !== undefined) {
       return { status: "error", message: phoneDocNotices.copyFailed };
     }
-    await drain();
+    // After every edit queued before it.
     const rescue = await serially(rescueOf);
     if (rescue.status === "error") {
       return rescue;
@@ -631,19 +615,18 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     disconnect();
     cancelSend?.();
     cancelSend = undefined;
-    if (keepCopies) {
-      await drain();
-    } else {
+    if (!keepCopies) {
       // The cache is going: nothing more is written to it.
       phase = "closed";
-      local = [];
+      localEpoch += 1;
       cancelSnapshot?.();
       cancelSnapshot = undefined;
     }
+    // With `keepCopies`, after every edit queued before it is written.
     await serially(async () => {
       cancelSend?.();
       cancelSend = undefined;
-      // Nothing is sent any more: the edits drained are in the cache for the next open.
+      // Nothing is sent any more: the queued edits are in the cache for the next open.
       await saveSnapshot();
       phase = "closed";
       session.close();
@@ -681,7 +664,7 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     // Written at once when iOS sends the app away: it may not come back.
     stopActivity = services.appActivity.subscribe((state) => {
       if (state === "background") {
-        void drain().then(() => serially(saveSnapshot).catch(ignore));
+        later(saveSnapshot);
       }
     });
     listener.snapshot(session.encode(), session.state());
@@ -692,13 +675,17 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     sessionId: session.sessionId,
     state: () => session.state(),
 
-    /** One editor edit, queued in order; never waits. */
+    /**
+     * One editor edit, queued as a step at once, so a connection's turn
+     * heard later never lands before it; never waits.
+     */
     applyLocalUpdate: (update: Uint8Array) => {
       if (closing !== undefined) {
         return;
       }
-      local.push(update);
-      void drain();
+      const epoch = localEpoch;
+      // A failed step (a listener's throw) leaves the next edits to be applied.
+      later(() => keepLocal(update, epoch));
     },
 
     /** The editor's cursor (`null`s: none), for the others; never stored. */
@@ -755,7 +742,6 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
       if (closing !== undefined) {
         return;
       }
-      await drain();
       const discarded = await serially(async () => {
         if (closing !== undefined) {
           return false;
@@ -774,7 +760,6 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
 
     /** Writes the queued edits and the doc's copy now. */
     saveNow: async () => {
-      await drain();
       await serially(saveSnapshot).catch(ignore);
     },
 

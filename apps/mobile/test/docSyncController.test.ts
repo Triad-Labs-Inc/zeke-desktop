@@ -417,6 +417,49 @@ describe("doc sync controller", () => {
     expect(textOf(cached.snapshot)).toBe("Brief late");
   });
 
+  it("keeps every edit queued behind a slow cache write when access ends meanwhile", async () => {
+    const slow = gate();
+    let holdAppends = false;
+    const context = await setup({
+      wrapCache: (cache) => ({
+        ...cache,
+        appendUnsentDocUpdate: async (...args) => {
+          if (holdAppends) {
+            await slow.opened;
+          }
+          return cache.appendUnsentDocUpdate(...args);
+        },
+      }),
+    });
+    const room = fakeRoom("Brief");
+    const socket = context.sockets.last();
+    await room.connect(socket);
+    await room.take(socket);
+    const before = context.editor.snapshots();
+
+    holdAppends = true;
+    context.sync.applyLocalUpdate(context.editor.type(" one"));
+    context.sync.applyLocalUpdate(context.editor.type(" two"));
+    await settle();
+    socket.drop(docSyncCloseCodes.accessEnded);
+    await settle();
+    expect(context.editor.state()).toMatchObject({ status: "live" });
+
+    slow.open();
+    await settle();
+    // Both edits were typed before access ended: kept for the rescue, not given back.
+    expect(context.editor.snapshots()).toBe(before);
+    expect(context.editor.text()).toBe("Brief one two");
+    expect(context.editor.state()).toMatchObject({
+      status: "access-ended",
+      hasUnsentRescue: true,
+      unsentCount: 2,
+    });
+    const cached = await context.cache.loadCachedDoc(place);
+    expect(cached.unsent).toHaveLength(2);
+    expect(textOf(cached.snapshot)).toBe("Brief one two");
+  });
+
   it("forgets the doc's copies when it is deleted with nothing unsent, and clears who is here", async () => {
     const context = await setup({ seed: seeded("Gone") });
     const socket = context.sockets.last();
@@ -496,6 +539,14 @@ describe("doc sync controller", () => {
     expect((await context.cache.loadCachedDoc(place)).unsent).toEqual([]);
     await context.clock.advance(docSendDelayMillis);
     expect(updatesSent(socket)).toEqual([]);
+
+    // An edit made on the copy given back is kept.
+    context.sync.applyLocalUpdate(context.editor.type(" again"));
+    await settle();
+    expect((await context.cache.loadCachedDoc(place)).unsent).toHaveLength(1);
+    await context.clock.advance(docSendDelayMillis);
+    await room.take(socket);
+    expect(room.text()).toBe("Big again");
   });
 
   it("saves the copy and closes the socket in the background, and reconnects on return", async () => {
