@@ -3,6 +3,7 @@ import {
   type LocalCursor,
   type RemoteCursorStore,
 } from "@zeke/doc-editor";
+import { sameDocPresencePeople } from "@zeke/shared/docPresence";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import * as Y from "yjs";
 import type { DocPresencePerson, DocSessionEvent, DocSessionState } from "../../docsIpc.ts";
@@ -66,14 +67,6 @@ const emptySnapshot: DocSessionSnapshot = {
   error: null,
   people: noPeople,
 };
-
-/** Whether two lists name the same people, in the same order, with the same names. */
-export const samePeople = (
-  a: ReadonlyArray<DocPresencePerson>,
-  b: ReadonlyArray<DocPresencePerson>,
-) =>
-  a.length === b.length &&
-  a.every((person, index) => person.userId === b[index]?.userId && person.name === b[index]?.name);
 
 /**
  * Whether two values say the same thing, key by key: for flat objects
@@ -161,7 +154,7 @@ export function useDocSession(
     };
     const setPeople = (people: ReadonlyArray<DocPresencePerson>) => {
       const current = store.get();
-      if (!samePeople(current.people, people)) {
+      if (!sameDocPresencePeople(current.people, people)) {
         store.set({ ...current, people });
       }
     };

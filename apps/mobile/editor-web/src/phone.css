@@ -33,6 +33,8 @@ body {
   position: relative;
   /* Derived: room below the last line, so it can scroll above the keyboard. */
   padding: 24px 20px 40vh;
+  /* A name flag at the end of a line never scrolls the page sideways. */
+  overflow-x: clip;
 }
 
 .zeke-doc-title {
@@ -185,4 +187,48 @@ body {
   font-weight: 600;
   -webkit-appearance: none;
   appearance: none;
+}
+
+/*
+ * Other people's cursors, from the M2/M3 boards: a 2×24 caret in the
+ * person's colour with their name on an 18pt flag above it (11/14 at 600,
+ * white, 6pt in, 4pt corners but the one at the caret). Colours and the
+ * dark theme's selection come from `@zeke/doc-editor`'s styles. Derived:
+ * a long name ends in an ellipsis rather than running off the phone.
+ */
+.zeke-doc-page .zeke-doc-editor .zeke-remote-caret {
+  height: 24px;
+}
+
+.zeke-doc-page .zeke-doc-editor .zeke-remote-caret__flag {
+  top: -18px;
+  display: block;
+  max-width: 160px;
+  height: 18px;
+  overflow: hidden;
+  padding-inline: 6px;
+  border-radius: 4px 4px 4px 0;
+  line-height: 18px;
+  text-overflow: ellipsis;
+}
+
+.zeke-doc-page .zeke-doc-editor .zeke-remote-caret__flag[data-end="true"] {
+  border-radius: 4px 4px 0 4px;
+}
+
+/*
+ * The side of the caret the flag fits on inside the page (`fitCursorFlags`
+ * in `@zeke/doc-editor`), so a flag at the end of a line flips left rather
+ * than being clipped mid-letter by the page's edge.
+ */
+.zeke-doc-page .zeke-doc-editor .zeke-remote-caret__flag[data-side="right"] {
+  right: auto;
+  left: 0;
+  border-radius: 4px 4px 4px 0;
+}
+
+.zeke-doc-page .zeke-doc-editor .zeke-remote-caret__flag[data-side="left"] {
+  right: 0;
+  left: auto;
+  border-radius: 4px 4px 0 4px;
 }
