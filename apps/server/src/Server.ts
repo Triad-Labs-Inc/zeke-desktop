@@ -170,7 +170,7 @@ const makeDatabaseServices = (
       invites: Invites.fromDatabase(database, publicOrigin, email),
       channels: Channels.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
       conversations: Conversations.fromDatabase(database),
-      docs: Docs.fromDatabase(database),
+      docs: Docs.fromDatabase(database, publicOrigin),
       messages: Messages.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
       messageFiles: MessageFiles.fromDatabase(database),
       customEmoji: CustomEmoji.fromDatabase(database, fileStore),

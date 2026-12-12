@@ -11,6 +11,7 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
+import { deletePublicLinkLocked } from "./docPublicLinkRows.ts";
 import { type DocDetails, readAudience, readDetails } from "./docReads.ts";
 import {
   type DocAccess,
@@ -50,6 +51,15 @@ export interface DocSharingChanged {
  */
 export interface DocShared extends DocSharingChanged {
   readonly added: boolean;
+}
+
+/**
+ * What {@link makeDocPrivate} answers: {@link DocSharingChanged}, and
+ * whether its owner's Inbox lost the item of a public link someone else
+ * turned on, since a Private doc has no public link either.
+ */
+export interface DocMadePrivate extends DocSharingChanged {
+  readonly ownerInboxChanged: boolean;
 }
 
 /**
@@ -324,23 +334,33 @@ export const unshareDoc = (
 
 /**
  * Removes every entry from the doc's access list in one write, so it is
- * Private again, back in its owner's folder if it had one. A doc already
- * Private changes nothing. Its owner only. Answers as {@link unshareDoc}:
- * everyone who lost the doc is among `affectedUserIds`.
+ * Private again, back in its owner's folder if it had one, and turns its
+ * public link off. A doc already Private with no link changes nothing.
+ * Its owner only. Answers as {@link unshareDoc}: everyone who lost the doc
+ * is among `affectedUserIds`.
  */
 export const makeDocPrivate = (
   access: DocAccess,
 ): Effect.Effect<
-  DocSharingChanged,
+  DocMadePrivate,
   DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError,
   Database
 > =>
   changeSharing(access, [], (tx) =>
-    tx
-      .delete(docAccess)
-      .where(and(eq(docAccess.workspaceId, access.workspaceId), eq(docAccess.docId, access.docId)))
-      .pipe(Effect.asVoid, Effect.mapError(toDatabaseError)),
+    Effect.gen(function* () {
+      yield* tx
+        .delete(docAccess)
+        .where(
+          and(eq(docAccess.workspaceId, access.workspaceId), eq(docAccess.docId, access.docId)),
+        )
+        .pipe(Effect.mapError(toDatabaseError));
+      // Only the owner gets here (`lockOwnDoc`), so they are `ownerId`.
+      return yield* deletePublicLinkLocked(tx, access.workspaceId, access.docId, access.userId);
+    }),
   ).pipe(
-    Effect.map(({ changed }) => changed),
+    Effect.map(({ changed, result }) => ({
+      ...changed,
+      ownerInboxChanged: result.ownerInboxChanged,
+    })),
     Effect.withSpan("makeDocPrivate"),
   );

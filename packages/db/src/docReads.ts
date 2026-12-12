@@ -1,4 +1,4 @@
-import { docAccessRoles, type DocAccessRole } from "@zeke/shared/docRules";
+import { canEditWithDocRole, docAccessRoles, type DocAccessRole } from "@zeke/shared/docRules";
 import { and, asc, desc, eq, type SQL, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
@@ -16,6 +16,7 @@ import {
   channelMembers,
   channels,
   docAccess,
+  docPublicLinks,
   docs,
   users,
   type WorkspaceRole,
@@ -51,6 +52,8 @@ export interface DocSummary {
   readonly ownerName: string;
   readonly isOwner: boolean;
   readonly isShared: boolean;
+  /** Whether its public link is on: anyone with the address can read it. */
+  readonly hasPublicLink: boolean;
   /** Their role on it: `edit` for its owner. */
   readonly role: DocAccessRole;
   /** The owner's own folder, for the owner only; `null` for everyone else. */
@@ -91,13 +94,25 @@ export type DocAccessEntry =
       readonly role: DocAccessRole;
     };
 
+/** A doc's public link as its owner and editors see it. */
+export interface DocPublicLinkDetails {
+  /** The secret part of the address (`publicDocPath`). */
+  readonly token: string;
+  readonly enabledByUserId: string;
+  readonly enabledByName: string;
+  readonly enabledAt: Date;
+}
+
 /**
  * One doc with its owner and access list. Its owner sees every entry;
  * anyone else sees the people on it and only the channels they are in.
+ * `publicLink` is its public link for those with `edit` only; `null` for
+ * everyone else, so a viewer or commenter never reads its token.
  */
 export interface DocDetails extends DocSummary {
   readonly ownerImage: string | null;
   readonly entries: ReadonlyArray<DocAccessEntry>;
+  readonly publicLink: DocPublicLinkDetails | null;
 }
 
 /** What {@link listDocs} answers: the person's docs and their own folders. */
@@ -258,6 +273,9 @@ export const grantedRankOf = (workspaceId: string, userId: RankUser) =>
  */
 const isSharedDoc = sql<boolean>`exists (select 1 from ${docAccess} where ${docAccess.docId} = ${docs.id})`;
 
+/** Whether the outer query's `docs` row has its public link on, by the link's primary key. */
+const hasPublicLinkOf = sql<boolean>`exists (select 1 from ${docPublicLinks} where ${docPublicLinks.docId} = ${docs.id})`;
+
 /**
  * The start of the statement that holds it, by Postgres' clock, in epoch
  * microseconds: whatever committed before it is in the statement's read,
@@ -366,6 +384,7 @@ const docColumns = (workspaceId: string, userId: string) => ({
   updatedAt: docs.updatedAt,
   editedAt: docs.editedAt,
   isShared: isSharedDoc,
+  hasPublicLink: hasPublicLinkOf,
   grantedRank: grantedRankOf(workspaceId, userId),
 });
 
@@ -393,6 +412,7 @@ type DocColumnsRow = {
   readonly updatedAt: Date;
   readonly editedAt: Date;
   readonly isShared: boolean;
+  readonly hasPublicLink: boolean;
   readonly grantedRank: number | null;
 };
 
@@ -418,6 +438,7 @@ const summaryOf = (
     ownerName: row.ownerName,
     isOwner,
     isShared: row.isShared,
+    hasPublicLink: row.hasPublicLink,
     role,
     folderId: isOwner ? row.folderId : null,
     sharedChannelIds: shares.sharedChannels.map((channel) => channel.channelId).toSorted(),
@@ -490,6 +511,23 @@ export const readSummary = (db: Db, workspaceId: string, userId: string, docId: 
     (summaries): DocSummary | undefined => summaries[0],
   );
 
+/** The doc's public link with who turned it on, or `null` when it is off. */
+const readPublicLink = (db: Db, workspaceId: string, docId: string) =>
+  Effect.gen(function* () {
+    const [link] = yield* db
+      .select({
+        token: docPublicLinks.token,
+        enabledByUserId: docPublicLinks.enabledByUserId,
+        enabledByName: users.name,
+        enabledAt: docPublicLinks.enabledAt,
+      })
+      .from(docPublicLinks)
+      .innerJoin(users, eq(users.id, docPublicLinks.enabledByUserId))
+      .where(and(eq(docPublicLinks.workspaceId, workspaceId), eq(docPublicLinks.docId, docId)))
+      .pipe(Effect.mapError(toDatabaseError));
+    return link ?? null;
+  });
+
 /**
  * One doc with its owner and the entries `userId` may see (see
  * {@link DocDetails}); `undefined` when they have no role on it.
@@ -544,6 +582,10 @@ export const readDetails = (db: Db, workspaceId: string, userId: string, docId: 
       ...summary,
       ownerImage: row.ownerImage,
       entries: [...people.toSorted(byShareName), ...channelEntries.toSorted(byShareName)],
+      publicLink:
+        canEditWithDocRole(summary.role) && summary.hasPublicLink
+          ? yield* readPublicLink(db, workspaceId, docId)
+          : null,
     };
     return details;
   });

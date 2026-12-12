@@ -11,6 +11,7 @@ export const summaryFields = (doc: DocSummary) => ({
   ownerName: doc.ownerName,
   isOwner: doc.isOwner,
   isShared: doc.isShared,
+  hasPublicLink: doc.hasPublicLink,
   role: doc.role,
   folderId: doc.folderId,
   sharedChannelIds: doc.sharedChannelIds,

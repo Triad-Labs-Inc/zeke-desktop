@@ -263,6 +263,10 @@ describe("The Inbox's list", () => {
           assert.strictEqual(shownKeys(first).length, 30);
           assert.isTrue(first.workspace?.hasMore);
           assert.strictEqual(setup.inboxRoutes.listQueries.at(-1)?.get("includeDocs"), "1");
+          assert.strictEqual(
+            setup.inboxRoutes.listQueries.at(-1)?.get("includePublicDocLinks"),
+            "1",
+          );
 
           yield* inbox.loadMore(ada.id, setup.engine);
           const all = yield* inbox.view;
@@ -357,6 +361,7 @@ describe("Marking read", () => {
             channelId: setup.general.id,
             messageId: setup.plan.id,
             includeDocs: true,
+            includePublicDocLinks: true,
           });
         }),
       );
@@ -400,6 +405,7 @@ describe("Marking read", () => {
             kind: "doc_comment",
             docId,
             commentId,
+            includePublicDocLinks: true,
           });
         }),
       );

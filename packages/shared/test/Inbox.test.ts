@@ -118,6 +118,19 @@ describe("the Inbox", () => {
       workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true }),
       `${base}/mark-all-read?includeDocs=1`,
     );
+    // Doc public link items are asked for on their own: builds that know only
+    // doc comments refuse a page with one.
+    assert.strictEqual(
+      workspaceInboxPath(workspaceId, { includeDocs: true, includePublicDocLinks: true }),
+      `${base}?includeDocs=1&includePublicDocLinks=1`,
+    );
+    assert.strictEqual(
+      workspaceInboxMarkAllReadPath(workspaceId, {
+        includeDocs: true,
+        includePublicDocLinks: true,
+      }),
+      `${base}/mark-all-read?includeDocs=1&includePublicDocLinks=1`,
+    );
   });
 
   it("names its filters and keys", () => {

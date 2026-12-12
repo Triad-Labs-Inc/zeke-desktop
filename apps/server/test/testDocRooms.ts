@@ -2,7 +2,11 @@ import { Effect } from "effect";
 import type * as Headers from "effect/http/Headers";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import type { DocRoleNow, DocRolesRead } from "@zeke/db";
-import type { DocCommentMarkRequest, DocSeedRequest } from "../src/docs/docRoomCore.ts";
+import type {
+  DocCommentMarkRequest,
+  DocRoomSnapshot,
+  DocSeedRequest,
+} from "../src/docs/docRoomCore.ts";
 import type { DocRoomCheck } from "../src/docs/docRoomProtocol.ts";
 import { DocRooms, type DocRoomTransport } from "../src/DocRooms.ts";
 import { fakeRoomStatus } from "./testRooms.ts";
@@ -27,6 +31,8 @@ export interface RecordedDocRooms {
   readonly seeds: Array<DocSeedRequest>;
   /** How the next seeds are answered: taken (`true`), refused (`false`), or the room unreachable. */
   readonly seedAnswer: { current: boolean | "unreachable" };
+  /** What each doc's room answers `readSnapshot` with: `null` (no copy) when a doc is not here. */
+  readonly snapshots: Map<string, DocRoomSnapshot | "unreachable">;
 }
 
 export const makeRecordingDocRooms = (
@@ -40,6 +46,7 @@ export const makeRecordingDocRooms = (
   const commentMarks: Array<DocCommentMarkRequest> = [];
   const seeds: Array<DocSeedRequest> = [];
   const seedAnswer: RecordedDocRooms["seedAnswer"] = { current: true };
+  const snapshots: RecordedDocRooms["snapshots"] = new Map();
   const docRooms = DocRooms.make(
     {
       forward: (docId, request) =>
@@ -58,7 +65,11 @@ export const makeRecordingDocRooms = (
           const answer = seedAnswer.current;
           return answer === "unreachable" ? Effect.fail("down") : Effect.succeed(answer);
         }),
-      readSnapshot: () => Effect.succeed(null),
+      readSnapshot: (docId) =>
+        Effect.suspend(() => {
+          const snapshot = snapshots.get(docId) ?? null;
+          return snapshot === "unreachable" ? Effect.fail("down") : Effect.succeed(snapshot);
+        }),
       inBackground: (effect) => effect,
       ...transport,
     },
@@ -73,5 +84,6 @@ export const makeRecordingDocRooms = (
     commentMarks,
     seeds,
     seedAnswer,
+    snapshots,
   };
 };

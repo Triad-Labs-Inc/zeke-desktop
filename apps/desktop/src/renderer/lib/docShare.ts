@@ -38,11 +38,20 @@ export const entryKey = (
 /**
  * Who has the doc besides its owner, in a few words: "Only you can see
  * this" for none, "Priya", "Priya and #launch", "Priya, #launch and
- * Jonah", "Priya, #launch and 2 others".
+ * Jonah", "Priya, #launch and 2 others". With a public link the link
+ * comes last: "Anyone with the link" alone, else "Priya, #launch and a
+ * public link" (board A3), "Priya, #launch, 2 others and a public link".
  */
-export function audienceSummary(entries: ReadonlyArray<Entry>): string {
+export function audienceSummary(entries: ReadonlyArray<Entry>, hasPublicLink: boolean): string {
   const names = entries.map(entryName);
   const [first, second, third] = names;
+  if (hasPublicLink) {
+    if (first === undefined) {
+      return "Anyone with the link";
+    }
+    const named = names.length <= 3 ? names : [first, second, `${names.length - 2} others`];
+    return `${named.join(", ")} and a public link`;
+  }
   if (first === undefined) {
     return "Only you can see this";
   }

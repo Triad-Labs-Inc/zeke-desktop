@@ -13,6 +13,8 @@ import {
   type DocDetails,
   type DocFolder,
   type DocList,
+  type DocMadePrivate,
+  type DocPublicLinkChanged,
   type DocRoleNow,
   type DocRoleOnDoc,
   type DocRolesRead,
@@ -20,6 +22,8 @@ import {
   type DocSharedEvent,
   type DocShareTarget,
   type DocSharingChanged,
+  type PublicDoc,
+  type PublicDocBlockRow,
   type DocSummary,
   type DocVersionDetailRow,
   type DocVersionSummaryRow,
@@ -38,12 +42,15 @@ import {
   postDocCard,
   readDocRolesForUsers,
   readDocRolesOfUser,
+  readPublicDocBlocksByToken,
+  readPublicDocByToken,
   type RenamedDoc,
   renameDoc,
   renameDocFolder,
   replyToDocComment,
   type SentMessage,
   setDocCommentResolved,
+  setDocPublicLink,
   shareDoc,
   unshareDoc,
   type WorkspaceMember,
@@ -66,6 +73,7 @@ import {
   docFolderNameMaxLength,
   docMaxCommentsPerDoc,
   docTitleMaxLength,
+  publicDocPath,
 } from "@zeke/shared/docRules";
 import { Context, Data, Effect } from "effect";
 import {
@@ -235,10 +243,34 @@ export class Docs extends Context.Service<
       InvalidWorkspaceRequest | DocActionNotAllowed | DocNotFound | Unavailable
     >;
 
-    /** Removes every entry from the doc's access list, so it is Private; its owner only. */
+    /**
+     * Removes every entry from the doc's access list, so it is Private, and
+     * turns its public link off; its owner only.
+     */
     readonly makePrivate: (
       access: DocAccess,
-    ) => Effect.Effect<DocSharingChanged, DocActionNotAllowed | DocNotFound | Unavailable>;
+    ) => Effect.Effect<DocMadePrivate, DocActionNotAllowed | DocNotFound | Unavailable>;
+
+    /** Turns the doc's public link on or off; its owner and editors only. */
+    readonly setPublicLink: (
+      access: DocAccess,
+      enabled: boolean,
+    ) => Effect.Effect<DocPublicLinkChanged, DocActionNotAllowed | DocNotFound | Unavailable>;
+
+    /**
+     * The doc whose public link `token` is, as its public page shows it,
+     * or `null` for every token of no link. Needs no sign-in: the token is
+     * the capability.
+     */
+    readonly readPublic: (token: string) => Effect.Effect<PublicDoc | null, WorkspacesUnavailable>;
+
+    /** The readable copy of the doc whose public link `token` is, for its public page. */
+    readonly readPublicBlocks: (
+      token: string,
+    ) => Effect.Effect<ReadonlyArray<PublicDocBlockRow>, WorkspacesUnavailable>;
+
+    /** The whole address of the public page of `token`, on this server's public origin. */
+    readonly publicDocUrl: (token: string) => string;
 
     /**
      * Posts the card of a doc just shared in the channel `access` names
@@ -379,6 +411,10 @@ export class Docs extends Context.Service<
     delete: () => Effect.fail(workspacesUnavailable),
     share: () => Effect.fail(workspacesUnavailable),
     makePrivate: () => Effect.fail(workspacesUnavailable),
+    setPublicLink: () => Effect.fail(workspacesUnavailable),
+    readPublic: () => Effect.fail(workspacesUnavailable),
+    readPublicBlocks: () => Effect.fail(workspacesUnavailable),
+    publicDocUrl: publicDocPath,
     postCard: () => Effect.fail(workspacesUnavailable),
     unshare: () => Effect.fail(workspacesUnavailable),
     createFolder: () => Effect.fail(workspacesUnavailable),
@@ -396,8 +432,11 @@ export class Docs extends Context.Service<
     getVersion: () => Effect.fail(workspacesUnavailable),
   });
 
-  /** For a server with a database. */
-  static readonly fromDatabase = (database: Database["Service"]) => {
+  /**
+   * For a server with a database, whose public links start with
+   * `publicOrigin` (see `publicOrigin.ts`).
+   */
+  static readonly fromDatabase = (database: Database["Service"], publicOrigin: string) => {
     const run = runOn(database);
 
     return Docs.of({
@@ -463,6 +502,19 @@ export class Docs extends Context.Service<
         run(makeDocPrivate(access)).pipe(
           Effect.catchTags({ ...memberFailures, ...noDocAccess, ...roleNotAllowed }),
         ),
+
+      setPublicLink: (access, enabled) =>
+        run(setDocPublicLink(access, enabled)).pipe(
+          Effect.catchTags({ ...memberFailures, ...noDocAccess, ...roleNotAllowed }),
+        ),
+
+      readPublic: (token) =>
+        run(readPublicDocByToken(token)).pipe(Effect.catchTags(databaseFailures)),
+
+      readPublicBlocks: (token) =>
+        run(readPublicDocBlocksByToken(token)).pipe(Effect.catchTags(databaseFailures)),
+
+      publicDocUrl: (token) => `${publicOrigin}${publicDocPath(token)}`,
 
       postCard: (access, event) =>
         run(postDocCard(access, event)).pipe(

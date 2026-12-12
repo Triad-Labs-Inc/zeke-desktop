@@ -22,3 +22,9 @@ export {
   type DocCommentAnchorBytes,
   stripCommentMarksFromYjsUpdate,
 } from "./docCommentMarks.ts";
+export {
+  type PublicDocBlock,
+  renderPublicDocHtml,
+  renderPublicDocHtmlFromBlocks,
+  renderPublicDocHtmlFromUpdate,
+} from "./publicDocHtml.ts";

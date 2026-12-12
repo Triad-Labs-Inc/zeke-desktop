@@ -80,6 +80,7 @@ const makeTeam = (name = "Fernhill") =>
         readonly filter?: InboxFilter;
         readonly limit?: number;
         readonly includeDocs?: boolean;
+        readonly includePublicDocLinks?: boolean;
       } = {},
     ) =>
       Effect.flatMap(memberOf(userId), (member) =>
@@ -87,6 +88,7 @@ const makeTeam = (name = "Fernhill") =>
           filter: input.filter ?? "all",
           unreadsOnly: false,
           includeDocs: input.includeDocs ?? true,
+          includePublicDocLinks: input.includePublicDocLinks ?? true,
           limit: input.limit ?? 100,
         }),
       );
@@ -180,8 +182,14 @@ describe("doc comments in the Inbox", () => {
           );
           assert.strictEqual(withDocs.unreadCount, 1);
           const member = yield* team.memberOf(maya);
-          assert.strictEqual(yield* countInboxUnread(member, false), 0);
-          assert.strictEqual(yield* countInboxUnread(member, true), 1);
+          assert.strictEqual(
+            yield* countInboxUnread(member, { includeDocs: false, includePublicDocLinks: false }),
+            0,
+          );
+          assert.strictEqual(
+            yield* countInboxUnread(member, { includeDocs: true, includePublicDocLinks: false }),
+            1,
+          );
         }),
       ),
     timeout,
@@ -395,6 +403,7 @@ describe("doc comments in the Inbox", () => {
             filter: "all",
             unreadsOnly: false,
             includeDocs: true,
+            includePublicDocLinks: true,
             limit: 100,
           });
           assert.deepStrictEqual(expired.items, []);
@@ -685,6 +694,7 @@ describe("doc comments in the Inbox", () => {
               filter: "all",
               unreadsOnly: false,
               includeDocs: true,
+              includePublicDocLinks: true,
               limit: 1,
               before,
             });
@@ -774,6 +784,7 @@ describe("doc comments in the Inbox's plan", () => {
             filter: "all",
             unreadsOnly: false,
             includeDocs: true,
+            includePublicDocLinks: true,
             limit: 30,
           });
           const nodes = yield* inTransaction(drizzle, (tx) =>

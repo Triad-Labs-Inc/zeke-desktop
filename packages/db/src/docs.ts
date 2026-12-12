@@ -11,6 +11,7 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import { DocFolderNotFound, lockOwnFolder } from "./docFolders.ts";
+import { deletePublicLinkLocked } from "./docPublicLinkRows.ts";
 import {
   type DocAccessFields,
   type DocDetails,
@@ -165,6 +166,8 @@ export interface DeletedDoc {
   readonly wasShared: boolean;
   /** Everyone who had the doc when it was deleted. */
   readonly affectedUserIds: ReadonlyArray<string>;
+  /** Whether the owner's Inbox lost the item of a public link someone else turned on. */
+  readonly ownerInboxChanged: boolean;
 }
 
 /**
@@ -443,6 +446,8 @@ export const deleteDoc = (
           return yield* doc.kind === "access" ? new WorkspaceRoleNotAllowed() : new NoDocAccess();
         }
         const affectedUserIds = yield* readAudience(tx, member.workspaceId, docId);
+        // The foreign key would delete the link too; this reads whose it was.
+        const link = yield* deletePublicLinkLocked(tx, member.workspaceId, docId, doc.doc.ownerId);
         yield* tx
           .delete(docs)
           .where(and(eq(docs.workspaceId, member.workspaceId), eq(docs.id, docId)))
@@ -452,6 +457,7 @@ export const deleteDoc = (
           ownerId: doc.doc.ownerId,
           wasShared: doc.isShared,
           affectedUserIds,
+          ownerInboxChanged: link.ownerInboxChanged,
         };
       }),
     );

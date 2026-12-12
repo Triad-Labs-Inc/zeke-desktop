@@ -89,6 +89,8 @@ export const inboxReadTargetOf = (item: InboxItem): InboxReadTarget => {
       };
     case "InboxDocComment":
       return { kind: "doc_comment", docId: item.docId, commentId: item.commentId };
+    case "InboxDocPublicLink":
+      return { kind: "doc_public_link", docId: item.docId };
     default:
       return { kind: "reaction", channelId: item.channelId, messageId: item.messageId };
   }
@@ -96,11 +98,12 @@ export const inboxReadTargetOf = (item: InboxItem): InboxReadTarget => {
 
 /**
  * Where a tap on `item` goes: its thread when it is in one, else its
- * channel. A doc comment goes nowhere: this app does not open docs yet, so
- * its row says "Open on desktop" and stays unread until read there.
+ * channel. A doc item (a comment or a public link) goes nowhere: this app
+ * does not open docs yet, so its row says "Open on desktop" and stays
+ * unread until read there.
  */
 export const inboxItemPath = (item: InboxItem): string | null =>
-  item["_tag"] === "InboxDocComment"
+  isDocItem(item)
     ? null
     : pushTargetPath({
         channelId: item.channelId,
@@ -117,7 +120,7 @@ export interface InboxRowView {
   /** A thread's newest reply, a reaction's emoji, or `null`. */
   readonly detail: string | null;
   /**
-   * "Open on desktop" for a row this app cannot open (a doc comment): its
+   * "Open on desktop" for a row this app cannot open (a doc item): its
    * tap does nothing and marks nothing read. `null` for any other row.
    */
   readonly hint: string | null;
@@ -125,6 +128,12 @@ export interface InboxRowView {
   readonly unread: boolean;
   readonly accessibilityLabel: string;
 }
+
+/** Whether `item` is about a doc, which this app cannot open. */
+const isDocItem = (
+  item: InboxItem,
+): item is Extract<InboxItem, { _tag: "InboxDocComment" | "InboxDocPublicLink" }> =>
+  item["_tag"] === "InboxDocComment" || item["_tag"] === "InboxDocPublicLink";
 
 const mentionHeadline = (item: Extract<InboxItem, { _tag: "InboxMention" }>) => {
   const author = item.author?.name ?? item.slackAuthor?.name ?? "Someone";
@@ -168,12 +177,11 @@ export const inboxRowOf = (
     readonly nameOf: (userId: string) => string | undefined;
   },
 ): InboxRowView => {
-  const place =
-    item["_tag"] === "InboxDocComment"
-      ? item.docTitle === ""
-        ? "Untitled"
-        : item.docTitle
-      : threadPlaceLabel(item, context.viewerId);
+  const place = isDocItem(item)
+    ? item.docTitle === ""
+      ? "Untitled"
+      : item.docTitle
+    : threadPlaceLabel(item, context.viewerId);
   const timeLabel = relativeTimeLabel(Date.parse(item.activityAt), context.now);
   let headline: string;
   let excerpt: string;
@@ -216,6 +224,12 @@ export const inboxRowOf = (
       headline = docCommentHeadline(item);
       excerpt = excerptLine(item.excerpt, item.excerptCut, 0, context.nameOf);
       detail = item.quote === "" ? null : `“${item.quote}”`;
+      hint = "Open on desktop";
+      break;
+    case "InboxDocPublicLink":
+      headline = `${item.enabledBy.name} turned on a public link`;
+      excerpt = "Anyone with the link can read this doc.";
+      detail = null;
       hint = "Open on desktop";
       break;
   }

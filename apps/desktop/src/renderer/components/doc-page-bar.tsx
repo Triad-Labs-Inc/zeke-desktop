@@ -25,8 +25,9 @@ import { DocShareButton, useDocDetails } from "./doc-share-menu.tsx";
  * someone who can only view": where the doc is (Private or Shared, then
  * its title), and at the right who else is here (`DocPresence`, the one
  * part that truncates), a quiet sync word only while it matters,
- * "You can view" (or "You can comment") for who may not edit, for its
- * owner who has it and Share (`doc-share-menu.tsx`), and the doc's ⋯
+ * "You can view" (or "You can comment") for who may not edit, for who
+ * may edit who has it (its owner) or whether its public link is on
+ * (another editor) and Share (`doc-share-menu.tsx`), and the doc's ⋯
  * (Rename, Move to folder, Delete, as the person may, and Version
  * history for who may edit it).
  */
@@ -73,14 +74,24 @@ export function DocPageBar({
     (snapshot) => capabilitiesOf(snapshot.state).canComment,
   );
   const isOwner = doc?.isOwner === true;
+  // Who may edit may share: the owner everything, another editor only the public link.
+  const canShare = doc?.role === "edit";
   // Read again when the list hears the doc changed.
   const [details, setDetails, readDetailsAgain] = useDocDetails(
     entry,
     doc?.id ?? "",
-    isOwner && doc !== undefined
-      ? `${doc.updatedAt} ${String(doc.isShared)} ${doc.sharedChannelIds.join(" ")}`
+    canShare && doc !== undefined
+      ? `${doc.updatedAt} ${String(doc.isShared)} ${String(doc.hasPublicLink)} ${doc.sharedChannelIds.join(" ")}`
       : null,
   );
+  // Another editor sees only whether the link is on, never the owner's list.
+  const audience = isOwner
+    ? details === null
+      ? null
+      : audienceSummary(details.entries, details.hasPublicLink)
+    : doc?.hasPublicLink === true
+      ? "Public link"
+      : null;
   return (
     <header className="flex h-11 shrink-0 items-center justify-between gap-4 px-4">
       <nav aria-label="Where this doc is" className="flex min-w-0 items-center gap-1.5">
@@ -105,16 +116,15 @@ export function DocPageBar({
         <DocPresence store={store} userId={entry.accountId} />
         <SyncWord store={store} />
         <RoleChip chip={roleChip} />
-        {isOwner && doc !== undefined ? (
+        {canShare && doc !== undefined ? (
           <>
-            {details === null ? null : (
-              <p className="min-w-0 truncate text-[13px]/5 text-muted-foreground">
-                {audienceSummary(details.entries)}
-              </p>
+            {audience === null ? null : (
+              <p className="min-w-0 truncate text-[13px]/5 text-muted-foreground">{audience}</p>
             )}
             <DocShareButton
               entry={entry}
               title={doc.title}
+              isOwner={isOwner}
               details={details}
               onDetails={setDetails}
               onOpen={readDetailsAgain}

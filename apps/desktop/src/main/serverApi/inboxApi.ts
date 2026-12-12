@@ -68,8 +68,9 @@ export const makeInboxApi = ({ sendReadingRefusals }: ServerApiTransport): Inbox
       workspaceInboxPath(workspaceId, {
         filter: query.filter,
         unreadsOnly: query.unreadsOnly,
-        // This build shows doc comment items, so it asks for them.
+        // This build shows doc comment and doc public link items, so it asks for them.
         includeDocs: true,
+        includePublicDocLinks: true,
         limit: query.limit,
         ...(query.before === undefined ? {} : { before: query.before }),
       }),
@@ -82,7 +83,11 @@ export const makeInboxApi = ({ sendReadingRefusals }: ServerApiTransport): Inbox
     Effect.gen(function* () {
       const body = yield* encodeBody(
         encodeMarkInboxItemRead(
-          request.kind === "doc_comment" ? request : { ...request, includeDocs: true },
+          request.kind === "doc_comment"
+            ? { ...request, includePublicDocLinks: true }
+            : request.kind === "doc_public_link"
+              ? { ...request, includeDocs: true }
+              : { ...request, includeDocs: true, includePublicDocLinks: true },
         ),
       );
       return yield* sendReadingRefusals(
@@ -95,7 +100,10 @@ export const makeInboxApi = ({ sendReadingRefusals }: ServerApiTransport): Inbox
 
   markAllInboxRead: (token, workspaceId) =>
     sendReadingRefusals(
-      workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true }),
+      workspaceInboxMarkAllReadPath(workspaceId, {
+        includeDocs: true,
+        includePublicDocLinks: true,
+      }),
       bodylessJsonRequest("POST", bearer(token)),
       [noSuchWorkspace],
       decodeInboxMarkedAllRead,

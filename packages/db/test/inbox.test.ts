@@ -99,6 +99,7 @@ const makeTeam = Effect.gen(function* () {
         filter: input.filter ?? "all",
         unreadsOnly: input.unreadsOnly ?? false,
         includeDocs: true,
+        includePublicDocLinks: true,
         limit: input.limit ?? 100,
         before: input.before,
       }),
@@ -435,6 +436,7 @@ describe("listWorkspaceInbox", () => {
             filter: "all",
             unreadsOnly: false,
             includeDocs: true,
+            includePublicDocLinks: true,
             limit: 10,
           });
           assert.deepStrictEqual(after.items, []);
@@ -738,6 +740,7 @@ describe("the Inbox's plan", () => {
             filter: "all",
             unreadsOnly: false,
             includeDocs: false,
+            includePublicDocLinks: false,
             limit: 30,
           });
           const plan = yield* inTransaction(drizzle, (tx) =>

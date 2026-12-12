@@ -12,8 +12,15 @@ export type InboxMentionEntry = Extract<InboxEntry, { readonly _tag: "InboxMenti
 export type InboxThreadEntry = Extract<InboxEntry, { readonly _tag: "InboxThread" }>;
 export type InboxReactionEntry = Extract<InboxEntry, { readonly _tag: "InboxReaction" }>;
 export type InboxDocCommentEntry = Extract<InboxEntry, { readonly _tag: "InboxDocComment" }>;
+export type InboxDocPublicLinkEntry = Extract<InboxEntry, { readonly _tag: "InboxDocPublicLink" }>;
+/** An item about a doc: it opens in Docs. */
+export type InboxDocEntry = InboxDocCommentEntry | InboxDocPublicLinkEntry;
 /** An item about a message: it opens beside the list, in its channel. */
-export type InboxMessageEntry = Exclude<InboxEntry, InboxDocCommentEntry>;
+export type InboxMessageEntry = Exclude<InboxEntry, InboxDocEntry>;
+
+/** Whether `item` is about a doc, which opens in Docs, not beside the list. */
+export const isInboxDocItem = (item: InboxEntry): item is InboxDocEntry =>
+  item["_tag"] === "InboxDocComment" || item["_tag"] === "InboxDocPublicLink";
 
 /**
  * Whether `item` is the Inbox item of `tag`, as Effect's `Predicate.isTagged`
@@ -63,11 +70,15 @@ export function inboxChoiceOf(item: InboxMessageEntry): InboxChoice {
 
 /**
  * How `item` is marked read: its kind, its channel and message, and for a
- * thread its last reply; a doc comment by its doc and comment.
+ * thread its last reply; a doc comment by its doc and comment; a doc
+ * public link by its doc.
  */
 export function markReadRequestOf(item: InboxEntry): InboxItemReadRequest {
   if (isInboxItem(item, "InboxDocComment")) {
     return { kind: "doc_comment", docId: item.docId, commentId: item.commentId };
+  }
+  if (isInboxItem(item, "InboxDocPublicLink")) {
+    return { kind: "doc_public_link", docId: item.docId };
   }
   if (isInboxItem(item, "InboxThread")) {
     return {
@@ -115,6 +126,11 @@ export function docCommentLine(item: InboxDocCommentEntry, viewerId: string) {
     writer: writerOf(item.author, null, viewerId),
     text: item.excerptCut ? `${item.excerpt}…` : item.excerpt,
   };
+}
+
+/** A doc public link item on its card: who turned the link on. */
+export function docPublicLinkLine(item: InboxDocPublicLinkEntry, viewerId: string) {
+  return { writer: writerOf(item.enabledBy, null, viewerId), text: "turned on a public link" };
 }
 
 /** The person's own message a reaction item is about, on its card. */

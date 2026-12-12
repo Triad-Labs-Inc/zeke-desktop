@@ -226,7 +226,7 @@ export const makeSignInServer = Effect.gen(function* () {
     invites: Invites.fromDatabase(database, localServerOrigin, fakeEmail.email),
     channels: Channels.fromDatabase(database),
     conversations: Conversations.fromDatabase(database),
-    docs: Docs.fromDatabase(database),
+    docs: Docs.fromDatabase(database, localServerOrigin),
     docRooms: recordedDocRooms.docRooms,
     messages: Messages.fromDatabase(database),
     messageFiles: MessageFiles.fromDatabase(database),

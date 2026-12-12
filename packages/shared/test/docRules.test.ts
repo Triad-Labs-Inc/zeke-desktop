@@ -5,9 +5,12 @@ import {
   docAccessRoles,
   docFolderNameMaxLength,
   docTitleMaxLength,
+  isValidDocPublicLinkToken,
   normalizeDocFolderName,
   normalizeDocCommentQuote,
   normalizeDocTitle,
+  publicDocPath,
+  publicDocStylePath,
   truncateDocCommentQuote,
 } from "../src/docRules.ts";
 
@@ -65,5 +68,22 @@ describe("doc comment quotes", () => {
     expect(truncateDocCommentQuote("  Beta  ")).toBe("Beta");
     // Counted in code points, so a pair is never split.
     expect(Array.from(truncateDocCommentQuote("😀".repeat(501)))).toHaveLength(500);
+  });
+});
+
+describe("doc public link tokens", () => {
+  it("are 22 base64url characters", () => {
+    expect(isValidDocPublicLinkToken("AbCdEfGhIjKlMnOpQrSt_-")).toBe(true);
+    expect(isValidDocPublicLinkToken("AbCdEfGhIjKlMnOpQrSt_")).toBe(false);
+    expect(isValidDocPublicLinkToken("AbCdEfGhIjKlMnOpQrSt_-x")).toBe(false);
+    expect(isValidDocPublicLinkToken("AbCdEfGhIjKlMnOpQrSt+/")).toBe(false);
+    expect(isValidDocPublicLinkToken("AbCdEfGhIjKlMnOpQrSt=\n")).toBe(false);
+    expect(isValidDocPublicLinkToken("")).toBe(false);
+  });
+
+  it("name the public page and its style sheet", () => {
+    expect(publicDocPath("AbCdEfGhIjKlMnOpQrSt_-")).toBe("/p/AbCdEfGhIjKlMnOpQrSt_-");
+    // The style sheet's name can never be a token.
+    expect(isValidDocPublicLinkToken(publicDocStylePath.slice(3))).toBe(false);
   });
 });

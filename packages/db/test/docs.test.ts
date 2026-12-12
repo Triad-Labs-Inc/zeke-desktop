@@ -221,6 +221,7 @@ describe("a Private doc", () => {
             ownerId: ada,
             wasShared: false,
             affectedUserIds: [ada],
+            ownerInboxChanged: false,
           });
           assert.instanceOf(yield* team.docOf(ada, doc.id).pipe(Effect.flip), NoDocAccess);
         }),
@@ -706,6 +707,7 @@ describe("deleting a doc", () => {
             ownerId: ada,
             wasShared: true,
             affectedUserIds: [ada, bram].toSorted(),
+            ownerInboxChanged: false,
           });
           assert.instanceOf(yield* team.docOf(bram, owned.docId).pipe(Effect.flip), NoDocAccess);
         }),

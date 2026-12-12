@@ -1380,6 +1380,15 @@ describe("inbox, notification settings and push device wire contracts", () => {
     excerptCut: false,
     replyCount: 1,
   };
+  const docPublicLink = {
+    _tag: "InboxDocPublicLink",
+    itemKey: `doc_public_link:${docId}`,
+    activityAt: "2026-12-09T08:10:00.000Z",
+    isUnread: true,
+    docId,
+    docTitle: "Board update",
+    enabledBy: { _tag: "Person", userId: "bramUser02", name: "Bram", image: null },
+  };
   const inboxPage = {
     _tag: "InboxPage",
     items: [mention, thread, reaction],
@@ -1421,14 +1430,22 @@ describe("inbox, notification settings and push device wire contracts", () => {
       { unreadsOnly: false, before },
       { includeDocs: true },
       { filter: "mentions", unreadsOnly: true, includeDocs: true, before },
+      { includeDocs: true, includePublicDocLinks: true },
+      { includePublicDocLinks: true },
     ] as const) {
       expect(apiPaths.inbox(workspaceId, options)).toBe(workspaceInboxPath(workspaceId, options));
     }
     expect(apiPaths.inboxRead(workspaceId)).toBe(workspaceInboxReadPath(workspaceId));
     expect(apiPaths.inboxMarkAllRead(workspaceId)).toBe(workspaceInboxMarkAllReadPath(workspaceId));
-    expect(apiPaths.inboxMarkAllRead(workspaceId, { includeDocs: true })).toBe(
-      workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true }),
-    );
+    for (const options of [
+      { includeDocs: true },
+      { includePublicDocLinks: true },
+      { includeDocs: true, includePublicDocLinks: true },
+    ] as const) {
+      expect(apiPaths.inboxMarkAllRead(workspaceId, options)).toBe(
+        workspaceInboxMarkAllReadPath(workspaceId, options),
+      );
+    }
     expect(apiPaths.channelNotify(workspaceId, channelId)).toBe(
       channelNotifyPath(workspaceId, channelId),
     );
@@ -1461,6 +1478,7 @@ describe("inbox, notification settings and push device wire contracts", () => {
       lastReplySequence: 7,
     });
     await api.markInboxItemRead("t", workspaceId, { kind: "doc_comment", docId, commentId });
+    await api.markInboxItemRead("t", workspaceId, { kind: "doc_public_link", docId });
     await api.setChannelNotify("t", workspaceId, channelId, "nothing");
     await api.saveNotificationSettings("t", saveRequestOf(server, { pausedUntil: null }));
     for (const bundleId of mobileBundleIds) {
@@ -1468,6 +1486,7 @@ describe("inbox, notification settings and push device wire contracts", () => {
     }
     await api.unregisterPushDevice("t", device);
     const schemas = [
+      MarkInboxItemReadRequest,
       MarkInboxItemReadRequest,
       MarkInboxItemReadRequest,
       MarkInboxItemReadRequest,
@@ -1484,20 +1503,33 @@ describe("inbox, notification settings and push device wire contracts", () => {
         accepted: true,
       });
     }
-    // This app shows doc comments, so the unread count answered counts them.
-    expect(bodies[0]).toEqual({ kind: "mention", channelId, messageId, includeDocs: true });
+    // This app shows doc comments and doc public links, so the unread count answered counts them.
+    expect(bodies[0]).toEqual({
+      kind: "mention",
+      channelId,
+      messageId,
+      includeDocs: true,
+      includePublicDocLinks: true,
+    });
     expect(bodies[1]).toEqual({
       kind: "thread",
       channelId,
       messageId: parentMessageId,
       lastReplySequence: 7,
       includeDocs: true,
+      includePublicDocLinks: true,
     });
-    expect(bodies[2]).toEqual({ kind: "doc_comment", docId, commentId });
-    expect(bodies[4]).toMatchObject({ futureField: 1, pausedUntil: null });
+    expect(bodies[2]).toEqual({
+      kind: "doc_comment",
+      docId,
+      commentId,
+      includePublicDocLinks: true,
+    });
+    expect(bodies[3]).toEqual({ kind: "doc_public_link", docId, includeDocs: true });
+    expect(bodies[5]).toMatchObject({ futureField: 1, pausedUntil: null });
   });
 
-  it("asks for doc comment items, and counts them when marking read", async () => {
+  it("asks for doc comment and doc public link items, and counts them when marking read", async () => {
     const { fetch, requests } = fakeFetch((request) =>
       request.method === "GET"
         ? json(200, inboxPage)
@@ -1516,8 +1548,8 @@ describe("inbox, notification settings and push device wire contracts", () => {
     await api.listInbox("t", workspaceId, { filter: "mentions" });
     await api.markAllInboxRead("t", workspaceId);
     expect(requests.map((request) => request.url)).toEqual([
-      `https://work.zeke.so${workspaceInboxPath(workspaceId, { filter: "mentions", includeDocs: true })}`,
-      `https://work.zeke.so${workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true })}`,
+      `https://work.zeke.so${workspaceInboxPath(workspaceId, { filter: "mentions", includeDocs: true, includePublicDocLinks: true })}`,
+      `https://work.zeke.so${workspaceInboxMarkAllReadPath(workspaceId, { includeDocs: true, includePublicDocLinks: true })}`,
     ]);
   });
 
@@ -1614,6 +1646,18 @@ describe("inbox, notification settings and push device wire contracts", () => {
         unreadCount: 3,
       }),
     ).toEqual({ _tag: "InboxItemRead", kind: "doc_comment", docId, commentId, unreadCount: 3 });
+    expect(readInboxPage({ ...inboxPage, items: [docPublicLink] })?.items[0]).toEqual(
+      docPublicLink,
+    );
+    expect(sharedDecodes(SharedInboxPage, { ...inboxPage, items: [docPublicLink] })).toBe(true);
+    expect(
+      readInboxItemRead({
+        _tag: "InboxItemRead",
+        kind: "doc_public_link",
+        docId,
+        unreadCount: 2,
+      }),
+    ).toEqual({ _tag: "InboxItemRead", kind: "doc_public_link", docId, unreadCount: 2 });
   });
 
   it("refuses what the shared Schemas refuse", () => {
@@ -1676,6 +1720,21 @@ describe("inbox, notification settings and push device wire contracts", () => {
       [
         SharedInboxItemRead,
         { _tag: "InboxItemRead", kind: "doc_comment", channelId, messageId, unreadCount: 0 },
+        readInboxItemRead,
+      ],
+      [
+        SharedInboxPage,
+        { ...inboxPage, items: [{ ...docPublicLink, docId: "d-1" }] },
+        readInboxPage,
+      ],
+      [
+        SharedInboxPage,
+        { ...inboxPage, items: [{ ...docPublicLink, enabledBy: null }] },
+        readInboxPage,
+      ],
+      [
+        SharedInboxItemRead,
+        { _tag: "InboxItemRead", kind: "doc_public_link", docId: "d-1", unreadCount: 0 },
         readInboxItemRead,
       ],
       [

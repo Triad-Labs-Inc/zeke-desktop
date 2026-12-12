@@ -34,6 +34,9 @@ import { workspacePath } from "./Workspaces.ts";
  *   their doc, or a reply in a comment they own or wrote in. Only while
  *   they have `comment` or `edit` on the doc now (never a viewer); marked
  *   read by the comment, so a newer reply is unread again.
+ * - A doc public link: someone else turned on the public link of a doc
+ *   the person owns. Only while the link is on; turning it on again is
+ *   unread again.
  *
  * Only what they may read now, never in a channel they muted, never a
  * deleted message or their own. Read state (`isUnread`) follows what they
@@ -85,8 +88,9 @@ export type InboxCursor = typeof InboxCursor.Type;
  * `GET` a page of the person's Inbox in the workspace ({@link InboxPage}),
  * newest activity first. `filter` keeps one kind (`all` by default);
  * `unreadsOnly` keeps the unread items; `includeDocs` adds doc comment
- * items to the page and the unread count (builds from before doc comments
- * decode `InboxPage` strictly, so the server leaves them out unless asked);
+ * items and `includePublicDocLinks` doc public link items to the page and
+ * the unread count (builds from before each kind decode `InboxPage`
+ * strictly, so the server leaves each out unless asked);
  * `limit` is 1 to `inboxMaxLimit`
  * (`inboxPageSize` by default); `before` is the `nextBefore` of the page
  * before. Anything else in the query is a 400.
@@ -97,6 +101,7 @@ export const workspaceInboxPath = (
     readonly filter?: InboxFilter;
     readonly unreadsOnly?: boolean;
     readonly includeDocs?: boolean;
+    readonly includePublicDocLinks?: boolean;
     readonly limit?: number;
     readonly before?: InboxCursor;
   } = {},
@@ -118,6 +123,9 @@ export const workspaceInboxPath = (
   if (options.includeDocs === true) {
     query.set("includeDocs", "1");
   }
+  if (options.includePublicDocLinks === true) {
+    query.set("includePublicDocLinks", "1");
+  }
   const text = query.toString();
   const path = `${workspacePath(workspaceId)}/inbox`;
   return text === "" ? path : `${path}?${text}`;
@@ -126,7 +134,8 @@ export const workspaceInboxPath = (
 /**
  * `POST` one item read ({@link MarkInboxItemReadRequest}), answered with
  * {@link InboxItemRead}. Whoever can read the item's channel may; a doc
- * comment item, whoever has `comment` or `edit` on its doc. The
+ * comment item, whoever has `comment` or `edit` on its doc; a doc public
+ * link item, the doc's owner. The
  * person's own connections in the workspace then hear `InboxChanged`.
  */
 export const workspaceInboxReadPath = (workspaceId: string) =>
@@ -136,15 +145,24 @@ export const workspaceInboxReadPath = (workspaceId: string) =>
  * `POST`, with no body: every item of the Inbox read now, answered with
  * {@link InboxMarkedAllRead}. Later activity is unread again. The
  * person's own connections in the workspace then hear `InboxChanged`.
- * With `includeDocs`, the unread count answered counts doc comments, as
- * `workspaceInboxPath` does.
+ * With `includeDocs` the unread count answered counts doc comments, and
+ * with `includePublicDocLinks` doc public links, as `workspaceInboxPath`
+ * does.
  */
 export const workspaceInboxMarkAllReadPath = (
   workspaceId: string,
-  options: { readonly includeDocs?: boolean } = {},
+  options: { readonly includeDocs?: boolean; readonly includePublicDocLinks?: boolean } = {},
 ) => {
+  const query = new URLSearchParams();
+  if (options.includeDocs === true) {
+    query.set("includeDocs", "1");
+  }
+  if (options.includePublicDocLinks === true) {
+    query.set("includePublicDocLinks", "1");
+  }
+  const text = query.toString();
   const path = `${workspacePath(workspaceId)}/inbox/mark-all-read`;
-  return options.includeDocs === true ? `${path}?includeDocs=1` : path;
+  return text === "" ? path : `${path}?${text}`;
 };
 
 /**
@@ -256,8 +274,31 @@ export const InboxDocComment = Schema.TaggedStruct("InboxDocComment", {
 
 export type InboxDocComment = typeof InboxDocComment.Type;
 
+/**
+ * Someone else turned on the public link of a doc the person owns, so
+ * anyone with its address can read it. `activityAt` is when they turned
+ * it on; `enabledBy` is who. Gone once the link is off, the doc deleted or
+ * made Private. It has no channel: it opens the doc.
+ */
+export const InboxDocPublicLink = Schema.TaggedStruct("InboxDocPublicLink", {
+  itemKey: Schema.String,
+  activityAt: Schema.DateTimeUtcFromString,
+  isUnread: Schema.Boolean,
+  docId: DocId,
+  docTitle: Schema.String,
+  enabledBy: MessageAuthor,
+});
+
+export type InboxDocPublicLink = typeof InboxDocPublicLink.Type;
+
 /** One item of the Inbox. */
-export const InboxItem = Schema.Union([InboxMention, InboxThread, InboxReaction, InboxDocComment]);
+export const InboxItem = Schema.Union([
+  InboxMention,
+  InboxThread,
+  InboxReaction,
+  InboxDocComment,
+  InboxDocPublicLink,
+]);
 
 export type InboxItem = typeof InboxItem.Type;
 
@@ -290,6 +331,8 @@ export const MarkInboxMessageItemReadRequest = Schema.Struct({
   lastReplySequence: Schema.optionalKey(SeenSequence),
   /** Whether the unread count answered counts doc comments (`workspaceInboxPath`). */
   includeDocs: Schema.optionalKey(Schema.Boolean),
+  /** Whether the unread count answered counts doc public links (`workspaceInboxPath`). */
+  includePublicDocLinks: Schema.optionalKey(Schema.Boolean),
 });
 
 export type MarkInboxMessageItemReadRequest = typeof MarkInboxMessageItemReadRequest.Type;
@@ -298,20 +341,38 @@ export type MarkInboxMessageItemReadRequest = typeof MarkInboxMessageItemReadReq
  * The JSON body of `POST …/inbox/read` for a doc comment item: its doc
  * and comment, read up to now, so a newer reply is unread again. Only a
  * client that shows doc comments sends one, so the unread count answered
- * always counts them.
+ * always counts them; doc public links only with `includePublicDocLinks`.
  */
 export const MarkInboxDocCommentReadRequest = Schema.Struct({
   kind: Schema.Literal("doc_comment"),
   docId: DocId,
   commentId: DocCommentId,
+  /** Whether the unread count answered counts doc public links (`workspaceInboxPath`). */
+  includePublicDocLinks: Schema.optionalKey(Schema.Boolean),
 });
 
 export type MarkInboxDocCommentReadRequest = typeof MarkInboxDocCommentReadRequest.Type;
+
+/**
+ * The JSON body of `POST …/inbox/read` for a doc public link item: its
+ * doc. Only its owner has one, and only a client that shows doc public
+ * links sends one, so the unread count answered always counts them; doc
+ * comments unless `includeDocs` is `false` (every such client shows them).
+ */
+export const MarkInboxDocPublicLinkReadRequest = Schema.Struct({
+  kind: Schema.Literal("doc_public_link"),
+  docId: DocId,
+  /** Whether the unread count answered counts doc comments; `true` when left out. */
+  includeDocs: Schema.optionalKey(Schema.Boolean),
+});
+
+export type MarkInboxDocPublicLinkReadRequest = typeof MarkInboxDocPublicLinkReadRequest.Type;
 
 /** The JSON body of `POST …/inbox/read`: one item, by its kind. Other fields are ignored. */
 export const MarkInboxItemReadRequest = Schema.Union([
   MarkInboxMessageItemReadRequest,
   MarkInboxDocCommentReadRequest,
+  MarkInboxDocPublicLinkReadRequest,
 ]);
 
 export type MarkInboxItemReadRequest = typeof MarkInboxItemReadRequest.Type;
@@ -332,8 +393,19 @@ export const InboxDocCommentRead = Schema.TaggedStruct("InboxItemRead", {
   unreadCount: Count,
 });
 
+/** The answer to marking a doc public link item read, with the Inbox's unread count after it. */
+export const InboxDocPublicLinkRead = Schema.TaggedStruct("InboxItemRead", {
+  kind: Schema.Literal("doc_public_link"),
+  docId: DocId,
+  unreadCount: Count,
+});
+
 /** The answer to marking one item read: as the request named it, with the unread count after it. */
-export const InboxItemRead = Schema.Union([InboxMessageItemRead, InboxDocCommentRead]);
+export const InboxItemRead = Schema.Union([
+  InboxMessageItemRead,
+  InboxDocCommentRead,
+  InboxDocPublicLinkRead,
+]);
 
 export type InboxItemRead = typeof InboxItemRead.Type;
 

@@ -167,7 +167,9 @@ const makeInbox = Effect.gen(function* () {
       const itemKey =
         request.kind === "doc_comment"
           ? inboxItemKeyOf(request.kind, request.commentId)
-          : inboxItemKeyOf(request.kind, request.messageId);
+          : request.kind === "doc_public_link"
+            ? inboxItemKeyOf(request.kind, request.docId)
+            : inboxItemKeyOf(request.kind, request.messageId);
       const markId = yield* list.modify((current) => {
         if (!isInboxOf(current, accountId, workspaceId)) {
           return [undefined, current] as const;

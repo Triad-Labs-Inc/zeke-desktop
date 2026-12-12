@@ -603,6 +603,8 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.unshareDoc, { accountId, workspaceId, docId, target }),
   makeDocPrivate: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.makeDocPrivate, { accountId, workspaceId, docId }),
+  setDocPublicLink: (accountId, workspaceId, docId, enabled) =>
+    ipcRenderer.invoke(IpcChannel.setDocPublicLink, { accountId, workspaceId, docId, enabled }),
   searchDocShareSlackPeople: (accountId, workspaceId, query) =>
     ipcRenderer.invoke(IpcChannel.searchDocShareSlackPeople, { accountId, workspaceId, query }),
   openDoc: (accountId, workspaceId, docId) =>

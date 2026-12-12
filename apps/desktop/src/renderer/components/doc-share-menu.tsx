@@ -21,6 +21,7 @@ import {
   shareRoles,
 } from "../lib/docShare.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
+import { useCopyFeedback } from "../lib/useCopyFeedback.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { InitialAvatar } from "./person-avatar.tsx";
@@ -35,11 +36,14 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 
 /**
- * The doc owner's Share button and its menu, from the boards "A1 ·
- * Share", "A2 · Roles" and "A10 · Picking who": add a person or a channel
- * with a role, change or remove each entry's role, move the doc back to
- * Private, and the public link (off until it is built). No explanatory
- * text, as the owner asked: only names, roles and plain actions.
+ * The Share button and its menu for whoever may edit the doc, from the
+ * boards "A1 · Share", "A2 · Roles", "A3 · Public link" and "A10 ·
+ * Picking who". Its owner adds a person or a channel with a role, changes
+ * or removes each entry's role, and moves the doc back to Private (which
+ * also turns its public link off). Every editor turns the public link on
+ * or off and copies it; an editor who is not the owner sees one line
+ * saying turning it on notifies the owner. No other explanatory text:
+ * only names, roles and plain actions.
  */
 
 /** How long typing settles before people only on Slack are asked for. */
@@ -85,6 +89,7 @@ export function useDocDetails(entry: AccountWorkspace, docId: string, version: s
 export function DocShareButton({
   entry,
   title,
+  isOwner,
   details,
   onDetails,
   onOpen,
@@ -92,6 +97,8 @@ export function DocShareButton({
 }: {
   entry: AccountWorkspace;
   title: string;
+  /** Its owner sees the access list too; another editor only the public link. */
+  isOwner: boolean;
   details: DocDetailsEncoded | null;
   onDetails: (details: DocDetailsEncoded) => void;
   /** The menu opened: its details are read again. */
@@ -127,6 +134,7 @@ export function DocShareButton({
           headingId={headingId}
           entry={entry}
           title={title}
+          isOwner={isOwner}
           details={details}
           onDetails={onDetails}
           sources={sources}
@@ -140,6 +148,7 @@ export function ShareMenu({
   headingId,
   entry,
   title,
+  isOwner,
   details,
   onDetails,
   sources,
@@ -148,6 +157,7 @@ export function ShareMenu({
   headingId: string;
   entry: AccountWorkspace;
   title: string;
+  isOwner: boolean;
   details: DocDetailsEncoded | null;
   onDetails: (details: DocDetailsEncoded) => void;
   sources: DocShareSources;
@@ -207,76 +217,188 @@ export function ShareMenu({
       >
         <span className="truncate">Share “{docTitleOf(title)}”</span>
       </p>
-      <div className="relative flex gap-2 pt-1">
-        <SharePicker
-          query={query}
-          onQuery={setQuery}
-          candidates={candidates}
-          onPick={(candidate) => void pick(candidate)}
-        />
-        <RoleSelect role={role} onRole={setRole} />
-      </div>
-      <div className="flex flex-col pt-2.5 pb-1.5">
-        <p className="px-2 pb-1 text-xs/4 font-medium text-muted-foreground">Who can open this</p>
-        <ul className="flex max-h-64 flex-col overflow-y-auto">
-          <li className="flex h-10 items-center gap-2.5 px-2">
-            <InitialAvatar
-              userId={entry.accountId}
-              name={details?.ownerName ?? "You"}
-              size="quote"
+      {isOwner ? (
+        <>
+          <div className="relative flex gap-2 pt-1">
+            <SharePicker
+              query={query}
+              onQuery={setQuery}
+              candidates={candidates}
+              onPick={(candidate) => void pick(candidate)}
             />
-            <span className="min-w-0 flex-1 truncate text-sm/5 font-medium">You</span>
-            <span className="text-[13px]/5 text-muted-foreground">Owner</span>
-          </li>
-          {entries.map((each) => (
-            <li key={entryKey(each)} className="flex h-10 items-center gap-2.5 px-2">
-              {each.kind === "user" ? (
-                <InitialAvatar userId={each.userId} name={each.name} size="quote" />
-              ) : (
-                <ChannelTile />
-              )}
-              <span className="min-w-0 flex-1 truncate text-sm/5 font-medium">{each.name}</span>
-              <EntryRoleMenu
-                name={entryName(each)}
-                role={each.role}
-                onRole={(next) => void share(entryTarget(each), next)}
-                onRemove={() =>
-                  void run((id) =>
-                    window.zeke.unshareDoc(account, workspace, id, entryTarget(each)),
-                  )
-                }
-              />
-            </li>
-          ))}
-        </ul>
-        {entries.length > 0 ? (
-          <Button
-            variant="ghost"
-            className="mx-1 mt-1 h-8 justify-start px-2 text-[13px]/5 font-medium"
-            onClick={() => void run((id) => window.zeke.makeDocPrivate(account, workspace, id))}
-          >
-            <LockIcon aria-hidden="true" className="text-muted-foreground" />
-            Move to Private
-          </Button>
-        ) : null}
-        {problem === null ? null : (
-          <p role="alert" className="px-2 pt-1 text-[13px]/5 text-destructive">
-            {problem}
-          </p>
+            <RoleSelect role={role} onRole={setRole} />
+          </div>
+          <div className="flex flex-col pt-2.5 pb-1.5">
+            <p className="px-2 pb-1 text-xs/4 font-medium text-muted-foreground">
+              Who can open this
+            </p>
+            <ul className="flex max-h-64 flex-col overflow-y-auto">
+              <li className="flex h-10 items-center gap-2.5 px-2">
+                <InitialAvatar
+                  userId={entry.accountId}
+                  name={details?.ownerName ?? "You"}
+                  size="quote"
+                />
+                <span className="min-w-0 flex-1 truncate text-sm/5 font-medium">You</span>
+                <span className="text-[13px]/5 text-muted-foreground">Owner</span>
+              </li>
+              {entries.map((each) => (
+                <li key={entryKey(each)} className="flex h-10 items-center gap-2.5 px-2">
+                  {each.kind === "user" ? (
+                    <InitialAvatar userId={each.userId} name={each.name} size="quote" />
+                  ) : (
+                    <ChannelTile />
+                  )}
+                  <span className="min-w-0 flex-1 truncate text-sm/5 font-medium">{each.name}</span>
+                  <EntryRoleMenu
+                    name={entryName(each)}
+                    role={each.role}
+                    onRole={(next) => void share(entryTarget(each), next)}
+                    onRemove={() =>
+                      void run((id) =>
+                        window.zeke.unshareDoc(account, workspace, id, entryTarget(each)),
+                      )
+                    }
+                  />
+                </li>
+              ))}
+            </ul>
+            {entries.length > 0 ? (
+              <Button
+                variant="ghost"
+                className="mx-1 mt-1 h-8 justify-start px-2 text-[13px]/5 font-medium"
+                onClick={() => void run((id) => window.zeke.makeDocPrivate(account, workspace, id))}
+              >
+                <LockIcon aria-hidden="true" className="text-muted-foreground" />
+                Move to Private
+              </Button>
+            ) : null}
+          </div>
+        </>
+      ) : null}
+      {problem === null ? null : (
+        <p role="alert" className="px-2 pb-1.5 text-[13px]/5 text-destructive">
+          {problem}
+        </p>
+      )}
+      <PublicLinkSection
+        link={details?.publicLink ?? null}
+        isOwner={isOwner}
+        ready={details !== null && !busy}
+        onTurn={(enabled) =>
+          void run((id) => window.zeke.setDocPublicLink(account, workspace, id, enabled))
+        }
+      />
+    </>
+  );
+}
+
+type PublicLink = NonNullable<DocDetailsEncoded["publicLink"]>;
+
+/**
+ * The menu's foot (board A3): "Public link" and Turn on while it is off;
+ * once on, its address to copy, what it gives, and Turn off link. An
+ * editor who is not the owner is told the owner hears of it.
+ */
+function PublicLinkSection({
+  link,
+  isOwner,
+  ready,
+  onTurn,
+}: {
+  link: PublicLink | null;
+  isOwner: boolean;
+  /** The details are read and no change is on its way. */
+  ready: boolean;
+  onTurn: (enabled: boolean) => void;
+}) {
+  const globe = (
+    <GlobeIcon
+      aria-hidden="true"
+      strokeWidth={1.8}
+      className="size-[18px] shrink-0 text-muted-foreground"
+    />
+  );
+  if (link === null) {
+    return (
+      <div
+        className={cn(
+          "flex items-center gap-2.5 px-2 pt-3 pb-1.5",
+          isOwner && "border-t border-border",
         )}
-      </div>
-      <div className="flex items-center gap-2.5 border-t border-border px-2 pt-3 pb-1.5">
-        <GlobeIcon
-          aria-hidden="true"
-          strokeWidth={1.8}
-          className="size-[18px] text-muted-foreground"
-        />
-        <span className="flex-1 text-sm/5 font-medium">Public link</span>
-        <Button variant="outline" disabled className="h-[30px] rounded-lg px-3 font-semibold">
+      >
+        {globe}
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="text-sm/5 font-medium">Public link</span>
+          {isOwner ? null : (
+            <span className="text-[13px]/[18px] text-muted-foreground">
+              Turning this on notifies the doc owner.
+            </span>
+          )}
+        </span>
+        <Button
+          variant="outline"
+          disabled={!ready}
+          onClick={() => onTurn(true)}
+          className="h-[30px] rounded-lg px-3 font-semibold"
+        >
           Turn on
         </Button>
       </div>
-    </>
+    );
+  }
+  return (
+    <div
+      className={cn("flex flex-col gap-2.5 px-2 pt-3 pb-1.5", isOwner && "border-t border-border")}
+    >
+      <div className="flex items-start gap-2.5">
+        {globe}
+        <span className="flex min-w-0 flex-col">
+          <span className="text-sm/5 font-medium">Public link is on</span>
+          <span className="text-[13px]/[18px] text-muted-foreground">
+            Anyone with the link can read the latest version.
+          </span>
+        </span>
+      </div>
+      {/* A new address starts a new "Copied". */}
+      <PublicLinkAddress key={link.url} url={link.url} />
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[13px]/[19px] text-muted-foreground">
+          Read only. No sign-in needed.
+        </span>
+        <button
+          type="button"
+          disabled={!ready}
+          onClick={() => onTurn(false)}
+          className="shrink-0 text-[13px]/5 font-semibold text-destructive hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 disabled:hover:no-underline"
+        >
+          Turn off link
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** The link's address without its scheme (the whole one on hover), and Copy link. */
+function PublicLinkAddress({ url }: { url: string }) {
+  const { result, copy } = useCopyFeedback("Could not copy a doc's public link", {
+    reportFailure: true,
+  });
+  return (
+    <div className="flex items-center gap-2">
+      <span
+        title={url}
+        className="flex h-[34px] min-w-0 flex-1 items-center rounded-lg border border-border bg-muted/40 px-2.5"
+      >
+        <span className="truncate font-mono text-[13px]/5">{url.replace(/^https?:\/\//, "")}</span>
+      </span>
+      <Button
+        onClick={() => void copy(url)}
+        className="h-[34px] shrink-0 rounded-lg px-3 text-[13px]/5 font-semibold"
+      >
+        {result === "copied" ? "Copied" : result === "failed" ? "Could not copy" : "Copy link"}
+      </Button>
+    </div>
   );
 }
 
@@ -440,7 +562,7 @@ function CandidateRow({ candidate }: { candidate: ShareCandidate }) {
         <span className="truncate text-sm/5 font-medium text-muted-foreground">
           {candidate.name}
         </span>
-        <span className="text-xs/4 text-muted-foreground">Only on Slack</span>
+        <span className="text-xs/4 text-muted-foreground">Only on Slack. Use the public link.</span>
       </span>
     </>
   );

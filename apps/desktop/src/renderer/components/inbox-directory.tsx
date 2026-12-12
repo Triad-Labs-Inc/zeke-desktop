@@ -4,8 +4,9 @@ import { CheckCheckIcon } from "lucide-react";
 import { formatUntil } from "../lib/days.ts";
 import {
   emptyInboxWords,
-  type InboxDocCommentEntry,
+  type InboxDocEntry,
   inboxChoiceOf,
+  isInboxDocItem,
   isInboxItem,
   markReadRequestOf,
 } from "../lib/inboxItems.ts";
@@ -67,13 +68,17 @@ export function InboxDirectory({
   const markAllOff = unreadCount === 0 || shown?.markingAllRead === true;
   // A doc has no place beside the list: it opens in Docs, which the person
   // came for, so it reads as read at once (there is no Mark read there).
-  const openDocComment = (item: InboxDocCommentEntry) => {
+  const openDocItem = (item: InboxDocEntry) => {
     if (item.isUnread) {
       void act(() =>
         window.zeke.markInboxItemRead(accountId, workspaceId, markReadRequestOf(item)),
       );
     }
-    docs.openComment(item.docId, item.commentId);
+    if (isInboxItem(item, "InboxDocComment")) {
+      docs.openComment(item.docId, item.commentId);
+    } else {
+      docs.open(item.docId);
+    }
     pages.go("docs");
   };
 
@@ -156,9 +161,7 @@ export function InboxDirectory({
           current={item.itemKey === picked}
           now={now}
           onOpen={() =>
-            isInboxItem(item, "InboxDocComment")
-              ? openDocComment(item)
-              : pages.openInboxItem(inboxChoiceOf(item))
+            isInboxDocItem(item) ? openDocItem(item) : pages.openInboxItem(inboxChoiceOf(item))
           }
         />
       ))}

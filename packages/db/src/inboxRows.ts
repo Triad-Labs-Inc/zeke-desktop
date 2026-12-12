@@ -79,9 +79,25 @@ export interface InboxDocCommentDetails {
   readonly replyCount: number;
 }
 
+/** Someone else turned on the public link of a doc the person owns. */
+export interface InboxDocPublicLinkDetails {
+  readonly kind: "doc_public_link";
+  readonly itemKey: string;
+  /** When the link was turned on. */
+  readonly activityAt: Date;
+  readonly isUnread: boolean;
+  readonly docId: string;
+  readonly docTitle: string;
+  readonly enabledBy: MessageAuthorDetails;
+}
+
 /** One item of the Inbox. */
 export type InboxItemDetails =
-  InboxMentionDetails | InboxThreadDetails | InboxReactionDetails | InboxDocCommentDetails;
+  | InboxMentionDetails
+  | InboxThreadDetails
+  | InboxReactionDetails
+  | InboxDocCommentDetails
+  | InboxDocPublicLinkDetails;
 
 /** The single row answered when the page is empty: the unread count alone. */
 interface CountRow {
@@ -92,7 +108,7 @@ interface CountRow {
 /** One item row of the statement. */
 interface ItemRow extends PlaceRow, MessageRow {
   readonly unread_count: string | number;
-  readonly kind: "mention" | "thread" | "reaction" | "doc_comment";
+  readonly kind: "mention" | "thread" | "reaction" | "doc_comment" | "doc_public_link";
   readonly message_id: string;
   readonly is_unread: boolean;
   readonly last_seen_sequence: string | number;
@@ -132,6 +148,12 @@ interface ItemRow extends PlaceRow, MessageRow {
   readonly doc_excerpt: string | null;
   readonly doc_excerpt_cut: boolean | null;
   readonly doc_reason: DocCommentInboxReason | null;
+  /** A doc public link item's (`docPublicLinkItemJoin`). */
+  readonly link_doc_id: string | null;
+  readonly link_doc_title: string | null;
+  readonly link_by_id: string | null;
+  readonly link_by_name: string | null;
+  readonly link_by_image: string | null;
 }
 
 export type InboxRow = CountRow | ItemRow;
@@ -167,10 +189,28 @@ const toDocCommentItem = (row: ItemRow): InboxDocCommentDetails => ({
   replyCount: Number(present(row.doc_reply_count, "doc_reply_count")),
 });
 
+/** A doc public link item's row as its item. */
+const toDocPublicLinkItem = (row: ItemRow): InboxDocPublicLinkDetails => ({
+  kind: "doc_public_link",
+  itemKey: row.item_key,
+  activityAt: new Date(row.activity_at),
+  isUnread: row.is_unread,
+  docId: present(row.link_doc_id, "link_doc_id"),
+  docTitle: present(row.link_doc_title, "link_doc_title"),
+  enabledBy: {
+    userId: present(row.link_by_id, "link_by_id"),
+    name: present(row.link_by_name, "link_by_name"),
+    image: row.link_by_image,
+  },
+});
+
 /** A row of {@link isItemRow} as its item. */
 export const toInboxItem = (row: ItemRow): InboxItemDetails => {
   if (row.kind === "doc_comment") {
     return toDocCommentItem(row);
+  }
+  if (row.kind === "doc_public_link") {
+    return toDocPublicLinkItem(row);
   }
   const base: ItemBase = {
     itemKey: row.item_key,

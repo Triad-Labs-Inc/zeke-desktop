@@ -47,6 +47,13 @@ it exists; every refusal is the same `NoDocAccess` as a doc that does not exist.
 - Doc folders are private to their owner, one level, and never visible to owners or admins. A
   shared doc's `folder_id` stays on record, hidden from everyone but its owner, so the doc is back
   in that folder once unshared.
+- A **public link** (`doc_public_links`) lets anyone with its address read the doc's latest text at
+  `/p/<token>`, signed in or not. Owners and editors turn it on and off; each time it is turned on it
+  gets a new random token, so a link turned off never works again. "Move to Private" and deleting
+  the doc remove it. The page is served before any session check, shows only the title, the text
+  without comments, and when it was updated (never the owner, workspace, access list, or any id),
+  and every address that shows no doc answers the same 404. Only editors read the token back;
+  everyone else sees only whether a link is on (see `packages/db/src/docReads.ts`).
 - Owner-approved: when a person loses a doc (or it is deleted) while their desktop holds edits the
   room never stored, the desktop keeps those edits so the person can save them as a new Private
   doc or discard them. A cached copy with no unsent edits is deleted as soon as access ends.
@@ -61,8 +68,9 @@ across workspaces or run in background sweeps/queues:
   `installation_id` (`POST /api/me/unsent-uploads/remove`) take only the verified session `userId`.
   A push token another account registered moves to the registering account, so a phone signed into
   someone else stops getting the first account's pushes.
-- **Capability-scoped:** Slack OAuth state/finish codes, invite preview/accept codes, and public
-  bot-post icon tokens authorize only the single row matched by their unguessable hash/token.
+- **Capability-scoped:** Slack OAuth state/finish codes, invite preview/accept codes, public
+  bot-post icon tokens, and doc public link tokens authorize only the single row matched by their
+  unguessable hash/token.
 - **Background queues and sweeps:** Inbound/outbound Slack jobs, history copies, DM discovery/removal,
   link preview fetches, custom emoji imports, mobile push jobs (ids only; recipients, settings and
   devices re-read from Postgres at delivery), retention sweeps, and file/token revocation sweeps run

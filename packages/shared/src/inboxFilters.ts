@@ -35,11 +35,17 @@ export const inboxReactorsNamed = 5;
 
 /**
  * The kinds of item, as the first part of an item's key (`<kind>:<id>`,
- * the id a message's, or a doc comment's for `doc_comment`): a key orders
- * the items of one instant, and names an item uniquely within the
- * person's Inbox.
+ * the id a message's, a doc comment's for `doc_comment`, or a doc's for
+ * `doc_public_link`): a key orders the items of one instant, and names an
+ * item uniquely within the person's Inbox.
  */
-export const inboxItemKinds = ["mention", "thread", "reaction", "doc_comment"] as const;
+export const inboxItemKinds = [
+  "mention",
+  "thread",
+  "reaction",
+  "doc_comment",
+  "doc_public_link",
+] as const;
 
 export type InboxItemKind = (typeof inboxItemKinds)[number];
 
@@ -48,7 +54,7 @@ export const inboxMessageItemKinds = ["mention", "thread", "reaction"] as const;
 
 export type InboxMessageItemKind = (typeof inboxMessageItemKinds)[number];
 
-/** The key of the item of `kind` about message (or doc comment) `id`. */
+/** The key of the item of `kind` about message (or doc comment, or doc) `id`. */
 export const inboxItemKeyOf = (kind: InboxItemKind, id: string) => `${kind}:${id}`;
 
 /**
