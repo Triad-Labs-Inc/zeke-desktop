@@ -1,4 +1,5 @@
 import { desktopCodeExchangePath, signOutPath } from "@zeke/shared/desktopSignIn";
+import { docLiveCheckPath, docPath, workspaceDocsPath } from "@zeke/shared/docUrls";
 import type { InboxFilter } from "@zeke/shared/inboxFilters";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
@@ -22,6 +23,21 @@ import {
   type ConversationCandidateList,
   type CreatedInvite,
   type CurrentUser,
+  type Doc,
+  type DocComment,
+  type DocCommentAnchor,
+  type DocCommentList,
+  type DocCommentReply,
+  type DocDeleted,
+  type DocDetails,
+  type DocFolder,
+  type DocFolderDeleted,
+  type DocList,
+  type DocLiveChecked,
+  type DocRole,
+  type DocShareTarget,
+  type DocVersionDetail,
+  type DocVersionList,
   type EmailInvitesSent,
   type FilePieceStored,
   type FilePreviewStored,
@@ -68,6 +84,18 @@ import {
   readConversationCandidateList,
   readCreatedInvite,
   readCurrentUser,
+  readDoc,
+  readDocComment,
+  readDocCommentList,
+  readDocCommentReply,
+  readDocDeleted,
+  readDocDetails,
+  readDocFolder,
+  readDocFolderDeleted,
+  readDocList,
+  readDocLiveChecked,
+  readDocVersionDetail,
+  readDocVersionList,
   readEmailInvitesSent,
   readFilePieceStored,
   readFilePreviewStored,
@@ -100,6 +128,7 @@ import {
   readSlackConnection,
   readSlackConnectStarted,
   readSlackLinkChoices,
+  readSlackPeoplePage,
   readSlackSyncRetried,
   readTagOnly,
   readUnsentUploadsRemoved,
@@ -108,6 +137,7 @@ import {
   readThreadReadPosition,
   readWorkspace,
   readWorkspaceList,
+  readWorkspacePublicDocLinks,
   readWorkspaceStorage,
   type SearchCursor,
   type SearchResults,
@@ -118,6 +148,7 @@ import {
   type SlackConnection,
   type SlackConnectStarted,
   type SlackLinkChoices,
+  type SlackPeoplePerson,
   type SlackSyncRetried,
   type TagOnly,
   type ThreadFollowState,
@@ -126,6 +157,7 @@ import {
   type UnsentUploadsRemoved,
   type Workspace,
   type WorkspaceList,
+  type WorkspacePublicDocLinks,
   type WorkspaceStorage,
 } from "./wire.ts";
 
@@ -499,6 +531,61 @@ export const apiPaths = {
     const path = `${workspacePath(workspaceId)}/search`;
     return text === "" ? path : `${path}?${text}`;
   },
+  /** `workspaceDocsPath` in `docUrls.ts`: `GET` lists docs and folders, `POST` creates a doc. */
+  docs: workspaceDocsPath,
+  /** `docPath` in `docUrls.ts`: `GET` reads, `PATCH` renames, `DELETE` deletes. */
+  doc: docPath,
+  /** `docFolderPlacePath` in `Docs.ts`. */
+  docFolderPlace: (workspaceId: string, docId: string) => `${docPath(workspaceId, docId)}/folder`,
+  /** `docSharePath` in `Docs.ts`. */
+  docShare: (workspaceId: string, docId: string) => `${docPath(workspaceId, docId)}/share`,
+  /** `docUnsharePath` in `Docs.ts`. */
+  docUnshare: (workspaceId: string, docId: string) => `${docPath(workspaceId, docId)}/unshare`,
+  /** `docMakePrivatePath` in `Docs.ts`. */
+  docMakePrivate: (workspaceId: string, docId: string) =>
+    `${docPath(workspaceId, docId)}/make-private`,
+  /** `docPublicLinkPath` in `Docs.ts`. */
+  docPublicLink: (workspaceId: string, docId: string) =>
+    `${docPath(workspaceId, docId)}/public-link`,
+  /** `workspaceDocFoldersPath` in `Docs.ts`. */
+  docFolders: (workspaceId: string) => `${workspacePath(workspaceId)}/doc-folders`,
+  /** `docFolderPath` in `Docs.ts`: `PATCH` renames, `DELETE` deletes (its docs stay). */
+  docFolder: (workspaceId: string, folderId: string) =>
+    `${workspacePath(workspaceId)}/doc-folders/${encodeURIComponent(folderId)}`,
+  /** `docLiveCheckPath` in `docUrls.ts`. */
+  docLiveCheck: docLiveCheckPath,
+  /** `docCommentsPath` in `DocComments.ts`: `GET` lists, `POST` creates. */
+  docComments: (workspaceId: string, docId: string) => `${docPath(workspaceId, docId)}/comments`,
+  /** `docCommentRepliesPath` in `DocComments.ts`. */
+  docCommentReplies: (workspaceId: string, docId: string, commentId: string) =>
+    `${docPath(workspaceId, docId)}/comments/${encodeURIComponent(commentId)}/replies`,
+  /** `docCommentResolvePath` in `DocComments.ts`. */
+  docCommentResolve: (workspaceId: string, docId: string, commentId: string) =>
+    `${docPath(workspaceId, docId)}/comments/${encodeURIComponent(commentId)}/resolve`,
+  /** `docVersionsPath` in `DocVersions.ts`. */
+  docVersions: (workspaceId: string, docId: string) => `${docPath(workspaceId, docId)}/versions`,
+  /** `docVersionPath` in `DocVersions.ts`. */
+  docVersion: (workspaceId: string, docId: string, versionId: string) =>
+    `${docPath(workspaceId, docId)}/versions/${encodeURIComponent(versionId)}`,
+  /** `docVersionCopyPath` in `DocVersions.ts`. */
+  docVersionCopy: (workspaceId: string, docId: string, versionId: string) =>
+    `${docPath(workspaceId, docId)}/versions/${encodeURIComponent(versionId)}/copy`,
+  /** `workspacePublicDocLinksPath` in `Workspaces.ts`. */
+  workspacePublicDocLinks: (workspaceId: string) =>
+    `${workspacePath(workspaceId)}/public-doc-links`,
+  /** `workspacePublicDocLinkPath` in `Workspaces.ts`. */
+  workspacePublicDocLink: (workspaceId: string, docId: string) =>
+    `${workspacePath(workspaceId)}/public-doc-links/${encodeURIComponent(docId)}`,
+  /**
+   * `workspaceSlackPeoplePath` in `Slack.ts`, as the doc share picker asks
+   * it: the Members tab, everyone, matching `query`.
+   */
+  docShareSlackPeople: (workspaceId: string, query: string) =>
+    `${workspacePath(workspaceId)}/slack/people?${new URLSearchParams({
+      query,
+      tab: "members",
+      filter: "all",
+    }).toString()}`,
 } as const;
 
 /**
@@ -828,6 +915,27 @@ const slackFinishRefusals: ReadonlyArray<RefusalTag> = [
   "SlackAlreadyConnected",
   "SlackNotConnected",
   "SlackOtherTeam",
+];
+
+/** What a doc route can refuse (`docsApi.ts` in the desktop app): also a doc gone or not the person's. */
+const docRefusals: ReadonlyArray<RefusalTag> = [
+  ...workspaceRefusals,
+  "WorkspaceNotFound",
+  "DocNotFound",
+  "DocActionNotAllowed",
+];
+
+/** A route of one comment: also a comment gone. */
+const docCommentRefusals: ReadonlyArray<RefusalTag> = [...docRefusals, "DocCommentNotFound"];
+
+/** A route of one kept version: also a version gone. */
+const docVersionRefusals: ReadonlyArray<RefusalTag> = [...docRefusals, "DocVersionNotFound"];
+
+/** A folder route: a workspace or a folder not the person's. */
+const docFolderRefusals: ReadonlyArray<RefusalTag> = [
+  ...workspaceRefusals,
+  "WorkspaceNotFound",
+  "DocFolderNotFound",
 ];
 
 /** How long a piece may take: up to 8 MiB on a phone's connection. */
@@ -2316,6 +2424,392 @@ export const createApiClient = (options: ApiClientOptions) => {
         { method: "POST", path: apiPaths.liveCheck(workspaceId), token },
         workspaceItemRefusals,
         readTagOnly("LiveChecked"),
+      ),
+
+    /** The person's docs, most recently changed first, and their own folders. */
+    listDocs: (token: string, workspaceId: string): Promise<ApiResult<DocList>> =>
+      call(
+        { method: "GET", path: apiPaths.docs(workspaceId), token },
+        workspaceSettingsRefusals,
+        readDocList,
+      ),
+
+    /** A new Private doc of the person's own, in one of their folders with `folderId`. */
+    createDoc: (
+      token: string,
+      workspaceId: string,
+      request: { readonly title?: string; readonly folderId?: string | null } = {},
+    ): Promise<ApiResult<Doc>> =>
+      call(
+        { method: "POST", path: apiPaths.docs(workspaceId), token, body: JSON.stringify(request) },
+        docFolderRefusals,
+        readDoc,
+      ),
+
+    renameDoc: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      title: string,
+    ): Promise<ApiResult<Doc>> =>
+      call(
+        {
+          method: "PATCH",
+          path: apiPaths.doc(workspaceId, docId),
+          token,
+          body: JSON.stringify({ title }),
+        },
+        docRefusals,
+        readDoc,
+      ),
+
+    /** Moves the doc into one of its owner's folders, or out (`null`). */
+    moveDoc: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      folderId: string | null,
+    ): Promise<ApiResult<Doc>> =>
+      call(
+        {
+          method: "PUT",
+          path: apiPaths.docFolderPlace(workspaceId, docId),
+          token,
+          body: JSON.stringify({ folderId }),
+        },
+        [...docRefusals, "DocFolderNotFound"],
+        readDoc,
+      ),
+
+    /** Deletes the doc for everyone who has it. */
+    deleteDoc: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+    ): Promise<ApiResult<DocDeleted>> =>
+      call(
+        { method: "DELETE", path: apiPaths.doc(workspaceId, docId), token },
+        docRefusals,
+        readDocDeleted,
+      ),
+
+    createDocFolder: (
+      token: string,
+      workspaceId: string,
+      name: string,
+    ): Promise<ApiResult<DocFolder>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.docFolders(workspaceId),
+          token,
+          body: JSON.stringify({ name }),
+        },
+        workspaceSettingsRefusals,
+        readDocFolder,
+      ),
+
+    renameDocFolder: (
+      token: string,
+      workspaceId: string,
+      folderId: string,
+      name: string,
+    ): Promise<ApiResult<DocFolder>> =>
+      call(
+        {
+          method: "PATCH",
+          path: apiPaths.docFolder(workspaceId, folderId),
+          token,
+          body: JSON.stringify({ name }),
+        },
+        docFolderRefusals,
+        readDocFolder,
+      ),
+
+    /** Deletes one of the person's folders; its docs move to the top level. */
+    deleteDocFolder: (
+      token: string,
+      workspaceId: string,
+      folderId: string,
+    ): Promise<ApiResult<DocFolderDeleted>> =>
+      call(
+        { method: "DELETE", path: apiPaths.docFolder(workspaceId, folderId), token },
+        docFolderRefusals,
+        readDocFolderDeleted,
+      ),
+
+    /** One doc with its owner and access list. */
+    getDocDetails: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+    ): Promise<ApiResult<DocDetails>> =>
+      call(
+        { method: "GET", path: apiPaths.doc(workspaceId, docId), token },
+        docRefusals,
+        readDocDetails,
+      ),
+
+    /** Adds an entry to the doc's access list, or changes its role; its owner only. */
+    shareDoc: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      target: DocShareTarget,
+      role: DocRole,
+    ): Promise<ApiResult<DocDetails>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.docShare(workspaceId, docId),
+          token,
+          body: JSON.stringify({ target, role }),
+        },
+        docRefusals,
+        readDocDetails,
+      ),
+
+    /** Removes an entry from the doc's access list; its owner only. */
+    unshareDoc: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      target: DocShareTarget,
+    ): Promise<ApiResult<DocDetails>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.docUnshare(workspaceId, docId),
+          token,
+          body: JSON.stringify({ target }),
+        },
+        docRefusals,
+        readDocDetails,
+      ),
+
+    /** Removes every entry, so the doc is Private again; its owner only. */
+    makeDocPrivate: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+    ): Promise<ApiResult<DocDetails>> =>
+      call(
+        { method: "POST", path: apiPaths.docMakePrivate(workspaceId, docId), token },
+        docRefusals,
+        readDocDetails,
+      ),
+
+    /** Turns the doc's public link on (a new address each time) or off; its owner and editors. */
+    setDocPublicLink: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      enabled: boolean,
+    ): Promise<ApiResult<DocDetails>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.docPublicLink(workspaceId, docId),
+          token,
+          body: JSON.stringify({ enabled }),
+        },
+        [...docRefusals, "PublicDocLinksDisabled"],
+        readDocDetails,
+      ),
+
+    /**
+     * The people only on Slack the share picker shows as not pickable:
+     * matched to no member, of this company, and not an app. A guest, a
+     * workspace without Slack, or any failure shows no one.
+     */
+    searchDocShareSlackPeople: async (
+      token: string,
+      workspaceId: string,
+      query: string,
+    ): Promise<ReadonlyArray<Pick<SlackPeoplePerson, "id" | "name">>> => {
+      const page = await call(
+        { method: "GET", path: apiPaths.docShareSlackPeople(workspaceId, query), token },
+        slackRefusals,
+        readSlackPeoplePage,
+      );
+      if (!page.ok) {
+        return [];
+      }
+      return page.value.people.flatMap((person) =>
+        person.match === null && !person.external && person.kind === "person"
+          ? [{ id: person.id, name: person.name }]
+          : [],
+      );
+    },
+
+    /**
+     * Reads the person's access to the doc again and hands it to the doc's
+     * room; an open doc calls it regularly (`docLiveCheckPath`).
+     */
+    checkDocLive: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+    ): Promise<ApiResult<DocLiveChecked>> =>
+      call(
+        { method: "POST", path: apiPaths.docLiveCheck(workspaceId, docId), token },
+        docRefusals,
+        readDocLiveChecked,
+      ),
+
+    /** The doc's comments, open and resolved; a viewer is refused. */
+    listDocComments: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+    ): Promise<ApiResult<DocCommentList>> =>
+      call(
+        { method: "GET", path: apiPaths.docComments(workspaceId, docId), token },
+        docRefusals,
+        readDocCommentList,
+      ),
+
+    /** A new comment, on the text `anchor` names, or on the doc as a whole without one. */
+    createDocComment: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      comment: {
+        readonly body: string;
+        readonly quote: string;
+        readonly anchor?: DocCommentAnchor | null;
+        readonly mentionedUserIds?: ReadonlyArray<string>;
+      },
+    ): Promise<ApiResult<DocComment>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.docComments(workspaceId, docId),
+          token,
+          body: JSON.stringify(comment),
+        },
+        docRefusals,
+        readDocComment,
+      ),
+
+    replyToDocComment: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      commentId: string,
+      reply: { readonly body: string; readonly mentionedUserIds?: ReadonlyArray<string> },
+    ): Promise<ApiResult<DocCommentReply>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.docCommentReplies(workspaceId, docId, commentId),
+          token,
+          body: JSON.stringify(reply),
+        },
+        docCommentRefusals,
+        readDocCommentReply,
+      ),
+
+    /** Resolves the comment, or reopens it (`false`). */
+    setDocCommentResolved: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      commentId: string,
+      resolved: boolean,
+    ): Promise<ApiResult<DocComment>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.docCommentResolve(workspaceId, docId, commentId),
+          token,
+          body: JSON.stringify({ resolved }),
+        },
+        docCommentRefusals,
+        readDocComment,
+      ),
+
+    /** The doc's kept versions, newest first; editors only. */
+    listDocVersions: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+    ): Promise<ApiResult<DocVersionList>> =>
+      call(
+        { method: "GET", path: apiPaths.docVersions(workspaceId, docId), token },
+        docRefusals,
+        readDocVersionList,
+      ),
+
+    /** One kept version with its Yjs state; editors only. */
+    getDocVersion: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      versionId: string,
+    ): Promise<ApiResult<DocVersionDetail>> =>
+      call(
+        { method: "GET", path: apiPaths.docVersion(workspaceId, docId, versionId), token },
+        docVersionRefusals,
+        readDocVersionDetail,
+      ),
+
+    /** Opens a kept version as a new Private doc of the person's own; editors only. */
+    copyDocVersion: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      versionId: string,
+    ): Promise<ApiResult<Doc>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.docVersionCopy(workspaceId, docId, versionId),
+          token,
+          body: "{}",
+        },
+        docVersionRefusals,
+        readDoc,
+      ),
+
+    /** Whether the workspace allows public links, and every doc with one on; owners and admins. */
+    listWorkspacePublicDocLinks: (
+      token: string,
+      workspaceId: string,
+    ): Promise<ApiResult<WorkspacePublicDocLinks>> =>
+      call(
+        { method: "GET", path: apiPaths.workspacePublicDocLinks(workspaceId), token },
+        workspaceSettingsRefusals,
+        readWorkspacePublicDocLinks,
+      ),
+
+    /** Allows public links in the workspace, or turns every one off at once; owners and admins. */
+    setWorkspacePublicDocLinks: (
+      token: string,
+      workspaceId: string,
+      enabled: boolean,
+    ): Promise<ApiResult<WorkspacePublicDocLinks>> =>
+      call(
+        {
+          method: "PATCH",
+          path: apiPaths.workspacePublicDocLinks(workspaceId),
+          token,
+          body: JSON.stringify({ enabled }),
+        },
+        workspaceSettingsRefusals,
+        readWorkspacePublicDocLinks,
+      ),
+
+    /** Turns one doc's public link off, whether or not the owner or admin has the doc. */
+    revokeWorkspacePublicDocLink: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+    ): Promise<ApiResult<WorkspacePublicDocLinks>> =>
+      call(
+        { method: "DELETE", path: apiPaths.workspacePublicDocLink(workspaceId, docId), token },
+        [...workspaceSettingsRefusals, "PublicDocLinkNotFound"],
+        readWorkspacePublicDocLinks,
       ),
   };
 };

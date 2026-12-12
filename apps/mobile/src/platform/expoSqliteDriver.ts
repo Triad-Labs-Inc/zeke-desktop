@@ -10,7 +10,7 @@ export const openExpoSqliteDriver = async (): Promise<SqliteDriver> => {
     exec: (sql) => database.execAsync(sql),
     run: async (sql, params = []) => {
       const result = await database.runAsync(sql, [...params]);
-      return { changes: result.changes };
+      return { changes: result.changes, lastInsertRowId: result.lastInsertRowId };
     },
     all: (sql, params = []) => database.getAllAsync<SqlRow>(sql, [...params]),
     close: () => database.closeAsync(),

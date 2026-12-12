@@ -45,7 +45,10 @@ export const nodeSqliteDriver = (database = new DatabaseSync(":memory:")): Sqlit
   },
   run: (sql, params = []) => {
     const result = database.prepare(sql).run(...params);
-    return Promise.resolve({ changes: Number(result.changes) });
+    return Promise.resolve({
+      changes: Number(result.changes),
+      lastInsertRowId: Number(result.lastInsertRowid),
+    });
   },
   all: (sql, params = []) => Promise.resolve(database.prepare(sql).all(...params)),
   close: () => {
