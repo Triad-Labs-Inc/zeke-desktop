@@ -169,6 +169,38 @@
       }
     },
     {
+      // The doc format runs in the desktop renderer, the iPhone WebView, and
+      // the Cloudflare Worker, so it stays free of Effect.
+      "files": ["packages/doc-format/src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "effect",
+                "message": "@zeke/doc-format stays free of Effect so every app can bundle it."
+              },
+              {
+                "name": "@zeke/shared",
+                "message": "@zeke/shared's entry brings Effect. Import the Effect-free module, such as @zeke/shared/docRules."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["effect/*", "@effect/*"],
+                "message": "@zeke/doc-format stays free of Effect so every app can bundle it."
+              },
+              {
+                "regex": "^@zeke/shared/[A-Z]",
+                "message": "PascalCase @zeke/shared modules pull in Effect. Import only Effect-free lowercase modules."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["apps/server/src/**"],
       "rules": {
         "no-restricted-imports": [

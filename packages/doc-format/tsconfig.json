@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // Tiptap's types name DOM types (`HTMLElement`), and the editor test
+    // runs in jsdom. The headless code paths never touch a DOM global.
+    "lib": ["ES2024", "DOM", "DOM.Iterable"]
+  },
+  "include": ["src", "test", "vitest.config.ts"]
+}
