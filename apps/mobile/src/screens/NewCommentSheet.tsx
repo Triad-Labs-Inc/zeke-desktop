@@ -1,0 +1,205 @@
+import { useRef, useState } from "react";
+import { Pressable, StyleSheet, View } from "react-native";
+import type { CommentSelection } from "../lib/docEditorBridge.ts";
+import {
+  type CommentPerson,
+  type CommentText,
+  commentBodyProblem,
+  commentTooLongCopy,
+  emptyCommentText,
+  mentionedIdsIn,
+} from "../lib/docCommentsModel.ts";
+import { commentsOfflineCopy, type DocCommentsController } from "../state/docCommentsController.ts";
+import { useTheme } from "../theme/ThemeProvider.tsx";
+import { AppText } from "../ui/AppText.tsx";
+import { Sheet } from "../ui/Sheet.tsx";
+import { useMounted } from "../ui/useMounted.ts";
+import { DocCommentField } from "./DocCommentField.tsx";
+
+/**
+ * Writing a comment (Paper M5): Cancel and "Comment" in the sheet's
+ * header, the text it is about on a quiet box, the comment's box (with
+ * `@` for people) and Comment under it. The text stays highlighted in the
+ * doc until the comment is sent or cancelled; either ends the draft
+ * (`onDone`). Offline (M20), Comment stays off and the sheet says why.
+ */
+export function NewCommentSheet({
+  draft,
+  comments,
+  people,
+  offline,
+  onDone,
+}: {
+  /** The text the comment is about, or `null` while none is being written. */
+  readonly draft: CommentSelection | null;
+  readonly comments: DocCommentsController;
+  readonly people: ReadonlyArray<CommentPerson>;
+  readonly offline: boolean;
+  readonly onDone: () => void;
+}) {
+  return (
+    <Sheet
+      visible={draft !== null}
+      title="Comment"
+      onClose={onDone}
+      leading={{ label: "Cancel", onPress: onDone }}
+      trailing={null}
+    >
+      {draft === null ? null : (
+        // A new box for each draft: it starts empty.
+        <NewCommentBody
+          key={`${String(draft.from)}:${String(draft.to)}:${draft.text}`}
+          draft={draft}
+          comments={comments}
+          people={people}
+          offline={offline}
+          onDone={onDone}
+        />
+      )}
+    </Sheet>
+  );
+}
+
+function NewCommentBody({
+  draft,
+  comments,
+  people,
+  offline,
+  onDone,
+}: {
+  readonly draft: CommentSelection;
+  readonly comments: DocCommentsController;
+  readonly people: ReadonlyArray<CommentPerson>;
+  readonly offline: boolean;
+  readonly onDone: () => void;
+}) {
+  const { colors, radii, spacing, typography } = useTheme();
+  const [value, setValue] = useState<CommentText>(emptyCommentText);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  // `sending` lands on the next render: two taps in one frame send once.
+  const sendingNow = useRef(false);
+  const mounted = useMounted();
+  const bodyProblem = commentBodyProblem(value.text);
+  const canSend = bodyProblem === null && !sending && !offline;
+
+  const send = () => {
+    if (!canSend || sendingNow.current) return;
+    sendingNow.current = true;
+    setSending(true);
+    setProblem(null);
+    void comments
+      .createComment({
+        body: value.text,
+        quote: draft.text,
+        anchor: draft.anchor,
+        mentionedUserIds: mentionedIdsIn(value.text, value.picks),
+      })
+      .then((failure) => {
+        sendingNow.current = false;
+        // Cancelled while it was out: the answer belongs to no box any more.
+        if (!mounted.current) return;
+        setSending(false);
+        if (failure === null) {
+          onDone();
+        } else {
+          setProblem(failure);
+        }
+      });
+  };
+
+  const note = offline
+    ? commentsOfflineCopy
+    : bodyProblem === "tooLong"
+      ? commentTooLongCopy
+      : problem;
+
+  return (
+    <View style={{ gap: spacing.md }}>
+      {draft.text.trim() === "" ? null : (
+        <View
+          accessible
+          accessibilityLabel={`Commenting on: ${draft.text}`}
+          style={[
+            styles.quote,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.border,
+              borderRadius: radii.md,
+            },
+          ]}
+        >
+          <AppText variant="footnote" color="secondary" numberOfLines={4} style={styles.quoteText}>
+            {draft.text}
+          </AppText>
+        </View>
+      )}
+      <DocCommentField
+        value={value}
+        onChange={(next) => {
+          setValue(next);
+          setProblem(null);
+        }}
+        people={people}
+        label="Comment"
+        placeholder="Add a comment, or @ someone"
+        autoFocus
+        editable={!sending}
+        style={[typography.body, styles.body]}
+      />
+      {note === null ? null : (
+        <View accessibilityRole="alert">
+          <AppText variant="footnote" color={offline ? "secondary" : "problem"}>
+            {note}
+          </AppText>
+        </View>
+      )}
+      <View style={styles.actions}>
+        <AppText variant="footnote" color="secondary" style={styles.hint}>
+          @ to mention
+        </AppText>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Comment"
+          accessibilityHint="Posts your comment for everyone who can comment on this doc."
+          accessibilityState={{ disabled: !canSend, busy: sending }}
+          disabled={!canSend}
+          onPress={send}
+          hitSlop={4}
+          style={[
+            styles.post,
+            {
+              backgroundColor: canSend ? colors.primary : colors.surfaceMuted,
+              borderRadius: radii.md,
+            },
+          ]}
+        >
+          <AppText
+            variant="callout"
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.6}
+            style={[
+              styles.postText,
+              { color: canSend ? colors.primaryForeground : colors.disabled },
+            ]}
+          >
+            {sending ? "Posting…" : "Comment"}
+          </AppText>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  // Paper M5: a 1pt box, 10 by 12 in, 14/20 text.
+  quote: { borderWidth: 1, paddingVertical: 10, paddingHorizontal: 12 },
+  quoteText: { fontSize: 14, lineHeight: 20 },
+  // Paper M5: the comment in 17/24.
+  body: { fontSize: 17, lineHeight: 24, minHeight: 48 },
+  actions: { flexDirection: "row", alignItems: "center", gap: 12 },
+  hint: { flex: 1 },
+  // Paper M5: 36 tall, 16 in; 44 to the touch with its slop.
+  post: { minHeight: 36, paddingHorizontal: 16, justifyContent: "center" },
+  postText: { fontWeight: "600" },
+});

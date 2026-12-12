@@ -1,10 +1,23 @@
 import type { ApiClient, ApiFailure, ApiResult } from "../lib/apiClient.ts";
 import type { CacheDb } from "../lib/cacheDb.ts";
 import type { DocSocketFactory } from "../lib/docConnection.ts";
-import { docFailureSentence, docShareFailureSentence } from "../lib/failureCopy.ts";
+import {
+  docCommentFailureSentence,
+  docFailureSentence,
+  docShareFailureSentence,
+} from "../lib/failureCopy.ts";
 import type { LiveNotice } from "../lib/liveNotices.ts";
 import type { AppActivity, SetTimer } from "../lib/liveRoom.ts";
-import type { Doc, DocDetails, DocRole, DocShareTarget } from "../lib/wire.ts";
+import type {
+  Doc,
+  DocComment,
+  DocCommentAnchor,
+  DocCommentList,
+  DocCommentReply,
+  DocDetails,
+  DocRole,
+  DocShareTarget,
+} from "../lib/wire.ts";
 import {
   type DocSync,
   type DocSyncListener,
@@ -40,6 +53,10 @@ export interface DocServicesOptions {
     | "unshareDoc"
     | "setDocPublicLink"
     | "searchDocShareSlackPeople"
+    | "listDocComments"
+    | "createDocComment"
+    | "replyToDocComment"
+    | "setDocCommentResolved"
   >;
   readonly cache: () => CacheDb | null;
   readonly openSocket: DocSocketFactory;
@@ -89,6 +106,34 @@ export type DocDetailsResult =
   | { readonly ok: true; readonly value: DocDetails }
   | { readonly ok: false; readonly problem: string; readonly accessLost?: true };
 
+/**
+ * A comment call's answer. `moved` says the person signed out or changed
+ * workspace or account while it was out: the answer belongs to no screen.
+ * `notAllowed` says the server refused it for the person's role.
+ */
+export type DocCommentResult<A> =
+  | { readonly ok: true; readonly value: A }
+  | {
+      readonly ok: false;
+      readonly problem: string;
+      readonly moved?: true;
+      readonly notAllowed?: true;
+    };
+
+/** A new comment: the text it is about (`quote`, `anchor`), and what it says. */
+export interface NewDocComment {
+  readonly body: string;
+  readonly quote: string;
+  readonly anchor: DocCommentAnchor | null;
+  readonly mentionedUserIds: ReadonlyArray<string>;
+}
+
+/** A reply to a comment. */
+export interface NewDocCommentReply {
+  readonly body: string;
+  readonly mentionedUserIds: ReadonlyArray<string>;
+}
+
 /** The doc as a docs list has it, from its details: what the phone keeps of it. */
 const listedOf = (details: DocDetails): Doc => ({
   _tag: "Doc",
@@ -120,6 +165,8 @@ export const createDocServices = (options: DocServicesOptions) => {
   const closing = new Set<Promise<void>>();
   /** Open doc screens, told when the workspace's docs changed (a rename among them). */
   const docsChangedListeners = new Set<() => void>();
+  /** Open doc screens' comments, told when a doc's comments changed. */
+  const docCommentsChangedListeners = new Set<(docId: string) => void>();
   /** Share sheets, told when the account or workspace changed or the person signed out. */
   const placeChangedListeners = new Set<() => void>();
   /**
@@ -278,6 +325,37 @@ export const createDocServices = (options: DocServicesOptions) => {
     return { ok: true, value: result.value };
   };
 
+  /**
+   * A comment route in the bound workspace. Comments are never kept on
+   * the phone: an answer is only handed on while the person is still in
+   * the workspace and account they asked from.
+   */
+  const commentCall = async <A>(
+    call: (bound: WorkspaceBinding) => Promise<ApiResult<A>>,
+  ): Promise<DocCommentResult<A>> => {
+    const bound = binding;
+    if (bound === null) {
+      return { ok: false, problem: notInWorkspace, moved: true };
+    }
+    const result = await call(bound).catch((): ApiResult<A> => ({
+      ok: false,
+      error: { kind: "offline", reason: "network" },
+    }));
+    if (bindingOf(bound.accountId, bound.workspaceId) === null) {
+      return { ok: false, problem: notInWorkspace, moved: true };
+    }
+    if (!result.ok) {
+      if (result.error.kind === "unauthorized") {
+        options.onSessionEnded(bound.accountId);
+      }
+      const problem = docCommentFailureSentence(result.error);
+      return result.error.kind === "refused" && result.error.tag === "DocActionNotAllowed"
+        ? { ok: false, problem, notAllowed: true }
+        : { ok: false, problem };
+    }
+    return { ok: true, value: result.value };
+  };
+
   return {
     /** The signed-in person's user id, for leaving their own face out of a doc's; `null` signed out. */
     viewerId: (): string | null => binding?.accountId ?? null,
@@ -307,13 +385,69 @@ export const createDocServices = (options: DocServicesOptions) => {
      * their doc's details again.
      */
     heard: (notice: LiveNotice) => {
-      if (notice["_tag"] !== "DocsChanged" || binding === null) {
+      if (binding === null) {
+        return;
+      }
+      if (notice["_tag"] === "DocCommentsChanged") {
+        // The room tells only people who may comment on the doc: never a viewer.
+        for (const listener of docCommentsChangedListeners) {
+          listener(notice.docId);
+        }
+        return;
+      }
+      if (notice["_tag"] !== "DocsChanged") {
         return;
       }
       for (const listener of docsChangedListeners) {
         listener();
       }
     },
+
+    /** Calls `listener` with the doc whose comments changed, for the bound workspace; the answer stops it. */
+    onDocCommentsChanged: (listener: (docId: string) => void) => {
+      docCommentsChangedListeners.add(listener);
+      return () => {
+        docCommentsChangedListeners.delete(listener);
+      };
+    },
+
+    /** The doc's comments, open and resolved, oldest first; the server refuses a viewer. */
+    listDocComments: (docId: string): Promise<DocCommentResult<DocCommentList>> =>
+      commentCall((bound) => options.api.listDocComments(bound.token, bound.workspaceId, docId)),
+
+    /** A new comment on the text `anchor` names; the doc's room marks that text. */
+    createDocComment: (
+      docId: string,
+      comment: NewDocComment,
+    ): Promise<DocCommentResult<DocComment>> =>
+      commentCall((bound) =>
+        options.api.createDocComment(bound.token, bound.workspaceId, docId, comment),
+      ),
+
+    replyToDocComment: (
+      docId: string,
+      commentId: string,
+      reply: NewDocCommentReply,
+    ): Promise<DocCommentResult<DocCommentReply>> =>
+      commentCall((bound) =>
+        options.api.replyToDocComment(bound.token, bound.workspaceId, docId, commentId, reply),
+      ),
+
+    /** Resolves the comment, or reopens it (`false`); anyone who may comment may do either. */
+    setDocCommentResolved: (
+      docId: string,
+      commentId: string,
+      resolved: boolean,
+    ): Promise<DocCommentResult<DocComment>> =>
+      commentCall((bound) =>
+        options.api.setDocCommentResolved(
+          bound.token,
+          bound.workspaceId,
+          docId,
+          commentId,
+          resolved,
+        ),
+      ),
 
     /** Calls `listener` on every `DocsChanged` of the bound workspace; the answer stops it. */
     onDocsChanged: (listener: () => void) => {

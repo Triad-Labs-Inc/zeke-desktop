@@ -9,10 +9,11 @@ import {
   docStatusPill,
   renamedTitle,
 } from "../src/lib/docScreenModel.ts";
-import type { Doc, DocDetails } from "../src/lib/wire.ts";
+import type { Doc, DocComment, DocCommentList, DocDetails } from "../src/lib/wire.ts";
 import { createDocServices } from "../src/state/docServices.ts";
 import type { DocSyncListener } from "../src/state/docSyncController.ts";
 import type { WorkspaceBinding } from "../src/state/workspaceController.ts";
+import { commentOf, firstCommentId, listOf, replyOf } from "./docCommentSamples.ts";
 import { fakeDocSockets, helloFrame } from "./docFakes.ts";
 import { acmeWorkspace, fakeAppActivity, fakeClock, nodeSqliteDriver, settle } from "./fakes.ts";
 
@@ -99,6 +100,13 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
     error: { kind: "offline", reason: "network" },
   };
   let slackAnswer: Promise<ReadonlyArray<{ id: string; name: string }>> = Promise.resolve([]);
+  /** What each comment call sent, with its token. */
+  const commentCalls: Array<unknown> = [];
+  let commentsAnswer: ApiResult<DocCommentList> | Promise<ApiResult<DocCommentList>> = {
+    ok: true,
+    value: listOf(commentOf(firstCommentId)),
+  };
+  let commentAnswer: ApiResult<DocComment> = { ok: true, value: commentOf(firstCommentId) };
   const docs = createDocServices({
     serverOrigin: "https://work.zeke.so",
     api: {
@@ -126,6 +134,22 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
       searchDocShareSlackPeople: (token, workspaceId, query) => {
         shareCalls.push(["slack", token, workspaceId, query]);
         return slackAnswer;
+      },
+      listDocComments: (token, workspaceId, listedDocId) => {
+        commentCalls.push(["list", token, workspaceId, listedDocId]);
+        return Promise.resolve(commentsAnswer);
+      },
+      createDocComment: (token, workspaceId, commentedDocId, comment) => {
+        commentCalls.push(["create", token, workspaceId, commentedDocId, comment]);
+        return Promise.resolve(commentAnswer);
+      },
+      replyToDocComment: (token, workspaceId, repliedDocId, commentId, reply) => {
+        commentCalls.push(["reply", token, workspaceId, repliedDocId, commentId, reply]);
+        return Promise.resolve({ ok: true, value: replyOf() });
+      },
+      setDocCommentResolved: (token, workspaceId, resolvedDocId, commentId, resolved) => {
+        commentCalls.push(["resolve", token, workspaceId, resolvedDocId, commentId, resolved]);
+        return Promise.resolve(commentAnswer);
       },
     },
     cache: () => served,
@@ -158,6 +182,13 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
     },
     holdSnapshots: (until: Promise<void>) => {
       snapshotsHeld = until;
+    },
+    commentCalls,
+    answerComments: (result: ApiResult<DocCommentList> | Promise<ApiResult<DocCommentList>>) => {
+      commentsAnswer = result;
+    },
+    answerComment: (result: ApiResult<DocComment>) => {
+      commentAnswer = result;
     },
   };
 };
@@ -488,6 +519,89 @@ describe("doc services", () => {
     stop();
     context.docs.heard({ _tag: "DocsChanged" });
     expect(changes).toBe(1);
+  });
+
+  it("tells its comment listeners which doc's comments changed, only while bound", async () => {
+    const context = await setup();
+    const heard: Array<string> = [];
+    const stop = context.docs.onDocCommentsChanged((changed) => heard.push(changed));
+    context.docs.heard({ _tag: "DocCommentsChanged", docId });
+    expect(heard).toEqual([]);
+    context.docs.bind(binding);
+    context.docs.heard({ _tag: "DocCommentsChanged", docId });
+    context.docs.heard({ _tag: "DocsChanged" });
+    expect(heard).toEqual([docId]);
+    stop();
+    context.docs.heard({ _tag: "DocCommentsChanged", docId });
+    expect(heard).toEqual([docId]);
+  });
+
+  it("reads and writes comments with the binding's token, keeping none of them", async () => {
+    const context = await setup();
+    expect(await context.docs.listDocComments(docId)).toEqual({
+      ok: false,
+      problem: "You're no longer in this workspace.",
+      moved: true,
+    });
+    expect(context.commentCalls).toEqual([]);
+    context.docs.bind(binding);
+    const listed = await context.docs.listDocComments(docId);
+    expect(listed.ok && listed.value.comments.map((comment) => comment.id)).toEqual([
+      firstCommentId,
+    ]);
+    const comment = {
+      body: "Is Friday still right?",
+      quote: "Kestrel",
+      anchor: { start: "AQID", end: "BAUG" },
+      mentionedUserIds: ["brams"],
+    };
+    expect((await context.docs.createDocComment(docId, comment)).ok).toBe(true);
+    const reply = { body: "Yes.", mentionedUserIds: [] };
+    expect((await context.docs.replyToDocComment(docId, firstCommentId, reply)).ok).toBe(true);
+    expect((await context.docs.setDocCommentResolved(docId, firstCommentId, true)).ok).toBe(true);
+    expect(context.commentCalls).toEqual([
+      ["list", "session-secret", acmeWorkspace.id, docId],
+      ["create", "session-secret", acmeWorkspace.id, docId, comment],
+      ["reply", "session-secret", acmeWorkspace.id, docId, firstCommentId, reply],
+      ["resolve", "session-secret", acmeWorkspace.id, docId, firstCommentId, true],
+    ]);
+  });
+
+  it("drops a comment answer that comes after the person moved, and says why a call failed", async () => {
+    const context = await setup();
+    context.docs.bind(binding);
+    const later = answerLater<DocCommentList>();
+    context.answerComments(later.answer);
+    const asked = context.docs.listDocComments(docId);
+    context.docs.bind({ ...binding, workspaceId: "1c7a9b0e-4d2e-4e6f-8a9b-2d3e4f5a6b7c" });
+    later.give({ ok: true, value: listOf(commentOf(firstCommentId)) });
+    expect(await asked).toEqual({
+      ok: false,
+      problem: "You're no longer in this workspace.",
+      moved: true,
+    });
+
+    context.docs.bind(binding);
+    context.answerComment({
+      ok: false,
+      error: { kind: "refused", tag: "DocCommentNotFound", status: 404 },
+    });
+    expect(await context.docs.setDocCommentResolved(docId, firstCommentId, true)).toEqual({
+      ok: false,
+      problem: "That comment isn't there any more.",
+    });
+    context.answerComment({
+      ok: false,
+      error: { kind: "refused", tag: "DocActionNotAllowed", status: 403 },
+    });
+    expect(await context.docs.setDocCommentResolved(docId, firstCommentId, true)).toEqual({
+      ok: false,
+      problem: "You can't comment on this doc any more.",
+      notAllowed: true,
+    });
+    context.answerComment({ ok: false, error: { kind: "unauthorized" } });
+    expect((await context.docs.setDocCommentResolved(docId, firstCommentId, false)).ok).toBe(false);
+    expect(context.sessionEnded).toContain("ada");
   });
 
   it("shares, changes and removes access with the binding's token, keeping the answer for offline", async () => {

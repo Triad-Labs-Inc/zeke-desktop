@@ -16,7 +16,9 @@ import {
   docProblemCopy,
   type LinkedDocSync,
 } from "../src/state/docEditorLink.ts";
-import type { OpenDocOptions } from "../src/state/docServices.ts";
+import type { DocCommentResult, OpenDocOptions } from "../src/state/docServices.ts";
+import type { DocComment, DocCommentList } from "../src/lib/wire.ts";
+import { commentOf, firstCommentId, listOf, secondCommentId } from "./docCommentSamples.ts";
 import { acmeWorkspace, settle } from "./fakes.ts";
 
 const docId = "2f6c1d5e-8a3b-4c7d-9e0f-1a2b3c4d5e6f";
@@ -130,6 +132,9 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
   const opening = deferred<LinkedDocSync | null>();
   const detailsAnswers: Array<ReturnType<typeof deferred<ActionResult<DocDetails>>>> = [];
   const docsChanged = new Set<() => void>();
+  const commentsChanged = new Set<(docId: string) => void>();
+  const commentLists: Array<ReturnType<typeof deferred<DocCommentResult<DocCommentList>>>> = [];
+  const commentWrites: Array<ReturnType<typeof deferred<DocCommentResult<DocComment>>>> = [];
   const renames: Array<{
     readonly title: string;
     readonly answer: ReturnType<typeof deferred<ActionResult<Doc>>>;
@@ -155,6 +160,28 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
       docsChanged.add(listener);
       return () => {
         docsChanged.delete(listener);
+      };
+    },
+    listDocComments: () => {
+      const answer = deferred<DocCommentResult<DocCommentList>>();
+      commentLists.push(answer);
+      return answer.promise;
+    },
+    createDocComment: () => {
+      const answer = deferred<DocCommentResult<DocComment>>();
+      commentWrites.push(answer);
+      return answer.promise;
+    },
+    replyToDocComment: () => Promise.resolve({ ok: false, problem: "Not in these tests." }),
+    setDocCommentResolved: () => {
+      const answer = deferred<DocCommentResult<DocComment>>();
+      commentWrites.push(answer);
+      return answer.promise;
+    },
+    onDocCommentsChanged: (listener) => {
+      commentsChanged.add(listener);
+      return () => {
+        commentsChanged.delete(listener);
       };
     },
   };
@@ -190,6 +217,20 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
       for (const listener of docsChanged) listener();
     },
     docsChangedListeners: () => docsChanged.size,
+    commentLists,
+    commentWrites,
+    commentsChangedListeners: () => commentsChanged.size,
+    /** The room said this doc's comments changed. */
+    commentsChanged: () => {
+      for (const listener of commentsChanged) listener(docId);
+    },
+    /** Answers the latest comments list asked. */
+    answerComments: async (...comments: ReadonlyArray<DocComment>) => {
+      commentLists.at(-1)?.resolve({ ok: true, value: listOf(...comments) });
+      await settle();
+    },
+    commentMessages: () =>
+      posted.filter((message) => message.type === "comments" || message.type === "scrollToComment"),
     renames,
     fromPage,
     snapshot,
@@ -873,5 +914,190 @@ describe("who else is in the doc, and their cursors", () => {
       ["BAUG", "BAUG"],
       [null, null],
     ]);
+  });
+});
+
+describe("comments on the doc", () => {
+  const open = commentOf(firstCommentId);
+  const other = commentOf(secondCommentId);
+
+  it("loads an editor's comments and gives the page the open ones to draw", async () => {
+    const { context } = await openedAs("edit");
+    expect(context.commentLists).toHaveLength(1);
+    await context.answerComments(open, other);
+    expect(context.link.comments.view()).toMatchObject({ enabled: true, openCount: 2 });
+    expect(context.commentMessages()).toEqual([
+      { type: "comments", openIds: [firstCommentId, secondCommentId], activeId: null },
+    ]);
+  });
+
+  it("never asks for a viewer's comments, and draws none (M10)", async () => {
+    const context = setup({ listed: { ...plans, role: "view" } });
+    context.link.start();
+    context.snapshot(Uint8Array.of(1), liveState({ role: "view", canEdit: false }));
+    context.opening.resolve(fakeSync().sync);
+    await settle();
+    context.fromPage({ type: "ready" });
+    context.detailsAnswer.resolve({ ok: true, value: viewDetails });
+    await settle();
+    context.commentsChanged();
+    context.fromPage({ type: "commentSelected", commentId: firstCommentId });
+    await settle();
+    expect(context.commentLists).toEqual([]);
+    expect(context.link.comments.view()).toMatchObject({ enabled: false, sheetOpen: false });
+    expect(context.commentMessages()).toEqual([]);
+  });
+
+  it("shows nothing of a list asked on the phone's old role once the room says view", async () => {
+    const context = setup({ listed: plans });
+    await opened(context);
+    expect(context.commentLists).toHaveLength(1);
+    context.requests[0]?.listener.state(liveState({ role: "view", canEdit: false }));
+    await context.answerComments(open);
+    expect(context.link.comments.view()).toMatchObject({ enabled: false, comments: [] });
+    expect(context.commentMessages()).toEqual([]);
+  });
+
+  it("keeps a comment asked for from outside while only the phone's list or cache says view (M10)", async () => {
+    const context = setup({ listed: { ...plans, role: "view" } });
+    context.link.start();
+    await settle();
+    // Before Hello arrives, the session opens from cache in `connecting` with the stale `view` role.
+    context.snapshot(Uint8Array.of(1), {
+      ...liveState({ role: "view", canEdit: false }),
+      status: "connecting",
+    });
+    context.link.comments.focusComment(firstCommentId);
+    // The room's Hello says the person may comment now: the comment asked for opens.
+    context.requests[0]?.listener.state(liveState({ role: "comment", canEdit: false }));
+    await context.answerComments(open);
+    expect(context.link.comments.view()).toMatchObject({
+      sheetOpen: true,
+      activeCommentId: firstCommentId,
+    });
+  });
+
+  it("asks nothing before the role is known, which reads as view", async () => {
+    const context = setup();
+    context.link.start();
+    await settle();
+    expect(context.commentLists).toEqual([]);
+    expect(context.link.comments.view().enabled).toBe(false);
+  });
+
+  it("lets a commenter read and open comments, with no bar and no Share (M11)", async () => {
+    const { context } = await openedAs("comment");
+    await context.answerComments(open);
+    expect(context.link.view()).toMatchObject({
+      share: null,
+      keyboardBar: false,
+      commentEnabled: true,
+    });
+    context.fromPage({ type: "commentSelected", commentId: firstCommentId });
+    expect(context.link.comments.view()).toMatchObject({
+      sheetOpen: true,
+      activeCommentId: firstCommentId,
+    });
+    expect(context.commentMessages().at(-1)).toEqual({
+      type: "comments",
+      openIds: [firstCommentId],
+      activeId: firstCommentId,
+    });
+  });
+
+  it("opens only a tapped comment it knows to be open", async () => {
+    const { context } = await openedAs("edit");
+    await context.answerComments(open);
+    context.fromPage({ type: "commentSelected", commentId: secondCommentId });
+    expect(context.link.comments.view().sheetOpen).toBe(false);
+    // Not a comment id at all: the message is not read.
+    context.link.receive('{"type":"commentSelected","commentId":"<b>"}');
+    expect(context.link.comments.view().sheetOpen).toBe(false);
+  });
+
+  it("closes the sheet and clears every highlight the moment the role drops to view", async () => {
+    const { context } = await openedAs("edit");
+    await context.answerComments(open);
+    context.fromPage({ type: "commentSelected", commentId: firstCommentId });
+    context.requests[0]?.listener.state(liveState({ role: "view", canEdit: false }));
+    expect(context.link.comments.view()).toMatchObject({
+      enabled: false,
+      sheetOpen: false,
+      activeCommentId: null,
+      comments: [],
+    });
+    expect(context.commentMessages().at(-1)).toEqual({
+      type: "comments",
+      openIds: [],
+      activeId: null,
+    });
+    // A notice that comes after asks nothing for a viewer.
+    context.commentsChanged();
+    expect(context.commentLists).toHaveLength(1);
+  });
+
+  it("follows the room's word that the comments changed, and stops on leaving", async () => {
+    const context = setup({ listed: plans });
+    const stop = context.link.start();
+    context.snapshot(Uint8Array.of(1));
+    await settle();
+    expect(context.commentLists).toHaveLength(1);
+    await context.answerComments(open);
+    context.commentsChanged();
+    expect(context.commentLists).toHaveLength(2);
+    stop();
+    expect(context.commentsChangedListeners()).toBe(0);
+  });
+
+  it("reads the comments again once the doc is back online, and sends nothing offline (M20)", async () => {
+    const { context } = await openedAs("edit");
+    await context.answerComments(open);
+    context.requests[0]?.listener.state(liveState({ status: "offline" }));
+    expect(context.link.comments.view().offline).toBe(true);
+    expect(await context.link.comments.setResolved(firstCommentId, true)).toMatch(/offline/);
+    expect(context.commentWrites).toEqual([]);
+    context.requests[0]?.listener.state(liveState());
+    expect(context.commentLists).toHaveLength(2);
+  });
+
+  it("gives a page that loaded again the comments to draw, and scrolls to one shown in the doc", async () => {
+    const { context } = await openedAs("edit");
+    await context.answerComments(open);
+    context.link.pageEnded();
+    const before = context.posted.length;
+    context.fromPage({ type: "ready" });
+    await settle();
+    expect(context.posted.slice(before)).toContainEqual({
+      type: "comments",
+      openIds: [firstCommentId],
+      activeId: null,
+    });
+
+    context.link.comments.showInDoc(firstCommentId);
+    expect(context.commentMessages().slice(-2)).toEqual([
+      { type: "comments", openIds: [firstCommentId], activeId: firstCommentId },
+      { type: "scrollToComment", commentId: firstCommentId },
+    ]);
+  });
+
+  it("ends the draft when the comment is posted, and shows it at once", async () => {
+    const { context } = await openedAs("edit");
+    await context.answerComments(open);
+    context.fromPage({
+      type: "commentRequested",
+      selection: { from: 9, to: 16, text: "Freight", anchor: null },
+    });
+    const posting = context.link.comments.createComment({
+      body: "Which carrier?",
+      quote: "Freight",
+      anchor: null,
+      mentionedUserIds: [],
+    });
+    context.commentWrites[0]?.resolve({ ok: true, value: other });
+    expect(await posting).toBeNull();
+    context.link.clearPendingComment();
+    expect(context.link.view().pendingComment).toBeNull();
+    expect(context.link.comments.view().openCount).toBe(2);
+    expect(context.posted).toContainEqual({ type: "draftComment", range: null });
   });
 });

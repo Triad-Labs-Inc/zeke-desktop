@@ -58,6 +58,13 @@ import { darkColors, lightColors } from "../../src/theme/tokens.ts";
  * The others' carets and selections come as a whole list (`cursors`) into
  * one store for the page's life, which the editor draws without rendering
  * React, as on the desktop; the person's own goes back as `cursor`.
+ *
+ * Comments come as a whole list too (`comments`): the open ones' ids,
+ * whose text the doc already marks, and the selected one. They outlive a
+ * snapshot (the marks are in every copy of the doc); the editor draws none
+ * for a viewer, whatever the list holds. A tap on an open comment's text
+ * goes to the screen as `commentSelected`, except while an editor is
+ * typing: then it only places the caret.
  */
 
 /** The origin of every change the screen sends: never posted back. */
@@ -71,6 +78,14 @@ interface Shown {
   /** The text a comment is being written about, highlighted; `null` for none. */
   readonly draftRange: DocRange | null;
 }
+
+/** The comments the page draws: the open ones, and the one selected. */
+interface ShownComments {
+  readonly openIds: ReadonlySet<string>;
+  readonly activeId: string | null;
+}
+
+const noComments: ShownComments = { openIds: new Set(), activeId: null };
 
 type PageEditor = ReturnType<DocEditorHandle["getEditor"]>;
 
@@ -395,6 +410,8 @@ function LinkChip({
 
 function EditorPage({
   shown,
+  comments,
+  onSelectComment,
   send,
   editorRef,
   reportToolbar,
@@ -402,6 +419,8 @@ function EditorPage({
   reportCursor,
 }: {
   readonly shown: Shown;
+  readonly comments: ShownComments;
+  readonly onSelectComment: (commentId: string) => void;
   readonly send: (message: EditorToNativeMessage) => void;
   readonly editorRef: RefObject<DocEditorHandle | null>;
   readonly reportToolbar: (state: ToolbarState) => void;
@@ -430,6 +449,9 @@ function EditorPage({
         showSlashMenu={false}
         editorRef={editorRef}
         draftCommentRange={draftRange}
+        openCommentIds={comments.openIds}
+        activeCommentId={comments.activeId}
+        onSelectComment={onSelectComment}
         onOpenLink={(href) => send({ type: "openLink", href })}
         remoteCursors={remoteCursors}
         onLocalCursorChange={reportCursor}
@@ -461,6 +483,7 @@ function EditorPage({
  */
 export const startEditorHost = ({ container, post }: EditorHostOptions) => {
   let shown: Shown | null = null;
+  let comments: ShownComments = noComments;
   const listeners = new Set<() => void>();
   const editorRef: RefObject<DocEditorHandle | null> = { current: null };
   let pending: Array<Uint8Array> = [];
@@ -512,6 +535,29 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
     );
   };
 
+  /**
+   * Whether the body had the focus when the last touch began: a tap on
+   * commented text then only moves the caret of someone typing.
+   */
+  let typingAtPress = false;
+  const onPress = () => {
+    typingAtPress = editorRef.current?.getEditor().view.hasFocus() ?? false;
+  };
+  document.addEventListener("pointerdown", onPress, true);
+  document.addEventListener("touchstart", onPress, { capture: true, passive: true });
+
+  /** A tap on an open comment's text: the screen opens its thread. */
+  const selectComment = (commentId: string) => {
+    if (shown === null || shown.config.mode === "view" || !shown.config.showComments) return;
+    if (!comments.openIds.has(commentId)) return;
+    if (shown.config.mode === "edit") {
+      if (typingAtPress) return;
+      // The tap also focused the body: the keyboard stays down under the thread.
+      setTimeout(() => editorRef.current?.getEditor().commands.blur(), 0);
+    }
+    send({ type: "commentSelected", commentId });
+  };
+
   /** Posts this task's local edits as one update, after the keystroke has drawn. */
   const flushLocal = () => {
     flushScheduled = false;
@@ -525,8 +571,9 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
   };
 
   /** Shows `next` before answering: the editor is on the page once a snapshot is taken. */
-  const show = (next: Shown | null) => {
+  const show = (next: Shown | null, nextComments: ShownComments = comments) => {
     shown = next;
+    comments = nextComments;
     flushSync(() => {
       for (const listener of listeners) {
         listener();
@@ -630,6 +677,19 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
       case "cursors":
         remoteCursors.replace(message.cursors);
         return;
+      case "comments": {
+        const next = { openIds: new Set(message.openIds), activeId: message.activeId };
+        if (shown === null) {
+          // Kept for the snapshot to come.
+          comments = next;
+        } else {
+          show(shown, next);
+        }
+        return;
+      }
+      case "scrollToComment":
+        editorRef.current?.scrollToComment(message.commentId);
+        return;
     }
   };
 
@@ -641,9 +701,18 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
       },
       () => shown,
     );
+    const currentComments = useSyncExternalStore(
+      (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      () => comments,
+    );
     return current === null ? null : (
       <EditorPage
         shown={current}
+        comments={currentComments}
+        onSelectComment={selectComment}
         send={send}
         editorRef={editorRef}
         reportToolbar={reportToolbar}
