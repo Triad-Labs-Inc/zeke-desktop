@@ -15,6 +15,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
 import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "./jsonRoutes.ts";
+import { Push } from "./Push.ts";
 import { Rooms } from "./Rooms.ts";
 import { signedInMember } from "./signedInRequests.ts";
 
@@ -35,7 +36,8 @@ import { signedInMember } from "./signedInRequests.ts";
  * the workspace's room `DocCommentsChanged` for exactly the people with
  * `comment` or `edit` now, never a viewer. A new comment or reply also
  * tells `InboxChanged` to each person whose Inbox it reached
- * (`inboxUserIds`), never its author or a viewer.
+ * (`inboxUserIds`), never its author or a viewer, and queues their push
+ * (`Push.docCommented`), which reads their roles again before it is sent.
  */
 
 const encodeDocComment = HttpServerResponse.schemaJson(DocComment);
@@ -198,6 +200,11 @@ const createComment = (rawWorkspaceId: string, rawDocId: string) =>
     }
     yield* tellDocCommentsChanged(access.workspaceId, access.docId, created.notifyUserIds);
     yield* tellDocCommentInboxChanged(access.workspaceId, created.inboxUserIds);
+    yield* (yield* Push).docCommented(access, {
+      commentId: created.comment.id,
+      replyId: null,
+      inboxUserIds: created.inboxUserIds,
+    });
     return yield* encodeDocComment(toComment(created.comment), privateResponse);
   });
 
@@ -214,6 +221,11 @@ const replyToComment = (rawWorkspaceId: string, rawDocId: string, rawCommentId: 
     });
     yield* tellDocCommentsChanged(access.workspaceId, access.docId, replied.notifyUserIds);
     yield* tellDocCommentInboxChanged(access.workspaceId, replied.inboxUserIds);
+    yield* (yield* Push).docCommented(access, {
+      commentId: replied.reply.commentId,
+      replyId: replied.reply.id,
+      inboxUserIds: replied.inboxUserIds,
+    });
     return yield* encodeDocCommentReply(toReply(replied.reply), privateResponse);
   });
 

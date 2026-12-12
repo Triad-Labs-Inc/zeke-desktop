@@ -18,6 +18,7 @@ import {
 import { useInbox, usePush, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { AppText } from "../../src/ui/AppText.tsx";
+import { Avatar } from "../../src/ui/Avatar.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
 import { Card } from "../../src/ui/Card.tsx";
 import { Divider } from "../../src/ui/Divider.tsx";
@@ -33,10 +34,11 @@ function ItemSeparator() {
 }
 
 /**
- * The Inbox: mentions, replies in threads the person follows and
- * reactions to their messages, newest first. Filter by kind, show only
- * unread, mark all read; a tap opens the item and marks it read. Pull to
- * refresh, and older items load as the list scrolls.
+ * The Inbox (Paper M23): mentions, replies in threads the person follows,
+ * reactions to their messages, and comments, replies, mentions and public
+ * links on their docs, newest first. Filter by kind, show only unread,
+ * mark all read; a tap opens the item (a doc at its comment) and marks it
+ * read. Pull to refresh, and older items load as the list scrolls.
  */
 export default function Inbox() {
   const router = useRouter();
@@ -191,56 +193,58 @@ export default function Inbox() {
           const path = inboxItemPath(item);
           return (
             <Pressable
-              // A row this app cannot open (a doc comment) is no button:
-              // a tap neither opens it nor marks it read.
-              accessibilityRole={path === null ? "text" : "button"}
+              accessibilityRole="button"
               accessibilityLabel={row.accessibilityLabel}
-              disabled={path === null}
               onPress={() => {
-                if (path === null) {
-                  return;
-                }
                 void actions.markRead(item);
                 router.push(path);
               }}
-              style={({ pressed }) => ({
-                paddingHorizontal: spacing.lg,
-                paddingVertical: spacing.md,
-                gap: spacing.xs,
-                backgroundColor: pressed ? colors.hover : "transparent",
-              })}
+              style={({ pressed }) => [
+                styles.row,
+                {
+                  paddingHorizontal: spacing.lg,
+                  paddingVertical: spacing.md,
+                  gap: spacing.md,
+                  backgroundColor: pressed ? colors.hover : "transparent",
+                },
+              ]}
             >
-              <View style={[styles.line, { gap: spacing.sm }]}>
-                <AppText
-                  variant="callout"
-                  numberOfLines={1}
-                  style={[styles.shrink, row.unread && styles.strong]}
-                >
-                  {row.headline}
-                </AppText>
-                <AppText variant="caption" color="secondary">
-                  {row.timeLabel}
-                </AppText>
-                <UnreadMarks unread={row.unread} mentionCount={0} />
+              <Avatar
+                name={row.actor?.name ?? row.place}
+                tintKey={row.actor?.tintKey ?? null}
+                size={36}
+                shape="circle"
+              />
+              <View style={[styles.shrink, { gap: spacing.xs }]}>
+                <View style={[styles.lead, { gap: spacing.sm }]}>
+                  <AppText variant="footnote" color="secondary" style={styles.shrink}>
+                    {row.actor === null ? null : (
+                      <AppText
+                        variant="footnote"
+                        style={row.unread ? styles.strong : styles.medium}
+                      >{`${row.actor.name} `}</AppText>
+                    )}
+                    {row.action}
+                  </AppText>
+                  <View style={[styles.line, { gap: spacing.xs }]}>
+                    <AppText variant="caption" color="secondary">
+                      {row.timeLabel}
+                    </AppText>
+                    <UnreadMarks unread={row.unread} mentionCount={0} />
+                  </View>
+                </View>
+                {row.quote === null ? null : (
+                  <AppText variant="footnote" color="secondary" numberOfLines={1}>
+                    {row.quote}
+                  </AppText>
+                )}
+                {row.excerpt === "" ? null : <AppText numberOfLines={3}>{row.excerpt}</AppText>}
+                {row.detail === null || row.detail === "" ? null : (
+                  <AppText variant="footnote" color="secondary" numberOfLines={1}>
+                    {row.detail}
+                  </AppText>
+                )}
               </View>
-              <AppText variant="caption" color="secondary" numberOfLines={1}>
-                {row.place}
-              </AppText>
-              {row.excerpt === "" ? null : (
-                <AppText variant="footnote" numberOfLines={2}>
-                  {row.excerpt}
-                </AppText>
-              )}
-              {row.detail === null || row.detail === "" ? null : (
-                <AppText variant="footnote" color="secondary" numberOfLines={1}>
-                  {row.detail}
-                </AppText>
-              )}
-              {row.hint === null ? null : (
-                <AppText variant="caption" color="secondary">
-                  {row.hint}
-                </AppText>
-              )}
             </Pressable>
           );
         }}
@@ -252,9 +256,12 @@ export default function Inbox() {
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   header: { minHeight: 52, flexDirection: "row", alignItems: "center" },
+  row: { minHeight: 44, flexDirection: "row", alignItems: "flex-start" },
+  lead: { flexDirection: "row", alignItems: "flex-start" },
   line: { flexDirection: "row", alignItems: "center" },
   shrink: { flex: 1 },
   strong: { fontWeight: "600" },
+  medium: { fontWeight: "500" },
   empty: { alignItems: "center", justifyContent: "center" },
   promptActions: { flexDirection: "row", justifyContent: "flex-end" },
 });

@@ -16,7 +16,6 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import {
   blockedNoticeOf,
   fileTypeOptions,
-  filterTokensOf,
   noResultsText,
   otherSort,
   personDetailOf,
@@ -28,7 +27,9 @@ import {
   searchRowOf,
   searchTabOptions,
   sortLabels,
+  tabFilterTokensOf,
   tabNarrows,
+  tabTakesHas,
 } from "../src/lib/searchModel.ts";
 import type { SearchHit } from "../src/lib/wire.ts";
 import { SearchResultRow } from "../src/screens/SearchResultRow.tsx";
@@ -42,7 +43,7 @@ import { Button } from "../src/ui/Button.tsx";
 import { Chip } from "../src/ui/Chip.tsx";
 import { Divider } from "../src/ui/Divider.tsx";
 import { Search as SearchIcon, X } from "../src/ui/icons.ts";
-import { SegmentedControl } from "../src/ui/SegmentedControl.tsx";
+import { PillTabs } from "../src/ui/PillTabs.tsx";
 import { useMinuteClock } from "../src/ui/useMinuteClock.ts";
 
 function ItemSeparator() {
@@ -51,11 +52,11 @@ function ItemSeparator() {
 }
 
 /**
- * Search the workspace: messages, files, channels and people the person
- * may read now. The box takes words and `in:#channel`, `from:@person`,
+ * Search the workspace: messages, docs, files, channels and people the
+ * person may read now. The box takes words and `in:#channel`, `from:@person`,
  * `has:file` and `has:link`; filters show as chips that come off with a
- * tap. A tap on a hit opens its channel or thread, a channel, or a direct
- * message with the person.
+ * tap (Docs take no `has:`). A tap on a hit opens its channel or thread, a
+ * doc, a channel, or a direct message with the person.
  */
 export default function Search() {
   const router = useRouter();
@@ -80,8 +81,10 @@ export default function Search() {
       ? (session.workspaces.workspaces.find(({ id }) => id === workspace.workspaceId)?.name ?? "")
       : "";
   const { query, controls, plan } = search;
-  const typed = filterTokensOf(search.query);
   const narrows = tabNarrows(controls.tab);
+  const typed = tabFilterTokensOf(search.query, controls.tab);
+  // Docs take `in:` (shared with that channel) and `from:` (their owner), never `has:`.
+  const takesHas = tabTakesHas(controls.tab);
   const viewerId = workspace.accountId ?? "";
 
   const rowsByKey = useMemo(() => {
@@ -260,7 +263,7 @@ export default function Search() {
               {workspaceName === "" ? "Search" : `Search ${workspaceName}`}
             </AppText>
             <AppText color="secondary" align="center">
-              Find messages, files, channels and people.
+              Find messages, docs, files, channels and people.
             </AppText>
             <View style={{ gap: spacing.xs }}>
               <AppText variant="footnote" color="secondary" align="center">
@@ -374,14 +377,12 @@ export default function Search() {
         </Pressable>
       </View>
 
-      <View style={{ paddingHorizontal: spacing.lg, paddingBottom: spacing.sm, gap: spacing.sm }}>
-        <SegmentedControl
-          accessibilityLabel="Search results"
-          value={controls.tab}
-          onChange={actions.setTab}
-          options={searchTabOptions}
-        />
-      </View>
+      <PillTabs
+        accessibilityLabel="Search results"
+        value={controls.tab}
+        onChange={actions.setTab}
+        options={searchTabOptions}
+      />
 
       {narrows ? (
         <ScrollView
@@ -411,10 +412,10 @@ export default function Search() {
           {query.fromPerson === null ? (
             <Chip label="From person" onPress={() => startOperator("from")} />
           ) : null}
-          {query.hasFile ? null : (
+          {!takesHas || query.hasFile ? null : (
             <Chip label="Has file" onPress={() => actions.setHasFilter("hasFile", true)} />
           )}
-          {query.hasLink ? null : (
+          {!takesHas || query.hasLink ? null : (
             <Chip label="Has link" onPress={() => actions.setHasFilter("hasLink", true)} />
           )}
           <Chip

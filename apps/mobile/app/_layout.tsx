@@ -1,9 +1,10 @@
-import { Stack, useRootNavigationState, useRouter, useSegments } from "expo-router";
+import { Stack, usePathname, useRootNavigationState, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { Component, type ReactNode, useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { sameDocCommentOf } from "../src/lib/pushNotifications.ts";
 import { createAppServices } from "../src/platform/services.ts";
 import { AppSessionProvider, useAppSession } from "../src/state/AppSessionProvider.tsx";
 import {
@@ -51,11 +52,15 @@ function RouteGuard() {
 /**
  * Opens a push's tap once the session checked it is the active account's
  * (`SessionSnapshot.pendingPush`): from the picker or "create a workspace"
- * into the workspace first, then the channel or thread, once.
+ * into the workspace first, then the channel, thread or doc, once. A tap
+ * on the doc already on screen moves it to the tap's comment instead of
+ * opening the doc a second time; the tap's `focusKey` opens that comment
+ * again even when it is the one the doc last showed.
  */
 function PushRouter() {
   const { session, actions } = useAppSession();
   const segments = useSegments();
+  const pathname = usePathname();
   const router = useRouter();
   const navigationReady = useRootNavigationState()?.key !== undefined;
   const screen = screenOfSegments(segments);
@@ -73,8 +78,13 @@ function PushRouter() {
       return;
     }
     actions.pushNavigated(action.id);
-    router.push(action.path);
-  }, [navigationReady, screen, session, actions, router]);
+    const sameDocComment = sameDocCommentOf(pathname, action.path);
+    if (sameDocComment === undefined) {
+      router.push(action.path);
+    } else if (sameDocComment !== null) {
+      router.setParams({ commentId: sameDocComment, focusKey: String(action.id) });
+    }
+  }, [navigationReady, screen, session, actions, router, pathname]);
   return null;
 }
 

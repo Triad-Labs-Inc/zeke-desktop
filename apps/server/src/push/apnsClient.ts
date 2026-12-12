@@ -13,8 +13,9 @@ import type { ApnsSetUp } from "./apnsSetUp.ts";
  * per isolate, keyed by the credentials' fingerprint: new credentials
  * sign a new one at once.
  *
- * Nothing here logs a device token, a message's words or the key: a
- * refusal is logged by its status and Apple's reason alone.
+ * Nothing here logs a device token, a message's or a comment's words, a
+ * doc's title or the key: a refusal is logged by its status and Apple's
+ * reason alone.
  */
 
 /** How long a signed provider token is reused. */
@@ -48,7 +49,7 @@ export interface ApnsAlert extends ApnsTarget {
   readonly subtitle: string;
   /** Left out of the payload when empty. */
   readonly body: string;
-  /** Groups the alerts of one channel on the phone (`thread-id`). */
+  /** Groups the alerts of one channel, or one doc, on the phone (`thread-id`). */
   readonly threadId: string;
   readonly playSound: boolean;
   /**
@@ -61,13 +62,47 @@ export interface ApnsAlert extends ApnsTarget {
   /** Replaces an earlier alert with the same id (`apns-collapse-id`, at most 64 bytes). */
   readonly collapseId: string;
   /** Where a tap goes, read by the app. */
-  readonly target: {
-    readonly workspaceId: string;
-    readonly channelId: string;
-    readonly messageId: string;
-    readonly parentMessageId: string | null;
-  };
+  readonly target: ApnsAlertTarget;
 }
+
+/**
+ * Where an alert's tap goes, written beside `aps`: a message (in its
+ * channel, or its thread), or a doc (at one of its comments). A message's
+ * keys are as every build of the app reads them, with no `kind`; a doc's
+ * carry `kind: "doc"` and no `channelId`, so a build from before docs
+ * finds no target in it and only opens the app.
+ */
+export type ApnsAlertTarget =
+  | {
+      readonly kind: "message";
+      readonly workspaceId: string;
+      readonly channelId: string;
+      readonly messageId: string;
+      readonly parentMessageId: string | null;
+    }
+  | {
+      readonly kind: "doc";
+      readonly workspaceId: string;
+      readonly docId: string;
+      /** The comment to open, or `null` for the doc itself. */
+      readonly commentId: string | null;
+    };
+
+/** The keys beside `aps` that say where `target` goes. */
+const targetKeysOf = (target: ApnsAlertTarget) =>
+  target.kind === "doc"
+    ? {
+        kind: "doc",
+        workspaceId: target.workspaceId,
+        docId: target.docId,
+        ...(target.commentId === null ? {} : { commentId: target.commentId }),
+      }
+    : {
+        workspaceId: target.workspaceId,
+        channelId: target.channelId,
+        messageId: target.messageId,
+        ...(target.parentMessageId === null ? {} : { parentMessageId: target.parentMessageId }),
+      };
 
 /**
  * A badge-only push to one device after a read elsewhere: `{"aps":{"badge":n}}`,
@@ -161,12 +196,7 @@ const apnsPayloadOf = (alert: ApnsAlert) => ({
     ...(alert.badge === null ? {} : { badge: alert.badge }),
     ...(alert.playSound ? { sound: "default" } : {}),
   },
-  workspaceId: alert.target.workspaceId,
-  channelId: alert.target.channelId,
-  messageId: alert.target.messageId,
-  ...(alert.target.parentMessageId === null
-    ? {}
-    : { parentMessageId: alert.target.parentMessageId }),
+  ...targetKeysOf(alert.target),
 });
 
 /** Logs a refusal by its status, Apple's reason and what it becomes: never the token or the words. */

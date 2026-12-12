@@ -226,30 +226,40 @@ const docRowOf = (inboxItem: InboxItem) =>
   });
 
 describe("doc comment rows", () => {
-  it("say who and why, on which doc, and to open it on desktop", () => {
+  it("say who and why, on which doc, with the quoted text above the comment (Paper M23)", () => {
     const row = docRowOf(docCommentItem());
     expect(row).toMatchObject({
       headline: "Bram mentioned you in a comment",
       place: "Board update",
+      actor: { name: "Bram", tintKey: bram.id },
+      action: "mentioned you in Board update",
+      quote: "“Beta activation”",
       excerpt: "@Ada is this the 7-day number?",
-      detail: "“Beta activation”",
-      hint: "Open on desktop",
+      detail: null,
       timeLabel: "2m",
       unread: true,
     });
     expect(row.accessibilityLabel).toBe(
-      "Bram mentioned you in a comment, in Board update, @Ada is this the 7-day number?, “Beta activation”, 2m, unread, Open on desktop",
+      "Bram mentioned you in a comment, in Board update, “Beta activation”, @Ada is this the 7-day number?, 2m, unread",
     );
-    expect(docRowOf(docCommentItem({ reason: "reply" })).headline).toBe(
-      "Bram replied to a comment",
-    );
-    expect(docRowOf(docCommentItem({ reason: "comment" })).headline).toBe(
-      "Bram commented on your doc",
-    );
+    const replied = docRowOf(docCommentItem({ reason: "reply" }));
+    expect(replied).toMatchObject({
+      headline: "Bram replied to a comment",
+      action: "replied on Board update",
+    });
+    const commented = docRowOf(docCommentItem({ reason: "comment" }));
+    expect(commented).toMatchObject({
+      headline: "Bram commented on your doc",
+      action: "commented on Board update",
+    });
     const untitled = docRowOf(docCommentItem({ docTitle: "", quote: "" }));
-    expect(untitled).toMatchObject({ place: "Untitled", detail: null });
-    // Any other row has no hint.
-    expect(docRowOf(item(1)).hint).toBeNull();
+    expect(untitled).toMatchObject({ place: "Untitled", quote: null });
+    // A message row has no quote, and names its author first.
+    expect(docRowOf(item(1))).toMatchObject({
+      quote: null,
+      actor: { name: "Bram" },
+      action: "in #general",
+    });
   });
 
   it("name the author of the event they show, with its own reason", () => {
@@ -275,8 +285,8 @@ describe("doc comment rows", () => {
     expect(mentioned.excerpt).toBe("@Ada please confirm.");
   });
 
-  it("go nowhere when tapped, and are marked read by their doc and comment only elsewhere", () => {
-    expect(inboxItemPath(docCommentItem())).toBeNull();
+  it("open their doc at the comment, and are marked read by their doc and comment", () => {
+    expect(inboxItemPath(docCommentItem())).toBe(`/doc/${uuidOf(1, 8)}?commentId=${uuidOf(2, 8)}`);
     expect(inboxReadTargetOf(docCommentItem())).toEqual({
       kind: "doc_comment",
       docId: uuidOf(1, 8),
@@ -303,25 +313,27 @@ const linkItem = (change: Record<string, unknown> = {}): InboxItem => {
 };
 
 describe("doc public link rows", () => {
-  it("say who turned the link on, on which doc, and to open it on desktop", () => {
+  it("say who turned the link on, and on which doc", () => {
     const row = docRowOf(linkItem());
     expect(row).toMatchObject({
       headline: "Bram turned on a public link",
       place: "Board update",
+      actor: { name: "Bram", tintKey: bram.id },
+      action: "turned on a public link to Board update",
+      quote: null,
       excerpt: "Anyone with the link can read this doc.",
       detail: null,
-      hint: "Open on desktop",
       timeLabel: "2m",
       unread: true,
     });
     expect(row.accessibilityLabel).toBe(
-      "Bram turned on a public link, in Board update, Anyone with the link can read this doc., 2m, unread, Open on desktop",
+      "Bram turned on a public link, in Board update, Anyone with the link can read this doc., 2m, unread",
     );
     expect(docRowOf(linkItem({ docTitle: "" })).place).toBe("Untitled");
   });
 
-  it("go nowhere when tapped, and are marked read by their doc", () => {
-    expect(inboxItemPath(linkItem())).toBeNull();
+  it("open their doc, and are marked read by their doc", () => {
+    expect(inboxItemPath(linkItem())).toBe(`/doc/${uuidOf(1, 8)}`);
     expect(inboxReadTargetOf(linkItem())).toEqual({
       kind: "doc_public_link",
       docId: uuidOf(1, 8),

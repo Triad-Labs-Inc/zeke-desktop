@@ -59,6 +59,7 @@ const alertOf = (overrides: Partial<ApnsAlert> = {}): ApnsAlert => ({
   badge: 3,
   collapseId: "msg:message-1",
   target: {
+    kind: "message",
     workspaceId: "workspace-1",
     channelId: "channel-1",
     messageId: "message-1",
@@ -175,6 +176,7 @@ describe("the request to APNs", () => {
           badge: 0,
           collapseId: "react:message-1",
           target: {
+            kind: "message",
             workspaceId: "workspace-1",
             channelId: "channel-1",
             messageId: "message-2",
@@ -231,6 +233,69 @@ describe("the request to APNs", () => {
       yield* client.send(alertOf({ token, badge: null }));
       assert.notInclude(JSON.stringify(apple.requests[2]?.body), '"badge"');
     }),
+  );
+
+  it.effect(
+    "writes a doc's target beside aps with kind doc and no channel, and its comment when it has one",
+    () =>
+      Effect.gen(function* () {
+        const { setUp } = yield* makeTestApnsSetUp();
+        const apple = fakeApple();
+        const client = makeApnsClient(setUp, { fetch: apple.fetch, tokens: new Map() });
+        const token = newApnsToken();
+        yield* client.send(
+          alertOf({
+            token,
+            title: "Priya commented on Launch plan",
+            threadId: "doc:doc-1",
+            collapseId: "doc-comment:comment-1",
+            target: {
+              kind: "doc",
+              workspaceId: "workspace-1",
+              docId: "doc-1",
+              commentId: "comment-1",
+            },
+          }),
+        );
+        yield* client.send(
+          alertOf({
+            token,
+            title: "Priya turned on a public link to Launch plan",
+            threadId: "doc:doc-1",
+            collapseId: "doc-link:doc-1",
+            target: { kind: "doc", workspaceId: "workspace-1", docId: "doc-1", commentId: null },
+          }),
+        );
+        const [commented, linked] = apple.requests;
+        assert.deepStrictEqual(commented?.body, {
+          aps: {
+            alert: { title: "Priya commented on Launch plan", subtitle: "Acme", body: "Ship it" },
+            "thread-id": "doc:doc-1",
+            badge: 3,
+            sound: "default",
+          },
+          kind: "doc",
+          workspaceId: "workspace-1",
+          docId: "doc-1",
+          commentId: "comment-1",
+        });
+        assert.strictEqual(commented?.headers["apns-collapse-id"], "doc-comment:comment-1");
+        assert.deepStrictEqual(linked?.body, {
+          aps: {
+            alert: {
+              title: "Priya turned on a public link to Launch plan",
+              subtitle: "Acme",
+              body: "Ship it",
+            },
+            "thread-id": "doc:doc-1",
+            badge: 3,
+            sound: "default",
+          },
+          kind: "doc",
+          workspaceId: "workspace-1",
+          docId: "doc-1",
+        });
+      }),
   );
 
   it.effect(

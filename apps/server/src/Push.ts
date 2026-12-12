@@ -2,18 +2,23 @@ import type { ChannelMessage, SentMessage } from "@zeke/db";
 import { Context, Effect } from "effect";
 import {
   badgeJobDelaySeconds,
+  type DocCommentPushJob,
+  type DocPublicLinkPushJob,
   type MessagePushJob,
+  type PushJob,
   type PushWork,
   type ReactionPushJob,
 } from "./push/pushJobs.ts";
 import type { Rooms } from "./Rooms.ts";
 
 /**
- * Mobile pushes, as the writes start them: after a committed send or
- * reaction, or a read that moved the person's position (a badge alone),
- * a job of ids goes to the push queue (`push/pushQueue.ts`), whose
- * consumer decides who hears it from Postgres (`push/pushService.ts`). Never fails, and never delays the answer.
- * `Server.ts` builds it over the queue; tests provide their own.
+ * Mobile pushes, as the writes start them: after a committed send,
+ * reaction, doc comment or reply, or public link someone else turned on
+ * for a doc's owner, or a read that moved the person's position (a badge
+ * alone), a job of ids goes to the push queue (`push/pushQueue.ts`), whose
+ * consumer decides who hears it from Postgres (`push/pushService.ts`).
+ * Never fails, and never delays the answer. `Server.ts` builds it over the
+ * queue; tests provide their own.
  */
 
 /** Where a write happened: from a `ChannelAccess`, or a Slack message's place. */
@@ -72,6 +77,36 @@ export const reactionPushJobOf = (
     : undefined;
 };
 
+/** A doc's place: from a `DocAccess`. */
+interface DocPushPlace {
+  readonly workspaceId: string;
+  readonly docId: string;
+}
+
+/**
+ * The job of a doc comment or reply just written, for the people whose
+ * Inbox it reached (`inboxUserIds`: never its author, never a viewer); none
+ * when it reached nobody.
+ */
+const docCommentPushJobOf = (
+  place: DocPushPlace,
+  event: {
+    readonly commentId: string;
+    readonly replyId: string | null;
+    readonly inboxUserIds: ReadonlyArray<string>;
+  },
+): DocCommentPushJob | undefined =>
+  event.inboxUserIds.length === 0
+    ? undefined
+    : {
+        kind: "doc_comment",
+        workspaceId: place.workspaceId,
+        docId: place.docId,
+        commentId: event.commentId,
+        replyId: event.replyId,
+        userIds: [...event.inboxUserIds],
+      };
+
 export class Push extends Context.Service<
   Push,
   {
@@ -86,6 +121,23 @@ export class Push extends Context.Service<
         readonly message: ChannelMessage;
       },
     ) => Effect.Effect<void>;
+    /** A doc comment or reply was written: queues its push job ({@link docCommentPushJobOf}). */
+    readonly docCommented: (
+      place: DocPushPlace,
+      event: {
+        readonly commentId: string;
+        readonly replyId: string | null;
+        readonly inboxUserIds: ReadonlyArray<string>;
+      },
+    ) => Effect.Effect<void>;
+    /**
+     * Someone other than its owner turned a doc's public link on, which put
+     * it in the owner's Inbox: queues the owner's push job.
+     */
+    readonly docPublicLinkTurnedOn: (
+      place: DocPushPlace,
+      enabledByUserId: string,
+    ) => Effect.Effect<void>;
     /**
      * The person's read position moved, on any device or from Slack, or
      * their badge changed otherwise: queues a badge-only push to their
@@ -98,6 +150,8 @@ export class Push extends Context.Service<
   static readonly none = Push.of({
     messageSent: () => Effect.void,
     reactionChanged: () => Effect.void,
+    docCommented: () => Effect.void,
+    docPublicLinkTurnedOn: () => Effect.void,
     readMoved: () => Effect.void,
   });
 
@@ -111,11 +165,19 @@ export class Push extends Context.Service<
     inBackground: Rooms["Service"]["inBackground"],
     hasDevice: (userId: string) => Effect.Effect<boolean, unknown>,
   ) => {
-    const enqueue = (job: MessagePushJob | ReactionPushJob | undefined) =>
+    const enqueue = (job: PushJob | undefined) =>
       job === undefined ? Effect.void : inBackground(work.enqueue([job]));
     return Push.of({
       messageSent: (place, sent) => enqueue(messagePushJobOf(place, sent)),
       reactionChanged: (place, reaction) => enqueue(reactionPushJobOf(place, reaction)),
+      docCommented: (place, event) => enqueue(docCommentPushJobOf(place, event)),
+      docPublicLinkTurnedOn: (place, enabledByUserId) =>
+        enqueue({
+          kind: "doc_public_link",
+          workspaceId: place.workspaceId,
+          docId: place.docId,
+          enabledByUserId,
+        } satisfies DocPublicLinkPushJob),
       readMoved: (userId) =>
         inBackground(
           Effect.gen(function* () {

@@ -2,6 +2,8 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   bodyMaxLength,
   defaultNotifyRule,
+  docCommentNotificationContent,
+  docPublicLinkNotificationContent,
   effectiveRule,
   maxReactionEmojiShown,
   notificationContent,
@@ -9,6 +11,7 @@ import {
   type NotifyRule,
   plainName,
   reactionNotificationContent,
+  shouldNotifyForDocActivity,
   shouldNotifyForMessage,
   shouldNotifyForReaction,
   takesWithoutMention,
@@ -269,5 +272,69 @@ describe("reactionNotificationContent", () => {
       subtitle: "Acme",
       body: "",
     });
+  });
+});
+
+describe("doc activity", () => {
+  it("notifies unless paused or set to Nothing, whatever the channel rules say", () => {
+    assert.isTrue(shouldNotifyForDocActivity({ notifyAbout: "all", paused: false }));
+    assert.isTrue(
+      shouldNotifyForDocActivity({ notifyAbout: "direct-and-mentions", paused: false }),
+    );
+    assert.isFalse(shouldNotifyForDocActivity({ notifyAbout: "nothing", paused: false }));
+    assert.isFalse(shouldNotifyForDocActivity({ notifyAbout: "all", paused: true }));
+  });
+
+  it("words a comment, a reply and a mention, and hides the text when asked", () => {
+    const facts = {
+      showMessage: true,
+      workspaceName: "Acme",
+      authorName: "Priya",
+      docTitle: "Launch plan",
+      text: "Is March final?",
+      mentions: null,
+    } as const;
+    assert.deepStrictEqual(docCommentNotificationContent({ ...facts, reason: "comment" }), {
+      title: "Priya commented on Launch plan",
+      subtitle: "Acme",
+      body: "Is March final?",
+    });
+    assert.strictEqual(
+      docCommentNotificationContent({ ...facts, reason: "reply" }).title,
+      "Priya replied on Launch plan",
+    );
+    assert.strictEqual(
+      docCommentNotificationContent({ ...facts, reason: "mention", docTitle: " " }).title,
+      "Priya mentioned you in Untitled",
+    );
+    assert.deepStrictEqual(
+      docCommentNotificationContent({ ...facts, reason: "mention", showMessage: false }),
+      {
+        title: "Priya mentioned you in Launch plan",
+        subtitle: "Acme",
+        body: "Mentioned you in a comment",
+      },
+    );
+    const long = docCommentNotificationContent({
+      ...facts,
+      reason: "comment",
+      text: "a".repeat(bodyMaxLength + 20),
+    });
+    assert.strictEqual(Array.from(long.body).length, bodyMaxLength);
+  });
+
+  it("words a public link someone else turned on", () => {
+    assert.deepStrictEqual(
+      docPublicLinkNotificationContent({
+        workspaceName: "Acme",
+        enabledByName: null,
+        docTitle: "Launch\u202eplan",
+      }),
+      {
+        title: "Someone turned on a public link to Launchplan",
+        subtitle: "Acme",
+        body: "Anyone with the link can read this doc.",
+      },
+    );
   });
 });

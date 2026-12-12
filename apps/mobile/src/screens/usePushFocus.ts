@@ -16,8 +16,19 @@ export const usePushFocus = (
   const { actions } = usePush();
   useFocusEffect(
     useCallback(
-      () => (active ? actions.claimFocus({ channelId, parentMessageId }) : undefined),
+      () =>
+        active ? actions.claimFocus({ kind: "channel", channelId, parentMessageId }) : undefined,
       [actions, channelId, parentMessageId, active],
     ),
   );
+};
+
+/**
+ * While this doc is the screen in front, a push of its own (a comment, a
+ * reply, a mention or its public link) arrives without a banner: it shows
+ * in the doc. A push of any other doc or channel still shows.
+ */
+export const useDocPushFocus = (docId: string) => {
+  const { actions } = usePush();
+  useFocusEffect(useCallback(() => actions.claimFocus({ kind: "doc", docId }), [actions, docId]));
 };

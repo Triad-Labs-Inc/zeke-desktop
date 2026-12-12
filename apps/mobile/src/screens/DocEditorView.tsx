@@ -88,16 +88,26 @@ const showLinkPrompt = (prompt: LinkPrompt, link: DocEditorLink) => {
 };
 
 /**
- * The doc `docId` of the workspace the person is in; with `commentId`
- * (an Inbox item or a notification), that comment's thread opens once the
- * comments load, for someone who may comment.
+ * A comment to show, from an Inbox item or a notification: a new object
+ * for each tap, so a second tap on the same comment opens it again.
+ */
+export interface DocCommentFocus {
+  readonly commentId: string;
+  /** Tells taps apart (`PushRouter`'s tap id); none for the doc's first open. */
+  readonly tap: string | undefined;
+}
+
+/**
+ * The doc `docId` of the workspace the person is in; with `commentFocus`,
+ * that comment's thread opens once the comments load, for someone who may
+ * comment.
  */
 export function DocEditorView({
   docId,
-  commentId,
+  commentFocus,
 }: {
   readonly docId: string;
-  readonly commentId?: string;
+  readonly commentFocus?: DocCommentFocus | undefined;
 }) {
   const docs = useDocServices();
   const { workspace } = useWorkspace();
@@ -145,10 +155,10 @@ export function DocEditorView({
     [workspace.members, viewerId, now],
   );
 
-  // The comment an Inbox item or a notification asked for opens once, when the comments load.
+  // The comment an Inbox item or a notification asked for opens once per tap, when the comments load.
   useEffect(() => {
-    if (commentId !== undefined) link.comments.focusComment(commentId);
-  }, [link, commentId]);
+    if (commentFocus !== undefined) link.comments.focusComment(commentFocus.commentId);
+  }, [link, commentFocus]);
 
   // The Share sheet closes once Share goes (offline, or the person may no longer edit),
   // and stays closed when it comes back.

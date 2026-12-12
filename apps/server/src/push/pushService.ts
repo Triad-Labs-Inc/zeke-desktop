@@ -1,15 +1,19 @@
 import {
   type Database,
   deletePushDeviceByToken,
+  listPushRecipientsForDocComment,
   listPushRecipientsForMessage,
   listPushRecipientsForReaction,
   readPushBadge,
+  readPushRecipientForDocPublicLink,
   recordSentBadges,
   type PushDeviceTarget,
   type PushMessage,
   type PushRecipient,
 } from "@zeke/db";
 import {
+  docCommentNotificationContent,
+  docPublicLinkNotificationContent,
   type NotificationContent,
   notificationContent,
   type NotifyPlace,
@@ -19,6 +23,7 @@ import { Effect } from "effect";
 import type { TimeoutError } from "effect/Cause";
 import {
   type ApnsAlert,
+  type ApnsAlertTarget,
   type ApnsBadge,
   type ApnsClient,
   type ApnsOutcome,
@@ -32,8 +37,10 @@ import type { PushJob, PushWork } from "./pushJobs.ts";
  *
  * 1. With APNs not set up (`apnsSetUp.ts`), nothing: the job is done.
  * 2. Who it notifies, read from Postgres by the shared rules
- *    (`listPushRecipientsForMessage` / `listPushRecipientsForReaction`):
- *    every membership, setting and device as they are now.
+ *    (`listPushRecipientsForMessage` / `listPushRecipientsForReaction`, and
+ *    for a doc `listPushRecipientsForDocComment` /
+ *    `readPushRecipientForDocPublicLink`): every membership, role, setting
+ *    and device as they are now. A doc comment never reaches a viewer.
  * 3. One alert to each of the others' iOS devices of a bundle APNs is set
  *    up for, to that bundle's topic (only the job's
  *    `targetDeviceId` for a retry of one device), worded by the shared
@@ -52,7 +59,8 @@ import type { PushJob, PushWork } from "./pushJobs.ts";
  * dropped pushes nobody saw anywhere; a push that also shows on desktop
  * costs a second buzz, not a missed message.
  *
- * Nothing here logs an id, a token or a message's words.
+ * Nothing here logs an id, a token, a message's or a comment's words, or a
+ * doc's title.
  */
 
 /** What became of a job: done, or tried again in so many seconds. */
@@ -101,13 +109,29 @@ const displayPlaceOf = (message: PushMessage): NotifyPlace =>
     ? { kind: "conversation", isNotes: false }
     : { kind: "channel", name: message.channelName ?? "" };
 
+/** Where a tap on a message's alert goes. */
+const messageTargetOf = (message: PushMessage): ApnsAlertTarget => ({
+  kind: "message",
+  workspaceId: message.workspaceId,
+  channelId: message.channelId,
+  messageId: message.messageId,
+  parentMessageId: message.parentMessageId,
+});
+
+/** What one push's alerts share, whoever gets them. */
+interface AlertPlace {
+  /** Groups its alerts on the phone: the channel's id, or the doc's. */
+  readonly threadId: string;
+  readonly collapseId: string;
+  readonly target: ApnsAlertTarget;
+}
+
 const alertsFor = (
   job: PushJob,
   apnsBundleIds: ReadonlyArray<string>,
-  message: PushMessage,
+  place: AlertPlace,
   recipient: PushRecipient,
   content: NotificationContent,
-  collapseId: string,
 ): ReadonlyArray<PlannedPush> =>
   recipient.devices
     .filter((device) => reachable(device, job, apnsBundleIds))
@@ -119,18 +143,21 @@ const alertsFor = (
         title: content.title,
         subtitle: content.subtitle,
         body: content.body,
-        threadId: message.channelId,
+        threadId: place.threadId,
         playSound: recipient.playSound,
         badge: recipient.badgeCount,
-        collapseId,
-        target: {
-          workspaceId: message.workspaceId,
-          channelId: message.channelId,
-          messageId: message.messageId,
-          parentMessageId: message.parentMessageId,
-        },
+        collapseId: place.collapseId,
+        target: place.target,
       },
     }));
+
+/** Why a doc comment reaches `recipient`, as its Inbox item says (`doc_reason`). */
+const docCommentReasonOf = (recipient: PushRecipient, replyId: string | null) => {
+  if (recipient.mentionsRecipient) {
+    return "mention";
+  }
+  return replyId === null ? "comment" : "reply";
+};
 
 /** A badge alone for each of the person's devices not already sent `badgeCount`. */
 const badgePushesFor = (
@@ -168,11 +195,16 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
         }
         const { message } = found;
         const place = displayPlaceOf(message);
+        const alertPlace: AlertPlace = {
+          threadId: message.channelId,
+          collapseId: `msg:${message.messageId}`,
+          target: messageTargetOf(message),
+        };
         return found.recipients.flatMap((recipient) =>
           alertsFor(
             job,
             apnsBundleIds,
-            message,
+            alertPlace,
             recipient,
             notificationContent({
               showMessage: recipient.showMessage,
@@ -183,8 +215,64 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
               text: message.text,
               mentions: message.mentions,
             }),
-            `msg:${message.messageId}`,
           ),
+        );
+      }
+      if (job.kind === "doc_comment") {
+        const found = yield* run(listPushRecipientsForDocComment(job));
+        if (found === undefined) {
+          return [];
+        }
+        const { comment } = found;
+        const alertPlace: AlertPlace = {
+          threadId: `doc:${comment.docId}`,
+          collapseId: `doc-comment:${comment.replyId ?? comment.commentId}`,
+          target: {
+            kind: "doc",
+            workspaceId: comment.workspaceId,
+            docId: comment.docId,
+            commentId: comment.commentId,
+          },
+        };
+        return found.recipients.flatMap((recipient) =>
+          alertsFor(
+            job,
+            apnsBundleIds,
+            alertPlace,
+            recipient,
+            docCommentNotificationContent({
+              showMessage: recipient.showMessage,
+              reason: docCommentReasonOf(recipient, comment.replyId),
+              workspaceName: comment.workspaceName,
+              authorName: comment.authorName,
+              docTitle: comment.docTitle,
+              text: comment.text,
+              mentions: comment.mentions,
+            }),
+          ),
+        );
+      }
+      if (job.kind === "doc_public_link") {
+        const found = yield* run(readPushRecipientForDocPublicLink(job));
+        if (found === undefined) {
+          return [];
+        }
+        const { link } = found;
+        return alertsFor(
+          job,
+          apnsBundleIds,
+          {
+            threadId: `doc:${link.docId}`,
+            collapseId: `doc-link:${link.docId}`,
+            target: {
+              kind: "doc",
+              workspaceId: link.workspaceId,
+              docId: link.docId,
+              commentId: null,
+            },
+          },
+          found.recipient,
+          docPublicLinkNotificationContent(link),
         );
       }
       const found = yield* run(listPushRecipientsForReaction(job));
@@ -195,7 +283,11 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
       return alertsFor(
         job,
         apnsBundleIds,
-        message,
+        {
+          threadId: message.channelId,
+          collapseId: `react:${message.messageId}`,
+          target: messageTargetOf(message),
+        },
         recipient,
         reactionNotificationContent({
           showMessage: recipient.showMessage,
@@ -207,7 +299,6 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
           text: message.text,
           mentions: message.mentions,
         }),
-        `react:${message.messageId}`,
       );
     }).pipe(
       Effect.catch(() =>

@@ -1,12 +1,13 @@
 import { Effect, Schema } from "effect";
 
 /**
- * The push queue's jobs (`pushQueue.ts`): ids only, never a message's text
- * or a device's token. The consumer (`pushService.ts`) reads everything
- * else from Postgres again, so a message deleted, a person removed or a
- * setting changed since the write is honoured. `targetDeviceId` narrows a
- * job to one device: the retry of a delivery that failed for it alone, so
- * the devices already reached are not alerted twice.
+ * The push queue's jobs (`pushQueue.ts`): ids only, never a message's or a
+ * comment's text, a doc's title or a device's token. The consumer
+ * (`pushService.ts`) reads everything else from Postgres again, so a
+ * message deleted, a person removed or a setting changed since the write
+ * is honoured. `targetDeviceId` narrows a job to one device: the retry of
+ * a delivery that failed for it alone, so the devices already reached are
+ * not alerted twice.
  */
 export const MessagePushJob = Schema.Struct({
   kind: Schema.Literal("message"),
@@ -31,6 +32,38 @@ export const ReactionPushJob = Schema.Struct({
 export type ReactionPushJob = typeof ReactionPushJob.Type;
 
 /**
+ * A new doc comment (`replyId: null`) or reply: its people are the write's
+ * `inboxUserIds` (whose Inbox it reached), read again at delivery
+ * (`listPushRecipientsForDocComment`), so a viewer, or someone who lost
+ * `comment` since, hears nothing.
+ */
+export const DocCommentPushJob = Schema.Struct({
+  kind: Schema.Literal("doc_comment"),
+  workspaceId: Schema.String,
+  docId: Schema.String,
+  commentId: Schema.String,
+  replyId: Schema.NullOr(Schema.String),
+  userIds: Schema.Array(Schema.String),
+  targetDeviceId: Schema.optionalKey(Schema.String),
+});
+
+export type DocCommentPushJob = typeof DocCommentPushJob.Type;
+
+/**
+ * A public link someone other than its owner turned on: the owner alone
+ * hears of it, while it is still on (`readPushRecipientForDocPublicLink`).
+ */
+export const DocPublicLinkPushJob = Schema.Struct({
+  kind: Schema.Literal("doc_public_link"),
+  workspaceId: Schema.String,
+  docId: Schema.String,
+  enabledByUserId: Schema.String,
+  targetDeviceId: Schema.optionalKey(Schema.String),
+});
+
+export type DocPublicLinkPushJob = typeof DocPublicLinkPushJob.Type;
+
+/**
  * A badge-only push after the person read on some device: their phones get
  * their app badge as it is when the job runs, only where it differs from
  * the one last sent there. Queued a little later (`badgeJobDelaySeconds`)
@@ -52,7 +85,13 @@ export type BadgePushJob = typeof BadgePushJob.Type;
  */
 export const badgeJobDelaySeconds = 3;
 
-export const PushJob = Schema.Union([MessagePushJob, ReactionPushJob, BadgePushJob]);
+export const PushJob = Schema.Union([
+  MessagePushJob,
+  ReactionPushJob,
+  BadgePushJob,
+  DocCommentPushJob,
+  DocPublicLinkPushJob,
+]);
 
 export type PushJob = typeof PushJob.Type;
 
