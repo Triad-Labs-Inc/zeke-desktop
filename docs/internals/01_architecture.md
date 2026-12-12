@@ -66,6 +66,12 @@ Durable Object room without changing message semantics.
 - **Workspace packages export TypeScript source.** Bundlers include them directly; desktop main and
   preload set `externalizeDeps: false` (`apps/desktop/electron.vite.config.ts`) so packaged builds
   ship `out/` with no `node_modules` (desktop dependencies live in `devDependencies`).
+- **The iPhone's doc editor is a generated page.** `apps/mobile/editor-web` (`@zeke/doc-editor` with
+  the app's own React and Yjs) is bundled by esbuild into one offline HTML string that nothing
+  commits: `metro.config.js` builds it synchronously before Metro starts, so a fresh checkout,
+  `expo export`, Xcode and EAS all get it, and Vitest's global setup builds the same file. Its
+  WebView loads it under a reserved `https://….invalid/` address because the editor needs a secure
+  context (`crypto.randomUUID` names new blocks); an `about:blank` page breaks typing.
 
 ## Dependency pinning
 

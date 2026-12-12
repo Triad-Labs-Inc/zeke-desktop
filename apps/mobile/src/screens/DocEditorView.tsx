@@ -1,0 +1,208 @@
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { Pressable, StyleSheet, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { WebView, type WebViewMessageEvent, type WebViewNavigation } from "react-native-webview";
+import editorHtml from "virtual:doc-editor-html";
+import { SelectionMenuView } from "../../modules/selection-menu/index.ts";
+import { docStatusLabels } from "../lib/docScreenModel.ts";
+import { openLink } from "../platform/openLink.ts";
+import { useDocServices } from "../state/AppSessionProvider.tsx";
+import { createDocEditorLink } from "../state/docEditorLink.ts";
+import { useTheme } from "../theme/ThemeProvider.tsx";
+import { iconStroke } from "../theme/tokens.ts";
+import { AppText } from "../ui/AppText.tsx";
+import { BackButton } from "../ui/BackButton.tsx";
+import { Banner } from "../ui/Banner.tsx";
+import { Eye, MessageSquare, WifiOff } from "../ui/icons.ts";
+
+/**
+ * A doc on the phone (Paper M2, M3, M10, M11, M20): a header with Back and
+ * a quiet pill for what the person may do or that they are offline, and
+ * the doc's editor in a WebView (`editor-web/`), inside the selection
+ * menu's container (`modules/selection-menu`).
+ *
+ * The doc opens at once from the phone's copy (`docSyncController.ts`)
+ * and its connection starts behind it; `docEditorLink.ts` carries the
+ * doc between its sync and the page. The token never reaches the
+ * WebView: it holds only the doc's bytes. The WebView loads nothing from
+ * the network and never navigates; a tapped link opens through `openLink`.
+ */
+
+// `react-native-webview` declares `WebView<P = undefined>`, whose props
+// `WebViewProps & undefined` are `never`: name its extra props as none.
+const PageWebView = WebView<object>;
+
+/**
+ * The page's address. An `https:` one makes it a secure context, which
+ * the editor needs (`crypto.randomUUID` names each new block); the host is
+ * a reserved `.invalid` name, nothing is fetched from it, and the page's
+ * Content-Security-Policy refuses every request anyway.
+ */
+const pageUrl = "https://doc-editor.zeke.invalid/";
+
+/**
+ * Every navigation reaches `isPageLoad`: `react-native-webview` hands one
+ * outside `originWhitelist` to iOS to open, unasked. Only the page itself
+ * loads; nothing else is loaded or opened (a tapped link comes through
+ * the bridge as `openLink`).
+ */
+const everyOrigin = ["*"];
+
+const isPageLoad = (request: WebViewNavigation) => request.url === pageUrl;
+
+/** How often the meta line's "Edited …" is measured again. */
+const minute = 60_000;
+
+/** The doc `docId` of the workspace the person is in. */
+export function DocEditorView({ docId }: { readonly docId: string }) {
+  const docs = useDocServices();
+  const { colors, scheme, spacing } = useTheme();
+  const [now, setNow] = useState(Date.now);
+  // The WebView, read when a message is sent, and the link made once over it.
+  const [{ setView, link }] = useState(() => {
+    let view: InstanceType<typeof PageWebView> | null = null;
+    return {
+      setView: (next: InstanceType<typeof PageWebView> | null) => {
+        view = next;
+      },
+      link: createDocEditorLink({
+        docId,
+        docs,
+        // `react-native-webview`'s message to its page, not `window.postMessage`.
+        // oxlint-disable-next-line unicorn/require-post-message-target-origin
+        post: (text) => view?.postMessage(text),
+        openLink,
+        theme: scheme,
+        now,
+      }),
+    };
+  });
+  const { pill, notice, editing, pageKey } = useSyncExternalStore(link.subscribe, link.view);
+
+  // The doc opens from the phone's copy at once; it closes, writing its copies, on leaving.
+  useEffect(() => link.start(), [link]);
+
+  useEffect(() => link.setLook(scheme, now), [link, scheme, now]);
+
+  // "Edited 2m ago" stays true while the doc is open.
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), minute);
+    return () => clearInterval(timer);
+  }, []);
+
+  return (
+    <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surface }]}>
+      <View style={[styles.header, { borderBottomColor: colors.border }]}>
+        <View style={styles.back}>
+          <BackButton />
+        </View>
+        <View style={styles.middle}>
+          {pill === null ? null : (
+            <View
+              accessibilityRole="text"
+              style={[
+                styles.pill,
+                {
+                  backgroundColor: pill === "offline" ? colors.highlight : colors.surfaceMuted,
+                },
+              ]}
+            >
+              {pill === "offline" ? (
+                <WifiOff size={14} color={colors.onSurface} strokeWidth={iconStroke.strong} />
+              ) : pill === "view" ? (
+                <Eye size={14} color={colors.secondary} strokeWidth={iconStroke.strong} />
+              ) : (
+                <MessageSquare size={14} color={colors.secondary} strokeWidth={iconStroke.strong} />
+              )}
+              <AppText
+                variant="footnote"
+                color={pill === "offline" ? "onSurface" : "secondary"}
+                style={pill === "offline" ? styles.pillStrong : styles.pillText}
+              >
+                {docStatusLabels[pill]}
+              </AppText>
+            </View>
+          )}
+        </View>
+        {editing ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Done"
+            hitSlop={8}
+            onPress={link.blur}
+            style={styles.done}
+          >
+            <AppText variant="body" style={styles.doneText}>
+              Done
+            </AppText>
+          </Pressable>
+        ) : null}
+      </View>
+      {notice === null ? null : (
+        <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm }}>
+          <Banner tone="problem" message={notice} />
+        </View>
+      )}
+      <SelectionMenuView
+        style={styles.fill}
+        // Comments on the phone come with the comments sheet; a viewer never gets one.
+        commentEnabled={false}
+      >
+        <PageWebView
+          // A new key after iOS ended the page's process: a new WebView loads
+          // the inline page again (a `reload` would fetch `pageUrl` instead).
+          key={pageKey}
+          ref={setView}
+          source={{ html: editorHtml, baseUrl: pageUrl }}
+          originWhitelist={everyOrigin}
+          onShouldStartLoadWithRequest={isPageLoad}
+          onMessage={(event: WebViewMessageEvent) => link.receive(event.nativeEvent.data)}
+          onContentProcessDidTerminate={link.pageEnded}
+          style={[styles.fill, { backgroundColor: colors.surface }]}
+          containerStyle={{ backgroundColor: colors.surface }}
+          // The page keeps nothing on the phone: no cookies, storage or cache.
+          incognito
+          cacheEnabled={false}
+          javaScriptCanOpenWindowsAutomatically={false}
+          setSupportMultipleWindows={false}
+          allowsLinkPreview={false}
+          allowsBackForwardNavigationGestures={false}
+          dataDetectorTypes="none"
+          keyboardDisplayRequiresUserAction={false}
+          hideKeyboardAccessoryView
+          automaticallyAdjustContentInsets={false}
+          contentInsetAdjustmentBehavior="never"
+          decelerationRate="normal"
+          webviewDebuggingEnabled={__DEV__}
+        />
+      </SelectionMenuView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  // Paper: a 44-point bar, 8 points in on the left and 4 on the right, a hairline under it.
+  header: {
+    height: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingLeft: 8,
+    paddingRight: 4,
+    borderBottomWidth: 1,
+  },
+  back: { width: 44, height: 44, justifyContent: "center", paddingLeft: 8 },
+  middle: { flex: 1, flexDirection: "row", alignItems: "center" },
+  pill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    height: 26,
+    paddingHorizontal: 9,
+    borderRadius: 999,
+  },
+  pillText: { fontSize: 13, lineHeight: 16, fontWeight: "500" },
+  pillStrong: { fontSize: 13, lineHeight: 16, fontWeight: "600" },
+  done: { height: 44, justifyContent: "center", paddingHorizontal: 8 },
+  doneText: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
+});

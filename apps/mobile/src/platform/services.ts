@@ -12,6 +12,7 @@ import { expoFilePlatform } from "./fileTransfer.ts";
 import { pushPlatform } from "./expoNotifications.ts";
 import { expoSecureStorage } from "./expoSecureStorage.ts";
 import { openExpoSqliteDriver } from "./expoSqliteDriver.ts";
+import { openDocWebSocket } from "./docWebSocket.ts";
 import { openMobileWebSocket } from "./mobileWebSocket.ts";
 
 /** The phone's services for the session controller. */
@@ -46,6 +47,7 @@ export const createAppServices = (): SessionServices => ({
     },
     random: Math.random,
   },
+  openDocSocket: openDocWebSocket,
   now: Date.now,
   push: pushPlatform,
   files: expoFilePlatform,

@@ -268,3 +268,18 @@ export const memberFailureSentence = (failure: ApiFailure): string => {
       return failureSentence(failure);
   }
 };
+
+/** The sentence of a failed doc action (renaming, reading its details). */
+export const docFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind !== "refused") {
+    return failureSentence(failure);
+  }
+  switch (failure.tag) {
+    case "DocNotFound":
+      return "This doc isn't available any more.";
+    case "DocActionNotAllowed":
+      return failure.message ?? "Your access to this doc can't do that.";
+    default:
+      return failureSentence(failure);
+  }
+};

@@ -310,6 +310,17 @@ describe("doc sync controller", () => {
     expect(context.editor.text()).toBe("AB");
   });
 
+  it("gives a reloaded editor the whole copy, with every edit queued before it", async () => {
+    const context = await setup({ seed: seeded("A") });
+    const room = fakeRoom("A");
+    const socket = context.sockets.last();
+    await room.connect(socket);
+    context.sync.applyLocalUpdate(context.editor.type("B"));
+    const copy = await context.sync.currentCopy();
+    expect(textOf(copy.update)).toBe("AB");
+    expect(copy.state.canEdit).toBe(true);
+  });
+
   it("still takes edits after a save or a trip to the background found nothing queued", async () => {
     const context = await setup();
     const room = fakeRoom("Note");
@@ -714,6 +725,28 @@ describe("doc sync controller", () => {
     });
     expect(during.sockets.sockets).toHaveLength(0);
     expect(during.editor.stateCount()).toBe(0);
+
+    // Left while the last cache read (the doc's details) ran: checked again after it.
+    const leavingLate = new AbortController();
+    const late = await setup({
+      signal: leavingLate.signal,
+      seed: seeded("Kestrel"),
+      wrapCache: (cache) => ({
+        ...cache,
+        loadCachedDocMeta: (...args) => {
+          leavingLate.abort();
+          return cache.loadCachedDocMeta(...args);
+        },
+      }),
+    });
+    expect(late.sockets.sockets).toHaveLength(0);
+    expect(late.editor.snapshots()).toBe(0);
+    expect(late.sync.state()).toMatchObject({ status: "closed" });
+    // Nothing is written back either: the cache may be cleared next.
+    await late.cache.clearAccountData(place.accountId);
+    await late.sync.close();
+    await late.clock.advance(60_000);
+    expect(await late.cache.loadCachedDoc(place)).toEqual({ snapshot: undefined, unsent: [] });
   });
 
   it("starts no connection when asked to reconnect during or after a close", async () => {

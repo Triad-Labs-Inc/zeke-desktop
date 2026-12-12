@@ -68,7 +68,7 @@ export interface DocSyncServices {
   readonly cache: Pick<
     CacheDb,
     | "loadCachedDoc"
-    | "loadDocList"
+    | "loadCachedDocMeta"
     | "saveDocSnapshot"
     | "appendUnsentDocUpdate"
     | "deleteUnsentDocUpdates"
@@ -113,8 +113,9 @@ export interface OpenDocSyncOptions {
   /** The docs of the workspace with unsent edits may have changed, for the docs list. */
   readonly onUnsentChanged?: () => void;
   /**
-   * The editor left before the doc opened: aborted before the cached copy
-   * is read, the doc opens closed, with no connection and nothing told.
+   * The editor left before the doc opened: aborted before or while the
+   * cached copy is read, the doc opens closed, with no connection and
+   * nothing told or written.
    */
   readonly signal?: AbortSignal;
 }
@@ -260,17 +261,14 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     docId: options.docId,
   };
   await closeWritten(place);
+  /** Read after every `await`: the editor may leave while the cache is read. */
+  const left = () => signal?.aborted === true;
   const nothingCached: CachedDoc = { snapshot: undefined, unsent: [] };
-  const cached =
-    signal?.aborted === true
-      ? nothingCached
-      : await services.cache.loadCachedDoc(place).catch(() => nothingCached);
-  const listed =
-    signal?.aborted === true
-      ? undefined
-      : (
-          await services.cache.loadDocList(place.accountId, place.workspaceId).catch(ignore)
-        )?.docs.find((doc) => doc.id === place.docId);
+  const cached = left()
+    ? nothingCached
+    : await services.cache.loadCachedDoc(place).catch(() => nothingCached);
+  // The role and format the phone last heard, so an editor edits offline.
+  const listed = left() ? undefined : await services.cache.loadCachedDocMeta(place).catch(ignore);
   const session = makeDocSession({
     sessionId: services.newSessionId(),
     ...place,
@@ -655,7 +653,8 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
     return closed;
   };
 
-  if (signal?.aborted === true) {
+  // Checked again after the cache reads above, before anything connects or is told.
+  if (left()) {
     // Left before it opened: closed from the start, nothing connects or is told.
     phase = "closed";
     session.close();
@@ -757,6 +756,13 @@ export const openDocSync = async (options: OpenDocSyncOptions) => {
         await forget();
       }
     },
+
+    /**
+     * The doc's whole copy now, after every edit queued before the ask,
+     * for an editor that loads again (its WebView's process ended).
+     */
+    currentCopy: (): Promise<{ readonly update: Uint8Array; readonly state: DocSessionState }> =>
+      serially(() => ({ update: session.encode(), state: session.state() })),
 
     /** Writes the queued edits and the doc's copy now. */
     saveNow: async () => {

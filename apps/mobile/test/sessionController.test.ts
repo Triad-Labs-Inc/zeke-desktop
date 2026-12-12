@@ -5,6 +5,7 @@ import { createApiClient } from "../src/lib/apiClient.ts";
 import { type AppConfig, resolveAppConfig } from "../src/lib/appConfig.ts";
 import { createAuthStore, sessionKeyOf } from "../src/lib/authStore.ts";
 import { deviceMetaKeys, metaKeys, openCacheDb } from "../src/lib/cacheDb.ts";
+import type { LiveServices } from "../src/lib/liveRoom.ts";
 import type { BrowserResult } from "../src/lib/signIn.ts";
 import type { Workspace } from "../src/lib/wire.ts";
 import { j1Destination, pushNavigationAction } from "../src/state/j1Router.ts";
@@ -23,6 +24,8 @@ import {
   designWorkspace,
   fakeFetch,
   fakePushPlatform,
+  fakeSockets,
+  inertDocSockets,
   inertLive,
   json,
   memoryStorage,
@@ -227,6 +230,7 @@ const setup = async (
     readonly push?: PushPlatform;
     readonly config?: AppConfig;
     readonly files?: FilePlatform;
+    readonly live?: LiveServices;
   } = {},
 ) => {
   const server = options.server ?? fakeServer();
@@ -264,7 +268,8 @@ const setup = async (
         };
       },
     },
-    live: inertLive(),
+    live: options.live ?? inertLive(),
+    openDocSocket: inertDocSockets,
     now: () => 1_000_000,
     ...(options.push === undefined ? {} : { push: options.push }),
     ...(options.files === undefined ? {} : { files: options.files }),
@@ -303,6 +308,30 @@ describe("session controller", () => {
     expect(JSON.stringify(controller.workspace.getSnapshot())).not.toContain("session-1");
     await controller.signOut();
     expect(controller.workspace.getSnapshot()).toMatchObject({ status: "idle", accountId: null });
+  });
+
+  it("tells open docs when the workspace's room says its docs changed", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    const sockets = fakeSockets();
+    const { controller } = await setup({
+      server,
+      live: { ...inertLive(), openSocket: sockets.openSocket },
+    });
+    await controller.signInWithGoogle();
+    await settle();
+    let changes = 0;
+    const stop = controller.docs.onDocsChanged(() => {
+      changes += 1;
+    });
+    const socket = sockets.last();
+    socket?.open();
+    socket?.receive({ _tag: "ChannelsChanged" });
+    socket?.receive({ _tag: "DocsChanged" });
+    expect(changes).toBe(1);
+    stop();
+    socket?.receive({ _tag: "DocsChanged" });
+    expect(changes).toBe(1);
   });
 
   it("starts signed out on a new phone", async () => {
@@ -640,6 +669,7 @@ describe("session controller", () => {
       openAuthSession: (url) => Promise.resolve(server.browser(url)),
       links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
       live: inertLive(),
+      openDocSocket: inertDocSockets,
       now: () => 1_700_000_000_000,
     });
     await controller.start();
@@ -710,6 +740,7 @@ describe("session controller", () => {
       openAuthSession: (url) => Promise.resolve(server.browser(url)),
       links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
       live: inertLive(),
+      openDocSocket: inertDocSockets,
       now: () => 1_700_000_000_000,
     });
     await controller.start();
@@ -836,6 +867,7 @@ describe("session controller", () => {
       openAuthSession: (url) => Promise.resolve(server.browser(url)),
       links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
       live: inertLive(),
+      openDocSocket: inertDocSockets,
       now: () => 1_700_000_000_000,
     });
     await controller.start();
@@ -951,6 +983,7 @@ describe("session controller", () => {
       openAuthSession: (url) => Promise.resolve(server.browser(url)),
       links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
       live: inertLive(),
+      openDocSocket: inertDocSockets,
       now: () => 1_700_000_000_000,
     });
     await controller.start();

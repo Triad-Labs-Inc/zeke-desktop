@@ -1,0 +1,467 @@
+import { DocEditor, type DocEditorHandle, isSafeDocLinkUrl } from "@zeke/doc-editor";
+import { docTitleMaxLength } from "@zeke/shared/docRules";
+import {
+  type FocusEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  type PointerEvent,
+  type RefObject,
+  type MouseEvent as ReactMouseEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import * as Y from "yjs";
+import {
+  base64ToBytes,
+  bytesToBase64,
+  type EditorConfig,
+  type EditorErrorReason,
+  type EditorToNativeMessage,
+  encodeMessage,
+  readNativeToEditor,
+} from "../../src/lib/docEditorBridge.ts";
+import { darkColors, lightColors } from "../../src/theme/tokens.ts";
+
+/**
+ * The doc editor inside the iPhone's WebView: `@zeke/doc-editor` bound to a
+ * Y.Doc the screen fills through `snapshot` and `update` messages
+ * (`src/lib/docEditorBridge.ts`).
+ *
+ * Typing changes the Y.Doc and the page at once, as on the desktop; each
+ * local change is posted to the screen afterwards as a Yjs update, merged
+ * with any made in the same task, so a keystroke never waits on the
+ * bridge. The room's edits are applied with the `remote` origin and never
+ * posted back.
+ */
+
+/** The origin of every change the screen sends: never posted back. */
+const remoteOrigin = "remote";
+
+const nothing = () => undefined;
+
+interface Shown {
+  readonly ydoc: Y.Doc;
+  readonly config: EditorConfig;
+}
+
+interface EditorHostOptions {
+  readonly container: HTMLElement;
+  /** Sends a message to the screen (`window.ReactNativeWebView.postMessage`). */
+  readonly post: (text: string) => void;
+}
+
+/** The page's colours: the app's own tokens (`src/theme/tokens.ts`), as `@zeke/doc-editor` reads them. */
+const applyTheme = (root: HTMLElement, theme: EditorConfig["theme"]) => {
+  const colors = theme === "dark" ? darkColors : lightColors;
+  root.classList.toggle("dark", theme === "dark");
+  root.style.colorScheme = theme;
+  const variables: ReadonlyArray<readonly [string, string]> = [
+    ["--background", colors.surface],
+    ["--foreground", colors.onSurface],
+    ["--muted-foreground", colors.secondary],
+    ["--muted", colors.surfaceMuted],
+    ["--accent", colors.hover],
+    ["--border", colors.border],
+    ["--border-strong", colors.toggleOff],
+    ["--ring", colors.secondary],
+    ["--popover", colors.surface],
+    ["--popover-foreground", colors.onSurface],
+    ["--destructive", colors.problem],
+    ["--mention", colors.mention],
+    ["--caret", colors.tertiary],
+  ];
+  for (const [name, value] of variables) {
+    root.style.setProperty(name, value);
+  }
+};
+
+/** Grows the title's field to its text: the title wraps like the text it heads. */
+const fitToText = (field: HTMLTextAreaElement) => {
+  field.style.height = "0px";
+  field.style.height = `${String(field.scrollHeight)}px`;
+};
+
+/** A title as it is saved: one line, single spaces, trimmed (as on the desktop). */
+const cleanTitle = (title: string) => title.replace(/\s+/g, " ").trim();
+
+/**
+ * The doc's title. For who may edit, a field that holds what the person
+ * types (it is not controlled): a new title from the screen replaces it
+ * unless they are writing in it, and Return or leaving the field renames
+ * the doc, only when they changed it, so a rename someone else made while
+ * the field had the focus is never undone. Empty is a title too, shown as
+ * "Untitled". For anyone else, a heading that never takes the focus.
+ */
+function DocTitle({
+  title,
+  editable,
+  onRename,
+  editorRef,
+}: {
+  readonly title: string;
+  readonly editable: boolean;
+  readonly onRename: (title: string) => void;
+  readonly editorRef: RefObject<DocEditorHandle | null>;
+}) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  /** The screen's title now, for a field left unchanged. */
+  const latest = useRef(title);
+  /** The field's text when it took the focus, or when it last renamed. */
+  const start = useRef("");
+  /** Whether the field renamed the doc since it took the focus. */
+  const renamed = useRef(false);
+
+  // After every render: a title the screen sent shows, unless the person is writing one.
+  useLayoutEffect(() => {
+    latest.current = title;
+    const element = field.current;
+    if (element === null) return;
+    if (document.activeElement !== element && element.value !== title) {
+      element.value = title;
+    }
+    fitToText(element);
+  });
+
+  if (!editable) {
+    return <h1 className="zeke-doc-title">{title === "" ? "Untitled" : title}</h1>;
+  }
+
+  const commit = (element: HTMLTextAreaElement) => {
+    const next = cleanTitle(element.value);
+    if (next !== cleanTitle(start.current)) {
+      start.current = element.value;
+      renamed.current = true;
+      onRename(next);
+    }
+  };
+
+  return (
+    <textarea
+      ref={field}
+      className="zeke-doc-title"
+      aria-label="Title"
+      rows={1}
+      defaultValue={title}
+      maxLength={docTitleMaxLength}
+      placeholder="Untitled"
+      onFocus={(event: FocusEvent<HTMLTextAreaElement>) => {
+        start.current = event.currentTarget.value;
+        renamed.current = false;
+      }}
+      onBlur={(event: FocusEvent<HTMLTextAreaElement>) => {
+        const element = event.currentTarget;
+        commit(element);
+        if (!renamed.current && element.value !== latest.current) {
+          // Left unchanged: the screen's title, which may have changed meanwhile.
+          element.value = latest.current;
+          fitToText(element);
+        }
+      }}
+      onInput={(event: FormEvent<HTMLTextAreaElement>) => {
+        const element = event.currentTarget;
+        // A pasted line break stays out of the title.
+        if (element.value.includes("\n")) {
+          element.value = element.value.replace(/\n/g, " ");
+        }
+        fitToText(element);
+      }}
+      onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
+        if (event.key === "Enter") {
+          // Return leaves the title for the start of the body.
+          event.preventDefault();
+          commit(event.currentTarget);
+          editorRef.current?.focus("start");
+        }
+      }}
+    />
+  );
+}
+
+/** What the chip names a link by: its site, or the address an email goes to. */
+const linkLabel = (href: string) => {
+  try {
+    const url = new URL(href);
+    return url.protocol === "mailto:" ? url.pathname : url.host;
+  } catch {
+    return href;
+  }
+};
+
+/** Keeps the focus where it is: tapping the chip leaves the caret, and the keyboard, up. */
+const keepFocus = (event: PointerEvent | ReactMouseEvent) => event.preventDefault();
+
+/**
+ * While editing, a tap on a link only places the caret (the editor opens
+ * one on Cmd/Ctrl-click, which a phone has no way to do). With the caret
+ * on a safe link, this chip under its line offers to open it.
+ */
+function LinkChip({
+  editorRef,
+  onOpen,
+}: {
+  readonly editorRef: RefObject<DocEditorHandle | null>;
+  readonly onOpen: (href: string) => void;
+}) {
+  const [link, setLink] = useState<{ readonly href: string; readonly top: number } | null>(null);
+  const chip = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    // The editor's handle is set before this effect runs: it is the page's sibling before this.
+    const editor = editorRef.current?.getEditor();
+    if (editor === undefined) return undefined;
+    const read = () => {
+      const raw: unknown = editor.isActive("link") ? editor.getAttributes("link")["href"] : null;
+      const href = typeof raw === "string" ? raw.trim() : "";
+      // The page holds the chip, and places it: the chip has no layout while hidden.
+      const page = chip.current?.parentElement;
+      if (!editor.isFocused || !isSafeDocLinkUrl(href) || page === null || page === undefined) {
+        setLink(null);
+        return;
+      }
+      const caret = editor.view.coordsAtPos(editor.state.selection.from);
+      // Derived: 8pt under the caret's line, in the page's own coordinates.
+      const top = caret.bottom - page.getBoundingClientRect().top + 8;
+      setLink((shown) => (shown?.href === href && shown.top === top ? shown : { href, top }));
+    };
+    read();
+    editor.on("selectionUpdate", read);
+    editor.on("update", read);
+    editor.on("focus", read);
+    editor.on("blur", read);
+    return () => {
+      editor.off("selectionUpdate", read);
+      editor.off("update", read);
+      editor.off("focus", read);
+      editor.off("blur", read);
+    };
+  }, [editorRef]);
+
+  return (
+    <div
+      ref={chip}
+      className="zeke-link-chip"
+      hidden={link === null}
+      style={link === null ? undefined : { top: `${String(link.top)}px` }}
+    >
+      <span className="zeke-link-chip__label">{link === null ? "" : linkLabel(link.href)}</span>
+      <button
+        type="button"
+        className="zeke-link-chip__open"
+        aria-label={link === null ? "Open link" : `Open ${linkLabel(link.href)}`}
+        onPointerDown={keepFocus}
+        onMouseDown={keepFocus}
+        onClick={() => {
+          if (link !== null) onOpen(link.href);
+        }}
+      >
+        Open
+      </button>
+    </div>
+  );
+}
+
+function EditorPage({
+  shown,
+  send,
+  editorRef,
+}: {
+  readonly shown: Shown;
+  readonly send: (message: EditorToNativeMessage) => void;
+  readonly editorRef: RefObject<DocEditorHandle | null>;
+}) {
+  const { ydoc, config } = shown;
+  return (
+    <main className="zeke-doc-page">
+      <DocTitle
+        title={config.title}
+        editable={config.mode === "edit"}
+        editorRef={editorRef}
+        onRename={(title) => send({ type: "rename", title })}
+      />
+      {config.meta === "" ? null : <p className="zeke-doc-meta">{config.meta}</p>}
+      <DocEditor
+        // A snapshot brings a new Y.Doc: a new editor for it.
+        key={ydoc.guid}
+        ydoc={ydoc}
+        mode={config.mode}
+        showComments={config.showComments}
+        placeholder={config.placeholder}
+        // iOS's selection menu and the bar above the keyboard take their place.
+        showSelectionToolbar={false}
+        showSlashMenu={false}
+        editorRef={editorRef}
+        onOpenLink={(href) => send({ type: "openLink", href })}
+      />
+      {config.mode === "edit" ? (
+        // Keyed by the doc: a snapshot brings a new editor to watch.
+        <LinkChip
+          key={`link:${ydoc.guid}`}
+          editorRef={editorRef}
+          onOpen={(href) => send({ type: "openLink", href })}
+        />
+      ) : null}
+    </main>
+  );
+}
+
+/**
+ * Mounts the editor in `container` and answers the screen's messages
+ * through `receive`. Says `ready` once mounted; nothing shows before the
+ * first `snapshot`.
+ */
+export const startEditorHost = ({ container, post }: EditorHostOptions) => {
+  let shown: Shown | null = null;
+  const listeners = new Set<() => void>();
+  const editorRef: RefObject<DocEditorHandle | null> = { current: null };
+  let pending: Array<Uint8Array> = [];
+  let flushScheduled = false;
+  let stopUpdates: () => void = nothing;
+
+  const send = (message: EditorToNativeMessage) => post(encodeMessage(message));
+
+  const reportError = (reason: EditorErrorReason) => send({ type: "error", reason });
+
+  /** Posts this task's local edits as one update, after the keystroke has drawn. */
+  const flushLocal = () => {
+    flushScheduled = false;
+    const updates = pending;
+    pending = [];
+    if (updates.length === 0) {
+      return;
+    }
+    const merged = updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates);
+    send({ type: "update", update: bytesToBase64(merged) });
+  };
+
+  /** Shows `next` before answering: the editor is on the page once a snapshot is taken. */
+  const show = (next: Shown | null) => {
+    shown = next;
+    flushSync(() => {
+      for (const listener of listeners) {
+        listener();
+      }
+    });
+  };
+
+  /** A change to the shown Y.Doc: the person's own goes to the screen; the room's never. */
+  const onUpdate = (update: Uint8Array, origin: unknown) => {
+    if (origin === remoteOrigin) {
+      return;
+    }
+    if (shown === null || shown.config.mode !== "edit") {
+      // Only an editor's own edits leave the page; the screen refuses others too.
+      return;
+    }
+    pending.push(update);
+    if (!flushScheduled) {
+      flushScheduled = true;
+      queueMicrotask(flushLocal);
+    }
+  };
+
+  const watch = (ydoc: Y.Doc) => {
+    ydoc.on("update", onUpdate);
+    return () => ydoc.off("update", onUpdate);
+  };
+
+  const replaceDoc = (bytes: Uint8Array, config: EditorConfig) => {
+    // Edits made on the copy being replaced are dropped with it.
+    pending = [];
+    const ydoc = new Y.Doc();
+    try {
+      Y.applyUpdate(ydoc, bytes, remoteOrigin);
+    } catch {
+      ydoc.destroy();
+      reportError("snapshot");
+      return;
+    }
+    stopUpdates();
+    const previous = shown?.ydoc;
+    stopUpdates = watch(ydoc);
+    applyTheme(document.documentElement, config.theme);
+    show({ ydoc, config });
+    previous?.destroy();
+  };
+
+  const receive = (text: string) => {
+    const message = readNativeToEditor(text);
+    if (message === undefined) {
+      return;
+    }
+    switch (message.type) {
+      case "snapshot": {
+        const bytes = base64ToBytes(message.update);
+        if (bytes === undefined) {
+          reportError("snapshot");
+          return;
+        }
+        replaceDoc(bytes, message.config);
+        return;
+      }
+      case "update": {
+        const bytes = base64ToBytes(message.update);
+        if (shown === null || bytes === undefined) {
+          return;
+        }
+        try {
+          Y.applyUpdate(shown.ydoc, bytes, remoteOrigin);
+        } catch {
+          reportError("update");
+        }
+        return;
+      }
+      case "config":
+        if (shown !== null) {
+          applyTheme(document.documentElement, message.config.theme);
+          show({ ydoc: shown.ydoc, config: message.config });
+        }
+        return;
+      case "blur":
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+        editorRef.current?.getEditor().commands.blur();
+        return;
+    }
+  };
+
+  function App() {
+    const current = useSyncExternalStore(
+      (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      () => shown,
+    );
+    return current === null ? null : (
+      <EditorPage shown={current} send={send} editorRef={editorRef} />
+    );
+  }
+
+  // The screen shows "Done" while the keyboard is up for the title or the body.
+  let focused = false;
+  const onFocusChange = () => {
+    const now = container.contains(document.activeElement);
+    if (now !== focused) {
+      focused = now;
+      send({ type: "focus", focused: now });
+    }
+  };
+  // `focusout` fires before the next element has the focus: read it a task later.
+  const onFocusOut = () => setTimeout(onFocusChange, 0);
+  document.addEventListener("focusin", onFocusChange);
+  document.addEventListener("focusout", onFocusOut);
+
+  const root = createRoot(container, {
+    onUncaughtError: () => reportError("render"),
+  });
+  flushSync(() => root.render(<App />));
+  send({ type: "ready" });
+
+  return { receive };
+};

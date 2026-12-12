@@ -77,6 +77,14 @@ export type DocEditorProps = {
    * the comment highlights and the Comment button.
    */
   readonly showComments?: boolean;
+  /**
+   * Whether the formatting bar shows over a selection while editing
+   * (default `true`). The iPhone turns it off: iOS's own selection menu
+   * and the bar above its keyboard take its place.
+   */
+  readonly showSelectionToolbar?: boolean;
+  /** Whether typing `/` while editing opens the block menu (default `true`). */
+  readonly showSlashMenu?: boolean;
   readonly className?: string;
   readonly editorRef?: Ref<DocEditorHandle>;
   /** The others' carets and selections to draw; read without rendering React. */
@@ -131,6 +139,8 @@ export function DocEditor({
   draftCommentRange = null,
   onSelectComment,
   showComments = mode !== "view",
+  showSelectionToolbar = true,
+  showSlashMenu = true,
 }: DocEditorProps) {
   const container = useRef<HTMLDivElement>(null);
   // The editor reads the placeholder when it draws an empty line, so a new
@@ -273,16 +283,16 @@ export function DocEditor({
       onAuxClick={handleLinkClick}
     >
       <EditorContent editor={editor} className="zeke-doc-editor__body" />
-      {mode === "edit" ? (
-        <>
-          <SelectionToolbar
-            editor={editor}
-            container={container}
-            keyRouter={keyRouter}
-            {...(onRequestComment === undefined ? {} : { onRequestComment })}
-          />
-          <SlashMenu editor={editor} container={container} keyRouter={keyRouter} />
-        </>
+      {mode === "edit" && showSelectionToolbar ? (
+        <SelectionToolbar
+          editor={editor}
+          container={container}
+          keyRouter={keyRouter}
+          {...(onRequestComment === undefined ? {} : { onRequestComment })}
+        />
+      ) : null}
+      {mode === "edit" && showSlashMenu ? (
+        <SlashMenu editor={editor} container={container} keyRouter={keyRouter} />
       ) : null}
       {mode !== "edit" && showComments && onRequestComment !== undefined ? (
         <CommentButton editor={editor} container={container} onRequestComment={onRequestComment} />

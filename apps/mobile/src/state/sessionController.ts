@@ -7,6 +7,7 @@ import { readAppLink } from "../lib/deepLinks.ts";
 import { diagnosticsRowsOf } from "../lib/diagnostics.ts";
 import { codeCheckSentence, failureSentence } from "../lib/failureCopy.ts";
 import type { LiveServices } from "../lib/liveRoom.ts";
+import type { DocSocketFactory } from "../lib/docConnection.ts";
 import type { CryptoProvider } from "../lib/pkce.ts";
 import { type PushTarget, pushTargetPath } from "../lib/pushNotifications.ts";
 import { uuidFromBytes } from "../lib/randomIds.ts";
@@ -45,6 +46,7 @@ import {
   createNotificationSettingsController,
 } from "./notificationSettingsController.ts";
 import { createBadgeController } from "./badgeController.ts";
+import { createDocServices } from "./docServices.ts";
 import { createPushController, noPushPlatform, type PushPlatform } from "./pushController.ts";
 import { createSendQueue } from "./sendQueue.ts";
 import { createSlackController } from "./slackController.ts";
@@ -84,6 +86,8 @@ export interface SessionServices {
   };
   /** The live room's socket, app state, timers and randomness. */
   readonly live: LiveServices;
+  /** A doc room's binary socket. */
+  readonly openDocSocket: DocSocketFactory;
   readonly now: () => number;
   /** iOS's notifications; a device (or test) without them leaves it out. */
   readonly push?: PushPlatform;
@@ -365,6 +369,29 @@ export const createSessionController = (services: SessionServices) => {
     liveStatus: badge.liveStatus,
   });
 
+  /** The docs of the workspace the person is in: open ones, their titles, renaming. */
+  const docs = createDocServices({
+    serverOrigin: config.serverOrigin,
+    api,
+    cache: () => cache,
+    openSocket: services.openDocSocket,
+    appActivity: services.live.appActivity,
+    setTimer: services.live.setTimer,
+    random: services.live.random,
+    now: services.now,
+    newId,
+    onSessionEnded: (accountId) => {
+      void verifySession(accountId);
+    },
+  });
+  // The open workspace's room says when its docs changed: an open doc reads its title again.
+  // `bindControllers` binds the docs, with the workspace.
+  workspaceController.attach({
+    bind: () => undefined,
+    heard: docs.heard,
+    liveStatus: () => undefined,
+  });
+
   /** What the conversation, thread, Threads and Search controllers are made with. */
   const chat: ChatServices = {
     api,
@@ -434,12 +461,15 @@ export const createSessionController = (services: SessionServices) => {
     }
     workspaceListVersion += 1;
     const left = bound.workspaceId;
+    // Its docs close before the cache forgets them, writing nothing back.
+    const closingDocs = docs.closeAll(false, left);
     const workspaces = remaining.workspaces.filter(({ id }) => id !== left);
     update({
       workspaces: { status: "loaded", workspaces, problem: null },
       enteredWorkspaceId: snapshot.enteredWorkspaceId === left ? null : snapshot.enteredWorkspaceId,
     });
     await saveWorkspaces(account.id, workspaces);
+    await closingDocs;
     const opened = cache;
     if (opened === null) {
       return;
@@ -524,7 +554,9 @@ export const createSessionController = (services: SessionServices) => {
 
   /** Binds what belongs to the session to who is signed in now. */
   const bindControllers = () => {
-    workspaceController.bind(stopped ? null : workspaceBinding());
+    const bound = stopped ? null : workspaceBinding();
+    workspaceController.bind(bound);
+    docs.bind(bound);
     const account = accountBinding();
     notificationSettings.bind(account);
     push.bindAccount(account);
@@ -690,6 +722,7 @@ export const createSessionController = (services: SessionServices) => {
       await sessionEnded(started, accountId);
     } else if (result.ok) {
       workspaceController.sessionConfirmed();
+      docs.sessionConfirmed();
     }
   }
 
@@ -947,6 +980,8 @@ export const createSessionController = (services: SessionServices) => {
       bindControllers();
       push.stop();
       slack.stop();
+      // Open docs write their copies before the cache closes.
+      await docs.closeAll(true);
       stopLinks?.();
       stopLinks = undefined;
       const opened = cache;
@@ -967,6 +1002,9 @@ export const createSessionController = (services: SessionServices) => {
 
     /** The services Workspace settings are made with. */
     settings,
+
+    /** The docs of the workspace the person is in: opening one, its title, renaming it. */
+    docs,
 
     /** The build, its version and the server it talks to, for the You tab: never a token. */
     diagnostics: () => diagnosticsRowsOf(config),
@@ -1217,6 +1255,8 @@ export const createSessionController = (services: SessionServices) => {
       queuedPush = null;
       generation += 1;
       const started = generation;
+      // Open docs close first, writing nothing: the account's cache is cleared below.
+      const closingDocs = docs.closeAll(false);
       dropToken();
       update({ signingOut: true, signIn: idleSignIn, pendingPush: null });
       try {
@@ -1238,6 +1278,7 @@ export const createSessionController = (services: SessionServices) => {
             keychainProblem =
               "You're signed out here, but Zeke couldn't clear your saved session from the Keychain.";
           }
+          await closingDocs;
           await cache?.clearAccountData(accountId).catch(() => undefined);
         }
         if (started !== generation) {

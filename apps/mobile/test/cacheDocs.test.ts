@@ -100,6 +100,31 @@ describe("cacheDb docs", () => {
     expect(await cache.loadDocList("ada", "w1")).toBeUndefined();
   });
 
+  it("keeps one doc's details without a saved list, in place within a saved one", async () => {
+    const database = new DatabaseSync(":memory:");
+    const cache = await openCacheDb(nodeSqliteDriver(database));
+    expect(await cache.loadCachedDocMeta(place("d1"))).toBeUndefined();
+    // Opened before any list was saved: it reads back, and no list reads as saved.
+    await cache.saveCachedDocMeta(place("d1"), docOf("d1", "Notes"));
+    expect(await cache.loadCachedDocMeta(place("d1"))).toEqual(docOf("d1", "Notes"));
+    expect(await cache.loadDocList("ada", "w1")).toBeUndefined();
+    expect(await cache.loadCachedDocMeta(place("d1", "bram"))).toBeUndefined();
+
+    // Within a saved list: a listed doc keeps its place, a new one goes last.
+    const list = { docs: [docOf("d2", "Plans"), docOf("d1", "Notes")], folders: [] };
+    await cache.saveDocList("ada", "w1", list, 1);
+    await cache.saveCachedDocMeta(place("d2"), docOf("d2", "Plans v2"));
+    await cache.saveCachedDocMeta(place("d3"), docOf("d3", "Shared with me"));
+    expect((await cache.loadDocList("ada", "w1"))?.docs.map(({ title }) => title)).toEqual([
+      "Plans v2",
+      "Notes",
+      "Shared with me",
+    ]);
+
+    database.exec(`UPDATE doc_list_docs SET payload = '{"_tag":"Doc","id":"d1"}'`);
+    expect(await cache.loadCachedDocMeta(place("d1"))).toBeUndefined();
+  });
+
   it("round-trips snapshots and unsent edits as BLOBs, copied, in seq order", async () => {
     const cache = await openCacheDb(nodeSqliteDriver());
     expect(await cache.loadCachedDoc(place("d1"))).toEqual({ snapshot: undefined, unsent: [] });

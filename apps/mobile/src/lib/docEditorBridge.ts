@@ -1,0 +1,331 @@
+/**
+ * The messages between the phone's doc screen (React Native) and the doc
+ * editor in its WebView (`editor-web/`), and the queue that holds the
+ * screen's messages until the editor says it is ready.
+ *
+ * Both sides import this module: it is plain ES2022 with no React Native,
+ * DOM or Effect import, so Hermes and the WebView bundle run the same
+ * checks. Every message is a JSON object with a `type`; a message this
+ * side does not know (a newer side's) reads as `undefined` and is
+ * ignored, so new kinds (formatting commands, presence, comment
+ * highlights) can be added without breaking an older peer.
+ *
+ * Yjs updates travel as standard base64. A reader checks only that an
+ * update looks like base64; its one receiver decodes it, so a snapshot of
+ * several megabytes is decoded once. No token, cookie or credential ever
+ * goes into the WebView: it only holds the doc's own bytes.
+ */
+
+/** What the body lets the person do: `DocEditor`'s mode. */
+export type EditorMode = "edit" | "comment" | "view";
+
+export type EditorTheme = "light" | "dark";
+
+/**
+ * How the editor shows the doc: everything a `snapshot` sets and a
+ * `config` changes. The screen decides all of it (`docEditorConfig`); the
+ * page shows what it says.
+ */
+export interface EditorConfig {
+  /** `edit` only for an editor while the doc takes edits; the title is editable only then. */
+  readonly mode: EditorMode;
+  /** Whether comment marks show: never for a viewer. */
+  readonly showComments: boolean;
+  readonly theme: EditorTheme;
+  /** Shown in an empty doc while editing. */
+  readonly placeholder: string;
+  /** The doc's title, shown above the body. */
+  readonly title: string;
+  /** A quiet line under the title, such as who owns it; empty for none. */
+  readonly meta: string;
+}
+
+export type NativeToEditorMessage =
+  /** Replaces the editor's whole doc with this Yjs update (base64), and its config. */
+  | { readonly type: "snapshot"; readonly update: string; readonly config: EditorConfig }
+  /** One of the room's edits (base64), applied without being sent back. */
+  | { readonly type: "update"; readonly update: string }
+  /** Changes how the editor shows the doc, keeping the same doc and editor. */
+  | { readonly type: "config"; readonly config: EditorConfig }
+  /** Takes the focus out of the editor, closing the keyboard ("Done"). */
+  | { readonly type: "blur" };
+
+/** Why the editor reports an error: never any of the doc's text. */
+export type EditorErrorReason = "snapshot" | "update" | "render";
+
+export type EditorToNativeMessage =
+  /** The editor loaded and waits for its first `snapshot`. */
+  | { readonly type: "ready" }
+  /** The person's own edit (typing, pasting, undoing), as a Yjs update in base64. */
+  | { readonly type: "update"; readonly update: string }
+  /** A link in the doc was tapped; its address passed `isSafeDocLinkUrl`. */
+  | { readonly type: "openLink"; readonly href: string }
+  /** The person finished editing the title. */
+  | { readonly type: "rename"; readonly title: string }
+  /** The editor (body or title) gained or lost the keyboard's focus. */
+  | { readonly type: "focus"; readonly focused: boolean }
+  /** Something unexpected happened in the editor. */
+  | { readonly type: "error"; readonly reason: EditorErrorReason };
+
+// --- Base64 -----------------------------------------------------------------
+
+const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+const decodeTable = (() => {
+  const table = new Int16Array(128).fill(-1);
+  for (let index = 0; index < alphabet.length; index += 1) {
+    table[alphabet.charCodeAt(index)] = index;
+  }
+  return table;
+})();
+
+/** How many characters one `String.fromCharCode` call takes: under every engine's argument limit. */
+const chunkSize = 0x2000;
+
+/** Standard base64 (`+/`, padded) of `bytes`, without `Buffer` or `btoa`. */
+export const bytesToBase64 = (bytes: Uint8Array): string => {
+  const parts: Array<string> = [];
+  const codes: Array<number> = [];
+  const full = bytes.length - (bytes.length % 3);
+  for (let index = 0; index < full; index += 3) {
+    const triple = (bytes[index]! << 16) | (bytes[index + 1]! << 8) | bytes[index + 2]!;
+    codes.push(
+      alphabet.charCodeAt(triple >> 18),
+      alphabet.charCodeAt((triple >> 12) & 63),
+      alphabet.charCodeAt((triple >> 6) & 63),
+      alphabet.charCodeAt(triple & 63),
+    );
+    if (codes.length >= chunkSize) {
+      parts.push(String.fromCharCode(...codes));
+      codes.length = 0;
+    }
+  }
+  const rest = bytes.length - full;
+  if (rest === 1) {
+    const value = bytes[full]!;
+    codes.push(alphabet.charCodeAt(value >> 2), alphabet.charCodeAt((value & 3) << 4), 61, 61);
+  } else if (rest === 2) {
+    const value = (bytes[full]! << 8) | bytes[full + 1]!;
+    codes.push(
+      alphabet.charCodeAt(value >> 10),
+      alphabet.charCodeAt((value >> 4) & 63),
+      alphabet.charCodeAt((value & 15) << 2),
+      61,
+    );
+  }
+  parts.push(String.fromCharCode(...codes));
+  return parts.join("");
+};
+
+/** The bytes of standard, padded base64; `undefined` for anything else. */
+export const base64ToBytes = (text: string): Uint8Array | undefined => {
+  if (text.length % 4 !== 0) {
+    return undefined;
+  }
+  const padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
+  const bytes = new Uint8Array((text.length / 4) * 3 - padding);
+  let out = 0;
+  for (let index = 0; index < text.length; index += 4) {
+    const last = index + 4 === text.length;
+    let value = 0;
+    for (let offset = 0; offset < 4; offset += 1) {
+      const code = text.charCodeAt(index + offset);
+      const padded = code === 61 && last && offset >= 4 - padding;
+      const digit = padded ? 0 : code < 128 ? decodeTable[code]! : -1;
+      if (digit < 0) {
+        return undefined;
+      }
+      value = (value << 6) | digit;
+    }
+    bytes[out] = value >> 16;
+    if (out + 1 < bytes.length) bytes[out + 1] = (value >> 8) & 255;
+    if (out + 2 < bytes.length) bytes[out + 2] = value & 255;
+    out += 3;
+  }
+  return bytes;
+};
+
+// --- Reading messages --------------------------------------------------------
+
+/** The longest title or address a message may carry; a longer one is not a message of ours. */
+const maxTextLength = 4096;
+
+/** A JSON object's fields, read one at a time. */
+type Fields = (key: string) => unknown;
+
+const fieldsOfValue = (value: unknown): Fields | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (key) => (Object.hasOwn(value, key) ? (Reflect.get(value, key) as unknown) : undefined)
+    : undefined;
+
+const fieldsOf = (text: string): Fields | undefined => {
+  try {
+    return fieldsOfValue(JSON.parse(text));
+  } catch {
+    return undefined;
+  }
+};
+
+const isShortText = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= maxTextLength;
+
+/**
+ * Looks like standard, padded base64, without decoding it: a run of one
+ * character class (no backtracking on a long snapshot), then up to two `=`.
+ * Its receiver decodes it, refusing what still is not.
+ */
+const base64Shape = /^[A-Za-z0-9+/]*={0,2}$/;
+
+const isBase64 = (value: unknown): value is string =>
+  typeof value === "string" && value.length % 4 === 0 && base64Shape.test(value);
+
+const isMode = (value: unknown): value is EditorMode =>
+  value === "edit" || value === "comment" || value === "view";
+
+const isTheme = (value: unknown): value is EditorTheme => value === "light" || value === "dark";
+
+const isErrorReason = (value: unknown): value is EditorErrorReason =>
+  value === "snapshot" || value === "update" || value === "render";
+
+const readConfig = (value: unknown): EditorConfig | undefined => {
+  const field = fieldsOfValue(value);
+  if (field === undefined) {
+    return undefined;
+  }
+  const mode = field("mode");
+  const showComments = field("showComments");
+  const theme = field("theme");
+  const placeholder = field("placeholder");
+  const title = field("title");
+  const meta = field("meta");
+  return isMode(mode) &&
+    typeof showComments === "boolean" &&
+    isTheme(theme) &&
+    isShortText(placeholder) &&
+    isShortText(title) &&
+    isShortText(meta)
+    ? { mode, showComments, theme, placeholder, title, meta }
+    : undefined;
+};
+
+/** A message from the screen, read in the WebView; `undefined` for one it does not know. */
+export const readNativeToEditor = (text: string): NativeToEditorMessage | undefined => {
+  const field = fieldsOf(text);
+  const update = field?.("update");
+  switch (field?.("type")) {
+    case "snapshot": {
+      const config = readConfig(field?.("config"));
+      return config !== undefined && isBase64(update)
+        ? { type: "snapshot", update, config }
+        : undefined;
+    }
+    case "update":
+      return isBase64(update) ? { type: "update", update } : undefined;
+    case "config": {
+      const config = readConfig(field?.("config"));
+      return config === undefined ? undefined : { type: "config", config };
+    }
+    case "blur":
+      return { type: "blur" };
+    default:
+      return undefined;
+  }
+};
+
+/** A message from the WebView, read on the phone; `undefined` for one it does not know. */
+export const readEditorToNative = (text: string): EditorToNativeMessage | undefined => {
+  const field = fieldsOf(text);
+  if (field === undefined) {
+    return undefined;
+  }
+  switch (field("type")) {
+    case "ready":
+      return { type: "ready" };
+    case "update": {
+      const update = field("update");
+      return isBase64(update) ? { type: "update", update } : undefined;
+    }
+    case "openLink": {
+      const href = field("href");
+      return isShortText(href) && href.length > 0 ? { type: "openLink", href } : undefined;
+    }
+    case "rename": {
+      const title = field("title");
+      return isShortText(title) ? { type: "rename", title } : undefined;
+    }
+    case "focus": {
+      const focused = field("focused");
+      return typeof focused === "boolean" ? { type: "focus", focused } : undefined;
+    }
+    case "error": {
+      const reason = field("reason");
+      return isErrorReason(reason) ? { type: "error", reason } : undefined;
+    }
+    default:
+      return undefined;
+  }
+};
+
+export const encodeMessage = (message: NativeToEditorMessage | EditorToNativeMessage): string =>
+  JSON.stringify(message);
+
+// --- The screen's outbox -----------------------------------------------------
+
+/**
+ * Holds the screen's messages until the editor is `ready`, then sends
+ * them in order; after that, sends each at once. A `snapshot` replaces
+ * the whole doc, so one queued drops everything queued before it; a
+ * `config` queued after a snapshot goes into it. When the WebView loads
+ * again (its process ended), `reset` holds messages until it is ready.
+ */
+export const createEditorOutbox = (post: (text: string) => void) => {
+  let ready = false;
+  let queued: Array<NativeToEditorMessage> = [];
+
+  const enqueue = (message: NativeToEditorMessage) => {
+    switch (message.type) {
+      case "snapshot":
+        queued = [message];
+        return;
+      case "config": {
+        const first = queued[0];
+        if (first?.type === "snapshot") {
+          queued[0] = { ...first, config: message.config };
+          return;
+        }
+        queued = [...queued.filter((each) => each.type !== "config"), message];
+        return;
+      }
+      default:
+        queued.push(message);
+    }
+  };
+
+  return {
+    send: (message: NativeToEditorMessage) => {
+      if (ready) {
+        post(encodeMessage(message));
+      } else {
+        enqueue(message);
+      }
+    },
+    /** The editor said `ready`: everything queued goes, in order. */
+    ready: () => {
+      ready = true;
+      const flushing = queued;
+      queued = [];
+      for (const message of flushing) {
+        post(encodeMessage(message));
+      }
+    },
+    /** The WebView is loading again: hold messages until its next `ready`. */
+    reset: () => {
+      ready = false;
+      queued = [];
+    },
+    /** What waits for `ready`, oldest first (for tests). */
+    pending: (): ReadonlyArray<NativeToEditorMessage> => queued,
+  };
+};
+
+export type EditorOutbox = ReturnType<typeof createEditorOutbox>;
