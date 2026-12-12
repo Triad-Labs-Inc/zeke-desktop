@@ -1,10 +1,10 @@
-import type { ApiClient } from "../lib/apiClient.ts";
+import type { ApiClient, ApiFailure, ApiResult } from "../lib/apiClient.ts";
 import type { CacheDb } from "../lib/cacheDb.ts";
 import type { DocSocketFactory } from "../lib/docConnection.ts";
-import { docFailureSentence } from "../lib/failureCopy.ts";
+import { docFailureSentence, docShareFailureSentence } from "../lib/failureCopy.ts";
 import type { LiveNotice } from "../lib/liveNotices.ts";
 import type { AppActivity, SetTimer } from "../lib/liveRoom.ts";
-import type { Doc, DocDetails } from "../lib/wire.ts";
+import type { Doc, DocDetails, DocRole, DocShareTarget } from "../lib/wire.ts";
 import {
   type DocSync,
   type DocSyncListener,
@@ -31,7 +31,15 @@ export interface DocServicesOptions {
   readonly serverOrigin: string;
   readonly api: Pick<
     ApiClient,
-    "checkDocLive" | "createDoc" | "deleteDoc" | "renameDoc" | "getDocDetails"
+    | "checkDocLive"
+    | "createDoc"
+    | "deleteDoc"
+    | "renameDoc"
+    | "getDocDetails"
+    | "shareDoc"
+    | "unshareDoc"
+    | "setDocPublicLink"
+    | "searchDocShareSlackPeople"
   >;
   readonly cache: () => CacheDb | null;
   readonly openSocket: DocSocketFactory;
@@ -72,6 +80,15 @@ const samePlace = (left: WorkspaceBinding | null, right: WorkspaceBinding | null
 
 const notInWorkspace = "You're no longer in this workspace.";
 
+/**
+ * A doc's details, read or changed: a failure says `accessLost` when the
+ * doc is gone for the person (deleted, or their access removed), so the
+ * Share sheet stops offering anything.
+ */
+export type DocDetailsResult =
+  | { readonly ok: true; readonly value: DocDetails }
+  | { readonly ok: false; readonly problem: string; readonly accessLost?: true };
+
 /** The doc as a docs list has it, from its details: what the phone keeps of it. */
 const listedOf = (details: DocDetails): Doc => ({
   _tag: "Doc",
@@ -103,6 +120,8 @@ export const createDocServices = (options: DocServicesOptions) => {
   const closing = new Set<Promise<void>>();
   /** Open doc screens, told when the workspace's docs changed (a rename among them). */
   const docsChangedListeners = new Set<() => void>();
+  /** Share sheets, told when the account or workspace changed or the person signed out. */
+  const placeChangedListeners = new Set<() => void>();
   /**
    * Details and renames are numbered as they are asked; each doc keeps the
    * number of the newest answer saved, so an older answer arriving late
@@ -228,6 +247,37 @@ export const createDocServices = (options: DocServicesOptions) => {
     await keepDoc(bound, doc);
   };
 
+  /**
+   * Asks the server for the doc's details, or changes them, in the bound
+   * workspace; keeps the answer on the phone for offline unless a newer
+   * one is kept already, or the person moved workspace or account meanwhile
+   * (`keepNewestDoc`).
+   */
+  const detailsCall = async (
+    kind: "read" | "write",
+    call: (bound: WorkspaceBinding) => Promise<ApiResult<DocDetails>>,
+    sentence: (failure: ApiFailure) => string = docFailureSentence,
+  ): Promise<DocDetailsResult> => {
+    const bound = binding;
+    if (bound === null) {
+      return { ok: false, problem: notInWorkspace };
+    }
+    const asked = ++metaSeq;
+    const result = await call(bound);
+    if (!result.ok) {
+      if (result.error.kind === "unauthorized") {
+        options.onSessionEnded(bound.accountId);
+      }
+      const problem = sentence(result.error);
+      return result.error.kind === "refused" && result.error.tag === "DocNotFound"
+        ? { ok: false, problem, accessLost: true }
+        : { ok: false, problem };
+    }
+    // A successful write is a server write, so it beats any details read started before it finished.
+    await keepNewestDoc(bound, kind === "write" ? ++metaSeq : asked, listedOf(result.value));
+    return { ok: true, value: result.value };
+  };
+
   return {
     /** The signed-in person's user id, for leaving their own face out of a doc's; `null` signed out. */
     viewerId: (): string | null => binding?.accountId ?? null,
@@ -238,6 +288,9 @@ export const createDocServices = (options: DocServicesOptions) => {
       binding = next;
       if (moved) {
         void closeAll(true);
+        for (const listener of placeChangedListeners) {
+          listener();
+        }
       }
     },
 
@@ -349,22 +402,58 @@ export const createDocServices = (options: DocServicesOptions) => {
     },
 
     /** The doc's title, role and access, from the server; kept on the phone for offline. */
-    docDetails: async (docId: string): Promise<ActionResult<DocDetails>> => {
+    docDetails: (docId: string): Promise<DocDetailsResult> =>
+      detailsCall("read", (bound) =>
+        options.api.getDocDetails(bound.token, bound.workspaceId, docId),
+      ),
+
+    /**
+     * Adds a person or a channel to the doc's access list with `role`, or
+     * changes their role; its owner only. The server posts the doc's card
+     * in the channel, or in the one-to-one with the person, for a new entry.
+     */
+    shareDoc: (docId: string, target: DocShareTarget, role: DocRole): Promise<DocDetailsResult> =>
+      detailsCall(
+        "write",
+        (bound) => options.api.shareDoc(bound.token, bound.workspaceId, docId, target, role),
+        docShareFailureSentence,
+      ),
+
+    /** Removes a person or a channel from the doc's access list; its owner only. */
+    unshareDoc: (docId: string, target: DocShareTarget): Promise<DocDetailsResult> =>
+      detailsCall("write", (bound) =>
+        options.api.unshareDoc(bound.token, bound.workspaceId, docId, target),
+      ),
+
+    /** Turns the doc's public link on (a new address each time) or off; its owner and editors. */
+    setDocPublicLink: (docId: string, enabled: boolean): Promise<DocDetailsResult> =>
+      detailsCall("write", (bound) =>
+        options.api.setDocPublicLink(bound.token, bound.workspaceId, docId, enabled),
+      ),
+
+    /**
+     * The people only on Slack whose name holds `query`, for the share
+     * picker to show greyed; none signed out, after a move, or on any failure.
+     */
+    searchDocShareSlackPeople: async (
+      query: string,
+    ): Promise<ReadonlyArray<{ readonly id: string; readonly name: string }>> => {
       const bound = binding;
       if (bound === null) {
-        return { ok: false, problem: notInWorkspace };
+        return [];
       }
-      const seq = ++metaSeq;
-      const result = await options.api.getDocDetails(bound.token, bound.workspaceId, docId);
-      if (!result.ok && result.error.kind === "unauthorized") {
-        options.onSessionEnded(bound.accountId);
-      }
-      if (result.ok) {
-        await keepNewestDoc(bound, seq, listedOf(result.value));
-      }
-      return result.ok
-        ? { ok: true, value: result.value }
-        : { ok: false, problem: docFailureSentence(result.error) };
+      const people = await options.api
+        .searchDocShareSlackPeople(bound.token, bound.workspaceId, query)
+        .catch(() => []);
+      return bindingOf(bound.accountId, bound.workspaceId) === null ? [] : people;
+    },
+
+    /** Calls `listener` when the account or workspace changes, or the person signs out; the answer stops it. */
+    onPlaceChanged: (listener: () => void) => {
+      placeChangedListeners.add(listener);
+      return () => {
+        placeChangedListeners.delete(listener);
+      };
     },
 
     /** Renames the doc for everyone who has it; an editor only. */

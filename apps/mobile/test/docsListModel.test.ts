@@ -296,6 +296,10 @@ describe("conversationDocsOf", () => {
       [docIdOf(5), "Can view"],
     ]);
     expect(docs === null ? "" : docsTabHeading(docs)).toBe("2 docs shared with this channel");
+    // "Share a doc" offers Ada's own docs not shared here yet.
+    expect(docs?.kind === "notes" ? null : docs?.shareable.map((doc) => doc.id)).toEqual([
+      docIdOf(2),
+    ]);
   });
 
   it("has no tab for a channel with nothing shared there", () => {
@@ -338,6 +342,10 @@ describe("conversationDocsOf", () => {
       [docIdOf(2), "Bram can edit"],
     ]);
     expect(docs === null ? "" : docsTabHeading(docs)).toBe("2 docs shared with Bram");
+    // Ada's own docs not yet shared with Bram, newest change first.
+    expect(docs?.kind === "notes" ? null : docs?.shareable.map((doc) => doc.id)).toEqual([
+      docIdOf(3),
+    ]);
   });
 
   it("has no tab in a group, or a one-to-one with someone only on Slack", () => {

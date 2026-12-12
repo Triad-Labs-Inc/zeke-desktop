@@ -273,6 +273,7 @@ function ChannelChat({
         <ConversationDocsTab
           docs={conversationDocs}
           loading={docsList.status !== "ready"}
+          online={place.live !== "offline"}
           notices={
             place.live !== "reconnecting" &&
             place.live !== "offline" &&

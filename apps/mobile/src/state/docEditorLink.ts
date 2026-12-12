@@ -33,6 +33,7 @@ import {
   docStatusPill,
   renamedTitle,
 } from "../lib/docScreenModel.ts";
+import { docShareEntryOf } from "../lib/docShareModel.ts";
 import type { Doc, DocDetails } from "../lib/wire.ts";
 import type { DocServices, OpenDocOptions } from "./docServices.ts";
 import type { DocSync } from "./docSyncController.ts";
@@ -120,6 +121,12 @@ export interface DocEditorLinkView {
    * same list until it changes, and nobody while the doc is not live.
    */
   readonly others: ReadonlyArray<DocPresencePerson>;
+  /**
+   * The header's Share (Paper M2, M12): for who may edit, never while
+   * offline (M20) or once the doc ended; `isOwner` says whether the sheet
+   * shows the access list too. `null` shows none (M10, M11).
+   */
+  readonly share: { readonly isOwner: boolean } | null;
 }
 
 const noPeople: ReadonlyArray<DocPresencePerson> = [];
@@ -242,6 +249,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       linkPrompt: config.mode === "edit" ? linkPrompt : null,
       pageKey,
       others: live() ? others : noPeople,
+      share: docShareEntryOf(state, doc),
     };
   };
 

@@ -246,6 +246,8 @@ export type ConversationDocs =
       readonly kind: "channel" | "person";
       readonly place: DocsTabPlace & { readonly kind: "channel" | "person" };
       readonly rows: ReadonlyArray<ConversationDocRow>;
+      /** The person's own docs not yet shared here, for "Share a doc" (board M16). */
+      readonly shareable: ReadonlyArray<Doc>;
       readonly count: number;
     }
   | {
@@ -370,6 +372,20 @@ export function docsForNotesSpace(docs: ReadonlyArray<Doc>) {
   };
 }
 
+/** The person's own docs not yet shared with `place`, newest change first, for its "Share a doc". */
+function shareableTo(
+  docs: ReadonlyArray<Doc>,
+  place: DocsTabPlace & { readonly kind: "channel" | "person" },
+): ReadonlyArray<Doc> {
+  return byEdited(docs).filter(
+    (doc) =>
+      doc.isOwner &&
+      (place.kind === "channel"
+        ? !doc.sharedChannelIds.includes(place.channelId)
+        : !doc.sharedPeople.some((person) => person.userId === place.userId)),
+  );
+}
+
 /**
  * What `place`'s Docs tab lists, or `null` when it has no tab: no place,
  * or a channel or one-to-one with nothing shared there yet. The notes
@@ -396,7 +412,9 @@ export function conversationDocsOf(
     place.kind === "channel"
       ? docsForChannel(docs, place.channelId)
       : docsForDirectMessage(docs, viewerId, place);
-  return rows.length === 0 ? null : { kind: place.kind, place, rows, count: rows.length };
+  return rows.length === 0
+    ? null
+    : { kind: place.kind, place, rows, shareable: shareableTo(docs, place), count: rows.length };
 }
 
 /** The Docs tab's heading line: "1 doc shared with this channel", "2 docs shared with Priya Raman". */

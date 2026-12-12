@@ -17,11 +17,13 @@ import { Banner } from "../ui/Banner.tsx";
 import { Eye, MessageSquare, WifiOff } from "../ui/icons.ts";
 import { DocKeyboardBar } from "./DocKeyboardBar.tsx";
 import { DocPresenceFaces } from "./DocPresenceFaces.tsx";
+import { DocShareSheet } from "./DocShareSheet.tsx";
 
 /**
  * A doc on the phone (Paper M2, M3, M10, M11, M20): a header with Back, a
- * quiet pill for what the person may do or that they are offline, and the
- * faces of whoever else is in the doc (none while offline), and
+ * quiet pill for what the person may do or that they are offline, the
+ * faces of whoever else is in the doc (none while offline), and Share for
+ * who may edit, while online and not typing (M12), and
  * the doc's editor in a WebView (`editor-web/`), inside the selection
  * menu's container (`modules/selection-menu`).
  *
@@ -122,7 +124,18 @@ export function DocEditorView({ docId }: { readonly docId: string }) {
     commentNotice,
     linkPrompt,
     others,
+    share,
   } = useSyncExternalStore(link.subscribe, link.view);
+
+  // The Share sheet closes once Share goes (offline, or the person may no longer edit),
+  // and stays closed when it comes back.
+  const [sharing, setSharing] = useState(false);
+  const canShare = share !== null;
+  const [couldShare, setCouldShare] = useState(canShare);
+  if (couldShare !== canShare) {
+    setCouldShare(canShare);
+    if (!canShare) setSharing(false);
+  }
 
   // Each prompt the link asks for shows once (a refused address asks again, with why).
   const shownPrompt = useRef<LinkPrompt | null>(null);
@@ -179,15 +192,38 @@ export function DocEditorView({ docId }: { readonly docId: string }) {
           )}
         </View>
         <DocPresenceFaces others={others} />
+        {canShare && !editing ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Share"
+            accessibilityHint={
+              share.isOwner
+                ? "Choose who can open this doc, and its public link."
+                : "Turn the public link on or off, or copy it."
+            }
+            hitSlop={4}
+            onPress={() => setSharing(true)}
+            style={styles.headerAction}
+          >
+            <AppText
+              variant="body"
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.4}
+              style={styles.headerActionText}
+            >
+              Share
+            </AppText>
+          </Pressable>
+        ) : null}
         {editing ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Done"
             hitSlop={8}
             onPress={link.blur}
-            style={styles.done}
+            style={styles.headerAction}
           >
-            <AppText variant="body" style={styles.doneText}>
+            <AppText variant="body" style={styles.headerActionText}>
               Done
             </AppText>
           </Pressable>
@@ -264,6 +300,11 @@ export function DocEditorView({ docId }: { readonly docId: string }) {
           />
         ) : null}
       </KeyboardAvoidingView>
+      <DocShareSheet
+        docId={docId}
+        visible={sharing && canShare}
+        onClose={() => setSharing(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -293,6 +334,6 @@ const styles = StyleSheet.create({
   },
   pillText: { flexShrink: 1, fontSize: 13, lineHeight: 16, fontWeight: "500" },
   pillStrong: { flexShrink: 1, fontSize: 13, lineHeight: 16, fontWeight: "600" },
-  done: { flexShrink: 0, height: 44, justifyContent: "center", paddingHorizontal: 8 },
-  doneText: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
+  headerAction: { flexShrink: 0, height: 44, justifyContent: "center", paddingHorizontal: 8 },
+  headerActionText: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
 });
