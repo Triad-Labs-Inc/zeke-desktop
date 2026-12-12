@@ -454,6 +454,38 @@ describe("DocSync", () => {
     }),
   );
 
+  it.effect("holds a quit while a close still writes the doc it no longer names", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      // What a quit would see as the close reports the doc closed: by then
+      // the close has let go of `current`, but its step is still under way.
+      let probe: Effect.Effect<boolean> | undefined;
+      const seenDuringClose: Array<boolean> = [];
+      yield* run(
+        setup,
+        () =>
+          Effect.gen(function* () {
+            const docSync = yield* DocSync;
+            const opened = yield* openAsAda(setup, setup.notes);
+            probe = docSync.needsSaveAtQuit;
+            yield* docSync.closeDoc(opened.sessionId);
+            probe = undefined;
+            assert.isNotEmpty(seenDuringClose);
+            assert.isTrue(seenDuringClose.every(Boolean));
+            assert.isFalse(yield* docSync.needsSaveAtQuit);
+          }),
+        {
+          onEvent: (event) =>
+            probe === undefined || event.kind !== "state"
+              ? Effect.void
+              : Effect.map(probe, (needed) => {
+                  seenDuringClose.push(needed);
+                }),
+        },
+      );
+    }),
+  );
+
   it.effect("drops an edit that is not a Yjs update", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
