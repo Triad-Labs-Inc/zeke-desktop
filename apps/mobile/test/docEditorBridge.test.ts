@@ -20,6 +20,7 @@ import {
 } from "../src/lib/docEditorBridge.ts";
 import { initialToolbarState } from "../src/lib/docFormattingModel.ts";
 import { localCursorThrottleMs } from "@zeke/doc-editor";
+import { docMaxCommentsPerDoc } from "@zeke/shared/docRules";
 import { docPresenceColorOf } from "@zeke/shared/docPresence";
 import {
   docMaxCursorConnections,
@@ -317,7 +318,125 @@ describe("presence messages", () => {
   });
 });
 
+const commentA = "7a1d2c3e-4b5f-4a6b-8c7d-9e0f1a2b3c4d";
+const commentB = "8b2e3d4f-5c6a-4b7c-9d8e-0f1a2b3c4d5e";
+
+/** A `comments` message, as JSON, with whatever it is given. */
+const commentsJsonOf = (openIds: unknown, activeId: unknown) =>
+  JSON.stringify({ type: "comments", openIds, activeId });
+
+/** The comments the page draws: these open ones, and the selected one. */
+const commentsOf = (openIds: ReadonlyArray<string>, activeId: string | null = null) =>
+  encodeMessage({ type: "comments", openIds, activeId });
+
+/**
+ * "Kestrel Freight ships on Friday" with "Kestrel" and "ships" marked as
+ * comments A and B, as the doc's room marks them (the page never does).
+ */
+const commentedDoc = () => {
+  const room = new Y.Doc();
+  const line = new Y.XmlElement("paragraph");
+  const words = new Y.XmlText();
+  words.insert(0, "Kestrel Freight ships on Friday");
+  words.format(0, 7, { comment: { commentId: commentA } });
+  words.format(16, 5, { comment: { commentId: commentB } });
+  line.insert(0, [words]);
+  room.getXmlFragment("default").push([line]);
+  return room;
+};
+const commented = (commentId: string) =>
+  [...(body()?.querySelectorAll<HTMLElement>("[data-comment-id]") ?? [])].find(
+    (element) => element.getAttribute("data-comment-id") === commentId,
+  );
+const tap = (element: Element | undefined) => {
+  element?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  element?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+};
+
+describe("comment messages", () => {
+  it("reads the comments to draw and the comment to scroll to, refusing anything else", () => {
+    const messages: ReadonlyArray<NativeToEditorMessage> = [
+      { type: "comments", openIds: [], activeId: null },
+      { type: "comments", openIds: [commentA, commentB], activeId: commentB },
+      { type: "scrollToComment", commentId: commentA },
+    ];
+    for (const message of messages) {
+      expect(readNativeToEditor(encodeMessage(message))).toEqual(message);
+    }
+    for (const bad of [
+      '{"type":"comments"}',
+      commentsJsonOf([commentA], undefined),
+      commentsJsonOf({}, null),
+      commentsJsonOf(["c-9"], null),
+      commentsJsonOf([commentA, 7], null),
+      commentsJsonOf([`${commentA}"]`], null),
+      commentsJsonOf([commentA], "<script>"),
+      commentsOf(
+        Array.from({ length: docMaxCommentsPerDoc + 1 }, () => commentA),
+        null,
+      ),
+      '{"type":"scrollToComment"}',
+      '{"type":"scrollToComment","commentId":"[data-comment-id]"}',
+    ]) {
+      expect(readNativeToEditor(bad)).toBeUndefined();
+    }
+  });
+
+  it("reads a tapped comment from the page only by its id", () => {
+    expect(
+      readEditorToNative(encodeMessage({ type: "commentSelected", commentId: commentA })),
+    ).toEqual({ type: "commentSelected", commentId: commentA });
+    for (const bad of [
+      '{"type":"commentSelected"}',
+      '{"type":"commentSelected","commentId":7}',
+      '{"type":"commentSelected","commentId":"Kestrel Freight"}',
+    ]) {
+      expect(readEditorToNative(bad)).toBeUndefined();
+    }
+  });
+});
+
 describe("the screen's outbox", () => {
+  it("keeps only the latest comments waiting, past a snapshot, which they outlive", () => {
+    const posted: Array<string> = [];
+    const outbox = createEditorOutbox((text) => posted.push(text));
+    outbox.send({ type: "comments", openIds: [commentA], activeId: null });
+    outbox.send({ type: "comments", openIds: [commentA, commentB], activeId: commentB });
+    outbox.send({ type: "snapshot", update: "AAA=", config: editConfig });
+    expect(outbox.pending()).toEqual([
+      { type: "snapshot", update: "AAA=", config: editConfig },
+      { type: "comments", openIds: [commentA, commentB], activeId: commentB },
+    ]);
+    outbox.ready();
+    expect(posted.map((text) => readNativeToEditor(text)?.type)).toEqual(["snapshot", "comments"]);
+  });
+
+  it("keeps the latest scroll waiting past a snapshot, and sends it after the doc and its comments", () => {
+    const posted: Array<string> = [];
+    const outbox = createEditorOutbox((text) => posted.push(text));
+    outbox.send({ type: "scrollToComment", commentId: commentA });
+    outbox.send({ type: "scrollToComment", commentId: commentB });
+    outbox.send({ type: "snapshot", update: "AAA=", config: editConfig });
+    outbox.send({ type: "comments", openIds: [commentA, commentB], activeId: commentB });
+    expect(outbox.pending()).toEqual([
+      { type: "snapshot", update: "AAA=", config: editConfig },
+      { type: "comments", openIds: [commentA, commentB], activeId: commentB },
+      { type: "scrollToComment", commentId: commentB },
+    ]);
+    outbox.ready();
+    expect(posted.map((text) => readNativeToEditor(text))).toEqual([
+      { type: "snapshot", update: "AAA=", config: editConfig },
+      { type: "comments", openIds: [commentA, commentB], activeId: commentB },
+      { type: "scrollToComment", commentId: commentB },
+    ]);
+
+    // A page that loads again scrolls nowhere until asked again.
+    outbox.reset();
+    outbox.send({ type: "scrollToComment", commentId: commentA });
+    outbox.reset();
+    expect(outbox.pending()).toEqual([]);
+  });
+
   it("holds messages until ready, keeping only the latest snapshot and what follows it", () => {
     const posted: Array<string> = [];
     const outbox = createEditorOutbox((text) => posted.push(text));
@@ -518,8 +637,32 @@ describe("the editor's page", () => {
     posted.length = 0;
   });
 
-  it("says ready, then shows the snapshot with its title", () => {
+  it("says ready, and scrolls to a comment asked for before the first snapshot once it shows", () => {
     expect(posted).toEqual([{ type: "ready" }]);
+    const scrolledTo: Array<string | null> = [];
+    // jsdom has no `scrollIntoView`: this one notes which comment's text it was asked of.
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: Element) {
+        scrolledTo.push(this.getAttribute("data-comment-id"));
+      },
+    });
+    try {
+      send(commentsOf([commentA, commentB]));
+      send(encodeMessage({ type: "scrollToComment", commentId: commentB }));
+      expect(scrolledTo).toEqual([]);
+      send(snapshotOf(commentedDoc(), commentConfig));
+      expect(scrolledTo).toEqual([commentB]);
+      // Only once: a new copy of the doc keeps the reader where they are.
+      send(snapshotOf(commentedDoc(), commentConfig));
+      expect(scrolledTo).toEqual([commentB]);
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+      send(commentsOf([]));
+    }
+  });
+
+  it("shows the snapshot with its title", () => {
     send(snapshotOf(docWith("Kestrel Freight ships on Friday")));
     expect(body()?.textContent).toBe("Kestrel Freight ships on Friday");
     expect(root().querySelector("textarea")?.value).toBe("Fernhill launch plan");
@@ -1027,5 +1170,78 @@ describe("the editor's page", () => {
     editor().commands.setTextSelection(6);
     await afterThrottle();
     expect(ownCursors().filter((message) => message.anchor !== null)).toEqual([]);
+  });
+
+  const selections = () => posted.filter((message) => message.type === "commentSelected");
+
+  it("draws the open comments the screen names, and the selected one apart", async () => {
+    send(snapshotOf(commentedDoc(), commentConfig));
+    expect(body()?.querySelector(".zeke-doc-comment--open")).toBeNull();
+
+    send(commentsOf([commentA]));
+    const open = [...(body()?.querySelectorAll(".zeke-doc-comment--open") ?? [])];
+    expect(open.map((element) => element.textContent)).toEqual(["Kestrel"]);
+    expect(body()?.querySelector(".zeke-doc-comment--active")).toBeNull();
+
+    send(commentsOf([commentA, commentB], commentB));
+    expect(body()?.querySelector(".zeke-doc-comment--active")?.textContent).toBe("ships");
+    // jsdom has no `scrollIntoView`: the page asks for it, and nothing breaks.
+    send(encodeMessage({ type: "scrollToComment", commentId: commentB }));
+
+    // A resolved comment's text reads as plain text again.
+    send(commentsOf([commentB]));
+    expect(
+      [...(body()?.querySelectorAll(".zeke-doc-comment--open") ?? [])].map(
+        (element) => element.textContent,
+      ),
+    ).toEqual(["ships"]);
+    send(commentsOf([]));
+  });
+
+  it("tells the screen which open comment a commenter tapped, and only an open one", async () => {
+    send(snapshotOf(commentedDoc(), commentConfig));
+    send(commentsOf([commentA]));
+    posted.length = 0;
+    tap(commented(commentA));
+    tap(commented(commentB));
+    expect(selections()).toEqual([{ type: "commentSelected", commentId: commentA }]);
+    send(commentsOf([]));
+  });
+
+  it("keeps the comments to draw across a new copy of the doc", async () => {
+    send(snapshotOf(docWith("Kestrel Freight"), commentConfig));
+    send(commentsOf([commentA]));
+    send(snapshotOf(commentedDoc(), commentConfig));
+    expect(body()?.querySelector(".zeke-doc-comment--open")?.textContent).toBe("Kestrel");
+    send(commentsOf([]));
+  });
+
+  it("opens a comment an editor taps while not typing, and only moves the caret while typing", async () => {
+    send(snapshotOf(commentedDoc()));
+    send(commentsOf([commentA]));
+    bodyElement().blur();
+    await settle();
+    posted.length = 0;
+    tap(commented(commentA));
+    expect(selections()).toEqual([{ type: "commentSelected", commentId: commentA }]);
+
+    posted.length = 0;
+    bodyElement().focus();
+    tap(commented(commentA));
+    expect(selections()).toEqual([]);
+    bodyElement().blur();
+    await settle();
+    send(commentsOf([]));
+  });
+
+  it("never shows a viewer a comment, nor tells the screen of a tap on one (M10)", async () => {
+    send(snapshotOf(commentedDoc(), viewConfig));
+    send(commentsOf([commentA], commentA));
+    expect(body()?.querySelector(".zeke-doc-comment--open")).toBeNull();
+    expect(body()?.querySelector(".zeke-doc-comment--active")).toBeNull();
+    posted.length = 0;
+    tap(commented(commentA));
+    expect(selections()).toEqual([]);
+    send(commentsOf([]));
   });
 });

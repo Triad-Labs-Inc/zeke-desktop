@@ -36,8 +36,11 @@ export function Sheet({
   readonly scrollable?: boolean;
   /** A word on the left, such as Cancel. */
   readonly leading?: SheetAction;
-  /** The word on the right in place of Done, set in bold, such as Add. */
-  readonly trailing?: SheetAction;
+  /**
+   * The word on the right in place of Done, set in bold, such as Add;
+   * `null` for none, where the sheet's own button below does it.
+   */
+  readonly trailing?: SheetAction | null;
   readonly children: ReactNode;
 }) {
   const { colors, spacing } = useTheme();
@@ -71,7 +74,9 @@ export function Sheet({
               {title}
             </AppText>
             <View style={[styles.side, styles.end]}>
-              <HeaderAction action={trailing ?? { label: "Done", onPress: onClose }} strong />
+              {trailing === null ? null : (
+                <HeaderAction action={trailing ?? { label: "Done", onPress: onClose }} strong />
+              )}
             </View>
           </View>
         ) : (

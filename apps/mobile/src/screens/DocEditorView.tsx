@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent, type WebViewNavigation } from "react-native-webview";
 import editorHtml from "virtual:doc-editor-html";
 import { SelectionMenuView } from "../../modules/selection-menu/index.ts";
+import { commentsButtonLabel } from "../lib/docCommentsModel.ts";
 import { docStatusLabels } from "../lib/docScreenModel.ts";
+import { sharePeopleOf } from "../lib/docShareModel.ts";
 import { openLink } from "../platform/openLink.ts";
-import { useDocServices } from "../state/AppSessionProvider.tsx";
+import { useDocServices, useWorkspace } from "../state/AppSessionProvider.tsx";
 import { createDocEditorLink, type DocEditorLink } from "../state/docEditorLink.ts";
 import type { LinkPrompt } from "../lib/docFormattingModel.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
@@ -15,15 +17,19 @@ import { AppText } from "../ui/AppText.tsx";
 import { BackButton } from "../ui/BackButton.tsx";
 import { Banner } from "../ui/Banner.tsx";
 import { Eye, MessageSquare, WifiOff } from "../ui/icons.ts";
+import { DocCommentsSheet } from "./DocCommentsSheet.tsx";
 import { DocKeyboardBar } from "./DocKeyboardBar.tsx";
 import { DocPresenceFaces } from "./DocPresenceFaces.tsx";
 import { DocShareSheet } from "./DocShareSheet.tsx";
+import { NewCommentSheet } from "./NewCommentSheet.tsx";
 
 /**
  * A doc on the phone (Paper M2, M3, M10, M11, M20): a header with Back, a
  * quiet pill for what the person may do or that they are offline, the
- * faces of whoever else is in the doc (none while offline), and Share for
- * who may edit, while online and not typing (M12), and
+ * faces of whoever else is in the doc (none while offline), the comments
+ * button with how many are open for who may comment, while not typing
+ * (M2, M6, M11; never for a viewer, M10), and Share for who may edit,
+ * while online and not typing (M12), and
  * the doc's editor in a WebView (`editor-web/`), inside the selection
  * menu's container (`modules/selection-menu`).
  *
@@ -59,12 +65,6 @@ const isPageLoad = (request: WebViewNavigation) => request.url === pageUrl;
 /** How often the meta line's "Edited …" is measured again. */
 const minute = 60_000;
 
-/** The quote a pending comment shows, cut to one short line, never through a character (an emoji). */
-const shortQuote = (text: string) => {
-  const characters = Array.from(text);
-  return characters.length > 60 ? `${characters.slice(0, 57).join("").trimEnd()}…` : text;
-};
-
 /** iOS's own prompt for the link under the selection: Apply, Remove (for a link), Cancel. */
 const showLinkPrompt = (prompt: LinkPrompt, link: DocEditorLink) => {
   Alert.prompt(
@@ -87,9 +87,20 @@ const showLinkPrompt = (prompt: LinkPrompt, link: DocEditorLink) => {
   );
 };
 
-/** The doc `docId` of the workspace the person is in. */
-export function DocEditorView({ docId }: { readonly docId: string }) {
+/**
+ * The doc `docId` of the workspace the person is in; with `commentId`
+ * (an Inbox item or a notification), that comment's thread opens once the
+ * comments load, for someone who may comment.
+ */
+export function DocEditorView({
+  docId,
+  commentId,
+}: {
+  readonly docId: string;
+  readonly commentId?: string;
+}) {
   const docs = useDocServices();
+  const { workspace } = useWorkspace();
   const { colors, scheme, spacing } = useTheme();
   const [now, setNow] = useState(Date.now);
   // The WebView, read when a message is sent, and the link made once over it.
@@ -126,6 +137,18 @@ export function DocEditorView({ docId }: { readonly docId: string }) {
     others,
     share,
   } = useSyncExternalStore(link.subscribe, link.view);
+  const commentsView = useSyncExternalStore(link.comments.subscribe, link.comments.view);
+  // The people `@` offers in a comment; the list changes rarely.
+  const viewerId = docs.viewerId();
+  const people = useMemo(
+    () => sharePeopleOf(workspace.members, viewerId, now),
+    [workspace.members, viewerId, now],
+  );
+
+  // The comment an Inbox item or a notification asked for opens once, when the comments load.
+  useEffect(() => {
+    if (commentId !== undefined) link.comments.focusComment(commentId);
+  }, [link, commentId]);
 
   // The Share sheet closes once Share goes (offline, or the person may no longer edit),
   // and stays closed when it comes back.
@@ -192,6 +215,28 @@ export function DocEditorView({ docId }: { readonly docId: string }) {
           )}
         </View>
         <DocPresenceFaces others={others} />
+        {commentsView.enabled && !editing ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={commentsButtonLabel(commentsView.openCount)}
+            accessibilityHint="Shows the comments on this doc."
+            hitSlop={4}
+            onPress={link.comments.openSheet}
+            style={[styles.headerAction, styles.comments]}
+          >
+            <MessageSquare size={20} color={colors.onSurface} strokeWidth={iconStroke.strong} />
+            {commentsView.openCount === 0 ? null : (
+              <AppText
+                variant="footnote"
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.4}
+                style={styles.commentsCount}
+              >
+                {String(commentsView.openCount)}
+              </AppText>
+            )}
+          </Pressable>
+        ) : null}
         {canShare && !editing ? (
           <Pressable
             accessibilityRole="button"
@@ -244,17 +289,6 @@ export function DocEditorView({ docId }: { readonly docId: string }) {
           />
         </View>
       )}
-      {pendingComment === null ? null : (
-        // The text stays highlighted in the doc until the comment is written or cancelled.
-        <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm }}>
-          <Banner
-            tone="info"
-            message={`Commenting on “${shortQuote(pendingComment.text)}”`}
-            actionLabel="Cancel"
-            onAction={link.clearPendingComment}
-          />
-        </View>
-      )}
       <KeyboardAvoidingView behavior="padding" style={styles.fill}>
         <SelectionMenuView
           style={styles.fill}
@@ -300,6 +334,17 @@ export function DocEditorView({ docId }: { readonly docId: string }) {
           />
         ) : null}
       </KeyboardAvoidingView>
+      <NewCommentSheet
+        // The text stays highlighted in the doc until the comment is sent or cancelled.
+        draft={pendingComment}
+        comments={link.comments}
+        people={people}
+        offline={commentsView.offline}
+        onDone={link.clearPendingComment}
+      />
+      {pendingComment === null ? (
+        <DocCommentsSheet comments={link.comments} view={commentsView} people={people} />
+      ) : null}
       <DocShareSheet
         docId={docId}
         visible={sharing && canShare}
@@ -335,5 +380,8 @@ const styles = StyleSheet.create({
   pillText: { flexShrink: 1, fontSize: 13, lineHeight: 16, fontWeight: "500" },
   pillStrong: { flexShrink: 1, fontSize: 13, lineHeight: 16, fontWeight: "600" },
   headerAction: { flexShrink: 0, height: 44, justifyContent: "center", paddingHorizontal: 8 },
+  // Paper M2: the bubble, 4 points, then the open count.
+  comments: { flexDirection: "row", alignItems: "center", gap: 4, minWidth: 44 },
+  commentsCount: { fontSize: 14, lineHeight: 18, fontWeight: "600" },
   headerActionText: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
 });

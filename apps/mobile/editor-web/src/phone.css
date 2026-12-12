@@ -232,3 +232,36 @@ body {
   left: auto;
   border-radius: 4px 4px 0 4px;
 }
+
+/*
+ * Comments on the phone, from boards M2, M6 and M11 and M2 dark: an open
+ * comment's text keeps the body's ink on the warm highlight (the dim
+ * amber tint in dark) over a 2pt yellow underline, with 3pt corners, so a
+ * finger finds it. The selected comment, and the text a new comment is
+ * about, take a deeper amber (derived: the underline's yellow over the
+ * page) so they stand out from the others. A viewer sees none of it
+ * (M10): the editor draws nothing for them.
+ */
+.zeke-doc-page .zeke-doc-editor {
+  --doc-comment-underline: #e9b949;
+  --doc-comment-active: color-mix(in srgb, #e9b949 45%, var(--background));
+}
+
+.zeke-doc-page .zeke-doc-editor[data-comments] .ProseMirror .zeke-doc-comment--open {
+  color: inherit;
+  text-decoration: none;
+  border-radius: 3px;
+  background-color: var(--doc-comment-highlight);
+  box-shadow: inset 0 -2px 0 var(--doc-comment-underline);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.zeke-doc-page .zeke-doc-editor[data-comments] .ProseMirror .zeke-doc-comment--active,
+.zeke-doc-page .zeke-doc-editor[data-comments] .ProseMirror .zeke-doc-comment--draft {
+  border-radius: 3px;
+  background-color: var(--doc-comment-active);
+  box-shadow: inset 0 -2px 0 var(--doc-comment-underline);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}

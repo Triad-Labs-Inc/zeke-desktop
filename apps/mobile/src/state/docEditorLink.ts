@@ -9,6 +9,7 @@ import {
   type EditorConfig,
   type EditorTheme,
   type FormatCommand,
+  type NativeToEditorMessage,
   readEditorToNative,
   type ToolbarState,
 } from "../lib/docEditorBridge.ts";
@@ -35,6 +36,7 @@ import {
 } from "../lib/docScreenModel.ts";
 import { docShareEntryOf } from "../lib/docShareModel.ts";
 import type { Doc, DocDetails } from "../lib/wire.ts";
+import { createDocCommentsController, type DocCommentServices } from "./docCommentsController.ts";
 import type { DocServices, OpenDocOptions } from "./docServices.ts";
 import type { DocSync } from "./docSyncController.ts";
 
@@ -53,6 +55,11 @@ import type { DocSync } from "./docSyncController.ts";
  * here goes to the header's faces, and their cursors to the page, only
  * while the doc is live; both clear whenever it is not (Paper M20). The
  * page's own cursor goes to the sync, which sends it to the room.
+ *
+ * Comments (`docCommentsController.ts`, Paper M5, M6, M11): the link
+ * tells them what the person may do and whether the doc is online, and
+ * gives the page the open comments to draw; a tap on one comes back as
+ * `commentSelected`. A viewer (M10) gets none of it.
  */
 
 export const docProblemCopy = {
@@ -67,7 +74,7 @@ export type LinkedDocSync = Pick<
 >;
 
 /** What the link uses of the session's doc services. */
-export interface DocEditorLinkDocs {
+export interface DocEditorLinkDocs extends DocCommentServices {
   readonly openDoc: (request: OpenDocOptions) => Promise<LinkedDocSync | null>;
   readonly listedDoc: DocServices["listedDoc"];
   readonly viewerId: DocServices["viewerId"];
@@ -183,6 +190,36 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   let cursors: RemoteCursors = noCursors;
   /** Whether the page's own cursor went to the sync, and was not cleared since. */
   let sharingCursor = false;
+  /** The comments the page draws now, for a page that loads again. */
+  let drawnComments: Extract<NativeToEditorMessage, { readonly type: "comments" }> = {
+    type: "comments",
+    openIds: [],
+    activeId: null,
+  };
+  /** Whether the page was given the doc's copy since the screen opened. */
+  let snapshotSent = false;
+  /**
+   * A comment to scroll to, asked before the doc's first copy reached the
+   * page (the comments can load while the doc is still read from the
+   * phone): sent once, right after that copy and the comments to draw.
+   */
+  let pendingScroll: string | null = null;
+
+  const comments = createDocCommentsController({
+    docId,
+    services: docs,
+    onHighlights: (openIds, activeId) => {
+      drawnComments = { type: "comments", openIds: [...openIds], activeId };
+      outbox.send(drawnComments);
+    },
+    onScrollTo: (commentId) => {
+      if (snapshotSent) {
+        outbox.send({ type: "scrollToComment", commentId });
+      } else {
+        pendingScroll = commentId;
+      }
+    },
+  });
 
   /** Sends a button of the formatting bar to the page, while the person may edit. */
   const command = (next: FormatCommand) => {
@@ -276,6 +313,16 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       commentNotice = null;
       outbox.send({ type: "draftComment", range: null });
     }
+    // A viewer has no comment to scroll to.
+    if (!view.commentEnabled) pendingScroll = null;
+    // A viewer's comments, sheet and highlights go in the same change (M10).
+    // Only a live room's `view` role is authoritative; before Hello, `state.role`
+    // can still be a stale cached role from `loadCachedDocMeta`.
+    comments.setAccess({
+      canComment: view.commentEnabled,
+      viewsOnly: state?.role === "view" && state.status === "live",
+      offline: state?.status === "offline",
+    });
     for (const listener of listeners) {
       listener();
     }
@@ -294,6 +341,12 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     // The page draws a new doc with no draft highlight.
     pendingComment = null;
     changed();
+    snapshotSent = true;
+    if (pendingScroll !== null) {
+      const commentId = pendingScroll;
+      pendingScroll = null;
+      outbox.send({ type: "scrollToComment", commentId });
+    }
   };
 
   /** The doc's whole copy, after every edit queued before, for a page that loaded again. */
@@ -379,6 +432,9 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   return {
     view: (): DocEditorLinkView => view,
 
+    /** The doc's comments: what the header's button, the sheets and the page's highlights show. */
+    comments,
+
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => {
@@ -410,6 +466,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       });
       readDetails(leaving.signal);
       const stopDocsChanged = docs.onDocsChanged(() => readDetails(leaving.signal));
+      const stopComments = comments.start();
 
       let opened: LinkedDocSync | null = null;
       docs
@@ -469,7 +526,10 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       return () => {
         leaving.abort();
         stopDocsChanged();
+        stopComments();
         sync = null;
+        snapshotSent = false;
+        pendingScroll = null;
         sharingCursor = false;
         // Closing ends the doc's connection: the room drops this phone's cursor with it.
         void opened?.close();
@@ -521,6 +581,11 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
           changed();
           return;
         }
+        case "commentSelected":
+          // Never a viewer's: the controller opens only an open comment it knows.
+          if (!view.commentEnabled) return;
+          comments.selectFromDoc(message.commentId);
+          return;
         case "commentUnavailable":
           if (!view.commentEnabled) return;
           commentNotice = commentUnavailableCopy[message.reason];
@@ -562,6 +627,10 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       // The page that had the caret is gone: its cursor leaves, and the new page draws the others'.
       clearOwnCursor();
       if (cursors.size > 0) sendCursors();
+      // The new page draws the comments the last one did.
+      if (drawnComments.openIds.length > 0 || drawnComments.activeId !== null) {
+        outbox.send(drawnComments);
+      }
       needsCopy = true;
       editing = false;
       bodyFocused = false;

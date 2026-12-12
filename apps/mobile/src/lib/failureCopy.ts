@@ -300,3 +300,24 @@ export const docShareFailureSentence = (failure: ApiFailure): string =>
   failure.kind === "refused" && failure.tag === "InvalidWorkspaceRequest"
     ? "This doc cannot be shared with that person or channel."
     : docFailureSentence(failure);
+
+/**
+ * The sentence of a failed comment action (reading the comments,
+ * commenting, replying, resolving): a comment gone, or a role that no
+ * longer comments, said plainly.
+ */
+export const docCommentFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind !== "refused") {
+    return failureSentence(failure);
+  }
+  switch (failure.tag) {
+    case "DocCommentNotFound":
+      return "That comment isn't there any more.";
+    case "DocActionNotAllowed":
+      return "You can't comment on this doc any more.";
+    case "InvalidWorkspaceRequest":
+      return "Zeke couldn't send that comment. Check it and try again.";
+    default:
+      return docFailureSentence(failure);
+  }
+};

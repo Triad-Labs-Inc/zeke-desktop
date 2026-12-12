@@ -16,7 +16,11 @@
  * goes into the WebView: it only holds the doc's own bytes.
  */
 
-import { docCommentAnchorMaxBytes, docCommentQuoteMaxLength } from "@zeke/shared/docRules";
+import {
+  docCommentAnchorMaxBytes,
+  docCommentQuoteMaxLength,
+  docMaxCommentsPerDoc,
+} from "@zeke/shared/docRules";
 import {
   type DocRemoteCursor,
   docMaxCursorConnections,
@@ -137,6 +141,18 @@ export type NativeToEditorMessage =
   /** Highlights the text a comment is being written about, or nothing. */
   | { readonly type: "draftComment"; readonly range: DocRange | null }
   /**
+   * The comments to draw, replacing the last list: the open ones' ids
+   * (their text is marked in the doc), and the one selected, drawn on
+   * the warm highlight. Empty for a viewer, who sees none.
+   */
+  | {
+      readonly type: "comments";
+      readonly openIds: ReadonlyArray<string>;
+      readonly activeId: string | null;
+    }
+  /** Brings the text of an open comment into view. */
+  | { readonly type: "scrollToComment"; readonly commentId: string }
+  /**
    * Everyone else's caret or selection to draw now, replacing the last
    * list; empty while the doc is not live. Each has both positions.
    */
@@ -160,6 +176,8 @@ export type EditorToNativeMessage =
   | { readonly type: "toolbarState"; readonly state: ToolbarState }
   /** The selection Comment was asked for. */
   | { readonly type: "commentRequested"; readonly selection: CommentSelection }
+  /** The text of an open comment was tapped: the screen shows that comment. */
+  | { readonly type: "commentSelected"; readonly commentId: string }
   /** Comment was asked for with nothing to comment on. */
   | { readonly type: "commentUnavailable"; readonly reason: CommentRefusal }
   /** The link typed cannot be used; `message` says why. */
@@ -387,6 +405,23 @@ const readCommentSelection = (value: unknown): CommentSelection | undefined => {
     : undefined;
 };
 
+/** A comment's id: a UUID, as the server issues them (`DocCommentId`). */
+const commentIdShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const isCommentId = (value: unknown): value is string =>
+  typeof value === "string" && commentIdShape.test(value);
+
+/** The open comments' ids, all well formed and no more than a doc may have; else `undefined`. */
+const readCommentIds = (value: unknown): ReadonlyArray<string> | undefined => {
+  if (!Array.isArray(value) || value.length > docMaxCommentsPerDoc) return undefined;
+  const ids: Array<string> = [];
+  for (const each of value) {
+    if (!isCommentId(each)) return undefined;
+    ids.push(each);
+  }
+  return ids;
+};
+
 /** A position a cursor in a list has: never `null` (a cursor without one is not drawn). */
 const isCursorPosition = (value: unknown): value is string =>
   typeof value === "string" && isDocCursorPosition(value);
@@ -475,6 +510,17 @@ export const readNativeToEditor = (text: string): NativeToEditorMessage | undefi
       const cursors = readRemoteCursors(field?.("cursors"));
       return cursors === undefined ? undefined : { type: "cursors", cursors };
     }
+    case "comments": {
+      const openIds = readCommentIds(field?.("openIds"));
+      const activeId = field?.("activeId");
+      return openIds !== undefined && (activeId === null || isCommentId(activeId))
+        ? { type: "comments", openIds, activeId }
+        : undefined;
+    }
+    case "scrollToComment": {
+      const commentId = field?.("commentId");
+      return isCommentId(commentId) ? { type: "scrollToComment", commentId } : undefined;
+    }
     default:
       return undefined;
   }
@@ -516,6 +562,10 @@ export const readEditorToNative = (text: string): EditorToNativeMessage | undefi
       const selection = readCommentSelection(field("selection"));
       return selection === undefined ? undefined : { type: "commentRequested", selection };
     }
+    case "commentSelected": {
+      const commentId = field("commentId");
+      return isCommentId(commentId) ? { type: "commentSelected", commentId } : undefined;
+    }
     case "commentUnavailable": {
       const reason = field("reason");
       return reason === "empty" || reason === "code"
@@ -552,22 +602,33 @@ export const encodeMessage = (message: NativeToEditorMessage | EditorToNativeMes
  * Holds the screen's messages until the editor is `ready`, then sends
  * them in order; after that, sends each at once. A `snapshot` replaces
  * the whole doc, so one queued drops everything queued before it but the
- * others' cursors, which outlive the doc's copy; a `config` queued after
- * a snapshot goes into it; only the latest `cursors` waits. When the
+ * others' cursors and the comments to draw, which outlive the doc's copy
+ * (a comment's mark is in every copy of it); a `config` queued after a
+ * snapshot goes into it; only the latest `cursors` and `comments` wait.
+ * The latest `scrollToComment` waits too, past a snapshot, and goes last:
+ * the text it scrolls to is in the doc and drawn by then. When the
  * WebView loads again (its process ended), `reset` holds messages until
  * it is ready.
  */
 export const createEditorOutbox = (post: (text: string) => void) => {
   let ready = false;
   let queued: Array<NativeToEditorMessage> = [];
+  let scroll: Extract<NativeToEditorMessage, { readonly type: "scrollToComment" }> | null = null;
 
   const enqueue = (message: NativeToEditorMessage) => {
     switch (message.type) {
       case "snapshot":
-        queued = [message, ...queued.filter((each) => each.type === "cursors")];
+        queued = [
+          message,
+          ...queued.filter((each) => each.type === "cursors" || each.type === "comments"),
+        ];
         return;
       case "cursors":
-        queued = [...queued.filter((each) => each.type !== "cursors"), message];
+      case "comments":
+        queued = [...queued.filter((each) => each.type !== message.type), message];
+        return;
+      case "scrollToComment":
+        scroll = message;
         return;
       case "config": {
         const first = queued[0];
@@ -594,8 +655,9 @@ export const createEditorOutbox = (post: (text: string) => void) => {
     /** The editor said `ready`: everything queued goes, in order. */
     ready: () => {
       ready = true;
-      const flushing = queued;
+      const flushing = scroll === null ? queued : [...queued, scroll];
       queued = [];
+      scroll = null;
       for (const message of flushing) {
         post(encodeMessage(message));
       }
@@ -604,9 +666,11 @@ export const createEditorOutbox = (post: (text: string) => void) => {
     reset: () => {
       ready = false;
       queued = [];
+      scroll = null;
     },
-    /** What waits for `ready`, oldest first (for tests). */
-    pending: (): ReadonlyArray<NativeToEditorMessage> => queued,
+    /** What waits for `ready`, in the order it goes (for tests). */
+    pending: (): ReadonlyArray<NativeToEditorMessage> =>
+      scroll === null ? queued : [...queued, scroll],
   };
 };
 

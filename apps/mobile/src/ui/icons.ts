@@ -34,6 +34,7 @@ export { default as MessageCircle } from "lucide-react-native/icons/message-circ
 export { default as MessageSquare } from "lucide-react-native/icons/message-square";
 export { default as MessageSquareText } from "lucide-react-native/icons/message-square-text";
 export { default as Plus } from "lucide-react-native/icons/plus";
+export { default as RotateCcw } from "lucide-react-native/icons/rotate-ccw";
 export { default as Search } from "lucide-react-native/icons/search";
 export { default as Star } from "lucide-react-native/icons/star";
 export { default as Strikethrough } from "lucide-react-native/icons/strikethrough";
