@@ -88,6 +88,14 @@ export const joinCarriedDocs = (a: CarriedDocs, b: CarriedDocs): CarriedDocs => 
 const decodeDoc = unusableOnFailure(Schema.decodeUnknownSync(Doc));
 const decodeFolder = unusableOnFailure(Schema.decodeUnknownSync(DocFolder));
 const encodeDoc = Schema.encodeSync(Doc);
+
+/**
+ * A doc saved by an app from before its list carried the owner's name and
+ * who it is shared with: the list reads as never saved (the next answer
+ * from the server replaces it), not as an unusable file.
+ */
+const isOlderDocShape = (json: unknown) =>
+  typeof json === "object" && json !== null && !("sharedPeople" in json);
 const encodeFolder = Schema.encodeSync(DocFolder);
 
 const bytesOf = (value: SQLOutputValue | undefined): Uint8Array => {
@@ -304,8 +312,12 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
       if (statements.listSaved.get(workspaceId) === undefined) {
         return undefined;
       }
+      const saved = statements.listDocs.all(workspaceId).map((row) => jsonColumn(row["doc"]));
+      if (saved.some(isOlderDocShape)) {
+        return undefined;
+      }
       return {
-        docs: statements.listDocs.all(workspaceId).map((row) => decodeDoc(jsonColumn(row["doc"]))),
+        docs: saved.map(decodeDoc),
         folders: statements.listFolders
           .all(workspaceId)
           .map((row) => decodeFolder(jsonColumn(row["folder"]))),

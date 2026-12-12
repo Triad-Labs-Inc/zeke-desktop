@@ -254,6 +254,11 @@ describe("the doc routes", () => {
           const marySees = yield* detailsOf(team, team.mary, doc.id);
           assert.strictEqual(marySees.role, "comment");
           assert.deepStrictEqual(marySees.sharedChannelIds, [freight.id]);
+          assert.deepStrictEqual(marySees.sharedChannels, [
+            { channelId: freight.id, name: "kestrel-freight", role: "comment" },
+          ]);
+          // Mary has no entry of her own, so the doc names no person to her.
+          assert.deepStrictEqual(marySees.sharedPeople, []);
           // Ada is in the channel too; Grace's own entry is higher than it.
           assert.strictEqual((yield* detailsOf(team, team.ada, doc.id)).role, "comment");
           assert.strictEqual((yield* detailsOf(team, team.grace, doc.id)).role, "edit");

@@ -79,6 +79,27 @@ describe("docsTree", () => {
     expect(tree.newestShared?.id).toBe("s-two");
   });
 
+  it("puts a doc shared with people only right under Shared, never under a DM", () => {
+    const person = { userId: "u-priya", name: "Priya Raman", role: "edit" as const };
+    const tree = docsTree(
+      [
+        fakeDoc("person-and-channel", "Both", {
+          isShared: true,
+          sharedChannelIds: ["c-a"],
+          sharedChannels: [{ channelId: "c-a", name: "a", role: "view" }],
+          sharedPeople: [person],
+        }),
+        fakeDoc("person-only", "Person", { isShared: true, sharedPeople: [person] }),
+      ],
+      [],
+      [{ id: "c-a", name: "a", visibility: "public" }],
+    );
+    expect(tree.peopleDocs.map((doc) => doc.id)).toEqual(["person-only"]);
+    expect(
+      tree.channelGroups.map(({ channel, docs }) => [channel.id, docs.map((doc) => doc.id)]),
+    ).toEqual([["c-a", ["person-and-channel"]]]);
+  });
+
   it("shows five rows before N more", () => {
     const rows = [1, 2, 3, 4, 5, 6, 7];
     expect(shownRows(rows, false)).toEqual({ shown: [1, 2, 3, 4, 5], more: 2 });

@@ -112,10 +112,29 @@ export const CreateDocFolderRequest = Schema.Struct({ name: Schema.String });
 /** `PATCH` to {@link docFolderPath}. */
 export const RenameDocFolderRequest = Schema.Struct({ name: Schema.String });
 
+/** A channel on a doc's access list and the role its entry gives the channel. */
+export const DocSharedChannel = Schema.Struct({
+  channelId: Schema.String,
+  name: Schema.String,
+  role: DocRole,
+});
+
+export type DocSharedChannel = typeof DocSharedChannel.Type;
+
+/** A person on a doc's access list and the role their own entry gives them. */
+export const DocSharedPerson = Schema.Struct({
+  userId: Schema.String,
+  name: Schema.String,
+  role: DocRole,
+});
+
+export type DocSharedPerson = typeof DocSharedPerson.Type;
+
 const docFields = {
   id: Schema.String,
   title: Schema.String,
   ownerId: Schema.String,
+  ownerName: Schema.String,
   isOwner: Schema.Boolean,
   /** Whether the doc has any access list entry; Private when not. */
   isShared: Schema.Boolean,
@@ -125,6 +144,13 @@ const docFields = {
   folderId: Schema.NullOr(Schema.String),
   /** The channels on its access list the person may know of. */
   sharedChannelIds: Schema.Array(Schema.String),
+  /** The same channels, by name, with the role each channel's entry gives. */
+  sharedChannels: Schema.Array(DocSharedChannel),
+  /**
+   * The people on its access list the person's list may show: every one for
+   * its owner, else only the person's own entry.
+   */
+  sharedPeople: Schema.Array(DocSharedPerson),
   /** The stored document format; a client that meets a higher one than it knows opens it read-only. */
   formatVersion: Schema.Int,
   createdAt: Schema.DateTimeUtcFromString,
@@ -162,7 +188,6 @@ export type DocAccessEntry = typeof DocAccessEntry.Type;
  */
 export const DocDetails = Schema.TaggedStruct("DocDetails", {
   ...docFields,
-  ownerName: Schema.String,
   ownerImage: Schema.NullOr(Schema.String),
   entries: Schema.Array(DocAccessEntry),
 });

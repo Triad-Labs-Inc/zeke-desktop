@@ -11,11 +11,12 @@ export type WorkspaceDocs = NonNullable<DocsViewEncoded["workspace"]>;
 const noAnswer = "Zeke could not do that. Try again.";
 
 /**
- * How an action reports a failure. From a dialog, the dialog shows the
- * sentence it answers; otherwise the sidebar's `notice` does.
+ * How an action reports a failure. With `showsOwnError` (a dialog, the
+ * notes' Docs tab) the caller shows the sentence it answers; otherwise the
+ * sidebar's `notice` does.
  */
 export interface DocsActionOptions {
-  readonly inDialog?: boolean;
+  readonly showsOwnError?: boolean;
 }
 
 /** A failed action's sentence, or `null` once it is done. */
@@ -42,7 +43,10 @@ export interface DocsController {
   /** Opens a doc in Docs (closing the one open), or none. */
   readonly open: (docId: string | null) => void;
   /** A new Private doc, optionally in a folder, opened with its title focused. */
-  readonly createDoc: (folderId?: string | null) => Promise<boolean>;
+  readonly createDoc: (
+    folderId?: string | null,
+    options?: DocsActionOptions,
+  ) => Promise<ActionError>;
   /** Whether a `createDoc` is on its way: New doc waits for it. */
   readonly creating: boolean;
   readonly renameDoc: (
@@ -157,11 +161,11 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
 
   /**
    * Runs one call for the workspace on screen: its value, or the sentence
-   * that says why not (also the sidebar's notice, unless from a dialog).
+   * that says why not (also the sidebar's notice, unless `showsOwnError`).
    */
   const run = async <A>(
     call: (accountId: string, workspaceId: string) => Promise<DocsAnswer<A>>,
-    { inDialog = false }: DocsActionOptions = {},
+    { showsOwnError = false }: DocsActionOptions = {},
   ): Promise<Answer<A>> => {
     if (entry === undefined || key === null) {
       return { ok: false, error: noAnswer };
@@ -177,7 +181,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     } catch (cause) {
       console.error("A docs call failed", cause);
     }
-    if (!inDialog) {
+    if (!showsOwnError) {
       setNotice(key, error);
     }
     return { ok: false, error };
@@ -204,10 +208,12 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
         setState((previous) => ({ ...previous, openRequest: previous.openRequest + 1 }));
       }
     },
-    createDoc: async (folderId = null) => {
+    createDoc: async (folderId = null, options) => {
       setState((previous) => ({ ...previous, creating: previous.creating + 1 }));
-      const created = await run((accountId, workspaceId) =>
-        window.zeke.createDoc(accountId, workspaceId, folderId === null ? {} : { folderId }),
+      const created = await run(
+        (accountId, workspaceId) =>
+          window.zeke.createDoc(accountId, workspaceId, folderId === null ? {} : { folderId }),
+        options,
       );
       setState((previous) => {
         const creating = previous.creating - 1;
@@ -222,7 +228,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
           titleFocus: { docId, request: (previous.titleFocus?.request ?? 0) + 1 },
         };
       });
-      return created.ok;
+      return created.ok ? null : created.error;
     },
     creating: state.creating > 0,
     renameDoc: (docId, title, options) =>

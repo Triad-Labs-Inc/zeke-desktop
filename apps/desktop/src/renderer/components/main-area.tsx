@@ -6,13 +6,14 @@ import { markReadRequestOf } from "../lib/inboxItems.ts";
 import { type InboxController, inboxOf } from "../lib/useInbox.ts";
 import type { SlackController } from "../lib/useSlack.ts";
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
-import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
+import { type ChannelsController, channelsOf, selectedChannelOf } from "../lib/useChannels.ts";
 import { type MembersPageController, membersOf } from "../lib/useMembers.ts";
-import type { MessagesController } from "../lib/useMessages.ts";
+import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { useNotificationTarget } from "../lib/useNotificationTarget.ts";
 import { useReportShownPage } from "../lib/useUnread.ts";
+import { useConversationDocsTab } from "../lib/useConversationDocsTab.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelBrowsePage } from "./channel-browse.tsx";
 import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
@@ -110,8 +111,21 @@ export function MainArea({
         { channelId: shownChannel.channelId, parentMessageId: openThread.parentMessageId },
         pages.pickedThread,
       ));
+  const tabbedChannel = showsWorkspace
+    ? selectedChannelOf(channelsOf(channels, selected))
+    : undefined;
+  const docsTab = useConversationDocsTab(
+    showsWorkspace ? selected : undefined,
+    tabbedChannel,
+    docs.workspace,
+    selected === undefined || tabbedChannel === undefined
+      ? undefined
+      : messagesOf(messages, selected, tabbedChannel)?.reveal,
+  );
+  // The Docs tab is not the messages: the channel is not marked read under it.
+  const messagesShown = docsTab.tab === "messages";
   useReportShownPage(
-    showsWorkspace && pages.page === "channel" && !coveredBySettings
+    showsWorkspace && pages.page === "channel" && !coveredBySettings && messagesShown
       ? "channel"
       : threadShown
         ? "thread"
@@ -147,7 +161,17 @@ export function MainArea({
           onOpenNotificationSettings={openNotificationSettings}
           notices={notices}
           view={view}
-          canFind={view.kind === "channel" && !coveredBySettings}
+          canFind={view.kind === "channel" && !coveredBySettings && messagesShown}
+          docsTab={view.kind === "channel" ? docsTab : undefined}
+          creatingDoc={docs.creating}
+          onNewDoc={async () => {
+            // The notes' Docs tab says why not: Notes has no Docs sidebar for the notice.
+            const error = await docs.createDoc(null, { showsOwnError: true });
+            if (error === null) {
+              pages.go("docs");
+            }
+            return error;
+          }}
         />
       </OpenDocContext>
     );

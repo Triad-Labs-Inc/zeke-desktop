@@ -73,6 +73,8 @@ export {
   DocNotFound,
   docPath,
   DocRole,
+  DocSharedChannel,
+  DocSharedPerson,
   DocShareTarget,
   docSharePath,
   docUnsharePath,

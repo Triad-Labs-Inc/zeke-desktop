@@ -71,11 +71,14 @@ const doc = (id: string, title: string): Doc => ({
   id,
   title,
   ownerId: ada,
+  ownerName: "Ada",
   isOwner: true,
   isShared: false,
   role: "edit",
   folderId: null,
   sharedChannelIds: [],
+  sharedChannels: [],
+  sharedPeople: [],
   formatVersion: 1,
   createdAt: at,
   updatedAt: at,
@@ -181,6 +184,32 @@ describe("the doc tables", () => {
     database.docs.saveDocList(engine, { docs: [doc(notesId, "Notes")], folders: [] }, 3);
     assert.deepStrictEqual(database.docs.docList(engine)?.docs, [doc(notesId, "Notes")]);
     database.close();
+  });
+
+  it("read a list saved before docs carried who they are shared with as never saved", () => {
+    const { filePath, database } = openFresh();
+    database.replaceWorkspaces([workspace(engine, "Engine")]);
+    database.docs.saveDocList(engine, { docs: [doc(notesId, "Notes")], folders: [] }, 1);
+    database.close();
+    const raw = new DatabaseSync(filePath);
+    const saved = raw.prepare("SELECT doc FROM doc_list_docs").get()?.["doc"];
+    const parsed: unknown = JSON.parse(String(saved));
+    if (typeof parsed !== "object" || parsed === null) {
+      throw new Error("A saved doc is a JSON object.");
+    }
+    const newer = new Set(["ownerName", "sharedChannels", "sharedPeople"]);
+    const older = Object.fromEntries(Object.entries(parsed).filter(([key]) => !newer.has(key)));
+    raw.prepare("UPDATE doc_list_docs SET doc = ?").run(JSON.stringify(older));
+    raw.close();
+
+    const after = openCacheDatabase(filePath);
+    assert.isUndefined(after.docs.docList(engine));
+    // The file is still in use: nothing else of it was dropped.
+    assert.deepStrictEqual(
+      after.workspaces().map((each) => each.id),
+      [engine],
+    );
+    after.close();
   });
 
   it("number unsent edits in the order written, and take out only those acknowledged", () => {
