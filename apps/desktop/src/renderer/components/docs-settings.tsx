@@ -35,9 +35,14 @@ import { Switch } from "./ui/switch.tsx";
  *
  * The list is read while the section is on screen: again when the
  * workspace's switch changes (another admin), when the docs list's public
- * links change, and when the window gets focus. A change whose answer a
- * newer read or change overtook reads it again once it is done, so a link
- * turned off never stays listed.
+ * links change, when the window gets focus, and every 15 seconds while the
+ * window is shown and no change is out (another member's new link). A
+ * change whose answer a newer read or change overtook reads it again once
+ * it is done, so a link turned off never stays listed. A read that fails
+ * after one worked keeps the last list and says so.
+ *
+ * The switch waits for the first read: off may turn off links it has not
+ * seen. If that read failed, off still asks, without a count.
  *
  * Someone who may not change them (a role changed while the section is
  * open) is told so, with no switch and no list.
@@ -75,6 +80,8 @@ export function DocsSettings({
 }
 
 type PublicLinks = WorkspacePublicDocLinksEncoded;
+
+const refreshEveryMs = 15_000;
 
 function PublicLinksSettings({
   accountId,
@@ -133,6 +140,20 @@ function PublicLinksSettings({
   useEffect(() => {
     window.addEventListener("focus", load);
     return () => window.removeEventListener("focus", load);
+  }, [load]);
+
+  // Read by the refresh timer, so it skips a read while a change is out.
+  const changing = useRef(false);
+  useEffect(() => {
+    changing.current = switching || revoking.size > 0;
+  }, [switching, revoking]);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "hidden" && !changing.current) {
+        load();
+      }
+    }, refreshEveryMs);
+    return () => window.clearInterval(timer);
   }, [load]);
 
   useEffect(() => {
@@ -197,8 +218,12 @@ function PublicLinksSettings({
   const enabled = links?.enabled ?? workspaceEnabled;
   const listed = links?.links ?? [];
 
+  // Off before the first read answered could turn off links no one saw.
+  const firstReadPending = links === null && loadError === null;
+
   const onSwitch = (next: boolean) => {
-    if (!next && listed.length > 0) {
+    // A failed first read leaves the count unknown: ask anyway.
+    if (!next && (links === null || listed.length > 0)) {
       setConfirmingOff(true);
       return;
     }
@@ -221,7 +246,7 @@ function PublicLinksSettings({
               aria-labelledby={switchTitleId}
               aria-describedby={switchDescriptionId}
               checked={enabled}
-              disabled={switching}
+              disabled={switching || firstReadPending}
               onCheckedChange={onSwitch}
             />
           </SettingsRow>
@@ -239,7 +264,11 @@ function PublicLinksSettings({
         {links === null ? (
           loadError === null ? (
             <p className="py-3.5 text-[13px]/[18px] text-muted-foreground">Loading…</p>
-          ) : null
+          ) : (
+            <div className="py-3.5">
+              <Notice text={loadError} />
+            </div>
+          )
         ) : listed.length === 0 ? (
           <p className="py-3.5 text-[13px]/[18px] text-muted-foreground">
             {enabled
@@ -276,10 +305,10 @@ function PublicLinksSettings({
           </ul>
         )}
       </section>
-      <Notice text={actionError ?? (links === null ? loadError : null)} />
+      <Notice text={actionError ?? (links === null ? null : loadError)} />
       <TurnOffAllDialog
         open={confirmingOff}
-        count={listed.length}
+        count={links === null ? null : listed.length}
         onOpenChange={setConfirmingOff}
         onConfirm={() => setEnabled(false)}
       />
@@ -295,7 +324,8 @@ function TurnOffAllDialog({
   onConfirm,
 }: {
   open: boolean;
-  count: number;
+  /** `null` when the list could not be read. */
+  count: number | null;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
 }) {

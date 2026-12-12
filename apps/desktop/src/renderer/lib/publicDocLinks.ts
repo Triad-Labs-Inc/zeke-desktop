@@ -25,6 +25,9 @@ export const turnedOnWords = (name: string, enabledAt: string, now: Date = new D
 export const publicLinkCountWords = (count: number) =>
   `${count === 1 ? "1 doc" : `${count} docs`} can be read by anyone with the link`;
 
-/** What turning the workspace's public links off does to `count` links on, as its confirmation says it. */
-export const turnOffAllWords = (count: number) =>
-  `This turns off ${count === 1 ? "1 active public link" : `${count} active public links`} right away. Anyone with those addresses will see a 404 page, and turning public links back on later will not bring those addresses back.`;
+/**
+ * What turning the workspace's public links off does to `count` links on,
+ * as its confirmation says it; `null` when the list could not be read.
+ */
+export const turnOffAllWords = (count: number | null) =>
+  `This turns off ${count === null ? "any active public links" : count === 1 ? "1 active public link" : `${count} active public links`} right away. Anyone with those addresses will see a 404 page, and turning public links back on later will not bring those addresses back.`;

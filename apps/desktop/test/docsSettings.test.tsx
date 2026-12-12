@@ -3,9 +3,13 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import { userEvent } from "@testing-library/user-event";
 import type { WorkspaceRole } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { WorkspacePublicDocLinksEncoded } from "../src/docsIpc.ts";
+import type { DocsAnswer, WorkspacePublicDocLinksEncoded } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
-import { publicLinkCountWords, turnedOnWords } from "../src/renderer/lib/publicDocLinks.ts";
+import {
+  publicLinkCountWords,
+  turnedOnWords,
+  turnOffAllWords,
+} from "../src/renderer/lib/publicDocLinks.ts";
 import { sectionAfterSwitch } from "../src/renderer/lib/settingsSections.ts";
 import { engineDocs, engineId, oneAccount, workspacesAs } from "./docsFixtures.tsx";
 import { fakeDoc, fakePublicLink } from "./fakeDocs.ts";
@@ -56,6 +60,9 @@ const openDocsSettings = async (zeke: ReturnType<typeof stubZeke>) => {
   act(() => zeke.pushOpenSettings("docs"));
   return screen.findByRole("main", { name: "Docs" });
 };
+
+const isDisabled = (element: HTMLElement) =>
+  element.hasAttribute("disabled") || element.getAttribute("aria-disabled") === "true";
 
 const callsNamed = (zeke: ReturnType<typeof stubZeke>, name: string) =>
   zeke.docCalls.filter((call) => call.name === name).map((call) => call.args);
@@ -232,6 +239,79 @@ describe("Settings › Docs", () => {
     );
   });
 
+  it("waits for the first read before the switch can change, then asks before turning links off", async () => {
+    const zeke = renderAs("admin");
+    const firstRead = Promise.withResolvers<DocsAnswer<WorkspacePublicDocLinksEncoded>>();
+    vi.spyOn(window.zeke, "listWorkspacePublicDocLinks").mockImplementationOnce(
+      () => firstRead.promise,
+    );
+    const user = userEvent.setup();
+    const page = await openDocsSettings(zeke);
+    const toggle = within(page).getByRole("switch", { name: "Allow public links" });
+    expect(isDisabled(toggle)).toBe(true);
+    await user.click(toggle);
+    expect(callsNamed(zeke, "setWorkspacePublicDocLinks")).toEqual([]);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+
+    await act(async () => firstRead.resolve({ status: "done", value: linksOf([board, pricing]) }));
+    await within(page).findByRole("list", { name: "Public links" });
+    expect(isDisabled(toggle)).toBe(false);
+    await user.click(toggle);
+    const dialog = await screen.findByRole("alertdialog", { name: "Turn off public links?" });
+    expect(dialog.textContent).toContain("This turns off 2 active public links right away.");
+    expect(callsNamed(zeke, "setWorkspacePublicDocLinks")).toEqual([]);
+  });
+
+  it("still asks before turning links off when the first read failed, without a count", async () => {
+    const zeke = renderAs("admin");
+    zeke.failPublicDocLinks("Zeke could not load the public links.");
+    const user = userEvent.setup();
+    const page = await openDocsSettings(zeke);
+    await within(page).findByRole("alert");
+    await user.click(within(page).getByRole("switch", { name: "Allow public links" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Turn off public links?" });
+    expect(dialog.textContent).toContain(
+      "This turns off any active public links right away. Anyone with those addresses will see a 404 page, and turning public links back on later will not bring those addresses back.",
+    );
+    expect(callsNamed(zeke, "setWorkspacePublicDocLinks")).toEqual([]);
+  });
+
+  it("keeps the last list and says so when a later read fails", async () => {
+    const zeke = renderAs("owner");
+    const page = await openDocsSettings(zeke);
+    const list = await within(page).findByRole("list", { name: "Public links" });
+    zeke.failPublicDocLinks("Zeke could not load the public links.");
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect((await within(page).findByRole("alert")).textContent).toBe(
+      "Zeke could not load the public links.",
+    );
+    expect(within(page).getAllByRole("alert")).toHaveLength(1);
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("reads the list again every 15 seconds, showing a link another member turned on", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const zeke = renderAs("owner", linksOf([pricing]));
+      const page = await openDocsSettings(zeke);
+      const list = await within(page).findByRole("list", { name: "Public links" });
+      zeke.setPublicDocLinks(linksOf([board, pricing]));
+      await act(async () => {
+        vi.advanceTimersByTime(14_999);
+      });
+      expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(await within(list).findByText("January board update")).toBeTruthy();
+      expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reads the list again when the docs list's public links change", async () => {
     const zeke = renderAs("owner", linksOf([]));
     const page = await openDocsSettings(zeke);
@@ -270,5 +350,6 @@ describe("Settings › Docs' words", () => {
     );
     expect(publicLinkCountWords(1)).toBe("1 doc can be read by anyone with the link");
     expect(publicLinkCountWords(3)).toBe("3 docs can be read by anyone with the link");
+    expect(turnOffAllWords(null)).toMatch(/^This turns off any active public links right away\./);
   });
 });
