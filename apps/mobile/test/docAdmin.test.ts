@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ApiResult } from "../src/lib/apiClient.ts";
+import type { LiveNotice } from "../src/lib/liveNotices.ts";
+import type { LiveStatus } from "../src/lib/liveRoom.ts";
 import { canManageDocLinks, turnedOnWords, turnOffAllWords } from "../src/lib/docAdminModel.ts";
 import type {
   Workspace,
@@ -59,6 +61,8 @@ type Answer = ReturnType<typeof deferred<ApiResult<WorkspacePublicDocLinks>>>;
 const setup = (initialRole: WorkspaceRole | null = "admin") => {
   let role = initialRole;
   let participant: WorkspaceParticipant | null = null;
+  /** The last participant attached, kept after it was let go. */
+  let attached: WorkspaceParticipant | null = null;
   const reads: Array<{ readonly workspaceId: string; readonly answer: Answer }> = [];
   const switches: Array<{ readonly enabled: boolean; readonly answer: Answer }> = [];
   const revokes: Array<{ readonly docId: string; readonly answer: Answer }> = [];
@@ -86,6 +90,7 @@ const setup = (initialRole: WorkspaceRole | null = "admin") => {
     workspace: {
       attach: (next) => {
         participant = next;
+        attached = next;
         return () => {
           participant = null;
         };
@@ -109,6 +114,10 @@ const setup = (initialRole: WorkspaceRole | null = "admin") => {
     saved,
     ended,
     bind: (binding: WorkspaceBinding | null) => participant?.bind(binding),
+    hear: (notice: LiveNotice) => participant?.heard(notice),
+    live: (status: LiveStatus) => participant?.liveStatus(status),
+    /** The participant the controller attached, even once the screen let it go. */
+    attached: () => attached,
     setRole: (next: WorkspaceRole) => {
       role = next;
       controller.roleChanged(next);
@@ -376,5 +385,139 @@ describe("Workspace settings › Docs", () => {
     context.reads[0]?.answer.resolve({ ok: true, value: linksOf(true, board) });
     await settle();
     expect(context.snapshot().links).toBeNull();
+  });
+});
+
+describe("Workspace settings › Docs while another admin changes them", () => {
+  it("reads again, keeping the list, when another admin turns public links off", async () => {
+    const context = await loaded();
+    context.hear({ _tag: "MembersChanged" });
+    expect(context.reads).toHaveLength(2);
+    // The list stays shown while the read is out.
+    expect(context.snapshot()).toMatchObject({
+      status: "ready",
+      links: linksOf(true, board, pricing),
+    });
+
+    context.reads[1]?.answer.resolve({ ok: true, value: linksOf(false) });
+    await settle();
+    expect(context.snapshot()).toMatchObject({ status: "ready", links: linksOf(false) });
+    expect(shownLinksEnabled(context.snapshot(), context.entry())).toBe(false);
+    expect(context.saved.map((workspace) => workspace.publicDocLinksEnabled)).toEqual([false]);
+    expect(context.entry()?.publicDocLinksEnabled).toBe(false);
+  });
+
+  it("reads again when another admin turns one link off", async () => {
+    const context = await loaded();
+    context.hear({ _tag: "DocsChanged" });
+    expect(context.reads).toHaveLength(2);
+    context.reads[1]?.answer.resolve({ ok: true, value: linksOf(true, pricing) });
+    await settle();
+    expect(context.snapshot().links).toEqual(linksOf(true, pricing));
+  });
+
+  it("reads nothing again for notices that do not change these", async () => {
+    const context = await loaded();
+    context.hear({ _tag: "ChannelsChanged" });
+    context.hear({ _tag: "InboxChanged" });
+    expect(context.reads).toHaveLength(1);
+  });
+
+  it("reads again when the room connects again, not when it first connects", async () => {
+    const context = setup();
+    context.bind(acme);
+    context.live("connected");
+    expect(context.reads).toHaveLength(1);
+    context.reads[0]?.answer.resolve({ ok: true, value: linksOf(true, board) });
+    await settle();
+
+    context.live("reconnecting");
+    expect(context.reads).toHaveLength(1);
+    context.live("connected");
+    expect(context.reads).toHaveLength(2);
+    expect(context.snapshot()).toMatchObject({ status: "ready", links: linksOf(true, board) });
+    context.reads[1]?.answer.resolve({ ok: true, value: linksOf(false) });
+    await settle();
+    expect(shownLinksEnabled(context.snapshot(), context.entry())).toBe(false);
+    expect(context.snapshot().links).toEqual(linksOf(false));
+    expect(context.entry()?.publicDocLinksEnabled).toBe(false);
+  });
+
+  it("reads nothing once the screen left, whatever the room says", async () => {
+    const context = setup();
+    context.bind(acme);
+    context.live("connected");
+    context.reads[0]?.answer.resolve({ ok: true, value: linksOf(true, board) });
+    await settle();
+    const participant = context.attached();
+    context.controller.stop();
+    participant?.heard({ _tag: "MembersChanged" });
+    participant?.heard({ _tag: "DocsChanged" });
+    participant?.liveStatus("reconnecting");
+    participant?.liveStatus("connected");
+    expect(context.reads).toHaveLength(1);
+  });
+
+  it("reads nothing for someone who may not see these", () => {
+    const context = setup("member");
+    context.bind(acme);
+    context.hear({ _tag: "MembersChanged" });
+    context.live("reconnecting");
+    context.live("connected");
+    expect(context.reads).toHaveLength(0);
+  });
+
+  it("waits for the switch's change, then shows what the server has after another admin's", async () => {
+    const context = await loaded();
+    void context.controller.setEnabled(false);
+    // Another admin turned links back on after this change reached the server.
+    context.hear({ _tag: "MembersChanged" });
+    expect(context.reads).toHaveLength(1);
+    expect(shownLinksEnabled(context.snapshot(), context.entry())).toBe(false);
+
+    context.switches[0]?.answer.resolve({ ok: true, value: linksOf(false) });
+    await settle();
+    expect(context.reads).toHaveLength(2);
+    context.reads[1]?.answer.resolve({ ok: true, value: linksOf(true) });
+    await settle();
+    expect(context.snapshot()).toMatchObject({ pendingEnabled: null, links: linksOf(true) });
+    expect(shownLinksEnabled(context.snapshot(), context.entry())).toBe(true);
+    expect(context.saved.map((workspace) => workspace.publicDocLinksEnabled)).toEqual([
+      false,
+      true,
+    ]);
+  });
+
+  it("waits for a link's change, then shows another admin's switch off", async () => {
+    const context = await loaded();
+    void context.controller.revoke(board.docId);
+    context.hear({ _tag: "MembersChanged" });
+    context.live("reconnecting");
+    context.live("connected");
+    expect(context.reads).toHaveLength(1);
+
+    // The revoke's answer left the server before the switch went off.
+    context.revokes[0]?.answer.resolve({ ok: true, value: linksOf(true, pricing) });
+    await settle();
+    expect(context.snapshot()).toMatchObject({ revoking: [], links: linksOf(true, pricing) });
+    expect(context.reads).toHaveLength(2);
+    context.reads[1]?.answer.resolve({ ok: true, value: linksOf(false) });
+    await settle();
+    expect(context.snapshot().links).toEqual(linksOf(false));
+    expect(shownLinksEnabled(context.snapshot(), context.entry())).toBe(false);
+    expect(context.entry()?.publicDocLinksEnabled).toBe(false);
+  });
+
+  it("drops an older notice's read when a change overtakes it, and reads after the change", async () => {
+    const context = await loaded();
+    context.hear({ _tag: "DocsChanged" });
+    void context.controller.revoke(board.docId);
+    context.revokes[0]?.answer.resolve({ ok: true, value: linksOf(true, pricing) });
+    await settle();
+    // The notice's read started before the revoke: its answer is older.
+    context.reads[1]?.answer.resolve({ ok: true, value: linksOf(true, board, pricing) });
+    await settle();
+    expect(context.snapshot().links).toEqual(linksOf(true, pricing));
+    expect(context.reads).toHaveLength(2);
   });
 });

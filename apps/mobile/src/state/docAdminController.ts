@@ -1,6 +1,8 @@
 import type { ApiClient, ApiResult } from "../lib/apiClient.ts";
 import { canManageDocLinks } from "../lib/docAdminModel.ts";
 import { publicLinksFailureSentence } from "../lib/failureCopy.ts";
+import type { LiveNotice } from "../lib/liveNotices.ts";
+import type { LiveStatus } from "../lib/liveRoom.ts";
 import type { Workspace, WorkspacePublicDocLinks, WorkspaceRole } from "../lib/wire.ts";
 import {
   busyProblem,
@@ -24,7 +26,11 @@ import {
  * it for anyone else. Never a doc's text or a link's address.
  *
  * - The list is read when the screen opens, again when it comes back
- *   into view, and on Try again.
+ *   into view, and on Try again. While the screen is open it is also read
+ *   again, keeping what shows, when the room says another admin may have
+ *   changed it (`MembersChanged` for the switch, `DocsChanged` for a link)
+ *   and when the room connects again. A notice heard while a change is out
+ *   waits for it, then reads again.
  * - Every read and every change is numbered: only the latest one's answer
  *   shows. A change whose answer a newer read or change overtook reads the
  *   list again, so a link turned off never stays listed.
@@ -106,6 +112,10 @@ export const createDocAdminController = (services: DocAdminServices) => {
   /** Counts every read and every change: only the latest one's answer shows. */
   let latest = 0;
   let detach: (() => void) | null = null;
+  /** Whether the workspace's room was connected when last heard of. */
+  let connected = false;
+  /** A notice or reconnect came while a change was out: read again once none is. */
+  let missedNotice = false;
   const listeners = new Set<() => void>();
 
   const update = (change: Partial<DocAdminSnapshot>) => {
@@ -132,14 +142,22 @@ export const createDocAdminController = (services: DocAdminServices) => {
     }
   };
 
-  const load = async () => {
+  /** Whether a change of the switch or of a link is out. */
+  const writing = () => snapshot.pendingEnabled !== null || snapshot.revoking.length > 0;
+
+  /** Reads the list; `quiet` keeps the status (and the list) showing until it answers. */
+  const load = async (quiet = false) => {
     const bound = binding;
     if (bound === null || !mayManage()) {
       return;
     }
+    // Any read from now on is newer than every notice heard so far.
+    missedNotice = false;
     const started = generation;
     const turn = ++latest;
-    update({ status: "loading" });
+    if (!quiet) {
+      update({ status: "loading" });
+    }
     const result = await api
       .listWorkspacePublicDocLinks(bound.token, bound.workspaceId)
       .catch((): ApiResult<WorkspacePublicDocLinks> => ({
@@ -156,6 +174,43 @@ export const createDocAdminController = (services: DocAdminServices) => {
     }
     keepWorkspace(bound, result.value.enabled);
     update({ status: "ready", links: result.value, problem: null });
+  };
+
+  /**
+   * Another admin may have changed the switch or a link: reads again
+   * quietly, or once no change is out, so a change's answer never hides it.
+   */
+  const readAgain = () => {
+    if (binding === null || !snapshot.allowed) {
+      return;
+    }
+    if (writing()) {
+      missedNotice = true;
+      return;
+    }
+    void load(true);
+  };
+
+  /** A change settled: reads again if it must, or if a notice came while changes were out. */
+  const changeSettled = (mustRead: boolean) => {
+    if (mustRead || (missedNotice && !writing())) {
+      void load(true);
+    }
+  };
+
+  const heard = (notice: LiveNotice) => {
+    if (notice["_tag"] === "MembersChanged" || notice["_tag"] === "DocsChanged") {
+      readAgain();
+    }
+  };
+
+  const liveStatus = (status: LiveStatus) => {
+    const reconnected = status === "connected" && !connected;
+    connected = status === "connected";
+    // Only once a read answered: the first read is already out.
+    if (reconnected && (snapshot.status === "ready" || snapshot.status === "error")) {
+      readAgain();
+    }
   };
 
   /**
@@ -189,15 +244,16 @@ export const createDocAdminController = (services: DocAdminServices) => {
       const problem = publicLinksFailureSentence(result.error);
       update({ ...end(), actionProblem: problem });
       // The list may be out of date (a link already off): read it again.
-      void load();
+      changeSettled(true);
       return { ok: false, problem };
     }
     if (turn === latest) {
       keepWorkspace(bound, result.value.enabled);
       update({ ...end(), status: "ready", links: result.value, problem: null });
+      changeSettled(false);
     } else {
       update(end());
-      void load();
+      changeSettled(true);
     }
     return { ok: true, value: undefined };
   };
@@ -229,11 +285,7 @@ export const createDocAdminController = (services: DocAdminServices) => {
 
     start: () => {
       if (detach === null) {
-        detach = services.workspace.attach({
-          bind,
-          heard: () => undefined,
-          liveStatus: () => undefined,
-        });
+        detach = services.workspace.attach({ bind, heard, liveStatus });
       }
     },
 
@@ -241,12 +293,14 @@ export const createDocAdminController = (services: DocAdminServices) => {
       detach?.();
       detach = null;
       binding = null;
+      connected = false;
+      missedNotice = false;
       generation += 1;
       snapshot = initialSnapshot;
     },
 
     /** Reads the list again: the screen came back into view, or Try again. */
-    reload: load,
+    reload: () => load(),
 
     /**
      * The person's role arrived or changed (`null` while unknown): an owner
@@ -263,6 +317,7 @@ export const createDocAdminController = (services: DocAdminServices) => {
       if (!allowed) {
         // Answers still out are dropped with what was shown.
         generation += 1;
+        missedNotice = false;
         update({ ...initialSnapshot });
         return;
       }
