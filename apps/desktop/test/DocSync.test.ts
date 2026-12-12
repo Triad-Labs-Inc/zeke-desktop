@@ -435,17 +435,53 @@ describe("DocSync", () => {
       yield* run(setup, (events) =>
         Effect.gen(function* () {
           yield* listInCache(setup, [setup.notes]);
+          const docSync = yield* DocSync;
+          // A quit holds for a save while a doc is open or a step that may write one is under way (`quitAfterSaving.ts`).
+          assert.isFalse(yield* docSync.needsSaveAtQuit);
           const opened = yield* openAsAda(setup, setup.notes);
+          assert.isTrue(yield* docSync.needsSaveAtQuit);
           const window = makeWindow(events);
           window.catchUp();
-          const docSync = yield* DocSync;
           // Fire and forget, as the preload's `send` does, then close at once.
           yield* docSync.applyLocalUpdate(opened.sessionId, window.type("Last words"));
           yield* docSync.closeDoc(opened.sessionId);
+          assert.isFalse(yield* docSync.needsSaveAtQuit);
           const kept = yield* cachedDoc(setup, setup.notes);
           assert.strictEqual(kept.unsent.length, 1);
           assert.strictEqual(textOf(kept.snapshot ?? new Uint8Array(0)), "Last words");
         }),
+      );
+    }),
+  );
+
+  it.effect("holds a quit while a close still writes the doc it no longer names", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      // What a quit would see as the close reports the doc closed: by then
+      // the close has let go of `current`, but its step is still under way.
+      let probe: Effect.Effect<boolean> | undefined;
+      const seenDuringClose: Array<boolean> = [];
+      yield* run(
+        setup,
+        () =>
+          Effect.gen(function* () {
+            const docSync = yield* DocSync;
+            const opened = yield* openAsAda(setup, setup.notes);
+            probe = docSync.needsSaveAtQuit;
+            yield* docSync.closeDoc(opened.sessionId);
+            probe = undefined;
+            assert.isNotEmpty(seenDuringClose);
+            assert.isTrue(seenDuringClose.every(Boolean));
+            assert.isFalse(yield* docSync.needsSaveAtQuit);
+          }),
+        {
+          onEvent: (event) =>
+            probe === undefined || event.kind !== "state"
+              ? Effect.void
+              : Effect.map(probe, (needed) => {
+                  seenDuringClose.push(needed);
+                }),
+        },
       );
     }),
   );

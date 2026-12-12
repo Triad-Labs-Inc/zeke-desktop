@@ -16,9 +16,10 @@ const quitEvent = () => {
   return event;
 };
 
-const setup = (save: () => Promise<void>) => {
+const setup = (save: () => Promise<void>, needsSave: () => boolean = () => true) => {
   const quits: Array<number> = [];
   const onBeforeQuit = makeQuitAfterSaving({
+    needsSave,
     save,
     quit: () => quits.push(quits.length),
     withinMillis: 3000,
@@ -27,6 +28,34 @@ const setup = (save: () => Promise<void>) => {
 };
 
 describe("makeQuitAfterSaving", () => {
+  it("never holds a quit with nothing to save", async () => {
+    let saves = 0;
+    const { onBeforeQuit, quits } = setup(
+      async () => {
+        saves += 1;
+      },
+      () => false,
+    );
+    const event = quitEvent();
+    onBeforeQuit(event);
+    assert.isFalse(event.prevented);
+    await vi.advanceTimersByTimeAsync(3000);
+    assert.strictEqual(saves, 0);
+    assert.lengthOf(quits, 0);
+  });
+
+  it("asks for the quit again on a later task, never in a microtask", async () => {
+    const { onBeforeQuit, quits } = setup(() => Promise.resolve());
+    onBeforeQuit(quitEvent());
+    // The save and the race settle within a few microtasks; 20 is well past them.
+    for (let tick = 0; tick < 20; tick += 1) {
+      await Promise.resolve();
+    }
+    assert.lengthOf(quits, 0);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.lengthOf(quits, 1);
+  });
+
   it("puts off the first quit until saved, then lets the next one pass", async () => {
     const saving = Promise.withResolvers<void>();
     let saves = 0;
@@ -61,6 +90,7 @@ describe("makeQuitAfterSaving", () => {
     await vi.advanceTimersByTimeAsync(2999);
     assert.lengthOf(quits, 0);
     await vi.advanceTimersByTimeAsync(1);
+    await vi.runOnlyPendingTimersAsync();
     assert.lengthOf(quits, 1);
   });
 

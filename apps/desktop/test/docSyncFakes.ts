@@ -77,12 +77,16 @@ export type Services = DocSync | Workspaces | Accounts | Cache;
 /**
  * Runs `use` once Ada is signed in and her workspaces are listed,
  * collecting every doc event. `yieldOnSnapshot`: the window takes a
- * moment over each snapshot, so other work runs in between.
+ * moment over each snapshot, so other work runs in between. `onEvent`
+ * runs as each event arrives, inside the step that sent it.
  */
 export const run = <A, E>(
   setup: Setup,
   use: (events: Array<DocSessionEvent>) => Effect.Effect<A, E, Services>,
-  options: { readonly yieldOnSnapshot?: boolean } = {},
+  options: {
+    readonly yieldOnSnapshot?: boolean;
+    readonly onEvent?: (event: DocSessionEvent) => Effect.Effect<void>;
+  } = {},
 ) => {
   const events: Array<DocSessionEvent> = [];
   const listener = Layer.succeed(
@@ -90,6 +94,7 @@ export const run = <A, E>(
     DocSyncListener.of({
       event: (event) =>
         Effect.sync(() => events.push(event)).pipe(
+          Effect.andThen(options.onEvent?.(event) ?? Effect.void),
           Effect.andThen(
             options.yieldOnSnapshot === true && event.kind === "snapshot"
               ? Effect.yieldNow
