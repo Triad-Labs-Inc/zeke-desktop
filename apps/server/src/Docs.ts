@@ -21,13 +21,17 @@ import {
   type DocShareTarget,
   type DocSharingChanged,
   type DocSummary,
+  type DocVersionDetailRow,
+  type DocVersionSummaryRow,
   deleteDoc,
   deleteDocFolder,
   findDocAccess,
   getDoc,
+  getDocVersion,
   listDocIdsForWorkspaceMember,
   listDocIdsSharedWithChannel,
   listDocComments,
+  listDocVersions,
   listDocs,
   makeDocPrivate,
   moveDocToFolder,
@@ -50,6 +54,7 @@ import {
   DocFolderNotFound,
   DocNotFound,
   type DocRole,
+  DocVersionNotFound,
   InvalidWorkspaceRequest,
   type WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
@@ -118,6 +123,11 @@ const invalidCommentQuote = new InvalidWorkspaceRequest({
 /** The one answer for a comment that is not on this doc. */
 export const docCommentNotFound = new DocCommentNotFound({
   message: "This comment does not exist.",
+});
+
+/** The one answer for a version that is not on this doc. */
+export const docVersionNotFound = new DocVersionNotFound({
+  message: "This version does not exist.",
 });
 
 /** The doc check's refusal, whenever an operation reads it again. */
@@ -335,6 +345,23 @@ export class Docs extends Context.Service<
       DocCommentWritten,
       DocCommentNotFound | DocActionNotAllowed | DocNotFound | Unavailable
     >;
+
+    /** The doc's kept versions, newest first, without their state; editors only. */
+    readonly listVersions: (
+      access: DocAccess,
+    ) => Effect.Effect<
+      ReadonlyArray<DocVersionSummaryRow>,
+      DocActionNotAllowed | WorkspacesUnavailable
+    >;
+
+    /** One kept version with its state; editors only. */
+    readonly getVersion: (
+      access: DocAccess,
+      rawVersionId: string,
+    ) => Effect.Effect<
+      DocVersionDetailRow,
+      DocVersionNotFound | DocActionNotAllowed | WorkspacesUnavailable
+    >;
   }
 >()("@zeke/server/Docs") {
   /**
@@ -365,6 +392,8 @@ export class Docs extends Context.Service<
     createComment: () => Effect.fail(workspacesUnavailable),
     replyToComment: () => Effect.fail(workspacesUnavailable),
     setCommentResolved: () => Effect.fail(workspacesUnavailable),
+    listVersions: () => Effect.fail(workspacesUnavailable),
+    getVersion: () => Effect.fail(workspacesUnavailable),
   });
 
   /** For a server with a database. */
@@ -523,6 +552,20 @@ export class Docs extends Context.Service<
             ...noDocAccess,
             ...roleNotAllowed,
             ...commentNotFound,
+          }),
+        ),
+
+      listVersions: (access) =>
+        run(listDocVersions(access)).pipe(
+          Effect.catchTags({ ...databaseFailures, ...roleNotAllowed }),
+        ),
+
+      getVersion: (access, rawVersionId) =>
+        run(getDocVersion(access, rawVersionId)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            ...roleNotAllowed,
+            DocVersionNotFound: () => Effect.fail(docVersionNotFound),
           }),
         ),
     });

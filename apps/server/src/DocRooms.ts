@@ -10,7 +10,7 @@ import {
   docConnectionHeader,
   encodeDocConnectRequest,
 } from "./docs/docRoomProtocol.ts";
-import type { DocCommentMarkRequest, DocRoomSnapshot } from "./docs/docRoomCore.ts";
+import type { DocCommentMarkRequest, DocRoomSnapshot, DocSeedRequest } from "./docs/docRoomCore.ts";
 import { liveUnavailable } from "./Rooms.ts";
 
 /** How long a doc's room may take to accept a WebSocket. */
@@ -21,6 +21,9 @@ const checkTimeout = Duration.seconds(2);
 
 /** How long the projection may wait for a room's editing copy. */
 const snapshotTimeout = Duration.seconds(10);
+
+/** How long seeding a new doc's room may take: it stores up to `docMaxEncodedBytes`. */
+const seedTimeout = Duration.seconds(10);
 
 /** How long one notice to a room may take before it is given up. */
 const tellTimeout = Duration.seconds(2);
@@ -54,6 +57,7 @@ export interface DocRoomTransport {
   ) => Effect.Effect<void, unknown>;
   readonly docDeleted: (docId: string) => Effect.Effect<void, unknown>;
   readonly addCommentMark: (input: DocCommentMarkRequest) => Effect.Effect<boolean, unknown>;
+  readonly seedSnapshot: (input: DocSeedRequest) => Effect.Effect<boolean, unknown>;
   readonly readSnapshot: (docId: string) => Effect.Effect<DocRoomSnapshot | null, unknown>;
   /** Runs `effect` after the current request without delaying its answer (a Worker's `waitUntil`). */
   readonly inBackground: (effect: Effect.Effect<void>) => Effect.Effect<void>;
@@ -154,6 +158,15 @@ export class DocRooms extends Context.Service<
     readonly addCommentMark: (input: DocCommentMarkRequest) => Effect.Effect<boolean>;
 
     /**
+     * Gives a brand-new doc's empty room its first state, for "Open as a
+     * new doc" from a kept version. Answers whether the room took it: it
+     * refuses any room that already holds state, so it never overwrites a
+     * live doc. Fails with `WorkspacesUnavailable` when the room cannot be
+     * reached (ten seconds).
+     */
+    readonly seedSnapshot: (input: DocSeedRequest) => Effect.Effect<boolean, WorkspacesUnavailable>;
+
+    /**
      * Tells the room its doc was deleted; never fails. A room it could not
      * reach (two seconds) is handed to the `retryDocDeleted` that
      * `DocRooms.make` was given, which leaves a `delete` job on the
@@ -194,6 +207,7 @@ export class DocRooms extends Context.Service<
     accessChanged: () => Effect.void,
     docDeleted: () => Effect.void,
     addCommentMark: () => Effect.succeed(false),
+    seedSnapshot: () => Effect.fail(liveUnavailable),
     wipeDeletedDoc: () => Effect.fail(liveUnavailable),
     readSnapshot: () => Effect.fail(liveUnavailable),
     inBackground: () => Effect.void,
@@ -254,6 +268,9 @@ export class DocRooms extends Context.Service<
             Effect.logWarning("Marking a doc comment failed.").pipe(Effect.as(false)),
           ),
         ),
+
+      seedSnapshot: (input) =>
+        reach(transport.seedSnapshot(input), seedTimeout, "Seeding a new doc's room failed."),
 
       wipeDeletedDoc: (docId) =>
         reach(transport.docDeleted(docId), tellTimeout, "Wiping a deleted doc's room failed."),

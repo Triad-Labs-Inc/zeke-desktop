@@ -4,7 +4,12 @@ import { Clock, Effect, Option } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { connectDocProjectionWriter } from "./docProjectionQueue.ts";
-import { type DocCommentMarkRequest, type DocSocket, makeDocRoomCore } from "./docRoomCore.ts";
+import {
+  type DocCommentMarkRequest,
+  type DocSeedRequest,
+  type DocSocket,
+  makeDocRoomCore,
+} from "./docRoomCore.ts";
 import type { DocRoleNow, DocRolesRead } from "@zeke/db";
 import {
   type DocRoomAttachment,
@@ -29,8 +34,8 @@ import { type DocSql, makeDocRoomStorage } from "./docRoomStorage.ts";
  * sleeps without one.
  *
  * Only the Worker reaches it: the upgrade it forwards with the checked
- * `DocRoomConnectRequest`, the `check`, `accessChanged`, `addCommentMark`
- * and `docDeleted` RPC methods, and the projection consumer's read-only `readSnapshot`.
+ * `DocRoomConnectRequest`, the `check`, `accessChanged`, `addCommentMark`,
+ * `seedSnapshot` and `docDeleted` RPC methods, and the projection consumer's read-only `readSnapshot`.
  * After edits it sends a job to the doc projection queue
  * (`docProjectionQueue.ts`), whose producer binding it declares here, on
  * a Worker with a database only. It never logs a doc's content or an id.
@@ -213,6 +218,14 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
         /** Marks the text of a comment the Worker just stored; whether it did. */
         addCommentMark: (input: DocCommentMarkRequest) =>
           withSockets((now) => core.addCommentMark(input, now)),
+
+        /**
+         * Gives a brand-new doc's empty room its first state (a copy of a
+         * kept version); refuses any room that already holds state. Its
+         * projection job goes out as after an edit.
+         */
+        seedSnapshot: (input: DocSeedRequest) =>
+          withSockets((now) => core.seedSnapshot(input, now)),
 
         /**
          * The doc was deleted: closes everyone, then deletes the alarm and

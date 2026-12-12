@@ -27,7 +27,8 @@ import { DocShareButton, useDocDetails } from "./doc-share-menu.tsx";
  * part that truncates), a quiet sync word only while it matters,
  * "You can view" (or "You can comment") for who may not edit, for its
  * owner who has it and Share (`doc-share-menu.tsx`), and the doc's ⋯
- * (Rename, Move to folder, Delete, as the person may).
+ * (Rename, Move to folder, Delete, as the person may, and Version
+ * history for who may edit it).
  */
 export function DocPageBar({
   entry,
@@ -36,6 +37,7 @@ export function DocPageBar({
   store,
   shareSources,
   onRename,
+  onHistory,
   comments,
 }: {
   entry: AccountWorkspace;
@@ -47,6 +49,8 @@ export function DocPageBar({
   shareSources: DocShareSources;
   /** Rename: puts the caret in the title. */
   onRename: () => void;
+  /** Opens the doc's History beside it; `null` offers none (who may not edit). */
+  onHistory: (() => void) | null;
   /** The Comments button, for someone who may comment; `null` shows none (a viewer). */
   comments: {
     readonly open: boolean;
@@ -119,7 +123,7 @@ export function DocPageBar({
           </>
         ) : null}
         {comments === null || !canComment ? null : <CommentsButton {...comments} />}
-        {doc !== undefined && hasDocActions(doc, role, titleEditable) ? (
+        {doc !== undefined && (hasDocActions(doc, role, titleEditable) || onHistory !== null) ? (
           <RowMenu label="Doc options" className="size-7 text-muted-foreground [&_svg]:size-4">
             {(then) => (
               <DocMenuItems
@@ -130,6 +134,7 @@ export function DocPageBar({
                 then={then}
                 ask={setDialog}
                 onRename={titleEditable ? onRename : null}
+                onHistory={onHistory}
               />
             )}
           </RowMenu>

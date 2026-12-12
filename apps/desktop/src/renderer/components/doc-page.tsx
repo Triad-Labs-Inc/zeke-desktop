@@ -18,12 +18,14 @@ import { type CommentFilter, openCommentIdsOf } from "../lib/docComments.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
 import { type DocCommentsController, useDocComments } from "../lib/useDocComments.ts";
+import { useDocVersions } from "../lib/useDocVersions.ts";
 import type { CommentFocus, DocsController } from "../lib/useDocs.ts";
 import { type DocSessionStore, useDocSession, useDocSessionValue } from "../lib/useDocSession.ts";
 import { useNow } from "../lib/useNow.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { DocBanners, DocGone } from "./doc-banners.tsx";
 import { DocCommentsPanel } from "./doc-comments-panel.tsx";
+import { DocHistoryPanel, DocVersionPreviewView } from "./doc-history-panel.tsx";
 import { DocPageBar } from "./doc-page-bar.tsx";
 import type { DocShareSources } from "../lib/docShare.ts";
 import { Button } from "./ui/button.tsx";
@@ -44,6 +46,13 @@ import { Button } from "./ui/button.tsx";
  * (`DocCommentsPanel`). A viewer gets nothing of them: no comments are
  * read, nothing in the bar, no marks in the text; a role that drops to
  * view while the doc is open closes them at once.
+ *
+ * Someone who may edit the doc gets its History from the ⋯ menu
+ * (`DocHistoryPanel`); a role that drops below edit closes it, and any
+ * version shown, at once. A version picked there shows read-only in place of
+ * the doc, from a `Y.Doc` of its own; the open doc's session and editor
+ * stay as they are underneath, hidden. At most one panel shows beside
+ * the doc: opening one closes the other.
  */
 export function DocPage(props: {
   entry: AccountWorkspace;
@@ -152,6 +161,41 @@ function OpenDocPage({
     docs.clearCommentFocus,
   );
 
+  const canSeeHistory = useDocSessionValue(
+    store,
+    (snapshot) => docCapabilitiesOf(snapshot.state, listedRole).canSeeHistory,
+  );
+  const history = useHistorySide(side.open, side.close, canSeeHistory);
+  const historyOpen = history.open && gone === null && canSeeHistory;
+  const versions = useDocVersions({
+    accountId: entry.accountId,
+    workspaceId: entry.workspace.id,
+    docId,
+    open: historyOpen,
+  });
+  const preview = historyOpen ? versions.preview : null;
+  // The doc this page shows, or `null` once it is gone: a copy that
+  // answers after the person left the doc does not pull them to it.
+  const shownDocId = useRef<string | null>(docId);
+  useEffect(() => {
+    shownDocId.current = docId;
+    return () => {
+      shownDocId.current = null;
+    };
+  }, [docId]);
+  const openAsNewDoc = async (versionId: string) => {
+    const answer = await versions.openAsNewDoc(versionId);
+    if (!answer.ok) {
+      return answer.error;
+    }
+    if (shownDocId.current !== docId) {
+      return null;
+    }
+    history.close();
+    docs.open(answer.doc.id);
+    return null;
+  };
+
   const title = doc?.title ?? "";
   return (
     <main aria-label={docTitleOf(title)} className="flex min-w-0 flex-1 bg-background">
@@ -166,11 +210,20 @@ function OpenDocPage({
             titleRef.current?.focus();
             titleRef.current?.select();
           }}
+          onHistory={canSeeHistory ? history.show : null}
           comments={
             canComment ? { open: side.open, count: side.openIds.size, onToggle: side.toggle } : null
           }
         />
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        {preview === null ? null : (
+          <DocVersionPreviewView
+            preview={preview}
+            onBack={() => versions.select(null)}
+            onOpenAsNewDoc={openAsNewDoc}
+            onOpenLink={openLink}
+          />
+        )}
+        <div hidden={preview !== null} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           {notices === null ? null : <div className="px-6 pt-2">{notices}</div>}
           {gone !== null ? (
             <DocGone status={gone} />
@@ -229,11 +282,41 @@ function OpenDocPage({
           onClose={side.close}
         />
       ) : null}
+      {historyOpen ? (
+        <DocHistoryPanel versions={versions} currentTitle={title} onClose={history.close} />
+      ) : null}
     </main>
   );
 }
 
 const noCommentIds: ReadonlySet<string> = new Set();
+
+/**
+ * Whether the History shows beside the doc. Showing it closes the
+ * comments; the comments opening (their button, a comment picked in the
+ * doc) closes it, in the render they open, and so does the person's role
+ * dropping below edit (`canSeeHistory`), so it stays closed if the role
+ * comes back.
+ */
+function useHistorySide(commentsOpen: boolean, closeComments: () => void, canSeeHistory: boolean) {
+  const [open, setOpen] = useState(false);
+  const [commentsWereOpen, setCommentsWereOpen] = useState(commentsOpen);
+  if (commentsWereOpen !== commentsOpen) {
+    setCommentsWereOpen(commentsOpen);
+    if (commentsOpen && open) {
+      setOpen(false);
+    }
+  }
+  if (!canSeeHistory && open) {
+    setOpen(false);
+  }
+  const show = useCallback(() => {
+    closeComments();
+    setOpen(true);
+  }, [closeComments]);
+  const close = useCallback(() => setOpen(false), []);
+  return { open, show, close };
+}
 
 /**
  * Shows the comment `focus` asks for (an Inbox doc comment) once the

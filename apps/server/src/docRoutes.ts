@@ -3,7 +3,6 @@ import type {
   DocFolder as DocFolderRow,
   DocSharedEvent,
   DocShareTarget,
-  DocSummary,
   WorkspaceMember,
 } from "@zeke/db";
 import {
@@ -30,6 +29,8 @@ import { Channels } from "./Channels.ts";
 import { Conversations } from "./Conversations.ts";
 import { DocRooms } from "./DocRooms.ts";
 import { routeDocComments } from "./docCommentRoutes.ts";
+import { routeDocVersions } from "./docVersionRoutes.ts";
+import { summaryFields, toDoc } from "./docWire.ts";
 import { Docs } from "./Docs.ts";
 import {
   answerFailures,
@@ -59,6 +60,7 @@ import { tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts";
  *   the person ({@link postCardFor}).
  * - `POST docs/<docId>/make-private`: every entry removed at once.
  * - `docs/<docId>/comments…`: the doc's comments (`docCommentRoutes.ts`).
+ * - `docs/<docId>/versions…`: the doc's kept versions (`docVersionRoutes.ts`).
  * - `POST doc-folders`, `PATCH` and `DELETE doc-folders/<folderId>`.
  * - `GET docs/<docId>/live` with `Upgrade: websocket`: the doc's live
  *   connection; the answer is its room's 101. `POST docs/<docId>/live/check`
@@ -113,26 +115,6 @@ const invalidUnshareRequest = new InvalidWorkspaceRequest({
 const invalidFolderRequest = new InvalidWorkspaceRequest({
   message: 'Send JSON like { "name": "…" }.',
 });
-
-const summaryFields = (doc: DocSummary) => ({
-  id: doc.id,
-  title: doc.title,
-  ownerId: doc.ownerId,
-  ownerName: doc.ownerName,
-  isOwner: doc.isOwner,
-  isShared: doc.isShared,
-  role: doc.role,
-  folderId: doc.folderId,
-  sharedChannelIds: doc.sharedChannelIds,
-  sharedChannels: doc.sharedChannels.map((channel) => ({ ...channel })),
-  sharedPeople: doc.sharedPeople.map((person) => ({ ...person })),
-  formatVersion: doc.formatVersion,
-  createdAt: DateTime.fromDateUnsafe(doc.createdAt),
-  updatedAt: DateTime.fromDateUnsafe(doc.updatedAt),
-  editedAt: DateTime.fromDateUnsafe(doc.editedAt),
-});
-
-const toDoc = (doc: DocSummary): Doc => ({ _tag: "Doc", ...summaryFields(doc) });
 
 const toDocDetails = (doc: DocDetailsRow): DocDetails => ({
   _tag: "DocDetails",
@@ -409,6 +391,9 @@ export const routeDocs = (method: string, workspaceId: string, segments: Readonl
   }
   if (collection === "docs" && item !== undefined && action === "comments") {
     return routeDocComments(method, workspaceId, item, rest);
+  }
+  if (collection === "docs" && item !== undefined && action === "versions") {
+    return routeDocVersions(method, workspaceId, item, rest);
   }
   if (rest.length > 0) {
     return undefined;

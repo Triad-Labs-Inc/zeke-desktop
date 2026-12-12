@@ -74,6 +74,7 @@ export const refusalStatuses = {
   DocFolderNotFound: 404,
   DocActionNotAllowed: 403,
   DocCommentNotFound: 404,
+  DocVersionNotFound: 404,
 } as const;
 
 /** The tag of a refusal the server answers with (see {@link refusalStatuses}). */

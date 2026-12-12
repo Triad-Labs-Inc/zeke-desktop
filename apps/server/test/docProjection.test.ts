@@ -1,5 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
-import { findDocAccess, findWorkspaceMember, listDocBlocks, listDocChanges } from "@zeke/db";
+import {
+  findDocAccess,
+  findWorkspaceMember,
+  getDocVersion,
+  listDocBlocks,
+  listDocChanges,
+  listDocVersions,
+} from "@zeke/db";
+import { docVersionMinIntervalMs } from "@zeke/shared/docRules";
 import { docYjsFragmentName } from "@zeke/doc-format";
 import { encodeDocSyncFrame } from "@zeke/shared/docSyncProtocol";
 import { Effect, Predicate } from "effect";
@@ -95,6 +103,12 @@ const makeEditedDoc = (team: Team) =>
     );
     const blocks = onDatabase(team.database, Effect.flatMap(accessOf, listDocBlocks));
     const changes = onDatabase(team.database, Effect.flatMap(accessOf, listDocChanges));
+    const versions = onDatabase(team.database, Effect.flatMap(accessOf, listDocVersions));
+    const versionBytes = (versionId: string) =>
+      onDatabase(
+        team.database,
+        Effect.flatMap(accessOf, (access) => getDocVersion(access, versionId)),
+      ).pipe(Effect.map((version) => version.snapshot));
 
     const job: DocProjectionJob = { kind: "project", workspaceId: team.workspaceId, docId: doc.id };
     const projectionWith = (
@@ -117,6 +131,8 @@ const makeEditedDoc = (team: Team) =>
       edit,
       blocks,
       changes,
+      versions,
+      versionBytes,
       job,
       projection,
       projectionWith,
@@ -163,6 +179,107 @@ describe("projecting a doc from its room", () => {
           // Nothing new: no change row.
           assert.strictEqual(yield* room.projection.handle(room.job), "ack");
           assert.strictEqual((yield* room.changes).length, 2);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "keeps a new version at most once per interval, and the latest state within it",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const room = yield* makeEditedDoc(team);
+          room.edit(() => room.fragment.insert(0, [element("paragraph", "p1", "One")]));
+          assert.strictEqual(yield* room.projection.handle(room.job), "ack");
+          const [first] = yield* room.versions;
+          if (first === undefined) {
+            throw new Error("the first projection kept no version");
+          }
+          assert.strictEqual(first.versionNumber, 1);
+          assert.strictEqual(first.title, "Plan");
+          assert.deepStrictEqual(
+            yield* room.versionBytes(first.id),
+            room.core.readSnapshot()?.update,
+          );
+
+          // Sooner than the interval: version 1 is replaced, under a new id, with the end state.
+          room.edit(() => room.fragment.insert(1, [element("paragraph", "p2", "Two")]), start + 2);
+          assert.strictEqual(yield* room.projection.handle(room.job), "ack");
+          assert.strictEqual((yield* room.changes).length, 2);
+          const [replaced, ...others] = yield* room.versions;
+          if (replaced === undefined) {
+            throw new Error("version 1 was not replaced");
+          }
+          assert.deepStrictEqual(others, []);
+          assert.strictEqual(replaced.versionNumber, 1);
+          assert.notStrictEqual(replaced.id, first.id);
+          assert.deepStrictEqual(
+            yield* room.versionBytes(replaced.id),
+            room.core.readSnapshot()?.update,
+          );
+
+          room.edit(
+            () => room.fragment.insert(2, [element("paragraph", "p3", "Three")]),
+            start + 2 + docVersionMinIntervalMs,
+          );
+          assert.strictEqual(yield* room.projection.handle(room.job), "ack");
+          assert.deepStrictEqual(
+            (yield* room.versions).map((version) => version.versionNumber),
+            [2, 1],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "keeps a version for a formatting-only edit, with no change row",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const room = yield* makeEditedDoc(team);
+          const paragraph = element("paragraph", "p1", "Launch plan");
+          room.edit(() => room.fragment.insert(0, [paragraph]));
+          assert.strictEqual(yield* room.projection.handle(room.job), "ack");
+          const blocksBefore = yield* room.blocks;
+
+          // "plan" made bold: every block reads as before.
+          room.edit(
+            () => {
+              const text = paragraph.get(0);
+              if (!(text instanceof Y.XmlText)) {
+                throw new Error("the paragraph lost its text");
+              }
+              text.format(7, 4, { bold: true });
+            },
+            start + 2 + docVersionMinIntervalMs,
+          );
+          assert.strictEqual(yield* room.projection.handle(room.job), "ack");
+
+          assert.deepStrictEqual(yield* room.blocks, blocksBefore);
+          assert.strictEqual((yield* room.changes).length, 1);
+          const [newest] = yield* room.versions;
+          assert.deepStrictEqual(
+            (yield* room.versions).map((version) => version.versionNumber),
+            [2, 1],
+          );
+          const bytes = yield* room.versionBytes(newest?.id ?? "");
+          assert.deepStrictEqual(bytes, room.core.readSnapshot()?.update);
+          const check = new Y.Doc();
+          Y.applyUpdate(check, bytes);
+          const kept = check.getXmlFragment(docYjsFragmentName).get(0);
+          const keptText = kept instanceof Y.XmlElement ? kept.get(0) : undefined;
+          if (!(keptText instanceof Y.XmlText)) {
+            throw new Error("the kept version lost its text");
+          }
+          // `toDelta` is typed `any`.
+          const delta: unknown = keptText.toDelta();
+          assert.deepStrictEqual(delta, [
+            { insert: "Launch " },
+            { insert: "plan", attributes: { bold: true } },
+          ]);
+          check.destroy();
         }),
       ),
     timeout,

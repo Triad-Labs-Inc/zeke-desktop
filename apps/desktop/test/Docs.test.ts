@@ -325,6 +325,127 @@ describe("Docs", () => {
     }),
   );
 
+  it.effect("lists, reads and copies a doc's versions for an editor, never touching the doc", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const pricing = setup.routes.addDoc(setup.engine, grace, "Pricing");
+      pricing.access.set(ada.id, "edit");
+      const older = new Y.Doc();
+      older.getText("t").insert(0, "First draft");
+      const snapshot = Buffer.from(Y.encodeStateAsUpdate(older)).toString("base64");
+      const version = (n: number) => ({
+        id: `50000000-0000-4000-8000-00000000000${n}`,
+        docId: pricing.id,
+        versionNumber: n,
+        title: `Pricing v${n}`,
+        formatVersion: 1,
+        createdAt: `2026-12-0${n}T10:00:00.000Z`,
+        snapshot,
+      });
+      setup.routes.versions.push(version(2), version(1));
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const docs = yield* Docs;
+          const listed = yield* docs.listVersions(ada.id, setup.engine, pricing.id);
+          if (listed.status !== "done") throw new Error(listed.message);
+          assert.deepStrictEqual(
+            listed.value.versions.map((each) => each.versionNumber),
+            [2, 1],
+          );
+
+          const read = yield* docs.getVersion(ada.id, setup.engine, pricing.id, version(1).id);
+          if (read.status !== "done") throw new Error(read.message);
+          assert.strictEqual(read.value.snapshot, snapshot);
+          assert.deepStrictEqual(
+            yield* docs.getVersion(
+              ada.id,
+              setup.engine,
+              pricing.id,
+              "50000000-0000-4000-8000-000000000999",
+            ),
+            { status: "error", message: docNotices.versionGone },
+          );
+
+          const copied = yield* docs.copyVersion(ada.id, setup.engine, pricing.id, version(1).id);
+          if (copied.status !== "done") throw new Error(copied.message);
+          assert.strictEqual(copied.value.title, "Pricing v1 (copy)");
+          assert.isTrue(copied.value.isOwner);
+          // The new Private doc joins the list at once; the original stays as it was.
+          assert.include(titles(yield* docs.view), "Pricing v1 (copy)");
+          assert.strictEqual(pricing.title, "Pricing");
+          assert.strictEqual(setup.routes.copiedFrom.get(copied.value.id), version(1).id);
+
+          const handlers = yield* makeDocsIpcHandlers;
+          const encodedList = yield* handlers[IpcChannel.listDocVersions]({
+            accountId: ada.id,
+            workspaceId: setup.engine,
+            docId: pricing.id,
+          });
+          assert.strictEqual(
+            encodedList.status === "done" && typeof encodedList.value.versions[0]?.createdAt,
+            "string",
+          );
+          const encodedCopy = yield* handlers[IpcChannel.copyDocVersion]({
+            accountId: ada.id,
+            workspaceId: setup.engine,
+            docId: pricing.id,
+            versionId: version(2).id,
+          });
+          assert.strictEqual(
+            encodedCopy.status === "done" && encodedCopy.value.title,
+            "Pricing v2 (copy)",
+          );
+          const requests = setup.world.server.requests.length;
+          for (const bad of [
+            { accountId: ada.id, workspaceId: setup.engine, docId: pricing.id, versionId: "v1" },
+            {
+              accountId: ada.id,
+              workspaceId: setup.engine,
+              docId: "nope",
+              versionId: version(1).id,
+            },
+          ]) {
+            assert.deepStrictEqual(yield* handlers[IpcChannel.getDocVersion](bad), {
+              status: "error",
+              message: notValidSentence,
+            });
+            assert.deepStrictEqual(yield* handlers[IpcChannel.copyDocVersion](bad), {
+              status: "error",
+              message: notValidSentence,
+            });
+          }
+          assert.strictEqual(setup.world.server.requests.length, requests);
+          // A commenter or a viewer is refused each version call.
+          for (const role of ["comment", "view"] as const) {
+            pricing.access.set(ada.id, role);
+            const notAllowed = { status: "error", message: docNotices.notAllowed } as const;
+            assert.deepStrictEqual(
+              yield* docs.listVersions(ada.id, setup.engine, pricing.id),
+              notAllowed,
+            );
+            assert.deepStrictEqual(
+              yield* docs.getVersion(ada.id, setup.engine, pricing.id, version(1).id),
+              notAllowed,
+            );
+            assert.deepStrictEqual(
+              yield* docs.copyVersion(ada.id, setup.engine, pricing.id, version(1).id),
+              notAllowed,
+            );
+          }
+          // Nothing here ever wrote to the doc the versions came from.
+          assert.isFalse(
+            setup.world.server.requests.some(
+              (request) =>
+                request.method !== "GET" &&
+                request.path.includes(pricing.id) &&
+                !request.path.endsWith("/copy"),
+            ),
+          );
+        }),
+      );
+    }),
+  );
+
   it.effect("passes DocCommentsChanged on to the window, naming the doc", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

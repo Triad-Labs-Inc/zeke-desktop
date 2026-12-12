@@ -8,6 +8,8 @@ import type {
   DocRole,
   DocShareTarget,
   DocsViewEncoded,
+  DocVersionDetail,
+  DocVersionList,
 } from "@zeke/shared";
 import type { DocPresencePerson, DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
 
@@ -49,6 +51,9 @@ export const DocsIpcChannel = {
   createDocComment: "docs:create-comment",
   replyToDocComment: "docs:reply-to-comment",
   setDocCommentResolved: "docs:resolve-comment",
+  listDocVersions: "docs:versions",
+  getDocVersion: "docs:version",
+  copyDocVersion: "docs:copy-version",
   /** Window to main, without an answer (`ipcMain.on`): one Yjs update the person made. */
   sendDocUpdate: "docs:send-update",
   /** Window to main, without an answer (`ipcMain.on`): the person's cursor, for the others. */
@@ -85,6 +90,9 @@ export const docsChannels = [
   DocsIpcChannel.createDocComment,
   DocsIpcChannel.replyToDocComment,
   DocsIpcChannel.setDocCommentResolved,
+  DocsIpcChannel.listDocVersions,
+  DocsIpcChannel.getDocVersion,
+  DocsIpcChannel.copyDocVersion,
 ] as const;
 
 export type DocsChannel = (typeof docsChannels)[number];
@@ -95,6 +103,8 @@ export type DocDetailsEncoded = typeof DocDetails.Encoded;
 export type DocCommentEncoded = typeof DocComment.Encoded;
 export type DocCommentListEncoded = typeof DocCommentList.Encoded;
 export type DocCommentReplyEncoded = typeof DocCommentReply.Encoded;
+export type DocVersionListEncoded = typeof DocVersionList.Encoded;
+export type DocVersionDetailEncoded = typeof DocVersionDetail.Encoded;
 
 /** A new comment, as the window sends it: the room marks `anchor`'s text. */
 export interface NewDocCommentInput {
@@ -354,6 +364,32 @@ export interface DocsZekeApi {
     commentId: string,
     resolved: boolean,
   ): Promise<DocsAnswer<DocCommentEncoded>>;
+  /**
+   * The doc's older versions, newest first, without their Yjs state. For
+   * anyone who may open the doc.
+   */
+  listDocVersions(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+  ): Promise<DocsAnswer<DocVersionListEncoded>>;
+  /** One older version with its Yjs state (a whole update, base64), to show read-only. */
+  getDocVersion(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    versionId: string,
+  ): Promise<DocsAnswer<DocVersionDetailEncoded>>;
+  /**
+   * Opens an older version as a brand-new Private doc of the person's own;
+   * the doc it came from stays as it is. Nothing replaces a live doc.
+   */
+  copyDocVersion(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    versionId: string,
+  ): Promise<DocsAnswer<DocEncoded>>;
   /** Calls `listener` whenever a doc's comments changed; returns a function that stops it. */
   onDocCommentsChanged(listener: (event: DocCommentsChangedEvent) => void): () => void;
   /** Calls `listener` with every new docs view; returns a function that stops it. */

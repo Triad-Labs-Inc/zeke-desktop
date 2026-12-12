@@ -42,6 +42,17 @@ export const docFolderNameMaxLength = 100;
 export const docFormatVersion = 1;
 
 /**
+ * The shortest time between two versions the server keeps of one doc, in
+ * milliseconds: a change projected sooner after the newest version replaces
+ * it with a new version (a new id, the same number), so it keeps the end
+ * state of an editing burst and never changes a version's bytes under its id.
+ */
+export const docVersionMinIntervalMs = 60_000;
+
+/** The most versions kept of one doc; keeping one more drops the oldest. */
+export const docMaxVersionsPerDoc = 100;
+
+/**
  * The kinds of row in a doc's readable copy (`extractDocBlocks` in
  * `@zeke/doc-format`). The `doc_blocks` CHECK constraint spells out the
  * same list.

@@ -40,6 +40,7 @@ import {
   TooManyReactions,
 } from "../src/Messages.ts";
 import { DocCommentNotFound } from "../src/DocComments.ts";
+import { DocVersionNotFound } from "../src/DocVersions.ts";
 import { DocActionNotAllowed, DocFolderNotFound, DocNotFound } from "../src/Docs.ts";
 import { refusalStatuses } from "../src/refusalStatuses.ts";
 import {
@@ -150,6 +151,7 @@ describe("refusalStatuses", () => {
       new DocFolderNotFound({ message: "" }),
       new DocActionNotAllowed({ message: "" }),
       new DocCommentNotFound({ message: "" }),
+      new DocVersionNotFound({ message: "" }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });

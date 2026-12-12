@@ -3,6 +3,7 @@ import {
   DocCommentNotFound,
   DocFolderNotFound,
   DocNotFound,
+  DocVersionNotFound,
   InvalidWorkspaceRequest,
   NotSignedIn,
   WorkspaceActionNotAllowed,
@@ -37,6 +38,10 @@ export const docNotices = {
   commentsNotLoaded: "Zeke could not load the comments.",
   commentGone: "This comment is not available any more.",
   badComment: "A comment needs 1 to 4,000 characters.",
+  versionsNotLoaded: "Zeke could not load this doc's history.",
+  versionNotLoaded: "Zeke could not open this version.",
+  versionGone: "This version is not available any more.",
+  versionCopyFailed: "Zeke could not open this version as a new doc. Try again in a moment.",
 } as const;
 
 /** The sentence for a failed docs call. */
@@ -55,6 +60,9 @@ export const docsNoticeOf = (failure: DocsCallFailure): string => {
   }
   if (failure instanceof DocCommentNotFound) {
     return docNotices.commentGone;
+  }
+  if (failure instanceof DocVersionNotFound) {
+    return docNotices.versionGone;
   }
   if (failure instanceof DocActionNotAllowed) {
     return docNotices.notAllowed;

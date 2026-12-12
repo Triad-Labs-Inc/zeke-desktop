@@ -20,4 +20,5 @@ export {
   applyCommentMarkToYDoc,
   commentMarkAttrKey,
   type DocCommentAnchorBytes,
+  stripCommentMarksFromYjsUpdate,
 } from "./docCommentMarks.ts";

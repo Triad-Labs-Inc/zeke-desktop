@@ -88,7 +88,8 @@ export function RowMenu({
 /**
  * A doc's actions, in its row's menu and the page bar's: Rename, Move to
  * folder (a Private doc: its owner's folders, and out of its own), and
- * Delete, each only for who may.
+ * Delete, each only for who may. The page bar's adds Version history,
+ * for who may edit the doc.
  */
 export function DocMenuItems({
   doc,
@@ -97,6 +98,7 @@ export function DocMenuItems({
   docs,
   then,
   onRename,
+  onHistory = null,
   ask,
 }: {
   doc: DocEncoded;
@@ -106,6 +108,8 @@ export function DocMenuItems({
   then: (run: () => void) => void;
   /** Rename; `null` where the title can't change here (the open doc only reads). */
   onRename: (() => void) | null;
+  /** Opens the doc's History; only the open doc's page bar offers it, to who may edit. */
+  onHistory?: (() => void) | null;
   ask: (request: DocDialogRequest) => void;
 }) {
   const actions = docActionsOf(doc, workspaceRole);
@@ -142,9 +146,12 @@ export function DocMenuItems({
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       ) : null}
+      {onHistory === null ? null : (
+        <DropdownMenuItem onSelect={() => then(onHistory)}>Version history</DropdownMenuItem>
+      )}
       {canDelete ? (
         <>
-          {canRename || movable ? <DropdownMenuSeparator /> : null}
+          {canRename || movable || onHistory !== null ? <DropdownMenuSeparator /> : null}
           <DropdownMenuItem
             variant="destructive"
             onSelect={() =>

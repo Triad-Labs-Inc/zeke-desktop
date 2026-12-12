@@ -1,5 +1,11 @@
-import type { DocBlockKind, DocChangeKind } from "@zeke/shared/docRules";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import {
+  type DocBlockKind,
+  type DocChangeKind,
+  docMaxVersionsPerDoc,
+  docVersionMinIntervalMs,
+} from "@zeke/shared/docRules";
+import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
+import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
@@ -9,7 +15,7 @@ import {
   toDatabaseError,
 } from "./Database.ts";
 import type { DocAccess } from "./docs.ts";
-import { docBlocks, docChangeMaxBlockIds, docChanges, docs } from "./schema.ts";
+import { docBlocks, docChangeMaxBlockIds, docChanges, docs, docVersions } from "./schema.ts";
 import { uuidShape } from "./workspaces.ts";
 
 /**
@@ -174,6 +180,10 @@ const diffBlocks = (previous: ReadonlyArray<DocBlock>, next: ReadonlyArray<DocBl
   return { added, updated, removed };
 };
 
+/** Whether two byte arrays hold the same bytes. */
+const sameBytes = (left: Uint8Array, right: Uint8Array) =>
+  left.byteLength === right.byteLength && left.every((value, index) => value === right[index]);
+
 /** Rows per insert: five values each, far under Postgres' 65535 bound parameters. */
 const insertChunk = 1000;
 
@@ -197,6 +207,16 @@ const insertChunk = 1000;
  *
  * With `unchanged` and `updated`, `docs.edited_at` moves to `editedAt`
  * when later: an edit that leaves the text as it was is still an edit.
+ *
+ * With `unchanged` or `updated` and a `snapshot` (the room's whole Yjs
+ * state the blocks were read from, 1 to `docMaxEncodedBytes` bytes), it
+ * also keeps a version of the doc (`doc_versions`) unless the latest has
+ * the same state, title and format. It adds a version when the doc has
+ * none yet or its latest is at least `versionMinIntervalMs` older than
+ * `editedAt`, and deletes the oldest past `maxVersions`. Sooner than
+ * that, it replaces the latest version with a new row (a new id, the same
+ * number) holding this state and time, so the end of every editing burst
+ * is kept and no id ever names two states.
  */
 export const projectDocBlocks = (input: {
   readonly workspaceId: string;
@@ -204,6 +224,11 @@ export const projectDocBlocks = (input: {
   readonly formatVersion: number;
   readonly blocks: ReadonlyArray<DocBlockInput>;
   readonly editedAt: Date;
+  readonly snapshot?: Uint8Array | undefined;
+  /** Defaults to `docVersionMinIntervalMs`. */
+  readonly versionMinIntervalMs?: number | undefined;
+  /** Defaults to `docMaxVersionsPerDoc`; a test lowers it. */
+  readonly maxVersions?: number | undefined;
 }): Effect.Effect<DocProjectionResult, DatabaseError, Database> =>
   Effect.gen(function* () {
     if (!uuidShape.test(input.workspaceId) || !uuidShape.test(input.docId)) {
@@ -218,7 +243,7 @@ export const projectDocBlocks = (input: {
           eq(docBlocks.docId, input.docId),
         );
         const [doc] = yield* tx
-          .select({ formatVersion: docs.formatVersion, editedAt: docs.editedAt })
+          .select({ formatVersion: docs.formatVersion, editedAt: docs.editedAt, title: docs.title })
           .from(docs)
           .where(and(eq(docs.workspaceId, input.workspaceId), eq(docs.id, input.docId)))
           .for("update")
@@ -279,6 +304,84 @@ export const projectDocBlocks = (input: {
           };
         }
 
+        // A formatting-only edit (bold, a link's target) leaves every
+        // block as it was but changes the Yjs state, so a version is kept
+        // whether or not the blocks changed.
+        const keepVersion = Effect.gen(function* () {
+          const snapshot = input.snapshot;
+          if (
+            snapshot === undefined ||
+            snapshot.byteLength === 0 ||
+            snapshot.byteLength > docMaxEncodedBytes
+          ) {
+            return;
+          }
+          const versionScope = and(
+            eq(docVersions.workspaceId, input.workspaceId),
+            eq(docVersions.docId, input.docId),
+          );
+          const [latest] = yield* tx
+            .select({
+              id: docVersions.id,
+              versionNumber: docVersions.versionNumber,
+              title: docVersions.title,
+              formatVersion: docVersions.formatVersion,
+              snapshot: docVersions.snapshot,
+              createdAt: docVersions.createdAt,
+            })
+            .from(docVersions)
+            .where(versionScope)
+            .orderBy(desc(docVersions.versionNumber))
+            .limit(1)
+            .pipe(Effect.mapError(toDatabaseError));
+          if (
+            latest !== undefined &&
+            latest.title === doc.title &&
+            latest.formatVersion === input.formatVersion &&
+            sameBytes(latest.snapshot, snapshot)
+          ) {
+            return;
+          }
+          const minIntervalMs = input.versionMinIntervalMs ?? docVersionMinIntervalMs;
+          const replacesLatest =
+            latest !== undefined &&
+            input.editedAt.getTime() - latest.createdAt.getTime() < minIntervalMs;
+          // A version's bytes never change under its id: a client that
+          // previewed it copies exactly what it saw, or gets not found once
+          // a newer state replaced it under a new id.
+          if (replacesLatest) {
+            yield* tx
+              .delete(docVersions)
+              .where(and(versionScope, eq(docVersions.id, latest.id)))
+              .pipe(Effect.mapError(toDatabaseError));
+          }
+          const versionNumber = replacesLatest
+            ? latest.versionNumber
+            : (latest?.versionNumber ?? 0) + 1;
+          yield* tx
+            .insert(docVersions)
+            .values({
+              workspaceId: input.workspaceId,
+              docId: input.docId,
+              versionNumber,
+              title: doc.title,
+              formatVersion: input.formatVersion,
+              snapshot,
+              byteLength: snapshot.byteLength,
+              createdAt: input.editedAt,
+            })
+            .pipe(Effect.mapError(toDatabaseError));
+          const maxVersions = input.maxVersions ?? docMaxVersionsPerDoc;
+          // Numbers count up by one and only the oldest are ever deleted,
+          // so the newest `maxVersions` are the numbers above this.
+          if (versionNumber > maxVersions) {
+            yield* tx
+              .delete(docVersions)
+              .where(and(versionScope, lte(docVersions.versionNumber, versionNumber - maxVersions)))
+              .pipe(Effect.mapError(toDatabaseError));
+          }
+        });
+
         const { added, updated, removed } = diffBlocks(previous, next);
         const moveEditedAt = tx
           .update(docs)
@@ -290,6 +393,7 @@ export const projectDocBlocks = (input: {
           if (later) {
             yield* moveEditedAt;
           }
+          yield* keepVersion;
           return { kind: "unchanged" };
         }
 
@@ -340,6 +444,7 @@ export const projectDocBlocks = (input: {
         if (later) {
           yield* moveEditedAt;
         }
+        yield* keepVersion;
         return {
           kind: "updated",
           seq: nextSeq,

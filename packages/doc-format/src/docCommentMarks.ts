@@ -238,3 +238,61 @@ export const applyCommentMarkToYDoc = (
   }
   return updates.length === 1 && updates[0] !== undefined ? updates[0] : Y.mergeUpdates(updates);
 };
+
+/**
+ * A doc's Yjs state with every comment mark taken off, for a copy of a
+ * kept version opened as a new doc: the copy has none of the original's
+ * comments, so it should show no comment highlight either.
+ *
+ * It formats each `comment` mark's key to `null` on a fresh local
+ * `Y.Doc`, as `applyCommentMarkToYDoc` adds them, and never reads the doc
+ * through a ProseMirror schema: every other mark, every block id and
+ * every node or attribute the schema does not know is kept as it was.
+ * Answers the whole state (`Y.encodeStateAsUpdate`); `update` must be
+ * one a `Y.Doc` can apply.
+ */
+export const stripCommentMarksFromYjsUpdate = (update: Uint8Array): Uint8Array => {
+  const ydoc = new Y.Doc();
+  try {
+    Y.applyUpdate(ydoc, update);
+    const marked: Array<{ text: Y.XmlText; offset: number; length: number; key: string }> = [];
+    const visit = (parent: Y.XmlFragment | Y.XmlElement) => {
+      for (const child of parent.toArray()) {
+        if (child instanceof Y.XmlText) {
+          let place = 0;
+          // `toDelta` is typed `any`: each op is `{ insert, attributes? }`.
+          const delta: unknown = child.toDelta();
+          const ops: ReadonlyArray<unknown> = Array.isArray(delta) ? delta : [];
+          for (const op of ops) {
+            const insert: unknown =
+              typeof op === "object" && op !== null ? Reflect.get(op, "insert") : "";
+            const attributes: unknown =
+              typeof op === "object" && op !== null ? Reflect.get(op, "attributes") : undefined;
+            const length = typeof insert === "string" ? insert.length : 1;
+            if (typeof attributes === "object" && attributes !== null) {
+              for (const key of Object.keys(attributes)) {
+                if (markNameOf(key) === "comment") {
+                  marked.push({ text: child, offset: place, length, key });
+                }
+              }
+            }
+            place += length;
+          }
+        } else if (child instanceof Y.XmlElement) {
+          visit(child);
+        }
+      }
+    };
+    visit(ydoc.getXmlFragment(docYjsFragmentName));
+    if (marked.length > 0) {
+      ydoc.transact(() => {
+        for (const run of marked) {
+          run.text.format(run.offset, run.length, { [run.key]: null });
+        }
+      });
+    }
+    return Y.encodeStateAsUpdate(ydoc);
+  } finally {
+    ydoc.destroy();
+  }
+};
