@@ -52,8 +52,8 @@ it exists; every refusal is the same `NoDocAccess` as a doc that does not exist.
   gets a new random token, so a link turned off never works again. "Move to Private" and deleting
   the doc remove it. The page is served before any session check, shows only the title, the text
   without comments, and when it was updated (never the owner, workspace, access list, or any id),
-  and every address that shows no doc answers the same 404. Only editors read the token back
-  (`DocDetails.publicLink`); everyone else sees only `hasPublicLink`.
+  and every address that shows no doc answers the same 404. Only editors read the token back;
+  everyone else sees only whether a link is on (see `packages/db/src/docReads.ts`).
 - Owner-approved: when a person loses a doc (or it is deleted) while their desktop holds edits the
   room never stored, the desktop keeps those edits so the person can save them as a new Private
   doc or discard them. A cached copy with no unsent edits is deleted as soon as access ends.
