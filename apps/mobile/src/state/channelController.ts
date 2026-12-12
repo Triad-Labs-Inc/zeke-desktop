@@ -134,6 +134,8 @@ export const createChannelController = (
   let markedRead = 0;
   /** Whether the channel screen is currently focused; read marks wait while a thread covers it. */
   let focused = true;
+  /** Whether the screen shows its messages rather than its Docs tab; read marks wait while it does not. */
+  let messagesVisible = true;
   /** Marked unread from a message: no read position moves until the person sends or opens it again. */
   let holdRead = false;
   let joined = false;
@@ -262,7 +264,14 @@ export const createChannelController = (
     const started = generation;
     const bound = binding;
     const sequence = readableSequence();
-    if (bound === null || !focused || holdRead || sequence <= markedRead || !isMember()) {
+    if (
+      bound === null ||
+      !focused ||
+      !messagesVisible ||
+      holdRead ||
+      sequence <= markedRead ||
+      !isMember()
+    ) {
       return;
     }
     markedRead = sequence;
@@ -707,6 +716,21 @@ export const createChannelController = (
         stopTyping();
       } else if (returned && binding !== null && snapshot.status === "ready") {
         void runCatchUp();
+      }
+    },
+
+    /**
+     * Gates read marks on whether the screen shows its messages (Messages,
+     * not Docs). Messages that arrived while hidden are marked read when
+     * they show again, unless the person marked the channel unread.
+     */
+    setMessagesVisible: (next: boolean) => {
+      const returned = next && !messagesVisible;
+      messagesVisible = next;
+      if (!next) {
+        stopTyping();
+      } else if (returned && binding !== null && snapshot.status === "ready") {
+        void markRead();
       }
     },
 

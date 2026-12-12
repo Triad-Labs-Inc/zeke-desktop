@@ -66,17 +66,20 @@ const gate = () => {
 const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => {
   const cache = await openCacheDb(nodeSqliteDriver());
   const slowDocList = options.slowDocList;
+  /** Held, a doc's copy is still being written: a close with copies is still writing. */
+  let snapshotsHeld: Promise<void> | undefined;
   // The doc's sync reads the doc's details last of the cache: held here, the doc is still opening.
-  const served: typeof cache =
-    slowDocList === undefined
-      ? cache
-      : {
-          ...cache,
-          loadCachedDocMeta: async (...args) => {
-            await slowDocList;
-            return cache.loadCachedDocMeta(...args);
-          },
-        };
+  const served: typeof cache = {
+    ...cache,
+    loadCachedDocMeta: async (...args) => {
+      await slowDocList;
+      return cache.loadCachedDocMeta(...args);
+    },
+    saveDocSnapshot: async (...args) => {
+      await snapshotsHeld;
+      return cache.saveDocSnapshot(...args);
+    },
+  };
   const clock = fakeClock();
   const sockets = fakeDocSockets({ autoPong: true });
   const sessionEnded: Array<string> = [];
@@ -122,6 +125,9 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
     },
     answerDetails: (result: ApiResult<DocDetails> | Promise<ApiResult<DocDetails>>) => {
       detailsAnswer = result;
+    },
+    holdSnapshots: (until: Promise<void>) => {
+      snapshotsHeld = until;
     },
   };
 };
@@ -185,6 +191,63 @@ describe("doc services", () => {
     expect(cached.unsent).toHaveLength(1);
     expect(cached.snapshot).toBeDefined();
     expect(context.sockets.last().closedWith).toBeDefined();
+  });
+
+  it("closes a deleted doc writing nothing, and forgets its copy and unsent edits", async () => {
+    const context = await setup();
+    context.docs.bind(binding);
+    const opened = await openAndEdit(context);
+    expect((await context.cache.loadCachedDoc(place)).unsent).toHaveLength(1);
+    await context.docs.closeAndForget(docId);
+    expect(opened.state().status).toBe("closed");
+    const after = await context.cache.loadCachedDoc(place);
+    expect(after).toEqual({ snapshot: undefined, unsent: [] });
+    // Closed once: the next closeAll has nothing left to close.
+    await context.docs.closeAll(true);
+    expect(await context.cache.loadCachedDoc(place)).toEqual({ snapshot: undefined, unsent: [] });
+  });
+
+  it("forgets a deleted doc's copy on the phone even when no screen has it open", async () => {
+    const context = await setup();
+    context.docs.bind(binding);
+    await context.cache.appendUnsentDocUpdate(place, new Uint8Array([1]), 1);
+    await context.docs.closeAndForget(docId);
+    expect((await context.cache.loadCachedDoc(place)).unsent).toEqual([]);
+  });
+
+  it("forgets a doc deleted while it was still opening, leaving nothing on the phone", async () => {
+    const slow = gate();
+    const context = await setup({ slowDocList: slow.opened });
+    await context.cache.saveDocSnapshot(place, Y.encodeStateAsUpdate(new Y.Doc()), 1);
+    await context.cache.appendUnsentDocUpdate(place, new Uint8Array([1]), 1);
+    context.docs.bind(binding);
+    const opening = context.docs.openDoc({ docId, listener });
+    await settle();
+
+    const forgetting = context.docs.closeAndForget(docId);
+    await settle();
+    slow.open();
+    await forgetting;
+    expect(await opening).toBeNull();
+    // Nothing is left open to write its copy back later.
+    await context.docs.closeAll(true);
+    expect(await context.cache.loadCachedDoc(place)).toEqual({ snapshot: undefined, unsent: [] });
+  });
+
+  it("forgets a deleted doc only after a close still writing its copies is done", async () => {
+    const context = await setup();
+    context.docs.bind(binding);
+    const opened = await openAndEdit(context);
+    const writing = gate();
+    context.holdSnapshots(writing.opened);
+    const closing = opened.close({ keepCopies: true });
+    await settle();
+
+    const forgetting = context.docs.closeAndForget(docId);
+    await settle();
+    writing.open();
+    await Promise.all([closing, forgetting]);
+    expect(await context.cache.loadCachedDoc(place)).toEqual({ snapshot: undefined, unsent: [] });
   });
 
   it("closes open docs without writing when the cache is about to be cleared", async () => {

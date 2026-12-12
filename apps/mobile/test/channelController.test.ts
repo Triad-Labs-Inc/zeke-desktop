@@ -596,6 +596,73 @@ describe("channel controller", () => {
     ]);
   });
 
+  it("does not mark messages read behind the Docs tab, then marks them read on Messages", async () => {
+    const server = serverWith(2);
+    const setup = await chatSetup({ server });
+    const controller = await open(setup);
+    expect(setup.asked(`POST ${generalPath}/read`)).toHaveLength(1);
+
+    controller.setMessagesVisible(false);
+    server.add(general, { text: "Arrived while on Docs" });
+    setup.hub.emit({ _tag: "ChannelMessage", channelId: general, sequence: 3 });
+    await settle();
+    expect(texts(controller).at(-1)).toBe("Arrived while on Docs");
+    expect(setup.asked(`POST ${generalPath}/read`)).toHaveLength(1);
+
+    // Leaving and coming back to the screen while still on Docs marks nothing either.
+    controller.setFocused(false);
+    controller.setFocused(true);
+    await settle();
+    expect(setup.asked(`POST ${generalPath}/read`)).toHaveLength(1);
+
+    controller.setMessagesVisible(true);
+    await settle();
+    expect(setup.asked(`POST ${generalPath}/read`).map(({ body }) => body)).toEqual([
+      '{"sequence":2}',
+      '{"sequence":3}',
+    ]);
+    expect(setup.hub.events.reads.at(-1)).toEqual({ channelId: general, lastReadSequence: 3 });
+  });
+
+  it("waits for focus when Messages shows again under a thread", async () => {
+    const server = serverWith(2);
+    const setup = await chatSetup({ server });
+    const controller = await open(setup);
+
+    controller.setMessagesVisible(false);
+    controller.setFocused(false);
+    server.add(general);
+    setup.hub.emit({ _tag: "ChannelMessage", channelId: general, sequence: 3 });
+    await settle();
+    controller.setMessagesVisible(true);
+    await settle();
+    expect(setup.asked(`POST ${generalPath}/read`)).toHaveLength(1);
+
+    controller.setFocused(true);
+    await settle();
+    expect(setup.asked(`POST ${generalPath}/read`).map(({ body }) => body)).toEqual([
+      '{"sequence":2}',
+      '{"sequence":3}',
+    ]);
+  });
+
+  it("keeps a channel marked unread when Messages shows again after Docs", async () => {
+    const server = serverWith(3);
+    const setup = await chatSetup({ server });
+    const controller = await open(setup);
+    expect(setup.asked(`POST ${generalPath}/read`)).toHaveLength(1);
+
+    const second = controller.getSnapshot().messages[1]?.id ?? "";
+    expect((await controller.markUnreadFrom(second)).ok).toBe(true);
+    controller.setMessagesVisible(false);
+    server.add(general);
+    setup.hub.emit({ _tag: "ChannelMessage", channelId: general, sequence: 4 });
+    await settle();
+    controller.setMessagesVisible(true);
+    await settle();
+    expect(setup.asked(`POST ${generalPath}/read`)).toHaveLength(1);
+  });
+
   it("refuses to send and keeps the draft when the queue cannot be saved to SQLite", async () => {
     const server = serverWith(0);
     const setup = await chatSetup({ server });

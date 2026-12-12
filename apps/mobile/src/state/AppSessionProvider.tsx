@@ -14,6 +14,7 @@ import {
 } from "./sessionController.ts";
 import type { ChatServices } from "./chatServices.ts";
 import type { DocServices } from "./docServices.ts";
+import type { DocsListController, DocsListSnapshot } from "./docsListController.ts";
 import type { InboxController, InboxSnapshot } from "./inboxController.ts";
 import type { ManagementServices } from "./managementServices.ts";
 import type {
@@ -102,6 +103,20 @@ export const useManagementServices = (): ManagementServices => useController().m
 
 /** The docs of the workspace the person is in: opening one, its title, renaming it. */
 export const useDocServices = (): DocServices => useController().docs;
+
+/**
+ * The docs and folders of the workspace the person is in, re-rendered on
+ * every change, and their actions. The session keeps one list, so the Docs
+ * tab and a conversation's Docs tab share its fetch and its copy.
+ */
+export const useDocsList = (): {
+  readonly docsList: DocsListSnapshot;
+  readonly actions: DocsListController;
+} => {
+  const { docsList } = useController();
+  const snapshot = useSyncExternalStore(docsList.subscribe, docsList.getSnapshot);
+  return { docsList: snapshot, actions: docsList };
+};
 
 /** The services Workspace settings are made with. */
 export const useSettingsServices = (): WorkspaceSettingsServices => useController().settings;

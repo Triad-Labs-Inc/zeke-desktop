@@ -47,6 +47,7 @@ import {
 } from "./notificationSettingsController.ts";
 import { createBadgeController } from "./badgeController.ts";
 import { createDocServices } from "./docServices.ts";
+import { createDocsListController } from "./docsListController.ts";
 import { createPushController, noPushPlatform, type PushPlatform } from "./pushController.ts";
 import { createSendQueue } from "./sendQueue.ts";
 import { createSlackController } from "./slackController.ts";
@@ -391,6 +392,19 @@ export const createSessionController = (services: SessionServices) => {
     heard: docs.heard,
     liveStatus: () => undefined,
   });
+
+  /** The workspace's docs and folders, for the Docs tab and a conversation's Docs tab. */
+  const docsList = createDocsListController({
+    api,
+    cache: () => cache,
+    workspace: workspaceController,
+    docs,
+    now: services.now,
+    onSessionEnded: (accountId) => {
+      void verifySession(accountId);
+    },
+  });
+  docsList.start();
 
   /** What the conversation, thread, Threads and Search controllers are made with. */
   const chat: ChatServices = {
@@ -1005,6 +1019,9 @@ export const createSessionController = (services: SessionServices) => {
 
     /** The docs of the workspace the person is in: opening one, its title, renaming it. */
     docs,
+
+    /** The docs and folders of the workspace the person is in, and what changes them. */
+    docsList,
 
     /** The build, its version and the server it talks to, for the You tab: never a token. */
     diagnostics: () => diagnosticsRowsOf(config),

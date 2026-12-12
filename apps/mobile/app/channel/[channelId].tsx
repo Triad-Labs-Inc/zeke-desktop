@@ -1,8 +1,9 @@
 import { archivedChannelRefusal } from "@zeke/shared/workspacePermissions";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { conversationDocsOf, docsTabPlaceOf } from "../../src/lib/docsListModel.ts";
 import { toTypedText } from "../../src/lib/mentionPicker.ts";
 import { copiedText, messageMenu, streamRows, targetNotice } from "../../src/lib/messageModel.ts";
 import { messageTargetOf } from "../../src/lib/searchModel.ts";
@@ -10,11 +11,16 @@ import { channelAccessibilityName, historyTitle } from "../../src/lib/slackModel
 import type { Message } from "../../src/lib/wire.ts";
 import { ChannelNotifySheet } from "../../src/screens/ChannelNotifySheet.tsx";
 import { ChatStream } from "../../src/screens/ChatStream.tsx";
+import {
+  type ConversationTab,
+  ConversationDocsTab,
+  ConversationTabs,
+} from "../../src/screens/ConversationDocsTab.tsx";
 import { MessageActionSheet } from "../../src/screens/MessageActionSheet.tsx";
 import { useAttachments } from "../../src/screens/useAttachments.ts";
 import { useChatPlace } from "../../src/screens/useChatPlace.ts";
 import { usePushFocus } from "../../src/screens/usePushFocus.ts";
-import { useWorkspace } from "../../src/state/AppSessionProvider.tsx";
+import { useDocsList, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
 import { useChannelChat } from "../../src/state/useChat.ts";
 import type { ActionResult } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
@@ -31,8 +37,10 @@ import { RowAvatar } from "../../src/ui/RowAvatar.tsx";
 import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
 
 /**
- * A channel or conversation: its messages, and the box to write in it.
- * `?messageId=` (a search hit) opens it at that message.
+ * A channel or conversation: its messages, and the box to write in it,
+ * with a Docs tab once a doc is shared there (always in the notes).
+ * `?messageId=` (a search hit, a push) opens it at that message, on
+ * Messages: the screen is made again for each one.
  */
 export default function ChannelScreen() {
   const params = useLocalSearchParams<{ channelId: string; messageId?: string }>();
@@ -60,7 +68,6 @@ function ChannelChat({
   const place = useChatPlace(channelId, chat);
   const { workspace, actions: workspaceActions } = useWorkspace();
   const [choosingNotify, setChoosingNotify] = useState(false);
-  usePushFocus(channelId);
   const { attachments, sendWith } = useAttachments(channelId, null);
   const notify = workspace.notify.get(channelId) ?? "usual";
   const [selected, setSelected] = useState<Message | null>(null);
@@ -69,6 +76,34 @@ function ChannelChat({
   const [targetDismissed, setTargetDismissed] = useState(false);
   const { row, isChannel, isMember, canPost, viewerId } = place;
   const notFound = targetDismissed ? null : targetNotice(chat.target);
+  const { docsList, actions: docsActions } = useDocsList();
+  const [pickedTab, setPickedTab] = useState<ConversationTab>("messages");
+  const docsTabPlace = useMemo(
+    () =>
+      place.conversation !== undefined
+        ? docsTabPlaceOf({ kind: "conversation", conversation: place.conversation }, viewerId)
+        : place.channel !== undefined
+          ? docsTabPlaceOf({ kind: "channel", channel: place.channel }, viewerId)
+          : null,
+    [place.conversation, place.channel, viewerId],
+  );
+  const conversationDocs = useMemo(
+    () => conversationDocsOf(docsTabPlace, docsList.docs, viewerId),
+    [docsTabPlace, docsList.docs, viewerId],
+  );
+  // The tab goes with the place's last shared doc, so Messages shows again.
+  const tab: ConversationTab = conversationDocs === null ? "messages" : pickedTab;
+  // And stays on Messages: a doc shared here later never swaps the screen to Docs.
+  // Set while rendering, as React advises for state that follows a prop.
+  if (conversationDocs === null && pickedTab !== "messages") {
+    setPickedTab("messages");
+  }
+  // Behind the Docs tab the messages are hidden: they are not read, and their pushes show.
+  const viewingMessages = tab === "messages";
+  usePushFocus(channelId, null, viewingMessages);
+  useEffect(() => {
+    actions.setMessagesVisible(viewingMessages);
+  }, [actions, viewingMessages]);
 
   useEffect(() => {
     if (chat.status === "closed") {
@@ -172,6 +207,8 @@ function ChannelChat({
         style={[
           styles.header,
           { paddingHorizontal: spacing.lg, gap: spacing.sm, borderBottomColor: colors.border },
+          // The tab bar under it draws the line.
+          conversationDocs === null ? null : styles.headerOverTabs,
         ]}
       >
         <BackButton />
@@ -228,135 +265,177 @@ function ChannelChat({
         )}
       </View>
 
-      <KeyboardAvoidingView behavior="padding" style={styles.fill}>
-        <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
-          {place.live === "reconnecting" ? <Banner tone="offline" message="Reconnecting…" /> : null}
-          {place.live === "offline" ? (
-            <Banner
-              tone="offline"
-              message="You're offline. Messages you send wait until you're back."
+      {conversationDocs === null ? null : (
+        <ConversationTabs tab={tab} count={conversationDocs.count} onSelect={setPickedTab} />
+      )}
+
+      {conversationDocs !== null && tab === "docs" ? (
+        <ConversationDocsTab
+          docs={conversationDocs}
+          loading={docsList.status !== "ready"}
+          notices={
+            place.live !== "reconnecting" &&
+            place.live !== "offline" &&
+            docsList.problem === null ? undefined : (
+              <>
+                {place.live === "reconnecting" ? (
+                  <Banner tone="offline" message="Reconnecting…" />
+                ) : null}
+                {place.live === "offline" ? (
+                  <Banner
+                    tone="offline"
+                    message="You're offline. Docs show as they were when you were last online."
+                  />
+                ) : null}
+                {docsList.problem === null ? null : (
+                  <Banner
+                    tone="offline"
+                    message={docsList.problem}
+                    actionLabel="Try again"
+                    onAction={() => {
+                      void docsActions.refresh();
+                    }}
+                  />
+                )}
+              </>
+            )
+          }
+        />
+      ) : (
+        <KeyboardAvoidingView behavior="padding" style={styles.fill}>
+          <View style={{ paddingHorizontal: spacing.lg, gap: spacing.sm }}>
+            {place.live === "reconnecting" ? (
+              <Banner tone="offline" message="Reconnecting…" />
+            ) : null}
+            {place.live === "offline" ? (
+              <Banner
+                tone="offline"
+                message="You're offline. Messages you send wait until you're back."
+              />
+            ) : null}
+            {chat.problem === null ? null : (
+              <Banner
+                tone="offline"
+                message={chat.problem}
+                actionLabel="Try again"
+                onAction={() => {
+                  void actions.refresh();
+                }}
+              />
+            )}
+            {problem === null ? null : (
+              <Banner
+                tone="problem"
+                message={problem}
+                actionLabel="Dismiss"
+                onAction={() => setProblem(null)}
+              />
+            )}
+            {notFound === null ? null : (
+              <Banner
+                tone="info"
+                message={notFound}
+                actionLabel="Dismiss"
+                onAction={() => setTargetDismissed(true)}
+              />
+            )}
+          </View>
+
+          {chat.status === "gone" ? (
+            <View style={[styles.center, { padding: spacing.xl }]}>
+              <AppText color="secondary" align="center">
+                This conversation isn't available any more.
+              </AppText>
+            </View>
+          ) : (
+            <ChatStream
+              rows={rows}
+              loadingOlder={chat.loadingOlder}
+              namesOf={place.namesOf}
+              unsentNames={place.unsentNames}
+              connected={chat.connected}
+              now={now}
+              canReact={canPost}
+              showLinkPreviews={place.showLinkPreviews}
+              onLoadOlder={() => {
+                void actions.loadOlder();
+              }}
+              onLongPress={setSelected}
+              onOpenThread={openThread}
+              onToggleReaction={(message, emoji) =>
+                report(actions.toggleReaction(message.id, emoji))
+              }
+              onRetrySlack={(message) => report(actions.retrySlack(message.id))}
+              onRetryUnsent={(id) => {
+                void actions.retryUnsent(id);
+              }}
+              onDiscardUnsent={(id) => {
+                void actions.discardUnsent(id);
+              }}
+              focusKey={chat.target?.status === "found" ? chat.target.messageId : null}
+            />
+          )}
+
+          {chat.status === "gone" ? null : archived ? (
+            <View
+              style={[
+                styles.join,
+                { padding: spacing.lg, gap: spacing.md, borderTopColor: colors.border },
+              ]}
+            >
+              <AppText color="secondary" align="center">
+                {archivedChannelRefusal}
+              </AppText>
+            </View>
+          ) : canJoin ? (
+            <View
+              style={[
+                styles.join,
+                { padding: spacing.lg, gap: spacing.md, borderTopColor: colors.border },
+              ]}
+            >
+              <AppText color="secondary" align="center">
+                {`Join #${place.channel?.name ?? ""} to post and keep your place.`}
+              </AppText>
+              <Button
+                label="Join channel"
+                busy={chat.joining}
+                onPress={() => report(actions.join())}
+              />
+            </View>
+          ) : canPost ? (
+            <MessageComposer
+              draft={chat.draft}
+              placeholder={
+                row === undefined
+                  ? "Message"
+                  : row.kind === "channel"
+                    ? `Message #${row.title}`
+                    : `Message ${row.title}`
+              }
+              candidates={place.candidates}
+              inChannel={isChannel}
+              channelName={place.channel?.name ?? ""}
+              peopleInChannel={place.peopleInChannel}
+              editing={editing}
+              attachments={attachments}
+              onChangeDraft={(text) => {
+                void actions.saveDraft(text);
+              }}
+              onSend={(text) => sendWith((files) => actions.send(text, files))}
+              onSaveEdit={async (messageId, text) => {
+                const result = await actions.editMessage(messageId, text);
+                if (result.ok) {
+                  setEditing(null);
+                }
+                return result;
+              }}
+              onCancelEdit={() => setEditing(null)}
+              onSearchSlack={searchSlack}
             />
           ) : null}
-          {chat.problem === null ? null : (
-            <Banner
-              tone="offline"
-              message={chat.problem}
-              actionLabel="Try again"
-              onAction={() => {
-                void actions.refresh();
-              }}
-            />
-          )}
-          {problem === null ? null : (
-            <Banner
-              tone="problem"
-              message={problem}
-              actionLabel="Dismiss"
-              onAction={() => setProblem(null)}
-            />
-          )}
-          {notFound === null ? null : (
-            <Banner
-              tone="info"
-              message={notFound}
-              actionLabel="Dismiss"
-              onAction={() => setTargetDismissed(true)}
-            />
-          )}
-        </View>
-
-        {chat.status === "gone" ? (
-          <View style={[styles.center, { padding: spacing.xl }]}>
-            <AppText color="secondary" align="center">
-              This conversation isn't available any more.
-            </AppText>
-          </View>
-        ) : (
-          <ChatStream
-            rows={rows}
-            loadingOlder={chat.loadingOlder}
-            namesOf={place.namesOf}
-            unsentNames={place.unsentNames}
-            connected={chat.connected}
-            now={now}
-            canReact={canPost}
-            showLinkPreviews={place.showLinkPreviews}
-            onLoadOlder={() => {
-              void actions.loadOlder();
-            }}
-            onLongPress={setSelected}
-            onOpenThread={openThread}
-            onToggleReaction={(message, emoji) => report(actions.toggleReaction(message.id, emoji))}
-            onRetrySlack={(message) => report(actions.retrySlack(message.id))}
-            onRetryUnsent={(id) => {
-              void actions.retryUnsent(id);
-            }}
-            onDiscardUnsent={(id) => {
-              void actions.discardUnsent(id);
-            }}
-            focusKey={chat.target?.status === "found" ? chat.target.messageId : null}
-          />
-        )}
-
-        {chat.status === "gone" ? null : archived ? (
-          <View
-            style={[
-              styles.join,
-              { padding: spacing.lg, gap: spacing.md, borderTopColor: colors.border },
-            ]}
-          >
-            <AppText color="secondary" align="center">
-              {archivedChannelRefusal}
-            </AppText>
-          </View>
-        ) : canJoin ? (
-          <View
-            style={[
-              styles.join,
-              { padding: spacing.lg, gap: spacing.md, borderTopColor: colors.border },
-            ]}
-          >
-            <AppText color="secondary" align="center">
-              {`Join #${place.channel?.name ?? ""} to post and keep your place.`}
-            </AppText>
-            <Button
-              label="Join channel"
-              busy={chat.joining}
-              onPress={() => report(actions.join())}
-            />
-          </View>
-        ) : canPost ? (
-          <MessageComposer
-            draft={chat.draft}
-            placeholder={
-              row === undefined
-                ? "Message"
-                : row.kind === "channel"
-                  ? `Message #${row.title}`
-                  : `Message ${row.title}`
-            }
-            candidates={place.candidates}
-            inChannel={isChannel}
-            channelName={place.channel?.name ?? ""}
-            peopleInChannel={place.peopleInChannel}
-            editing={editing}
-            attachments={attachments}
-            onChangeDraft={(text) => {
-              void actions.saveDraft(text);
-            }}
-            onSend={(text) => sendWith((files) => actions.send(text, files))}
-            onSaveEdit={async (messageId, text) => {
-              const result = await actions.editMessage(messageId, text);
-              if (result.ok) {
-                setEditing(null);
-              }
-              return result;
-            }}
-            onCancelEdit={() => setEditing(null)}
-            onSearchSlack={searchSlack}
-          />
-        ) : null}
-      </KeyboardAvoidingView>
+        </KeyboardAvoidingView>
+      )}
 
       <ChannelNotifySheet
         visible={choosingNotify}
@@ -389,6 +468,7 @@ const styles = StyleSheet.create({
     minHeight: 52,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  headerOverTabs: { borderBottomWidth: 0 },
   title: { flexDirection: "row", alignItems: "center" },
   shrink: { flexShrink: 1 },
   center: { flex: 1, alignItems: "center", justifyContent: "center" },

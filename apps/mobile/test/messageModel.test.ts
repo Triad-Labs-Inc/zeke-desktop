@@ -191,6 +191,17 @@ describe("stream rows", () => {
     expect(third).toMatchObject({ grouped: false });
   });
 
+  it("never puts the unread line above a doc card", () => {
+    const card = { docId: uuidOf(1, 7), title: "Plan", role: "edit" as const };
+    const rows = streamRows([message(1), message(2, { docShared: card }), message(3)], [], {
+      ...options,
+      unreadAfterSequence: 1,
+    });
+    expect(
+      rows.map((row) => (row.kind === "message" ? String(row.message.sequence) : row.kind)),
+    ).toEqual(["day", "1", "2", "unread", "3"]);
+  });
+
   it("draws the messages not sent yet at the bottom, and drops one the server sent back", () => {
     const sent = message(1, { clientMessageId: uuidOf(1, 9) });
     const pending = [queued(uuidOf(1, 9)), queued(uuidOf(2, 9))];
@@ -429,6 +440,32 @@ describe("message helpers", () => {
       delete: null,
       markUnread: false,
     });
+  });
+
+  it("offers nothing on a doc card: nobody edits, deletes, reacts to or replies to one", () => {
+    const card = message(4, {
+      author: adaAuthor,
+      text: "Shared a doc: Plan",
+      docShared: { docId: uuidOf(1, 7), title: "Plan", role: "edit" },
+    });
+    const none = {
+      react: false,
+      reply: false,
+      copy: false,
+      edit: false,
+      delete: null,
+      markUnread: false,
+    };
+    const context = {
+      viewerId: ada.id,
+      role: "owner" as const,
+      isChannel: true,
+      isMember: true,
+      canPost: true,
+      inMainList: true,
+    };
+    expect(messageMenu(card, context)).toEqual(none);
+    expect(messageMenu({ ...card, author: null }, context)).toEqual(none);
   });
 });
 
