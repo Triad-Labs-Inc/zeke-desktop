@@ -747,7 +747,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       // server: a clean quit asks to remove them, never waiting for it.
       // Few of those requests leave before the app exits; what they miss
       // stays recorded and the next start removes it (`Attachments`). Asked
-      // once: the doc's save below makes the quit emit `before-quit` twice.
+      // once: the doc's save below can make the quit emit `before-quit` twice.
       const attachments = yield* Attachments;
       let removingUnsentUploads = false;
       app.on("before-quit", () => {
@@ -762,7 +762,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       app.on(
         "before-quit",
         makeQuitAfterSaving({
-          needsSave: () => Effect.runSync(docSync.isDocOpen),
+          needsSave: () => Effect.runSync(docSync.needsSaveAtQuit),
           save: () => runPromise(docSync.saveNow),
           quit: () => app.quit(),
           withinMillis: 3000,

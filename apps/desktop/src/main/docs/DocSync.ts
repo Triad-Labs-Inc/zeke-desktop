@@ -126,7 +126,18 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
     const { serverAddress } = options;
     /** One lifecycle step at a time: open, close, forget, the rescue's steps, following sign-ins. */
     const lifecycle = yield* Semaphore.make(1);
-    const oneAtATime = lifecycle.withPermits(1);
+    /**
+     * Steps waiting for or holding `lifecycle`. A close clears `current`
+     * before it writes the doc, so a quit waits for these too (`needsSaveAtQuit`).
+     */
+    let stepsUnderWay = 0;
+    const oneAtATime = <A, E, R>(step: Effect.Effect<A, E, R>) =>
+      Effect.suspend(() => {
+        stepsUnderWay += 1;
+        return lifecycle
+          .withPermits(1)(step)
+          .pipe(Effect.ensuring(Effect.sync(() => (stepsUnderWay -= 1))));
+      });
 
     let current: OpenDoc | undefined;
     const unsentFollowers = makeFollowers<{
@@ -749,7 +760,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
       discardUnsentDocUpdates,
       followUnsent: (follower) =>
         unsentFollowers.follow(({ accountId, workspaceId }) => follower(accountId, workspaceId)),
-      isDocOpen: Effect.sync(() => current !== undefined),
+      needsSaveAtQuit: Effect.sync(() => current !== undefined || stepsUnderWay > 0),
       saveNow: oneAtATime(
         Effect.suspend(() => {
           const open = current;
@@ -804,8 +815,11 @@ export class DocSync extends Context.Service<
     followUnsent(
       follower: (accountId: string, workspaceId: string) => Effect.Effect<void>,
     ): Effect.Effect<void>;
-    /** Whether a doc is open, so `saveNow` has anything to write. */
-    readonly isDocOpen: Effect.Effect<boolean>;
+    /**
+     * Whether a quit should wait for `saveNow`: a doc is open, or a step
+     * that may still write one (opening, closing) is under way.
+     */
+    readonly needsSaveAtQuit: Effect.Effect<boolean>;
     /** Writes the open doc's copy now (before a quit). */
     readonly saveNow: Effect.Effect<void>;
   }

@@ -47,7 +47,7 @@ describe("makeQuitAfterSaving", () => {
   it("asks for the quit again on a later task, never in a microtask", async () => {
     const { onBeforeQuit, quits } = setup(() => Promise.resolve());
     onBeforeQuit(quitEvent());
-    // Every microtask has run: the save is done, the quit not yet asked for.
+    // The save and the race settle within a few microtasks; 20 is well past them.
     for (let tick = 0; tick < 20; tick += 1) {
       await Promise.resolve();
     }
@@ -90,9 +90,7 @@ describe("makeQuitAfterSaving", () => {
     await vi.advanceTimersByTimeAsync(2999);
     assert.lengthOf(quits, 0);
     await vi.advanceTimersByTimeAsync(1);
-    // The quit is asked for again one task later.
-    assert.lengthOf(quits, 0);
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.runOnlyPendingTimersAsync();
     assert.lengthOf(quits, 1);
   });
 

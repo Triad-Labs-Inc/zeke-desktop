@@ -54,6 +54,8 @@ const insideFlag = "--inside-electron";
 const quitCheckFlag = "--quit-check=";
 /** What the main process prints once it is ready to be sent SIGTERM. */
 const quitCheckReady = "quit check ready";
+/** The file the quit check's save writes, in its user-data folder. */
+const quitCheckSaved = "saved";
 
 /** The tests of the local cache, run with vitest inside Electron. */
 const cacheTestFiles = [
@@ -147,13 +149,7 @@ const checkQuits = async (electronBinary) => {
     try {
       const child = spawn(
         electronBinary,
-        [
-          "--no-sandbox",
-          `--user-data-dir=${folder}`,
-          scriptPath,
-          `${quitCheckFlag}${quitCase}`,
-          folder,
-        ],
+        ["--no-sandbox", `--user-data-dir=${folder}`, scriptPath, `${quitCheckFlag}${quitCase}`],
         { stdio: ["ignore", "pipe", "inherit"], env: electronEnv(false), cwd: desktopFolder },
       );
       /** @type {Promise<{ code: number | null, signal: NodeJS.Signals | null }>} */
@@ -180,11 +176,14 @@ const checkQuits = async (electronBinary) => {
       }
       const sentAt = Date.now();
       child.kill("SIGTERM");
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
+      let timer;
       /** @type {Promise<undefined>} */
-      const tooLate = new Promise((resolve) =>
-        setTimeout(() => resolve(undefined), quitWithinMillis),
-      );
+      const tooLate = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(undefined), quitWithinMillis);
+      });
       const outcome = await Promise.race([exited, tooLate]);
+      clearTimeout(timer);
       if (outcome === undefined) {
         child.kill("SIGKILL");
         throw new Error(
@@ -195,12 +194,12 @@ const checkQuits = async (electronBinary) => {
         outcome.code === 0,
         `${quitCase}: SIGTERM quits the app by itself in ${Date.now() - sentAt} ms (exit ${outcome.code ?? outcome.signal})`,
       );
-      const markerPath = path.join(folder, "saved");
+      const markerPath = path.join(folder, quitCheckSaved);
       if (quitCase === "nothing-to-save") {
         check(!existsSync(markerPath), `${quitCase}: nothing was saved`);
       } else {
         check(
-          existsSync(markerPath) && readFileSync(markerPath, "utf8") === "saved",
+          existsSync(markerPath) && readFileSync(markerPath, "utf8") === quitCheckSaved,
           `${quitCase}: the save was written before the app exited`,
         );
       }
@@ -217,12 +216,11 @@ const checkQuits = async (electronBinary) => {
  * Zeke running" on). Plain Node then sends SIGTERM.
  *
  * @param {string} quitCase
- * @param {string} folder
  */
-const runQuitCheck = async (quitCase, folder) => {
+const runQuitCheck = async (quitCase) => {
   const { app, BrowserWindow } = await import("electron");
   const { makeQuitAfterSaving } = await import("../src/main/quitAfterSaving.ts");
-  const markerPath = path.join(folder, "saved");
+  const markerPath = path.join(app.getPath("userData"), quitCheckSaved);
   app.on("window-all-closed", () => {});
   app.on(
     "before-quit",
@@ -232,7 +230,7 @@ const runQuitCheck = async (quitCase, folder) => {
         if (quitCase === "slow-save") {
           await new Promise((resolve) => setTimeout(resolve, 300));
         }
-        writeFileSync(markerPath, "saved");
+        writeFileSync(markerPath, quitCheckSaved);
       },
       quit: () => app.quit(),
       withinMillis: 3000,
@@ -240,10 +238,8 @@ const runQuitCheck = async (quitCase, folder) => {
   );
   await app.whenReady();
   // A window is open, as in the app: the quit closes it before ending.
-  const window = new BrowserWindow({ show: false });
-  if (window.isDestroyed()) {
-    throw new Error("The quit check's window did not open.");
-  }
+  // oxlint-disable-next-line no-new -- the window stays open until the quit closes it
+  new BrowserWindow({ show: false });
   console.log(quitCheckReady);
 };
 
@@ -534,8 +530,7 @@ const failWith = (error) => {
 
 const quitCase = process.argv.find((argument) => argument.startsWith(quitCheckFlag));
 if (quitCase !== undefined) {
-  const folder = process.argv[process.argv.indexOf(quitCase) + 1];
-  runQuitCheck(quitCase.slice(quitCheckFlag.length), folder).catch(failWith);
+  runQuitCheck(quitCase.slice(quitCheckFlag.length)).catch(failWith);
 } else if (process.argv.includes(insideFlag)) {
   runChecks().then(() => process.exit(0), failWith);
 } else {

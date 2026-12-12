@@ -437,15 +437,15 @@ describe("DocSync", () => {
           yield* listInCache(setup, [setup.notes]);
           const docSync = yield* DocSync;
           // A quit holds for a save only while a doc is open (`quitAfterSaving.ts`).
-          assert.isFalse(yield* docSync.isDocOpen);
+          assert.isFalse(yield* docSync.needsSaveAtQuit);
           const opened = yield* openAsAda(setup, setup.notes);
-          assert.isTrue(yield* docSync.isDocOpen);
+          assert.isTrue(yield* docSync.needsSaveAtQuit);
           const window = makeWindow(events);
           window.catchUp();
           // Fire and forget, as the preload's `send` does, then close at once.
           yield* docSync.applyLocalUpdate(opened.sessionId, window.type("Last words"));
           yield* docSync.closeDoc(opened.sessionId);
-          assert.isFalse(yield* docSync.isDocOpen);
+          assert.isFalse(yield* docSync.needsSaveAtQuit);
           const kept = yield* cachedDoc(setup, setup.notes);
           assert.strictEqual(kept.unsent.length, 1);
           assert.strictEqual(textOf(kept.snapshot ?? new Uint8Array(0)), "Last words");
