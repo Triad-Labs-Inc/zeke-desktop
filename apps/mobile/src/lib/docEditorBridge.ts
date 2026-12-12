@@ -604,13 +604,16 @@ export const encodeMessage = (message: NativeToEditorMessage | EditorToNativeMes
  * the whole doc, so one queued drops everything queued before it but the
  * others' cursors and the comments to draw, which outlive the doc's copy
  * (a comment's mark is in every copy of it); a `config` queued after a
- * snapshot goes into it; only the latest `cursors` and `comments` wait. When the
+ * snapshot goes into it; only the latest `cursors` and `comments` wait.
+ * The latest `scrollToComment` waits too, past a snapshot, and goes last:
+ * the text it scrolls to is in the doc and drawn by then. When the
  * WebView loads again (its process ended), `reset` holds messages until
  * it is ready.
  */
 export const createEditorOutbox = (post: (text: string) => void) => {
   let ready = false;
   let queued: Array<NativeToEditorMessage> = [];
+  let scroll: Extract<NativeToEditorMessage, { readonly type: "scrollToComment" }> | null = null;
 
   const enqueue = (message: NativeToEditorMessage) => {
     switch (message.type) {
@@ -623,6 +626,9 @@ export const createEditorOutbox = (post: (text: string) => void) => {
       case "cursors":
       case "comments":
         queued = [...queued.filter((each) => each.type !== message.type), message];
+        return;
+      case "scrollToComment":
+        scroll = message;
         return;
       case "config": {
         const first = queued[0];
@@ -649,8 +655,9 @@ export const createEditorOutbox = (post: (text: string) => void) => {
     /** The editor said `ready`: everything queued goes, in order. */
     ready: () => {
       ready = true;
-      const flushing = queued;
+      const flushing = scroll === null ? queued : [...queued, scroll];
       queued = [];
+      scroll = null;
       for (const message of flushing) {
         post(encodeMessage(message));
       }
@@ -659,9 +666,11 @@ export const createEditorOutbox = (post: (text: string) => void) => {
     reset: () => {
       ready = false;
       queued = [];
+      scroll = null;
     },
-    /** What waits for `ready`, oldest first (for tests). */
-    pending: (): ReadonlyArray<NativeToEditorMessage> => queued,
+    /** What waits for `ready`, in the order it goes (for tests). */
+    pending: (): ReadonlyArray<NativeToEditorMessage> =>
+      scroll === null ? queued : [...queued, scroll],
   };
 };
 

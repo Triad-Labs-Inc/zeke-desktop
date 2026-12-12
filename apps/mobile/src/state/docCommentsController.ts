@@ -94,6 +94,27 @@ const nothing = () => undefined;
 const noComments: ReadonlyArray<DocComment> = [];
 const noIds: ReadonlySet<string> = new Set();
 
+const byCreatedAt = (a: DocCommentReply, b: DocCommentReply) =>
+  a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0;
+
+/**
+ * A resolve answer's replies can be older than a list read while it was
+ * out (someone replied meanwhile), so only its resolve state is taken, and
+ * replies from both are kept.
+ */
+const withResolveOf = (comment: DocComment, answer: DocComment): DocComment => {
+  const known = new Set(comment.replies.map((each) => each.id));
+  const missing = answer.replies.filter((each) => !known.has(each.id));
+  return {
+    ...comment,
+    resolvedAt: answer.resolvedAt,
+    resolvedByUserId: answer.resolvedByUserId,
+    resolvedByName: answer.resolvedByName,
+    replies:
+      missing.length === 0 ? comment.replies : [...comment.replies, ...missing].sort(byCreatedAt),
+  };
+};
+
 export const createDocCommentsController = (options: DocCommentsOptions) => {
   const { docId, services } = options;
 
@@ -394,7 +415,11 @@ export const createDocCommentsController = (options: DocCommentsOptions) => {
       run(
         () => services.setDocCommentResolved(docId, commentId, resolved),
         (changedComment: DocComment) => (current) =>
-          current.map((comment) => (comment.id === changedComment.id ? changedComment : comment)),
+          current.some((comment) => comment.id === changedComment.id)
+            ? current.map((comment) =>
+                comment.id === changedComment.id ? withResolveOf(comment, changedComment) : comment,
+              )
+            : [...current, changedComment],
       ),
   };
 };

@@ -196,6 +196,14 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     openIds: [],
     activeId: null,
   };
+  /** Whether the page was given the doc's copy since the screen opened. */
+  let snapshotSent = false;
+  /**
+   * A comment to scroll to, asked before the doc's first copy reached the
+   * page (the comments can load while the doc is still read from the
+   * phone): sent once, right after that copy and the comments to draw.
+   */
+  let pendingScroll: string | null = null;
 
   const comments = createDocCommentsController({
     docId,
@@ -204,7 +212,13 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       drawnComments = { type: "comments", openIds: [...openIds], activeId };
       outbox.send(drawnComments);
     },
-    onScrollTo: (commentId) => outbox.send({ type: "scrollToComment", commentId }),
+    onScrollTo: (commentId) => {
+      if (snapshotSent) {
+        outbox.send({ type: "scrollToComment", commentId });
+      } else {
+        pendingScroll = commentId;
+      }
+    },
   });
 
   /** Sends a button of the formatting bar to the page, while the person may edit. */
@@ -299,6 +313,8 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       commentNotice = null;
       outbox.send({ type: "draftComment", range: null });
     }
+    // A viewer has no comment to scroll to.
+    if (!view.commentEnabled) pendingScroll = null;
     // A viewer's comments, sheet and highlights go in the same change (M10).
     // Only a live room's `view` role is authoritative; before Hello, `state.role`
     // can still be a stale cached role from `loadCachedDocMeta`.
@@ -325,6 +341,12 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     // The page draws a new doc with no draft highlight.
     pendingComment = null;
     changed();
+    snapshotSent = true;
+    if (pendingScroll !== null) {
+      const commentId = pendingScroll;
+      pendingScroll = null;
+      outbox.send({ type: "scrollToComment", commentId });
+    }
   };
 
   /** The doc's whole copy, after every edit queued before, for a page that loaded again. */
@@ -506,6 +528,8 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
         stopDocsChanged();
         stopComments();
         sync = null;
+        snapshotSent = false;
+        pendingScroll = null;
         sharingCursor = false;
         // Closing ends the doc's connection: the room drops this phone's cursor with it.
         void opened?.close();

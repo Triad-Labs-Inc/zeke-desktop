@@ -290,6 +290,30 @@ describe("a doc's comments", () => {
     expect(context.comments.view().openCount).toBe(1);
   });
 
+  it("keeps a reply that arrived while a resolve was out", async () => {
+    const context = await loaded(open);
+    const resolving = context.comments.setResolved(firstCommentId, true);
+    // Someone replies meanwhile: the room's notice reads the list with that reply.
+    context.commentsChanged();
+    const withReply = { ...open, replies: [replyOf()] };
+    await context.answerList(withReply);
+    expect(context.comments.view().comments[0]?.replies).toHaveLength(1);
+
+    // The resolve's answer was made before the reply, and lands after it.
+    context.writes[0]?.answer.resolve({
+      ok: true,
+      value: { ...open, resolvedAt, resolvedByUserId: "ada", resolvedByName: "Ada" },
+    });
+    expect(await resolving).toBeNull();
+    expect(context.comments.view().comments[0]).toMatchObject({
+      resolvedAt,
+      resolvedByUserId: "ada",
+      resolvedByName: "Ada",
+      replies: [replyOf()],
+    });
+    expect(context.comments.view()).toMatchObject({ openCount: 0, resolvedCount: 1 });
+  });
+
   it("says why an action failed, and changes nothing", async () => {
     const context = await loaded(open);
     const resolving = context.comments.setResolved(firstCommentId, true);

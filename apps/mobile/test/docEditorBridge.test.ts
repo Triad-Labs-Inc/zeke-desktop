@@ -401,7 +401,6 @@ describe("the screen's outbox", () => {
     const posted: Array<string> = [];
     const outbox = createEditorOutbox((text) => posted.push(text));
     outbox.send({ type: "comments", openIds: [commentA], activeId: null });
-    outbox.send({ type: "scrollToComment", commentId: commentA });
     outbox.send({ type: "comments", openIds: [commentA, commentB], activeId: commentB });
     outbox.send({ type: "snapshot", update: "AAA=", config: editConfig });
     expect(outbox.pending()).toEqual([
@@ -410,6 +409,32 @@ describe("the screen's outbox", () => {
     ]);
     outbox.ready();
     expect(posted.map((text) => readNativeToEditor(text)?.type)).toEqual(["snapshot", "comments"]);
+  });
+
+  it("keeps the latest scroll waiting past a snapshot, and sends it after the doc and its comments", () => {
+    const posted: Array<string> = [];
+    const outbox = createEditorOutbox((text) => posted.push(text));
+    outbox.send({ type: "scrollToComment", commentId: commentA });
+    outbox.send({ type: "scrollToComment", commentId: commentB });
+    outbox.send({ type: "snapshot", update: "AAA=", config: editConfig });
+    outbox.send({ type: "comments", openIds: [commentA, commentB], activeId: commentB });
+    expect(outbox.pending()).toEqual([
+      { type: "snapshot", update: "AAA=", config: editConfig },
+      { type: "comments", openIds: [commentA, commentB], activeId: commentB },
+      { type: "scrollToComment", commentId: commentB },
+    ]);
+    outbox.ready();
+    expect(posted.map((text) => readNativeToEditor(text))).toEqual([
+      { type: "snapshot", update: "AAA=", config: editConfig },
+      { type: "comments", openIds: [commentA, commentB], activeId: commentB },
+      { type: "scrollToComment", commentId: commentB },
+    ]);
+
+    // A page that loads again scrolls nowhere until asked again.
+    outbox.reset();
+    outbox.send({ type: "scrollToComment", commentId: commentA });
+    outbox.reset();
+    expect(outbox.pending()).toEqual([]);
   });
 
   it("holds messages until ready, keeping only the latest snapshot and what follows it", () => {
@@ -612,8 +637,32 @@ describe("the editor's page", () => {
     posted.length = 0;
   });
 
-  it("says ready, then shows the snapshot with its title", () => {
+  it("says ready, and scrolls to a comment asked for before the first snapshot once it shows", () => {
     expect(posted).toEqual([{ type: "ready" }]);
+    const scrolledTo: Array<string | null> = [];
+    // jsdom has no `scrollIntoView`: this one notes which comment's text it was asked of.
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: Element) {
+        scrolledTo.push(this.getAttribute("data-comment-id"));
+      },
+    });
+    try {
+      send(commentsOf([commentA, commentB]));
+      send(encodeMessage({ type: "scrollToComment", commentId: commentB }));
+      expect(scrolledTo).toEqual([]);
+      send(snapshotOf(commentedDoc(), commentConfig));
+      expect(scrolledTo).toEqual([commentB]);
+      // Only once: a new copy of the doc keeps the reader where they are.
+      send(snapshotOf(commentedDoc(), commentConfig));
+      expect(scrolledTo).toEqual([commentB]);
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+      send(commentsOf([]));
+    }
+  });
+
+  it("shows the snapshot with its title", () => {
     send(snapshotOf(docWith("Kestrel Freight ships on Friday")));
     expect(body()?.textContent).toBe("Kestrel Freight ships on Friday");
     expect(root().querySelector("textarea")?.value).toBe("Fernhill launch plan");

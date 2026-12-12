@@ -1080,6 +1080,73 @@ describe("comments on the doc", () => {
     ]);
   });
 
+  it("scrolls to a comment asked for from outside only once the doc's first copy reached the page", async () => {
+    const context = setup({ listed: plans });
+    context.link.start();
+    // The page is ready before the doc is read from the phone.
+    context.fromPage({ type: "ready" });
+    context.link.comments.focusComment(firstCommentId);
+    await settle();
+    // The comments load before the doc's copy.
+    await context.answerComments(open);
+    expect(context.link.comments.view()).toMatchObject({
+      sheetOpen: true,
+      activeCommentId: firstCommentId,
+    });
+    const shown = () =>
+      context.posted.filter(
+        (message) =>
+          message.type === "snapshot" ||
+          message.type === "comments" ||
+          message.type === "scrollToComment",
+      );
+    expect(shown().map((message) => message.type)).toEqual(["comments"]);
+
+    context.snapshot(Uint8Array.of(1, 2, 3));
+    expect(shown().map((message) => message.type)).toEqual([
+      "comments",
+      "snapshot",
+      "scrollToComment",
+    ]);
+    expect(shown().at(-1)).toEqual({ type: "scrollToComment", commentId: firstCommentId });
+
+    // A page that loads again gets the doc and its comments, and keeps its place.
+    context.opening.resolve(fakeSync().sync);
+    await settle();
+    context.link.pageEnded();
+    context.fromPage({ type: "ready" });
+    await settle();
+    expect(shown().filter((message) => message.type === "scrollToComment")).toHaveLength(1);
+    expect(shown().at(-1)?.type).toBe("snapshot");
+  });
+
+  it("sends the held scroll after the doc and its comments to a page not yet ready", async () => {
+    const context = setup({ listed: plans });
+    context.link.start();
+    context.link.comments.focusComment(firstCommentId);
+    await settle();
+    await context.answerComments(open);
+    context.snapshot(Uint8Array.of(1, 2, 3));
+    expect(context.posted).toEqual([]);
+    context.fromPage({ type: "ready" });
+    expect(
+      context.posted.filter((message) => message.type !== "config").map((message) => message.type),
+    ).toEqual(["snapshot", "comments", "scrollToComment"]);
+  });
+
+  it("drops a held scroll once the person turns out to be a viewer", async () => {
+    const context = setup({ listed: plans });
+    context.link.start();
+    context.fromPage({ type: "ready" });
+    context.link.comments.focusComment(firstCommentId);
+    await settle();
+    await context.answerComments(open);
+    context.snapshot(Uint8Array.of(1), liveState({ role: "view", canEdit: false }));
+    expect(
+      context.commentMessages().filter((message) => message.type === "scrollToComment"),
+    ).toEqual([]);
+  });
+
   it("ends the draft when the comment is posted, and shows it at once", async () => {
     const { context } = await openedAs("edit");
     await context.answerComments(open);

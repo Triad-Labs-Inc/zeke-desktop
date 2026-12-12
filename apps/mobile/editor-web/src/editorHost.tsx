@@ -489,8 +489,19 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
   let pending: Array<Uint8Array> = [];
   let flushScheduled = false;
   let stopUpdates: () => void = nothing;
+  /** A comment to bring into view once a doc shows: asked before the first snapshot. */
+  let pendingScroll: string | null = null;
 
   const send = (message: EditorToNativeMessage) => post(encodeMessage(message));
+
+  /** Scrolls to the comment asked for, once the editor shows a doc; never a viewer's. */
+  const scrollToPending = () => {
+    const handle = editorRef.current;
+    if (pendingScroll === null || shown === null || handle === null) return;
+    const commentId = pendingScroll;
+    pendingScroll = null;
+    if (shown.config.mode !== "view") handle.scrollToComment(commentId);
+  };
 
   const remoteCursors = createRemoteCursorStore();
   /** The person's caret, from the editor (throttled there), or `null` when it has none. */
@@ -634,6 +645,7 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
           return;
         }
         replaceDoc(bytes, message.config);
+        scrollToPending();
         return;
       }
       case "update": {
@@ -688,7 +700,8 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
         return;
       }
       case "scrollToComment":
-        editorRef.current?.scrollToComment(message.commentId);
+        pendingScroll = message.commentId;
+        scrollToPending();
         return;
     }
   };
