@@ -10,6 +10,7 @@ import type {
   DocsViewEncoded,
   DocVersionDetail,
   DocVersionList,
+  WorkspacePublicDocLinks,
 } from "@zeke/shared";
 import type { DocPresencePerson, DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
 
@@ -55,6 +56,9 @@ export const DocsIpcChannel = {
   listDocVersions: "docs:versions",
   getDocVersion: "docs:version",
   copyDocVersion: "docs:copy-version",
+  listWorkspacePublicDocLinks: "docs:workspace-public-links",
+  setWorkspacePublicDocLinks: "docs:set-workspace-public-links",
+  revokeWorkspacePublicDocLink: "docs:revoke-workspace-public-link",
   /** Window to main, without an answer (`ipcMain.on`): one Yjs update the person made. */
   sendDocUpdate: "docs:send-update",
   /** Window to main, without an answer (`ipcMain.on`): the person's cursor, for the others. */
@@ -95,6 +99,9 @@ export const docsChannels = [
   DocsIpcChannel.listDocVersions,
   DocsIpcChannel.getDocVersion,
   DocsIpcChannel.copyDocVersion,
+  DocsIpcChannel.listWorkspacePublicDocLinks,
+  DocsIpcChannel.setWorkspacePublicDocLinks,
+  DocsIpcChannel.revokeWorkspacePublicDocLink,
 ] as const;
 
 export type DocsChannel = (typeof docsChannels)[number];
@@ -107,6 +114,7 @@ export type DocCommentListEncoded = typeof DocCommentList.Encoded;
 export type DocCommentReplyEncoded = typeof DocCommentReply.Encoded;
 export type DocVersionListEncoded = typeof DocVersionList.Encoded;
 export type DocVersionDetailEncoded = typeof DocVersionDetail.Encoded;
+export type WorkspacePublicDocLinksEncoded = typeof WorkspacePublicDocLinks.Encoded;
 
 /** A new comment, as the window sends it: the room marks `anchor`'s text. */
 export interface NewDocCommentInput {
@@ -402,6 +410,31 @@ export interface DocsZekeApi {
     docId: string,
     versionId: string,
   ): Promise<DocsAnswer<DocEncoded>>;
+  /**
+   * Settings › Docs, for the workspace's owners and admins (the server
+   * refuses anyone else): whether its docs may have public links, and
+   * every doc with one on, most recently turned on first.
+   */
+  listWorkspacePublicDocLinks(
+    accountId: string,
+    workspaceId: string,
+  ): Promise<DocsAnswer<WorkspacePublicDocLinksEncoded>>;
+  /**
+   * Turns public links on or off for the whole workspace; off turns every
+   * doc's link off at once. The workspaces are read again after it, so
+   * the switch shows the server's answer.
+   */
+  setWorkspacePublicDocLinks(
+    accountId: string,
+    workspaceId: string,
+    enabled: boolean,
+  ): Promise<DocsAnswer<WorkspacePublicDocLinksEncoded>>;
+  /** Turns one doc's public link off, whether or not the person has the doc. */
+  revokeWorkspacePublicDocLink(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+  ): Promise<DocsAnswer<WorkspacePublicDocLinksEncoded>>;
   /** Calls `listener` whenever a doc's comments changed; returns a function that stops it. */
   onDocCommentsChanged(listener: (event: DocCommentsChangedEvent) => void): () => void;
   /** Calls `listener` with every new docs view; returns a function that stops it. */

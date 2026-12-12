@@ -1,4 +1,5 @@
 import * as Drizzle from "@alchemy.run/drizzle/Postgres";
+import { sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Cause, Context, Effect, Predicate, Schema } from "effect";
 import type { Redacted } from "effect";
@@ -227,3 +228,15 @@ export const databaseOver = (drizzle: EffectPgDatabase): Database["Service"] => 
   drizzleClients.set(handle, drizzle);
   return handle;
 };
+
+/**
+ * `ids` as an SQL `uuid[]`, one bound value each; an empty list is an empty
+ * array, so `= any(...)` matches nothing. Pass only ids shaped as uuids.
+ */
+export const uuidArray = (ids: ReadonlyArray<string>) =>
+  ids.length === 0
+    ? sql`'{}'::uuid[]`
+    : sql`array[${sql.join(
+        ids.map((id) => sql`${id}`),
+        sql`, `,
+      )}]::uuid[]`;

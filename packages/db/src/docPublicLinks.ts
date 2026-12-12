@@ -3,20 +3,30 @@ import {
   type DocBlockKind,
   isValidDocPublicLinkToken,
 } from "@zeke/shared/docRules";
-import { and, asc, eq, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { canManagePublicDocLinks } from "@zeke/shared/workspacePermissions";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { Effect, Schema } from "effect";
 import {
   Database,
   type DatabaseError,
   drizzleOf,
   inTransaction,
+  type Transaction,
   toDatabaseError,
 } from "./Database.ts";
 import { deletePublicLinkLocked } from "./docPublicLinkRows.ts";
-import { type DocDetails, readAudience, readDetails } from "./docReads.ts";
+import { type DocDetails, readAudience, readAudienceOfDocs, readDetails } from "./docReads.ts";
 import { type DocAccess, DocRoleNotAllowed, docVanished, lockDoc, NoDocAccess } from "./docs.ts";
-import { docBlocks, docPublicLinks, docs } from "./schema.ts";
-import type { NotAWorkspaceMember } from "./workspaces.ts";
+import { docBlocks, docPublicLinks, docs, users, workspaceMembers, workspaces } from "./schema.ts";
+import {
+  activeMember,
+  lockActor,
+  lockMemberRows,
+  NotAWorkspaceMember,
+  uuidShape,
+  type WorkspaceMember,
+  WorkspaceRoleNotAllowed,
+} from "./workspaces.ts";
 
 /**
  * A doc's public link: anyone with its address reads the doc's latest
@@ -37,7 +47,78 @@ import type { NotAWorkspaceMember } from "./workspaces.ts";
  * marks it read (`markDocPublicLinkInboxItemRead` in
  * `inboxDocPublicLinks.ts`) or "Mark all as read" comes at or after
  * `enabled_at`.
+ *
+ * The workspace's owner and admins (`canManagePublicDocLinks`) see every
+ * doc with a link on, by title only ({@link listWorkspacePublicDocLinks}),
+ * turn one off without having the doc ({@link revokeWorkspacePublicDocLink}),
+ * and turn public links off for the whole workspace
+ * ({@link setWorkspacePublicDocLinks}), which deletes every link at once.
+ * While it is off, no link can be turned on and no token reads a doc; on
+ * again, the old addresses stay dead.
+ *
+ * Turning a link on locks, in the lock order at `lockMemberRows`, the
+ * actor's member row, then the `workspaces` row `FOR SHARE`, then the
+ * doc's row; the workspace switch locks the actor's member row, then the
+ * `workspaces` row `FOR NO KEY UPDATE` (which conflicts with `FOR SHARE`
+ * but not with the `FOR KEY SHARE` of foreign key checks, so inserts
+ * elsewhere in the workspace never wait on it), and deletes links without
+ * locking docs.
+ * So a link is never turned on after the switch went off, and the two
+ * never wait on each other the other way round.
  */
+
+/** The workspace turned public links off ({@link setWorkspacePublicDocLinks}). */
+export class PublicDocLinksDisabled extends Schema.TaggedError<
+  PublicDocLinksDisabled,
+  { readonly brand: unique symbol }
+>()("PublicDocLinksDisabled", {}) {}
+
+/**
+ * No doc of the workspace has a link with this id: the one answer for a
+ * doc with no link, a doc the actor cannot see and no doc at all.
+ */
+export class PublicDocLinkNotFound extends Schema.TaggedError<
+  PublicDocLinkNotFound,
+  { readonly brand: unique symbol }
+>()("PublicDocLinkNotFound", {}) {}
+
+/** One doc with its link on, as Settings lists it: never its text or token. */
+export interface WorkspacePublicDocLinkRow {
+  readonly docId: string;
+  readonly title: string;
+  readonly enabledByUserId: string;
+  readonly enabledByName: string;
+  readonly enabledAt: Date;
+}
+
+/** Whether the workspace allows public links, and every doc with one on. */
+export interface WorkspacePublicDocLinksRead {
+  readonly enabled: boolean;
+  readonly links: ReadonlyArray<WorkspacePublicDocLinkRow>;
+}
+
+/** What {@link setWorkspacePublicDocLinks} answers. */
+export interface WorkspacePublicDocLinksSet {
+  readonly read: WorkspacePublicDocLinksRead;
+  /** Whether the switch moved. */
+  readonly changed: boolean;
+  /** How many links turning it off deleted. */
+  readonly revokedCount: number;
+  /** Everyone who has a doc whose link went, whose list shows whether it has one. */
+  readonly affectedDocAudienceUserIds: ReadonlyArray<string>;
+  /** The owners whose Inbox lost an item: a link someone else had turned on. */
+  readonly affectedOwnerInboxUserIds: ReadonlyArray<string>;
+}
+
+/** What {@link revokeWorkspacePublicDocLink} answers. */
+export interface WorkspacePublicDocLinkRevoked {
+  readonly read: WorkspacePublicDocLinksRead;
+  readonly ownerId: string;
+  /** Whether the owner's Inbox lost an item: someone else had turned the link on. */
+  readonly ownerInboxChanged: boolean;
+  /** Everyone who has the doc, whose list shows whether it has a link. */
+  readonly affectedUserIds: ReadonlyArray<string>;
+}
 
 /** What {@link setDocPublicLink} answers. */
 export interface DocPublicLinkChanged {
@@ -81,26 +162,38 @@ export const newDocPublicLinkToken = (): string => {
  * Turns the doc's public link on (`enabled`) or off. Its owner and editors
  * may; a commenter or viewer fails with {@link DocRoleNotAllowed}, as
  * their role says inside the write. Turning on a link that is on keeps its
- * token; turning on one that is off makes a new token.
+ * token; turning on one that is off makes a new token. Turning one on
+ * while the workspace has public links off fails with
+ * {@link PublicDocLinksDisabled}.
  */
 export const setDocPublicLink = (
   access: DocAccess,
   enabled: boolean,
 ): Effect.Effect<
   DocPublicLinkChanged,
-  DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError,
+  DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | PublicDocLinksDisabled | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
+        // Turning one on holds the workspace's switch (the lock order at
+        // the top of this file); `lockDoc` then finds the member row held.
+        let allowed = true;
+        if (enabled) {
+          yield* lockMemberRows(tx, access.workspaceId, [access.userId]);
+          allowed = yield* shareLockSwitch(tx, access.workspaceId);
+        }
         const locked = yield* lockDoc(tx, access.workspaceId, access.userId, access.docId);
         if (locked.doc.kind !== "access") {
           return yield* new NoDocAccess();
         }
         if (!canEditWithDocRole(locked.doc.access.docRole)) {
           return yield* new DocRoleNotAllowed();
+        }
+        if (!allowed) {
+          return yield* new PublicDocLinksDisabled();
         }
         const ownerId = locked.doc.doc.ownerId;
         let changed: boolean;
@@ -145,17 +238,249 @@ export const setDocPublicLink = (
     );
   }).pipe(Effect.withSpan("setDocPublicLink"));
 
-/** The doc whose public link `token` is, joined by the link's token only. */
+/**
+ * Whether the workspace allows public links, read under a share lock of
+ * its row, so its switch cannot move until this transaction ends. `false`
+ * for a workspace that is gone.
+ */
+const shareLockSwitch = (tx: Transaction, workspaceId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* tx
+      .select({ enabled: workspaces.publicDocLinksEnabled })
+      .from(workspaces)
+      .where(eq(workspaces.id, workspaceId))
+      .for("share")
+      .pipe(Effect.mapError(toDatabaseError));
+    return row?.enabled ?? false;
+  });
+
+/**
+ * The workspace's docs with a link on, most recently turned on first, by
+ * title, who turned it on and when: never a doc's text or a link's token.
+ */
+const readWorkspaceLinks = (db: Transaction, workspaceId: string) =>
+  db
+    .select({
+      docId: docPublicLinks.docId,
+      title: docs.title,
+      enabledByUserId: docPublicLinks.enabledByUserId,
+      enabledByName: users.name,
+      enabledAt: docPublicLinks.enabledAt,
+    })
+    .from(docPublicLinks)
+    .innerJoin(
+      docs,
+      and(eq(docs.id, docPublicLinks.docId), eq(docs.workspaceId, docPublicLinks.workspaceId)),
+    )
+    .innerJoin(users, eq(users.id, docPublicLinks.enabledByUserId))
+    .where(eq(docPublicLinks.workspaceId, workspaceId))
+    .orderBy(desc(docPublicLinks.enabledAt), asc(docPublicLinks.docId))
+    .pipe(Effect.mapError(toDatabaseError));
+
+/** The workspace's switch and its links, inside `tx`. */
+const readWorkspaceLinksState = (tx: Transaction, workspaceId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* tx
+      .select({ enabled: workspaces.publicDocLinksEnabled })
+      .from(workspaces)
+      .where(eq(workspaces.id, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+    if (row === undefined) {
+      return yield* new NotAWorkspaceMember();
+    }
+    const links: WorkspacePublicDocLinksRead = {
+      enabled: row.enabled,
+      links: yield* readWorkspaceLinks(tx, workspaceId),
+    };
+    return links;
+  });
+
+/**
+ * The workspace's public links, for its owner and admins
+ * (`canManagePublicDocLinks`, asked of their active member row read
+ * again), else {@link WorkspaceRoleNotAllowed}.
+ */
+export const listWorkspacePublicDocLinks = (
+  member: WorkspaceMember,
+): Effect.Effect<
+  WorkspacePublicDocLinksRead,
+  WorkspaceRoleNotAllowed | NotAWorkspaceMember | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (!canManagePublicDocLinks(member.role)) {
+      return yield* new WorkspaceRoleNotAllowed();
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const [actor] = yield* tx
+          .select({ role: workspaceMembers.role })
+          .from(workspaceMembers)
+          .where(
+            and(
+              eq(workspaceMembers.workspaceId, member.workspaceId),
+              eq(workspaceMembers.userId, member.userId),
+              activeMember,
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        if (actor === undefined) {
+          return yield* new NotAWorkspaceMember();
+        }
+        if (!canManagePublicDocLinks(actor.role)) {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
+        return yield* readWorkspaceLinksState(tx, member.workspaceId);
+      }),
+    );
+  }).pipe(Effect.withSpan("listWorkspacePublicDocLinks"));
+
+/**
+ * Turns public links on or off for the member's workspace, for its owner
+ * and admins (`canManagePublicDocLinks`, asked of the actor's row locked
+ * and read again), else {@link WorkspaceRoleNotAllowed}. Off deletes
+ * every link in the same write, so every address stops working at once
+ * and turning links on again never brings one back.
+ */
+export const setWorkspacePublicDocLinks = (
+  member: WorkspaceMember,
+  enabled: boolean,
+): Effect.Effect<
+  WorkspacePublicDocLinksSet,
+  WorkspaceRoleNotAllowed | NotAWorkspaceMember | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const actor = yield* lockActor(tx, member);
+        if (!canManagePublicDocLinks(actor.role)) {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
+        const [before] = yield* tx
+          .select({ enabled: workspaces.publicDocLinksEnabled })
+          .from(workspaces)
+          .where(eq(workspaces.id, member.workspaceId))
+          .for("no key update")
+          .pipe(Effect.mapError(toDatabaseError));
+        if (before === undefined) {
+          // The actor's row was locked, and a member row exists only with its workspace.
+          return yield* Effect.die(new Error("A workspace vanished while setting its links."));
+        }
+        const changed = before.enabled !== enabled;
+        if (changed) {
+          yield* tx
+            .update(workspaces)
+            .set({ publicDocLinksEnabled: enabled })
+            .where(eq(workspaces.id, member.workspaceId))
+            .pipe(Effect.mapError(toDatabaseError));
+        }
+        let deleted: ReadonlyArray<{
+          readonly doc_id: string;
+          readonly owner_inbox: string | null;
+        }> = [];
+        if (!enabled) {
+          // The `workspaces` row's lock keeps any link from being turned on
+          // meanwhile (`setDocPublicLink` takes it `FOR SHARE`).
+          deleted = yield* tx
+            .execute<{ readonly doc_id: string; readonly owner_inbox: string | null }>(
+              sql`delete from ${docPublicLinks} as link
+                using ${docs} as doc
+                where link.workspace_id = ${member.workspaceId}::uuid
+                  and doc.id = link.doc_id and doc.workspace_id = link.workspace_id
+                returning link.doc_id,
+                  case when link.enabled_by_user_id <> doc.owner_id then doc.owner_id end as owner_inbox`,
+              "objects",
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+        }
+        const docIds = deleted.map((link) => link.doc_id);
+        const owners = new Set<string>();
+        for (const link of deleted) {
+          if (link.owner_inbox !== null) {
+            owners.add(link.owner_inbox);
+          }
+        }
+        return {
+          read: yield* readWorkspaceLinksState(tx, member.workspaceId),
+          changed,
+          revokedCount: deleted.length,
+          affectedDocAudienceUserIds: yield* readAudienceOfDocs(tx, member.workspaceId, docIds),
+          affectedOwnerInboxUserIds: [...owners].toSorted(),
+        };
+      }),
+    );
+  }).pipe(Effect.withSpan("setWorkspacePublicDocLinks"));
+
+/**
+ * Turns one doc's public link off, for the workspace's owner and admins
+ * (`canManagePublicDocLinks`, asked of the actor's row locked and read
+ * again), else {@link WorkspaceRoleNotAllowed}. It needs no `DocAccess`:
+ * they turn off a link on a doc they cannot read, and never read it.
+ * A doc with no link, and an id of no doc, fail alike with
+ * {@link PublicDocLinkNotFound}.
+ */
+export const revokeWorkspacePublicDocLink = (
+  member: WorkspaceMember,
+  docId: string,
+): Effect.Effect<
+  WorkspacePublicDocLinkRevoked,
+  PublicDocLinkNotFound | WorkspaceRoleNotAllowed | NotAWorkspaceMember | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const actor = yield* lockActor(tx, member);
+        if (!canManagePublicDocLinks(actor.role)) {
+          return yield* new WorkspaceRoleNotAllowed();
+        }
+        if (!uuidShape.test(docId)) {
+          return yield* new PublicDocLinkNotFound();
+        }
+        // The doc's row, as every change of its link holds it.
+        const [doc] = yield* tx
+          .select({ ownerId: docs.ownerId })
+          .from(docs)
+          .where(and(eq(docs.workspaceId, member.workspaceId), eq(docs.id, docId)))
+          .for("update")
+          .pipe(Effect.mapError(toDatabaseError));
+        if (doc === undefined) {
+          return yield* new PublicDocLinkNotFound();
+        }
+        const removed = yield* deletePublicLinkLocked(tx, member.workspaceId, docId, doc.ownerId);
+        if (!removed.deleted) {
+          return yield* new PublicDocLinkNotFound();
+        }
+        return {
+          read: yield* readWorkspaceLinksState(tx, member.workspaceId),
+          ownerId: doc.ownerId,
+          ownerInboxChanged: removed.ownerInboxChanged,
+          affectedUserIds: yield* readAudience(tx, member.workspaceId, docId),
+        };
+      }),
+    );
+  }).pipe(Effect.withSpan("revokeWorkspacePublicDocLink"));
+
+/**
+ * The doc whose public link `token` is, joined by the link's token only,
+ * while its workspace allows public links.
+ */
 const publicDocQuery = (token: string) =>
   sql`select ${docs.id} as doc_id, ${docs.title} as title, ${docs.formatVersion} as format_version,
       ${docs.editedAt} as edited_at, ${docs.updatedAt} as updated_at
     from ${docPublicLinks}
     join ${docs} on ${docs.id} = ${docPublicLinks.docId} and ${docs.workspaceId} = ${docPublicLinks.workspaceId}
-    where ${docPublicLinks.token} = ${token}`;
+    join ${workspaces} on ${workspaces.id} = ${docPublicLinks.workspaceId}
+    where ${docPublicLinks.token} = ${token} and ${workspaces.publicDocLinksEnabled}`;
 
 /**
  * The doc whose public link is `token`, as its public page shows it, or
- * `null` for a token of no link (never one, turned off, its doc deleted).
+ * `null` for a token of no link (never one, turned off, its doc deleted,
+ * its workspace's public links off).
  * A token not of `isValidDocPublicLinkToken`'s form is never sent to
  * Postgres. Signed in or not: the token is the capability.
  */
@@ -211,7 +536,8 @@ export const readPublicDocBlocksByToken = (
           eq(docBlocks.workspaceId, docPublicLinks.workspaceId),
         ),
       )
-      .where(eq(docPublicLinks.token, token))
+      .innerJoin(workspaces, eq(workspaces.id, docPublicLinks.workspaceId))
+      .where(and(eq(docPublicLinks.token, token), eq(workspaces.publicDocLinksEnabled, true)))
       .orderBy(asc(docBlocks.position))
       .pipe(Effect.mapError(toDatabaseError));
   }).pipe(Effect.withSpan("readPublicDocBlocksByToken"));

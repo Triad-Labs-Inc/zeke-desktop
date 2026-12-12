@@ -11,8 +11,14 @@ import type {
   DocsView,
   DocVersionDetail,
   DocVersionList,
+  WorkspacePublicDocLinks,
 } from "@zeke/shared";
-import { DocFolderNotFound, DocNotFound } from "@zeke/shared";
+import {
+  DocFolderNotFound,
+  DocNotFound,
+  PublicDocLinkNotFound,
+  PublicDocLinksDisabled,
+} from "@zeke/shared";
 import {
   docCommentMaxMentions,
   normalizeDocCommentBody,
@@ -28,6 +34,7 @@ import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
 import { type DocsCallFailure, ServerApi } from "../ServerApi.ts";
 import { makeSelectedWorkspaceCore } from "../workspaceLists/selectedWorkspaceList.ts";
+import { Workspaces } from "../workspaces/Workspaces.ts";
 import { docNotices, docsNoticeOf } from "./docNotices.ts";
 import { DocSync } from "./DocSync.ts";
 import {
@@ -81,6 +88,12 @@ import {
  *   them while its History panel is open. Opening one as a new doc adds
  *   that new Private doc to the list; nothing here writes to the doc it
  *   came from.
+ * - The workspace's public links (Settings › Docs, owners and admins) are
+ *   not kept either: the window reads them while it shows them. Changing
+ *   the switch reads the workspaces again, done or not, so the switch
+ *   everyone's Share menu follows is the server's. A change that is done,
+ *   and a doc's link found already off, read the docs again, whose
+ *   public-link marks may have changed.
  *
  * Nothing here logs an id, a title or a name: fixed sentences, with at
  * most a failure's name.
@@ -157,6 +170,7 @@ const makeDocs = Effect.gen(function* () {
   const cache = yield* Cache;
   const docSync = yield* DocSync;
   const listener = yield* DocsListener;
+  const workspaces = yield* Workspaces;
   const scope = yield* Effect.scope;
   let lastLoad = 0;
 
@@ -264,9 +278,18 @@ const makeDocs = Effect.gen(function* () {
       if (Result.isFailure(answer)) {
         yield* Effect.logWarning(`${what} failed: ${describeFailure(answer.failure)}`);
         yield* list.noteRefusal(answer.failure, lookup.session);
-        if (answer.failure instanceof DocNotFound || answer.failure instanceof DocFolderNotFound) {
-          // The list holds something gone: read it again.
+        if (
+          answer.failure instanceof DocNotFound ||
+          answer.failure instanceof DocFolderNotFound ||
+          answer.failure instanceof PublicDocLinkNotFound
+        ) {
+          // The list holds something gone (a doc, a folder, a public-link
+          // mark): read it again.
           yield* list.reloadSoon(accountId, workspaceId);
+        }
+        if (answer.failure instanceof PublicDocLinksDisabled) {
+          // The workspace's switch this app holds is out of date.
+          yield* workspaces.reload(accountId);
         }
         return refused(docsNoticeOf(answer.failure));
       }
@@ -290,6 +313,30 @@ const makeDocs = Effect.gen(function* () {
         yield* updateFor(accountId, workspaceId, (latest) =>
           withActionApplied(apply(latest, answer.value)),
         );
+      }
+      return answer;
+    });
+
+  /**
+   * {@link ask} for a change of the workspace's public links; on success
+   * the docs are read again, since their public-link marks may have
+   * changed, and with `switched`, the workspaces too, for the switch.
+   */
+  const changePublicLinks = (
+    accountId: string,
+    workspaceId: string,
+    what: string,
+    call: (token: string) => Effect.Effect<WorkspacePublicDocLinks, DocsCallFailure>,
+    switched: boolean,
+  ): Effect.Effect<DocsAnswer<WorkspacePublicDocLinks>> =>
+    Effect.gen(function* () {
+      const answer = yield* ask(accountId, workspaceId, what, call);
+      if (answer.status === "done") {
+        yield* list.reloadSoon(accountId, workspaceId);
+      }
+      if (switched) {
+        // Read again after a failure too: another admin may have moved it.
+        yield* workspaces.reload(accountId);
       }
       return answer;
     });
@@ -534,6 +581,31 @@ const makeDocs = Effect.gen(function* () {
         );
         return withFallback(answer, docNotices.versionCopyFailed);
       }),
+    listWorkspacePublicLinks: (accountId, workspaceId) =>
+      Effect.map(
+        ask(accountId, workspaceId, "Loading the workspace's public doc links", (token) =>
+          server.listWorkspacePublicDocLinks(token, workspaceId),
+        ),
+        (answer) => withFallback(answer, docNotices.publicLinksNotLoaded),
+      ),
+    setWorkspacePublicLinks: (accountId, workspaceId, enabled) =>
+      changePublicLinks(
+        accountId,
+        workspaceId,
+        enabled
+          ? "Turning on public doc links for a workspace"
+          : "Turning off public doc links for a workspace",
+        (token) => server.setWorkspacePublicDocLinks(token, workspaceId, enabled),
+        true,
+      ),
+    revokeWorkspacePublicLink: (accountId, workspaceId, docId) =>
+      changePublicLinks(
+        accountId,
+        workspaceId,
+        "Turning off a doc's public link from Settings",
+        (token) => server.revokeWorkspacePublicDocLink(token, workspaceId, docId),
+        false,
+      ),
   });
 });
 
@@ -686,6 +758,23 @@ export class Docs extends Context.Service<
       docId: string,
       versionId: string,
     ): Effect.Effect<DocsAnswer<Doc>>;
+    /** The workspace's public links switch and every doc with a link on; owners and admins. */
+    listWorkspacePublicLinks(
+      accountId: string,
+      workspaceId: string,
+    ): Effect.Effect<DocsAnswer<WorkspacePublicDocLinks>>;
+    /** Turns public links on or off for the whole workspace; off turns every link off. */
+    setWorkspacePublicLinks(
+      accountId: string,
+      workspaceId: string,
+      enabled: boolean,
+    ): Effect.Effect<DocsAnswer<WorkspacePublicDocLinks>>;
+    /** Turns one doc's public link off, whether or not the person has the doc. */
+    revokeWorkspacePublicLink(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+    ): Effect.Effect<DocsAnswer<WorkspacePublicDocLinks>>;
   }
 >()("@zeke/desktop/Docs") {
   static readonly layer = Layer.effect(Docs, makeDocs);

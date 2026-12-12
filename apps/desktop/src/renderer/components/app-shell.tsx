@@ -317,6 +317,7 @@ export function AppShell() {
                 members={members}
                 channels={channels}
                 customEmoji={customEmoji}
+                docs={docs}
               />
             ) : null}
           </div>

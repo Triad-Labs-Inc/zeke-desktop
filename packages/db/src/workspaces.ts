@@ -63,6 +63,8 @@ export interface WorkspaceOfMember {
   readonly linkPreviews: boolean;
   /** How long it keeps messages (`messageRetention.ts`). */
   readonly messageRetention: RetentionChoice;
+  /** Whether its docs may have public links (`docPublicLinks.ts`). */
+  readonly publicDocLinksEnabled: boolean;
   /**
    * Its picture's version while it has one (`workspaceIcons.ts`), or
    * `null` for none.
@@ -184,6 +186,7 @@ export const createWorkspace = (input: {
           role: "owner",
           linkPreviews: true,
           messageRetention: retentionForever,
+          publicDocLinksEnabled: true,
           iconVersion: null,
         };
         return created;
@@ -209,6 +212,7 @@ export const listWorkspacesOf = (
           role: workspaceMembers.role,
           linkPreviews: workspaces.linkPreviews,
           messageRetention: sql<RetentionChoice>`coalesce(${workspaces.messageRetention}, 'forever')`,
+          publicDocLinksEnabled: workspaces.publicDocLinksEnabled,
           iconVersion: iconVersionOf,
         })
         .from(workspaceMembers)
@@ -281,6 +285,12 @@ export const findWorkspaceMember = (input: {
  * alone, then reads and inserts `messages` rows of that channel only. Its
  * insert takes a share lock on the channel row it already holds and on the
  * author's `users` row, which no write in this package locks.
+ *
+ * Doc writes (`docs.ts`) lock member rows (step 2), then one `docs` row.
+ * Turning a doc's public link on puts the `workspaces` row `FOR SHARE`
+ * between the two, and the workspace's public links switch locks the
+ * actor's member row, then the `workspaces` row `FOR NO KEY UPDATE`, and
+ * locks no doc (`docPublicLinks.ts`).
  *
  * Starring or unstarring (`setChannelFavorite` in `channelFavorites.ts`)
  * takes step 3 (`channels` with `FOR KEY SHARE`) before step 4
@@ -599,6 +609,7 @@ export const renameWorkspace = (
               name: workspaces.name,
               linkPreviews: workspaces.linkPreviews,
               messageRetention: workspaces.messageRetention,
+              publicDocLinksEnabled: workspaces.publicDocLinksEnabled,
               iconVersion: iconVersionOf,
             })
             .pipe(Effect.mapError(toDatabaseError))
@@ -612,6 +623,7 @@ export const renameWorkspace = (
           role: actor.role,
           linkPreviews: workspace.linkPreviews,
           messageRetention: workspace.messageRetention ?? retentionForever,
+          publicDocLinksEnabled: workspace.publicDocLinksEnabled,
           iconVersion: workspace.iconVersion,
         };
       }),

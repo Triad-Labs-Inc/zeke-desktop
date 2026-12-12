@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { isValidDocPublicLinkToken } from "@zeke/shared/docRules";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import {
   createDoc,
   createWorkspace,
@@ -16,7 +16,14 @@ import {
   InboxItemNotFound,
   listDocs,
   listWorkspaceInbox,
+  listWorkspacePublicDocLinks,
+  listWorkspacesOf,
   makeDocPrivate,
+  NoDocAccess,
+  PublicDocLinkNotFound,
+  PublicDocLinksDisabled,
+  revokeWorkspacePublicDocLink,
+  setWorkspacePublicDocLinks,
   markAllInboxRead,
   markDocPublicLinkInboxItemRead,
   projectDocBlocks,
@@ -24,6 +31,7 @@ import {
   readPublicDocByToken,
   setDocPublicLink,
   shareDoc,
+  WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
 import { newDocPublicLinkToken } from "../src/docPublicLinks.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
@@ -44,10 +52,10 @@ const makeTeam = (name = "Fernhill") =>
   Effect.gen(function* () {
     const founder = yield* insertUser(`${name} founder`);
     const workspace = yield* createWorkspace({ name, userId: founder });
-    const add = (userName: string) =>
+    const add = (userName: string, role: "admin" | "member" | "guest" = "member") =>
       Effect.gen(function* () {
         const userId = yield* insertUser(userName);
-        yield* addWorkspaceMemberForTests({ workspaceId: workspace.id, userId, role: "member" });
+        yield* addWorkspaceMemberForTests({ workspaceId: workspace.id, userId, role });
         return userId;
       });
     const memberOf = (userId: string) => findWorkspaceMember({ workspaceId: workspace.id, userId });
@@ -389,6 +397,244 @@ describe("doc public links in the Inbox", () => {
           assert.strictEqual(yield* team.unread(maya), 1);
           yield* makeDocPrivate(yield* accessOf(maya));
           assert.deepStrictEqual(yield* team.linkItems(maya), { items: [], unreadCount: 0 });
+        }),
+      ),
+    timeout,
+  );
+});
+
+/**
+ * Maya's shared doc (as {@link sharedDoc}), with an admin (Ann), a guest
+ * (Gus), and Maya's second doc, Private, that nobody else has.
+ */
+const adminTeam = Effect.gen(function* () {
+  const shared = yield* sharedDoc;
+  const { team, maya } = shared;
+  const ann = yield* team.add("Ann", "admin");
+  const gus = yield* team.add("Gus", "guest");
+  const privateDoc = yield* createDoc(yield* team.memberOf(maya), { title: "Diary" });
+  const privateAccess = () => team.docOf(maya, privateDoc.id);
+  const list = (userId: string) =>
+    Effect.flatMap(team.memberOf(userId), (member) => listWorkspacePublicDocLinks(member));
+  const revoke = (userId: string, docId: string) =>
+    Effect.flatMap(team.memberOf(userId), (member) => revokeWorkspacePublicDocLink(member, docId));
+  const setSwitch = (userId: string, enabled: boolean) =>
+    Effect.flatMap(team.memberOf(userId), (member) => setWorkspacePublicDocLinks(member, enabled));
+  return {
+    ...shared,
+    ann,
+    gus,
+    privateDocId: privateDoc.id,
+    privateAccess,
+    list,
+    revoke,
+    setSwitch,
+  };
+});
+
+describe("the workspace's public doc links", () => {
+  it.live(
+    "lists every linked doc by title for owners and admins only, never its text or token",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { team, maya, eli, cora, gus, ann, accessOf, docId, privateDocId, privateAccess } =
+            yield* adminTeam;
+          const empty = yield* listWorkspacePublicDocLinks(yield* team.memberOf(ann));
+          assert.deepStrictEqual(empty, { enabled: true, links: [] });
+
+          yield* setDocPublicLink(yield* accessOf(eli), true);
+          yield* setDocPublicLink(yield* privateAccess(), true);
+
+          for (const runner of [team.founder, ann]) {
+            const listed = yield* listWorkspacePublicDocLinks(yield* team.memberOf(runner));
+            assert.isTrue(listed.enabled);
+            // Most recently turned on first.
+            assert.deepStrictEqual(
+              listed.links.map((link) => [link.docId, link.title, link.enabledByName]),
+              [
+                [privateDocId, "Diary", "Maya"],
+                [docId, "Launch <plan>", "Eli"],
+              ],
+            );
+            for (const link of listed.links) {
+              assert.deepStrictEqual(Object.keys(link).toSorted(), [
+                "docId",
+                "enabledAt",
+                "enabledByName",
+                "enabledByUserId",
+                "title",
+              ]);
+              assert.instanceOf(link.enabledAt, Date);
+            }
+            assert.deepStrictEqual(
+              listed.links.map((link) => link.enabledByUserId),
+              [maya, eli],
+            );
+          }
+
+          for (const refused of [maya, cora, gus]) {
+            const failed = yield* listWorkspacePublicDocLinks(yield* team.memberOf(refused)).pipe(
+              Effect.flip,
+            );
+            assert.instanceOf(failed, WorkspaceRoleNotAllowed);
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "lets an admin turn off a link on a doc they cannot read, and answers one way for every doc without one",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { team, maya, eli, ann, accessOf, docId, privateDocId, privateAccess, revoke } =
+            yield* adminTeam;
+          const sharedToken = tokenOf((yield* setDocPublicLink(yield* accessOf(eli), true)).doc);
+          const privateToken = tokenOf((yield* setDocPublicLink(yield* privateAccess(), true)).doc);
+          // Ann has neither doc.
+          for (const id of [docId, privateDocId]) {
+            assert.instanceOf(yield* Effect.flip(team.docOf(ann, id)), NoDocAccess);
+          }
+          assert.strictEqual(yield* team.unread(maya), 1);
+
+          const sharedGone = yield* revoke(ann, docId);
+          assert.strictEqual(sharedGone.ownerId, maya);
+          assert.isTrue(sharedGone.ownerInboxChanged);
+          assert.include(sharedGone.affectedUserIds, eli);
+          assert.deepStrictEqual(
+            sharedGone.read.links.map((link) => link.docId),
+            [privateDocId],
+          );
+          assert.isNull(yield* readPublicDocByToken(sharedToken));
+          assert.deepStrictEqual(yield* team.linkItems(maya), { items: [], unreadCount: 0 });
+
+          const privateGone = yield* revoke(team.founder, privateDocId);
+          assert.isFalse(privateGone.ownerInboxChanged);
+          assert.deepStrictEqual(privateGone.affectedUserIds, [maya]);
+          assert.deepStrictEqual(privateGone.read, { enabled: true, links: [] });
+          assert.isNull(yield* readPublicDocByToken(privateToken));
+          assert.isFalse((yield* getDoc(yield* privateAccess())).hasPublicLink);
+
+          // A Private doc with no link, a shared one with no link, no doc,
+          // and no uuid all answer alike.
+          for (const id of [privateDocId, docId, crypto.randomUUID(), "not-a-doc"]) {
+            const failed = yield* revoke(ann, id).pipe(Effect.flip);
+            assert.instanceOf(failed, PublicDocLinkNotFound);
+          }
+          // Members, even the doc's owner, turn their own link off on the doc.
+          yield* setDocPublicLink(yield* accessOf(maya), true);
+          for (const refused of [maya, eli]) {
+            assert.instanceOf(yield* Effect.flip(revoke(refused, docId)), WorkspaceRoleNotAllowed);
+          }
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "turned off, deletes every link at once, refuses new ones, and never brings old addresses back",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { team, maya, eli, cora, vic, ann, accessOf, docId, privateAccess, setSwitch } =
+            yield* adminTeam;
+          const sharedToken = tokenOf((yield* setDocPublicLink(yield* accessOf(eli), true)).doc);
+          const privateToken = tokenOf((yield* setDocPublicLink(yield* privateAccess(), true)).doc);
+          yield* projectDocBlocks({
+            workspaceId: team.workspace.id,
+            docId,
+            formatVersion: 1,
+            blocks: [{ blockId: "b-1", kind: "paragraph", text: "Hello" }],
+            editedAt: new Date(),
+          });
+          assert.lengthOf(yield* readPublicDocBlocksByToken(sharedToken), 1);
+          assert.strictEqual(yield* team.unread(maya), 1);
+
+          for (const refused of [maya, eli]) {
+            assert.instanceOf(
+              yield* Effect.flip(setSwitch(refused, false)),
+              WorkspaceRoleNotAllowed,
+            );
+          }
+
+          const off = yield* setSwitch(ann, false);
+          assert.isTrue(off.changed);
+          assert.strictEqual(off.revokedCount, 2);
+          assert.deepStrictEqual(off.read, { enabled: false, links: [] });
+          assert.deepStrictEqual(off.affectedDocAudienceUserIds, [maya, eli, cora, vic].toSorted());
+          assert.deepStrictEqual(off.affectedOwnerInboxUserIds, [maya]);
+          for (const token of [sharedToken, privateToken]) {
+            assert.isNull(yield* readPublicDocByToken(token));
+            assert.deepStrictEqual(yield* readPublicDocBlocksByToken(token), []);
+          }
+          assert.deepStrictEqual(yield* team.linkItems(maya), { items: [], unreadCount: 0 });
+          const workspaces = yield* listWorkspacesOf(maya);
+          assert.isFalse(workspaces[0]?.publicDocLinksEnabled);
+
+          for (const editor of [maya, eli]) {
+            const refused = yield* setDocPublicLink(yield* accessOf(editor), true).pipe(
+              Effect.flip,
+            );
+            assert.instanceOf(refused, PublicDocLinksDisabled);
+          }
+          // Commenters are still told their role does not allow it.
+          assert.instanceOf(
+            yield* Effect.flip(setDocPublicLink(yield* accessOf(cora), true)),
+            DocRoleNotAllowed,
+          );
+          // Turning a link off still answers, with nothing to turn off.
+          assert.isFalse((yield* setDocPublicLink(yield* accessOf(maya), false)).changed);
+
+          const again = yield* setSwitch(ann, false);
+          assert.isFalse(again.changed);
+          assert.strictEqual(again.revokedCount, 0);
+          assert.deepStrictEqual(again.affectedDocAudienceUserIds, []);
+
+          const on = yield* setSwitch(team.founder, true);
+          assert.isTrue(on.changed);
+          assert.deepStrictEqual(on.read, { enabled: true, links: [] });
+          assert.isTrue((yield* listWorkspacesOf(maya))[0]?.publicDocLinksEnabled);
+          for (const token of [sharedToken, privateToken]) {
+            assert.isNull(yield* readPublicDocByToken(token));
+          }
+          const fresh = tokenOf((yield* setDocPublicLink(yield* accessOf(eli), true)).doc);
+          assert.notStrictEqual(fresh, sharedToken);
+          assert.strictEqual((yield* readPublicDocByToken(fresh))?.docId, docId);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "never turns a link on after the switch went off, and never deadlocks with it",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { ann, eli, accessOf, setSwitch } = yield* adminTeam;
+          for (let round = 0; round < 12; round++) {
+            yield* setSwitch(ann, true);
+            const access = yield* accessOf(eli);
+            const turnOn = Effect.exit(setDocPublicLink(access, true));
+            const turnOff = Effect.exit(setSwitch(ann, false));
+            const [onExit, offExit] =
+              round % 2 === 0
+                ? yield* Effect.all([turnOn, turnOff], { concurrency: "unbounded" })
+                : yield* Effect.all([turnOff, turnOn], { concurrency: "unbounded" }).pipe(
+                    Effect.map(([off, on]) => [on, off] as const),
+                  );
+            // Neither was aborted as a deadlock.
+            assert.isTrue(Exit.isSuccess(offExit), `round ${round}`);
+            if (Exit.isFailure(onExit)) {
+              const failed = yield* Effect.flip(onExit);
+              assert.instanceOf(failed, PublicDocLinksDisabled, `round ${round}`);
+            }
+            // Whichever came first, the switch is off and no link is left.
+            const listed = yield* setSwitch(ann, false);
+            assert.deepStrictEqual(listed.read, { enabled: false, links: [] }, `round ${round}`);
+            assert.strictEqual(listed.revokedCount, 0, `round ${round}`);
+          }
         }),
       ),
     timeout,

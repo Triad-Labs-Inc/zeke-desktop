@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { MembersViewEncoded, WorkspaceRole } from "@zeke/shared";
+import type { MembersViewEncoded, WorkspaceRole, WorkspacesViewEncoded } from "@zeke/shared";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,7 +17,7 @@ import {
   openDocsPlace,
   workspacesAs,
 } from "./docsFixtures.tsx";
-import { fakeDoc } from "./fakeDocs.ts";
+import { type FakeDocsOptions, fakeDoc, publicLinksOffSentence } from "./fakeDocs.ts";
 import { adaAccount, emptyMembers, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
 installDialogShims();
@@ -144,10 +144,15 @@ describe("the picker's list", () => {
 });
 
 /** Opens "Board notes" (Ada's own, unless `doc` says otherwise) and its share menu. */
-async function openShareMenu(details: DocDetailsEncoded, doc = boardNotes) {
+async function openShareMenu(
+  details: DocDetailsEncoded,
+  doc = boardNotes,
+  extra: { workspaces?: WorkspacesViewEncoded; publicLinks?: FakeDocsOptions["publicLinks"] } = {},
+) {
   const zeke = stubZeke({
     view: oneAccount,
-    workspaces: workspacesAs("owner"),
+    workspaces: extra.workspaces ?? workspacesAs("owner"),
+    ...(extra.publicLinks === undefined ? {} : { publicLinks: extra.publicLinks }),
     channels: channelsView(),
     members: membersView,
     docs: engineDocs([doc]),
@@ -339,5 +344,45 @@ describe("the public link", () => {
     );
     expect(await within(menu).findByRole("button", { name: "Turn on" })).toBeTruthy();
     await waitFor(() => expect(within(page).queryByText("Public link")).toBeNull());
+  });
+});
+
+/** Ada as the owner of a workspace whose owners or admins turned public links off. */
+const linksOffWorkspaces = (): WorkspacesViewEncoded => {
+  const view = workspacesAs("owner");
+  return {
+    ...view,
+    accounts: view.accounts.map((list) => ({
+      ...list,
+      workspaces: list.workspaces.map((workspace) => ({
+        ...workspace,
+        publicDocLinksEnabled: false,
+      })),
+    })),
+  };
+};
+
+describe("the public link while the workspace has them off", () => {
+  it("offers no Turn on, only one calm line", async () => {
+    const { menu } = await openShareMenu(detailsOf([graceEntry]), boardNotes, {
+      workspaces: linksOffWorkspaces(),
+      publicLinks: { _tag: "WorkspacePublicDocLinks", enabled: false, links: [] },
+    });
+    expect(within(menu).getByText("Public link")).toBeTruthy();
+    expect(within(menu).getByText("Public links are turned off for this workspace.")).toBeTruthy();
+    expect(within(menu).queryByRole("button", { name: "Turn on" })).toBeNull();
+    expect(within(menu).queryByText("Turning this on notifies the doc owner.")).toBeNull();
+  });
+
+  it("says why when they were turned off just before Turn on", async () => {
+    const { zeke, user, menu } = await openShareMenu(detailsOf([graceEntry]), boardNotes, {
+      publicLinks: { _tag: "WorkspacePublicDocLinks", enabled: false, links: [] },
+    });
+    const turnOn = within(menu).getByRole("button", { name: "Turn on" });
+    await waitFor(() => expect(turnOn.hasAttribute("disabled")).toBe(false));
+    await user.click(turnOn);
+    expect((await within(menu).findByRole("alert")).textContent).toBe(publicLinksOffSentence);
+    expect(callsNamed(zeke, "setDocPublicLink")).toEqual([[boardNotes.id, true]]);
+    expect(within(menu).queryByText("Public link is on")).toBeNull();
   });
 });

@@ -41,7 +41,13 @@ import {
 } from "../src/Messages.ts";
 import { DocCommentNotFound } from "../src/DocComments.ts";
 import { DocVersionNotFound } from "../src/DocVersions.ts";
-import { DocActionNotAllowed, DocFolderNotFound, DocNotFound } from "../src/Docs.ts";
+import {
+  DocActionNotAllowed,
+  DocFolderNotFound,
+  DocNotFound,
+  PublicDocLinkNotFound,
+  PublicDocLinksDisabled,
+} from "../src/Docs.ts";
 import { refusalStatuses } from "../src/refusalStatuses.ts";
 import {
   SlackAlreadyConnected,
@@ -152,6 +158,8 @@ describe("refusalStatuses", () => {
       new DocActionNotAllowed({ message: "" }),
       new DocCommentNotFound({ message: "" }),
       new DocVersionNotFound({ message: "" }),
+      new PublicDocLinksDisabled({ message: "" }),
+      new PublicDocLinkNotFound({ message: "" }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });

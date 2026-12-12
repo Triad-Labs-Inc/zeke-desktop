@@ -504,6 +504,13 @@ export const canRemoveLinkPreview = (input: {
 export const canChangeLinkPreviews = (role: WorkspaceRole) => runsWorkspace(role);
 
 /**
+ * Seeing every doc with a public link, turning one off without having the
+ * doc, and turning public links on or off for the whole workspace: owners
+ * and admins. They see a linked doc's title, never its text.
+ */
+export const canManagePublicDocLinks = (role: WorkspaceRole) => runsWorkspace(role);
+
+/**
  * Seeing how much of the workspace's file storage its files hold
  * (`storagePool.ts`): owners and admins. Everyone else meets the pool
  * only when it is full.

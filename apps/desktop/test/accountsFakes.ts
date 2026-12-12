@@ -212,6 +212,8 @@ export interface FakeWorkspace {
   linkPreviews?: boolean;
   /** Its "Keep messages", answered only once set. */
   messageRetention?: string;
+  /** Its "Allow public links" switch, answered only once set (a server from before says none). */
+  publicDocLinksEnabled?: boolean;
   /** What an estimate answers, else nothing to delete. */
   retentionEstimate?: { messages: number; files: number; bytes: number; capped: boolean };
   /** Its picture with the version that names it, while it has one. */
@@ -342,6 +344,9 @@ export const makeFakeServer = () => {
     ...(workspace.messageRetention === undefined
       ? {}
       : { messageRetention: workspace.messageRetention }),
+    ...(workspace.publicDocLinksEnabled === undefined
+      ? {}
+      : { publicDocLinksEnabled: workspace.publicDocLinksEnabled }),
     ...(workspace.icon === undefined ? {} : { iconVersion: workspace.icon.version }),
   });
 

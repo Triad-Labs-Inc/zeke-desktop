@@ -13,6 +13,7 @@ import type {
   DocsAnswer,
   DocsZekeApi,
   DocVersionDetailEncoded,
+  WorkspacePublicDocLinksEncoded,
 } from "../src/docsIpc.ts";
 
 /**
@@ -31,6 +32,10 @@ import type {
  * whoever asks (the window offers History to editors only), and copying
  * one adds a new Private doc of the person's own to the list. `holdVersionReads` keeps each read out
  * until the test releases it, and `failVersions` makes a call refuse.
+ * The workspace's public links (Settings › Docs) live in `publicLinks`
+ * (on, with none, by default): turning them off empties the list and
+ * makes turning a doc's link on refuse as the server does, and
+ * `failPublicLinks` makes every Settings call refuse.
  */
 
 export type DocsCall = Exclude<
@@ -60,7 +65,26 @@ export interface FakeDocsOptions {
   readonly comments?: ReadonlyArray<DocCommentEncoded>;
   /** The kept versions on the server, each naming its doc, newest first. */
   readonly versions?: ReadonlyArray<DocVersionDetailEncoded>;
+  /** The workspace's public links switch and its docs with a link on, for Settings › Docs. */
+  readonly publicLinks?: WorkspacePublicDocLinksEncoded;
 }
+
+/** A doc with its public link on, as Settings › Docs lists it. */
+export const fakePublicLink = (
+  docId: string,
+  title: string,
+  extra: Partial<WorkspacePublicDocLinksEncoded["links"][number]> = {},
+): WorkspacePublicDocLinksEncoded["links"][number] => ({
+  docId,
+  title,
+  enabledByUserId: "u-grace",
+  enabledByName: "Grace Hopper",
+  enabledAt: at,
+  ...extra,
+});
+
+/** What the server says when a doc's link is turned on while the workspace has them off. */
+export const publicLinksOffSentence = "Public links are turned off for this workspace.";
 
 /** The version calls a test can make refuse with a sentence. */
 export type VersionCall = "list" | "read" | "copy";
@@ -195,6 +219,12 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
   const failingVersionCalls = new Map<VersionCall, string>();
   let holdingVersionReads = false;
   const heldVersionReads: Array<HeldVersionRead> = [];
+  let workspaceLinks: WorkspacePublicDocLinksEncoded = options.publicLinks ?? {
+    _tag: "WorkspacePublicDocLinks",
+    enabled: true,
+    links: [],
+  };
+  let publicLinksFailure: string | null = null;
   let created = 0;
   let sessions = 0;
   const refused = { status: "error", message: "Not in this test." } as const;
@@ -254,6 +284,11 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       value: { ...details, publicLink, hasPublicLink: publicLink !== null },
     } as const;
   };
+
+  const publicLinksAnswer = (): DocsAnswer<WorkspacePublicDocLinksEncoded> =>
+    publicLinksFailure === null
+      ? { status: "done", value: workspaceLinks }
+      : { status: "error", message: publicLinksFailure };
 
   const api: DocsZekeApi = {
     docs: () => Promise.resolve(view),
@@ -332,6 +367,9 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       record("setDocPublicLink", args);
       if (options.details === undefined) return Promise.resolve(refused);
       const [, , docId, enabled] = args;
+      if (enabled && !workspaceLinks.enabled) {
+        return Promise.resolve({ status: "error", message: publicLinksOffSentence });
+      }
       publicLinksMade += 1;
       publicLinks.set(
         docId,
@@ -511,6 +549,33 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       change((docs) => ({ docs: [doc, ...docs] }));
       return Promise.resolve({ status: "done", value: doc });
     },
+    listWorkspacePublicDocLinks: (...args) => {
+      record("listWorkspacePublicDocLinks", args);
+      return Promise.resolve(publicLinksAnswer());
+    },
+    setWorkspacePublicDocLinks: (...args) => {
+      record("setWorkspacePublicDocLinks", args);
+      if (publicLinksFailure !== null) return Promise.resolve(publicLinksAnswer());
+      const enabled = args[2];
+      workspaceLinks = { ...workspaceLinks, enabled, links: enabled ? workspaceLinks.links : [] };
+      return Promise.resolve(publicLinksAnswer());
+    },
+    revokeWorkspacePublicDocLink: (...args) => {
+      record("revokeWorkspacePublicDocLink", args);
+      if (publicLinksFailure !== null) return Promise.resolve(publicLinksAnswer());
+      const docId = args[2];
+      if (!workspaceLinks.links.some((link) => link.docId === docId)) {
+        return Promise.resolve({
+          status: "error",
+          message: "This doc's public link is already off.",
+        });
+      }
+      workspaceLinks = {
+        ...workspaceLinks,
+        links: workspaceLinks.links.filter((link) => link.docId !== docId),
+      };
+      return Promise.resolve(publicLinksAnswer());
+    },
     onDocCommentsChanged: (listener) => {
       commentListeners.add(listener);
       return () => {
@@ -549,6 +614,14 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     if (message === null) failingVersionCalls.delete(call);
     else failingVersionCalls.set(call, message);
   };
+  /** Makes every Settings › Docs call refuse with `message` from now on, or answer again (`null`). */
+  const failPublicLinks = (message: string | null) => {
+    publicLinksFailure = message;
+  };
+  /** Replaces the workspace's public links on the server, without telling the window. */
+  const setPublicLinks = (next: WorkspacePublicDocLinksEncoded) => {
+    workspaceLinks = next;
+  };
   /** Holds each version read from now on until the test releases it (`heldVersionReads`). */
   const holdVersionReads = () => {
     holdingVersionReads = true;
@@ -557,6 +630,8 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     api,
     docCalls,
     failVersions,
+    failPublicLinks,
+    setPublicLinks,
     holdVersionReads,
     heldVersionReads,
     setComments,

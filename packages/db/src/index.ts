@@ -800,11 +800,20 @@ export { markDocCommentInboxItemRead } from "./inboxDocComments.ts";
 export { markDocPublicLinkInboxItemRead } from "./inboxDocPublicLinks.ts";
 export {
   type DocPublicLinkChanged,
+  listWorkspacePublicDocLinks,
   type PublicDoc,
   type PublicDocBlockRow,
+  PublicDocLinkNotFound,
+  PublicDocLinksDisabled,
   readPublicDocBlocksByToken,
   readPublicDocByToken,
+  revokeWorkspacePublicDocLink,
   setDocPublicLink,
+  setWorkspacePublicDocLinks,
+  type WorkspacePublicDocLinkRevoked,
+  type WorkspacePublicDocLinkRow,
+  type WorkspacePublicDocLinksRead,
+  type WorkspacePublicDocLinksSet,
 } from "./docPublicLinks.ts";
 export {
   listThreadReplies,

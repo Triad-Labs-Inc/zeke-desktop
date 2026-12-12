@@ -16,6 +16,7 @@ import {
   canJoinChannel,
   canLeaveChannel,
   canChangeLinkPreviews,
+  canManagePublicDocLinks,
   canChangeMessageRetention,
   canDeleteMessage,
   canDeleteWorkspace,
@@ -925,6 +926,20 @@ describe("canChangeLinkPreviews", () => {
   it("lets owners and admins turn the workspace's previews on or off", () => {
     assert.deepStrictEqual(
       roles.map((role) => [role, canChangeLinkPreviews(role)]),
+      [
+        ["owner", true],
+        ["admin", true],
+        ["member", false],
+        ["guest", false],
+      ],
+    );
+  });
+});
+
+describe("canManagePublicDocLinks", () => {
+  it("lets owners and admins see and turn off the workspace's public doc links", () => {
+    assert.deepStrictEqual(
+      roles.map((role) => [role, canManagePublicDocLinks(role)]),
       [
         ["owner", true],
         ["admin", true],

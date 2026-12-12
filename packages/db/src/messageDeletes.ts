@@ -9,6 +9,7 @@ import {
   inTransaction,
   type Transaction,
   toDatabaseError,
+  uuidArray,
 } from "./Database.ts";
 import {
   type ChannelAccess,
@@ -525,15 +526,6 @@ const uncountReplies = (
           : Effect.succeed(Number(parent.change)),
       ),
     );
-
-/** `ids` as an SQL `uuid[]`: ids read from our own rows. */
-const uuidArray = (ids: ReadonlyArray<string>) =>
-  ids.length === 0
-    ? sql`'{}'::uuid[]`
-    : sql`array[${sql.join(
-        ids.map((id) => sql`${id}`),
-        sql`, `,
-      )}]::uuid[]`;
 
 /**
  * The recent repliers of a thread from the replies it has left: a

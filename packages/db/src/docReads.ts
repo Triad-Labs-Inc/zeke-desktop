@@ -9,6 +9,7 @@ import {
   drizzleOf,
   toDatabaseError,
   type Transaction,
+  uuidArray,
 } from "./Database.ts";
 import { type DocFolder, selectFoldersOf } from "./docFolders.ts";
 import type { DocAccess } from "./docs.ts";
@@ -596,21 +597,29 @@ export const readDetails = (db: Db, workspaceId: string, userId: string, docId: 
  * channels.
  */
 export const readAudience = (db: Db, workspaceId: string, docId: string) =>
+  readAudienceOfDocs(db, workspaceId, [docId]);
+
+/** Everyone who has any of `docIds` now, each once, sorted, as {@link readAudience}. */
+export const readAudienceOfDocs = (db: Db, workspaceId: string, docIds: ReadonlyArray<string>) =>
   Effect.gen(function* () {
+    if (docIds.length === 0) {
+      return [];
+    }
+    const ids = uuidArray(docIds);
     const rows = yield* db
       .execute<{ readonly user_id: string }>(
         sql`select ${docs.ownerId} as user_id from ${docs}
             join ${workspaceMembers} on ${workspaceMembers.workspaceId} = ${docs.workspaceId} and ${workspaceMembers.userId} = ${docs.ownerId}
-            where ${docs.id} = ${docId} and ${docs.workspaceId} = ${workspaceId} and ${activeMember}
+            where ${docs.id} = any(${ids}) and ${docs.workspaceId} = ${workspaceId} and ${activeMember}
           union
           select ${docAccess.userId} from ${docAccess}
             join ${workspaceMembers} on ${workspaceMembers.workspaceId} = ${docAccess.workspaceId} and ${workspaceMembers.userId} = ${docAccess.userId}
-            where ${docAccess.docId} = ${docId} and ${docAccess.workspaceId} = ${workspaceId} and ${activeMember}
+            where ${docAccess.docId} = any(${ids}) and ${docAccess.workspaceId} = ${workspaceId} and ${activeMember}
           union
           select ${channelMembers.userId} from ${docAccess}
             join ${channelMembers} on ${channelMembers.channelId} = ${docAccess.channelId} and ${channelMembers.workspaceId} = ${docAccess.workspaceId}
             join ${workspaceMembers} on ${workspaceMembers.workspaceId} = ${channelMembers.workspaceId} and ${workspaceMembers.userId} = ${channelMembers.userId}
-            where ${docAccess.docId} = ${docId} and ${docAccess.workspaceId} = ${workspaceId} and ${activeMember}`,
+            where ${docAccess.docId} = any(${ids}) and ${docAccess.workspaceId} = ${workspaceId} and ${activeMember}`,
         "objects",
       )
       .pipe(Effect.mapError(toDatabaseError));

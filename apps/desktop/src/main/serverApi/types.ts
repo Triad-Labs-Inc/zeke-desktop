@@ -26,6 +26,8 @@ import type {
   MemberNotFound,
   MessageNotFound,
   NotSignedIn,
+  PublicDocLinkNotFound,
+  PublicDocLinksDisabled,
   ReactingTooFast,
   ReplyNotAllowed,
   SlackAccountNeeded,
@@ -383,6 +385,8 @@ export type DocsCallFailure =
   | DocActionNotAllowed
   | DocCommentNotFound
   | DocVersionNotFound
+  | PublicDocLinksDisabled
+  | PublicDocLinkNotFound
   | RequestNotEncoded;
 
 /** Every way previewing an invite code can fail. It needs no sign-in. */

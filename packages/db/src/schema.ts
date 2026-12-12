@@ -434,6 +434,10 @@ export const workspaces = pgTable(
     // "Show link previews" (`linkPreviews.ts`): on unless an owner or admin
     // turned it off. A Worker from before it never reads it.
     linkPreviews: boolean("link_previews").default(true).notNull(),
+    // Whether its docs may have public links (`docPublicLinks.ts`): on
+    // unless an owner or admin turned them off, which also deletes every
+    // link. A Worker from before it never reads it.
+    publicDocLinksEnabled: boolean("public_doc_links_enabled").default(true).notNull(),
     // "Keep messages" (`messageRetention.ts`): one of `retentionChoices`
     // but `forever`, or null for forever, the default. A Worker from
     // before it never reads it.
@@ -4893,6 +4897,8 @@ export const docPublicLinks = pgTable(
     }).onDelete("cascade"),
     // The public page's lookup (`readPublicDocByToken`).
     uniqueIndex("doc_public_links_token_uidx").on(table.token),
+    // Settings' list of a workspace's links (`listWorkspacePublicDocLinks`).
+    index("doc_public_links_workspace_enabled_idx").on(table.workspaceId, table.enabledAt),
     // The foreign key to `users`, for deleting an account.
     index("doc_public_links_enabled_by_user_id_idx").on(table.enabledByUserId),
   ],

@@ -37,6 +37,7 @@ import {
   listDocComments,
   listDocVersions,
   listDocs,
+  listWorkspacePublicDocLinks,
   makeDocPrivate,
   moveDocToFolder,
   postDocCard,
@@ -48,12 +49,17 @@ import {
   renameDoc,
   renameDocFolder,
   replyToDocComment,
+  revokeWorkspacePublicDocLink,
   type SentMessage,
   setDocCommentResolved,
   setDocPublicLink,
+  setWorkspacePublicDocLinks,
   shareDoc,
   unshareDoc,
   type WorkspaceMember,
+  type WorkspacePublicDocLinkRevoked,
+  type WorkspacePublicDocLinksRead,
+  type WorkspacePublicDocLinksSet,
 } from "@zeke/db";
 import {
   DocActionNotAllowed,
@@ -63,6 +69,8 @@ import {
   type DocRole,
   DocVersionNotFound,
   InvalidWorkspaceRequest,
+  PublicDocLinkNotFound,
+  PublicDocLinksDisabled,
   type WorkspaceActionNotAllowed,
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
@@ -82,6 +90,7 @@ import {
   runOn,
   workspaceActionNotAllowed,
   workspacesUnavailable,
+  writeFailures,
 } from "./Workspaces.ts";
 
 /**
@@ -94,6 +103,14 @@ import {
 export const docNotFound = new DocNotFound({
   message: "This doc does not exist, or you cannot see it.",
 });
+
+/**
+ * The answers of the workspace's public link settings (listing, the
+ * switch, turning one link off): an owner or admin acting on their own
+ * workspace, so a missing member is not found and any other role is not
+ * allowed, as for every workspace setting.
+ */
+const publicLinkSettingsFailures = writeFailures;
 
 /** The same rule for folders: another person's folder is one that does not exist. */
 export const docFolderNotFound = new DocFolderNotFound({
@@ -137,6 +154,21 @@ export const docCommentNotFound = new DocCommentNotFound({
 export const docVersionNotFound = new DocVersionNotFound({
   message: "This version does not exist.",
 });
+
+/** The answer for turning a link on while the workspace has public links off. */
+export const publicDocLinksDisabled = new PublicDocLinksDisabled({
+  message: "Public links are turned off for this workspace.",
+});
+
+/**
+ * The one answer for a doc with no public link, whether it has none, is
+ * Private, or does not exist, so an owner or admin learns no doc exists.
+ */
+export const publicDocLinkNotFound = new PublicDocLinkNotFound({
+  message: "This doc has no public link.",
+});
+
+const linksDisabled = { PublicDocLinksDisabled: () => Effect.fail(publicDocLinksDisabled) };
 
 /** The doc check's refusal, whenever an operation reads it again. */
 const noDocAccess = { NoDocAccess: () => Effect.fail(docNotFound) };
@@ -255,7 +287,39 @@ export class Docs extends Context.Service<
     readonly setPublicLink: (
       access: DocAccess,
       enabled: boolean,
-    ) => Effect.Effect<DocPublicLinkChanged, DocActionNotAllowed | DocNotFound | Unavailable>;
+    ) => Effect.Effect<
+      DocPublicLinkChanged,
+      DocActionNotAllowed | DocNotFound | PublicDocLinksDisabled | Unavailable
+    >;
+
+    /**
+     * The workspace's public links switch and every doc with a link on, by
+     * title; owners and admins only.
+     */
+    readonly listPublicLinks: (
+      member: WorkspaceMember,
+    ) => Effect.Effect<WorkspacePublicDocLinksRead, WorkspaceActionNotAllowed | Unavailable>;
+
+    /**
+     * Turns public links on or off for the workspace; off turns every
+     * link off. Owners and admins only.
+     */
+    readonly setPublicLinksEnabled: (
+      member: WorkspaceMember,
+      enabled: boolean,
+    ) => Effect.Effect<WorkspacePublicDocLinksSet, WorkspaceActionNotAllowed | Unavailable>;
+
+    /**
+     * Turns one doc's public link off without the doc check; owners and
+     * admins only. {@link PublicDocLinkNotFound} for every doc without one.
+     */
+    readonly revokePublicLink: (
+      member: WorkspaceMember,
+      rawDocId: string,
+    ) => Effect.Effect<
+      WorkspacePublicDocLinkRevoked,
+      PublicDocLinkNotFound | WorkspaceActionNotAllowed | Unavailable
+    >;
 
     /**
      * The doc whose public link `token` is, as its public page shows it,
@@ -412,6 +476,9 @@ export class Docs extends Context.Service<
     share: () => Effect.fail(workspacesUnavailable),
     makePrivate: () => Effect.fail(workspacesUnavailable),
     setPublicLink: () => Effect.fail(workspacesUnavailable),
+    listPublicLinks: () => Effect.fail(workspacesUnavailable),
+    setPublicLinksEnabled: () => Effect.fail(workspacesUnavailable),
+    revokePublicLink: () => Effect.fail(workspacesUnavailable),
     readPublic: () => Effect.fail(workspacesUnavailable),
     readPublicBlocks: () => Effect.fail(workspacesUnavailable),
     publicDocUrl: publicDocPath,
@@ -505,7 +572,28 @@ export class Docs extends Context.Service<
 
       setPublicLink: (access, enabled) =>
         run(setDocPublicLink(access, enabled)).pipe(
-          Effect.catchTags({ ...memberFailures, ...noDocAccess, ...roleNotAllowed }),
+          Effect.catchTags({
+            ...memberFailures,
+            ...noDocAccess,
+            ...roleNotAllowed,
+            ...linksDisabled,
+          }),
+        ),
+
+      listPublicLinks: (member) =>
+        run(listWorkspacePublicDocLinks(member)).pipe(Effect.catchTags(publicLinkSettingsFailures)),
+
+      setPublicLinksEnabled: (member, enabled) =>
+        run(setWorkspacePublicDocLinks(member, enabled)).pipe(
+          Effect.catchTags(publicLinkSettingsFailures),
+        ),
+
+      revokePublicLink: (member, rawDocId) =>
+        run(revokeWorkspacePublicDocLink(member, rawDocId)).pipe(
+          Effect.catchTags({
+            ...publicLinkSettingsFailures,
+            PublicDocLinkNotFound: () => Effect.fail(publicDocLinkNotFound),
+          }),
         ),
 
       readPublic: (token) =>

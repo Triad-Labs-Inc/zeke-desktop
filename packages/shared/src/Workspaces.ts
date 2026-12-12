@@ -26,6 +26,22 @@ export const workspacePath = (id: string) => `${workspacesPath}/${encodeURICompo
 export const workspaceLinkPreviewsPath = (id: string) => `${workspacePath(id)}/link-previews`;
 
 /**
+ * The workspace's doc public links, for owners and admins: `GET` lists
+ * every doc with a public link on, `PATCH` with
+ * {@link SetWorkspacePublicDocLinksRequest} turns public links on or off
+ * for the whole workspace (off turns every link off at once). Both answer
+ * {@link WorkspacePublicDocLinks}.
+ */
+export const workspacePublicDocLinksPath = (id: string) => `${workspacePath(id)}/public-doc-links`;
+
+/**
+ * `DELETE` turns one doc's public link off, for owners and admins, whether
+ * or not they have the doc. Answers {@link WorkspacePublicDocLinks}.
+ */
+export const workspacePublicDocLinkPath = (id: string, docId: string) =>
+  `${workspacePublicDocLinksPath(id)}/${encodeURIComponent(docId)}`;
+
+/**
  * A workspace picture's version (`Workspace.iconVersion`): a positive whole
  * number.
  */
@@ -103,6 +119,9 @@ export const RetentionChoice = Schema.Literals(retentionChoices);
  * conversations and every channel without a choice of its own follow;
  * everyone sees it. Missing from a server from before it, which keeps
  * everything.
+ * `publicDocLinksEnabled` is whether its docs may have public links (on
+ * unless an owner or admin turned them off). Missing from a server from
+ * before the switch, which allows them.
  * `iconVersion` names its picture (`workspaceIcons.ts`): a positive whole
  * number while it has one, which changes with every new picture, or
  * `null` for none. Missing from a server from before pictures, which has
@@ -114,6 +133,7 @@ export const Workspace = Schema.TaggedStruct("Workspace", {
   role: WorkspaceRole,
   linkPreviews: Schema.optionalKey(Schema.Boolean),
   messageRetention: Schema.optionalKey(RetentionChoice),
+  publicDocLinksEnabled: Schema.optionalKey(Schema.Boolean),
   iconVersion: Schema.optionalKey(Schema.NullOr(WorkspaceIconVersion)),
 });
 
@@ -125,6 +145,37 @@ export const WorkspaceList = Schema.TaggedStruct("WorkspaceList", {
 });
 
 export type WorkspaceList = typeof WorkspaceList.Type;
+
+/** The JSON body of `PATCH` {@link workspacePublicDocLinksPath}. */
+export const SetWorkspacePublicDocLinksRequest = Schema.Struct({ enabled: Schema.Boolean });
+
+export type SetWorkspacePublicDocLinksRequest = typeof SetWorkspacePublicDocLinksRequest.Type;
+
+/**
+ * One doc with its public link on, as an owner or admin sees it in
+ * Settings: its title and who turned the link on when. Never the doc's
+ * text or the link's address.
+ */
+export const WorkspacePublicDocLink = Schema.Struct({
+  docId: Schema.String,
+  title: Schema.String,
+  enabledByUserId: Schema.String,
+  enabledByName: Schema.String,
+  enabledAt: Schema.DateTimeUtcFromString,
+});
+
+export type WorkspacePublicDocLink = typeof WorkspacePublicDocLink.Type;
+
+/**
+ * {@link workspacePublicDocLinksPath}: whether the workspace allows public
+ * links, and every doc with one on, most recently turned on first.
+ */
+export const WorkspacePublicDocLinks = Schema.TaggedStruct("WorkspacePublicDocLinks", {
+  enabled: Schema.Boolean,
+  links: Schema.Array(WorkspacePublicDocLink),
+});
+
+export type WorkspacePublicDocLinks = typeof WorkspacePublicDocLinks.Type;
 
 /** The JSON body of `POST /api/workspaces`. */
 export const CreateWorkspaceRequest = Schema.Struct({ name: WorkspaceName });
