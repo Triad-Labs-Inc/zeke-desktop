@@ -92,6 +92,13 @@ export const createDocServices = (options: DocServicesOptions) => {
   const closing = new Set<Promise<void>>();
   /** Open doc screens, told when the workspace's docs changed (a rename among them). */
   const docsChangedListeners = new Set<() => void>();
+  /**
+   * Details and renames are numbered as they are asked; each doc keeps the
+   * number of the newest answer saved, so an older answer arriving late
+   * never writes an older title over a newer one.
+   */
+  let metaSeq = 0;
+  const savedMetaSeq = new Map<string, number>();
 
   /** The current binding, while it is still the one of `accountId` and `workspaceId`. */
   const bindingOf = (accountId: string, workspaceId: string) =>
@@ -189,6 +196,19 @@ export const createDocServices = (options: DocServicesOptions) => {
       .catch(() => undefined);
   };
 
+  /** Keeps the answer to request `seq` unless a newer one of the same doc was kept already. */
+  const keepNewestDoc = async (bound: WorkspaceBinding, seq: number, doc: Doc) => {
+    if (bindingOf(bound.accountId, bound.workspaceId) === null) {
+      return;
+    }
+    const key = `${bound.accountId}\0${bound.workspaceId}\0${doc.id}`;
+    if (seq <= (savedMetaSeq.get(key) ?? 0)) {
+      return;
+    }
+    savedMetaSeq.set(key, seq);
+    await keepDoc(bound, doc);
+  };
+
   return {
     /** The workspace the person is in now, with its token; `null` signed out or between workspaces. */
     bind: (next: WorkspaceBinding | null) => {
@@ -275,12 +295,13 @@ export const createDocServices = (options: DocServicesOptions) => {
       if (bound === null) {
         return { ok: false, problem: notInWorkspace };
       }
+      const seq = ++metaSeq;
       const result = await options.api.getDocDetails(bound.token, bound.workspaceId, docId);
       if (!result.ok && result.error.kind === "unauthorized") {
         options.onSessionEnded(bound.accountId);
       }
       if (result.ok) {
-        await keepDoc(bound, listedOf(result.value));
+        await keepNewestDoc(bound, seq, listedOf(result.value));
       }
       return result.ok
         ? { ok: true, value: result.value }
@@ -298,7 +319,8 @@ export const createDocServices = (options: DocServicesOptions) => {
         options.onSessionEnded(bound.accountId);
       }
       if (result.ok) {
-        await keepDoc(bound, result.value);
+        // A successful rename is a server write, so it beats any details read started before it finished.
+        await keepNewestDoc(bound, ++metaSeq, result.value);
       }
       return result.ok
         ? { ok: true, value: result.value }

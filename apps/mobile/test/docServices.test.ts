@@ -80,8 +80,15 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
   const clock = fakeClock();
   const sockets = fakeDocSockets({ autoPong: true });
   const sessionEnded: Array<string> = [];
-  let renamed: ApiResult<Doc> = { ok: true, value: { ...plans, title: "Fernhill plan v2" } };
-  let detailsAnswer: ApiResult<DocDetails> = { ok: false, error: { kind: "unauthorized" } };
+  // An answer, or one the test gives later: the next request is answered with it.
+  let renamed: ApiResult<Doc> | Promise<ApiResult<Doc>> = {
+    ok: true,
+    value: { ...plans, title: "Fernhill plan v2" },
+  };
+  let detailsAnswer: ApiResult<DocDetails> | Promise<ApiResult<DocDetails>> = {
+    ok: false,
+    error: { kind: "unauthorized" },
+  };
   const docs = createDocServices({
     serverOrigin: "https://work.zeke.so",
     api: {
@@ -110,14 +117,32 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
     sockets,
     docs,
     sessionEnded,
-    refuseRename: (result: ApiResult<Doc>) => {
+    refuseRename: (result: ApiResult<Doc> | Promise<ApiResult<Doc>>) => {
       renamed = result;
     },
-    answerDetails: (result: ApiResult<DocDetails>) => {
+    answerDetails: (result: ApiResult<DocDetails> | Promise<ApiResult<DocDetails>>) => {
       detailsAnswer = result;
     },
   };
 };
+
+/** A server answer the test gives when it chooses. */
+const answerLater = <A>() => {
+  let give: (result: ApiResult<A>) => void = noop;
+  const answer = new Promise<ApiResult<A>>((resolve) => {
+    give = resolve;
+  });
+  return { answer, give };
+};
+
+const detailsOf = (title: string): DocDetails => ({
+  ...plans,
+  _tag: "DocDetails",
+  title,
+  ownerImage: null,
+  entries: [],
+  publicLink: null,
+});
 
 /** Opens the doc and types one edit into it, as its editor would. */
 const openAndEdit = async (context: Awaited<ReturnType<typeof setup>>) => {
@@ -292,6 +317,48 @@ describe("doc services", () => {
     expect(
       (await context.cache.loadDocList("ada", acmeWorkspace.id))?.docs.map(({ title }) => title),
     ).toEqual(["Other", "Fernhill plan v2"]);
+  });
+
+  it("never lets an older details answer write over a newer rename on the phone", async () => {
+    const context = await setup();
+    context.docs.bind(binding);
+    const late = answerLater<DocDetails>();
+    context.answerDetails(late.answer);
+    const asked = context.docs.docDetails(docId);
+    expect((await context.docs.renameDoc(docId, "Fernhill plan v2")).ok).toBe(true);
+    late.give({ ok: true, value: detailsOf("Fernhill launch plan") });
+    expect((await asked).ok).toBe(true);
+    expect((await context.cache.loadCachedDocMeta(place))?.title).toBe("Fernhill plan v2");
+  });
+
+  it("never lets an older details answer write over a newer one on the phone", async () => {
+    const context = await setup();
+    context.docs.bind(binding);
+    const late = answerLater<DocDetails>();
+    context.answerDetails(late.answer);
+    const older = context.docs.docDetails(docId);
+    context.answerDetails({ ok: true, value: detailsOf("Kestrel plan") });
+    expect((await context.docs.docDetails(docId)).ok).toBe(true);
+    late.give({ ok: true, value: detailsOf("Fernhill launch plan") });
+    expect((await older).ok).toBe(true);
+    expect((await context.cache.loadCachedDocMeta(place))?.title).toBe("Kestrel plan");
+  });
+
+  it("keeps a newer rename that answers after an older details answer was kept", async () => {
+    const context = await setup();
+    context.docs.bind(binding);
+    const details = answerLater<DocDetails>();
+    context.answerDetails(details.answer);
+    const asked = context.docs.docDetails(docId);
+    const renamed = answerLater<Doc>();
+    context.refuseRename(renamed.answer);
+    const renaming = context.docs.renameDoc(docId, "Fernhill plan v2");
+    details.give({ ok: true, value: detailsOf("Fernhill launch plan") });
+    expect((await asked).ok).toBe(true);
+    expect((await context.cache.loadCachedDocMeta(place))?.title).toBe("Fernhill launch plan");
+    renamed.give({ ok: true, value: { ...plans, title: "Fernhill plan v2" } });
+    expect((await renaming).ok).toBe(true);
+    expect((await context.cache.loadCachedDocMeta(place))?.title).toBe("Fernhill plan v2");
   });
 
   it("keeps nothing a signed-out account's answer brings back", async () => {
