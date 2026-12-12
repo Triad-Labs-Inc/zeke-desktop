@@ -1,5 +1,13 @@
+import type { UnsentDocUpdate } from "@zeke/doc-sync";
 import { draftKeyOf, type DraftPlaceFields } from "@zeke/shared/draftKeys";
-import { type MessageFile, readMessageFiles } from "./wire.ts";
+import {
+  type Doc,
+  type DocFolder,
+  type MessageFile,
+  readDoc,
+  readDocFolder,
+  readMessageFiles,
+} from "./wire.ts";
 
 /**
  * The phone's local cache: what the app last saw from the server, kept so
@@ -16,7 +24,8 @@ import { type MessageFile, readMessageFiles } from "./wire.ts";
  * tests run the real SQL, constraints and migrations.
  */
 
-export type SqlValue = string | number | null;
+/** A bound value; a `Uint8Array` is stored as a BLOB. */
+export type SqlValue = string | number | Uint8Array | null;
 
 export type SqlRow = Readonly<Record<string, unknown>>;
 
@@ -27,7 +36,7 @@ export interface SqliteDriver {
   readonly run: (
     sql: string,
     params?: ReadonlyArray<SqlValue>,
-  ) => Promise<{ readonly changes: number }>;
+  ) => Promise<{ readonly changes: number; readonly lastInsertRowId: number }>;
   readonly all: (sql: string, params?: ReadonlyArray<SqlValue>) => Promise<ReadonlyArray<SqlRow>>;
   readonly close: () => Promise<void>;
 }
@@ -154,6 +163,66 @@ export const cacheMigrations: ReadonlyArray<string> = [
   ALTER TABLE workspaces ADD COLUMN link_previews INTEGER;
   ALTER TABLE workspaces ADD COLUMN message_retention TEXT;
   `,
+  // Docs, as the desktop app keeps them (`cacheDocs.ts` there). `doc_lists`
+  // marks a workspace whose list was saved, so an empty list reads apart
+  // from none; `doc_list_docs` and `doc_list_folders` hold each `Doc` and
+  // `DocFolder` as the server sent it, in its order. `doc_snapshots` holds
+  // the merged Yjs state of a doc opened here, a copy the next sync
+  // corrects. `unsent_doc_updates` holds the person's own edits the doc's
+  // room has not stored yet, which only this phone has: `seq` travels as
+  // the frame's `clientSeq`, so AUTOINCREMENT never gives a number twice.
+  `
+  CREATE TABLE doc_lists (
+    account_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, workspace_id)
+  ) WITHOUT ROWID;
+
+  CREATE TABLE doc_list_docs (
+    account_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    doc_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (account_id, workspace_id, doc_id)
+  ) WITHOUT ROWID;
+
+  CREATE INDEX doc_list_docs_position_idx ON doc_list_docs (account_id, workspace_id, position);
+
+  CREATE TABLE doc_list_folders (
+    account_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    folder_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (account_id, workspace_id, folder_id)
+  ) WITHOUT ROWID;
+
+  CREATE INDEX doc_list_folders_position_idx
+    ON doc_list_folders (account_id, workspace_id, position);
+
+  CREATE TABLE doc_snapshots (
+    account_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    doc_id TEXT NOT NULL,
+    snapshot BLOB NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, workspace_id, doc_id)
+  ) WITHOUT ROWID;
+
+  CREATE TABLE unsent_doc_updates (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    doc_id TEXT NOT NULL,
+    update_bytes BLOB NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX unsent_doc_updates_doc_idx
+    ON unsent_doc_updates (account_id, workspace_id, doc_id, seq);
+  `,
 ];
 
 export interface CachedWorkspace {
@@ -168,6 +237,25 @@ export interface CachedWorkspace {
 }
 
 export type ChannelKind = "channel" | "dm" | "group";
+
+/** A workspace's docs and the person's folders, as last listed. */
+export interface CachedDocList {
+  readonly docs: ReadonlyArray<Doc>;
+  readonly folders: ReadonlyArray<DocFolder>;
+}
+
+/** What the cache holds of one doc: its snapshot, if any, and its unsent edits, oldest first. */
+export interface CachedDoc {
+  readonly snapshot: Uint8Array | undefined;
+  readonly unsent: ReadonlyArray<UnsentDocUpdate>;
+}
+
+/** One doc of one account's workspace. */
+export interface DocPlace {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly docId: string;
+}
 
 export interface CachedChannel {
   readonly id: string;
@@ -255,6 +343,42 @@ const integerOrNull = (row: SqlRow, column: string): number | null =>
 
 const flag = (value: boolean) => (value ? 1 : 0);
 
+/**
+ * A BLOB column's bytes, copied, so nothing outside holds a view of the
+ * driver's buffer; `undefined` for an empty or non-BLOB value, which this
+ * app never writes there.
+ */
+const bytesOf = (value: unknown): Uint8Array | undefined => {
+  if (value instanceof Uint8Array) {
+    return value.length === 0 ? undefined : Uint8Array.from(value);
+  }
+  if (value instanceof ArrayBuffer) {
+    return value.byteLength === 0 ? undefined : new Uint8Array(value.slice(0));
+  }
+  return undefined;
+};
+
+/** A saved list's JSON payloads read back; `undefined` when any no longer reads. */
+const readPayloads = <A>(
+  rows: ReadonlyArray<SqlRow>,
+  read: (body: unknown) => A | undefined,
+): ReadonlyArray<A> | undefined => {
+  const items: Array<A> = [];
+  for (const row of rows) {
+    let item: A | undefined;
+    try {
+      item = read(JSON.parse(text(row, "payload")));
+    } catch {
+      item = undefined;
+    }
+    if (item === undefined) {
+      return undefined;
+    }
+    items.push(item);
+  }
+  return items;
+};
+
 const channelKinds: ReadonlyArray<string> = ["channel", "dm", "group"];
 const queueStatuses: ReadonlyArray<string> = ["queued", "sending", "failed"];
 
@@ -303,6 +427,15 @@ const readMessage = (row: SqlRow): CachedMessage => ({
   payload: text(row, "payload"),
 });
 
+/** The tables of a workspace's doc list, which the server answers again. */
+const docListTables = ["doc_lists", "doc_list_docs", "doc_list_folders"];
+
+/** The doc tables, every one keyed by account and workspace. */
+const docTables = [...docListTables, "doc_snapshots", "unsent_doc_updates"];
+
+/** The tables of a workspace's channels, people and messages, which the server answers again. */
+const messageTables = ["channels", "members", "messages"];
+
 /** The tables `clearAccountData` empties of an account's rows. */
 const accountTables = [
   "workspaces",
@@ -312,16 +445,36 @@ const accountTables = [
   "drafts",
   "offline_queue",
   "kv_meta",
+  ...docTables,
 ];
 
 /**
  * The tables Clear local cache empties: what the server answers again on
- * the next load (channels with their read state, people, messages). The
- * workspaces list stays so the app opens offline; drafts, the queue of
- * unsent messages, `kv_meta` and the phone's own `device_meta` (its
+ * the next load (channels with their read state, people, messages, doc
+ * lists). The workspaces list stays so the app opens offline; drafts, the
+ * queue of unsent messages, unsent doc edits (with the snapshots they
+ * build on), `kv_meta` and the phone's own `device_meta` (its
  * installation id) are the phone's alone and stay.
  */
-const refetchableTables = ["channels", "members", "messages"];
+const refetchableTables = [...messageTables, ...docListTables];
+
+/** The tables `clearWorkspaceData` empties of one workspace's rows. */
+const workspaceTables = [...messageTables, "offline_queue", ...docTables];
+
+/**
+ * Deletes the snapshots no unsent edit builds on, of every account; a
+ * caller appends `AND ...` conditions to scope it. A Yjs update may build
+ * on items only the snapshot holds, so a snapshot with unsent edits stays
+ * for a rescue.
+ */
+const snapshotsWithoutUnsentSql = `
+  DELETE FROM doc_snapshots
+  WHERE NOT EXISTS (
+    SELECT 1 FROM unsent_doc_updates u
+    WHERE u.account_id = doc_snapshots.account_id
+      AND u.workspace_id = doc_snapshots.workspace_id
+      AND u.doc_id = doc_snapshots.doc_id
+  )`;
 
 /**
  * Opens the cache on `driver`: brings the schema up to date, then answers
@@ -331,7 +484,8 @@ export const openCacheDb = async (driver: SqliteDriver) => {
   /**
    * Runs writes one at a time. The connection is shared, so a write made
    * while another write's transaction is open would join it, and roll back
-   * with it.
+   * with it. Reads of several queries that must agree run here too, so
+   * none sees a transaction half done.
    */
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -345,6 +499,10 @@ export const openCacheDb = async (driver: SqliteDriver) => {
     serial(async () => {
       await driver.run(sql, params);
     });
+
+  /** Runs one write alone, answering its result. */
+  const runAlone = (sql: string, params: ReadonlyArray<SqlValue>) =>
+    serial(() => driver.run(sql, params));
 
   const transaction = <A>(work: () => Promise<A>): Promise<A> =>
     serial(async () => {
@@ -781,16 +939,17 @@ export const openCacheDb = async (driver: SqliteDriver) => {
         for (const table of refetchableTables) {
           await driver.run(`DELETE FROM ${table}`);
         }
+        await driver.run(snapshotsWithoutUnsentSql);
       }),
 
     /**
      * Drops what the account kept of one workspace it left: its channels,
-     * people, messages, drafts and the messages waiting to be sent there,
-     * which could never be sent now.
+     * people, messages, drafts, docs and the messages and doc edits waiting
+     * to be sent there, which could never be sent now.
      */
     clearWorkspaceData: (accountId: string, workspaceId: string) =>
       transaction(async () => {
-        for (const table of [...refetchableTables, "offline_queue"]) {
+        for (const table of workspaceTables) {
           await driver.run(`DELETE FROM ${table} WHERE account_id = ? AND workspace_id = ?`, [
             accountId,
             workspaceId,
@@ -806,6 +965,184 @@ export const openCacheDb = async (driver: SqliteDriver) => {
           [accountId, prefix, prefix],
         );
       }),
+
+    /** The workspace's docs and folders as last saved, or `undefined` when none was (or it no longer reads). */
+    loadDocList: (accountId: string, workspaceId: string): Promise<CachedDocList | undefined> =>
+      // Behind the writes, so its three reads never see half of a `saveDocList`.
+      serial(async () => {
+        const [saved] = await driver.all(
+          "SELECT 1 AS found FROM doc_lists WHERE account_id = ? AND workspace_id = ?",
+          [accountId, workspaceId],
+        );
+        if (saved === undefined) {
+          return undefined;
+        }
+        const docs = readPayloads(
+          await driver.all(
+            `SELECT payload FROM doc_list_docs
+           WHERE account_id = ? AND workspace_id = ? ORDER BY position`,
+            [accountId, workspaceId],
+          ),
+          readDoc,
+        );
+        const folders = readPayloads(
+          await driver.all(
+            `SELECT payload FROM doc_list_folders
+           WHERE account_id = ? AND workspace_id = ? ORDER BY position`,
+            [accountId, workspaceId],
+          ),
+          readDocFolder,
+        );
+        // A list an older app saved reads as never saved: the server's next answer replaces it.
+        return docs === undefined || folders === undefined ? undefined : { docs, folders };
+      }),
+
+    /**
+     * Makes the workspace's list exactly `list`, in its order, and takes
+     * away the snapshots of docs no longer in it (the person lost them, or
+     * they were deleted), unless unsent edits still build on them. Answers
+     * whether it took any.
+     */
+    saveDocList: (accountId: string, workspaceId: string, list: CachedDocList, now: number) =>
+      transaction(async () => {
+        const scope = [accountId, workspaceId];
+        await driver.run(
+          "DELETE FROM doc_list_docs WHERE account_id = ? AND workspace_id = ?",
+          scope,
+        );
+        await driver.run(
+          "DELETE FROM doc_list_folders WHERE account_id = ? AND workspace_id = ?",
+          scope,
+        );
+        for (const [position, doc] of list.docs.entries()) {
+          await driver.run(
+            `INSERT INTO doc_list_docs (account_id, workspace_id, position, doc_id, payload)
+             VALUES (?, ?, ?, ?, ?)`,
+            [accountId, workspaceId, position, doc.id, JSON.stringify(doc)],
+          );
+        }
+        for (const [position, folder] of list.folders.entries()) {
+          await driver.run(
+            `INSERT INTO doc_list_folders (account_id, workspace_id, position, folder_id, payload)
+             VALUES (?, ?, ?, ?, ?)`,
+            [accountId, workspaceId, position, folder.id, JSON.stringify(folder)],
+          );
+        }
+        await driver.run(
+          `INSERT INTO doc_lists (account_id, workspace_id, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT (account_id, workspace_id) DO UPDATE SET updated_at = excluded.updated_at`,
+          [accountId, workspaceId, now],
+        );
+        const removed = await driver.run(
+          `${snapshotsWithoutUnsentSql}
+             AND account_id = ? AND workspace_id = ?
+             AND doc_id NOT IN (
+               SELECT doc_id FROM doc_list_docs WHERE account_id = ? AND workspace_id = ?
+             )`,
+          [accountId, workspaceId, accountId, workspaceId],
+        );
+        return removed.changes > 0;
+      }),
+
+    /** The doc's snapshot and its unsent edits, oldest first; the bytes are copies. */
+    loadCachedDoc: (place: DocPlace): Promise<CachedDoc> =>
+      // Behind the writes, so the snapshot and the edits read as one moment's.
+      serial(async () => {
+        const scope = [place.accountId, place.workspaceId, place.docId];
+        const [row] = await driver.all(
+          `SELECT snapshot FROM doc_snapshots
+         WHERE account_id = ? AND workspace_id = ? AND doc_id = ?`,
+          scope,
+        );
+        const rows = await driver.all(
+          `SELECT seq, update_bytes FROM unsent_doc_updates
+         WHERE account_id = ? AND workspace_id = ? AND doc_id = ? ORDER BY seq`,
+          scope,
+        );
+        return {
+          snapshot: row === undefined ? undefined : bytesOf(row["snapshot"]),
+          // A row not as this app writes it is left out; the room corrects the copy.
+          unsent: rows.flatMap((each) => {
+            const update = bytesOf(each["update_bytes"]);
+            return update === undefined ? [] : [{ seq: integer(each, "seq"), update }];
+          }),
+        };
+      }),
+
+    /** Replaces the doc's snapshot. */
+    saveDocSnapshot: (place: DocPlace, snapshot: Uint8Array, now: number) =>
+      write(
+        `INSERT INTO doc_snapshots (account_id, workspace_id, doc_id, snapshot, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (account_id, workspace_id, doc_id)
+         DO UPDATE SET snapshot = excluded.snapshot, updated_at = excluded.updated_at`,
+        [place.accountId, place.workspaceId, place.docId, snapshot, now],
+      ),
+
+    /** Adds an unsent edit at the end; answers its `seq`, the frame's `clientSeq`. */
+    appendUnsentDocUpdate: async (
+      place: DocPlace,
+      update: Uint8Array,
+      now: number,
+    ): Promise<number> => {
+      const result = await runAlone(
+        `INSERT INTO unsent_doc_updates (account_id, workspace_id, doc_id, update_bytes, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        [place.accountId, place.workspaceId, place.docId, update, now],
+      );
+      return result.lastInsertRowId;
+    },
+
+    /**
+     * Takes out the doc's unsent edits `seqs` (the room stored them, or
+     * refused them as unreadable), in one transaction. Answers whether it
+     * took any.
+     */
+    deleteUnsentDocUpdates: async (place: DocPlace, seqs: ReadonlyArray<number>) => {
+      if (seqs.length === 0) {
+        return false;
+      }
+      return transaction(async () => {
+        let removed = false;
+        for (const seq of seqs) {
+          const result = await driver.run(
+            `DELETE FROM unsent_doc_updates
+             WHERE seq = ? AND account_id = ? AND workspace_id = ? AND doc_id = ?`,
+            [seq, place.accountId, place.workspaceId, place.docId],
+          );
+          removed = removed || result.changes > 0;
+        }
+        return removed;
+      });
+    },
+
+    /** Takes away the doc's snapshot and unsent edits. Answers whether there were any. */
+    forgetDoc: (place: DocPlace) =>
+      transaction(async () => {
+        const scope = [place.accountId, place.workspaceId, place.docId];
+        const snapshots = await driver.run(
+          "DELETE FROM doc_snapshots WHERE account_id = ? AND workspace_id = ? AND doc_id = ?",
+          scope,
+        );
+        const unsent = await driver.run(
+          "DELETE FROM unsent_doc_updates WHERE account_id = ? AND workspace_id = ? AND doc_id = ?",
+          scope,
+        );
+        return snapshots.changes + unsent.changes > 0;
+      }),
+
+    /** The docs of the workspace with unsent edits. */
+    docIdsWithUnsentUpdates: async (
+      accountId: string,
+      workspaceId: string,
+    ): Promise<ReadonlyArray<string>> => {
+      const rows = await driver.all(
+        `SELECT DISTINCT doc_id FROM unsent_doc_updates
+         WHERE account_id = ? AND workspace_id = ? ORDER BY doc_id`,
+        [accountId, workspaceId],
+      );
+      return rows.map((row) => text(row, "doc_id"));
+    },
 
     close: () => queue.then(() => driver.close()),
   };

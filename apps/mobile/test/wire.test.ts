@@ -184,6 +184,53 @@ import {
   workspacePath,
   WorkspaceStorage as SharedWorkspaceStorage,
   workspaceStoragePath,
+  CreateDocCommentReplyRequest,
+  CreateDocCommentRequest,
+  CreateDocFolderRequest,
+  CreateDocRequest,
+  Doc as SharedDoc,
+  DocComment as SharedDocComment,
+  DocCommentList as SharedDocCommentList,
+  DocCommentReply as SharedDocCommentReply,
+  docCommentRepliesPath,
+  docCommentResolvePath,
+  docCommentsPath,
+  DocDeleted as SharedDocDeleted,
+  DocDetails as SharedDocDetails,
+  DocFolder as SharedDocFolder,
+  DocFolderDeleted as SharedDocFolderDeleted,
+  docFolderPath,
+  docFolderPlacePath,
+  DocList as SharedDocList,
+  docLiveCheckPath,
+  DocLiveChecked as SharedDocLiveChecked,
+  docMakePrivatePath,
+  docPath,
+  docPublicLinkPath,
+  DocSharedCard as SharedDocSharedCard,
+  docSharePath,
+  docUnsharePath,
+  docVersionCopyPath,
+  DocVersionDetail as SharedDocVersionDetail,
+  DocVersionList as SharedDocVersionList,
+  docVersionPath,
+  docVersionsPath,
+  DocVersionSummary as SharedDocVersionSummary,
+  MoveDocRequest,
+  RenameDocFolderRequest,
+  RenameDocRequest,
+  ResolveDocCommentRequest,
+  SetDocPublicLinkRequest,
+  SetWorkspacePublicDocLinksRequest,
+  ShareDocRequest,
+  SlackPeoplePage as SharedSlackPeoplePage,
+  UnshareDocRequest,
+  workspaceDocFoldersPath,
+  workspaceDocsPath,
+  WorkspacePublicDocLinks as SharedWorkspacePublicDocLinks,
+  workspacePublicDocLinkPath,
+  workspacePublicDocLinksPath,
+  workspaceSlackPeoplePath,
 } from "@zeke/shared";
 import { refusalStatuses } from "@zeke/shared/refusalStatuses";
 import { retentionChoices } from "@zeke/shared/messageRetention";
@@ -338,6 +385,37 @@ import {
   readMember,
   readWorkspaceStorage,
   type WorkspaceStorage,
+  type Doc,
+  type DocComment,
+  type DocCommentList,
+  type DocCommentReply,
+  type DocDeleted,
+  type DocDetails,
+  type DocFolder,
+  type DocFolderDeleted,
+  type DocList,
+  type DocLiveChecked,
+  type DocSharedCard,
+  type DocVersionDetail,
+  type DocVersionList,
+  type DocVersionSummary,
+  readDoc,
+  readDocComment,
+  readDocCommentList,
+  readDocCommentReply,
+  readDocDeleted,
+  readDocDetails,
+  readDocFolder,
+  readDocFolderDeleted,
+  readDocList,
+  readDocLiveChecked,
+  readDocVersionDetail,
+  readDocVersionList,
+  readDocVersionSummary,
+  readSlackPeoplePage,
+  readWorkspacePublicDocLinks,
+  type SlackPeoplePage,
+  type WorkspacePublicDocLinks,
 } from "../src/lib/wire.ts";
 import { fileTypeBlockedSentence } from "../src/lib/failureCopy.ts";
 import { maxKeptUploads } from "../src/state/uploadController.ts";
@@ -3625,5 +3703,561 @@ describe("workspace settings and member wire contracts", () => {
         true,
       ),
     ).toEqual({ ok: false, error: { kind: "invalid_response" } });
+  });
+});
+
+describe("doc wire contracts", () => {
+  const workspaceId = acmeWorkspace.id;
+  const channelId = generalChannel.id;
+  const docId = uuidOf(1, 9);
+  const folderId = uuidOf(2, 9);
+  const commentId = uuidOf(3, 9);
+  const replyId = uuidOf(4, 9);
+  const versionId = uuidOf(5, 9);
+  const at = "2026-12-09T10:00:00.000Z";
+
+  const doc = {
+    _tag: "Doc",
+    id: docId,
+    title: "Board update",
+    ownerId: "adaUser01",
+    ownerName: "Ada",
+    isOwner: true,
+    isShared: true,
+    hasPublicLink: false,
+    role: "edit",
+    folderId,
+    sharedChannelIds: [channelId],
+    sharedChannels: [{ channelId, name: "general", role: "comment" }],
+    sharedPeople: [{ userId: "bramUser02", name: "Bram", role: "view" }],
+    formatVersion: 1,
+    createdAt: at,
+    updatedAt: "2026-12-09T10:05:00.123Z",
+    editedAt: "2026-12-09T10:04:00.000Z",
+  } as const;
+  const sharedDoc = {
+    ...doc,
+    isOwner: false,
+    role: "comment",
+    folderId: null,
+    sharedPeople: [],
+    hasPublicLink: true,
+  } as const;
+  const details = {
+    ...doc,
+    _tag: "DocDetails",
+    ownerImage: "https://work.zeke.so/ada.png",
+    entries: [
+      { kind: "user", userId: "bramUser02", name: "Bram", image: null, role: "view" },
+      { kind: "channel", channelId, name: "general", role: "comment" },
+    ],
+    publicLink: {
+      url: "https://work.zeke.so/p/abc",
+      enabledByUserId: "adaUser01",
+      enabledByName: "Ada",
+      enabledAt: at,
+    },
+  } as const;
+  const folder = {
+    _tag: "DocFolder",
+    id: folderId,
+    name: "Work",
+    createdAt: at,
+    updatedAt: at,
+  } as const;
+  const reply = {
+    _tag: "DocCommentReply",
+    id: replyId,
+    commentId,
+    authorId: "bramUser02",
+    authorName: "Bram",
+    authorImage: null,
+    body: "Agreed, <@adaUser01>",
+    mentionedUserIds: ["adaUser01"],
+    createdAt: at,
+  } as const;
+  const comment = {
+    _tag: "DocComment",
+    id: commentId,
+    docId,
+    authorId: "adaUser01",
+    authorName: "Ada",
+    authorImage: "https://work.zeke.so/ada.png",
+    quote: "deploy in March",
+    body: "Is March right?",
+    mentionedUserIds: [],
+    resolvedAt: null,
+    resolvedByUserId: null,
+    resolvedByName: null,
+    createdAt: at,
+    replies: [reply],
+  } as const;
+  const resolved = {
+    ...comment,
+    resolvedAt: at,
+    resolvedByUserId: "bramUser02",
+    resolvedByName: "Bram",
+    replies: [],
+  } as const;
+  const version = {
+    _tag: "DocVersionSummary",
+    id: versionId,
+    docId,
+    versionNumber: 3,
+    title: "Board update",
+    formatVersion: 1,
+    createdAt: at,
+  } as const;
+  const versionDetail = { ...version, _tag: "DocVersionDetail", snapshot: "AQIDBA==" } as const;
+  const publicLinks = {
+    _tag: "WorkspacePublicDocLinks",
+    enabled: true,
+    links: [
+      {
+        docId,
+        title: "Board update",
+        enabledByUserId: "adaUser01",
+        enabledByName: "Ada",
+        enabledAt: at,
+      },
+    ],
+  } as const;
+  const slackPerson = {
+    id: uuidOf(6, 9),
+    name: "Lin",
+    kind: "person",
+    company: null,
+    external: false,
+    match: null,
+    pinned: false,
+    invited: true,
+    isGuest: false,
+  } as const;
+  const slackPeople = {
+    _tag: "SlackPeoplePage",
+    people: [
+      slackPerson,
+      {
+        ...slackPerson,
+        id: uuidOf(7, 9),
+        name: "Grace",
+        match: { userId: "graceUser03", name: "Grace", how: "email" },
+      },
+      { ...slackPerson, id: uuidOf(8, 9), name: "Globex Lin", external: true, company: "Globex" },
+      { ...slackPerson, id: uuidOf(9, 9), name: "Deploy bot", kind: "app" },
+    ],
+    nextCursor: null,
+    matchedUserIds: ["graceUser03"],
+    tab: "members",
+  } as const;
+
+  it("has types every server answer fits, both ways", () => {
+    expectTypeOf<typeof SharedDoc.Encoded>().toExtend<Doc>();
+    expectTypeOf<Doc>().toExtend<typeof SharedDoc.Encoded>();
+    expectTypeOf<typeof SharedDocDetails.Encoded>().toExtend<DocDetails>();
+    expectTypeOf<DocDetails>().toExtend<typeof SharedDocDetails.Encoded>();
+    expectTypeOf<typeof SharedDocFolder.Encoded>().toExtend<DocFolder>();
+    expectTypeOf<DocFolder>().toExtend<typeof SharedDocFolder.Encoded>();
+    expectTypeOf<typeof SharedDocList.Encoded>().toExtend<DocList>();
+    expectTypeOf<DocList>().toExtend<typeof SharedDocList.Encoded>();
+    expectTypeOf<typeof SharedDocLiveChecked.Encoded>().toExtend<DocLiveChecked>();
+    expectTypeOf<DocLiveChecked>().toExtend<typeof SharedDocLiveChecked.Encoded>();
+    expectTypeOf<typeof SharedDocDeleted.Encoded>().toExtend<DocDeleted>();
+    expectTypeOf<DocDeleted>().toExtend<typeof SharedDocDeleted.Encoded>();
+    expectTypeOf<typeof SharedDocFolderDeleted.Encoded>().toExtend<DocFolderDeleted>();
+    expectTypeOf<DocFolderDeleted>().toExtend<typeof SharedDocFolderDeleted.Encoded>();
+    expectTypeOf<typeof SharedDocComment.Encoded>().toExtend<DocComment>();
+    expectTypeOf<DocComment>().toExtend<typeof SharedDocComment.Encoded>();
+    expectTypeOf<typeof SharedDocCommentReply.Encoded>().toExtend<DocCommentReply>();
+    expectTypeOf<DocCommentReply>().toExtend<typeof SharedDocCommentReply.Encoded>();
+    expectTypeOf<typeof SharedDocCommentList.Encoded>().toExtend<DocCommentList>();
+    expectTypeOf<DocCommentList>().toExtend<typeof SharedDocCommentList.Encoded>();
+    expectTypeOf<typeof SharedDocVersionSummary.Encoded>().toExtend<DocVersionSummary>();
+    expectTypeOf<DocVersionSummary>().toExtend<typeof SharedDocVersionSummary.Encoded>();
+    expectTypeOf<typeof SharedDocVersionList.Encoded>().toExtend<DocVersionList>();
+    expectTypeOf<DocVersionList>().toExtend<typeof SharedDocVersionList.Encoded>();
+    expectTypeOf<typeof SharedDocVersionDetail.Encoded>().toExtend<DocVersionDetail>();
+    expectTypeOf<DocVersionDetail>().toExtend<typeof SharedDocVersionDetail.Encoded>();
+    expectTypeOf<
+      typeof SharedWorkspacePublicDocLinks.Encoded
+    >().toExtend<WorkspacePublicDocLinks>();
+    expectTypeOf<WorkspacePublicDocLinks>().toExtend<
+      typeof SharedWorkspacePublicDocLinks.Encoded
+    >();
+    expectTypeOf<typeof SharedDocSharedCard.Encoded>().toExtend<DocSharedCard>();
+    expectTypeOf<DocSharedCard>().toExtend<typeof SharedDocSharedCard.Encoded>();
+    // The share picker reads only part of each person.
+    expectTypeOf<typeof SharedSlackPeoplePage.Encoded>().toExtend<SlackPeoplePage>();
+  });
+
+  it("accepts what the shared Schemas accept, as they encode it", () => {
+    const cases: ReadonlyArray<
+      readonly [Schema.Decoder<unknown>, unknown, (body: unknown) => unknown]
+    > = [
+      [SharedDoc, doc, readDoc],
+      [SharedDoc, sharedDoc, readDoc],
+      [SharedDocDetails, details, readDocDetails],
+      [
+        SharedDocDetails,
+        { ...details, ownerImage: null, publicLink: null, entries: [] },
+        readDocDetails,
+      ],
+      [SharedDocFolder, folder, readDocFolder],
+      [SharedDocList, { _tag: "DocList", docs: [doc, sharedDoc], folders: [folder] }, readDocList],
+      [SharedDocList, { _tag: "DocList", docs: [], folders: [] }, readDocList],
+      [
+        SharedDocLiveChecked,
+        { _tag: "DocLiveChecked", role: "view", formatVersion: 2 },
+        readDocLiveChecked,
+      ],
+      [SharedDocDeleted, { _tag: "DocDeleted", id: docId }, readDocDeleted],
+      [
+        SharedDocFolderDeleted,
+        { _tag: "DocFolderDeleted", id: folderId, movedDocIds: [docId] },
+        readDocFolderDeleted,
+      ],
+      [SharedDocCommentReply, reply, readDocCommentReply],
+      [SharedDocComment, comment, readDocComment],
+      [SharedDocComment, resolved, readDocComment],
+      [
+        SharedDocCommentList,
+        { _tag: "DocCommentList", comments: [comment, resolved] },
+        readDocCommentList,
+      ],
+      [SharedDocVersionSummary, version, readDocVersionSummary],
+      [SharedDocVersionList, { _tag: "DocVersionList", versions: [version] }, readDocVersionList],
+      [SharedDocVersionDetail, versionDetail, readDocVersionDetail],
+      [SharedWorkspacePublicDocLinks, publicLinks, readWorkspacePublicDocLinks],
+      [
+        SharedWorkspacePublicDocLinks,
+        { _tag: "WorkspacePublicDocLinks", enabled: false, links: [] },
+        readWorkspacePublicDocLinks,
+      ],
+    ];
+    for (const [schema, sample, read] of cases) {
+      expect({ sample, shared: sharedDecodes(schema, sample), app: read(sample) }).toEqual({
+        sample,
+        shared: true,
+        app: sample,
+      });
+    }
+    expect(sharedDecodes(SharedSlackPeoplePage, slackPeople)).toBe(true);
+    expect(readSlackPeoplePage(slackPeople)?.people.map(({ name }) => name)).toEqual([
+      "Lin",
+      "Grace",
+      "Globex Lin",
+      "Deploy bot",
+    ]);
+  });
+
+  it("refuses what the shared Schemas refuse", () => {
+    const cases: ReadonlyArray<
+      readonly [Schema.Decoder<unknown>, unknown, (body: unknown) => unknown]
+    > = [
+      [SharedDoc, { ...doc, role: "owner" }, readDoc],
+      [SharedDoc, { ...doc, formatVersion: 1.5 }, readDoc],
+      [SharedDoc, { ...doc, createdAt: "yesterday" }, readDoc],
+      [SharedDoc, { ...doc, folderId: 7 }, readDoc],
+      [SharedDoc, { ...doc, hasPublicLink: undefined }, readDoc],
+      [SharedDoc, { ...doc, sharedPeople: [{ userId: "bramUser02", name: "Bram" }] }, readDoc],
+      [SharedDoc, { ...doc, sharedChannelIds: [7] }, readDoc],
+      [SharedDoc, { ...doc, _tag: "DocDetails" }, readDoc],
+      [
+        SharedDocDetails,
+        { ...details, entries: [{ kind: "team", name: "x", role: "view" }] },
+        readDocDetails,
+      ],
+      [
+        SharedDocDetails,
+        { ...details, publicLink: { url: "https://work.zeke.so/p/abc" } },
+        readDocDetails,
+      ],
+      [SharedDocDetails, { ...details, ownerImage: undefined }, readDocDetails],
+      [SharedDocFolder, { ...folder, name: null }, readDocFolder],
+      [SharedDocList, { _tag: "DocList", docs: [{ ...doc, title: 7 }], folders: [] }, readDocList],
+      [
+        SharedDocLiveChecked,
+        { _tag: "DocLiveChecked", role: "admin", formatVersion: 1 },
+        readDocLiveChecked,
+      ],
+      [
+        SharedDocFolderDeleted,
+        { _tag: "DocFolderDeleted", id: folderId, movedDocIds: [1] },
+        readDocFolderDeleted,
+      ],
+      [SharedDocCommentReply, { ...reply, commentId: "not-a-uuid" }, readDocCommentReply],
+      [SharedDocComment, { ...comment, id: "not-a-uuid" }, readDocComment],
+      [SharedDocComment, { ...comment, resolvedAt: "soon" }, readDocComment],
+      [SharedDocComment, { ...comment, replies: [{ ...reply, body: null }] }, readDocComment],
+      [SharedDocVersionSummary, { ...version, versionNumber: 0 }, readDocVersionSummary],
+      [SharedDocVersionSummary, { ...version, formatVersion: 0 }, readDocVersionSummary],
+      [SharedDocVersionSummary, { ...version, docId: "not-a-uuid" }, readDocVersionSummary],
+      [SharedDocVersionDetail, { ...versionDetail, snapshot: 7 }, readDocVersionDetail],
+      [
+        SharedWorkspacePublicDocLinks,
+        { ...publicLinks, enabled: "yes" },
+        readWorkspacePublicDocLinks,
+      ],
+      [
+        SharedSlackPeoplePage,
+        { ...slackPeople, people: [{ ...slackPerson, kind: "bot" }] },
+        readSlackPeoplePage,
+      ],
+      [SharedSlackPeoplePage, { ...slackPeople, nextCursor: 7 }, readSlackPeoplePage],
+    ];
+    for (const [schema, sample, read] of cases) {
+      expect({ sample, shared: sharedDecodes(schema, sample), app: read(sample) }).toEqual({
+        sample,
+        shared: false,
+        app: undefined,
+      });
+    }
+  });
+
+  it("reads a message's doc card, and a workspace's public link setting", () => {
+    const card = { docId, title: "Board update", role: "comment" } as const;
+    const message = messageBody(4, { docShared: card });
+    expect(sharedDecodes(SharedMessage, message)).toBe(true);
+    expect(readMessage(message)?.docShared).toEqual(card);
+    const badCard = messageBody(4, { docShared: { ...card, role: "owner" } });
+    expect(sharedDecodes(SharedMessage, badCard)).toBe(false);
+    expect(readMessage(badCard)).toBeUndefined();
+
+    const workspace = { ...acmeWorkspace, publicDocLinksEnabled: false };
+    expect(sharedDecodes(SharedWorkspace, workspace)).toBe(true);
+    expect(readWorkspace(workspace)).toEqual(workspace);
+    expect(readWorkspace({ ...acmeWorkspace, publicDocLinksEnabled: "no" })).toBeUndefined();
+  });
+
+  it("calls the shared paths, every id in its own encoded segment", () => {
+    for (const [workspace, oneDoc, other] of [
+      [workspaceId, docId, folderId],
+      ["w/1?x", "d#2 3", "f%4/5"],
+    ] as const) {
+      expect(apiPaths.docs(workspace)).toBe(workspaceDocsPath(workspace));
+      expect(apiPaths.doc(workspace, oneDoc)).toBe(docPath(workspace, oneDoc));
+      expect(apiPaths.docFolderPlace(workspace, oneDoc)).toBe(
+        docFolderPlacePath(workspace, oneDoc),
+      );
+      expect(apiPaths.docShare(workspace, oneDoc)).toBe(docSharePath(workspace, oneDoc));
+      expect(apiPaths.docUnshare(workspace, oneDoc)).toBe(docUnsharePath(workspace, oneDoc));
+      expect(apiPaths.docMakePrivate(workspace, oneDoc)).toBe(
+        docMakePrivatePath(workspace, oneDoc),
+      );
+      expect(apiPaths.docPublicLink(workspace, oneDoc)).toBe(docPublicLinkPath(workspace, oneDoc));
+      expect(apiPaths.docFolders(workspace)).toBe(workspaceDocFoldersPath(workspace));
+      expect(apiPaths.docFolder(workspace, other)).toBe(docFolderPath(workspace, other));
+      expect(apiPaths.docLiveCheck(workspace, oneDoc)).toBe(docLiveCheckPath(workspace, oneDoc));
+      expect(apiPaths.docComments(workspace, oneDoc)).toBe(docCommentsPath(workspace, oneDoc));
+      expect(apiPaths.docCommentReplies(workspace, oneDoc, other)).toBe(
+        docCommentRepliesPath(workspace, oneDoc, other),
+      );
+      expect(apiPaths.docCommentResolve(workspace, oneDoc, other)).toBe(
+        docCommentResolvePath(workspace, oneDoc, other),
+      );
+      expect(apiPaths.docVersions(workspace, oneDoc)).toBe(docVersionsPath(workspace, oneDoc));
+      expect(apiPaths.docVersion(workspace, oneDoc, other)).toBe(
+        docVersionPath(workspace, oneDoc, other),
+      );
+      expect(apiPaths.docVersionCopy(workspace, oneDoc, other)).toBe(
+        docVersionCopyPath(workspace, oneDoc, other),
+      );
+      expect(apiPaths.workspacePublicDocLinks(workspace)).toBe(
+        workspacePublicDocLinksPath(workspace),
+      );
+      expect(apiPaths.workspacePublicDocLink(workspace, oneDoc)).toBe(
+        workspacePublicDocLinkPath(workspace, oneDoc),
+      );
+    }
+    const search = new URL(
+      apiPaths.docShareSlackPeople(workspaceId, "Lin & co"),
+      "https://work.zeke.so",
+    );
+    expect(search.pathname).toBe(workspaceSlackPeoplePath(workspaceId));
+    expect(Object.fromEntries(search.searchParams)).toEqual({
+      query: "Lin & co",
+      tab: "members",
+      filter: "all",
+    });
+  });
+
+  it("sends bodies the shared request Schemas accept, with the bearer token", async () => {
+    const sent: Array<{ method: string; path: string; body: unknown; auth: string | undefined }> =
+      [];
+    const { fetch } = fakeFetch((request) => {
+      sent.push({
+        method: request.method,
+        path: request.url.slice("https://work.zeke.so".length),
+        body: request.body === undefined ? undefined : JSON.parse(request.body),
+        auth: request.headers["authorization"],
+      });
+      return json(500, {});
+    });
+    const api = createApiClient({
+      serverOrigin: "https://work.zeke.so",
+      scheme: "zeke-mobile",
+      fetch,
+      getRetries: 0,
+    });
+    const anchor = { start: "AQID", end: "BAUG" };
+    await api.createDoc("t", workspaceId);
+    await api.createDoc("t", workspaceId, { title: "Plans", folderId });
+    await api.renameDoc("t", workspaceId, docId, "Plans 2");
+    await api.moveDoc("t", workspaceId, docId, null);
+    await api.shareDoc("t", workspaceId, docId, { kind: "channel", channelId }, "edit");
+    await api.unshareDoc("t", workspaceId, docId, { kind: "user", userId: "bramUser02" });
+    await api.setDocPublicLink("t", workspaceId, docId, true);
+    await api.createDocFolder("t", workspaceId, "Work");
+    await api.renameDocFolder("t", workspaceId, folderId, "Home");
+    await api.createDocComment("t", workspaceId, docId, { body: "Hi", quote: "q", anchor });
+    await api.createDocComment("t", workspaceId, docId, {
+      body: "Whole doc",
+      quote: "",
+      mentionedUserIds: ["bramUser02"],
+    });
+    await api.replyToDocComment("t", workspaceId, docId, commentId, { body: "Yes" });
+    await api.setDocCommentResolved("t", workspaceId, docId, commentId, true);
+    await api.setWorkspacePublicDocLinks("t", workspaceId, false);
+    const schemas = [
+      CreateDocRequest,
+      CreateDocRequest,
+      RenameDocRequest,
+      MoveDocRequest,
+      ShareDocRequest,
+      UnshareDocRequest,
+      SetDocPublicLinkRequest,
+      CreateDocFolderRequest,
+      RenameDocFolderRequest,
+      CreateDocCommentRequest,
+      CreateDocCommentRequest,
+      CreateDocCommentReplyRequest,
+      ResolveDocCommentRequest,
+      SetWorkspacePublicDocLinksRequest,
+    ] as const;
+    expect(sent).toHaveLength(schemas.length);
+    for (const [index, schema] of schemas.entries()) {
+      expect({ index, accepted: sharedDecodes(schema, sent[index]?.body) }).toEqual({
+        index,
+        accepted: true,
+      });
+    }
+
+    await api.listDocs("t", workspaceId);
+    await api.deleteDoc("t", workspaceId, docId);
+    await api.makeDocPrivate("t", workspaceId, docId);
+    await api.deleteDocFolder("t", workspaceId, folderId);
+    await api.getDocDetails("t", workspaceId, docId);
+    await api.checkDocLive("t", workspaceId, docId);
+    await api.listDocComments("t", workspaceId, docId);
+    await api.listDocVersions("t", workspaceId, docId);
+    await api.getDocVersion("t", workspaceId, docId, versionId);
+    await api.copyDocVersion("t", workspaceId, docId, versionId);
+    await api.listWorkspacePublicDocLinks("t", workspaceId);
+    await api.revokeWorkspacePublicDocLink("t", workspaceId, docId);
+    expect(sent.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `POST ${workspaceDocsPath(workspaceId)}`,
+      `POST ${workspaceDocsPath(workspaceId)}`,
+      `PATCH ${docPath(workspaceId, docId)}`,
+      `PUT ${docFolderPlacePath(workspaceId, docId)}`,
+      `POST ${docSharePath(workspaceId, docId)}`,
+      `POST ${docUnsharePath(workspaceId, docId)}`,
+      `POST ${docPublicLinkPath(workspaceId, docId)}`,
+      `POST ${workspaceDocFoldersPath(workspaceId)}`,
+      `PATCH ${docFolderPath(workspaceId, folderId)}`,
+      `POST ${docCommentsPath(workspaceId, docId)}`,
+      `POST ${docCommentsPath(workspaceId, docId)}`,
+      `POST ${docCommentRepliesPath(workspaceId, docId, commentId)}`,
+      `POST ${docCommentResolvePath(workspaceId, docId, commentId)}`,
+      `PATCH ${workspacePublicDocLinksPath(workspaceId)}`,
+      `GET ${workspaceDocsPath(workspaceId)}`,
+      `DELETE ${docPath(workspaceId, docId)}`,
+      `POST ${docMakePrivatePath(workspaceId, docId)}`,
+      `DELETE ${docFolderPath(workspaceId, folderId)}`,
+      `GET ${docPath(workspaceId, docId)}`,
+      `POST ${docLiveCheckPath(workspaceId, docId)}`,
+      `GET ${docCommentsPath(workspaceId, docId)}`,
+      `GET ${docVersionsPath(workspaceId, docId)}`,
+      `GET ${docVersionPath(workspaceId, docId, versionId)}`,
+      `POST ${docVersionCopyPath(workspaceId, docId, versionId)}`,
+      `GET ${workspacePublicDocLinksPath(workspaceId)}`,
+      `DELETE ${workspacePublicDocLinkPath(workspaceId, docId)}`,
+    ]);
+    expect(sent.every(({ auth }) => auth === "Bearer t")).toBe(true);
+    expect(sent[0]?.body).toEqual({});
+    expect(sent[3]?.body).toEqual({ folderId: null });
+  });
+
+  it("reads each route's own refusals, and nothing else", async () => {
+    const refusal = (tag: keyof typeof refusalStatuses) =>
+      answeringClient(refusalStatuses[tag], { _tag: tag, message: "No." });
+    expect(await refusal("DocNotFound").getDocDetails("t", workspaceId, docId)).toEqual({
+      ok: false,
+      error: { kind: "refused", tag: "DocNotFound", status: 404 },
+    });
+    expect(await refusal("DocActionNotAllowed").renameDoc("t", workspaceId, docId, "x")).toEqual({
+      ok: false,
+      error: { kind: "refused", tag: "DocActionNotAllowed", status: 403 },
+    });
+    expect(await refusal("DocFolderNotFound").moveDoc("t", workspaceId, docId, folderId)).toEqual({
+      ok: false,
+      error: { kind: "refused", tag: "DocFolderNotFound", status: 404 },
+    });
+    expect(
+      await refusal("PublicDocLinksDisabled").setDocPublicLink("t", workspaceId, docId, true),
+    ).toEqual({
+      ok: false,
+      error: { kind: "refused", tag: "PublicDocLinksDisabled", status: 403 },
+    });
+    expect(
+      await refusal("DocCommentNotFound").setDocCommentResolved(
+        "t",
+        workspaceId,
+        docId,
+        commentId,
+        true,
+      ),
+    ).toEqual({ ok: false, error: { kind: "refused", tag: "DocCommentNotFound", status: 404 } });
+    expect(
+      await refusal("DocVersionNotFound").getDocVersion("t", workspaceId, docId, versionId),
+    ).toEqual({ ok: false, error: { kind: "refused", tag: "DocVersionNotFound", status: 404 } });
+    expect(
+      await refusal("PublicDocLinkNotFound").revokeWorkspacePublicDocLink("t", workspaceId, docId),
+    ).toEqual({ ok: false, error: { kind: "refused", tag: "PublicDocLinkNotFound", status: 404 } });
+    // A comment refusal is not a doc rename's: a proxy's page, not ours.
+    expect(await refusal("DocCommentNotFound").renameDoc("t", workspaceId, docId, "x")).toEqual({
+      ok: false,
+      error: { kind: "server", status: 404 },
+    });
+    expect(await answeringClient(401, {}).checkDocLive("t", workspaceId, docId)).toEqual({
+      ok: false,
+      error: { kind: "unauthorized" },
+    });
+    expect(
+      await answeringClient(200, {
+        _tag: "DocList",
+        docs: [{ _tag: "Doc" }],
+        folders: [],
+      }).listDocs("t", workspaceId),
+    ).toEqual({ ok: false, error: { kind: "invalid_response" } });
+  });
+
+  it("offers the share picker only Slack people who could never be picked", async () => {
+    const answered = await answeringClient(200, slackPeople).searchDocShareSlackPeople(
+      "t",
+      workspaceId,
+      "Lin",
+    );
+    expect(answered).toEqual([{ id: slackPerson.id, name: "Lin" }]);
+    // A guest's refusal, a workspace with no Slack, or any failure shows no one.
+    expect(
+      await answeringClient(403, { _tag: "WorkspaceActionNotAllowed" }).searchDocShareSlackPeople(
+        "t",
+        workspaceId,
+        "Lin",
+      ),
+    ).toEqual([]);
+    expect(
+      await answeringClient(500, {}).searchDocShareSlackPeople("t", workspaceId, "Lin"),
+    ).toEqual([]);
   });
 });

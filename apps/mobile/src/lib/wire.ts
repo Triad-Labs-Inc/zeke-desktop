@@ -58,7 +58,8 @@ import { uuidPattern } from "@zeke/shared/uuids";
  * (`CurrentUser.ts`, `Workspaces.ts`, `Invites.ts`, `Channels.ts`,
  * `Conversations.ts`, `Messages.ts`, `Threads.ts`, `WorkspaceMembers.ts`,
  * `Inbox.ts`, `NotificationSettings.ts`, `PushDevices.ts`, `Search.ts`, `MessageFiles.ts`,
- * `Slack.ts`, `WorkspaceStorage.ts`, `MessageRetentionRoutes.ts`), which the app
+ * `Slack.ts`, `WorkspaceStorage.ts`, `MessageRetentionRoutes.ts`, `Docs.ts`,
+ * `DocComments.ts`, `DocVersions.ts`), which the app
  * does not bundle: React Native screens stay free of Effect.
  * `test/wire.test.ts` checks these types against the Schemas' encoded
  * types, so a change on either side fails `pnpm typecheck`.
@@ -90,6 +91,8 @@ export interface Workspace {
    * reads as forever.
    */
   readonly messageRetention?: RetentionChoice;
+  /** Whether its docs may have public links. Missing (an older server) reads as allowed. */
+  readonly publicDocLinksEnabled?: boolean;
   readonly iconVersion?: number | null;
 }
 
@@ -150,11 +153,15 @@ export const readWorkspace = (body: unknown): Workspace | undefined => {
   if (!isRecord(body) || body["_tag"] !== "Workspace") {
     return undefined;
   }
-  const { id, name, role, iconVersion, linkPreviews, messageRetention } = body;
+  const { id, name, role, iconVersion, linkPreviews, messageRetention, publicDocLinksEnabled } =
+    body;
   if (typeof id !== "string" || !uuidPattern.test(id) || typeof name !== "string") {
     return undefined;
   }
   if (!isWorkspaceRole(role) || !isAbsentOr(linkPreviews, isBoolean)) {
+    return undefined;
+  }
+  if (!isAbsentOr(publicDocLinksEnabled, isBoolean)) {
     return undefined;
   }
   if (iconVersion !== undefined && iconVersion !== null && !isIntAtLeast(iconVersion, 1)) {
@@ -172,6 +179,7 @@ export const readWorkspace = (body: unknown): Workspace | undefined => {
     role,
     ...(linkPreviews === undefined ? {} : { linkPreviews }),
     ...(isRetentionChoice(messageRetention) ? { messageRetention } : {}),
+    ...(publicDocLinksEnabled === undefined ? {} : { publicDocLinksEnabled }),
     ...(iconVersion === undefined ? {} : { iconVersion }),
   };
 };
@@ -1086,6 +1094,16 @@ export interface Message {
   readonly slackNotSentReason?: string;
   readonly slackPending?: boolean;
   readonly linkPreviews?: ReadonlyArray<LinkPreview>;
+  /** A doc card: the doc its author shared here. It grants nothing; opening it checks access. */
+  readonly docShared?: DocSharedCard;
+}
+
+/** The card of a doc shared with a channel or a one-to-one (`DocSharedCard` in `Messages.ts`). */
+export interface DocSharedCard {
+  readonly docId: string;
+  readonly title: string;
+  /** The role the share gave when it was posted. */
+  readonly role: DocAccessRole;
 }
 
 export interface MessagePage {
@@ -1615,6 +1633,16 @@ const messageExtras = (body: Record<string, unknown>) => {
   return extras;
 };
 
+const readDocSharedCard = (value: unknown): DocSharedCard | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { docId, title, role } = value;
+  return typeof docId === "string" && typeof title === "string" && isDocAccessRole(role)
+    ? { docId, title, role }
+    : undefined;
+};
+
 export const readMessage = (body: unknown): Message | undefined => {
   if (!isRecord(body) || body["_tag"] !== "Message") {
     return undefined;
@@ -1640,6 +1668,7 @@ export const readMessage = (body: unknown): Message | undefined => {
   const slackFiles = optionalField(body["slackFiles"], readSlackFiles);
   const slackAuthor = optionalField(body["slackAuthor"], readSlackAuthor);
   const previews = optionalField(body["linkPreviews"], (value) => readEach(value, readLinkPreview));
+  const docShared = optionalField(body["docShared"], readDocSharedCard);
   if (
     author === undefined ||
     event === undefined ||
@@ -1651,7 +1680,8 @@ export const readMessage = (body: unknown): Message | undefined => {
     files === false ||
     slackFiles === false ||
     slackAuthor === false ||
-    previews === false
+    previews === false ||
+    docShared === false
   ) {
     return undefined;
   }
@@ -1674,6 +1704,7 @@ export const readMessage = (body: unknown): Message | undefined => {
     ...(slackFiles.present ? { slackFiles: slackFiles.value } : {}),
     ...(slackAuthor.present ? { slackAuthor: slackAuthor.value } : {}),
     ...(previews.present ? { linkPreviews: previews.value } : {}),
+    ...(docShared.present ? { docShared: docShared.value } : {}),
     ...extras,
   };
 };
@@ -3662,5 +3693,584 @@ export const readWorkspaceStorage = (body: unknown): WorkspaceStorage | undefine
   const { usedBytes, limitBytes, members } = body;
   return isIntAtLeast(usedBytes, 0) && isIntAtLeast(limitBytes, 1) && isIntAtLeast(members, 0)
     ? { _tag: "WorkspaceStorage", usedBytes, limitBytes, members }
+    : undefined;
+};
+
+/*
+ * Docs (`Docs.ts`, `DocComments.ts`, `DocVersions.ts`, the public links of
+ * `Workspaces.ts`, and the Slack people page of `Slack.ts` the share
+ * picker reads). A doc's text is not here: it travels as Yjs frames on
+ * the doc's own socket (`docSyncProtocol.ts`).
+ */
+
+/** A role an access list entry gives (`DocRole`): `view`, `comment` or `edit`. */
+export type DocRole = DocAccessRole;
+
+export interface DocSharedChannel {
+  readonly channelId: string;
+  readonly name: string;
+  readonly role: DocRole;
+}
+
+export interface DocSharedPerson {
+  readonly userId: string;
+  readonly name: string;
+  readonly role: DocRole;
+}
+
+/** The fields a `Doc` and a `DocDetails` share. */
+interface DocFields {
+  readonly id: string;
+  readonly title: string;
+  readonly ownerId: string;
+  readonly ownerName: string;
+  readonly isOwner: boolean;
+  /** Whether the doc has any access list entry; Private when not. */
+  readonly isShared: boolean;
+  readonly hasPublicLink: boolean;
+  /** The person's role on it: `edit` for its owner. */
+  readonly role: DocRole;
+  /** The owner's own folder, for the owner only. */
+  readonly folderId: string | null;
+  readonly sharedChannelIds: ReadonlyArray<string>;
+  readonly sharedChannels: ReadonlyArray<DocSharedChannel>;
+  readonly sharedPeople: ReadonlyArray<DocSharedPerson>;
+  /** The stored format; one newer than this app knows opens read-only. */
+  readonly formatVersion: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly editedAt: string;
+}
+
+/** A doc as the person sees it in their list. */
+export interface Doc extends DocFields {
+  readonly _tag: "Doc";
+}
+
+export type DocAccessEntry =
+  | {
+      readonly kind: "user";
+      readonly userId: string;
+      readonly name: string;
+      readonly image: string | null;
+      readonly role: DocRole;
+    }
+  | {
+      readonly kind: "channel";
+      readonly channelId: string;
+      readonly name: string;
+      readonly role: DocRole;
+    };
+
+/** A doc's public link: its whole address (for its owner and editors only), and who turned it on. */
+export interface DocPublicLink {
+  readonly url: string;
+  readonly enabledByUserId: string;
+  readonly enabledByName: string;
+  readonly enabledAt: string;
+}
+
+/** One doc with its owner and access list. */
+export interface DocDetails extends DocFields {
+  readonly _tag: "DocDetails";
+  readonly ownerImage: string | null;
+  readonly entries: ReadonlyArray<DocAccessEntry>;
+  readonly publicLink: DocPublicLink | null;
+}
+
+/** One of the person's own folders; nobody else ever sees it. */
+export interface DocFolder {
+  readonly _tag: "DocFolder";
+  readonly id: string;
+  readonly name: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface DocList {
+  readonly _tag: "DocList";
+  readonly docs: ReadonlyArray<Doc>;
+  readonly folders: ReadonlyArray<DocFolder>;
+}
+
+/** The check route's answer: the person's role on the doc now, and its stored format. */
+export interface DocLiveChecked {
+  readonly _tag: "DocLiveChecked";
+  readonly role: DocRole;
+  readonly formatVersion: number;
+}
+
+export interface DocDeleted {
+  readonly _tag: "DocDeleted";
+  readonly id: string;
+}
+
+export interface DocFolderDeleted {
+  readonly _tag: "DocFolderDeleted";
+  readonly id: string;
+  /** The docs now at the top level. */
+  readonly movedDocIds: ReadonlyArray<string>;
+}
+
+/** Who an access list entry names (`DocShareTarget`). */
+export type DocShareTarget =
+  | { readonly kind: "user"; readonly userId: string }
+  | { readonly kind: "channel"; readonly channelId: string };
+
+export interface DocCommentReply {
+  readonly _tag: "DocCommentReply";
+  readonly id: string;
+  readonly commentId: string;
+  readonly authorId: string;
+  readonly authorName: string;
+  readonly authorImage: string | null;
+  readonly body: string;
+  readonly mentionedUserIds: ReadonlyArray<string>;
+  readonly createdAt: string;
+}
+
+export interface DocComment {
+  readonly _tag: "DocComment";
+  readonly id: string;
+  readonly docId: string;
+  readonly authorId: string;
+  readonly authorName: string;
+  readonly authorImage: string | null;
+  /** The commented text as it read when the comment was made. */
+  readonly quote: string;
+  readonly body: string;
+  readonly mentionedUserIds: ReadonlyArray<string>;
+  readonly resolvedAt: string | null;
+  readonly resolvedByUserId: string | null;
+  readonly resolvedByName: string | null;
+  readonly createdAt: string;
+  readonly replies: ReadonlyArray<DocCommentReply>;
+}
+
+export interface DocCommentList {
+  readonly _tag: "DocCommentList";
+  readonly comments: ReadonlyArray<DocComment>;
+}
+
+/** Where a comment's text starts and ends: encoded Yjs relative positions, in base64. */
+export interface DocCommentAnchor {
+  readonly start: string;
+  readonly end: string;
+}
+
+export interface DocVersionSummary {
+  readonly _tag: "DocVersionSummary";
+  readonly id: string;
+  readonly docId: string;
+  readonly versionNumber: number;
+  /** The doc's title when the version was kept. */
+  readonly title: string;
+  readonly formatVersion: number;
+  readonly createdAt: string;
+}
+
+export interface DocVersionList {
+  readonly _tag: "DocVersionList";
+  readonly versions: ReadonlyArray<DocVersionSummary>;
+}
+
+/** One version with its Yjs state, a whole `Y.encodeStateAsUpdate` in base64. */
+export interface DocVersionDetail extends Omit<DocVersionSummary, "_tag"> {
+  readonly _tag: "DocVersionDetail";
+  readonly snapshot: string;
+}
+
+/** One doc with its public link on, as an owner or admin sees it: never its text or address. */
+export interface WorkspacePublicDocLink {
+  readonly docId: string;
+  readonly title: string;
+  readonly enabledByUserId: string;
+  readonly enabledByName: string;
+  readonly enabledAt: string;
+}
+
+export interface WorkspacePublicDocLinks {
+  readonly _tag: "WorkspacePublicDocLinks";
+  readonly enabled: boolean;
+  readonly links: ReadonlyArray<WorkspacePublicDocLink>;
+}
+
+/** One person Zeke read from Slack, as far as the doc share picker reads them (`SlackPerson`). */
+export interface SlackPeoplePerson {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "person" | "app";
+  /** Of another company (a shared channel): never matched to a member. */
+  readonly external: boolean;
+  /** The member they are matched to, or `null` for "Not in Zeke". */
+  readonly match: { readonly userId: string; readonly name: string } | null;
+}
+
+/** One page of the people Zeke read from Slack (`SlackPeoplePage`). */
+export interface SlackPeoplePage {
+  readonly _tag: "SlackPeoplePage";
+  readonly people: ReadonlyArray<SlackPeoplePerson>;
+  readonly nextCursor: string | null;
+}
+
+const readDocSharedChannel = (value: unknown): DocSharedChannel | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { channelId, name, role } = value;
+  return typeof channelId === "string" && typeof name === "string" && isDocAccessRole(role)
+    ? { channelId, name, role }
+    : undefined;
+};
+
+const readDocSharedPerson = (value: unknown): DocSharedPerson | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { userId, name, role } = value;
+  return typeof userId === "string" && typeof name === "string" && isDocAccessRole(role)
+    ? { userId, name, role }
+    : undefined;
+};
+
+const readDocFields = (value: Record<string, unknown>): DocFields | undefined => {
+  const { id, title, ownerId, ownerName, isOwner, isShared, hasPublicLink, role } = value;
+  const { folderId, formatVersion, createdAt, updatedAt, editedAt } = value;
+  const sharedChannelIds = readEach(value["sharedChannelIds"], readString);
+  const sharedChannels = readEach(value["sharedChannels"], readDocSharedChannel);
+  const sharedPeople = readEach(value["sharedPeople"], readDocSharedPerson);
+  if (typeof id !== "string" || typeof title !== "string" || typeof ownerId !== "string") {
+    return undefined;
+  }
+  if (typeof ownerName !== "string" || !isBoolean(isOwner) || !isBoolean(isShared)) {
+    return undefined;
+  }
+  if (!isBoolean(hasPublicLink) || !isDocAccessRole(role) || !isStringOrNull(folderId)) {
+    return undefined;
+  }
+  if (sharedChannelIds === undefined || sharedChannels === undefined) {
+    return undefined;
+  }
+  if (sharedPeople === undefined || !isInt(formatVersion)) {
+    return undefined;
+  }
+  if (!isDateTimeText(createdAt) || !isDateTimeText(updatedAt) || !isDateTimeText(editedAt)) {
+    return undefined;
+  }
+  return {
+    id,
+    title,
+    ownerId,
+    ownerName,
+    isOwner,
+    isShared,
+    hasPublicLink,
+    role,
+    folderId,
+    sharedChannelIds,
+    sharedChannels,
+    sharedPeople,
+    formatVersion,
+    createdAt,
+    updatedAt,
+    editedAt,
+  };
+};
+
+export const readDoc = (body: unknown): Doc | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "Doc") {
+    return undefined;
+  }
+  const fields = readDocFields(body);
+  return fields === undefined ? undefined : { _tag: "Doc", ...fields };
+};
+
+const readDocAccessEntry = (value: unknown): DocAccessEntry | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { kind, name, role } = value;
+  if (typeof name !== "string" || !isDocAccessRole(role)) {
+    return undefined;
+  }
+  if (kind === "user") {
+    const { userId, image } = value;
+    return typeof userId === "string" && isStringOrNull(image)
+      ? { kind, userId, name, image, role }
+      : undefined;
+  }
+  if (kind === "channel") {
+    const { channelId } = value;
+    return typeof channelId === "string" ? { kind, channelId, name, role } : undefined;
+  }
+  return undefined;
+};
+
+const readDocPublicLink = (value: unknown): DocPublicLink | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { url, enabledByUserId, enabledByName, enabledAt } = value;
+  return typeof url === "string" &&
+    typeof enabledByUserId === "string" &&
+    typeof enabledByName === "string" &&
+    isDateTimeText(enabledAt)
+    ? { url, enabledByUserId, enabledByName, enabledAt }
+    : undefined;
+};
+
+export const readDocDetails = (body: unknown): DocDetails | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocDetails") {
+    return undefined;
+  }
+  const fields = readDocFields(body);
+  const { ownerImage } = body;
+  const entries = readEach(body["entries"], readDocAccessEntry);
+  const publicLink = readNullable(body["publicLink"], readDocPublicLink);
+  if (fields === undefined || !isStringOrNull(ownerImage) || entries === undefined) {
+    return undefined;
+  }
+  return publicLink === undefined
+    ? undefined
+    : { _tag: "DocDetails", ...fields, ownerImage, entries, publicLink };
+};
+
+export const readDocFolder = (body: unknown): DocFolder | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocFolder") {
+    return undefined;
+  }
+  const { id, name, createdAt, updatedAt } = body;
+  return typeof id === "string" &&
+    typeof name === "string" &&
+    isDateTimeText(createdAt) &&
+    isDateTimeText(updatedAt)
+    ? { _tag: "DocFolder", id, name, createdAt, updatedAt }
+    : undefined;
+};
+
+export const readDocList = (body: unknown): DocList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocList") {
+    return undefined;
+  }
+  const docs = readEach(body["docs"], readDoc);
+  const folders = readEach(body["folders"], readDocFolder);
+  return docs === undefined || folders === undefined
+    ? undefined
+    : { _tag: "DocList", docs, folders };
+};
+
+export const readDocLiveChecked = (body: unknown): DocLiveChecked | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocLiveChecked") {
+    return undefined;
+  }
+  const { role, formatVersion } = body;
+  return isDocAccessRole(role) && isInt(formatVersion)
+    ? { _tag: "DocLiveChecked", role, formatVersion }
+    : undefined;
+};
+
+export const readDocDeleted = (body: unknown): DocDeleted | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocDeleted") {
+    return undefined;
+  }
+  const { id } = body;
+  return typeof id === "string" ? { _tag: "DocDeleted", id } : undefined;
+};
+
+export const readDocFolderDeleted = (body: unknown): DocFolderDeleted | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocFolderDeleted") {
+    return undefined;
+  }
+  const { id } = body;
+  const movedDocIds = readEach(body["movedDocIds"], readString);
+  return typeof id === "string" && movedDocIds !== undefined
+    ? { _tag: "DocFolderDeleted", id, movedDocIds }
+    : undefined;
+};
+
+export const readDocCommentReply = (body: unknown): DocCommentReply | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocCommentReply") {
+    return undefined;
+  }
+  const { id, commentId, authorId, authorName, authorImage, createdAt } = body;
+  const replyBody = body["body"];
+  const mentionedUserIds = readEach(body["mentionedUserIds"], readString);
+  if (!isUuid(id) || !isUuid(commentId) || typeof authorId !== "string") {
+    return undefined;
+  }
+  if (typeof authorName !== "string" || !isStringOrNull(authorImage)) {
+    return undefined;
+  }
+  return typeof replyBody === "string" &&
+    mentionedUserIds !== undefined &&
+    isDateTimeText(createdAt)
+    ? {
+        _tag: "DocCommentReply",
+        id,
+        commentId,
+        authorId,
+        authorName,
+        authorImage,
+        body: replyBody,
+        mentionedUserIds,
+        createdAt,
+      }
+    : undefined;
+};
+
+export const readDocComment = (body: unknown): DocComment | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocComment") {
+    return undefined;
+  }
+  const { id, docId, authorId, authorName, authorImage, quote, createdAt } = body;
+  const { resolvedAt, resolvedByUserId, resolvedByName } = body;
+  const commentBody = body["body"];
+  const mentionedUserIds = readEach(body["mentionedUserIds"], readString);
+  const replies = readEach(body["replies"], readDocCommentReply);
+  if (!isUuid(id) || typeof docId !== "string" || typeof authorId !== "string") {
+    return undefined;
+  }
+  if (typeof authorName !== "string" || !isStringOrNull(authorImage)) {
+    return undefined;
+  }
+  if (typeof quote !== "string" || typeof commentBody !== "string") {
+    return undefined;
+  }
+  if (mentionedUserIds === undefined || replies === undefined || !isDateTimeText(createdAt)) {
+    return undefined;
+  }
+  if (!isDateTimeOrNull(resolvedAt) || !isStringOrNull(resolvedByUserId)) {
+    return undefined;
+  }
+  return isStringOrNull(resolvedByName)
+    ? {
+        _tag: "DocComment",
+        id,
+        docId,
+        authorId,
+        authorName,
+        authorImage,
+        quote,
+        body: commentBody,
+        mentionedUserIds,
+        resolvedAt,
+        resolvedByUserId,
+        resolvedByName,
+        createdAt,
+        replies,
+      }
+    : undefined;
+};
+
+export const readDocCommentList = (body: unknown): DocCommentList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocCommentList") {
+    return undefined;
+  }
+  const comments = readEach(body["comments"], readDocComment);
+  return comments === undefined ? undefined : { _tag: "DocCommentList", comments };
+};
+
+const readDocVersionFields = (value: Record<string, unknown>) => {
+  const { id, docId, versionNumber, title, formatVersion, createdAt } = value;
+  return isUuid(id) &&
+    isUuid(docId) &&
+    isPositive(versionNumber) &&
+    typeof title === "string" &&
+    isPositive(formatVersion) &&
+    isDateTimeText(createdAt)
+    ? { id, docId, versionNumber, title, formatVersion, createdAt }
+    : undefined;
+};
+
+export const readDocVersionSummary = (body: unknown): DocVersionSummary | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocVersionSummary") {
+    return undefined;
+  }
+  const fields = readDocVersionFields(body);
+  return fields === undefined ? undefined : { _tag: "DocVersionSummary", ...fields };
+};
+
+export const readDocVersionList = (body: unknown): DocVersionList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocVersionList") {
+    return undefined;
+  }
+  const versions = readEach(body["versions"], readDocVersionSummary);
+  return versions === undefined ? undefined : { _tag: "DocVersionList", versions };
+};
+
+export const readDocVersionDetail = (body: unknown): DocVersionDetail | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocVersionDetail") {
+    return undefined;
+  }
+  const fields = readDocVersionFields(body);
+  const { snapshot } = body;
+  return fields === undefined || typeof snapshot !== "string"
+    ? undefined
+    : { _tag: "DocVersionDetail", ...fields, snapshot };
+};
+
+const readWorkspacePublicDocLink = (value: unknown): WorkspacePublicDocLink | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { docId, title, enabledByUserId, enabledByName, enabledAt } = value;
+  return typeof docId === "string" &&
+    typeof title === "string" &&
+    typeof enabledByUserId === "string" &&
+    typeof enabledByName === "string" &&
+    isDateTimeText(enabledAt)
+    ? { docId, title, enabledByUserId, enabledByName, enabledAt }
+    : undefined;
+};
+
+export const readWorkspacePublicDocLinks = (body: unknown): WorkspacePublicDocLinks | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "WorkspacePublicDocLinks") {
+    return undefined;
+  }
+  const { enabled } = body;
+  const links = readEach(body["links"], readWorkspacePublicDocLink);
+  return isBoolean(enabled) && links !== undefined
+    ? { _tag: "WorkspacePublicDocLinks", enabled, links }
+    : undefined;
+};
+
+const readSlackPeopleMatch = (value: unknown): SlackPeoplePerson["match"] | undefined => {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { userId, name, how } = value;
+  return typeof userId === "string" &&
+    typeof name === "string" &&
+    (how === "email" || how === "account" || how === "admin")
+    ? { userId, name }
+    : undefined;
+};
+
+const readSlackPeoplePerson = (value: unknown): SlackPeoplePerson | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { id, name, kind, company, external, pinned } = value;
+  const match = readSlackPeopleMatch(value["match"]);
+  if (typeof id !== "string" || typeof name !== "string" || (kind !== "person" && kind !== "app")) {
+    return undefined;
+  }
+  return isStringOrNull(company) && isBoolean(external) && isBoolean(pinned) && match !== undefined
+    ? { id, name, kind, external, match }
+    : undefined;
+};
+
+export const readSlackPeoplePage = (body: unknown): SlackPeoplePage | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "SlackPeoplePage") {
+    return undefined;
+  }
+  const people = readEach(body["people"], readSlackPeoplePerson);
+  const { nextCursor } = body;
+  const matchedUserIds = readEach(body["matchedUserIds"], readString);
+  return people !== undefined && isStringOrNull(nextCursor) && matchedUserIds !== undefined
+    ? { _tag: "SlackPeoplePage", people, nextCursor }
     : undefined;
 };
