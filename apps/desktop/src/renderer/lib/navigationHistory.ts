@@ -8,15 +8,16 @@
 
 /**
  * Where in a workspace the window is: the rail's places (Invite is the
- * owner's and admins', Members everyone's), and Browse channels, a page of
- * its own that the sidebar, the menus and the quick switcher open.
+ * owner's and admins', Members everyone's, Docs the workspace's docs), and
+ * Browse channels, a page of its own that the sidebar, the menus and the
+ * quick switcher open.
  */
-export type Place = "home" | "dms" | "inbox" | "members" | "invite" | "browse-channels";
+export type Place = "home" | "dms" | "inbox" | "docs" | "members" | "invite" | "browse-channels";
 
 /**
  * One stop in the history: a place, and the channel or conversation shown
- * there. `channelId` is `null` where a place shows none (Inbox, Members,
- * Invite, Browse channels) or nothing is picked yet (DMs before a conversation is
+ * there. `channelId` is `null` where a place shows none (Inbox, Docs,
+ * Members, Invite, Browse channels) or nothing is picked yet (DMs before a conversation is
  * picked).
  */
 export interface Location {
@@ -162,6 +163,7 @@ export interface Screen {
 /** The places that never show a channel of their own. */
 const placesWithoutChannel: ReadonlySet<Place> = new Set([
   "inbox",
+  "docs",
   "members",
   "invite",
   "browse-channels",

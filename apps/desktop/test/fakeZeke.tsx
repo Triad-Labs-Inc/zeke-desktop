@@ -41,7 +41,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
 import type { TitleBar } from "../src/titleBar.ts";
-import { fakeDocsApi } from "./fakeDocs.ts";
+import { type FakeDocsOptions, fakeDocsApi } from "./fakeDocs.ts";
 import { type FakeInboxOptions, fakeInboxApi } from "./fakeInbox.ts";
 import { type FakeSearchOptions, fakeSearchApi } from "./fakeSearch.ts";
 import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
@@ -61,7 +61,7 @@ import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
  * calls with `live` and `pushLive`; unread marks with `unread` and
  * `pushUnread`, the window's reports of what it shows in `shownPageReports`
  * and its channel settings in `channelNotifyCalls`;
- * followed threads as `fakeThreads.ts` says; the Inbox as `fakeInbox.ts`
+ * followed threads as `fakeThreads.ts` says; docs as `fakeDocs.ts` says; the Inbox as `fakeInbox.ts`
  * says; workspace search as `fakeSearch.ts` says;
  * notification settings with `notificationSettings`,
  * `answerSaveNotificationSettings`, `pushNotificationSettings` and
@@ -511,7 +511,8 @@ export type MessageFileCallRecord =
 export function stubZeke(
   options: FakeThreadsOptions &
     FakeInboxOptions &
-    FakeSearchOptions & {
+    FakeSearchOptions &
+    FakeDocsOptions & {
       view?: AccountsViewEncoded;
       /** Answers the first ask for the accounts; defaults to the current view. */
       getAccounts?: ZekeApi["getAccounts"];
@@ -754,7 +755,7 @@ export function stubZeke(
   const threads = fakeThreadsApi(options);
   const inbox = fakeInboxApi(options);
   const search = fakeSearchApi(options);
-  const docs = fakeDocsApi();
+  const docs = fakeDocsApi(options);
   /** Every `setChannelNotify` call, as the window passed it. */
   const channelNotifyCalls: Array<{
     accountId: string;
@@ -1591,6 +1592,11 @@ export function stubZeke(
     pushFollowedThreads: threads.pushFollowedThreads,
     inboxCalls: inbox.inboxCalls,
     pushInbox: inbox.pushInbox,
+    docCalls: docs.docCalls,
+    docUpdates: docs.docUpdates,
+    closedDocSessions: docs.closedSessions,
+    pushDocs: docs.pushDocs,
+    pushDocSessionEvent: docs.pushDocSessionEvent,
     searchCalls: search.searchCalls,
     openSearchResultCalls: search.openSearchResultCalls,
     stopOpeningSearch: search.stopOpening,

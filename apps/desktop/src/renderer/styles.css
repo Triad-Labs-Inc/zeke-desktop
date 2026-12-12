@@ -12,6 +12,8 @@
 @import "@fontsource-variable/manrope";
 
 @import "./theme.css";
+/* The doc editor's body and menus, read off the tokens above. */
+@import "@zeke/doc-editor/styles.css";
 
 /* Dark values sit under `.dark`, which systemAppearance.ts sets on <html>. */
 @custom-variant dark (&:is(.dark *));

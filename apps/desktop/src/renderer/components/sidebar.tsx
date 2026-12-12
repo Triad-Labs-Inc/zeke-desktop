@@ -28,13 +28,15 @@ import {
 } from "../lib/useChannels.ts";
 import { liveOf, type Presence, presenceOf } from "../lib/useLive.ts";
 import { rowUnreadsIn } from "../lib/useUnread.ts";
-import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
+import type { WorkspaceDirectory, WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
-import { type AccountWorkspace, findSelectedEntry } from "../lib/workspaces.ts";
+import { type AccountWorkspace, entryKey, findSelectedEntry } from "../lib/workspaces.ts";
 import { joinedChannelCount } from "../lib/channelDirectory.ts";
 import { BrowseChannelsRow, ChannelsAddMenu } from "./channel-menus.tsx";
 import { DmsDirectory } from "./dms-directory.tsx";
+import { DocsSidebar } from "./docs-sidebar.tsx";
+import type { DocsController } from "../lib/useDocs.ts";
 import { InboxDirectory } from "./inbox-directory.tsx";
 import type { InboxController } from "../lib/useInbox.ts";
 import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
@@ -90,6 +92,20 @@ export const sidebarColumnClass =
 export const directoryColumnClass =
   "relative flex shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar pb-3.5";
 
+/**
+ * Whether `directory` takes the directory column (DMs and the Inbox pad
+ * themselves); Docs, like Home, sits in the padded sidebar column.
+ */
+export const usesDirectoryColumn = (directory: WorkspaceDirectory | null) =>
+  directory === "dms" || directory === "inbox";
+
+/** The gap between a directory's own parts. */
+const directoryGapClass: Readonly<Record<WorkspaceDirectory, string | undefined>> = {
+  dms: "gap-2",
+  inbox: "gap-0",
+  docs: undefined,
+};
+
 /** The sidebar itself, the workspace's or Settings', filling the column above its foot. */
 export const sidebarBodyClass =
   "flex min-h-0 flex-1 flex-col gap-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
@@ -112,7 +128,8 @@ const sectionTitles: Readonly<Record<SidebarSectionKey, string>> = {
  * message, then Members and four sections that collapse (Shared channels,
  * Favorites, Channels, Direct messages; see `sidebarSections.ts` for what
  * goes where). In DMs, the list of direct messages (`DmsDirectory`) in
- * place of all of it, in the Inbox its items (`InboxDirectory`), and in
+ * place of all of it, in the Inbox its items (`InboxDirectory`), in Docs
+ * the workspace's docs and folders (`DocsSidebar`), and in
  * Home's Threads view, the followed threads (`ThreadsDirectory`). An unread
  * row's name is semibold, and a count shows beside it as `ChannelLabel` and
  * `ConversationLabel` say; a muted one is grey. "Reconnecting…" shows under
@@ -130,6 +147,7 @@ export function Sidebar({
   unread,
   threads,
   inbox,
+  docs,
   notificationSettings,
 }: {
   ref: RefObject<HTMLElement | null>;
@@ -144,78 +162,84 @@ export function Sidebar({
   threads: MainProcessView<FollowedThreadsViewEncoded>;
   /** The Inbox, listed in the Inbox place. */
   inbox: InboxController;
+  /** The workspace's docs, listed in the Docs place. */
+  docs: DocsController;
   /** The account's notification settings: the Inbox says while they are paused. */
   notificationSettings: NotificationSettingsController;
 }) {
   const selected = findSelectedEntry(workspaces.view);
-  if (selected !== undefined && pages.directory === "dms") {
+  const directory = selected === undefined ? null : pages.directory;
+  const directoryBody = (entry: AccountWorkspace, shown: WorkspaceDirectory) => {
+    switch (shown) {
+      case "dms":
+        return (
+          <DmsDirectory
+            entry={entry}
+            channels={channels}
+            pages={pages}
+            live={live}
+            unread={unread}
+          />
+        );
+      case "inbox":
+        return (
+          <InboxDirectory
+            entry={entry}
+            pages={pages}
+            inbox={inbox}
+            notificationSettings={notificationSettings}
+          />
+        );
+    }
     return (
-      <aside
-        ref={sidebar}
-        hidden={hidden}
-        aria-label="Workspace"
-        tabIndex={-1}
-        className={cn(sidebarBodyClass, "gap-2")}
-      >
-        <DmsDirectory
-          entry={selected}
-          channels={channels}
-          pages={pages}
-          live={live}
-          unread={unread}
-        />
-      </aside>
+      <DocsSidebar
+        // Afresh for each workspace: its "N more" and dialogs start over.
+        key={entryKey(entry)}
+        entry={entry}
+        channels={channels}
+        docs={docs}
+        pages={pages}
+      />
     );
-  }
-  if (selected !== undefined && pages.directory === "inbox") {
-    return (
-      <aside
-        ref={sidebar}
-        hidden={hidden}
-        aria-label="Workspace"
-        tabIndex={-1}
-        className={cn(sidebarBodyClass, "gap-0")}
-      >
-        <InboxDirectory
-          entry={selected}
-          pages={pages}
-          inbox={inbox}
-          notificationSettings={notificationSettings}
-        />
-      </aside>
-    );
-  }
-  // Home and its Threads view share the same column, header, and Chats | Threads
-  // bar, so switching views keeps every control in place and preserves focus.
+  };
+  // Every place shares one column; Home and its Threads view also share
+  // the header and Chats | Threads bar, so switching views keeps every
+  // control in place and preserves focus.
   return (
     <aside
       ref={sidebar}
       hidden={hidden}
       aria-label="Workspace"
       tabIndex={-1}
-      className={sidebarBodyClass}
+      className={cn(sidebarBodyClass, directory !== null && directoryGapClass[directory])}
     >
-      <div className="flex items-center gap-1 px-2">
-        {selected === undefined ? (
-          <p className="min-w-0 flex-1 text-sidebar-foreground">No workspace yet</p>
-        ) : (
-          <h2
-            title={selected.workspace.name}
-            className="min-w-0 flex-1 truncate font-display text-[15px]/5 font-bold text-sidebar-foreground"
-          >
-            {selected.workspace.name}
-          </h2>
-        )}
-      </div>
-      {selected === undefined ? null : (
-        <HomeSidebar
-          entry={selected}
-          channels={channels}
-          pages={pages}
-          live={live}
-          unread={unread}
-          threads={threads}
-        />
+      {selected !== undefined && directory !== null ? (
+        directoryBody(selected, directory)
+      ) : (
+        <>
+          <div className="flex items-center gap-1 px-2">
+            {selected === undefined ? (
+              <p className="min-w-0 flex-1 text-sidebar-foreground">No workspace yet</p>
+            ) : (
+              <h2
+                title={selected.workspace.name}
+                className="min-w-0 flex-1 truncate font-display text-[15px]/5 font-bold text-sidebar-foreground"
+              >
+                {selected.workspace.name}
+              </h2>
+            )}
+          </div>
+          {selected === undefined ? null : (
+            <HomeSidebar
+              entry={selected}
+              channels={channels}
+              pages={pages}
+              live={live}
+              unread={unread}
+              threads={threads}
+            />
+          )}
+        </>
       )}
     </aside>
   );

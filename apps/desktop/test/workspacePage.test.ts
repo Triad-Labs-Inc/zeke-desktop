@@ -7,7 +7,15 @@ const plain = { searching: false, inThreads: false, canInvite: true };
 
 describe("pageFor", () => {
   it("shows the search results over every place", () => {
-    for (const place of ["home", "dms", "inbox", "members", "invite", "browse-channels"] as const) {
+    for (const place of [
+      "home",
+      "dms",
+      "inbox",
+      "docs",
+      "members",
+      "invite",
+      "browse-channels",
+    ] as const) {
       expect(pageFor(place, at(place), { ...plain, searching: true, inThreads: true })).toBe(
         "search",
       );
@@ -20,7 +28,7 @@ describe("pageFor", () => {
   });
 
   it("shows the pages that have no channel as themselves", () => {
-    for (const place of ["members", "browse-channels", "inbox"] as const) {
+    for (const place of ["members", "browse-channels", "inbox", "docs"] as const) {
       expect(pageFor(place, at(place), plain)).toBe(place);
       expect(pageFor(place, at(place), { ...plain, canInvite: false })).toBe(place);
     }

@@ -3,6 +3,7 @@ import { hasUsableAccount, shownAccountOf, useAccounts } from "../lib/useAccount
 import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
 import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
+import { useDocs } from "../lib/useDocs.ts";
 import { inboxOf, useInbox } from "../lib/useInbox.ts";
 import { useAppearance } from "../lib/useAppearance.ts";
 import { useChannels } from "../lib/useChannels.ts";
@@ -38,7 +39,12 @@ import { Onboarding } from "./onboarding.tsx";
 import { Rail } from "./rail.tsx";
 import { SettingsPage } from "./settings-page.tsx";
 import { SettingsSidebar } from "./settings-sidebar.tsx";
-import { directoryColumnClass, Sidebar, sidebarColumnClass } from "./sidebar.tsx";
+import {
+  directoryColumnClass,
+  Sidebar,
+  sidebarColumnClass,
+  usesDirectoryColumn,
+} from "./sidebar.tsx";
 import { TitleBar } from "./title-bar.tsx";
 import { SidebarFoot } from "./sidebar-foot.tsx";
 import { SidebarResizer } from "./sidebar-resizer.tsx";
@@ -84,6 +90,7 @@ export function AppShell() {
   const workspaceSidebar = useRef<HTMLElement>(null);
   const settingsSidebar = useRef<HTMLElement>(null);
   const settings = useSettings(workspaces, workspaceSidebar);
+  const docs = useDocs(selectedEntry);
   // Every move in the workspace closes Settings, which covers its pages.
   const pages = useWorkspacePage(selectedEntry, channels, settings.close);
   // "Invite to Zeke" on someone only in Slack: the Invite page, where
@@ -98,7 +105,7 @@ export function AppShell() {
   // In DMs and Inbox the directory manages its own horizontal padding, while
   // keeping the exact same user-resizable `sidebarWidth` across every place
   // (Home Chats & Threads, DMs, Inbox, and Settings) so nothing jumps.
-  const directoryColumn = !settingsOpen && pages.directory !== null;
+  const directoryColumn = !settingsOpen && usesDirectoryColumn(pages.directory);
   const pasteInvite = () => setPastingInvite(true);
   const invite = join.view?.invite ?? null;
   // Once an invite is active (pasted or from a link), clear the paste-form
@@ -232,6 +239,7 @@ export function AppShell() {
                 unread={unread}
                 threads={threads}
                 inbox={inbox}
+                docs={docs}
                 notificationSettings={notificationSettings}
               />
               {settingsOpen ? (
@@ -279,6 +287,7 @@ export function AppShell() {
                           live={live}
                           unread={unread}
                           inbox={inbox}
+                          docs={docs}
                           pages={pages}
                           slack={slack}
                           coveredBySettings={settingsOpen}

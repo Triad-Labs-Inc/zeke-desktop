@@ -2,6 +2,7 @@ import type { UnreadViewEncoded } from "@zeke/shared";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canBrowseChannels, canInvitePeople } from "@zeke/shared/workspacePermissions";
 import {
+  FolderIcon,
   HouseIcon,
   InboxIcon,
   type LucideIcon,
@@ -35,7 +36,7 @@ import { CreateWorkspaceDialog } from "./workspaces.tsx";
 /**
  * The 60-pixel place rail on the far left, under the title bar: the
  * workspace on screen with its menu on top, then the places of that
- * workspace (Home, DMs, Inbox, and Invite, or Members for who may not
+ * workspace (Home, DMs, Inbox, Docs, and Invite, or Members for who may not
  * invite), and at the foot the "+" that creates a channel, browses the
  * channels, or creates or joins a workspace, Settings, and the account menu.
  * Inbox carries a clay count of its unread
@@ -123,6 +124,12 @@ export function Rail({
                   words: unreadCountWords(inboxUnread, "unread item", "unread items"),
                 }}
                 onClick={() => pages.go("inbox")}
+              />
+              <RailPlace
+                icon={FolderIcon}
+                label="Docs"
+                active={pages.place === "docs"}
+                onClick={() => pages.go("docs")}
               />
               {canInvite ? (
                 <RailPlace

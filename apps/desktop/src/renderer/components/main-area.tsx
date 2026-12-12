@@ -16,6 +16,8 @@ import { useReportShownPage } from "../lib/useUnread.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelBrowsePage } from "./channel-browse.tsx";
 import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
+import { DocPage, DocsHome } from "./doc-page.tsx";
+import type { DocsController } from "../lib/useDocs.ts";
 import { InvitePage } from "./invite-hub.tsx";
 import { MembersPage } from "./members.tsx";
 import { PageHeader } from "./page-header.tsx";
@@ -23,7 +25,8 @@ import { SearchResultsPage } from "./search-results-page.tsx";
 
 /**
  * The main column: the selected workspace's Members or Invite page, its Inbox,
- * Browse channels (`ChannelBrowsePage`), or its selected channel's page,
+ * Browse channels (`ChannelBrowsePage`), the doc open in Docs (`DocPage`,
+ * which opens it while shown and closes it once gone), or its selected channel's page,
  * as `pages.page` says: in DMs, a quiet line
  * until a conversation is picked; in Home's Threads view, the thread
  * picked there (`ThreadsPane`, through the channel page); in the Inbox,
@@ -44,6 +47,7 @@ export function MainArea({
   live,
   unread,
   inbox,
+  docs,
   pages,
   slack,
   coveredBySettings,
@@ -62,6 +66,8 @@ export function MainArea({
   unread: UnreadViewEncoded | undefined;
   /** The Inbox, for the item picked there and its Mark read. */
   inbox: InboxController;
+  /** The workspace's docs, and the one open in Docs. */
+  docs: DocsController;
   pages: WorkspacePageController;
   /** The selected workspace's Slack connection: a synced channel's text box needs the person's own. */
   slack: SlackController;
@@ -199,6 +205,19 @@ export function MainArea({
           },
         });
       }
+      case "docs":
+        return docs.openDocId === null ? (
+          <DocsHome docs={docs} notices={notices} />
+        ) : (
+          <DocPage
+            // A doc of its own each time: the last one closes, this one opens.
+            key={`${accountId} ${workspaceId} ${docs.openDocId}`}
+            entry={selected}
+            docs={docs}
+            docId={docs.openDocId}
+            notices={notices}
+          />
+        );
       case "browse-channels":
         return canBrowseChannels(selected.workspace.role) ? (
           <ChannelBrowsePage
