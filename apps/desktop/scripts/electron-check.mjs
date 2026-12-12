@@ -167,11 +167,15 @@ const checkQuits = async (electronBinary) => {
             resolve(true);
           }
         });
-        void exited.then(() => resolve(false));
+        void exited.then(() => {
+          clearTimeout(timer);
+          resolve(false);
+        });
       });
       const ready = await started;
       if (!ready) {
         child.kill("SIGKILL");
+        await exited;
         throw new Error(`Check failed: Electron did not start for the quit check (${quitCase}).`);
       }
       const sentAt = Date.now();
@@ -186,6 +190,7 @@ const checkQuits = async (electronBinary) => {
       clearTimeout(timer);
       if (outcome === undefined) {
         child.kill("SIGKILL");
+        await exited;
         throw new Error(
           `Check failed: after SIGTERM the app did not quit within ${quitWithinMillis} ms (${quitCase}).`,
         );
