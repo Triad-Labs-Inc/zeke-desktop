@@ -1,0 +1,435 @@
+/*
+ * The doc body and its menus. Colours read the app's tokens (theme.css and
+ * styles.css in the desktop window); each fallback is the light value from
+ * the Paper file, so a page that defines no tokens (the iPhone WebView)
+ * still matches the design. Body type is from the "Docs workspace" boards:
+ * text 15/25, Heading 2 20/28 at 600, 6px under a heading, 22px before
+ * the next one. Values the boards do not show are marked derived.
+ */
+
+.zeke-doc-editor {
+  --doc-text: var(--foreground, #37352f);
+  --doc-muted-text: var(--muted-foreground, #72716e);
+  --doc-surface: var(--background, #ffffff);
+  --doc-muted: var(--muted, #f1f1ef);
+  --doc-hover: var(--accent, #f1f0ed);
+  --doc-border: var(--border, #e9e9e7);
+  --doc-border-strong: var(--border-strong, #c4c3bf);
+  --doc-ring: var(--ring, #787774);
+  --doc-popover: var(--popover, #ffffff);
+  --doc-popover-text: var(--popover-foreground, #37352f);
+  --doc-danger: var(--destructive, #b4412f);
+  --doc-shadow: var(--shadow-md, 0px 6px 20px #37352f14);
+  --doc-comment-highlight: #fdecc8;
+  --doc-font: var(--font-sans, "Geist Variable", "Geist", system-ui, sans-serif);
+  --doc-font-display: var(--font-display, "Manrope Variable", "Manrope", system-ui, sans-serif);
+  --doc-font-mono: var(--font-mono, "Geist Mono Variable", "Geist Mono", ui-monospace, monospace);
+
+  position: relative;
+  color: var(--doc-text);
+  font-family: var(--doc-font);
+  font-size: 15px;
+  line-height: 25px;
+  overflow-wrap: anywhere;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* The Paper file's dark comment tint (--color-dark-thread-tint). */
+.dark .zeke-doc-editor {
+  --doc-comment-highlight: #3a3524;
+}
+
+.zeke-doc-editor .ProseMirror {
+  min-height: 25px;
+  outline: none;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  caret-color: var(--doc-text);
+}
+
+.zeke-doc-editor .ProseMirror > * + * {
+  margin-top: 10px;
+}
+
+.zeke-doc-editor .ProseMirror p {
+  margin: 0;
+}
+
+.zeke-doc-editor .ProseMirror :is(h1, h2, h3) {
+  margin: 0;
+  color: var(--doc-text);
+}
+
+.zeke-doc-editor .ProseMirror > :is(h1, h2, h3):not(:first-child) {
+  margin-top: 22px;
+}
+
+.zeke-doc-editor .ProseMirror > :is(h1, h2, h3) + * {
+  margin-top: 6px;
+}
+
+/* Derived: one step below the 34/42 doc title, in its face. */
+.zeke-doc-editor .ProseMirror h1 {
+  font-family: var(--doc-font-display);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 34px;
+  letter-spacing: -0.01em;
+}
+
+.zeke-doc-editor .ProseMirror h2 {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 28px;
+}
+
+/* Derived: between Heading 2 and body text. */
+.zeke-doc-editor .ProseMirror h3 {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 26px;
+}
+
+.zeke-doc-editor .ProseMirror :is(ul, ol) {
+  margin-bottom: 0;
+  padding-left: 22px;
+}
+
+/* Tailwind's preflight removes list markers; put them back for ordinary lists. */
+.zeke-doc-editor .ProseMirror ul:not([data-type="taskList"]) {
+  list-style-type: disc;
+}
+
+.zeke-doc-editor .ProseMirror ol {
+  list-style-type: decimal;
+}
+
+.zeke-doc-editor .ProseMirror li > :is(ul, ol) {
+  margin-top: 0;
+}
+
+.zeke-doc-editor .ProseMirror li::marker {
+  color: var(--doc-text);
+}
+
+.zeke-doc-editor .ProseMirror li + li,
+.zeke-doc-editor .ProseMirror li > * + * {
+  margin-top: 0;
+}
+
+.zeke-doc-editor .ProseMirror ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0;
+}
+
+.zeke-doc-editor .ProseMirror ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.zeke-doc-editor .ProseMirror ul[data-type="taskList"] li > label {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 25px;
+  user-select: none;
+}
+
+.zeke-doc-editor .ProseMirror ul[data-type="taskList"] li > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.zeke-doc-editor .ProseMirror ul[data-type="taskList"] input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--doc-text);
+}
+
+.zeke-doc-editor .ProseMirror li[data-checked="true"] > div {
+  color: var(--doc-muted-text);
+  text-decoration: line-through;
+  text-decoration-color: var(--doc-border-strong);
+}
+
+/* Someone who cannot edit sees the boxes but cannot tick them. */
+.zeke-doc-editor:not([data-mode="edit"])
+  .ProseMirror
+  ul[data-type="taskList"]
+  input[type="checkbox"] {
+  pointer-events: none;
+  cursor: default;
+}
+
+.zeke-doc-editor .ProseMirror blockquote {
+  margin-right: 0;
+  margin-left: 0;
+  padding-left: 14px;
+  border-left: 2px solid var(--doc-border-strong);
+  color: var(--doc-text);
+}
+
+.zeke-doc-editor .ProseMirror pre {
+  margin-bottom: 0;
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: var(--doc-muted);
+  font-family: var(--doc-font-mono);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-wrap;
+}
+
+.zeke-doc-editor .ProseMirror pre code {
+  padding: 0;
+  background: none;
+  font-size: inherit;
+}
+
+.zeke-doc-editor .ProseMirror code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--doc-muted);
+  font-family: var(--doc-font-mono);
+  font-size: 0.87em;
+}
+
+.zeke-doc-editor .ProseMirror a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--doc-border-strong);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.zeke-doc-editor .ProseMirror a:hover {
+  text-decoration-color: currentColor;
+}
+
+.zeke-doc-editor .ProseMirror hr {
+  height: 0;
+  margin: 18px 0;
+  border: none;
+  border-top: 1px solid var(--doc-border);
+}
+
+.zeke-doc-editor .ProseMirror hr.ProseMirror-selectednode {
+  border-top-color: var(--doc-ring);
+}
+
+.zeke-doc-editor .ProseMirror [data-comment-id] {
+  border-radius: 2px;
+  background-color: var(--doc-comment-highlight);
+}
+
+.zeke-doc-editor .ProseMirror .is-empty::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--doc-muted-text);
+  pointer-events: none;
+}
+
+/* Menus: the toolbar over a selection, the slash menu, the Comment button. */
+
+.zeke-doc-toolbar,
+.zeke-doc-menu,
+.zeke-doc-comment-button {
+  position: absolute;
+  z-index: 20;
+  border: 1px solid var(--doc-border);
+  border-radius: 8px;
+  background: var(--doc-popover);
+  box-shadow: var(--doc-shadow);
+  color: var(--doc-popover-text);
+  font-family: var(--doc-font);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.zeke-doc-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  white-space: nowrap;
+}
+
+.zeke-doc-toolbar__group {
+  position: relative;
+}
+
+.zeke-doc-toolbar button,
+.zeke-doc-comment-button,
+.zeke-doc-link__action {
+  font: inherit;
+  color: inherit;
+}
+
+.zeke-doc-toolbar__block,
+.zeke-doc-toolbar__button,
+.zeke-doc-link__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+}
+
+.zeke-doc-toolbar__block {
+  padding: 0 6px 0 8px;
+  font-weight: 500;
+}
+
+.zeke-doc-toolbar__button {
+  justify-content: center;
+  width: 28px;
+}
+
+.zeke-doc-toolbar__block:hover,
+.zeke-doc-toolbar__button:hover,
+.zeke-doc-link__action:hover,
+.zeke-doc-toolbar__button[aria-pressed="true"] {
+  background: var(--doc-hover);
+}
+
+.zeke-doc-toolbar__button[aria-pressed="true"] {
+  color: var(--doc-text);
+}
+
+.zeke-doc-toolbar :is(button, input):focus-visible,
+.zeke-doc-comment-button:focus-visible {
+  outline: 2px solid var(--doc-ring);
+  outline-offset: 1px;
+}
+
+.zeke-doc-toolbar__divider {
+  align-self: stretch;
+  width: 1px;
+  margin: 4px 2px;
+  background: var(--doc-border);
+}
+
+.zeke-doc-toolbar__blocks {
+  top: calc(100% + 6px);
+  left: -3px;
+  width: 196px;
+}
+
+.zeke-doc-menu {
+  padding: 4px;
+}
+
+.zeke-doc-slash {
+  width: 240px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.zeke-doc-menu__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.zeke-doc-slash .zeke-doc-menu__item {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+
+.zeke-doc-menu__item:hover,
+.zeke-doc-menu__item[aria-selected="true"] {
+  background: var(--doc-hover);
+}
+
+.zeke-doc-menu__label {
+  color: var(--doc-popover-text);
+}
+
+.zeke-doc-menu__hint {
+  color: var(--doc-muted-text);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.zeke-doc-menu__empty {
+  margin: 0;
+  padding: 6px 8px;
+  color: var(--doc-muted-text);
+}
+
+.zeke-doc-link {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 1px;
+}
+
+.zeke-doc-link__row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.zeke-doc-link__input {
+  width: 240px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--doc-border);
+  border-radius: 6px;
+  background: var(--doc-surface);
+  color: var(--doc-text);
+  font: inherit;
+  outline: none;
+}
+
+.zeke-doc-link__input[aria-invalid="true"] {
+  border-color: var(--doc-danger);
+}
+
+.zeke-doc-link__action {
+  padding: 0 8px;
+  font-weight: 500;
+}
+
+.zeke-doc-link__error {
+  max-width: 320px;
+  margin: 0;
+  padding: 0 4px 2px;
+  color: var(--doc-danger);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: normal;
+}
+
+.zeke-doc-comment-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.zeke-doc-comment-button:hover {
+  background: var(--doc-hover);
+}

@@ -201,6 +201,51 @@
       }
     },
     {
+      // The doc editor mounts in the desktop window and, later, straight in
+      // the iPhone WebView, so it brings no Effect and no third-party
+      // component library: its menus are its own.
+      "files": ["packages/doc-editor/src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "effect",
+                "message": "@zeke/doc-editor stays free of Effect so the iPhone WebView can bundle it."
+              },
+              {
+                "name": "@zeke/shared",
+                "message": "@zeke/shared's entry brings Effect. Import the Effect-free module, such as @zeke/shared/docRules."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["effect/*", "@effect/*"],
+                "message": "@zeke/doc-editor stays free of Effect so the iPhone WebView can bundle it."
+              },
+              {
+                "regex": "^@zeke/shared/[A-Z]",
+                "message": "PascalCase @zeke/shared modules pull in Effect. Import only Effect-free lowercase modules."
+              },
+              {
+                "group": [
+                  "@ui-sdk/**",
+                  "@radix-ui/**",
+                  "@base-ui/**",
+                  "@base-ui-components/**",
+                  "react-aria",
+                  "react-aria/**",
+                  "react-aria-components"
+                ],
+                "message": "@zeke/doc-editor draws its own menus with plain React. Add no component library."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["apps/server/src/**"],
       "rules": {
         "no-restricted-imports": [
