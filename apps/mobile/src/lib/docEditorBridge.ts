@@ -16,6 +16,9 @@
  * goes into the WebView: it only holds the doc's own bytes.
  */
 
+import { docCommentAnchorMaxBytes, docCommentQuoteMaxLength } from "@zeke/shared/docRules";
+import type { DocCommentAnchor } from "./wire.ts";
+
 /** What the body lets the person do: `DocEditor`'s mode. */
 export type EditorMode = "edit" | "comment" | "view";
 
@@ -40,6 +43,77 @@ export interface EditorConfig {
   readonly meta: string;
 }
 
+/** The inline marks the keyboard's bar toggles. */
+export const inlineMarks = ["bold", "italic", "strike", "code"] as const;
+
+export type InlineMark = (typeof inlineMarks)[number];
+
+/**
+ * What a text block can be made into from the keyboard's bar: the kinds
+ * of `@zeke/doc-editor`'s `blocks.ts`, and a divider (as its slash menu).
+ */
+export const blockChoices = [
+  "paragraph",
+  "heading1",
+  "heading2",
+  "heading3",
+  "bulletList",
+  "orderedList",
+  "taskList",
+  "blockquote",
+  "codeBlock",
+  "divider",
+] as const;
+
+export type BlockChoice = (typeof blockChoices)[number];
+
+/** A block's kind, as the bar shows the one around the caret. */
+export type BlockKind = Exclude<BlockChoice, "divider">;
+
+/** A formatting command from the keyboard's bar, run on the body's selection. */
+export type FormatCommand =
+  | { readonly kind: "mark"; readonly mark: InlineMark }
+  | { readonly kind: "block"; readonly block: BlockChoice }
+  /** What the person typed for the link: the page checks it (`parseLinkInput`). */
+  | { readonly kind: "setLink"; readonly href: string }
+  | { readonly kind: "unsetLink" };
+
+/** What the keyboard's bar shows as on, and whether Comment applies. */
+export interface ToolbarState {
+  readonly block: BlockKind;
+  /** In a code block: no inline formatting there. */
+  readonly inCode: boolean;
+  readonly bold: boolean;
+  readonly italic: boolean;
+  readonly strike: boolean;
+  readonly code: boolean;
+  /** The address of the link at the selection, or `null`. */
+  readonly link: string | null;
+  /** Whether the selection may take a comment: text, and not only code. */
+  readonly canComment: boolean;
+}
+
+/** A doc range, in the editor's own positions. */
+export interface DocRange {
+  readonly from: number;
+  readonly to: number;
+}
+
+/**
+ * The text someone asked to comment on, as `@zeke/doc-editor`'s
+ * `CommentSelection`: `anchor` is `null` when the doc could not map it.
+ */
+export interface CommentSelection {
+  readonly from: number;
+  readonly to: number;
+  readonly text: string;
+  /** Where the text starts and ends: base64 Yjs relative positions. */
+  readonly anchor: DocCommentAnchor | null;
+}
+
+/** Why Comment found nothing to comment on. */
+export type CommentRefusal = "empty" | "code";
+
 export type NativeToEditorMessage =
   /** Replaces the editor's whole doc with this Yjs update (base64), and its config. */
   | { readonly type: "snapshot"; readonly update: string; readonly config: EditorConfig }
@@ -48,7 +122,13 @@ export type NativeToEditorMessage =
   /** Changes how the editor shows the doc, keeping the same doc and editor. */
   | { readonly type: "config"; readonly config: EditorConfig }
   /** Takes the focus out of the editor, closing the keyboard ("Done"). */
-  | { readonly type: "blur" };
+  | { readonly type: "blur" }
+  /** A button of the keyboard's bar was pressed. */
+  | { readonly type: "command"; readonly command: FormatCommand }
+  /** Comment was tapped (iOS's selection menu or the bar): the page reads the selection. */
+  | { readonly type: "requestComment" }
+  /** Highlights the text a comment is being written about, or nothing. */
+  | { readonly type: "draftComment"; readonly range: DocRange | null };
 
 /** Why the editor reports an error: never any of the doc's text. */
 export type EditorErrorReason = "snapshot" | "update" | "render";
@@ -62,8 +142,16 @@ export type EditorToNativeMessage =
   | { readonly type: "openLink"; readonly href: string }
   /** The person finished editing the title. */
   | { readonly type: "rename"; readonly title: string }
-  /** The editor (body or title) gained or lost the keyboard's focus. */
-  | { readonly type: "focus"; readonly focused: boolean }
+  /** The editor gained or lost the keyboard's focus; `body` when the body (not the title) has it. */
+  | { readonly type: "focus"; readonly focused: boolean; readonly body: boolean }
+  /** What the keyboard's bar shows changed. */
+  | { readonly type: "toolbarState"; readonly state: ToolbarState }
+  /** The selection Comment was asked for. */
+  | { readonly type: "commentRequested"; readonly selection: CommentSelection }
+  /** Comment was asked for with nothing to comment on. */
+  | { readonly type: "commentUnavailable"; readonly reason: CommentRefusal }
+  /** The link typed cannot be used; `message` says why. */
+  | { readonly type: "linkRejected"; readonly message: string }
   /** Something unexpected happened in the editor. */
   | { readonly type: "error"; readonly reason: EditorErrorReason };
 
@@ -187,6 +275,100 @@ const isTheme = (value: unknown): value is EditorTheme => value === "light" || v
 const isErrorReason = (value: unknown): value is EditorErrorReason =>
   value === "snapshot" || value === "update" || value === "render";
 
+const isInlineMark = (value: unknown): value is InlineMark =>
+  typeof value === "string" && (inlineMarks as ReadonlyArray<string>).includes(value);
+
+const isBlockChoice = (value: unknown): value is BlockChoice =>
+  typeof value === "string" && (blockChoices as ReadonlyArray<string>).includes(value);
+
+const isBlockKind = (value: unknown): value is BlockKind =>
+  isBlockChoice(value) && value !== "divider";
+
+const isPosition = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+const readRange = (value: unknown): DocRange | undefined => {
+  const field = fieldsOfValue(value);
+  const from = field?.("from");
+  const to = field?.("to");
+  return isPosition(from) && isPosition(to) && from < to ? { from, to } : undefined;
+};
+
+const readCommand = (value: unknown): FormatCommand | undefined => {
+  const field = fieldsOfValue(value);
+  switch (field?.("kind")) {
+    case "mark": {
+      const mark = field?.("mark");
+      return isInlineMark(mark) ? { kind: "mark", mark } : undefined;
+    }
+    case "block": {
+      const block = field?.("block");
+      return isBlockChoice(block) ? { kind: "block", block } : undefined;
+    }
+    case "setLink": {
+      const href = field?.("href");
+      return isShortText(href) ? { kind: "setLink", href } : undefined;
+    }
+    case "unsetLink":
+      return { kind: "unsetLink" };
+    default:
+      return undefined;
+  }
+};
+
+const readToolbarState = (value: unknown): ToolbarState | undefined => {
+  const field = fieldsOfValue(value);
+  if (field === undefined) return undefined;
+  const flag = (key: keyof ToolbarState) => {
+    const each = field(key);
+    return typeof each === "boolean" ? each : undefined;
+  };
+  const block = field("block");
+  const link = field("link");
+  const inCode = flag("inCode");
+  const bold = flag("bold");
+  const italic = flag("italic");
+  const strike = flag("strike");
+  const code = flag("code");
+  const canComment = flag("canComment");
+  return isBlockKind(block) &&
+    (link === null || isShortText(link)) &&
+    inCode !== undefined &&
+    bold !== undefined &&
+    italic !== undefined &&
+    strike !== undefined &&
+    code !== undefined &&
+    canComment !== undefined
+    ? { block, inCode, bold, italic, strike, code, link, canComment }
+    : undefined;
+};
+
+/** The longest anchor end: padded base64 of `docCommentAnchorMaxBytes` bytes. */
+const anchorMaxLength = Math.ceil(docCommentAnchorMaxBytes / 3) * 4;
+
+/** The longest quote: `docCommentQuoteMaxLength` code points, each up to two UTF-16 units. */
+const quoteMaxLength = docCommentQuoteMaxLength * 2;
+
+const isAnchorEnd = (value: unknown): value is string =>
+  isBase64(value) && value.length > 0 && value.length <= anchorMaxLength;
+
+const readCommentSelection = (value: unknown): CommentSelection | undefined => {
+  const field = fieldsOfValue(value);
+  const range = readRange(value);
+  const text = field?.("text");
+  const anchorValue = field?.("anchor");
+  if (range === undefined || typeof text !== "string" || text.length > quoteMaxLength) {
+    return undefined;
+  }
+  if (anchorValue === null) return { ...range, text, anchor: null };
+  const anchor = fieldsOfValue(anchorValue);
+  const start = anchor?.("start");
+  const end = anchor?.("end");
+  return isAnchorEnd(start) && isAnchorEnd(end)
+    ? { ...range, text, anchor: { start, end } }
+    : undefined;
+};
+
 const readConfig = (value: unknown): EditorConfig | undefined => {
   const field = fieldsOfValue(value);
   if (field === undefined) {
@@ -227,6 +409,17 @@ export const readNativeToEditor = (text: string): NativeToEditorMessage | undefi
     }
     case "blur":
       return { type: "blur" };
+    case "command": {
+      const command = readCommand(field?.("command"));
+      return command === undefined ? undefined : { type: "command", command };
+    }
+    case "requestComment":
+      return { type: "requestComment" };
+    case "draftComment": {
+      const value = field?.("range");
+      const range = value === null ? null : readRange(value);
+      return range === undefined ? undefined : { type: "draftComment", range };
+    }
     default:
       return undefined;
   }
@@ -255,7 +448,28 @@ export const readEditorToNative = (text: string): EditorToNativeMessage | undefi
     }
     case "focus": {
       const focused = field("focused");
-      return typeof focused === "boolean" ? { type: "focus", focused } : undefined;
+      const body = field("body");
+      return typeof focused === "boolean" && typeof body === "boolean"
+        ? { type: "focus", focused, body }
+        : undefined;
+    }
+    case "toolbarState": {
+      const state = readToolbarState(field("state"));
+      return state === undefined ? undefined : { type: "toolbarState", state };
+    }
+    case "commentRequested": {
+      const selection = readCommentSelection(field("selection"));
+      return selection === undefined ? undefined : { type: "commentRequested", selection };
+    }
+    case "commentUnavailable": {
+      const reason = field("reason");
+      return reason === "empty" || reason === "code"
+        ? { type: "commentUnavailable", reason }
+        : undefined;
+    }
+    case "linkRejected": {
+      const message = field("message");
+      return isShortText(message) ? { type: "linkRejected", message } : undefined;
     }
     case "error": {
       const reason = field("reason");

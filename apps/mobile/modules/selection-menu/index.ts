@@ -5,8 +5,8 @@ import { View, type ViewProps } from "react-native";
 /**
  * The doc editor's container: wrap the editor's web view in it, and the
  * iOS text selection menu over that web view gains Comment, while text is
- * selected and `commentEnabled` is not `false`. Tapping it calls
- * `onComment`; the selection stays, for the editor to read.
+ * selected and `commentEnabled` is `true` (left out, it is off). Tapping
+ * it calls `onComment`; the selection stays, for the editor to read.
  *
  * Where the native module is not built in (a build before it, or a
  * non-iOS runtime), it is a plain `View`: the menu stays as iOS makes it.

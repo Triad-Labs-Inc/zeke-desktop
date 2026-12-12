@@ -6,15 +6,19 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
   base64ToBytes,
+  blockChoices,
   bytesToBase64,
   createEditorOutbox,
   type EditorConfig,
   type EditorToNativeMessage,
   encodeMessage,
+  type FormatCommand,
   type NativeToEditorMessage,
   readEditorToNative,
   readNativeToEditor,
+  type ToolbarState,
 } from "../src/lib/docEditorBridge.ts";
+import { initialToolbarState } from "../src/lib/docFormattingModel.ts";
 
 const editConfig: EditorConfig = {
   mode: "edit",
@@ -95,6 +99,15 @@ describe("base64", () => {
   });
 });
 
+const anchorEnd = "AQIDBAUGBwgJ";
+
+const boldHeading: ToolbarState = {
+  ...initialToolbarState,
+  block: "heading2",
+  bold: true,
+  canComment: true,
+};
+
 describe("reading messages", () => {
   it("reads every screen-to-editor message and refuses malformed ones", () => {
     const messages: ReadonlyArray<NativeToEditorMessage> = [
@@ -127,7 +140,7 @@ describe("reading messages", () => {
       { type: "update", update: "AQID" },
       { type: "openLink", href: "https://fernhill.example/plan" },
       { type: "rename", title: "Fernhill launch plan v2" },
-      { type: "focus", focused: true },
+      { type: "focus", focused: true, body: false },
       { type: "error", reason: "render" },
     ];
     for (const message of messages) {
@@ -144,6 +157,79 @@ describe("reading messages", () => {
       '{"type":"error","reason":"Fernhill launch plan text"}',
       '{"type":"error","reason":"message"}',
       '{"type":"cursor"}',
+    ]) {
+      expect(readEditorToNative(bad)).toBeUndefined();
+    }
+  });
+
+  it("reads every formatting and comment message from the screen", () => {
+    const messages: ReadonlyArray<NativeToEditorMessage> = [
+      ...(["bold", "italic", "strike", "code"] as const).map((mark): NativeToEditorMessage => ({
+        type: "command",
+        command: { kind: "mark", mark },
+      })),
+      ...blockChoices.map((block): NativeToEditorMessage => ({
+        type: "command",
+        command: { kind: "block", block },
+      })),
+      { type: "command", command: { kind: "setLink", href: "fernhill.example" } },
+      { type: "command", command: { kind: "unsetLink" } },
+      { type: "requestComment" },
+      { type: "draftComment", range: { from: 3, to: 9 } },
+      { type: "draftComment", range: null },
+    ];
+    for (const message of messages) {
+      expect(readNativeToEditor(encodeMessage(message))).toEqual(message);
+    }
+    for (const bad of [
+      '{"type":"command"}',
+      '{"type":"command","command":{"kind":"mark","mark":"underline"}}',
+      '{"type":"command","command":{"kind":"block","block":"heading4"}}',
+      '{"type":"command","command":{"kind":"setLink"}}',
+      `{"type":"command","command":{"kind":"setLink","href":"${"a".repeat(5000)}"}}`,
+      '{"type":"command","command":{"kind":"run","script":"alert(1)"}}',
+      '{"type":"draftComment"}',
+      '{"type":"draftComment","range":{"from":9,"to":3}}',
+      '{"type":"draftComment","range":{"from":-1,"to":3}}',
+      '{"type":"draftComment","range":{"from":1.5,"to":3}}',
+    ]) {
+      expect(readNativeToEditor(bad)).toBeUndefined();
+    }
+  });
+
+  it("reads every formatting and comment message from the page", () => {
+    const messages: ReadonlyArray<EditorToNativeMessage> = [
+      { type: "focus", focused: true, body: true },
+      { type: "toolbarState", state: boldHeading },
+      { type: "toolbarState", state: { ...initialToolbarState, link: "https://fernhill.example" } },
+      {
+        type: "commentRequested",
+        selection: {
+          from: 9,
+          to: 16,
+          text: "Freight",
+          anchor: { start: anchorEnd, end: anchorEnd },
+        },
+      },
+      { type: "commentRequested", selection: { from: 1, to: 4, text: "Kes", anchor: null } },
+      { type: "commentUnavailable", reason: "empty" },
+      { type: "commentUnavailable", reason: "code" },
+      { type: "linkRejected", message: "That link can’t be used." },
+    ];
+    for (const message of messages) {
+      expect(readEditorToNative(encodeMessage(message))).toEqual(message);
+    }
+    for (const bad of [
+      '{"type":"focus","focused":true}',
+      `{"type":"toolbarState","state":${JSON.stringify({ ...boldHeading, block: "divider" })}}`,
+      `{"type":"toolbarState","state":${JSON.stringify({ ...boldHeading, bold: "yes" })}}`,
+      `{"type":"toolbarState","state":${JSON.stringify({ ...boldHeading, link: 7 })}}`,
+      '{"type":"commentRequested","selection":{"from":4,"to":4,"text":"","anchor":null}}',
+      '{"type":"commentRequested","selection":{"from":1,"to":4,"text":"Kes"}}',
+      `{"type":"commentRequested","selection":{"from":1,"to":4,"text":"Kes","anchor":{"start":"!!","end":"${anchorEnd}"}}}`,
+      `{"type":"commentRequested","selection":{"from":1,"to":4,"text":"${"a".repeat(1001)}","anchor":null}}`,
+      '{"type":"commentUnavailable","reason":"Kestrel Freight"}',
+      '{"type":"linkRejected"}',
     ]) {
       expect(readEditorToNative(bad)).toBeUndefined();
     }
@@ -220,11 +306,16 @@ describe("the page Metro serves", () => {
 
 /** What the tests use of the Tiptap editor the page puts on its body's element. */
 interface PageEditor {
-  readonly state: { readonly doc: { readonly content: { readonly size: number } } };
+  readonly state: {
+    readonly doc: { readonly content: { readonly size: number } };
+    readonly selection: { readonly from: number; readonly to: number };
+  };
   readonly commands: {
     readonly insertContent: (text: string) => boolean;
     readonly insertContentAt: (position: number, text: string) => boolean;
-    readonly setTextSelection: (position: number) => boolean;
+    readonly setTextSelection: (
+      position: number | { readonly from: number; readonly to: number },
+    ) => boolean;
   };
 }
 
@@ -257,6 +348,32 @@ const bodyElement = () => {
   const found = body();
   if (!(found instanceof HTMLElement)) throw new Error("The body is not on the page.");
   return found;
+};
+/** The page's first text node in the body. */
+const firstText = () => {
+  const found = document.createTreeWalker(bodyElement(), NodeFilter.SHOW_TEXT).nextNode();
+  if (!(found instanceof Text)) throw new Error("The body has no text.");
+  return found;
+};
+/** Selects `start`..`end` of the first block's text on the page, as a long-press does. */
+const selectOnPage = (start: number, end: number) => {
+  const text = firstText();
+  document.getSelection()?.setBaseAndExtent(text, start, text, end);
+};
+const command = (next: FormatCommand) => send(encodeMessage({ type: "command", command: next }));
+
+/** Where a comment anchor's end points in the room's copy: the text, and the index in it. */
+const anchorIn = (room: Y.Doc, base64: string) => {
+  const bytes = base64ToBytes(base64);
+  if (bytes === undefined) throw new Error("The anchor is not base64.");
+  const absolute = Y.createAbsolutePositionFromRelativePosition(
+    Y.decodeRelativePosition(bytes),
+    room,
+  );
+  return {
+    text: absolute?.type instanceof Y.XmlText ? absolute.type.toJSON() : undefined,
+    index: absolute?.index,
+  };
 };
 /** Lets the page post the edits of this task. */
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -459,7 +576,7 @@ describe("the editor's page", () => {
       await settle();
       expect(document.activeElement).not.toBe(title);
     }
-    expect(posted).not.toContainEqual({ type: "focus", focused: true });
+    expect(posted.some((message) => message.type === "focus" && message.focused)).toBe(false);
   });
 
   it("keeps an editor's title to 200 characters", () => {
@@ -491,6 +608,253 @@ describe("the editor's page", () => {
     await settle();
     expect(posted.filter((message) => message.type === "rename")).toEqual([
       { type: "rename", title: "" },
+    ]);
+  });
+
+  const toolbarStates = () =>
+    posted.flatMap((message) => (message.type === "toolbarState" ? [message.state] : []));
+  const commentAnswers = () =>
+    posted.filter(
+      (message) => message.type === "commentRequested" || message.type === "commentUnavailable",
+    );
+  /** The room's copy after the page's edits: its XML, as y-tiptap writes it. */
+  const roomAfterEdits = async (room: Y.Doc) => {
+    await settle();
+    for (const update of updates()) Y.applyUpdate(room, update);
+    posted.length = 0;
+    return room.getXmlFragment("default").toJSON();
+  };
+
+  it("runs every mark and block command on the body, keeping its focus", async () => {
+    const room = docWith("Kestrel Freight ships on Friday");
+    send(snapshotOf(room));
+    bodyElement().focus();
+    editor().commands.setTextSelection({ from: 1, to: 8 });
+    for (const mark of ["bold", "italic", "strike"] as const) {
+      command({ kind: "mark", mark });
+      expect(document.activeElement).toBe(bodyElement());
+    }
+    const marked = await roomAfterEdits(room);
+    for (const mark of ["bold", "italic", "strike"]) {
+      expect(marked).toContain(`<${mark}>`);
+    }
+    // Inline code shuts out every other mark.
+    command({ kind: "mark", mark: "code" });
+    expect(document.activeElement).toBe(bodyElement());
+    const coded = await roomAfterEdits(room);
+    expect(coded).toContain("<code>Kestrel</code>");
+    expect(coded).not.toContain("<bold>");
+
+    const blockTags: Record<(typeof blockChoices)[number], string> = {
+      paragraph: "<paragraph",
+      heading1: 'level="1"',
+      heading2: 'level="2"',
+      heading3: 'level="3"',
+      bulletList: "<bulletList",
+      orderedList: "<orderedList",
+      taskList: "<taskList",
+      blockquote: "<blockquote",
+      codeBlock: "<codeBlock",
+      divider: "<horizontalRule",
+    };
+    for (const block of blockChoices) {
+      editor().commands.setTextSelection(3);
+      command({ kind: "block", block });
+      expect(document.activeElement).toBe(bodyElement());
+      // `Y.XmlElement.toString` writes node names in lower case.
+      expect(await roomAfterEdits(room)).toContain(blockTags[block].toLowerCase());
+      if (block !== "divider" && block !== "paragraph") {
+        command({ kind: "block", block: "paragraph" });
+        await roomAfterEdits(room);
+      }
+    }
+  });
+
+  it("links the selection with a safe address, refuses an unsafe one, and removes it", async () => {
+    const room = docWith("Kestrel Freight");
+    send(snapshotOf(room));
+    bodyElement().focus();
+    editor().commands.setTextSelection({ from: 1, to: 8 });
+    command({ kind: "setLink", href: "fernhill.example" });
+    expect(await roomAfterEdits(room)).toContain('href="https://fernhill.example"');
+
+    editor().commands.setTextSelection({ from: 9, to: 16 });
+    command({ kind: "setLink", href: "javascript:alert(1)" });
+    await settle();
+    expect(posted).toContainEqual({
+      type: "linkRejected",
+      message: "That link can’t be used. Start it with https://, http:// or mailto:.",
+    });
+    expect(updates()).toEqual([]);
+
+    editor().commands.setTextSelection(3);
+    command({ kind: "unsetLink" });
+    expect(await roomAfterEdits(room)).not.toContain("href");
+    expect(document.activeElement).toBe(bodyElement());
+  });
+
+  it("posts the bar's state when it changes, and nothing while typing", async () => {
+    send(snapshotOf(docWith("Kestrel Freight ships")));
+    bodyElement().focus();
+    editor().commands.setTextSelection(3);
+    await settle();
+    posted.length = 0;
+    editor().commands.setTextSelection({ from: 1, to: 8 });
+    expect(toolbarStates().at(-1)).toMatchObject({ canComment: true });
+    command({ kind: "mark", mark: "bold" });
+    expect(toolbarStates().at(-1)).toMatchObject({ bold: true });
+    command({ kind: "mark", mark: "italic" });
+    expect(toolbarStates().at(-1)).toMatchObject({ bold: true, italic: true });
+    command({ kind: "block", block: "heading2" });
+    expect(toolbarStates().at(-1)?.block).toBe("heading2");
+    command({ kind: "block", block: "bulletList" });
+    expect(toolbarStates().at(-1)?.block).toBe("bulletList");
+    command({ kind: "setLink", href: "https://fernhill.example" });
+    expect(toolbarStates().at(-1)?.link).toBe("https://fernhill.example");
+    command({ kind: "block", block: "codeBlock" });
+    expect(toolbarStates().at(-1)).toMatchObject<Partial<ToolbarState>>({
+      block: "codeBlock",
+      inCode: true,
+      canComment: false,
+    });
+
+    editor().commands.setTextSelection(4);
+    const before = toolbarStates().length;
+    editor().commands.insertContent("a");
+    editor().commands.insertContent("b");
+    editor().commands.insertContent("c");
+    expect(toolbarStates()).toHaveLength(before);
+  });
+
+  it("comments on the exact text selected on the page, while editing", () => {
+    const room = docWith("Kestrel Freight ships on Friday");
+    send(snapshotOf(room));
+    bodyElement().focus();
+    // Selected backwards, from "t" back to "F": the range still reads forwards.
+    const text = firstText();
+    document.getSelection()?.setBaseAndExtent(text, 15, text, 8);
+    send(encodeMessage({ type: "requestComment" }));
+    const [answer] = commentAnswers();
+    expect(answer).toMatchObject({
+      type: "commentRequested",
+      selection: { from: 9, to: 16, text: "Freight" },
+    });
+    if (answer?.type !== "commentRequested" || answer.selection.anchor === null) {
+      throw new Error("No anchor.");
+    }
+    expect(anchorIn(room, answer.selection.anchor.start)).toEqual({
+      text: "Kestrel Freight ships on Friday",
+      index: 8,
+    });
+    expect(anchorIn(room, answer.selection.anchor.end)).toEqual({
+      text: "Kestrel Freight ships on Friday",
+      index: 15,
+    });
+  });
+
+  it("comments on the exact text a commenter selects, though the body never takes the focus", () => {
+    const room = docWith("Kestrel Freight", "Fernhill ships on Friday");
+    send(snapshotOf(room, commentConfig));
+    expect(body()?.getAttribute("contenteditable")).toBe("false");
+    const second = body()?.querySelectorAll("p")[1]?.firstChild;
+    if (!(second instanceof Text)) throw new Error("No second paragraph.");
+    document.getSelection()?.setBaseAndExtent(second, 0, second, 8);
+    send(encodeMessage({ type: "requestComment" }));
+    const [answer] = commentAnswers();
+    expect(answer).toMatchObject({
+      type: "commentRequested",
+      selection: { from: 18, to: 26, text: "Fernhill" },
+    });
+    if (answer?.type !== "commentRequested" || answer.selection.anchor === null) {
+      throw new Error("No anchor.");
+    }
+    expect(anchorIn(room, answer.selection.anchor.start)).toEqual({
+      text: "Fernhill ships on Friday",
+      index: 0,
+    });
+    expect(anchorIn(room, answer.selection.anchor.end)).toEqual({
+      text: "Fernhill ships on Friday",
+      index: 8,
+    });
+
+    // The comment being written is highlighted, then not.
+    send(encodeMessage({ type: "draftComment", range: { from: 18, to: 26 } }));
+    expect(body()?.querySelector(".zeke-doc-comment--draft")?.textContent).toBe("Fernhill");
+    send(encodeMessage({ type: "draftComment", range: null }));
+    expect(body()?.querySelector(".zeke-doc-comment--draft")).toBeNull();
+  });
+
+  it("comments on the editor's own selection when the page has none (the bar's Comment)", () => {
+    send(snapshotOf(docWith("Kestrel Freight")));
+    bodyElement().focus();
+    editor().commands.setTextSelection({ from: 1, to: 8 });
+    document.getSelection()?.removeAllRanges();
+    send(encodeMessage({ type: "requestComment" }));
+    expect(commentAnswers()).toMatchObject([
+      { type: "commentRequested", selection: { from: 1, to: 8, text: "Kestrel" } },
+    ]);
+  });
+
+  it("never comments on the body's old selection while the title has the keyboard", () => {
+    send(snapshotOf(docWith("Kestrel Freight")));
+    bodyElement().focus();
+    editor().commands.setTextSelection({ from: 1, to: 8 });
+    const title = root().querySelector("textarea");
+    if (title === null) throw new Error("No title field.");
+    title.focus();
+    // The page's selection is the title field's caret; the editor keeps its old one.
+    document.getSelection()?.collapse(title, 0);
+    expect(editor().state.selection).toMatchObject({ from: 1, to: 8 });
+    send(encodeMessage({ type: "requestComment" }));
+    expect(commentAnswers()).toEqual([{ type: "commentUnavailable", reason: "empty" }]);
+  });
+
+  it("finds nothing to comment on with a bare caret or only code", () => {
+    send(snapshotOf(docWith("Kestrel Freight"), commentConfig));
+    const text = firstText();
+    document.getSelection()?.collapse(text, 3);
+    send(encodeMessage({ type: "requestComment" }));
+
+    const room = new Y.Doc();
+    const code = new Y.XmlElement("codeBlock");
+    code.insert(0, [new Y.XmlText("const kestrel = 1;")]);
+    room.getXmlFragment("default").push([code]);
+    send(snapshotOf(room, commentConfig));
+    selectOnPage(0, 7);
+    send(encodeMessage({ type: "requestComment" }));
+    expect(commentAnswers()).toEqual([
+      { type: "commentUnavailable", reason: "empty" },
+      { type: "commentUnavailable", reason: "code" },
+    ]);
+  });
+
+  it("never answers a viewer's Comment, nor runs a command for anyone but an editor", async () => {
+    const room = docWith("Kestrel Freight");
+    send(snapshotOf(room, viewConfig));
+    selectOnPage(0, 7);
+    send(encodeMessage({ type: "requestComment" }));
+    send(snapshotOf(room, commentConfig));
+    editor().commands.setTextSelection({ from: 1, to: 8 });
+    command({ kind: "mark", mark: "bold" });
+    command({ kind: "block", block: "heading1" });
+    await settle();
+    expect(commentAnswers()).toEqual([]);
+    expect(updates()).toEqual([]);
+    expect(toolbarStates()).toEqual([]);
+  });
+
+  it("tells the screen when the body, not the title, has the keyboard", async () => {
+    send(snapshotOf(docWith("Kestrel Freight")));
+    root().querySelector("textarea")?.focus();
+    await settle();
+    bodyElement().focus();
+    await settle();
+    bodyElement().blur();
+    await settle();
+    expect(posted.filter((message) => message.type === "focus")).toEqual([
+      { type: "focus", focused: true, body: false },
+      { type: "focus", focused: true, body: true },
+      { type: "focus", focused: false, body: false },
     ]);
   });
 });

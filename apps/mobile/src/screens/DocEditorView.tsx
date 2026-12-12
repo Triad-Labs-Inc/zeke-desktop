@@ -1,5 +1,5 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Alert, KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent, type WebViewNavigation } from "react-native-webview";
 import editorHtml from "virtual:doc-editor-html";
@@ -7,13 +7,15 @@ import { SelectionMenuView } from "../../modules/selection-menu/index.ts";
 import { docStatusLabels } from "../lib/docScreenModel.ts";
 import { openLink } from "../platform/openLink.ts";
 import { useDocServices } from "../state/AppSessionProvider.tsx";
-import { createDocEditorLink } from "../state/docEditorLink.ts";
+import { createDocEditorLink, type DocEditorLink } from "../state/docEditorLink.ts";
+import type { LinkPrompt } from "../lib/docFormattingModel.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "../ui/AppText.tsx";
 import { BackButton } from "../ui/BackButton.tsx";
 import { Banner } from "../ui/Banner.tsx";
 import { Eye, MessageSquare, WifiOff } from "../ui/icons.ts";
+import { DocKeyboardBar } from "./DocKeyboardBar.tsx";
 
 /**
  * A doc on the phone (Paper M2, M3, M10, M11, M20): a header with Back and
@@ -53,6 +55,34 @@ const isPageLoad = (request: WebViewNavigation) => request.url === pageUrl;
 /** How often the meta line's "Edited …" is measured again. */
 const minute = 60_000;
 
+/** The quote a pending comment shows, cut to one short line, never through a character (an emoji). */
+const shortQuote = (text: string) => {
+  const characters = Array.from(text);
+  return characters.length > 60 ? `${characters.slice(0, 57).join("").trimEnd()}…` : text;
+};
+
+/** iOS's own prompt for the link under the selection: Apply, Remove (for a link), Cancel. */
+const showLinkPrompt = (prompt: LinkPrompt, link: DocEditorLink) => {
+  Alert.prompt(
+    prompt.title,
+    prompt.problem ?? "Paste or type a web address.",
+    [
+      { text: "Cancel", style: "cancel", onPress: link.closeLinkPrompt },
+      ...(prompt.canRemove
+        ? [{ text: "Remove", style: "destructive" as const, onPress: link.removeLink }]
+        : []),
+      {
+        text: "Apply",
+        isPreferred: true,
+        onPress: (typed?: string) => link.applyLink(typed ?? ""),
+      },
+    ],
+    "plain-text",
+    prompt.value,
+    "url",
+  );
+};
+
 /** The doc `docId` of the workspace the person is in. */
 export function DocEditorView({ docId }: { readonly docId: string }) {
   const docs = useDocServices();
@@ -77,7 +107,27 @@ export function DocEditorView({ docId }: { readonly docId: string }) {
       }),
     };
   });
-  const { pill, notice, editing, pageKey } = useSyncExternalStore(link.subscribe, link.view);
+  const {
+    pill,
+    notice,
+    editing,
+    bodyFocused,
+    pageKey,
+    keyboardBar,
+    toolbar,
+    commentEnabled,
+    pendingComment,
+    commentNotice,
+    linkPrompt,
+  } = useSyncExternalStore(link.subscribe, link.view);
+
+  // Each prompt the link asks for shows once (a refused address asks again, with why).
+  const shownPrompt = useRef<LinkPrompt | null>(null);
+  useEffect(() => {
+    if (linkPrompt === null || linkPrompt === shownPrompt.current) return;
+    shownPrompt.current = linkPrompt;
+    showLinkPrompt(linkPrompt, link);
+  }, [link, linkPrompt]);
 
   // The doc opens from the phone's copy at once; it closes, writing its copies, on leaving.
   useEffect(() => link.start(), [link]);
@@ -143,39 +193,72 @@ export function DocEditorView({ docId }: { readonly docId: string }) {
           <Banner tone="problem" message={notice} />
         </View>
       )}
-      <SelectionMenuView
-        style={styles.fill}
-        // Comments on the phone come with the comments sheet; a viewer never gets one.
-        commentEnabled={false}
-      >
-        <PageWebView
-          // A new key after iOS ended the page's process: a new WebView loads
-          // the inline page again (a `reload` would fetch `pageUrl` instead).
-          key={pageKey}
-          ref={setView}
-          source={{ html: editorHtml, baseUrl: pageUrl }}
-          originWhitelist={everyOrigin}
-          onShouldStartLoadWithRequest={isPageLoad}
-          onMessage={(event: WebViewMessageEvent) => link.receive(event.nativeEvent.data)}
-          onContentProcessDidTerminate={link.pageEnded}
-          style={[styles.fill, { backgroundColor: colors.surface }]}
-          containerStyle={{ backgroundColor: colors.surface }}
-          // The page keeps nothing on the phone: no cookies, storage or cache.
-          incognito
-          cacheEnabled={false}
-          javaScriptCanOpenWindowsAutomatically={false}
-          setSupportMultipleWindows={false}
-          allowsLinkPreview={false}
-          allowsBackForwardNavigationGestures={false}
-          dataDetectorTypes="none"
-          keyboardDisplayRequiresUserAction={false}
-          hideKeyboardAccessoryView
-          automaticallyAdjustContentInsets={false}
-          contentInsetAdjustmentBehavior="never"
-          decelerationRate="normal"
-          webviewDebuggingEnabled={__DEV__}
-        />
-      </SelectionMenuView>
+      {commentNotice === null ? null : (
+        <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm }}>
+          <Banner
+            tone="info"
+            message={commentNotice}
+            actionLabel="OK"
+            onAction={link.dismissCommentNotice}
+          />
+        </View>
+      )}
+      {pendingComment === null ? null : (
+        // The text stays highlighted in the doc until the comment is written or cancelled.
+        <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm }}>
+          <Banner
+            tone="info"
+            message={`Commenting on “${shortQuote(pendingComment.text)}”`}
+            actionLabel="Cancel"
+            onAction={link.clearPendingComment}
+          />
+        </View>
+      )}
+      <KeyboardAvoidingView behavior="padding" style={styles.fill}>
+        <SelectionMenuView
+          style={styles.fill}
+          // iOS's selection menu offers Comment next to Copy (Paper M4, M11); never to a viewer
+          // (M10), nor while the title has the keyboard: its text cannot take a comment.
+          commentEnabled={commentEnabled && !(editing && !bodyFocused)}
+          onComment={link.requestComment}
+        >
+          <PageWebView
+            // A new key after iOS ended the page's process: a new WebView loads
+            // the inline page again (a `reload` would fetch `pageUrl` instead).
+            key={pageKey}
+            ref={setView}
+            source={{ html: editorHtml, baseUrl: pageUrl }}
+            originWhitelist={everyOrigin}
+            onShouldStartLoadWithRequest={isPageLoad}
+            onMessage={(event: WebViewMessageEvent) => link.receive(event.nativeEvent.data)}
+            onContentProcessDidTerminate={link.pageEnded}
+            style={[styles.fill, { backgroundColor: colors.surface }]}
+            containerStyle={{ backgroundColor: colors.surface }}
+            // The page keeps nothing on the phone: no cookies, storage or cache.
+            incognito
+            cacheEnabled={false}
+            javaScriptCanOpenWindowsAutomatically={false}
+            setSupportMultipleWindows={false}
+            allowsLinkPreview={false}
+            allowsBackForwardNavigationGestures={false}
+            dataDetectorTypes="none"
+            keyboardDisplayRequiresUserAction={false}
+            hideKeyboardAccessoryView
+            automaticallyAdjustContentInsets={false}
+            contentInsetAdjustmentBehavior="never"
+            decelerationRate="normal"
+            webviewDebuggingEnabled={__DEV__}
+          />
+        </SelectionMenuView>
+        {keyboardBar ? (
+          <DocKeyboardBar
+            toolbar={toolbar}
+            onCommand={link.command}
+            onEditLink={link.editLink}
+            onComment={link.requestComment}
+          />
+        ) : null}
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }

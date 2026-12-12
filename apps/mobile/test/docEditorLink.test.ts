@@ -238,7 +238,7 @@ describe("the doc screen's link to its page", () => {
   it("loads a new page after iOS ends the page's process, and gives it the doc's whole copy", async () => {
     const context = setup({ listed: plans });
     const sync = await opened(context);
-    context.fromPage({ type: "focus", focused: true });
+    context.fromPage({ type: "focus", focused: true, body: true });
     expect(context.link.view().editing).toBe(true);
     const before = context.posted.length;
 
@@ -490,11 +490,11 @@ describe("the doc screen's link to its page", () => {
     await opened(context);
     context.fromPage({ type: "openLink", href: "https://fernhill.example" });
     expect(context.links).toEqual(["https://fernhill.example"]);
-    context.fromPage({ type: "focus", focused: true });
+    context.fromPage({ type: "focus", focused: true, body: true });
     expect(context.link.view().editing).toBe(true);
     context.link.blur();
     expect(context.posted.at(-1)).toEqual({ type: "blur" });
-    context.fromPage({ type: "focus", focused: false });
+    context.fromPage({ type: "focus", focused: false, body: false });
     expect(context.link.view().editing).toBe(false);
     context.fromPage({ type: "error", reason: "render" });
     expect(context.link.view().notice).toBe(docProblemCopy.page);
@@ -522,5 +522,205 @@ describe("the doc screen's link to its page", () => {
     expect(context.configs().at(-1)?.mode).toBe("comment");
     stop();
     expect(changes).toBe(3);
+  });
+});
+
+const viewDetails: DocDetails = { ...details, role: "view" };
+const commentDetails: DocDetails = { ...details, role: "comment" };
+
+const quoted = {
+  from: 9,
+  to: 16,
+  text: "Freight",
+  anchor: { start: "AQIDBAUGBwgJ", end: "CgsMDQ4PEBES" },
+} as const;
+
+/** Opens the doc for someone with `role`, as the server's details say. */
+const openedAs = async (role: "edit" | "comment" | "view") => {
+  const context = setup({ listed: plans });
+  const sync = await opened(context);
+  const roleDetails = role === "edit" ? details : role === "comment" ? commentDetails : viewDetails;
+  context.detailsAnswer.resolve({ ok: true, value: roleDetails });
+  context.requests[0]?.listener.state(liveState({ role, canEdit: role === "edit" }));
+  await settle();
+  return { context, sync };
+};
+
+describe("the formatting bar and Comment", () => {
+  it("shows the bar only while an editor's body has the keyboard, never for the title", async () => {
+    const { context } = await openedAs("edit");
+    expect(context.link.view()).toMatchObject({ keyboardBar: false, commentEnabled: true });
+    context.fromPage({ type: "focus", focused: true, body: false });
+    expect(context.link.view()).toMatchObject({ editing: true, keyboardBar: false });
+    context.fromPage({ type: "focus", focused: true, body: true });
+    expect(context.link.view()).toMatchObject({ editing: true, keyboardBar: true });
+    context.fromPage({ type: "focus", focused: false, body: false });
+    expect(context.link.view().keyboardBar).toBe(false);
+  });
+
+  it("never shows a commenter or a viewer the bar, and offers Comment to a commenter only", async () => {
+    for (const role of ["comment", "view"] as const) {
+      const { context } = await openedAs(role);
+      context.fromPage({ type: "focus", focused: true, body: true });
+      expect(context.link.view().config.mode).toBe(role);
+      expect(context.link.view().keyboardBar).toBe(false);
+      expect(context.link.view().commentEnabled).toBe(role === "comment");
+    }
+  });
+
+  it("shows what the page says is on, and sends the bar's commands only while editing", async () => {
+    const { context } = await openedAs("edit");
+    const state = { ...context.link.view().toolbar, bold: true, canComment: true };
+    context.fromPage({ type: "toolbarState", state });
+    expect(context.link.view().toolbar).toEqual(state);
+    context.link.command({ kind: "mark", mark: "bold" });
+    context.link.command({ kind: "block", block: "heading1" });
+    expect(context.posted.slice(-2)).toEqual([
+      { type: "command", command: { kind: "mark", mark: "bold" } },
+      { type: "command", command: { kind: "block", block: "heading1" } },
+    ]);
+
+    context.requests[0]?.listener.state(liveState({ canEdit: false }));
+    const before = context.posted.length;
+    context.link.command({ kind: "mark", mark: "italic" });
+    expect(context.posted).toHaveLength(before);
+  });
+
+  it("asks the page for the selection on Comment, then holds and highlights it", async () => {
+    const { context } = await openedAs("comment");
+    context.link.requestComment();
+    expect(context.posted.at(-1)).toEqual({ type: "requestComment" });
+    context.fromPage({ type: "commentRequested", selection: quoted });
+    expect(context.link.view().pendingComment).toEqual(quoted);
+    expect(context.posted.at(-1)).toEqual({
+      type: "draftComment",
+      range: { from: 9, to: 16 },
+    });
+
+    context.link.clearPendingComment();
+    expect(context.link.view().pendingComment).toBeNull();
+    expect(context.posted.at(-1)).toEqual({ type: "draftComment", range: null });
+  });
+
+  it("forgets the comment being written when a new copy of the doc replaces the page's", async () => {
+    const { context } = await openedAs("comment");
+    context.fromPage({ type: "commentRequested", selection: quoted });
+    expect(context.link.view().pendingComment).toEqual(quoted);
+    context.requests[0]?.listener.snapshot(Uint8Array.of(1, 2), liveState({ role: "comment" }));
+    expect(context.link.view().pendingComment).toBeNull();
+    expect(context.posted.at(-1)?.type).toBe("snapshot");
+  });
+
+  it("cancels the comment being written when comments are no longer allowed, for good", async () => {
+    const { context } = await openedAs("comment");
+    const asCommenter = liveState({ role: "comment", canEdit: false });
+    context.fromPage({ type: "commentRequested", selection: quoted });
+    context.fromPage({ type: "commentUnavailable", reason: "code" });
+    expect(context.link.view()).toMatchObject({ pendingComment: quoted });
+    expect(context.link.view().commentNotice).not.toBeNull();
+
+    context.requests[0]?.listener.state(liveState({ role: "view", canEdit: false }));
+    expect(context.link.view()).toMatchObject({
+      commentEnabled: false,
+      pendingComment: null,
+      commentNotice: null,
+    });
+    expect(context.posted.at(-1)).toEqual({ type: "draftComment", range: null });
+
+    // Comments allowed again: the old draft and notice stay gone.
+    const before = context.posted.length;
+    context.requests[0]?.listener.state(asCommenter);
+    expect(context.link.view()).toMatchObject({
+      commentEnabled: true,
+      pendingComment: null,
+      commentNotice: null,
+    });
+    expect(context.posted.slice(before)).not.toContainEqual({
+      type: "draftComment",
+      range: { from: quoted.from, to: quoted.to },
+    });
+  });
+
+  it("says calmly why Comment found nothing, until dismissed or a selection comes", async () => {
+    const { context } = await openedAs("edit");
+    context.fromPage({ type: "commentUnavailable", reason: "code" });
+    expect(context.link.view().commentNotice).toMatch(/code/);
+    context.fromPage({ type: "commentRequested", selection: quoted });
+    expect(context.link.view().commentNotice).toBeNull();
+    context.fromPage({ type: "commentUnavailable", reason: "empty" });
+    context.link.dismissCommentNotice();
+    expect(context.link.view().commentNotice).toBeNull();
+  });
+
+  it("never asks a viewer's page for a comment, nor keeps one it sends", async () => {
+    const { context } = await openedAs("view");
+    const before = context.posted.length;
+    context.link.requestComment();
+    context.fromPage({ type: "commentRequested", selection: quoted });
+    context.fromPage({ type: "commentUnavailable", reason: "empty" });
+    expect(context.posted).toHaveLength(before);
+    expect(context.link.view()).toMatchObject({ pendingComment: null, commentNotice: null });
+  });
+
+  it("prompts for a link, sends what was typed, and prompts again with why when refused", async () => {
+    const { context } = await openedAs("edit");
+    context.fromPage({
+      type: "toolbarState",
+      state: { ...context.link.view().toolbar, canComment: true },
+    });
+    context.link.editLink();
+    expect(context.link.view().linkPrompt).toEqual({
+      title: "Add link",
+      value: "",
+      canRemove: false,
+      problem: null,
+    });
+    context.link.applyLink("javascript:alert(1)");
+    expect(context.link.view().linkPrompt).toBeNull();
+    expect(context.posted.at(-1)).toEqual({
+      type: "command",
+      command: { kind: "setLink", href: "javascript:alert(1)" },
+    });
+    context.fromPage({ type: "linkRejected", message: "That link can’t be used." });
+    expect(context.link.view().linkPrompt).toEqual({
+      title: "Add link",
+      value: "javascript:alert(1)",
+      canRemove: false,
+      problem: "That link can’t be used.",
+    });
+    context.link.closeLinkPrompt();
+    expect(context.link.view().linkPrompt).toBeNull();
+
+    context.fromPage({
+      type: "toolbarState",
+      state: { ...context.link.view().toolbar, link: "https://fernhill.example" },
+    });
+    context.link.editLink();
+    expect(context.link.view().linkPrompt?.canRemove).toBe(true);
+    context.link.removeLink();
+    expect(context.posted.at(-1)).toEqual({ type: "command", command: { kind: "unsetLink" } });
+  });
+
+  it("forgets the bar's state and the comment being written when the page loads again", async () => {
+    const { context } = await openedAs("edit");
+    context.fromPage({ type: "focus", focused: true, body: true });
+    context.fromPage({
+      type: "toolbarState",
+      state: { ...context.link.view().toolbar, italic: true },
+    });
+    context.fromPage({ type: "commentRequested", selection: quoted });
+    context.fromPage({ type: "commentUnavailable", reason: "empty" });
+    context.link.editLink();
+    context.link.applyLink("javascript:alert(1)");
+    context.link.pageEnded();
+    expect(context.link.view()).toMatchObject({
+      keyboardBar: false,
+      pendingComment: null,
+      commentNotice: null,
+      toolbar: { italic: false },
+    });
+    // A refusal from the page that ended prompts for nothing.
+    context.fromPage({ type: "linkRejected", message: "That link can’t be used." });
+    expect(context.link.view().linkPrompt).toBeNull();
   });
 });

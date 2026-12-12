@@ -1,0 +1,25 @@
+diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
+index 38904266dc37b006274104f4680778ffbfece369..5c2a1538c138c07bf95108542f3318f1f1292619 100644
+--- a/apple/RNCWebViewImpl.m
++++ b/apple/RNCWebViewImpl.m
+@@ -100,6 +100,20 @@ - (void)buildMenuWithBuilder:(id<UIMenuBuilder>)builder API_AVAILABLE(ios(13.0))
+       }
+     }
+     [super buildMenuWithBuilder:builder];
++    // Zeke: over a selection in text that is not editable, WebKit builds the
++    // selection menu by asking only the web view, and UIResponder does not pass
++    // `buildMenuWithBuilder:` on, so the views around it (React Native
++    // components such as Zeke's `SelectionMenuView`) never get to add to it.
++    // Ask them too, up to the screen's view controller. UIKit's own walk of the
++    // responder chain (over editable text) reaches them as well: a view that
++    // adds to the menu checks the builder first, so it adds only once.
++    if (builder.system == UIMenuSystem.contextSystem) {
++      for (UIResponder *responder = self.nextResponder;
++           [responder isKindOfClass:[UIView class]];
++           responder = responder.nextResponder) {
++        [responder buildMenuWithBuilder:builder];
++      }
++    }
+ }
+ #else // TARGET_OS_OSX
+ - (void)scrollWheel:(NSEvent *)theEvent {

@@ -8,7 +8,7 @@ public final class SelectionMenuModule: Module {
       Events("onComment")
 
       Prop("commentEnabled") { (view: SelectionMenuView, enabled: Bool?) in
-        view.commentEnabled = enabled ?? true
+        view.commentEnabled = enabled ?? false
       }
     }
   }

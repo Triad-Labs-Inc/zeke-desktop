@@ -2,11 +2,20 @@ import type { DocSessionState } from "@zeke/doc-sync";
 import {
   base64ToBytes,
   bytesToBase64,
+  type CommentSelection,
   createEditorOutbox,
   type EditorConfig,
   type EditorTheme,
+  type FormatCommand,
   readEditorToNative,
+  type ToolbarState,
 } from "../lib/docEditorBridge.ts";
+import {
+  commentUnavailableCopy,
+  initialToolbarState,
+  type LinkPrompt,
+  linkPromptFor,
+} from "../lib/docFormattingModel.ts";
 import {
   type DocStatusPill,
   docEditorConfig,
@@ -68,6 +77,24 @@ export interface DocEditorLinkView {
   readonly notice: string | null;
   /** Whether the keyboard is up for the title or the body: the screen shows "Done". */
   readonly editing: boolean;
+  /** Whether the body (not the title) has the keyboard's focus. */
+  readonly bodyFocused: boolean;
+  /**
+   * Whether the formatting bar shows above the keyboard: only for an
+   * editor writing in the body (Paper M3, M4), never for the title, a
+   * commenter (M11) or a viewer (M10).
+   */
+  readonly keyboardBar: boolean;
+  /** What the formatting bar shows as on. */
+  readonly toolbar: ToolbarState;
+  /** Whether iOS's selection menu offers Comment: to whoever may comment, never a viewer. */
+  readonly commentEnabled: boolean;
+  /** The text a comment is being written about, highlighted in the doc, or `null`. */
+  readonly pendingComment: CommentSelection | null;
+  /** Why Comment did nothing, said calmly, or `null`. */
+  readonly commentNotice: string | null;
+  /** The link prompt to show, or `null`. */
+  readonly linkPrompt: LinkPrompt | null;
   /** The page's `key`: a new one loads a new page, after iOS ended the last one's process. */
   readonly pageKey: number;
 }
@@ -89,6 +116,14 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   let theme = options.theme;
   let now = options.now;
   let editing = false;
+  /** Whether the body (not the title) has the keyboard's focus. */
+  let bodyFocused = false;
+  let toolbar: ToolbarState = initialToolbarState;
+  let pendingComment: CommentSelection | null = null;
+  let commentNotice: string | null = null;
+  let linkPrompt: LinkPrompt | null = null;
+  /** The prompt the last address was typed into, with it: shown again if the page refuses it. */
+  let lastLink: LinkPrompt | null = null;
   let problem: string | null = null;
   let pageKey = 0;
   /** The page loaded again and has no doc: it gets the doc's whole copy on `ready`. */
@@ -111,6 +146,13 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   /** The config the page was last given. */
   let sentConfig: EditorConfig | null = null;
 
+  /** Sends a button of the formatting bar to the page, while the person may edit. */
+  const command = (next: FormatCommand) => {
+    if (view.config.mode === "edit") {
+      outbox.send({ type: "command", command: next });
+    }
+  };
+
   const configNow = () => {
     const config = docEditorConfig({ state, doc, meta: docMetaOf(doc, now), theme });
     return requestedTitle === undefined ? config : { ...config, title: requestedTitle };
@@ -118,11 +160,19 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
 
   const viewNow = (): DocEditorLinkView => {
     const config = configNow();
+    const commentEnabled = config.mode !== "view" && config.showComments;
     return {
       config,
       pill: docStatusPill(state, docRoleOf(state, doc)),
       notice: problem ?? state?.problem ?? null,
       editing,
+      bodyFocused,
+      keyboardBar: config.mode === "edit" && editing && bodyFocused,
+      toolbar,
+      commentEnabled,
+      pendingComment: commentEnabled ? pendingComment : null,
+      commentNotice: commentEnabled ? commentNotice : null,
+      linkPrompt: config.mode === "edit" ? linkPrompt : null,
       pageKey,
     };
   };
@@ -136,6 +186,12 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     if (sentConfig === null || !sameConfig(sentConfig, view.config)) {
       sentConfig = view.config;
       outbox.send({ type: "config", config: view.config });
+    }
+    if (!view.commentEnabled && (pendingComment !== null || commentNotice !== null)) {
+      // Comments are no longer allowed: the draft is cancelled, never revived if they come back.
+      pendingComment = null;
+      commentNotice = null;
+      outbox.send({ type: "draftComment", range: null });
     }
     for (const listener of listeners) {
       listener();
@@ -152,6 +208,8 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     const config = configNow();
     sentConfig = config;
     outbox.send({ type: "snapshot", update: bytesToBase64(update), config });
+    // The page draws a new doc with no draft highlight.
+    pendingComment = null;
     changed();
   };
 
@@ -352,10 +410,34 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
           rename(message.title);
           return;
         case "focus":
-          if (editing !== message.focused) {
+          if (editing !== message.focused || bodyFocused !== message.body) {
             editing = message.focused;
+            bodyFocused = message.body;
             changed();
           }
+          return;
+        case "toolbarState":
+          toolbar = message.state;
+          changed();
+          return;
+        case "commentRequested": {
+          if (!view.commentEnabled) return;
+          const { selection } = message;
+          pendingComment = selection;
+          commentNotice = null;
+          outbox.send({ type: "draftComment", range: { from: selection.from, to: selection.to } });
+          changed();
+          return;
+        }
+        case "commentUnavailable":
+          if (!view.commentEnabled) return;
+          commentNotice = commentUnavailableCopy[message.reason];
+          changed();
+          return;
+        case "linkRejected":
+          if (lastLink === null || view.config.mode !== "edit") return;
+          linkPrompt = { ...lastLink, problem: message.message };
+          changed();
           return;
         case "error":
           problem = docProblemCopy.page;
@@ -375,12 +457,80 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       outbox.reset();
       needsCopy = true;
       editing = false;
+      bodyFocused = false;
+      toolbar = initialToolbarState;
+      // The new page has no highlight to clear.
+      pendingComment = null;
+      commentNotice = null;
+      linkPrompt = null;
+      lastLink = null;
       pageKey += 1;
       changed();
     },
 
     /** "Done": takes the keyboard's focus out of the page. */
     blur: () => outbox.send({ type: "blur" }),
+
+    /** A button of the formatting bar. */
+    command,
+
+    /**
+     * Comment, from iOS's selection menu or the formatting bar: the page
+     * reads the selection and answers `commentRequested` (or why not).
+     */
+    requestComment: () => {
+      if (!view.commentEnabled) return;
+      outbox.send({ type: "requestComment" });
+    },
+
+    /** The comment being written was cancelled (or sent): its highlight goes. */
+    clearPendingComment: () => {
+      if (pendingComment === null) return;
+      pendingComment = null;
+      outbox.send({ type: "draftComment", range: null });
+      changed();
+    },
+
+    dismissCommentNotice: () => {
+      if (commentNotice === null) return;
+      commentNotice = null;
+      changed();
+    },
+
+    /** The formatting bar's Link: a prompt for the selection's link. */
+    editLink: () => {
+      if (view.config.mode !== "edit") return;
+      linkPrompt = linkPromptFor(toolbar);
+      // A refusal from before is for an address no longer asked about.
+      lastLink = null;
+      changed();
+    },
+
+    /** The prompt's Apply: the page checks the address, and refuses it with `linkRejected`. */
+    applyLink: (typed: string) => {
+      if (linkPrompt === null) return;
+      lastLink = { ...linkPrompt, value: typed };
+      linkPrompt = null;
+      command({ kind: "setLink", href: typed });
+      changed();
+    },
+
+    /** The prompt's Remove. */
+    removeLink: () => {
+      if (linkPrompt === null) return;
+      linkPrompt = null;
+      lastLink = null;
+      command({ kind: "unsetLink" });
+      changed();
+    },
+
+    /** The prompt's Cancel. */
+    closeLinkPrompt: () => {
+      if (linkPrompt === null) return;
+      linkPrompt = null;
+      lastLink = null;
+      changed();
+    },
   };
 };
 

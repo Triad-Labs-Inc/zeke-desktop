@@ -2,7 +2,9 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2024", "DOM"],
-    "types": ["node"]
+    "types": ["node"],
+    // `test/docFormattingModel.test.ts` checks the bar's blocks against `@zeke/doc-editor`'s.
+    "jsx": "react-jsx"
   },
   "include": ["app.config.ts", "vitest.config.mts", "test", "src/platform/editorHtml.d.ts"]
 }
