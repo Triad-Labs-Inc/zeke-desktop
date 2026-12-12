@@ -55,7 +55,7 @@ import {
 import {
   type DocAccessRole,
   docAccessRoles,
-  docTargetBlockIdMaxLength,
+  docBlockIdPattern,
   docBlockKinds,
   docChangeKinds,
   docCommentBodyMaxLength,
@@ -4797,10 +4797,9 @@ export const docComments = pgTable(
       "doc_comments_resolved_check",
       sql`${table.resolvedByUserId} is null or ${table.resolvedAt} is not null`,
     ),
-    // `docBlockIdPattern` in `@zeke/shared/docRules`; change both together.
     check(
       "doc_comments_target_block_id_check",
-      sql`${table.targetBlockId} is null or ${table.targetBlockId} ~ ${sql.raw(`'^[A-Za-z0-9_-]{1,${docTargetBlockIdMaxLength}}$'`)}`,
+      sql`${table.targetBlockId} is null or ${table.targetBlockId} ~ ${sql.raw(`'${docBlockIdPattern.source}'`)}`,
     ),
   ],
 );
@@ -4948,10 +4947,11 @@ export type DocImageStatus = (typeof docImageStatuses)[number];
  *   deleting a doc keeps its images' rows, so their bytes are swept and
  *   never orphaned. (A foreign key over `(doc_id, workspace_id)` would
  *   null `workspace_id` too.) `deleteDoc` marks them `removing` before it
- *   deletes the doc; a row a Worker from before images left `ready` with
- *   no doc is marked by the sweep (`markOrphanDocImagesRemoving`). That the
- *   doc is in `workspace_id` is the inserts' to keep: they take both from
- *   one `DocAccess`.
+ *   deletes the doc; a row left `ready` with no doc (for example by a
+ *   rolled-back Worker from before images, or by a `users` row delete
+ *   cascading `docs.owner_id`) is marked by the sweep
+ *   (`markOrphanDocImagesRemoving`). That the doc is in `workspace_id` is
+ *   the inserts' to keep: they take both from one `DocAccess`.
  * - `uploader_user_id` becomes null when that account is deleted.
  * - `mime_type`, `size`, `width` and `height` are read from the bytes
  *   (`docImageKindOf`, `imageSizeOf`), never taken from the app.

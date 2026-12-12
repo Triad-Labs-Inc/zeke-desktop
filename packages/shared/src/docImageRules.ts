@@ -1,13 +1,7 @@
 import { isStorableDocText } from "./docRules.ts";
 import { uuidPattern } from "./uuids.ts";
 import { parseZekeFileUrl } from "./zekeFileUrl.ts";
-import {
-  detectFileKind,
-  fileContentTypes,
-  type FileKind,
-  fileKinds,
-  maxImageSide,
-} from "./messageFileRules.ts";
+import { detectFileKind, type FileKind, fileKinds, maxImageSide } from "./messageFileRules.ts";
 
 /**
  * The rules for images in docs, in a file with no Effect import, so the
@@ -42,12 +36,7 @@ export type DocImageKind = FileKind;
  * The `content-type` stored and answered for each kind, and only for those:
  * `fileContentTypes`' values, in the order of {@link docImageKinds}.
  */
-export const docImageContentTypes = [
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-] as const satisfies ReadonlyArray<(typeof fileContentTypes)[FileKind]>;
+export const docImageContentTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 
 export type DocImageContentType = (typeof docImageContentTypes)[number];
 

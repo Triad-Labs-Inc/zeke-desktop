@@ -10,13 +10,13 @@ import {
   markEmojiReady,
   markEmojiRemoving,
   noteSlackEmojiNames,
-  onlyWorkspacesOf,
 } from "../customEmoji.ts";
 import {
   Database,
   type DatabaseError,
   drizzleOf,
   inTransaction,
+  onlyWorkspacesOf,
   type Transaction,
   toDatabaseError,
 } from "../Database.ts";

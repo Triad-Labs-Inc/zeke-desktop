@@ -405,6 +405,9 @@ describe("doc images", () => {
           // The person must edit both docs, in one workspace.
           yield* shareDoc(source, { target: user(vic), role: "view" });
           const viewer = yield* team.docOf(vic, source.docId);
+          // Another user on the doc cannot mark someone else's image removing.
+          assert.strictEqual(yield* markDocImagesRemoving(viewer, [one.id]), 0);
+          assert.deepStrictEqual(yield* findDocImage(source, one.id), one);
           const vicsCopy = yield* team.owned(vic, "Vic's copy");
           assert.instanceOf(
             yield* failureOf(cloneDocImagesForCopy(viewer, vicsCopy, [one.id])),

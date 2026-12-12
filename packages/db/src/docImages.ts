@@ -16,9 +16,10 @@ import {
   type DatabaseError,
   drizzleOf,
   inTransaction,
+  onlyWorkspacesOf,
   toDatabaseError,
+  uuidArray,
 } from "./Database.ts";
-import { onlyWorkspacesOf } from "./customEmoji.ts";
 import {
   type DocAccess,
   type DocFormatRaised,
@@ -129,7 +130,7 @@ const rowColumns = {
   createdAt: docImages.createdAt,
 };
 
-/** A ready row read with {@link rowColumns}: a ready row always has its doc. */
+/** A ready row read with {@link rowColumns}: a ready row of a live doc always has its `docId`. */
 const toRow = (row: {
   readonly id: string;
   readonly workspaceId: string;
@@ -140,19 +141,17 @@ const toRow = (row: {
   readonly width: number;
   readonly height: number;
   readonly createdAt: Date;
-}): DocImageRow => ({ ...row, docId: row.docId ?? "" });
+}): DocImageRow => {
+  if (row.docId === null) {
+    throw new Error("A live doc image row was missing its doc_id.");
+  }
+  return { ...row, docId: row.docId };
+};
 
 /** The valid uuids of `ids`, each once. */
 const uuidsOf = (ids: ReadonlyArray<string>) => [
   ...new Set(ids.filter((id) => uuidShape.test(id)).map((id) => id.toLowerCase())),
 ];
-
-/** `ids` (uuids already checked) as an SQL `uuid[]`. */
-const uuidArray = (ids: ReadonlyArray<string>) =>
-  sql`array[${sql.join(
-    ids.map((id) => sql`${id}`),
-    sql`, `,
-  )}]::uuid[]`;
 
 /**
  * Adds an image to the doc `access` names, for its owner or an editor
@@ -390,12 +389,13 @@ export const cloneDocImagesForCopy = (
   }).pipe(Effect.withSpan("cloneDocImagesForCopy"));
 
 /**
- * Starts removing the images `imageIds` of the doc `access` names, when
- * storing or copying their bytes failed: marks them `removing`, so no read
- * serves them and they stop counting toward the pool, for the sweep to
- * delete whatever was stored. Ids of another doc are left alone. Takes no
- * role: it undoes the caller's own write, which the person's role may
- * have lost meanwhile. Answers how many it marked. One statement.
+ * Starts removing the images `imageIds` of the doc `access` names that
+ * `access.userId` uploaded, when storing or copying their bytes failed:
+ * marks them `removing`, so no read serves them and they stop counting
+ * toward the pool, for the sweep to delete whatever was stored. Ids of
+ * another doc or uploader are left alone. Takes no role: it undoes the
+ * caller's own write, which the person's role may have lost meanwhile.
+ * Answers how many it marked. One statement.
  */
 export const markDocImagesRemoving = (
   access: DocAccess,
@@ -415,6 +415,7 @@ export const markDocImagesRemoving = (
           sql`${docImages.id} = any(${uuidArray(ids)})`,
           eq(docImages.workspaceId, access.workspaceId),
           eq(docImages.docId, access.docId),
+          eq(docImages.uploaderUserId, access.userId),
           eq(docImages.status, "ready"),
         ),
       )
@@ -426,9 +427,10 @@ export const markDocImagesRemoving = (
 /**
  * The sweep: marks at most `limit` images left `ready` with no doc
  * `removing`, for nobody: a doc deleted by a Worker from before images (a
- * rollback) leaves its images so. Rows another statement holds are
- * skipped. Answers how many. `onlyWorkspaceIds` keeps it to those
- * workspaces, for tests, as {@link listRemovingDocImages}.
+ * rollback) or removed via `users` deletion cascading `docs.owner_id`
+ * leaves its images so. Rows another statement holds are skipped. Answers
+ * how many. `onlyWorkspaceIds` keeps it to those workspaces, for tests, as
+ * {@link listRemovingDocImages}.
  */
 export const markOrphanDocImagesRemoving = (input: {
   readonly limit: number;

@@ -202,6 +202,20 @@ export const deleteWorkspace = (
           .for("update")
           .pipe(Effect.mapError(toDatabaseError));
 
+        // Lock the workspace's active doc images in id order before the
+        // `message_files` update touches `workspace_storage`, so this never
+        // deadlocks with image cleanup paths (`markDocImagesRemoving`,
+        // `markOrphanDocImagesRemoving`) that lock `doc_images` before firing
+        // the storage trigger (`workspaceStorage.ts`).
+        yield* tx
+          .execute(
+            sql`select id from ${docImages}
+                where workspace_id = ${member.workspaceId}::uuid and status <> 'removing'
+                order by id
+                for update`,
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+
         yield* tx
           .execute(
             sql`with locked as materialized (

@@ -406,13 +406,7 @@ export const renameDoc = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const locked = yield* lockDoc(tx, access.workspaceId, access.userId, access.docId);
-        if (locked.doc.kind !== "access") {
-          return yield* new NoDocAccess();
-        }
-        if (!canEditWithDocRole(locked.doc.access.docRole)) {
-          return yield* new DocRoleNotAllowed();
-        }
+        yield* lockDocForEdit(tx, access);
         yield* tx
           .update(docs)
           .set({ title })
