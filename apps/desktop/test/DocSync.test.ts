@@ -1,9 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
+import { docMaxUpdateBytes, docSendDelayMillis } from "@zeke/doc-sync";
 import { docLiveCheckPath } from "@zeke/shared";
 import { docSyncCloseCodes } from "@zeke/shared/docSyncProtocol";
 import { DateTime, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import { docMaxUpdateBytes, docSendDelayMillis } from "../src/main/docs/docSyncRules.ts";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
 import type { DocSessionEvent } from "../src/docsIpc.ts";

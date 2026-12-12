@@ -7,11 +7,10 @@ import {
 } from "@zeke/shared/docSyncProtocol";
 
 /**
- * The rules of a doc's live connection that need no Effect and no Yjs:
- * its own timings (the shared ones are `sockets/connectionTimings.ts`),
- * what a close code means, how unsent edits are grouped into
- * frames, and a rescued copy's title. `docConnection.ts` and
- * `docSession.ts` act on them; tests check them directly.
+ * The rules of a doc's live connection that need no Yjs: its own timings
+ * (the shared ones are in `@zeke/shared/reconnectTimings`), what a close code means,
+ * how unsent edits are grouped into frames, and a rescued copy's title.
+ * `docSession.ts`, `docRescue.ts` and each app's connection act on them.
  */
 
 /** How often a ping goes out. */

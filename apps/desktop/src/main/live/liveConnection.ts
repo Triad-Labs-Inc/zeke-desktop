@@ -6,15 +6,15 @@ import {
   readLiveNotice,
   WorkspaceNotFound,
 } from "@zeke/shared";
-import { Clock, Effect, Queue, Random, Ref, Result, type Scope } from "effect";
-import { describeFailure } from "../accounts/accountSessions.ts";
-import type { ServerApi } from "../ServerApi.ts";
 import {
-  heartbeat,
   openWithinMillis,
   pauseBeforeReconnect,
   stableAfterMillis,
-} from "../sockets/connectionTimings.ts";
+} from "@zeke/shared/reconnectTimings";
+import { Clock, Effect, Queue, Random, Ref, Result, type Scope } from "effect";
+import { describeFailure } from "../accounts/accountSessions.ts";
+import type { ServerApi } from "../ServerApi.ts";
+import { heartbeat } from "../sockets/connectionTimings.ts";
 import {
   type CloseReaction,
   checkDelayMillis,

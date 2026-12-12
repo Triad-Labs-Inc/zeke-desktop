@@ -1,4 +1,15 @@
+import {
+  type DocConnectionEnd,
+  type DocSession,
+  type DocStep,
+  docSendDelayMillis,
+  docSnapshotDelayMillis,
+  type LocalOutcome,
+  makeDocSession,
+  mergedDocState,
+} from "@zeke/doc-sync";
 import type { Doc } from "@zeke/shared";
+import { reconnectDelayMillis, stableAfterMillis } from "@zeke/shared/reconnectTimings";
 import { Clock, Context, Effect, Fiber, Layer, Queue, Random, Semaphore } from "effect";
 import { randomUUID } from "node:crypto";
 import type { DocOpenAnswer, DocsAnswer, DocSessionEvent } from "../../docsIpc.ts";
@@ -8,26 +19,17 @@ import { Cache } from "../cache/Cache.ts";
 import { makeCoalesced } from "../coalesced.ts";
 import { makeFollowers } from "../followers.ts";
 import { ServerApi } from "../ServerApi.ts";
-import { reconnectDelayMillis, stableAfterMillis } from "../sockets/connectionTimings.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
-import { type DocConnectionEnd, makeDocConnectionRunner } from "./docConnection.ts";
+import { makeDocConnectionRunner } from "./docConnection.ts";
 import { docNotices } from "./docNotices.ts";
 import { saveRescueCopy } from "./docRescue.ts";
-import {
-  type DocSession,
-  type DocStep,
-  type LocalOutcome,
-  makeDocSession,
-  mergedDocState,
-} from "./docSession.ts";
 import { DocSocket, type DocSocketConnection } from "./DocSocket.ts";
-import { docSendDelayMillis, docSnapshotDelayMillis } from "./docSyncRules.ts";
 
 /**
  * The open doc's live sync in the main process: one doc at a time (opening
- * another closes it), its Yjs copy (`docSession.ts`), its connection to the
- * doc's room (`docConnection.ts`), and this computer's copies of it in the
- * cache.
+ * another closes it), its Yjs copy (`docSession.ts` in `@zeke/doc-sync`),
+ * its connection to the doc's room (`docConnection.ts`), and this
+ * computer's copies of it in the cache.
  *
  * - Opening is instant: the cached snapshot and unsent edits make the
  *   first copy, which the window gets before any network answer; the

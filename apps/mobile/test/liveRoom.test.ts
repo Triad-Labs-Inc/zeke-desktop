@@ -1,7 +1,8 @@
+import { openWithinMillis, pongWithinMillis } from "@zeke/shared/reconnectTimings";
 import { describe, expect, it } from "vitest";
 import type { ApiResult } from "../src/lib/apiClient.ts";
 import type { LiveNotice } from "../src/lib/liveNotices.ts";
-import { createLiveRoom, openWithinMillis, pongWithinMillis } from "../src/lib/liveRoom.ts";
+import { createLiveRoom } from "../src/lib/liveRoom.ts";
 import { webSocketFactoryOf } from "../src/platform/mobileWebSocket.ts";
 import { acmeWorkspace, fakeAppActivity, fakeClock, fakeSockets } from "./fakes.ts";
 import { generalChannel } from "./shellSamples.ts";

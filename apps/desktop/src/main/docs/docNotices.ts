@@ -11,11 +11,16 @@ import {
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
+import { docSyncNotices } from "@zeke/doc-sync";
 import { type DocsCallFailure, ServerUnreachable } from "../ServerApi.ts";
 import { refusalSentence } from "../serverRefusals.ts";
 
-/** What people read when something about docs goes wrong. No ids, codes or jargon. */
+/**
+ * What people read when something about docs goes wrong. No ids, codes or
+ * jargon. An open doc's sync notices come from `@zeke/doc-sync`.
+ */
 export const docNotices = {
+  ...docSyncNotices,
   notLoaded: "Zeke could not load your docs.",
   signedOut: "Sign in again to continue.",
   unreachable: "Zeke could not reach the server. Try again in a moment.",
@@ -28,15 +33,9 @@ export const docNotices = {
   badTitle: "A title can be at most 200 characters.",
   badFolderName: "A folder name needs 1 to 100 characters.",
   failed: "That didn't work. Try again in a moment.",
-  sessionEnded: "Sign in again to keep editing this doc.",
   noServer: "This app has no server to save docs to.",
-  tooLarge: "This doc has reached its size limit. New edits can't be saved.",
-  editTooLarge: "That edit was too large to save at once. Try pasting it in smaller pieces.",
-  readOnly: "You can only view this doc now. Your unsent edits are kept on this computer.",
   nothingToSave: "There are no unsaved edits to save.",
   stillEditable: "You can still edit this doc, so your edits are saved to it.",
-  copyFailed: "Zeke could not save a copy. Try again in a moment.",
-  copyTooLarge: "This doc is too large to save as a copy.",
   commentsNotLoaded: "Zeke could not load the comments.",
   commentGone: "This comment is not available any more.",
   badComment: "A comment needs 1 to 4,000 characters.",

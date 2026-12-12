@@ -10,19 +10,18 @@ import {
   encodeDocSyncFrame,
 } from "@zeke/shared/docSyncProtocol";
 import * as Y from "yjs";
-import type { DocSessionState, DocSessionStatus } from "../../docsIpc.ts";
-import type { UnsentDocUpdate } from "../cache/cacheDocs.ts";
-import { docNotices } from "./docNotices.ts";
+import { docSyncNotices, type DocSyncNotices } from "./docNotices.ts";
 import { docMaxUpdateBytes, groupForFrames, isKnownDocFormat } from "./docSyncRules.ts";
 
 /**
- * One open doc in the main process: its Yjs copy, the edits the room has
- * not stored yet, and what the room said. Synchronous and free of Effect
- * and of I/O: each step answers what to do next ({@link DocStep}: frames
- * to send, an update to forward to the window, unsent edits to forget),
- * and `DocSync.ts` does it. Tests drive it directly.
+ * One open doc: its Yjs copy, the edits the room has not stored yet, and
+ * what the room said. Synchronous and free of Effect and of I/O: each step
+ * answers what to do next ({@link DocStep}: frames to send, an update to
+ * forward to the editor, unsent edits to forget), and the app's sync does
+ * it (the desktop's `DocSync.ts`, in its main process). Tests drive it
+ * directly.
  *
- * The copy here is the doc as this computer has it: the cached snapshot,
+ * The copy here is the doc as this device has it: the cached snapshot,
  * the unsent edits, every edit of the room since, and every edit of the
  * window. Applying an update twice changes nothing (Yjs), so the unsent
  * edits travel twice after a reconnect (inside `SyncStep2`, and as
@@ -39,7 +38,58 @@ import { docMaxUpdateBytes, groupForFrames, isKnownDocFormat } from "./docSyncRu
  * Presence (who else is here, their cursors, and this window's own
  * cursor) is passed through and kept in memory only: never cached, and
  * cleared whenever the connection is down.
+ *
+ * "The window" is wherever the person edits the doc: the desktop app's
+ * window, or, later, the iPhone app's editor.
  */
+
+/** One unsent edit: its place in the cache's order (`clientSeq` on the wire) and its Yjs bytes. */
+export interface UnsentDocUpdate {
+  readonly seq: number;
+  readonly update: Uint8Array;
+}
+
+/**
+ * Where an open doc's connection stands:
+ *
+ * - `connecting`: opening (or reopening) the room's connection; what
+ *   shows is this device's copy.
+ * - `live`: the room said hello; edits flow both ways.
+ * - `offline`: the connection dropped and is retried after a pause (or
+ *   the session ended: `problem` says so); edits still save here.
+ * - `access-ended` / `deleted`: the person lost the doc, or it was
+ *   deleted. Nothing reconnects; with `hasUnsentRescue`, the edits the
+ *   room never stored can be saved as a new private doc, or discarded.
+ * - `closed`: the doc was closed (by the window, signing out, or leaving
+ *   the workspace).
+ */
+export type DocSessionStatus =
+  "connecting" | "live" | "offline" | "access-ended" | "deleted" | "closed";
+
+/** An open doc's state, as the window shows it. */
+export interface DocSessionState {
+  readonly sessionId: string;
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly docId: string;
+  readonly status: DocSessionStatus;
+  /** The person's role as the room (or the doc list) last said; `null` before either did. */
+  readonly role: DocAccessRole | null;
+  /** Whether the window may send edits: `edit`, a format this app knows, access not ended. */
+  readonly canEdit: boolean;
+  /** The doc's stored format is newer than this app knows: it opens read-only. */
+  readonly unsupportedFormat: boolean;
+  /** Whether the room's copy has reached this device since the doc opened. */
+  readonly synced: boolean;
+  /** How many edits made here the room has not stored yet. */
+  readonly unsentCount: number;
+  /** The room refuses this device's unsent edits (the person may only view now). */
+  readonly unsentConflict: "read-only" | null;
+  /** Access ended or the doc was deleted with unsent edits kept: offer to save them as a copy. */
+  readonly hasUnsentRescue: boolean;
+  /** A plain sentence about a problem (the doc is too large, signed out), or `null`. */
+  readonly problem: string | null;
+}
 
 /** Who is in the doc, and the connections whose cursors may show (the rest are dropped). */
 export interface DocPresenceNow {
@@ -119,11 +169,13 @@ export interface DocSessionInit {
   readonly accountId: string;
   readonly workspaceId: string;
   readonly docId: string;
-  /** What this computer has of the doc. */
+  /** What this device has of the doc. */
   readonly snapshot: Uint8Array | undefined;
   readonly unsent: ReadonlyArray<UnsentDocUpdate>;
   /** The doc as the workspace's list last said, if it lists it. */
   readonly listed: { readonly role: DocAccessRole; readonly formatVersion: number } | undefined;
+  /** The sentences `problem` uses; {@link docSyncNotices} (this computer's) when left out. */
+  readonly notices?: DocSyncNotices;
 }
 
 /**
@@ -155,6 +207,7 @@ export const mergedDocState = (
 
 export const makeDocSession = (init: DocSessionInit) => {
   const { sessionId, accountId, workspaceId, docId } = init;
+  const notices = init.notices ?? docSyncNotices;
   let ydoc = docOf(init.snapshot, init.unsent);
   let pending: Array<PendingUpdate> = init.unsent.map((each) => ({ ...each, durable: true }));
   let memorySeq = firstMemorySeq;
@@ -228,10 +281,10 @@ export const makeDocSession = (init: DocSessionInit) => {
     unsentConflict,
     hasUnsentRescue,
     problem: tooLarge
-      ? docNotices.tooLarge
+      ? notices.tooLarge
       : unsentConflict !== null
-        ? docNotices.readOnly
-        : (problem ?? (editTooLarge ? docNotices.editTooLarge : null)),
+        ? notices.readOnly
+        : (problem ?? (editTooLarge ? notices.editTooLarge : null)),
   });
 
   /** The merged copy as one Yjs update; also measures it. */

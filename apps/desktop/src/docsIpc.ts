@@ -12,9 +12,10 @@ import type {
   DocVersionList,
   WorkspacePublicDocLinks,
 } from "@zeke/shared";
+import type { DocSessionState, DocSessionStatus } from "@zeke/doc-sync";
 import type { DocPresencePerson, DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
 
-export type { DocPresencePerson, DocRemoteCursor };
+export type { DocPresencePerson, DocRemoteCursor, DocSessionState, DocSessionStatus };
 
 /**
  * The IPC of docs, apart from `ipc.ts` (which spreads these names into
@@ -153,48 +154,6 @@ export interface DocShareSlackPerson {
 export type DocsAnswer<A> =
   | { readonly status: "done"; readonly value: A }
   | { readonly status: "error"; readonly message: string };
-
-/**
- * Where an open doc's connection stands:
- *
- * - `connecting`: opening (or reopening) the room's connection; what
- *   shows is this computer's copy.
- * - `live`: the room said hello; edits flow both ways.
- * - `offline`: the connection dropped and is retried after a pause (or
- *   the session ended: `problem` says so); edits still save here.
- * - `access-ended` / `deleted`: the person lost the doc, or it was
- *   deleted. Nothing reconnects; with `hasUnsentRescue`, the edits the
- *   room never stored can be saved as a new private doc, or discarded.
- * - `closed`: the doc was closed (by the window, signing out, or leaving
- *   the workspace).
- */
-export type DocSessionStatus =
-  "connecting" | "live" | "offline" | "access-ended" | "deleted" | "closed";
-
-/** An open doc's state, as the window shows it. */
-export interface DocSessionState {
-  readonly sessionId: string;
-  readonly accountId: string;
-  readonly workspaceId: string;
-  readonly docId: string;
-  readonly status: DocSessionStatus;
-  /** The person's role as the room (or the doc list) last said; `null` before either did. */
-  readonly role: DocRole | null;
-  /** Whether the window may send edits: `edit`, a format this app knows, access not ended. */
-  readonly canEdit: boolean;
-  /** The doc's stored format is newer than this app knows: it opens read-only. */
-  readonly unsupportedFormat: boolean;
-  /** Whether the room's copy has reached this computer since the doc opened. */
-  readonly synced: boolean;
-  /** How many edits made here the room has not stored yet. */
-  readonly unsentCount: number;
-  /** The room refuses this computer's unsent edits (the person may only view now). */
-  readonly unsentConflict: "read-only" | null;
-  /** Access ended or the doc was deleted with unsent edits kept: offer to save them as a copy. */
-  readonly hasUnsentRescue: boolean;
-  /** A plain sentence about a problem (the doc is too large, signed out), or `null`. */
-  readonly problem: string | null;
-}
 
 /**
  * What main pushes about an open doc. A `snapshot` replaces the window's

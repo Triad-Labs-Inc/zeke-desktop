@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { mergedDocState } from "@zeke/doc-sync";
 import type { Doc, DocFolder, WorkspaceView } from "@zeke/shared";
 import { DateTime, Effect, Layer, Logger } from "effect";
 import { existsSync } from "node:fs";
@@ -9,7 +10,6 @@ import * as Y from "yjs";
 import { Cache } from "../src/main/cache/Cache.ts";
 import { openCacheDatabase, readCarriedFrom } from "../src/main/cache/cacheDatabase.ts";
 import { makeDocRows, noCarriedDocs } from "../src/main/cache/cacheDocs.ts";
-import { mergedDocState } from "../src/main/docs/docSession.ts";
 import {
   cacheFileName,
   keptCacheFiles,
