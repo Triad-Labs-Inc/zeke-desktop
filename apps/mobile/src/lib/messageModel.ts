@@ -282,7 +282,9 @@ const isFirstUnread = (message: Message, options: StreamOptions) =>
   options.unreadAfterSequence !== null &&
   message.sequence > options.unreadAfterSequence &&
   authorKeyOf(message) !== options.viewerId &&
-  message.event === null;
+  message.event === null &&
+  // A doc card is never unread: the server counts only written messages.
+  message.docShared === undefined;
 
 /** Whether `message` may sit under `previous` as one run of its author. */
 const continuesRun = (previous: Message | undefined, message: Message) => {
@@ -660,7 +662,8 @@ export const messageMenu = (
     readonly inMainList: boolean;
   },
 ): MessageMenu => {
-  const written = message.event === null;
+  // A doc card is no written message: nobody edits, deletes, reacts to or replies to one.
+  const written = message.event === null && message.docShared === undefined;
   const deleted = isDeleted(message);
   const isAuthor = message.author?.userId === context.viewerId;
   const isOwn = isAuthor && written && !deleted && context.isMember;
@@ -678,10 +681,12 @@ export const messageMenu = (
       (!deleted || message.thread !== null),
     copy: written && !deleted && message.text.trim() !== "",
     edit: isOwn && context.canPost,
-    delete: deleteAsOf(
-      { canEdit: isOwn, deleted, event: message.event, fromSlack: message.fromSlack },
-      moderates,
-    ),
+    delete: written
+      ? deleteAsOf(
+          { canEdit: isOwn, deleted, event: message.event, fromSlack: message.fromSlack },
+          moderates,
+        )
+      : null,
     markUnread:
       context.inMainList && context.isMember && written && !deleted && isMainListMessage(message),
   };

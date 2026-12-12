@@ -7,7 +7,7 @@ import { createAuthStore, sessionKeyOf } from "../src/lib/authStore.ts";
 import { deviceMetaKeys, metaKeys, openCacheDb } from "../src/lib/cacheDb.ts";
 import type { LiveServices } from "../src/lib/liveRoom.ts";
 import type { BrowserResult } from "../src/lib/signIn.ts";
-import type { Workspace } from "../src/lib/wire.ts";
+import type { Doc, Workspace } from "../src/lib/wire.ts";
 import { j1Destination, pushNavigationAction } from "../src/state/j1Router.ts";
 import type { PushPlatform } from "../src/state/pushController.ts";
 import {
@@ -38,6 +38,7 @@ import {
   testDeviceToken,
 } from "./fakes.ts";
 import { uuidOf } from "./chatSamples.ts";
+import { docIdOf, docOf } from "./docsSamples.ts";
 
 const serverOrigin = "https://work.zeke.so";
 
@@ -51,6 +52,8 @@ const fakeServer = () => {
   const tokens = new Map<string, typeof ada>();
   const workspacesOf = new Map<string, Array<Workspace>>();
   const invites = new Map<string, { readonly workspace: Workspace; readonly role: "member" }>();
+  /** Acme's docs, as every member's list shows them. */
+  let acmeDocs: ReadonlyArray<Doc> = [];
   let offline = false;
   let nextUser = ada;
   let sessions = 0;
@@ -167,6 +170,10 @@ const fakeServer = () => {
         workspacesOf.set(user.id, remaining);
         return json(200, { _tag: "WorkspaceList", workspaces: remaining });
       }
+      case `GET /api/workspaces/${acmeWorkspace.id}/docs`:
+        return user === undefined
+          ? json(401, {})
+          : json(200, { _tag: "DocList", docs: acmeDocs, folders: [] });
       case "POST /api/push/devices":
         return user === undefined ? json(401, {}) : json(200, { _tag: "PushDeviceRegistered" });
       case "DELETE /api/push/devices":
@@ -200,6 +207,9 @@ const fakeServer = () => {
     workspacesOf,
     invites,
     tokens,
+    setAcmeDocs: (docs: ReadonlyArray<Doc>) => {
+      acmeDocs = docs;
+    },
     setOffline: (value: boolean) => {
       offline = value;
     },
@@ -332,6 +342,36 @@ describe("session controller", () => {
     stop();
     socket?.receive({ _tag: "DocsChanged" });
     expect(changes).toBe(1);
+  });
+
+  it("keeps the workspace's docs list, read again when the room says its docs changed", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace]);
+    server.setAcmeDocs([docOf(1)]);
+    const sockets = fakeSockets();
+    const { controller, database } = await setup({
+      server,
+      live: { ...inertLive(), openSocket: sockets.openSocket },
+    });
+    await controller.signInWithGoogle();
+    await settle();
+    expect(controller.docsList.getSnapshot()).toMatchObject({ status: "ready", fromCache: false });
+    expect(controller.docsList.getSnapshot().docs.map(({ id }) => id)).toEqual([docIdOf(1)]);
+    expect(JSON.stringify(controller.docsList.getSnapshot())).not.toContain("session-1");
+    server.setAcmeDocs([docOf(2), docOf(1)]);
+    const socket = sockets.last();
+    socket?.open();
+    socket?.receive({ _tag: "DocsChanged" });
+    await settle();
+    expect(controller.docsList.getSnapshot().docs.map(({ id }) => id)).toEqual([
+      docIdOf(2),
+      docIdOf(1),
+    ]);
+    // Saved on the phone: the next launch opens from it.
+    const cache = await openCacheDb(nodeSqliteDriver(database));
+    expect((await cache.loadDocList(ada.id, acmeWorkspace.id))?.docs).toHaveLength(2);
+    await controller.signOut();
+    expect(controller.docsList.getSnapshot()).toMatchObject({ status: "idle", docs: [] });
   });
 
   it("starts signed out on a new phone", async () => {
@@ -587,12 +627,13 @@ describe("session controller", () => {
     await run.controller.enterWorkspace(designWorkspace.id);
 
     await run.controller.signOut();
-    // The Inbox and Threads of the next workspace are read as it opens, beside the workspace list,
-    // and the next account's app badge.
+    // The Inbox, Threads and docs of the next workspace are read as it opens, beside the
+    // workspace list, and the next account's app badge.
     const beyondLists = run.requests.filter(
       ({ url }) =>
         !url.endsWith("/inbox?includeDocs=1&includePublicDocLinks=1") &&
         !url.endsWith("/threads") &&
+        !url.endsWith("/docs") &&
         !url.endsWith("/api/push/badge"),
     );
     expect(beyondLists.at(-2)).toMatchObject({ url: `${serverOrigin}/api/auth/sign-out` });

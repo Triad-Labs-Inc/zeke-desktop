@@ -5,7 +5,12 @@ import { docFailureSentence } from "../lib/failureCopy.ts";
 import type { LiveNotice } from "../lib/liveNotices.ts";
 import type { AppActivity, SetTimer } from "../lib/liveRoom.ts";
 import type { Doc, DocDetails } from "../lib/wire.ts";
-import { type DocSync, type DocSyncListener, openDocSync } from "./docSyncController.ts";
+import {
+  type DocSync,
+  type DocSyncListener,
+  discardClosedDocRescue,
+  openDocSync,
+} from "./docSyncController.ts";
 import type { ActionResult, WorkspaceBinding } from "./workspaceController.ts";
 
 /**
@@ -47,10 +52,16 @@ export interface OpenDocOptions {
   readonly onUnsentChanged?: () => void;
 }
 
-/** A doc being opened: `closeAll` marks it dropped, and it closes as soon as it opens. */
+/**
+ * A doc being opened: `closeAll` marks it dropped, and it closes as soon
+ * as it opens; `closeAndForget` marks it forgotten, and it closes
+ * forgetting its copy.
+ */
 interface Opening {
   readonly workspaceId: string;
+  readonly docId: string;
   dropped: boolean;
+  forgotten: boolean;
 }
 
 const samePlace = (left: WorkspaceBinding | null, right: WorkspaceBinding | null) =>
@@ -84,8 +95,8 @@ const listedOf = (details: DocDetails): Doc => ({
 
 export const createDocServices = (options: DocServicesOptions) => {
   let binding: WorkspaceBinding | null = null;
-  /** Open docs, with the workspace each belongs to. */
-  const open = new Map<DocSync, string>();
+  /** Open docs, with the workspace and doc each is. */
+  const open = new Map<DocSync, { readonly workspaceId: string; readonly docId: string }>();
   /** Docs still opening, and when each is done (opened, or closed again). */
   const opening = new Map<Opening, Promise<unknown>>();
   /** Closes still writing, so a later `closeAll` waits for them too. */
@@ -121,7 +132,7 @@ export const createDocServices = (options: DocServicesOptions) => {
       }
     }
     // Each close takes its doc out of `open`: deleting while iterating a Map is safe.
-    for (const [sync, id] of open) {
+    for (const [sync, { workspaceId: id }] of open) {
       if (inScope(id)) {
         void sync.close({ keepCopies });
       }
@@ -164,17 +175,25 @@ export const createDocServices = (options: DocServicesOptions) => {
       await sync.close({ keepCopies: false });
       return null;
     }
+    if (entry.forgotten) {
+      // Deleted while it opened.
+      await sync.closeAndForget();
+      return null;
+    }
+    /** Counts a close among those `closeAll` waits for. */
+    const track = (closed: Promise<void>) => {
+      open.delete(tracked);
+      const settled = closed.catch(() => undefined);
+      closing.add(settled);
+      void settled.then(() => closing.delete(settled));
+      return settled;
+    };
     const tracked: DocSync = {
       ...sync,
-      close: (closeOptions) => {
-        open.delete(tracked);
-        const closed = sync.close(closeOptions).catch(() => undefined);
-        closing.add(closed);
-        void closed.then(() => closing.delete(closed));
-        return closed;
-      },
+      close: (closeOptions) => track(sync.close(closeOptions)),
+      closeAndForget: () => track(sync.closeAndForget()),
     };
-    open.set(tracked, workspaceId);
+    open.set(tracked, { workspaceId, docId: request.docId });
     return tracked;
   };
 
@@ -266,7 +285,12 @@ export const createDocServices = (options: DocServicesOptions) => {
       if (bound === null || cache === null) {
         return Promise.resolve(null);
       }
-      const entry: Opening = { workspaceId: bound.workspaceId, dropped: false };
+      const entry: Opening = {
+        workspaceId: bound.workspaceId,
+        docId: request.docId,
+        dropped: false,
+        forgotten: false,
+      };
       const opened = openIn(bound, cache, request, entry);
       const done = opened.then(
         () => undefined,
@@ -275,6 +299,38 @@ export const createDocServices = (options: DocServicesOptions) => {
       opening.set(entry, done);
       void done.then(() => opening.delete(entry));
       return opened;
+    },
+
+    /**
+     * The doc was deleted here: its open screens close writing nothing, and
+     * the phone forgets its copy and its unsent edits.
+     */
+    closeAndForget: async (docId: string) => {
+      const bound = binding;
+      if (bound === null) {
+        return;
+      }
+      const waits: Array<Promise<unknown>> = [];
+      for (const [entry, done] of opening) {
+        if (entry.workspaceId === bound.workspaceId && entry.docId === docId) {
+          entry.forgotten = true;
+          waits.push(done);
+        }
+      }
+      for (const [sync, entry] of open) {
+        if (entry.workspaceId === bound.workspaceId && entry.docId === docId) {
+          waits.push(sync.closeAndForget());
+        }
+      }
+      await Promise.all(waits);
+      const cache = options.cache();
+      if (cache !== null && bindingOf(bound.accountId, bound.workspaceId) !== null) {
+        // Waits for a close of the doc still writing its copies, so none lands after this.
+        await discardClosedDocRescue({
+          place: { accountId: bound.accountId, workspaceId: bound.workspaceId, docId },
+          services: { cache },
+        });
+      }
     },
 
     /** The doc as the phone last heard of it (a docs list, or opening it), if it did. */

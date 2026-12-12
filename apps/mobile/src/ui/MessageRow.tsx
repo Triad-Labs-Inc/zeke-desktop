@@ -21,6 +21,7 @@ import { openLink } from "../platform/openLink.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "./AppText.tsx";
 import { Avatar } from "./Avatar.tsx";
+import { DocMessageCard } from "./DocMessageCard.tsx";
 import { MessageBody } from "./MessageBody.tsx";
 import { MessageFiles } from "./MessageFiles.tsx";
 
@@ -152,6 +153,8 @@ export const MessageRow = memo(function MessageRow({
     );
   }
   const deleted = isDeleted(message);
+  // A doc card has no actions: nobody edits, deletes, reacts to or replies to one.
+  const card = deleted ? undefined : message.docShared;
   const company = message.slackAuthor?.company ?? null;
   const reactions = message.reactions ?? [];
   const thread = message.thread;
@@ -172,7 +175,7 @@ export const MessageRow = memo(function MessageRow({
   return (
     <Pressable
       accessible={false}
-      onLongPress={openActions}
+      {...(card === undefined ? { onLongPress: openActions } : {})}
       delayLongPress={300}
       style={({ pressed }) => [
         styles.row,
@@ -195,8 +198,12 @@ export const MessageRow = memo(function MessageRow({
           <View
             accessible
             accessibilityLabel={headerLabel}
-            accessibilityActions={messageAccessibilityActions}
-            onAccessibilityAction={handleAccessibilityAction}
+            {...(card === undefined
+              ? {
+                  accessibilityActions: messageAccessibilityActions,
+                  onAccessibilityAction: handleAccessibilityAction,
+                }
+              : {})}
             style={[styles.header, { gap: spacing.sm }]}
           >
             <AppText variant="callout" numberOfLines={1} style={styles.shrink}>
@@ -230,6 +237,8 @@ export const MessageRow = memo(function MessageRow({
               This message was deleted.
             </AppText>
           </View>
+        ) : card !== undefined ? (
+          <DocMessageCard card={card} />
         ) : message.text === "" ? null : (
           <MessageBody text={message.text} names={names} onMessageActions={openActions} />
         )}

@@ -269,7 +269,7 @@ export const memberFailureSentence = (failure: ApiFailure): string => {
   }
 };
 
-/** The sentence of a failed doc action (renaming, reading its details). */
+/** The sentence of a failed doc action (renaming, moving, a folder, reading its details). */
 export const docFailureSentence = (failure: ApiFailure): string => {
   if (failure.kind !== "refused") {
     return failureSentence(failure);
@@ -279,6 +279,11 @@ export const docFailureSentence = (failure: ApiFailure): string => {
       return "This doc isn't available any more.";
     case "DocActionNotAllowed":
       return failure.message ?? "Your access to this doc can't do that.";
+    case "DocFolderNotFound":
+      return "That folder isn't there any more.";
+    case "InvalidWorkspaceRequest":
+      // A title or folder name the server would not store: never the workspace-name copy.
+      return "That didn't work. Check what you entered and try again.";
     default:
       return failureSentence(failure);
   }

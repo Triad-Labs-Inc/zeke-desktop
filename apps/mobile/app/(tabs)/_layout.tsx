@@ -14,7 +14,7 @@ import { sidebarInputOf } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { iconStroke } from "../../src/theme/tokens.ts";
 import { Avatar } from "../../src/ui/Avatar.tsx";
-import { House, type Icon, Inbox, MessageCircle } from "../../src/ui/icons.ts";
+import { FileText, House, type Icon, Inbox, MessageCircle } from "../../src/ui/icons.ts";
 import { type CountNoun, UnreadMarks } from "../../src/ui/Marks.tsx";
 
 const emptyRollup = { unread: false, mentionCount: 0 } as const;
@@ -89,12 +89,22 @@ const homeIcon = ({ color, focused }: TabIconProps) => (
 const dmsIcon = ({ color, focused }: TabIconProps) => (
   <TabIcon tab="dms" Glyph={MessageCircle} color={color} focused={focused} />
 );
+/** Docs has no badge: nothing in a doc is unread. */
+const docsIcon = ({ color, focused }: TabIconProps) => (
+  <View style={styles.icon}>
+    <FileText
+      size={22}
+      color={color}
+      strokeWidth={focused ? iconStroke.strong : iconStroke.regular}
+    />
+  </View>
+);
 const inboxIcon = ({ color, focused }: TabIconProps) => (
   <TabIcon tab="inbox" Glyph={Inbox} color={color} focused={focused} />
 );
 const youIcon = ({ focused }: TabIconProps) => <YouIcon focused={focused} />;
 
-/** The workspace shell: Home, DMs, Inbox and You. */
+/** The workspace shell: Home, DMs, Docs, Inbox and You. */
 export default function WorkspaceTabs() {
   const { colors } = useTheme();
   const { workspace } = useWorkspace();
@@ -133,6 +143,14 @@ export default function WorkspaceTabs() {
             title: "DMs",
             tabBarAccessibilityLabel: rollupAccessibilityLabel("DMs", badges.dms),
             tabBarIcon: dmsIcon,
+          }}
+        />
+        <Tabs.Screen
+          name="docs"
+          options={{
+            title: "Docs",
+            tabBarAccessibilityLabel: "Docs",
+            tabBarIcon: docsIcon,
           }}
         />
         <Tabs.Screen
