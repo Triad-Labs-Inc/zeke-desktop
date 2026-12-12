@@ -420,6 +420,8 @@ export class Docs extends Context.Service<
         readonly body: string;
         readonly quote: string;
         readonly mentionedUserIds?: ReadonlyArray<string>;
+        readonly targetBlockId?: string | null;
+        readonly anchored?: boolean;
       },
     ) => Effect.Effect<
       DocCommentCreated,

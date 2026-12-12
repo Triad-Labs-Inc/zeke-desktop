@@ -10,6 +10,7 @@ import {
   sweepLinkPreviewPages,
 } from "../src/index.ts";
 import {
+  sweepLinkPreviewPagesLockStatement,
   sweepLinkPreviewPagesSettings,
   sweepLinkPreviewPagesStatement,
 } from "../src/linkPreviews.ts";
@@ -62,10 +63,14 @@ describe("the sweep of link preview pages", () => {
           yield* analyzePlanDatabase;
           const plan = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {
+              const locked = yield* tx.execute<{ readonly id: string }>(
+                sweepLinkPreviewPagesLockStatement(),
+                "objects",
+              );
               // The sweep's own settings, as it runs.
               yield* tx.execute(sweepLinkPreviewPagesSettings);
               const result = yield* tx.execute(
-                sql`explain (format json) ${sweepLinkPreviewPagesStatement()}`,
+                sql`explain (format json) ${sweepLinkPreviewPagesStatement(locked.map((row) => row.id))}`,
               );
               return JSON.stringify(result.rows);
             }).pipe(Effect.mapError(toDatabaseError)),

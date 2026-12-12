@@ -49,7 +49,7 @@ const commentBodyMaxSize = ByteSize.kibibytes(32);
 
 const invalidCreateRequest = new InvalidWorkspaceRequest({
   message:
-    'Send JSON like { "body": "…", "quote": "…", "anchor": { "start": "<base64>", "end": "<base64>" }, "mentionedUserIds": [] }; anchor and mentionedUserIds are optional.',
+    'Send JSON like { "body": "…", "quote": "…", "anchor": { "start": "<base64>", "end": "<base64>" }, "targetBlockId": "<blockId>", "mentionedUserIds": [] }; anchor, targetBlockId and mentionedUserIds are optional and anchor cannot be combined with targetBlockId.',
 });
 
 const invalidReplyRequest = new InvalidWorkspaceRequest({
@@ -85,6 +85,7 @@ const toComment = (comment: DocCommentRow): DocComment => ({
   authorImage: comment.authorImage,
   quote: comment.quote,
   body: comment.body,
+  targetBlockId: comment.targetBlockId,
   mentionedUserIds: [...comment.mentionedUserIds],
   resolvedAt: comment.resolvedAt === null ? null : DateTime.fromDateUnsafe(comment.resolvedAt),
   resolvedByUserId: comment.resolvedByUserId,
@@ -187,6 +188,8 @@ const createComment = (rawWorkspaceId: string, rawDocId: string) =>
       body: body.body,
       quote: body.quote,
       ...(body.mentionedUserIds === undefined ? {} : { mentionedUserIds: body.mentionedUserIds }),
+      ...(body.targetBlockId === undefined ? {} : { targetBlockId: body.targetBlockId }),
+      ...(anchor === null ? {} : { anchored: true }),
     });
     if (anchor !== null) {
       // An anchor the room cannot mark leaves the comment on the doc as a whole.
