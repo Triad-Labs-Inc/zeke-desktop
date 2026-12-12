@@ -17,6 +17,7 @@ import type {
   DocFolderEncoded,
   DocOpenAnswer,
   DocsAnswer,
+  DocShareSlackPerson,
 } from "../../docsIpc.ts";
 import { IpcChannel } from "../../ipc.ts";
 import { Docs } from "./Docs.ts";
@@ -41,6 +42,9 @@ const Uuid = Schema.String.check(Schema.isUUID());
 const Workspace = { accountId: AccountId, workspaceId: WorkspaceId };
 const decodeWorkspace = Schema.decodeUnknownOption(Schema.Struct(Workspace));
 const decodeDocCall = Schema.decodeUnknownOption(Schema.Struct({ ...Workspace, docId: Uuid }));
+const decodeShareSlackSearch = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, query: Schema.String.check(Schema.isMaxLength(100)) }),
+);
 const decodeCreate = Schema.decodeUnknownOption(
   Schema.Struct({
     ...Workspace,
@@ -99,6 +103,8 @@ interface DocsIpcAnswers {
   readonly [IpcChannel.getDocDetails]: DocsAnswer<DocDetailsEncoded>;
   readonly [IpcChannel.shareDoc]: DocsAnswer<DocDetailsEncoded>;
   readonly [IpcChannel.unshareDoc]: DocsAnswer<DocDetailsEncoded>;
+  readonly [IpcChannel.makeDocPrivate]: DocsAnswer<DocDetailsEncoded>;
+  readonly [IpcChannel.searchDocShareSlackPeople]: ReadonlyArray<DocShareSlackPerson>;
   readonly [IpcChannel.openDoc]: DocOpenAnswer;
   readonly [IpcChannel.closeDoc]: void;
   readonly [IpcChannel.saveUnsentDocCopy]: DocsAnswer<DocEncoded>;
@@ -219,6 +225,25 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
             .unshareDoc(accountId, workspaceId, docId, target)
             .pipe(Effect.map(encoded(encodeDetails))),
       ),
+    [IpcChannel.makeDocPrivate]: (input) =>
+      onValid(
+        decodeDocCall(input),
+        "a doc to move to Private",
+        ({ accountId, workspaceId, docId }) =>
+          docs
+            .makeDocPrivate(accountId, workspaceId, docId)
+            .pipe(Effect.map(encoded(encodeDetails))),
+      ),
+    [IpcChannel.searchDocShareSlackPeople]: (input) => {
+      const request = decodeShareSlackSearch(input);
+      return Option.isSome(request)
+        ? docs.searchShareSlackPeople(
+            request.value.accountId,
+            request.value.workspaceId,
+            request.value.query,
+          )
+        : Effect.succeed([]);
+    },
     [IpcChannel.openDoc]: (input) =>
       onValid(decodeDocCall(input), "a doc to open", ({ accountId, workspaceId, docId }) =>
         docSync.openDoc(accountId, workspaceId, docId),

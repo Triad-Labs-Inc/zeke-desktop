@@ -44,6 +44,15 @@ export interface DocSharingChanged {
 }
 
 /**
+ * What {@link shareDoc} answers: {@link DocSharingChanged}, and whether
+ * the entry is new (`false` when it only changed an entry's role), so the
+ * server posts a doc card only for a new one.
+ */
+export interface DocShared extends DocSharingChanged {
+  readonly added: boolean;
+}
+
+/**
  * Whether `target`'s id can name a row at all: a user id with no NUL
  * character, a channel id that is a uuid. Any other names nothing and is
  * never sent to Postgres.
@@ -179,13 +188,13 @@ const unionOf = (first: ReadonlyArray<string>, second: ReadonlyArray<string>) =>
  * and answers the doc as its owner then sees it, with everyone who had it
  * before or has it after.
  */
-const changeSharing = <E>(
+const changeSharing = <A, E>(
   access: DocAccess,
   otherUserIds: ReadonlyArray<string>,
   change: (
     tx: Transaction,
     locked: Effect.Success<ReturnType<typeof lockOwnDoc>>,
-  ) => Effect.Effect<void, E | DatabaseError>,
+  ) => Effect.Effect<A, E | DatabaseError>,
 ) =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -193,14 +202,14 @@ const changeSharing = <E>(
       Effect.gen(function* () {
         const locked = yield* lockOwnDoc(tx, access, otherUserIds);
         const before = yield* readAudience(tx, access.workspaceId, access.docId);
-        yield* change(tx, locked);
+        const result = yield* change(tx, locked);
         const after = yield* readAudience(tx, access.workspaceId, access.docId);
         const doc = yield* readDetails(tx, access.workspaceId, access.userId, access.docId);
         const changed: DocSharingChanged = {
           doc: doc ?? (yield* docVanished),
           affectedUserIds: unionOf(before, after),
         };
-        return changed;
+        return { changed, result };
       }),
     );
   });
@@ -209,14 +218,16 @@ const changeSharing = <E>(
  * Gives `role` on the doc to one active member of the workspace the owner
  * may reach (`canShareDocWithPerson`), or to everyone in one named channel
  * the owner may see; changes the role of an entry already there. Its owner
- * only. Answers the doc as its owner now sees it, and everyone who had it
- * before or has it now.
+ * only. Answers the doc as its owner now sees it, everyone who had it
+ * before or has it now, and whether the entry is new ({@link DocShared}).
+ * Whether it is new is read under the doc row's lock, which every change
+ * of the access list takes.
  */
 export const shareDoc = (
   access: DocAccess,
   input: { readonly target: DocShareTarget; readonly role: DocAccessRole },
 ): Effect.Effect<
-  DocSharingChanged,
+  DocShared,
   DocShareTargetInvalid | DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError,
   Database
 > =>
@@ -225,7 +236,7 @@ export const shareDoc = (
     if (!namesARow(target)) {
       return yield* new DocShareTargetInvalid();
     }
-    return yield* changeSharing(
+    const { changed, result } = yield* changeSharing(
       access,
       target.kind === "user" ? [target.userId] : [],
       (tx, locked) =>
@@ -244,7 +255,18 @@ export const shareDoc = (
             return yield* new DocShareTargetInvalid();
           }
           const entry = entryOf(target);
-          return yield* tx
+          const [existing] = yield* tx
+            .select({ role: docAccess.role })
+            .from(docAccess)
+            .where(
+              and(
+                eq(docAccess.workspaceId, access.workspaceId),
+                eq(docAccess.docId, access.docId),
+                entry.matches,
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+          yield* tx
             .insert(docAccess)
             .values({
               workspaceId: access.workspaceId,
@@ -257,9 +279,12 @@ export const shareDoc = (
               targetWhere: sql`${entry.column} is not null`,
               set: { role, updatedAt: sql`now()` },
             })
-            .pipe(Effect.asVoid, Effect.mapError(toDatabaseError));
+            .pipe(Effect.mapError(toDatabaseError));
+          return existing === undefined;
         }),
     );
+    const shared: DocShared = { ...changed, added: result };
+    return shared;
   }).pipe(Effect.withSpan("shareDoc"));
 
 /**
@@ -292,4 +317,30 @@ export const unshareDoc = (
         ),
       )
       .pipe(Effect.asVoid, Effect.mapError(toDatabaseError));
-  }).pipe(Effect.withSpan("unshareDoc"));
+  }).pipe(
+    Effect.map(({ changed }) => changed),
+    Effect.withSpan("unshareDoc"),
+  );
+
+/**
+ * Removes every entry from the doc's access list in one write, so it is
+ * Private again, back in its owner's folder if it had one. A doc already
+ * Private changes nothing. Its owner only. Answers as {@link unshareDoc}:
+ * everyone who lost the doc is among `affectedUserIds`.
+ */
+export const makeDocPrivate = (
+  access: DocAccess,
+): Effect.Effect<
+  DocSharingChanged,
+  DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError,
+  Database
+> =>
+  changeSharing(access, [], (tx) =>
+    tx
+      .delete(docAccess)
+      .where(and(eq(docAccess.workspaceId, access.workspaceId), eq(docAccess.docId, access.docId)))
+      .pipe(Effect.asVoid, Effect.mapError(toDatabaseError)),
+  ).pipe(
+    Effect.map(({ changed }) => changed),
+    Effect.withSpan("makeDocPrivate"),
+  );

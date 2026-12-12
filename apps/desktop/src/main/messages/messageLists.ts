@@ -1143,6 +1143,7 @@ export const unreadPreviewIn = (
     target.sequence <= 0 ||
     target.deleted ||
     target.event !== null ||
+    target.docShared !== undefined ||
     target.copiedFromSlack === true ||
     (target.reply !== null && !target.reply.alsoInChannel)
   ) {
@@ -1159,7 +1160,11 @@ export const unreadPreviewIn = (
     ) {
       continue;
     }
-    if (message.event === null && (message.reply === null || message.reply.alsoInChannel)) {
+    if (
+      message.event === null &&
+      message.docShared === undefined &&
+      (message.reply === null || message.reply.alsoInChannel)
+    ) {
       unreadCount += 1;
     }
     if (message.mentionsReader) {

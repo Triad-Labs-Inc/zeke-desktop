@@ -7,6 +7,7 @@ import {
   slackNamesOf,
 } from "@zeke/shared/mentionClaims";
 import {
+  DocSharedCard,
   isDroppedMessage,
   LinkPreviews,
   Message,
@@ -20,7 +21,7 @@ import {
   ThreadSummary,
 } from "@zeke/shared";
 import { slackNotSentCode, slackNotSentOfCode } from "@zeke/shared/slackNotSent";
-import { DateTime, Schema } from "effect";
+import { DateTime, Option, Schema } from "effect";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { jsonColumn, numberOf, type Row, textOf, unusableOnFailure } from "./cacheSql.ts";
 import {
@@ -127,6 +128,34 @@ const deletedAtOf = (message: Message) =>
     ? null
     : DateTime.formatIso(message.deletedAt);
 const encodeEvent = Schema.encodeSync(Schema.Union([MessageEvent, SlackLinkedEvent]));
+
+/**
+ * A doc card (`docShared`) as the cache keeps it in a message's `event`
+ * column, so a card is never a written message to the retention check
+ * either (`heldPastRetentionSql`), as on the server.
+ */
+const CachedDocSharedEvent = Schema.TaggedStruct("DocShared", DocSharedCard.fields);
+const encodeCachedDocShared = Schema.encodeSync(CachedDocSharedEvent);
+const decodeCachedDocShared = Schema.decodeUnknownOption(CachedDocSharedEvent);
+
+/** A message's `event` column: its event, its doc card, or NULL for a written message. */
+const eventColumnOf = (message: Message) => {
+  if (message.event !== null) {
+    return JSON.stringify(encodeEvent(message.event));
+  }
+  return message.docShared === undefined
+    ? null
+    : JSON.stringify(encodeCachedDocShared({ _tag: "DocShared", ...message.docShared }));
+};
+
+/** The `event` column read back as the message's fields: a doc card is `docShared`. */
+const eventFields = (column: SQLOutputValue | undefined) => {
+  const held = jsonColumn(column);
+  return Option.match(decodeCachedDocShared(held), {
+    onNone: () => ({ event: held }),
+    onSome: ({ _tag, ...docShared }) => ({ event: null, docShared }),
+  });
+};
 const encodeMentions = Schema.encodeSync(MessageMentions);
 const decodeMentionsColumn = unusableOnFailure(
   Schema.decodeUnknownSync(Schema.NullOr(MessageMentions)),
@@ -560,7 +589,7 @@ const messageOfRow = (channelId: string, row: Row) => ({
         { _tag: "Person", userId: row["author_id"], name: row["author_name"], image: null },
   text: row["text"],
   createdAt: row["created_at"],
-  event: jsonColumn(row["event"]),
+  ...eventFields(row["event"]),
   thread: row["parent_message_id"] === null ? summaryOf(row) : null,
   reply:
     row["parent_message_id"] === null
@@ -756,7 +785,7 @@ export const makeMessageRows = (database: DatabaseSync, noteTextOverwritten: () 
       message.author?.userId ?? null,
       message.text,
       DateTime.formatIso(message.createdAt),
-      message.event === null ? null : JSON.stringify(encodeEvent(message.event)),
+      eventColumnOf(message),
       reply?.parentMessageId ?? null,
       reply?.parentSequence ?? null,
       // A plain reply keeps no excerpt (see the top of this file).

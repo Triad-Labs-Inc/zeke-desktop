@@ -6,8 +6,8 @@ import { markReadRequestOf } from "../lib/inboxItems.ts";
 import { type InboxController, inboxOf } from "../lib/useInbox.ts";
 import type { SlackController } from "../lib/useSlack.ts";
 import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
-import type { ChannelsController } from "../lib/useChannels.ts";
-import type { MembersPageController } from "../lib/useMembers.ts";
+import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
+import { type MembersPageController, membersOf } from "../lib/useMembers.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
@@ -16,6 +16,7 @@ import { useReportShownPage } from "../lib/useUnread.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { ChannelBrowsePage } from "./channel-browse.tsx";
 import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
+import { OpenDocContext } from "./doc-message-card.tsx";
 import { DocPage, DocsHome } from "./doc-page.tsx";
 import type { DocsController } from "../lib/useDocs.ts";
 import { InvitePage } from "./invite-hub.tsx";
@@ -127,22 +128,28 @@ export function MainArea({
       window.zeke
         .revealThreadParent(accountId, workspaceId, channelId, messageId)
         .catch((error: unknown) => console.error("Could not show the message", error));
+    const openDoc = (docId: string) => {
+      docs.open(docId);
+      pages.go("docs");
+    };
     const channelPage = (view: ChannelPageView) => (
-      <ChannelPage
-        entry={selected}
-        channels={channels}
-        members={members}
-        messages={messages}
-        live={live}
-        unread={unread}
-        pages={pages}
-        slack={slack}
-        onOpenSlackSettings={openSlackSettings}
-        onOpenNotificationSettings={openNotificationSettings}
-        notices={notices}
-        view={view}
-        canFind={view.kind === "channel" && !coveredBySettings}
-      />
+      <OpenDocContext value={openDoc}>
+        <ChannelPage
+          entry={selected}
+          channels={channels}
+          members={members}
+          messages={messages}
+          live={live}
+          unread={unread}
+          pages={pages}
+          slack={slack}
+          onOpenSlackSettings={openSlackSettings}
+          onOpenNotificationSettings={openNotificationSettings}
+          notices={notices}
+          view={view}
+          canFind={view.kind === "channel" && !coveredBySettings}
+        />
+      </OpenDocContext>
     );
     switch (pages.page) {
       case "search":
@@ -216,6 +223,10 @@ export function MainArea({
             docs={docs}
             docId={docs.openDocId}
             notices={notices}
+            shareSources={{
+              people: membersOf(members, selected)?.members ?? [],
+              channels: channelsOf(channels, selected)?.channels ?? [],
+            }}
           />
         );
       case "browse-channels":

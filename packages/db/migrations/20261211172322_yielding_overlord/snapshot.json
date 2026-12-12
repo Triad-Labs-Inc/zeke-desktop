@@ -1,0 +1,40 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "aba6f9d3-80a8-44aa-996f-32a728d41828",
+  "prevIds": [
+    "8eb72f41-10df-4ece-98d9-b961f9161381"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "messages"
+      ],
+      "writes": [
+        "s|ck|public.messages.messages_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.messages",
+        "n|sch|public",
+        "n|col|public.messages.kind",
+        "n|col|public.messages.text",
+        "e|col|public.messages.kind",
+        "e|col|public.messages.text"
+      ],
+      "sqlHash": "54ce533ce140066b"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"messages\",\"messages_kind_check\"]",
+      "set": {
+        "value": "\"kind\" in ('text', 'people-added', 'slack-linked', 'doc-shared')"
+      }
+    }
+  ]
+}

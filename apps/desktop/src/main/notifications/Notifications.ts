@@ -179,7 +179,8 @@ const placesKey = (accountId: string, workspaceId: string) =>
 
 const readFactsOf = (message: Message) => ({
   authorUserId: message.author?.userId ?? null,
-  isHistoryLine: message.event !== null,
+  // A doc card has no event, but like a history line it never notifies.
+  isHistoryLine: message.event !== null || message.docShared !== undefined,
   mentionsReader: message.mentionsReader,
   mentionChange: message.mentionChange ?? null,
 });

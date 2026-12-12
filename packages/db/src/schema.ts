@@ -47,6 +47,7 @@ import { slackNotSentReasons } from "@zeke/shared/slackNotSent";
 import { slackHistoryFailures, slackHistoryWaitings } from "@zeke/shared/slackHistoryFailures";
 import { maxRecentRepliers } from "@zeke/shared/threadSummaries";
 import {
+  type DocAccessRole,
   docAccessRoles,
   docBlockKinds,
   docChangeKinds,
@@ -1017,9 +1018,12 @@ export const conversationSlackPeople = pgTable(
  * line the server writes when people are added to a conversation
  * (`people-added`), or the line of a Slack link to an existing channel
  * (`slack-linked`, the band's top row: `reserveSlackHistory` in
- * `historyBand.ts`). The `messages` CHECK constraint allows exactly these.
+ * `historyBand.ts`), or the card of a doc its author shared with the
+ * channel or the other person of a one-to-one (`doc-shared`, written only
+ * by `postDocCard` in `docCards.ts`). The `messages` CHECK constraint
+ * allows exactly these.
  */
-export const messageKinds = ["text", "people-added", "slack-linked"] as const;
+export const messageKinds = ["text", "people-added", "slack-linked", "doc-shared"] as const;
 
 export type MessageKind = (typeof messageKinds)[number];
 
@@ -1042,6 +1046,17 @@ export interface SlackLinkedEvent {
 export interface PeopleAddedEvent {
   readonly addedUserIds: ReadonlyArray<string>;
   readonly sharedHistory: boolean;
+}
+
+/**
+ * What a doc card holds in `messages.event`: the doc, its title and the
+ * role the share gave when it was posted. Opening it still goes through
+ * the doc check, so a card never grants anything.
+ */
+export interface DocSharedEvent {
+  readonly docId: string;
+  readonly title: string;
+  readonly role: DocAccessRole;
 }
 
 /**
@@ -1233,7 +1248,10 @@ const followableThreadCondition = (
  * so every page by sequence (the desktop 0.1.6, a rolled-back Worker)
  * reads it as the hidden row it was before; only the pages by position
  * show it ({@link isShownInPositionsRow}). It has no author, no text and
- * never changes, so no edit, delete, reaction or reply reaches it.
+ * never changes, so no edit, delete, reaction or reply reaches it. A
+ * `doc-shared` row is a doc card ({@link DocSharedEvent}), written like a
+ * history line, with the sharer as author; like it, it never changes,
+ * never counts as unread and never goes to Slack.
  *
  * A reply in a thread is a row with `parent_message_id` set: a written
  * message of the same channel that is not itself a reply (one level only,
@@ -1328,7 +1346,7 @@ export const messages = pgTable(
     text: text("text").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     kind: text("kind", { enum: messageKinds }).default("text").notNull(),
-    event: jsonb("event").$type<PeopleAddedEvent | SlackLinkedEvent>(),
+    event: jsonb("event").$type<PeopleAddedEvent | SlackLinkedEvent | DocSharedEvent>(),
     parentMessageId: uuid("parent_message_id"),
     alsoInChannel: boolean("also_in_channel").default(false).notNull(),
     replyCount: integer("reply_count").default(0).notNull(),
@@ -1500,7 +1518,12 @@ export const messages = pgTable(
     // The list of `messageKinds` above. `slack-linked`, the line of a link
     // to an existing channel, was allowed (deploy A) before any Worker wrote
     // it, so a rollback from that Worker keeps working over this schema.
-    check("messages_kind_check", sql`${table.kind} in ('text', 'people-added', 'slack-linked')`),
+    // `doc-shared` ships with the Docs stack, not yet deployed from `main`,
+    // so no pre-Docs Worker ever reads a `doc-shared` row in production.
+    check(
+      "messages_kind_check",
+      sql`${table.kind} in ('text', 'people-added', 'slack-linked', 'doc-shared')`,
+    ),
     check("messages_event_check", sql`(${table.kind} = 'text') = (${table.event} is null)`),
     check(
       "messages_also_in_channel_check",

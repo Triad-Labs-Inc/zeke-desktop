@@ -246,6 +246,21 @@ describe("the NEW line", () => {
     expect(rows.map((row) => row.startsNew)).toEqual([false, false, false, true]);
   });
 
+  it("never goes on a doc card, so it stays above the first unread written message", () => {
+    const first = message("2026-11-25T17:00:00.000Z", grace);
+    const card: MessageViewEncoded = {
+      ...message("2026-11-25T17:01:00.000Z", grace),
+      text: "Shared a doc: Board update",
+      docShared: { docId: "d-board", title: "Board update", role: "edit" },
+    };
+    const unread = message("2026-11-25T17:02:00.000Z", grace);
+    const rows = layoutMessages([first, card, unread], {
+      now,
+      newAfterSequence: first.sequence,
+    });
+    expect(rows.map((row) => row.startsNew)).toEqual([false, false, true]);
+  });
+
   it("starts a group even inside one, and is drawn nowhere without a position", () => {
     const first = message("2026-11-25T17:00:00.000Z", grace);
     const second = message("2026-11-25T17:01:00.000Z", grace);

@@ -407,7 +407,12 @@ const listRows = async () => {
     .getAllByRole("listitem")
     .map((row) => {
       const line = within(row).queryByRole("separator", { name: "New messages" });
-      const text = within(row).getByText(/^Message \d+$/).textContent ?? "";
+      const text =
+        within(row).queryByText(/^Message \d+$/)?.textContent ??
+        within(row)
+          .queryByRole("button", { name: /^Open / })
+          ?.getAttribute("aria-label") ??
+        "";
       return line === null ? text : `NEW ${text}`;
     });
 };
@@ -442,6 +447,26 @@ describe("The NEW line", () => {
     const fourth = within(list).getAllByRole("listitem")[3];
     if (fourth === undefined) throw new Error("No fourth row");
     expect(within(fourth).getByText("Grace Hopper")).toBeTruthy();
+  });
+
+  it("stays above the first unread written message when a doc card comes before it", async () => {
+    stubZeke({
+      view: oneAccount,
+      workspaces,
+      channels: channelsView,
+      messages: messagesView([
+        message(1, grace, 0),
+        {
+          ...message(2, grace, 1),
+          text: "Shared a doc: Board update",
+          docShared: { docId: "d-board", title: "Board update", role: "edit" },
+        },
+        message(3, grace, 2),
+      ]),
+      unread: unreadView([], false, lineInGeneral(1)),
+    });
+    render(<App />);
+    expect(await listRows()).toEqual(["Message 1", "Open Board update", "NEW Message 3"]);
   });
 
   it("is not drawn for another channel's line, or with none", async () => {

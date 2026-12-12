@@ -1,0 +1,1 @@
+ALTER TABLE "messages" DROP CONSTRAINT "messages_kind_check", ADD CONSTRAINT "messages_kind_check" CHECK ("kind" in ('text', 'people-added', 'slack-linked', 'doc-shared'));

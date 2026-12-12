@@ -53,6 +53,7 @@ import {
   MessageBarStandIn,
   MessageMoreMenu,
 } from "./message-actions.tsx";
+import { DocCardRow } from "./doc-message-card.tsx";
 import type { ListDeleting } from "./message-delete.tsx";
 import { type ListMarking, noMarking, offersMarkUnread } from "./message-marking.tsx";
 import {
@@ -303,6 +304,23 @@ export function MessageRows({
     // not synced, is changed in Slack.
     const deleteRefusal =
       !canDelete && fromSlack && (message.isOwn || deleting.moderates) ? slackMessageRefusal : null;
+    if (message.docShared !== undefined) {
+      return (
+        <DocCardRow
+          key={message.id}
+          messageId={message.id}
+          docId={message.docShared.docId}
+          title={message.docShared.title}
+          role={message.docShared.role}
+          authorId={message.author?.userId ?? null}
+          authorName={message.author?.name ?? null}
+          sentAt={message.sentAt}
+          when={when}
+          startsGroup={startsGroup}
+          dayHeading={dayLabel === null ? null : <DayHeading label={dayLabel} />}
+        />
+      );
+    }
     return message.event === null ? (
       <MessageRow
         key={message.id}

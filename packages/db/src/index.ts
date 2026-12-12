@@ -171,7 +171,16 @@ export {
   listDocChanges,
   projectDocBlocks,
 } from "./docProjection.ts";
-export { type DocShareTarget, type DocSharingChanged, shareDoc, unshareDoc } from "./docSharing.ts";
+export {
+  type DocShared,
+  type DocShareTarget,
+  type DocSharingChanged,
+  makeDocPrivate,
+  shareDoc,
+  unshareDoc,
+} from "./docSharing.ts";
+export { postDocCard } from "./docCards.ts";
+export type { DocSharedEvent } from "./schema.ts";
 export {
   type DocRoleNow,
   type DocRoleOnDoc,

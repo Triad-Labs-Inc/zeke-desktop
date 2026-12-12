@@ -36,6 +36,8 @@ export const DocsIpcChannel = {
   getDocDetails: "docs:details",
   shareDoc: "docs:share",
   unshareDoc: "docs:unshare",
+  makeDocPrivate: "docs:make-private",
+  searchDocShareSlackPeople: "docs:share-slack-people",
   openDoc: "docs:open",
   closeDoc: "docs:close",
   saveUnsentDocCopy: "docs:save-unsent-copy",
@@ -64,6 +66,8 @@ export const docsChannels = [
   DocsIpcChannel.getDocDetails,
   DocsIpcChannel.shareDoc,
   DocsIpcChannel.unshareDoc,
+  DocsIpcChannel.makeDocPrivate,
+  DocsIpcChannel.searchDocShareSlackPeople,
   DocsIpcChannel.openDoc,
   DocsIpcChannel.closeDoc,
   DocsIpcChannel.saveUnsentDocCopy,
@@ -75,6 +79,12 @@ export type DocsChannel = (typeof docsChannels)[number];
 export type DocEncoded = typeof Doc.Encoded;
 export type DocFolderEncoded = typeof DocFolder.Encoded;
 export type DocDetailsEncoded = typeof DocDetails.Encoded;
+
+/** Someone only on Slack, as the share picker shows them: never pickable. */
+export interface DocShareSlackPerson {
+  readonly id: string;
+  readonly name: string;
+}
 
 /** What an action answers: its value, or one calm sentence saying why not. Never a thrown error. */
 export type DocsAnswer<A> =
@@ -225,6 +235,21 @@ export interface DocsZekeApi {
     docId: string,
     target: DocShareTarget,
   ): Promise<DocsAnswer<DocDetailsEncoded>>;
+  /** Removes every entry from the doc's access list; it is Private again. */
+  makeDocPrivate(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+  ): Promise<DocsAnswer<DocDetailsEncoded>>;
+  /**
+   * People only on Slack whose name holds `query`, for the share picker to
+   * show greyed out. Empty for a guest, and when Slack is not connected.
+   */
+  searchDocShareSlackPeople(
+    accountId: string,
+    workspaceId: string,
+    query: string,
+  ): Promise<ReadonlyArray<DocShareSlackPerson>>;
   /**
    * Opens a doc: answers at once with this computer's copy, then keeps it
    * live (`onDocSessionEvent`). Opening another doc closes this one.

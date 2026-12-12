@@ -59,6 +59,7 @@ import {
   channelMembers,
   channels,
   conversationPeople,
+  type DocSharedEvent,
   isChangedRow,
   isMainListRow,
   isShownInPositionsRow,
@@ -469,6 +470,8 @@ export interface MessageToInsert {
    * Slack's unfurls for a message from Slack; `null` for none.
    */
   readonly linkPreviews: ReadonlyArray<StoredLinkPreview> | null;
+  /** For a doc card (`docCards.ts`): the row is `doc-shared`, not `text`. */
+  readonly docShared?: DocSharedEvent;
 }
 
 /**
@@ -497,7 +500,9 @@ export const insertMessage = (tx: Transaction, scope: ChannelScope, input: Messa
         authorUserId: input.authorUserId,
         clientMessageId: input.clientMessageId,
         text: input.text,
-        kind: "text",
+        ...(input.docShared === undefined
+          ? { kind: "text" as const }
+          : { kind: "doc-shared" as const, event: input.docShared }),
         parentMessageId: input.parentMessageId,
         alsoInChannel: input.alsoInChannel,
         mentions: input.mentions,

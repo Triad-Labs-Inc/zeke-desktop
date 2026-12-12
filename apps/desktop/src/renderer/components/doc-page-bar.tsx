@@ -9,20 +9,24 @@ import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
 import { DocPresence } from "./doc-presence.tsx";
 import { DocMenuItems, hasDocActions, RowMenu } from "./docs-sidebar-rows.tsx";
+import { audienceSummary, type DocShareSources } from "../lib/docShare.ts";
+import { DocShareButton, useDocDetails } from "./doc-share-menu.tsx";
 
 /**
  * The bar over an open doc, 44 high, from the board "A4 · Opened by
  * someone who can only view": where the doc is (Private or Shared, then
  * its title), and at the right who else is here (`DocPresence`, the one
  * part that truncates), a quiet sync word only while it matters,
- * "You can view" (or "You can comment") for who may not edit, and the
- * doc's ⋯ (Rename, Move to folder, Delete, as the person may).
+ * "You can view" (or "You can comment") for who may not edit, for its
+ * owner who has it and Share (`doc-share-menu.tsx`), and the doc's ⋯
+ * (Rename, Move to folder, Delete, as the person may).
  */
 export function DocPageBar({
   entry,
   doc,
   docs,
   store,
+  shareSources,
   onRename,
 }: {
   entry: AccountWorkspace;
@@ -30,6 +34,8 @@ export function DocPageBar({
   doc: DocEncoded | undefined;
   docs: DocsController;
   store: DocSessionStore;
+  /** The people and channels the share menu offers. */
+  shareSources: DocShareSources;
   /** Rename: puts the caret in the title. */
   onRename: () => void;
 }) {
@@ -43,6 +49,15 @@ export function DocPageBar({
     (snapshot) => capabilitiesOf(snapshot.state).titleEditable,
   );
   const roleChip = useDocSessionValue(store, (snapshot) => capabilitiesOf(snapshot.state).roleChip);
+  const isOwner = doc?.isOwner === true;
+  // Read again when the list hears the doc changed.
+  const [details, setDetails, readDetailsAgain] = useDocDetails(
+    entry,
+    doc?.id ?? "",
+    isOwner && doc !== undefined
+      ? `${doc.updatedAt} ${String(doc.isShared)} ${doc.sharedChannelIds.join(" ")}`
+      : null,
+  );
   return (
     <header className="flex h-11 shrink-0 items-center justify-between gap-4 px-4">
       <nav aria-label="Where this doc is" className="flex min-w-0 items-center gap-1.5">
@@ -67,6 +82,23 @@ export function DocPageBar({
         <DocPresence store={store} userId={entry.accountId} />
         <SyncWord store={store} />
         <RoleChip chip={roleChip} />
+        {isOwner && doc !== undefined ? (
+          <>
+            {details === null ? null : (
+              <p className="min-w-0 truncate text-[13px]/5 text-muted-foreground">
+                {audienceSummary(details.entries)}
+              </p>
+            )}
+            <DocShareButton
+              entry={entry}
+              title={doc.title}
+              details={details}
+              onDetails={setDetails}
+              onOpen={readDetailsAgain}
+              sources={shareSources}
+            />
+          </>
+        ) : null}
         {doc !== undefined && hasDocActions(doc, role, titleEditable) ? (
           <RowMenu label="Doc options" className="size-7 text-muted-foreground [&_svg]:size-4">
             {(then) => (

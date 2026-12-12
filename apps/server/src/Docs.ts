@@ -11,6 +11,8 @@ import {
   type DocRoleNow,
   type DocRoleOnDoc,
   type DocRolesRead,
+  type DocShared,
+  type DocSharedEvent,
   type DocShareTarget,
   type DocSharingChanged,
   type DocSummary,
@@ -21,12 +23,15 @@ import {
   listDocIdsForWorkspaceMember,
   listDocIdsSharedWithChannel,
   listDocs,
+  makeDocPrivate,
   moveDocToFolder,
+  postDocCard,
   readDocRolesForUsers,
   readDocRolesOfUser,
   type RenamedDoc,
   renameDoc,
   renameDocFolder,
+  type SentMessage,
   shareDoc,
   unshareDoc,
   type WorkspaceMember,
@@ -42,7 +47,7 @@ import {
   type WorkspacesUnavailable,
 } from "@zeke/shared";
 import { docFolderNameMaxLength, docTitleMaxLength } from "@zeke/shared/docRules";
-import { Context, Effect } from "effect";
+import { Context, Data, Effect } from "effect";
 import {
   databaseFailures,
   memberFailures,
@@ -92,6 +97,15 @@ const roleNotAllowed = { DocRoleNotAllowed: () => Effect.fail(docActionNotAllowe
 const folderNotFound = () => Effect.fail(docFolderNotFound);
 
 type Unavailable = WorkspaceNotFound | WorkspacesUnavailable;
+
+/**
+ * A doc card the channel refused (`postDocCard`): its author is not in it,
+ * it is archived, or a one-to-one's other person left. Never answered to
+ * anyone: the share route logs it and goes on.
+ */
+class CardNotPosted extends Data.TaggedError("CardNotPosted") {}
+
+const cardNotPosted = () => Effect.fail(new CardNotPosted());
 
 /**
  * The most docs one write tells the doc rooms about for one person: their
@@ -165,14 +179,32 @@ export class Docs extends Context.Service<
       rawDocId: string,
     ) => Effect.Effect<DeletedDoc, WorkspaceActionNotAllowed | DocNotFound | Unavailable>;
 
-    /** Adds an entry to the doc's access list, or changes its role; its owner only. */
+    /**
+     * Adds an entry to the doc's access list, or changes its role; its
+     * owner only. `added` says whether the entry is new.
+     */
     readonly share: (
       access: DocAccess,
       input: { readonly target: DocShareTarget; readonly role: DocRole },
     ) => Effect.Effect<
-      DocSharingChanged,
+      DocShared,
       InvalidWorkspaceRequest | DocActionNotAllowed | DocNotFound | Unavailable
     >;
+
+    /** Removes every entry from the doc's access list, so it is Private; its owner only. */
+    readonly makePrivate: (
+      access: DocAccess,
+    ) => Effect.Effect<DocSharingChanged, DocActionNotAllowed | DocNotFound | Unavailable>;
+
+    /**
+     * Posts the card of a doc just shared in the channel `access` names
+     * (`postDocCard`). Fails with {@link CardNotPosted} for every refusal, which the
+     * share route only logs: the share itself already committed.
+     */
+    readonly postCard: (
+      access: ChannelAccess,
+      event: DocSharedEvent,
+    ) => Effect.Effect<SentMessage, CardNotPosted | WorkspacesUnavailable>;
 
     /** Removes an entry from the doc's access list; its owner only. */
     readonly unshare: (
@@ -245,6 +277,8 @@ export class Docs extends Context.Service<
     move: () => Effect.fail(workspacesUnavailable),
     delete: () => Effect.fail(workspacesUnavailable),
     share: () => Effect.fail(workspacesUnavailable),
+    makePrivate: () => Effect.fail(workspacesUnavailable),
+    postCard: () => Effect.fail(workspacesUnavailable),
     unshare: () => Effect.fail(workspacesUnavailable),
     createFolder: () => Effect.fail(workspacesUnavailable),
     renameFolder: () => Effect.fail(workspacesUnavailable),
@@ -315,6 +349,23 @@ export class Docs extends Context.Service<
             ...noDocAccess,
             ...roleNotAllowed,
             DocShareTargetInvalid: () => Effect.fail(invalidShareTarget),
+          }),
+        ),
+
+      makePrivate: (access) =>
+        run(makeDocPrivate(access)).pipe(
+          Effect.catchTags({ ...memberFailures, ...noDocAccess, ...roleNotAllowed }),
+        ),
+
+      postCard: (access, event) =>
+        run(postDocCard(access, event)).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            NotAWorkspaceMember: cardNotPosted,
+            NoChannelAccess: cardNotPosted,
+            ChannelArchived: cardNotPosted,
+            WorkspaceRoleNotAllowed: cardNotPosted,
+            ConversationPersonGone: cardNotPosted,
           }),
         ),
 

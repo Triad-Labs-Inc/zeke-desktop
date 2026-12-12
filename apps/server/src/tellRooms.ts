@@ -135,6 +135,29 @@ export const tellMessageSent = (access: ChannelAccess, sent: SentMessage) =>
   });
 
 /**
+ * A doc card was posted ({@link tellMessageSent} for a card): the channel
+ * advanced, but a card, like a history line, never counts as unread and
+ * never notifies, so the notice says nothing of it (`sent: null`), as
+ * {@link tellConversationPeopleAdded} does for its history lines. A card
+ * that opened a one-to-one is its first entry, which hands the room its
+ * people's notes.
+ */
+export const tellDocCardPosted = (access: ChannelAccess, posted: SentMessage) =>
+  Effect.gen(function* () {
+    const latest = { sequence: posted.latestSequence, position: posted.latestPosition };
+    yield* (yield* Rooms).tell(access.workspaceId, {
+      kind: "ChannelMessage",
+      channelId: access.channelId,
+      ...latest,
+      isPublic: access.visibility === "public",
+      sent: null,
+    });
+    if (posted.conversationPeopleIds !== null && posted.message.sequence === 1) {
+      yield* tellFirstEntry(access, latest, null, posted.conversationPeopleIds);
+    }
+  });
+
+/**
  * Where a message was written, which is all a notice about it needs: a
  * `ChannelAccess` is one, and so is the place of a message from Slack
  * (`SlackWritePlace`), which no member wrote.
