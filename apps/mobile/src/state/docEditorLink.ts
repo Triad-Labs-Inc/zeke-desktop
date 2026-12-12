@@ -27,9 +27,15 @@ import {
   withCursor,
 } from "../lib/docPresenceModel.ts";
 import {
+  type DocGone,
+  type DocNotice,
   type DocStatusPill,
   docEditorConfig,
+  docGoneOf,
+  docHistoryAllowed,
   docMetaOf,
+  docNoticeOf,
+  docPlaceOf,
   docRoleOf,
   docStatusPill,
   renamedTitle,
@@ -37,8 +43,9 @@ import {
 import { docShareEntryOf } from "../lib/docShareModel.ts";
 import type { Doc, DocDetails } from "../lib/wire.ts";
 import { createDocCommentsController, type DocCommentServices } from "./docCommentsController.ts";
+import { createDocHistoryController, type DocHistoryServices } from "./docHistoryController.ts";
 import type { DocServices, OpenDocOptions } from "./docServices.ts";
-import type { DocSync } from "./docSyncController.ts";
+import { type DocSync, phoneDocNotices } from "./docSyncController.ts";
 
 /**
  * The doc screen's link between the doc's sync and the editor's WebView
@@ -60,6 +67,15 @@ import type { DocSync } from "./docSyncController.ts";
  * tells them what the person may do and whether the doc is online, and
  * gives the page the open comments to draw; a tap on one comes back as
  * `commentSelected`. A viewer (M10) gets none of it.
+ *
+ * Version history (`docHistoryController.ts`, Paper M17, M18): the link
+ * says when an editor may open it: online, in a doc that has not ended.
+ *
+ * When the person's access ends or the doc is deleted (Paper M21), `gone`
+ * says so at once and the screen shows an empty page with the modal,
+ * never the doc: with edits made here that never reached it, "Save as a
+ * new private doc" (`saveCopy`) or Close (`closeGone`, which discards
+ * them). Where the screen should go next comes as `leave`, once.
  */
 
 export const docProblemCopy = {
@@ -70,11 +86,11 @@ export const docProblemCopy = {
 /** What the link uses of an open doc. */
 export type LinkedDocSync = Pick<
   DocSync,
-  "applyLocalUpdate" | "currentCopy" | "sendCursor" | "close"
+  "applyLocalUpdate" | "currentCopy" | "sendCursor" | "close" | "saveUnsentCopy" | "discardUnsent"
 >;
 
 /** What the link uses of the session's doc services. */
-export interface DocEditorLinkDocs extends DocCommentServices {
+export interface DocEditorLinkDocs extends DocCommentServices, DocHistoryServices {
   readonly openDoc: (request: OpenDocOptions) => Promise<LinkedDocSync | null>;
   readonly listedDoc: DocServices["listedDoc"];
   readonly viewerId: DocServices["viewerId"];
@@ -95,12 +111,36 @@ export interface DocEditorLinkOptions {
   readonly now: number;
 }
 
+/** Where the screen goes next, once (`takeLeave`). */
+export type DocLeave =
+  /** Close on a gone doc: back to where the person came from. */
+  | { readonly kind: "back" }
+  /** A copy was saved as a new Private doc: it opens, in place of a gone doc (`replace`). */
+  | { readonly kind: "doc"; readonly docId: string; readonly replace: boolean };
+
+/** The gone doc's modal, or the rescue banner's action, while one of its buttons runs. */
+export interface DocRescueView {
+  readonly busy: "save" | "close" | null;
+  /** Why the last save failed, said calmly; the modal stays to try again or Close. */
+  readonly problem: string | null;
+}
+
 /** What the screen shows around the page. */
 export interface DocEditorLinkView {
   readonly config: EditorConfig;
   readonly pill: DocStatusPill;
-  /** A problem to show over the doc, or `null`. */
-  readonly notice: string | null;
+  /** What the top of the doc says (Paper M22), or `null`. */
+  readonly notice: DocNotice | null;
+  /**
+   * The doc is gone for the person (Paper M21): the screen shows no part
+   * of it, only an empty page, Back, and the modal. `null` while it is not.
+   */
+  readonly gone: DocGone | null;
+  readonly rescue: DocRescueView;
+  /** Whether the doc's `···` offers Version history: an editor, online, the doc not ended. */
+  readonly history: boolean;
+  /** Where the doc lives ("# launch", "Private"), as its meta line starts; empty until known. */
+  readonly place: string;
   /** Whether the keyboard is up for the title or the body: the screen shows "Done". */
   readonly editing: boolean;
   /** Whether the body (not the title) has the keyboard's focus. */
@@ -137,6 +177,8 @@ export interface DocEditorLinkView {
 }
 
 const noPeople: ReadonlyArray<DocPresencePerson> = [];
+
+const idleRescue: DocRescueView = { busy: null, problem: null };
 
 const sameConfig = (left: EditorConfig, right: EditorConfig) =>
   left.mode === right.mode &&
@@ -204,6 +246,10 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
    * phone): sent once, right after that copy and the comments to draw.
    */
   let pendingScroll: string | null = null;
+  let rescue: DocRescueView = idleRescue;
+  let leave: DocLeave | null = null;
+  /** Set once the screen left: answers that come later change nothing. */
+  let left = false;
 
   const comments = createDocCommentsController({
     docId,
@@ -220,6 +266,8 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       }
     },
   });
+
+  const history = createDocHistoryController({ docId, services: docs });
 
   /** Sends a button of the formatting bar to the page, while the person may edit. */
   const command = (next: FormatCommand) => {
@@ -272,13 +320,25 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   const viewNow = (): DocEditorLinkView => {
     const config = configNow();
     const commentEnabled = config.mode !== "view" && config.showComments;
+    const ended = docGoneOf(state);
+    // While a save runs its rescue leaves the doc's state: the modal keeps its buttons until it answers.
+    const gone =
+      ended === null || ended.canRescue || rescue.busy !== "save"
+        ? ended
+        : { ...ended, canRescue: true };
+    // The page is gone with the doc: nothing it last said (the keyboard) lingers.
+    const typing = gone === null && editing;
     return {
       config,
       pill: docStatusPill(state, docRoleOf(state, doc)),
-      notice: problem ?? state?.problem ?? null,
-      editing,
-      bodyFocused,
-      keyboardBar: config.mode === "edit" && editing && bodyFocused,
+      notice: docNoticeOf(state, problem),
+      gone,
+      rescue,
+      history: docHistoryAllowed(state, doc),
+      place: doc === undefined ? "" : docPlaceOf(doc),
+      editing: typing,
+      bodyFocused: typing && bodyFocused,
+      keyboardBar: config.mode === "edit" && typing && bodyFocused,
       toolbar,
       commentEnabled,
       pendingComment: commentEnabled ? pendingComment : null,
@@ -323,6 +383,8 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       viewsOnly: state?.role === "view" && state.status === "live",
       offline: state?.status === "offline",
     });
+    // The history closes, for good, once the person may no longer see it.
+    history.setAllowed(view.history);
     for (const listener of listeners) {
       listener();
     }
@@ -429,11 +491,66 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     });
   };
 
+  /**
+   * Saves the edits made here that never reached the doc as a new Private
+   * doc, from the gone doc's modal (Paper M21) or the read-only notice.
+   * Once at a time; a failure stays on screen to try again.
+   */
+  const saveCopy = async () => {
+    const open = sync;
+    const gone = docGoneOf(state);
+    const offered = gone?.canRescue === true || view.notice?.rescue === true;
+    if (open === null || left || rescue.busy !== null || !offered) return;
+    rescue = { busy: "save", problem: null };
+    changed();
+    const answer = await open
+      .saveUnsentCopy(doc?.title ?? "")
+      .catch(() => ({ status: "error" as const, message: phoneDocNotices.copyFailed }));
+    if (left || sync !== open) return;
+    if (answer.status === "done") {
+      // The copy opens: in place of a gone doc, or over one the person can still read.
+      leave = { kind: "doc", docId: answer.value.id, replace: gone !== null };
+      rescue = idleRescue;
+    } else {
+      rescue = { busy: null, problem: answer.message };
+    }
+    changed();
+  };
+
+  /** Close on the gone doc's modal (Paper M21): its unsent edits are discarded, then back. */
+  const closeGone = async () => {
+    if (left || rescue.busy !== null || docGoneOf(state) === null) return;
+    const open = sync;
+    rescue = { busy: "close", problem: null };
+    changed();
+    if (open !== null && state?.hasUnsentRescue === true) {
+      await open.discardUnsent().catch(() => undefined);
+    }
+    if (left) return;
+    // Stays busy: the screen is going, and a second tap does nothing.
+    leave = { kind: "back" };
+    changed();
+  };
+
   return {
     view: (): DocEditorLinkView => view,
 
     /** The doc's comments: what the header's button, the sheets and the page's highlights show. */
     comments,
+
+    /** The doc's Version history (Paper M17, M18): the sheet and the preview. */
+    history,
+
+    saveCopy,
+
+    closeGone,
+
+    /** Where the screen goes next, once; `null` while it stays. */
+    takeLeave: (): DocLeave | null => {
+      const next = leave;
+      leave = null;
+      return next;
+    },
 
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -457,6 +574,8 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
      * which closes the doc (writing its copies).
      */
     start: () => {
+      left = false;
+      history.start();
       const leaving = new AbortController();
       void docs.listedDoc(docId).then((listed) => {
         if (!leaving.signal.aborted && doc === undefined && listed !== undefined) {
@@ -524,9 +643,11 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
         );
 
       return () => {
+        left = true;
         leaving.abort();
         stopDocsChanged();
         stopComments();
+        history.stop();
         sync = null;
         snapshotSent = false;
         pendingScroll = null;

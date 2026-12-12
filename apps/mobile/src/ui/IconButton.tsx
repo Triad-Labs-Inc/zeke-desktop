@@ -7,6 +7,7 @@ export function IconButton({
   accessibilityLabel,
   accessibilityHint,
   selected,
+  disabled,
   onPress,
   style,
   children,
@@ -15,6 +16,7 @@ export function IconButton({
   readonly accessibilityHint?: string;
   /** For a toggle, such as a channel's star. */
   readonly selected?: boolean;
+  readonly disabled?: boolean;
   readonly onPress: () => void;
   readonly style?: StyleProp<ViewStyle>;
   /** The icon. */
@@ -26,7 +28,15 @@ export function IconButton({
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       {...(accessibilityHint === undefined ? {} : { accessibilityHint })}
-      {...(selected === undefined ? {} : { accessibilityState: { selected } })}
+      {...(selected === undefined && disabled === undefined
+        ? {}
+        : {
+            accessibilityState: {
+              ...(selected === undefined ? {} : { selected }),
+              ...(disabled === undefined ? {} : { disabled }),
+            },
+          })}
+      {...(disabled === undefined ? {} : { disabled })}
       onPress={onPress}
       hitSlop={4}
       style={({ pressed }) => [

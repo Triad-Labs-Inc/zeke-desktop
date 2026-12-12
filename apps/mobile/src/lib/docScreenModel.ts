@@ -1,4 +1,4 @@
-import type { DocSessionState } from "@zeke/doc-sync";
+import { type DocSessionState, docSyncNotices } from "@zeke/doc-sync";
 import { normalizeDocTitle } from "@zeke/shared/docRules";
 import type { EditorConfig, EditorMode, EditorTheme } from "./docEditorBridge.ts";
 import { relativeTimeLabel } from "./sidebarModel.ts";
@@ -44,15 +44,17 @@ export const docEditorConfig = (input: {
   readonly theme: EditorTheme;
 }): EditorConfig => {
   const role = docRoleOf(input.state, input.doc);
+  // A doc that ended (access gone, deleted, closed) takes nothing more: no edits, no comments.
+  const ended = isEndedState(input.state);
   const mode: EditorMode =
-    role === "view"
+    role === "view" || ended
       ? "view"
       : role === "edit" && input.state?.canEdit === true
         ? "edit"
         : "comment";
   return {
     mode,
-    showComments: role !== "view",
+    showComments: role !== "view" && !ended,
     theme: input.theme,
     placeholder: phoneDocPlaceholder,
     title: input.doc?.title ?? "",
@@ -65,6 +67,9 @@ export const docEditorConfig = (input: {
  * the phone), else what the person may do when they may not edit.
  */
 export const docStatusPill = (state: DocSessionState | null, role: Doc["role"]): DocStatusPill => {
+  if (isEndedState(state)) {
+    return null;
+  }
   if (state?.status === "offline") {
     return "offline";
   }
@@ -93,16 +98,18 @@ export const docMetaOf = (doc: Doc | DocDetails | undefined, now: number): strin
   if (doc === undefined) {
     return "";
   }
-  const place =
-    doc.sharedChannels.length > 0
-      ? doc.sharedChannels.map((channel) => `# ${channel.name}`).join(", ")
-      : !doc.isShared
-        ? "Private"
-        : doc.isOwner
-          ? "Shared"
-          : `Shared by ${doc.ownerName}`;
-  return [place, docEditedLabel(doc.editedAt, now)].filter(Boolean).join(" · ");
+  return [docPlaceOf(doc), docEditedLabel(doc.editedAt, now)].filter(Boolean).join(" · ");
 };
+
+/** Where the doc is shared ("# launch"), or that it is private, as the meta line starts. */
+export const docPlaceOf = (doc: Doc | DocDetails): string =>
+  doc.sharedChannels.length > 0
+    ? doc.sharedChannels.map((channel) => `# ${channel.name}`).join(", ")
+    : !doc.isShared
+      ? "Private"
+      : doc.isOwner
+        ? "Shared"
+        : `Shared by ${doc.ownerName}`;
 
 /**
  * A title as the server stores it (`normalizeDocTitle`): trimmed, and
@@ -113,3 +120,92 @@ export const renamedTitle = (draft: string, current: string): string | undefined
   const next = normalizeDocTitle(draft);
   return next === null || next === current ? undefined : next;
 };
+
+/** Whether the open doc ended here: access gone, deleted, or closed. */
+export const isEndedState = (state: DocSessionState | null): boolean =>
+  state !== null &&
+  (state.status === "access-ended" || state.status === "deleted" || state.status === "closed");
+
+/**
+ * The doc is gone for the person (Paper M21): their access ended, or it
+ * was deleted. The screen then shows an empty page and the modal, never
+ * the doc; `canRescue` offers "Save as a new private doc" for the edits
+ * made here that never reached it.
+ */
+export interface DocGone {
+  readonly why: "access-ended" | "deleted";
+  readonly canRescue: boolean;
+}
+
+export const docGoneOf = (state: DocSessionState | null): DocGone | null =>
+  state === null || (state.status !== "access-ended" && state.status !== "deleted")
+    ? null
+    : { why: state.status, canRescue: state.hasUnsentRescue };
+
+/** The modal's words for a doc gone (Paper M21). */
+export const docGoneTitles: Readonly<Record<DocGone["why"], string>> = {
+  "access-ended": "You no longer have access to this doc",
+  deleted: "This doc was deleted",
+};
+
+/**
+ * A notice at the top of the doc (Paper M22): `problem` in red (the doc
+ * too large, an edit too large, a page or open that failed), `quiet` for
+ * what only needs saying (sign in again, view only now, a newer format).
+ * `rescue` offers to save the unsent edits the room refuses as a copy.
+ */
+export interface DocNotice {
+  readonly tone: "problem" | "quiet";
+  readonly text: string;
+  readonly rescue: boolean;
+}
+
+/** The phone's sentence for a doc past its size limit (Paper M22). */
+export const docTooLargeNotice = "This doc is too large to edit";
+
+export const docUnsupportedNotice =
+  "This doc uses a newer format than this version of Zeke knows. You can read it; update Zeke to edit it.";
+
+/**
+ * What the top of the doc says now, if anything: edits the room refuses
+ * first, with "Save as a copy" (as the desktop's `rescueWhyOf`), then the
+ * screen's own problem (it could not open or show the doc, a rename
+ * failed), then the sync's. A gone doc says nothing here: its modal says it.
+ */
+export const docNoticeOf = (
+  state: DocSessionState | null,
+  screenProblem: string | null,
+): DocNotice | null => {
+  if (docGoneOf(state) !== null) {
+    return null;
+  }
+  const problem = state?.problem ?? null;
+  if (state?.unsentConflict === "read-only" && state.unsentCount > 0) {
+    // The room refuses what is unsent here: nothing may hide saving it as a copy.
+    return { tone: "quiet", text: problem ?? docSyncNotices.readOnly, rescue: true };
+  }
+  if (screenProblem !== null) {
+    return { tone: "problem", text: screenProblem, rescue: false };
+  }
+  if (problem === docSyncNotices.tooLarge) {
+    return { tone: "problem", text: docTooLargeNotice, rescue: false };
+  }
+  if (problem !== null) {
+    const quiet = problem === docSyncNotices.sessionEnded || state?.unsentConflict === "read-only";
+    return { tone: quiet ? "quiet" : "problem", text: problem, rescue: false };
+  }
+  return state?.unsupportedFormat === true
+    ? { tone: "quiet", text: docUnsupportedNotice, rescue: false }
+    : null;
+};
+
+/**
+ * Whether the doc's `···` offers Version history (Paper M2, M17, M22):
+ * to an editor only, as the desktop's `canSeeHistory`, while online and
+ * the doc has not ended (Paper M20 hides it offline).
+ */
+export const docHistoryAllowed = (
+  state: DocSessionState | null,
+  doc: Pick<Doc, "role"> | undefined,
+): boolean =>
+  docRoleOf(state, doc) === "edit" && state?.status !== "offline" && !isEndedState(state);

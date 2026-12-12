@@ -26,6 +26,10 @@ export interface ColorTokens {
   readonly removed: string;
   readonly problem: string;
   readonly removedSurface: string;
+  /** The rule under a red notice on `removedSurface` (Paper M22). */
+  readonly removedBorder: string;
+  /** Over a screen behind a modal (Paper M17, M21). */
+  readonly scrim: string;
   readonly hover: string;
   readonly selected: string;
   readonly toggleOff: string;
@@ -52,6 +56,8 @@ export const lightColors: ColorTokens = {
   removed: "#B4412F",
   problem: "#B4412F",
   removedSurface: "#FBEBE7",
+  removedBorder: "#F1D3CB",
+  scrim: "#00000052",
   hover: "#F1F0ED",
   selected: "#E9E9E7",
   toggleOff: "#D7D6D2",
@@ -78,6 +84,8 @@ export const darkColors: ColorTokens = {
   removed: "#F0705C",
   problem: "#F0705C",
   removedSurface: "#36201D",
+  removedBorder: "#4A2B26",
+  scrim: "#0000008F",
   hover: "#2A2927",
   selected: "#34312F",
   toggleOff: "#4A4744",

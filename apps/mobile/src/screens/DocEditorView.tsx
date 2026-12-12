@@ -1,66 +1,53 @@
+import { useRouter } from "expo-router";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { WebView, type WebViewMessageEvent, type WebViewNavigation } from "react-native-webview";
-import editorHtml from "virtual:doc-editor-html";
 import { SelectionMenuView } from "../../modules/selection-menu/index.ts";
 import { commentsButtonLabel } from "../lib/docCommentsModel.ts";
 import { docStatusLabels } from "../lib/docScreenModel.ts";
+import { docPath, docTitleOf } from "../lib/docsListModel.ts";
 import { sharePeopleOf } from "../lib/docShareModel.ts";
 import { openLink } from "../platform/openLink.ts";
-import { useDocServices, useWorkspace } from "../state/AppSessionProvider.tsx";
+import { useDocServices, useDocsListActions, useWorkspace } from "../state/AppSessionProvider.tsx";
 import { createDocEditorLink, type DocEditorLink } from "../state/docEditorLink.ts";
 import type { LinkPrompt } from "../lib/docFormattingModel.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { iconStroke } from "../theme/tokens.ts";
+import { showActionMenu } from "../ui/actionMenu.ts";
 import { AppText } from "../ui/AppText.tsx";
 import { BackButton } from "../ui/BackButton.tsx";
 import { Banner } from "../ui/Banner.tsx";
-import { Eye, MessageSquare, WifiOff } from "../ui/icons.ts";
+import { Ellipsis, Eye, MessageSquare, WifiOff } from "../ui/icons.ts";
 import { DocCommentsSheet } from "./DocCommentsSheet.tsx";
+import { DocGoneView } from "./DocGoneView.tsx";
+import { DocHistorySheet } from "./DocHistorySheet.tsx";
 import { DocKeyboardBar } from "./DocKeyboardBar.tsx";
+import { DocNoticeStrip } from "./DocNoticeStrip.tsx";
+import { type DocPageView, DocPageWebView } from "./DocPageWebView.tsx";
 import { DocPresenceFaces } from "./DocPresenceFaces.tsx";
 import { DocShareSheet } from "./DocShareSheet.tsx";
 import { NewCommentSheet } from "./NewCommentSheet.tsx";
 
 /**
- * A doc on the phone (Paper M2, M3, M10, M11, M20): a header with Back, a
- * quiet pill for what the person may do or that they are offline, the
- * faces of whoever else is in the doc (none while offline), the comments
- * button with how many are open for who may comment, while not typing
- * (M2, M6, M11; never for a viewer, M10), and Share for who may edit,
- * while online and not typing (M12), and
- * the doc's editor in a WebView (`editor-web/`), inside the selection
- * menu's container (`modules/selection-menu`).
+ * A doc on the phone (Paper M2, M3, M10, M11, M20, M22): a header with
+ * Back, a quiet pill for what the person may do or that they are offline,
+ * the faces of whoever else is in the doc (none while offline), the
+ * comments button with how many are open for who may comment, while not
+ * typing (M2, M6, M11; never for a viewer, M10), Share for who may edit,
+ * while online and not typing (M12), and `···` with Version history for
+ * an editor, online and not typing (M17); under it the doc's notice (M22),
+ * and the doc's editor in a WebView (`DocPageWebView.tsx`), inside the
+ * selection menu's container (`modules/selection-menu`).
  *
  * The doc opens at once from the phone's copy (`docSyncController.ts`)
  * and its connection starts behind it; `docEditorLink.ts` carries the
  * doc between its sync and the page. The token never reaches the
- * WebView: it holds only the doc's bytes. The WebView loads nothing from
- * the network and never navigates; a tapped link opens through `openLink`.
+ * WebView: it holds only the doc's bytes.
+ *
+ * The moment the person's access ends or the doc is deleted (M21), the
+ * screen drops the doc entirely, WebView included, and shows only an
+ * empty page with Back and the modal (`DocGoneView.tsx`).
  */
-
-// `react-native-webview` declares `WebView<P = undefined>`, whose props
-// `WebViewProps & undefined` are `never`: name its extra props as none.
-const PageWebView = WebView<object>;
-
-/**
- * The page's address. An `https:` one makes it a secure context, which
- * the editor needs (`crypto.randomUUID` names each new block); the host is
- * a reserved `.invalid` name, nothing is fetched from it, and the page's
- * Content-Security-Policy refuses every request anyway.
- */
-const pageUrl = "https://doc-editor.zeke.invalid/";
-
-/**
- * Every navigation reaches `isPageLoad`: `react-native-webview` hands one
- * outside `originWhitelist` to iOS to open, unasked. Only the page itself
- * loads; nothing else is loaded or opened (a tapped link comes through
- * the bridge as `openLink`).
- */
-const everyOrigin = ["*"];
-
-const isPageLoad = (request: WebViewNavigation) => request.url === pageUrl;
 
 /** How often the meta line's "Edited …" is measured again. */
 const minute = 60_000;
@@ -110,14 +97,16 @@ export function DocEditorView({
   readonly commentFocus?: DocCommentFocus | undefined;
 }) {
   const docs = useDocServices();
+  const router = useRouter();
+  const docsList = useDocsListActions();
   const { workspace } = useWorkspace();
   const { colors, scheme, spacing } = useTheme();
   const [now, setNow] = useState(Date.now);
   // The WebView, read when a message is sent, and the link made once over it.
   const [{ setView, link }] = useState(() => {
-    let view: InstanceType<typeof PageWebView> | null = null;
+    let view: DocPageView | null = null;
     return {
-      setView: (next: InstanceType<typeof PageWebView> | null) => {
+      setView: (next: DocPageView | null) => {
         view = next;
       },
       link: createDocEditorLink({
@@ -133,8 +122,12 @@ export function DocEditorView({
     };
   });
   const {
+    config,
     pill,
     notice,
+    gone,
+    rescue,
+    history,
     editing,
     bodyFocused,
     pageKey,
@@ -146,14 +139,18 @@ export function DocEditorView({
     linkPrompt,
     others,
     share,
+    place: linkPlace,
   } = useSyncExternalStore(link.subscribe, link.view);
   const commentsView = useSyncExternalStore(link.comments.subscribe, link.comments.view);
+  const historyView = useSyncExternalStore(link.history.subscribe, link.history.view);
   // The people `@` offers in a comment; the list changes rarely.
   const viewerId = docs.viewerId();
   const people = useMemo(
     () => sharePeopleOf(workspace.members, viewerId, now),
     [workspace.members, viewerId, now],
   );
+
+  const othersNames = useMemo(() => others.map((person) => person.name), [others]);
 
   // The comment an Inbox item or a notification asked for opens once per tap, when the comments load.
   useEffect(() => {
@@ -178,6 +175,42 @@ export function DocEditorView({
     showLinkPrompt(linkPrompt, link);
   }, [link, linkPrompt]);
 
+  // A copy saved from a gone doc opens in its place; Close goes back. Each once.
+  useEffect(
+    () =>
+      link.subscribe(() => {
+        const leave = link.takeLeave();
+        if (leave === null) return;
+        if (leave.kind === "back") {
+          // A doc opened from a notification may have nothing under it.
+          if (router.canGoBack()) {
+            router.back();
+          } else {
+            router.replace("/docs");
+          }
+          return;
+        }
+        void docsList.refresh();
+        if (leave.replace) {
+          router.replace(docPath(leave.docId));
+        } else {
+          router.push(docPath(leave.docId));
+        }
+      }),
+    [link, router, docsList],
+  );
+
+  // A version opened as a new doc (M18) opens; the doc on screen is left as it is.
+  useEffect(
+    () =>
+      link.history.subscribe(() => {
+        const opened = link.history.takeOpenedDoc();
+        if (opened === null) return;
+        router.push(docPath(opened.id));
+      }),
+    [link, router],
+  );
+
   // The doc opens from the phone's copy at once; it closes, writing its copies, on leaving.
   useEffect(() => link.start(), [link]);
 
@@ -188,6 +221,27 @@ export function DocEditorView({
     const timer = setInterval(() => setNow(Date.now()), minute);
     return () => clearInterval(timer);
   }, []);
+
+  if (gone !== null) {
+    // Nothing of the doc stays on screen: no page, title, text, comments, faces or Share (M21).
+    return (
+      <DocGoneView
+        gone={gone}
+        rescue={rescue}
+        onSave={() => {
+          void link.saveCopy();
+        }}
+        onClose={() => {
+          void link.closeGone();
+        }}
+      />
+    );
+  }
+
+  const openMore = () =>
+    showActionMenu(docTitleOf(config.title), [
+      { label: "Version history", onPress: link.history.openHistory },
+    ]);
 
   return (
     <SafeAreaView edges={["top"]} style={[styles.fill, { backgroundColor: colors.surface }]}>
@@ -270,6 +324,22 @@ export function DocEditorView({
             </AppText>
           </Pressable>
         ) : null}
+        {history && !editing ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="More"
+            accessibilityHint="Version history of this doc."
+            hitSlop={4}
+            onPress={openMore}
+            style={({ pressed }) => [
+              styles.headerAction,
+              styles.more,
+              { opacity: pressed ? 0.55 : 1 },
+            ]}
+          >
+            <Ellipsis size={22} color={colors.onSurface} strokeWidth={iconStroke.strong} />
+          </Pressable>
+        ) : null}
         {editing ? (
           <Pressable
             accessibilityRole="button"
@@ -285,8 +355,17 @@ export function DocEditorView({
         ) : null}
       </View>
       {notice === null ? null : (
+        <DocNoticeStrip
+          notice={notice}
+          saving={rescue.busy === "save"}
+          onSaveCopy={() => {
+            void link.saveCopy();
+          }}
+        />
+      )}
+      {rescue.problem === null || notice?.rescue !== true ? null : (
         <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm }}>
-          <Banner tone="problem" message={notice} />
+          <Banner tone="problem" message={rescue.problem} />
         </View>
       )}
       {commentNotice === null ? null : (
@@ -307,32 +386,14 @@ export function DocEditorView({
           commentEnabled={commentEnabled && !(editing && !bodyFocused)}
           onComment={link.requestComment}
         >
-          <PageWebView
+          <DocPageWebView
             // A new key after iOS ended the page's process: a new WebView loads
-            // the inline page again (a `reload` would fetch `pageUrl` instead).
+            // the inline page again (a `reload` would fetch its address instead).
             key={pageKey}
-            ref={setView}
-            source={{ html: editorHtml, baseUrl: pageUrl }}
-            originWhitelist={everyOrigin}
-            onShouldStartLoadWithRequest={isPageLoad}
-            onMessage={(event: WebViewMessageEvent) => link.receive(event.nativeEvent.data)}
-            onContentProcessDidTerminate={link.pageEnded}
-            style={[styles.fill, { backgroundColor: colors.surface }]}
-            containerStyle={{ backgroundColor: colors.surface }}
-            // The page keeps nothing on the phone: no cookies, storage or cache.
-            incognito
-            cacheEnabled={false}
-            javaScriptCanOpenWindowsAutomatically={false}
-            setSupportMultipleWindows={false}
-            allowsLinkPreview={false}
-            allowsBackForwardNavigationGestures={false}
-            dataDetectorTypes="none"
-            keyboardDisplayRequiresUserAction={false}
-            hideKeyboardAccessoryView
-            automaticallyAdjustContentInsets={false}
-            contentInsetAdjustmentBehavior="never"
-            decelerationRate="normal"
-            webviewDebuggingEnabled={__DEV__}
+            viewRef={setView}
+            onMessage={link.receive}
+            onEnded={link.pageEnded}
+            backgroundColor={colors.surface}
           />
         </SelectionMenuView>
         {keyboardBar ? (
@@ -359,6 +420,18 @@ export function DocEditorView({
         docId={docId}
         visible={sharing && canShare}
         onClose={() => setSharing(false)}
+      />
+      <DocHistorySheet
+        history={link.history}
+        view={historyView}
+        currentTitle={config.title}
+        place={linkPlace}
+        othersNames={othersNames}
+        now={now}
+        // The docs list reads the new doc in even if the history closed meanwhile.
+        onCopied={() => {
+          void docsList.refresh();
+        }}
       />
     </SafeAreaView>
   );
@@ -393,5 +466,7 @@ const styles = StyleSheet.create({
   // Paper M2: the bubble, 4 points, then the open count.
   comments: { flexDirection: "row", alignItems: "center", gap: 4, minWidth: 44 },
   commentsCount: { fontSize: 14, lineHeight: 18, fontWeight: "600" },
+  // Paper M2: a 44-point square for `···`.
+  more: { width: 44, alignItems: "center", paddingHorizontal: 0 },
   headerActionText: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
 });

@@ -111,6 +111,7 @@ describe("workspace settings model", () => {
       retention: true,
       storage: true,
       leave: false,
+      publicDocLinks: true,
     });
     expect(workspaceSettingsAbilitiesOf("admin")).toEqual({
       rename: false,
@@ -118,6 +119,7 @@ describe("workspace settings model", () => {
       retention: true,
       storage: true,
       leave: true,
+      publicDocLinks: true,
     });
     for (const role of ["member", "guest"] as const) {
       expect(workspaceSettingsAbilitiesOf(role)).toEqual({
@@ -126,6 +128,7 @@ describe("workspace settings model", () => {
         retention: false,
         storage: false,
         leave: true,
+        publicDocLinks: false,
       });
     }
   });

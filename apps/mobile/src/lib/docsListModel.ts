@@ -443,6 +443,14 @@ const monthNames = [
   "Dec",
 ];
 
+const dayMonthOf = (date: Date) => `${date.getDate()} ${monthNames[date.getMonth()] ?? ""}`;
+
+/** A day as docs say it: "9 Dec", with the year when it is not `now`'s ("9 Dec 2025"). */
+export const docDayLabel = (date: Date, now: number): string =>
+  date.getFullYear() === new Date(now).getFullYear()
+    ? dayMonthOf(date)
+    : `${dayMonthOf(date)} ${date.getFullYear()}`;
+
 /** When a doc last changed, in a few words (board M16): "2 min ago", "yesterday", "4 Dec". */
 export function changedAgo(at: number, now: number): string {
   const minutes = Math.floor((now - at) / 60_000);
@@ -463,8 +471,7 @@ export function changedAgo(at: number, now: number): string {
   if (days < 7) {
     return `${days} days ago`;
   }
-  const date = new Date(at);
-  return `${date.getDate()} ${monthNames[date.getMonth()] ?? ""}`;
+  return dayMonthOf(new Date(at));
 }
 
 /** A tab row's quiet line: "Maya Chen · Changed 2 min ago", or only when it changed. */
