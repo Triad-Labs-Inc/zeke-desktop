@@ -333,3 +333,80 @@ export const reactionNotificationContent = (facts: ReactionContentFacts): Notifi
     : "";
   return { title, subtitle: facts.workspaceName, body };
 };
+
+/**
+ * Whether doc activity in the person's Inbox (a comment, a reply or a
+ * mention on a doc they may comment on, or a public link someone else
+ * turned on for their doc) also notifies them: always, as a mention or a
+ * reaction to their message does, unless their notifications are paused or
+ * "Notify me about" is "Nothing". Who the activity concerns is the
+ * Inbox's rule (`inboxDocComments.ts` in `@zeke/db`), never this one.
+ */
+export const shouldNotifyForDocActivity = (rule: Pick<NotifyRule, "notifyAbout" | "paused">) =>
+  !rule.paused && rule.notifyAbout !== "nothing";
+
+/** Why a doc comment reaches someone, as its Inbox item says (`docCommentInboxReasons`). */
+export type DocCommentNotifyReason = "mention" | "comment" | "reply";
+
+/** What a doc comment's notification is made from. */
+export interface DocCommentContentFacts {
+  readonly showMessage: boolean;
+  readonly reason: DocCommentNotifyReason;
+  readonly workspaceName: string;
+  /** `null` for an account that no longer exists. */
+  readonly authorName: string | null;
+  readonly docTitle: string;
+  /** The comment's or the reply's text. */
+  readonly text: string;
+  readonly mentions: NotificationMentions | null;
+}
+
+/**
+ * The notification of a doc comment, reply or mention: "Priya commented on
+ * Launch plan", "Priya replied on Launch plan", "Priya mentioned you in
+ * Launch plan" (an empty title reads "Untitled"), the workspace's name
+ * below, and the text, plain, cut to {@link bodyMaxLength}. With "Show
+ * the message" off, the text is never read: the body says only what
+ * happened.
+ */
+export const docCommentNotificationContent = (
+  facts: DocCommentContentFacts,
+): NotificationContent => {
+  const who = plainName(facts.authorName ?? "", "Deleted account");
+  const doc = plainName(facts.docTitle, "Untitled");
+  const title =
+    facts.reason === "mention"
+      ? `${who} mentioned you in ${doc}`
+      : facts.reason === "reply"
+        ? `${who} replied on ${doc}`
+        : `${who} commented on ${doc}`;
+  if (!facts.showMessage) {
+    const hidden =
+      facts.reason === "mention"
+        ? "Mentioned you in a comment"
+        : facts.reason === "reply"
+          ? "Replied to a comment"
+          : "Commented on your doc";
+    return { title, subtitle: facts.workspaceName, body: hidden };
+  }
+  return {
+    title,
+    subtitle: facts.workspaceName,
+    body: cut(plainTextOf(facts.text, facts.mentions), bodyMaxLength),
+  };
+};
+
+/**
+ * The notification of a public link someone else turned on for the
+ * person's doc: "Priya turned on a public link to Launch plan", the
+ * workspace's name below, and what that means.
+ */
+export const docPublicLinkNotificationContent = (facts: {
+  readonly workspaceName: string;
+  readonly enabledByName: string | null;
+  readonly docTitle: string;
+}): NotificationContent => ({
+  title: `${plainName(facts.enabledByName ?? "", "Someone")} turned on a public link to ${plainName(facts.docTitle, "Untitled")}`,
+  subtitle: facts.workspaceName,
+  body: "Anyone with the link can read this doc.",
+});

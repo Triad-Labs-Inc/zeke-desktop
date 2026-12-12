@@ -36,12 +36,15 @@ import {
   searchPlanOf,
   sortLabels,
   tabNarrows,
+  tabTakesHas,
   withoutFilter,
 } from "@zeke/shared/searchResolution";
 import type { ApiFailure } from "./apiClient.ts";
 import { failureSentence } from "./failureCopy.ts";
 import { replyCountLabel, threadPlaceLabel } from "./messageModel.ts";
-import { pushTargetPath } from "./pushNotifications.ts";
+import { docEditedLabel } from "./docScreenModel.ts";
+import { docTitleOf } from "./docsListModel.ts";
+import { channelTargetPath, docTargetPath } from "./pushNotifications.ts";
 import { roleLabel } from "./roleNames.ts";
 import { relativeTimeLabel } from "./sidebarModel.ts";
 import {
@@ -78,6 +81,7 @@ export {
   searchPlanOf,
   sortLabels,
   tabNarrows,
+  tabTakesHas,
   withoutFilter,
 };
 
@@ -236,7 +240,7 @@ export const appendedHits = (
  * Where a tap on a hit goes: a reply's thread, the thread of a message
  * with replies, else the channel; a file to its message's thread or
  * channel; a channel to itself, where a channel the person is not in
- * offers Join. A person opens a conversation, which the screen starts
+ * offers Join; a doc to itself. A person opens a conversation, which the screen starts
  * (`null` here).
  *
  * A reply or a top-level message without replies carries its `messageId`
@@ -249,15 +253,17 @@ export const searchHitPath = (hit: SearchHit): string | null => {
     case "SearchMessageHit":
     case "SearchFileHit": {
       if (hit.parentMessageId !== null) {
-        return `${pushTargetPath(hit)}?${targetQuery(hit.messageId, hit.sequence)}`;
+        return `${channelTargetPath(hit)}?${targetQuery(hit.messageId, hit.sequence)}`;
       }
       if (hit["_tag"] === "SearchMessageHit" && hit.replyCount > 0) {
-        return pushTargetPath({ channelId: hit.channelId, parentMessageId: hit.messageId });
+        return channelTargetPath({ channelId: hit.channelId, parentMessageId: hit.messageId });
       }
-      return `${pushTargetPath(hit)}?${targetQuery(hit.messageId, null)}`;
+      return `${channelTargetPath(hit)}?${targetQuery(hit.messageId, null)}`;
     }
     case "SearchChannelHit":
-      return pushTargetPath({ channelId: hit.channelId, parentMessageId: null });
+      return channelTargetPath({ channelId: hit.channelId, parentMessageId: null });
+    case "SearchDocHit":
+      return docTargetPath({ docId: hit.docId, commentId: null });
     default:
       return null;
   }
@@ -308,21 +314,34 @@ export type RecoveryAction =
   | { readonly kind: "clear"; readonly label: string };
 
 /**
- * The one-tap ways out of no results: drop each filter, the Files tab's
+ * The filters of `query` that `tab` searches with, as chips: Docs never take
+ * `has:`, so a `has:file` or `has:link` typed there shows no chip and no
+ * "Remove" (it would change nothing). Channels and People take no filters.
+ */
+export const tabFilterTokensOf = (
+  query: ParsedSearchQuery,
+  tab: SearchTab,
+): ReadonlyArray<SearchFilterToken> => {
+  if (!tabNarrows(tab)) return [];
+  const takesHas = tabTakesHas(tab);
+  return filterTokensOf(query).filter(
+    (token) => takesHas || (token.key !== "hasFile" && token.key !== "hasLink"),
+  );
+};
+
+/**
+ * The one-tap ways out of no results: drop each filter the tab takes, the Files tab's
  * type, search messages instead (off Messages), or clear the search.
- * Channels and People take no filters.
  */
 export const recoveryActionsOf = (
   query: ParsedSearchQuery,
   controls: SearchControls,
 ): ReadonlyArray<RecoveryAction> => {
-  const actions: Array<RecoveryAction> = tabNarrows(controls.tab)
-    ? filterTokensOf(query).map((token) => ({
-        kind: "remove",
-        filter: token.key,
-        label: `Remove ${token.label}`,
-      }))
-    : [];
+  const actions: Array<RecoveryAction> = tabFilterTokensOf(query, controls.tab).map((token) => ({
+    kind: "remove",
+    filter: token.key,
+    label: `Remove ${token.label}`,
+  }));
   if (controls.tab === "files" && controls.fileType !== "all") {
     actions.push({ kind: "reset-type", label: "Show all files" });
   }
@@ -376,13 +395,11 @@ export const searchFailureSentence = (failure: ApiFailure): string =>
 // ---------------------------------------------------------------------------
 // Words.
 
-/** The tabs this app shows: every one but Docs, since it does not open docs yet. */
+/** The tabs, in the desktop app's order: Messages, Docs, Files, Channels, People. */
 export const searchTabOptions: ReadonlyArray<{
   readonly value: SearchTab;
   readonly label: string;
-}> = searchTabs
-  .filter((value) => value !== "docs")
-  .map((value) => ({ value, label: searchTabLabels[value] }));
+}> = searchTabs.map((value) => ({ value, label: searchTabLabels[value] }));
 
 /** The Files tab's type pills. */
 export const fileTypeLabels: Readonly<Record<SearchFileType, string>> = {
@@ -416,6 +433,8 @@ export interface SearchRowView {
   readonly title: string;
   /** The part of `title` the words matched (channels and people), or the excerpt's (messages, files). */
   readonly segments: ReadonlyArray<HighlightSegment>;
+  /** A doc's matched text, its words marked, below its title and detail; `null` otherwise. */
+  readonly excerptSegments: ReadonlyArray<HighlightSegment> | null;
   /** Where it is, and what else is worth a glance: "#design · In a thread · 2 files". */
   readonly detail: string;
   readonly timeLabel: string | null;
@@ -454,6 +473,7 @@ const messageRowOf = (hit: SearchMessageHit, context: SearchRowContext): SearchR
     key: searchHitKey(hit),
     title,
     segments: highlightSegments(excerpt, context.parts),
+    excerptSegments: null,
     detail: notes.join(" · "),
     timeLabel,
     accessibilityLabel: spoken([title, excerpt, ...notes, timeLabel]),
@@ -474,6 +494,7 @@ const fileRowOf = (hit: SearchFileHit, context: SearchRowContext): SearchRowView
     key: searchHitKey(hit),
     title: hit.name,
     segments: highlightSegments(hit.name, context.parts),
+    excerptSegments: null,
     detail: notes.join(" · "),
     timeLabel,
     accessibilityLabel: spoken([`File ${hit.name}`, ...notes, timeLabel]),
@@ -490,6 +511,7 @@ const channelRowOf = (hit: SearchChannelHit, context: SearchRowContext): SearchR
     key: searchHitKey(hit),
     title: `#${hit.name}`,
     segments: [{ text: "#", matched: false }, ...highlightSegments(hit.name, context.parts)],
+    excerptSegments: null,
     detail: notes.join(" · "),
     timeLabel: null,
     accessibilityLabel: spoken([`Channel ${hit.name}`, ...notes]),
@@ -504,6 +526,7 @@ const personRowOf = (hit: SearchPersonHit, context: SearchRowContext): SearchRow
     key: searchHitKey(hit),
     title: hit.name,
     segments: highlightSegments(hit.name, context.parts),
+    excerptSegments: null,
     detail: notes.join(" · "),
     timeLabel: null,
     accessibilityLabel: spoken([
@@ -514,19 +537,44 @@ const personRowOf = (hit: SearchPersonHit, context: SearchRowContext): SearchRow
   };
 };
 
+/**
+ * Where a doc found lives, as the desktop app says it: "Private", the
+ * channels it is shared with ("#launch, #design"), or "Shared" for one
+ * shared with people only.
+ */
+const docPlaceLabel = (hit: SearchDocHit): string => {
+  if (!hit.isShared) {
+    return "Private";
+  }
+  return hit.sharedChannelNames.length === 0
+    ? "Shared"
+    : hit.sharedChannelNames.map((name) => `#${name}`).join(", ");
+};
+
+/**
+ * A doc found (Paper M24): its title with the words marked, where it lives,
+ * whose it is (another's by name) and when its text last changed ("Edited
+ * 2m ago", as the open doc says), then the matched part of its text.
+ */
 const docRowOf = (hit: SearchDocHit, context: SearchRowContext): SearchRowView => {
-  const title = hit.title === "" ? "Untitled" : hit.title;
-  const excerpt = `${hit.excerptCutBefore ? "…" : ""}${hit.excerpt}${hit.excerptCut ? "…" : ""}`;
-  const notes = [hit.isOwner ? null : hit.ownerName, excerpt].filter(
-    (part): part is string => part !== null && part !== "",
-  );
+  const title = docTitleOf(hit.title);
+  const excerpt =
+    hit.excerpt === ""
+      ? ""
+      : `${hit.excerptCutBefore ? "…" : ""}${hit.excerpt}${hit.excerptCut ? "…" : ""}`;
+  const notes = [
+    docPlaceLabel(hit),
+    hit.isOwner ? null : hit.ownerName,
+    docEditedLabel(hit.editedAt, context.now),
+  ].filter((part): part is string => part !== null && part !== "");
   return {
     key: searchHitKey(hit),
     title,
     segments: highlightSegments(title, context.parts),
+    excerptSegments: excerpt === "" ? null : highlightSegments(excerpt, context.parts),
     detail: notes.join(" · "),
-    timeLabel: relativeTimeLabel(Date.parse(hit.editedAt), context.now),
-    accessibilityLabel: spoken([`Doc ${title}`, ...notes]),
+    timeLabel: null,
+    accessibilityLabel: spoken([`Doc ${title}`, ...notes, excerpt]),
   };
 };
 

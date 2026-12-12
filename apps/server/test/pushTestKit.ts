@@ -142,6 +142,17 @@ export const ApnsBody = Schema.Struct({
 
 const decodeApnsBody = Schema.decodeUnknownSync(ApnsBody);
 
+/** The JSON body of a doc's alert: `kind: "doc"`, its doc and maybe a comment, and no channel. */
+export const DocApnsBody = Schema.Struct({
+  aps: ApnsBody.fields.aps,
+  kind: Schema.Literal("doc"),
+  workspaceId: Schema.String,
+  docId: Schema.String,
+  commentId: Schema.optionalKey(Schema.String),
+});
+
+const decodeDocApnsBody = Schema.decodeUnknownSync(DocApnsBody);
+
 /** The JSON body of a badge-only push: the badge and nothing else. */
 const decodeBadgeBody = Schema.decodeUnknownSync(
   Schema.Struct({ aps: Schema.Struct({ badge: Schema.Number }) }).check(
@@ -166,6 +177,10 @@ export interface ApnsRequest extends ApnsHeaders {
   readonly body: typeof ApnsBody.Type;
 }
 
+export interface DocApnsRequest extends ApnsHeaders {
+  readonly body: typeof DocApnsBody.Type;
+}
+
 export interface ApnsBadgeRequest extends ApnsHeaders {
   readonly badge: number;
 }
@@ -173,8 +188,9 @@ export interface ApnsBadgeRequest extends ApnsHeaders {
 /**
  * The push queue's consumer over the team's database and rooms, with a
  * fake APNs that answers each token by `answer` (200 by default) and keeps
- * the alerts (`requests`) and badges alone (`badgeRequests`) it got, and
- * `deliverQueued` to hand it every job queued so far, delayed ones included.
+ * the message alerts (`requests`), doc alerts (`docRequests`) and badges
+ * alone (`badgeRequests`) it got, and `deliverQueued` to hand it every job
+ * queued so far, delayed ones included.
  */
 export const makeConsumer = (
   team: Team,
@@ -190,6 +206,7 @@ export const makeConsumer = (
       options.bundleId === undefined ? {} : { bundleId: options.bundleId },
     );
     const requests: Array<ApnsRequest> = [];
+    const docRequests: Array<DocApnsRequest> = [];
     const badgeRequests: Array<ApnsBadgeRequest> = [];
     const logLines: Array<string> = [];
     const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -205,7 +222,9 @@ export const makeConsumer = (
         collapseId: headers.get("apns-collapse-id"),
       };
       const json = requestJsonOf(init);
-      if (JSON.stringify(json).includes('"alert"')) {
+      if (typeof json === "object" && json !== null && "kind" in json && json.kind === "doc") {
+        docRequests.push({ ...sent, body: decodeDocApnsBody(json) });
+      } else if (JSON.stringify(json).includes('"alert"')) {
         requests.push({ ...sent, body: decodeApnsBody(json) });
       } else {
         badgeRequests.push({ ...sent, badge: decodeBadgeBody(json).aps.badge });
@@ -231,6 +250,7 @@ export const makeConsumer = (
     ).pipe(Effect.provide(Logger.layer([collect])));
     return {
       requests,
+      docRequests,
       badgeRequests,
       logLines,
       deliverQueued,

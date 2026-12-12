@@ -1,8 +1,9 @@
 import { type InboxFilter, inboxFilterLabels, inboxFilterValues } from "@zeke/shared/inboxFilters";
 import { unreadCountWords } from "@zeke/shared/unreadCounts";
 import type { InboxReadTarget } from "./apiClient.ts";
-import { excerptLine, replyCountLabel, threadPlaceLabel } from "./messageModel.ts";
-import { pushTargetPath } from "./pushNotifications.ts";
+import { docTitleOf } from "./docsListModel.ts";
+import { authorTintKeyOf, excerptLine, replyCountLabel, threadPlaceLabel } from "./messageModel.ts";
+import { channelTargetPath, docTargetPath } from "./pushNotifications.ts";
 import { relativeTimeLabel } from "./sidebarModel.ts";
 import type { InboxItem } from "./wire.ts";
 
@@ -98,17 +99,22 @@ export const inboxReadTargetOf = (item: InboxItem): InboxReadTarget => {
 
 /**
  * Where a tap on `item` goes: its thread when it is in one, else its
- * channel. A doc item (a comment or a public link) goes nowhere: this app
- * does not open docs yet, so its row says "Open on desktop" and stays
- * unread until read there.
+ * channel; a doc comment to its doc, with that comment's thread open; a
+ * doc public link to its doc.
  */
-export const inboxItemPath = (item: InboxItem): string | null =>
-  isDocItem(item)
-    ? null
-    : pushTargetPath({
+export const inboxItemPath = (item: InboxItem): string => {
+  switch (item["_tag"]) {
+    case "InboxDocComment":
+      return docTargetPath({ docId: item.docId, commentId: item.commentId });
+    case "InboxDocPublicLink":
+      return docTargetPath({ docId: item.docId, commentId: null });
+    default:
+      return channelTargetPath({
         channelId: item.channelId,
         parentMessageId: item.parentMessageId,
       });
+  }
+};
 
 export interface InboxRowView {
   readonly key: string;
@@ -116,20 +122,25 @@ export interface InboxRowView {
   readonly headline: string;
   /** "#design", a conversation's title, or a doc's title. */
   readonly place: string;
+  /**
+   * Who the row is about (Paper M23): named in bold at the start of its
+   * first line, and drawn as its avatar. `null` for a thread with no reply
+   * named.
+   */
+  readonly actor: { readonly name: string; readonly tintKey: string | null } | null;
+  /** The rest of the first line: "commented on Launch plan", "in #design". */
+  readonly action: string;
+  /** A doc comment's quoted text, “in quotes”, above its text; `null` otherwise. */
+  readonly quote: string | null;
   readonly excerpt: string;
   /** A thread's newest reply, a reaction's emoji, or `null`. */
   readonly detail: string | null;
-  /**
-   * "Open on desktop" for a row this app cannot open (a doc item): its
-   * tap does nothing and marks nothing read. `null` for any other row.
-   */
-  readonly hint: string | null;
   readonly timeLabel: string;
   readonly unread: boolean;
   readonly accessibilityLabel: string;
 }
 
-/** Whether `item` is about a doc, which this app cannot open. */
+/** Whether `item` is about a doc, which opens in the doc screen. */
 const isDocItem = (
   item: InboxItem,
 ): item is Extract<InboxItem, { _tag: "InboxDocComment" | "InboxDocPublicLink" }> =>
@@ -147,15 +158,17 @@ const mentionHeadline = (item: Extract<InboxItem, { _tag: "InboxMention" }>) => 
   }
 };
 
-const reactionHeadline = (item: Extract<InboxItem, { _tag: "InboxReaction" }>) => {
-  const [first] = item.reactors;
-  const firstName = first?.name ?? "Someone";
+/** What a reaction's headline says after the first reactor's name. */
+const reactionAction = (item: Extract<InboxItem, { _tag: "InboxReaction" }>) => {
   const others = item.totalReactorCount - 1;
   if (others <= 0) {
-    return `${firstName} reacted to your message`;
+    return "reacted to your message";
   }
-  return `${firstName} and ${others === 1 ? "1 other" : `${others} others`} reacted to your message`;
+  return `and ${others === 1 ? "1 other" : `${others} others`} reacted to your message`;
 };
+
+const reactionHeadline = (item: Extract<InboxItem, { _tag: "InboxReaction" }>) =>
+  `${item.reactors[0]?.name ?? "Someone"} ${reactionAction(item)}`;
 
 const docCommentHeadline = (item: Extract<InboxItem, { _tag: "InboxDocComment" }>) => {
   switch (item.reason) {
@@ -165,6 +178,29 @@ const docCommentHeadline = (item: Extract<InboxItem, { _tag: "InboxDocComment" }
       return `${item.author.name} replied to a comment`;
     default:
       return `${item.author.name} commented on your doc`;
+  }
+};
+
+/** What M23's first line says after a doc comment's author: why, and on which doc. */
+const docCommentAction = (item: Extract<InboxItem, { _tag: "InboxDocComment" }>, doc: string) => {
+  switch (item.reason) {
+    case "mention":
+      return `mentioned you in ${doc}`;
+    case "reply":
+      return `replied on ${doc}`;
+    default:
+      return `commented on ${doc}`;
+  }
+};
+
+const mentionAction = (item: Extract<InboxItem, { _tag: "InboxMention" }>, place: string) => {
+  switch (item.mentionKind) {
+    case "direct":
+      return `in ${place}`;
+    case "channel":
+      return `mentioned @channel in ${place}`;
+    default:
+      return `mentioned @here in ${place}`;
   }
 };
 
@@ -178,23 +214,35 @@ export const inboxRowOf = (
   },
 ): InboxRowView => {
   const place = isDocItem(item)
-    ? item.docTitle === ""
-      ? "Untitled"
-      : item.docTitle
+    ? docTitleOf(item.docTitle)
     : threadPlaceLabel(item, context.viewerId);
   const timeLabel = relativeTimeLabel(Date.parse(item.activityAt), context.now);
   let headline: string;
+  let actor: InboxRowView["actor"];
+  let action: string;
+  let quote: string | null = null;
   let excerpt: string;
   let detail: string | null;
-  let hint: string | null = null;
   switch (item["_tag"]) {
     case "InboxMention":
       headline = mentionHeadline(item);
+      actor = {
+        name: item.author?.name ?? item.slackAuthor?.name ?? "Someone",
+        tintKey: authorTintKeyOf(item),
+      };
+      action = mentionAction(item, place);
       excerpt = excerptLine(item.excerpt, item.excerptCut, item.fileCount, context.nameOf);
       detail = item.parentMessageId === null ? null : "In a thread";
       break;
     case "InboxThread": {
       headline = `New replies · ${replyCountLabel(item.replyCount)}`;
+      const replier = item.latestReply;
+      const replierName = replier?.author?.name ?? replier?.slackAuthor?.name;
+      actor =
+        replier === null || replierName === undefined
+          ? null
+          : { name: replierName, tintKey: authorTintKeyOf(replier) };
+      action = `${actor === null ? "New replies" : "replied"} in ${place} · ${replyCountLabel(item.replyCount)}`;
       excerpt = excerptLine(
         item.parentExcerpt,
         item.parentExcerptCut,
@@ -208,8 +256,11 @@ export const inboxRowOf = (
           : `${reply.author?.name ?? reply.slackAuthor?.name ?? "Someone"}: ${excerptLine(reply.excerpt, reply.excerptCut, reply.fileCount, context.nameOf)}`;
       break;
     }
-    case "InboxReaction":
+    case "InboxReaction": {
       headline = reactionHeadline(item);
+      const [first] = item.reactors;
+      actor = first === undefined ? null : { name: first.name, tintKey: first.userId };
+      action = `${first === undefined ? headline : reactionAction(item)} in ${place}`;
       excerpt = excerptLine(
         item.messageExcerpt,
         item.messageExcerptCut,
@@ -220,27 +271,31 @@ export const inboxRowOf = (
         .map(({ emoji, count }) => (count > 1 ? `${emoji} ${count}` : emoji))
         .join("  ");
       break;
+    }
     case "InboxDocComment":
       headline = docCommentHeadline(item);
+      actor = { name: item.author.name, tintKey: item.author.userId };
+      action = docCommentAction(item, place);
+      quote = item.quote === "" ? null : `“${item.quote}”`;
       excerpt = excerptLine(item.excerpt, item.excerptCut, 0, context.nameOf);
-      detail = item.quote === "" ? null : `“${item.quote}”`;
-      hint = "Open on desktop";
+      detail = null;
       break;
     case "InboxDocPublicLink":
       headline = `${item.enabledBy.name} turned on a public link`;
+      actor = { name: item.enabledBy.name, tintKey: item.enabledBy.userId };
+      action = `turned on a public link to ${place}`;
       excerpt = "Anyone with the link can read this doc.";
       detail = null;
-      hint = "Open on desktop";
       break;
   }
   const spoken = [
     headline,
     `in ${place}`,
+    quote,
     excerpt,
     detail,
     timeLabel,
     item.isUnread ? "unread" : null,
-    hint,
   ]
     .filter((part): part is string => part !== null && part !== "")
     .join(", ");
@@ -248,9 +303,11 @@ export const inboxRowOf = (
     key: item.itemKey,
     headline,
     place,
+    actor,
+    action,
+    quote,
     excerpt,
     detail,
-    hint,
     timeLabel,
     unread: item.isUnread,
     accessibilityLabel: spoken,
@@ -273,10 +330,13 @@ export const inboxEmptyText = (
     case "all":
       return {
         title: "Nothing here yet",
-        body: "Mentions, replies in threads you follow, and reactions to your messages show here.",
+        body: "Mentions, replies in threads you follow, reactions to your messages, and comments on your docs show here.",
       };
     case "mentions":
-      return { title: "No mentions yet", body: "Messages that mention you show here." };
+      return {
+        title: "No mentions yet",
+        body: "When someone mentions you in a message or a doc comment, it shows here.",
+      };
     case "threads":
       return {
         title: "No thread replies yet",

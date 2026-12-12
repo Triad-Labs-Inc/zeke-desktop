@@ -1148,6 +1148,51 @@ describe("session controller and pushes", () => {
     expect(run.controller.getSnapshot().pendingPush).toBeNull();
   });
 
+  it("opens a doc push's tap in its workspace, at its comment, even from a cold start", async () => {
+    const server = fakeServer();
+    server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
+    const storage = memoryStorage();
+    const database = new DatabaseSync(":memory:");
+    const first = await setup({ server, storage, database });
+    await first.controller.signInWithGoogle();
+    await first.controller.enterWorkspace(acmeWorkspace.id);
+    await first.controller.stop();
+
+    const docId = uuidOf(5, 8);
+    const commentId = uuidOf(6, 8);
+    const device = fakePushPlatform();
+    device.setFirstTap({
+      id: "cold-doc",
+      data: { kind: "doc", workspaceId: designWorkspace.id, docId, commentId },
+    });
+    const relaunch = await setup({ server, storage, database, push: device.platform });
+    await settle();
+    const pending = relaunch.controller.getSnapshot().pendingPush;
+    expect(pending).toMatchObject({
+      workspaceId: designWorkspace.id,
+      path: `/doc/${docId}?commentId=${commentId}`,
+    });
+    expect(relaunch.destination()).toEqual({
+      screen: "workspace",
+      workspaceId: designWorkspace.id,
+    });
+    relaunch.controller.pushNavigated(pending?.id ?? 0);
+
+    // A public link's push opens the doc itself, switching back to its workspace.
+    device.tap({ id: "warm-doc", data: { kind: "doc", workspaceId: acmeWorkspace.id, docId } });
+    expect(relaunch.controller.getSnapshot()).toMatchObject({
+      enteredWorkspaceId: acmeWorkspace.id,
+      pendingPush: { workspaceId: acmeWorkspace.id, path: `/doc/${docId}` },
+    });
+    // A doc push with an id that is not a UUID opens nothing.
+    relaunch.controller.pushNavigated(relaunch.controller.getSnapshot().pendingPush?.id ?? 0);
+    device.tap({
+      id: "bad-doc",
+      data: { kind: "doc", workspaceId: acmeWorkspace.id, docId: "../sign-in" },
+    });
+    expect(relaunch.controller.getSnapshot().pendingPush).toBeNull();
+  });
+
   it("opens a tap while creating a workspace, after going into the tap's workspace", async () => {
     const server = fakeServer();
     server.workspacesOf.set(ada.id, [acmeWorkspace]);

@@ -22,6 +22,7 @@ import {
   searchPlanOf,
   searchRowOf,
   searchTabOptions,
+  tabFilterTokensOf,
   textWithAuthor,
   textWithHasFilter,
   textWithOperatorStarted,
@@ -344,14 +345,120 @@ describe("search model: what a search asks", () => {
 const targetAt = (status: MessageTarget["status"]) => ({ messageId: uuidOf(1, 1), status });
 
 describe("search model: tabs", () => {
-  it("offers every tab but Docs, which this app cannot open yet", () => {
-    expect(searchTabOptions.map((option) => option.value)).toEqual([
-      "messages",
-      "files",
-      "channels",
-      "people",
+  it("offers every tab in the desktop app's order, Docs included", () => {
+    expect(searchTabOptions.map((option) => option.label)).toEqual([
+      "Messages",
+      "Docs",
+      "Files",
+      "Channels",
+      "People",
     ]);
-    expect(searchTabOptions.some((option) => option.value === "docs")).toBe(false);
+  });
+});
+
+const docHit = (change: Record<string, unknown> = {}) =>
+  hitOf({
+    _tag: "SearchDocHit",
+    docId: uuidOf(1, 8),
+    title: "January board update",
+    ownerId: bram.id,
+    ownerName: bram.name,
+    isOwner: false,
+    isShared: true,
+    role: "edit",
+    sharedChannelNames: ["launch"],
+    excerpt: "The board wants activation numbers first",
+    excerptCutBefore: true,
+    excerptCut: true,
+    editedAt: localTime(0),
+    updatedAt: localTime(0),
+    ...change,
+  });
+
+describe("search model: docs (Paper M24)", () => {
+  const context = {
+    viewerId: ada.id,
+    now: Date.parse(localTime(0)) + 2 * 60_000,
+    parts: searchTextParts("board"),
+    nameOf: () => undefined,
+  };
+
+  it("opens a doc found in the doc screen", () => {
+    expect(searchHitKey(docHit())).toBe(`doc:${uuidOf(1, 8)}`);
+    expect(searchHitPath(docHit())).toBe(`/doc/${uuidOf(1, 8)}`);
+  });
+
+  it("shows its title marked, where it lives, whose it is, when it changed, and its text", () => {
+    const row = searchRowOf(docHit(), context);
+    expect(row.title).toBe("January board update");
+    expect(row.segments).toEqual([
+      { text: "January ", matched: false },
+      { text: "board", matched: true },
+      { text: " update", matched: false },
+    ]);
+    expect(row.detail).toBe(`#launch · ${bram.name} · Edited 2m ago`);
+    expect(row.excerptSegments?.map(({ text }) => text).join("")).toBe(
+      "…The board wants activation numbers first…",
+    );
+    expect(row.excerptSegments?.some((segment) => segment.matched)).toBe(true);
+    expect(row.timeLabel).toBeNull();
+    expect(row.accessibilityLabel).toBe(
+      `Doc January board update, #launch, ${bram.name}, Edited 2m ago, …The board wants activation numbers first…`,
+    );
+    // The person's own Private doc, untitled, with no text matched.
+    const own = searchRowOf(
+      docHit({
+        title: "",
+        isOwner: true,
+        isShared: false,
+        sharedChannelNames: [],
+        excerpt: "",
+        excerptCutBefore: false,
+        excerptCut: false,
+      }),
+      context,
+    );
+    expect(own).toMatchObject({ title: "Untitled", detail: "Private · Edited 2m ago" });
+    expect(own.excerptSegments).toBeNull();
+    expect(searchRowOf(docHit({ sharedChannelNames: [] }), context).detail).toBe(
+      `Shared · ${bram.name} · Edited 2m ago`,
+    );
+  });
+
+  it("takes in: and from: on Docs, never has:, and offers no has: to remove", () => {
+    const query = parseSearchQuery("in:#design from:@Bram has:file board");
+    expect(
+      recoveryActionsOf(query, { tab: "docs", sort: "newest", fileType: "all" }).map(
+        ({ label }) => label,
+      ),
+    ).toEqual([
+      "Remove in:#design",
+      "Remove from:@Bram",
+      "Search messages instead",
+      "Clear search",
+    ]);
+    // Its chips leave `has:` out too; Messages and Files keep it; Channels show none.
+    expect(tabFilterTokensOf(query, "docs").map(({ label }) => label)).toEqual([
+      "in:#design",
+      "from:@Bram",
+    ]);
+    expect(tabFilterTokensOf(query, "messages").map(({ key }) => key)).toEqual([
+      "in",
+      "from",
+      "hasFile",
+    ]);
+    expect(tabFilterTokensOf(query, "channels")).toEqual([]);
+    const plan = searchPlanOf(
+      parseSearchQuery("has:link board"),
+      { tab: "docs", sort: "relevant", fileType: "all" },
+      { status: "none" },
+      { status: "none" },
+    );
+    expect(plan).toMatchObject({
+      kind: "search",
+      options: { q: "board", tab: "docs", sort: "relevant" },
+    });
+    expect(plan.kind === "search" ? plan.options.hasLink : undefined).toBeUndefined();
   });
 });
 

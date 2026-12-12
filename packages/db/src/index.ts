@@ -95,8 +95,10 @@
 // settings. The push consumer removes a dead token, and reads who a
 // message or a reaction notifies, for nobody, by the ids its own routes
 // queued after a committed write, reading every membership, setting and
-// device again from our rows. A person's app badge (`badgeCounts.ts`) is
-// read for the session's user, or for the recipients those reads found.
+// device again from our rows; so do the reads of who a doc comment or a
+// public link notifies (`docPushes.ts`), the doc's roles included. A
+// person's app badge (`badgeCounts.ts`) is read for the session's user,
+// or for the recipients those reads found.
 //
 // Who may do what is decided by the functions in
 // `@zeke/shared/workspacePermissions`, which every operation on members,
@@ -133,6 +135,12 @@ export {
   registerPushDevice,
   unregisterPushDevice,
 } from "./pushDevices.ts";
+export {
+  listPushRecipientsForDocComment,
+  type PushDocComment,
+  type PushDocPublicLink,
+  readPushRecipientForDocPublicLink,
+} from "./docPushes.ts";
 export { makeAuthDatabase } from "./authDatabase.ts";
 export {
   createDocFolder,

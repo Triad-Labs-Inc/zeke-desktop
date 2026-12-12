@@ -434,6 +434,19 @@ describe("a doc's comments", () => {
     expect(again.scrolls).toEqual([firstCommentId]);
   });
 
+  it("opens the same comment again on a second tap after the sheet was closed", async () => {
+    const context = await loaded(open);
+    context.comments.focusComment(firstCommentId);
+    context.comments.closeSheet();
+    expect(context.comments.view()).toMatchObject({ sheetOpen: false, activeCommentId: null });
+    context.comments.focusComment(firstCommentId);
+    expect(context.comments.view()).toMatchObject({
+      sheetOpen: true,
+      activeCommentId: firstCommentId,
+    });
+    expect(context.scrolls).toEqual([firstCommentId, firstCommentId]);
+  });
+
   it("keeps a comment asked for while only the phone's stale list says view, and opens it once the doc says comment", async () => {
     const context = setup();
     context.comments.start();

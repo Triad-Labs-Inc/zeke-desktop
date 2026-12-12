@@ -451,7 +451,7 @@ const ruleOf = (candidate: Candidate, nowMs: number): NotifyRule => {
 };
 
 /** The devices of `userIds`, each person's seen most recently first. */
-const readDevices = (userIds: ReadonlyArray<string>) =>
+export const readDevices = (userIds: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     if (userIds.length === 0) {
       return new Map<string, Array<PushDeviceTarget>>();
@@ -495,6 +495,20 @@ const readDevices = (userIds: ReadonlyArray<string>) =>
 const badgeReadTimeout = Duration.seconds(3);
 
 /**
+ * The app badges of `userIds` for their pushes (`listBadgeCounts`), or none
+ * when they cannot be read within {@link badgeReadTimeout}: the badge is
+ * extra, and never holds back a push.
+ */
+export const readBadgesIfQuick = (
+  userIds: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyMap<string, number>, never, Database> =>
+  listBadgeCounts(userIds).pipe(
+    Effect.timeoutOption(badgeReadTimeout),
+    Effect.map(Option.getOrElse((): ReadonlyMap<string, number> => new Map<string, number>())),
+    Effect.catchTag("DatabaseError", () => Effect.succeed(new Map<string, number>())),
+  );
+
+/**
  * `candidates` as recipients with their devices and badges; one without a
  * device left now is left out, and is not counted. The badges are extra:
  * failing to read them never holds back the pushes.
@@ -506,11 +520,7 @@ const withDevices = (candidates: ReadonlyArray<Candidate>) =>
       const own = devices.get(candidate.userId) ?? [];
       return own.length === 0 ? [] : [{ candidate, own }];
     });
-    const badges = yield* listBadgeCounts(withOwn.map(({ candidate }) => candidate.userId)).pipe(
-      Effect.timeoutOption(badgeReadTimeout),
-      Effect.map(Option.getOrElse(() => new Map<string, number>())),
-      Effect.catchTag("DatabaseError", () => Effect.succeed(new Map<string, number>())),
-    );
+    const badges = yield* readBadgesIfQuick(withOwn.map(({ candidate }) => candidate.userId));
     return withOwn.map(({ candidate, own }): PushRecipient => {
       const settings = settingsOf(candidate);
       return {

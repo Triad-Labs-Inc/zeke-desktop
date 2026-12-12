@@ -40,6 +40,7 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "./jsonRoutes.ts";
+import { Push } from "./Push.ts";
 import {
   bearerMemberWithSession,
   requireWebSocketUpgrade,
@@ -65,7 +66,8 @@ import { tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts";
  * - `POST docs/<docId>/public-link`: the doc's public link on or off (its
  *   owner and editors). When someone other than the owner turns it on, or
  *   a link they turned on goes (off, Private, deleted), the owner's Inbox
- *   hears `InboxChanged`. The public page itself is `publicDocPage.ts`.
+ *   hears `InboxChanged`; turning it on also queues the owner's push. The
+ *   public page itself is `publicDocPage.ts`.
  * - `docs/<docId>/comments…`: the doc's comments (`docCommentRoutes.ts`).
  * - `docs/<docId>/versions…`: the doc's kept versions (`docVersionRoutes.ts`).
  * - `POST doc-folders`, `PATCH` and `DELETE doc-folders/<folderId>`.
@@ -319,6 +321,10 @@ const setPublicLink = (rawWorkspaceId: string, rawDocId: string) =>
     }
     if (changed.notifyOwner) {
       yield* tellInboxChanged({ workspaceId: member.workspaceId, userId: changed.ownerId });
+      if (body.enabled) {
+        // Someone else turned it on: the owner's phone hears of it too.
+        yield* (yield* Push).docPublicLinkTurnedOn(access, access.userId);
+      }
     }
     return yield* encodeDocDetails(toDocDetails(changed.doc, docs.publicDocUrl), privateResponse);
   });

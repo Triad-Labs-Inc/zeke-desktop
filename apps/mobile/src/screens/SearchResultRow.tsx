@@ -4,12 +4,14 @@ import { authorTintKeyOf } from "../lib/messageModel.ts";
 import { authorOf, fileBadgeOf, type SearchRowView } from "../lib/searchModel.ts";
 import type { SearchHit } from "../lib/wire.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
+import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "../ui/AppText.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { HighlightedText } from "../ui/HighlightedText.tsx";
+import { FileText } from "../ui/icons.ts";
 import { RowAvatar } from "../ui/RowAvatar.tsx";
 
-/** One hit of the Search screen: a message, a file, a channel or a person. */
+/** One hit of the Search screen: a message, a doc, a file, a channel or a person. */
 export const SearchResultRow = memo(function SearchResultRow({
   hit,
   row,
@@ -74,6 +76,9 @@ export const SearchResultRow = memo(function SearchResultRow({
             {row.detail}
           </AppText>
         )}
+        {row.excerptSegments === null ? null : (
+          <HighlightedText segments={row.excerptSegments} variant="footnote" numberOfLines={2} />
+        )}
       </View>
       {busy ? (
         <ActivityIndicator color={colors.secondary} style={{ marginLeft: spacing.xs }} />
@@ -111,17 +116,26 @@ function Leading({ hit }: { readonly hit: SearchHit }) {
     case "SearchChannelHit":
       return <RowAvatar kind="channel" isPrivate={hit.visibility === "private"} people={[]} />;
     case "SearchDocHit":
-      return <Avatar name={hit.ownerName} tintKey={hit.ownerId} size={32} shape="circle" />;
+      return (
+        <View
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={styles.docIcon}
+        >
+          <FileText size={20} color={colors.secondary} strokeWidth={iconStroke.regular} />
+        </View>
+      );
     default:
       return <Avatar name={hit.name} tintKey={hit.userId} size={32} shape="circle" />;
   }
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: "row", alignItems: "flex-start" },
+  row: { minHeight: 44, flexDirection: "row", alignItems: "flex-start" },
   body: { flex: 1 },
   line: { flexDirection: "row", alignItems: "center" },
   shrink: { flex: 1 },
+  docIcon: { width: 32, minHeight: 24, alignItems: "center", paddingTop: 2 },
   tile: {
     width: 36,
     height: 36,

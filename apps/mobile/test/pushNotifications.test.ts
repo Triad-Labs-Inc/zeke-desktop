@@ -4,8 +4,10 @@ import {
   isApnsDeviceToken,
   pushEnvironmentOf,
   type PushPermission,
+  type PushTarget,
   pushTargetOf,
   pushTargetPath,
+  sameDocCommentOf,
   shouldPresent,
 } from "../src/lib/pushNotifications.ts";
 import {
@@ -30,6 +32,8 @@ const workspaceId = uuidOf(1, 1);
 const channelId = uuidOf(2, 2);
 const messageId = uuidOf(3, 3);
 const parentMessageId = uuidOf(4, 3);
+const docId = uuidOf(5, 8);
+const commentId = uuidOf(6, 8);
 
 const ada = { accountId: "adaUser01", token: "ada-token" };
 const bram = { accountId: "bramUser02", token: "bram-token" };
@@ -104,10 +108,14 @@ describe("push rules", () => {
 
   it("reads a tap's target only from UUIDs, and opens a reply in its thread", () => {
     const target = pushTargetOf({ workspaceId, channelId, messageId, aps: {} });
-    expect(target).toEqual({ workspaceId, channelId, messageId, parentMessageId: null });
-    expect(pushTargetPath(target ?? { workspaceId, channelId, messageId, parentMessageId })).toBe(
-      `/channel/${channelId}`,
-    );
+    expect(target).toEqual({
+      kind: "message",
+      workspaceId,
+      channelId,
+      messageId,
+      parentMessageId: null,
+    });
+    expect(target === undefined ? undefined : pushTargetPath(target)).toBe(`/channel/${channelId}`);
     const reply = pushTargetOf({ workspaceId, channelId, messageId, parentMessageId });
     expect(reply === undefined ? undefined : pushTargetPath(reply)).toBe(
       `/channel/${channelId}/thread/${parentMessageId}`,
@@ -118,20 +126,65 @@ describe("push rules", () => {
       { workspaceId, channelId },
       { workspaceId, channelId: "../sign-in", messageId },
       { workspaceId, channelId, messageId, parentMessageId: "x" },
+      { kind: "file", workspaceId, channelId, messageId },
     ]) {
       expect(pushTargetOf(data)).toBeUndefined();
     }
   });
 
-  it("keeps a banner quiet only for the exact channel or thread on screen", () => {
-    const inChannel = { workspaceId, channelId, messageId, parentMessageId: null };
-    const inThread = { ...inChannel, parentMessageId };
+  it("reads a doc's tap, and opens the doc at its comment", () => {
+    const commented = pushTargetOf({ kind: "doc", workspaceId, docId, commentId, aps: {} });
+    expect(commented).toEqual({ kind: "doc", workspaceId, docId, commentId });
+    expect(commented === undefined ? undefined : pushTargetPath(commented)).toBe(
+      `/doc/${docId}?commentId=${commentId}`,
+    );
+    const linked = pushTargetOf({ kind: "doc", workspaceId, docId });
+    expect(linked).toEqual({ kind: "doc", workspaceId, docId, commentId: null });
+    expect(linked === undefined ? undefined : pushTargetPath(linked)).toBe(`/doc/${docId}`);
+    for (const data of [
+      { kind: "doc", workspaceId, docId: "../sign-in" },
+      { kind: "doc", workspaceId, docId, commentId: "x" },
+      { kind: "doc", docId, commentId },
+      { kind: "doc", workspaceId: "w", docId },
+      // A doc's ids under a message's keys are not a doc push.
+      { workspaceId, docId, commentId },
+    ]) {
+      expect(pushTargetOf(data)).toBeUndefined();
+    }
+  });
+
+  it("moves the doc on screen to a tap's comment instead of opening it twice", () => {
+    const docPath = `/doc/${docId}`;
+    expect(sameDocCommentOf(docPath, `${docPath}?commentId=${commentId}`)).toBe(commentId);
+    expect(sameDocCommentOf(docPath, docPath)).toBeNull();
+    expect(sameDocCommentOf(`/doc/${uuidOf(9, 8)}`, docPath)).toBeUndefined();
+    expect(sameDocCommentOf(`/channel/${channelId}`, `/channel/${channelId}`)).toBeUndefined();
+    expect(sameDocCommentOf("/inbox", docPath)).toBeUndefined();
+  });
+
+  it("keeps a banner quiet only for the exact channel, thread or doc on screen", () => {
+    const inChannel: PushTarget = {
+      kind: "message",
+      workspaceId,
+      channelId,
+      messageId,
+      parentMessageId: null,
+    };
+    const inThread: PushTarget = { ...inChannel, parentMessageId };
+    const onDoc: PushTarget = { kind: "doc", workspaceId, docId, commentId };
+    const channelFocus = { kind: "channel", channelId, parentMessageId: null } as const;
     expect(shouldPresent(inChannel, null)).toBe(true);
-    expect(shouldPresent(inChannel, { channelId, parentMessageId: null })).toBe(false);
-    expect(shouldPresent(inThread, { channelId, parentMessageId: null })).toBe(true);
-    expect(shouldPresent(inThread, { channelId, parentMessageId })).toBe(false);
-    expect(shouldPresent(inChannel, { channelId: uuidOf(9, 2), parentMessageId: null })).toBe(true);
-    expect(shouldPresent(undefined, { channelId, parentMessageId: null })).toBe(true);
+    expect(shouldPresent(inChannel, channelFocus)).toBe(false);
+    expect(shouldPresent(inThread, channelFocus)).toBe(true);
+    expect(shouldPresent(inThread, { ...channelFocus, parentMessageId })).toBe(false);
+    expect(shouldPresent(inChannel, { ...channelFocus, channelId: uuidOf(9, 2) })).toBe(true);
+    expect(shouldPresent(undefined, channelFocus)).toBe(true);
+    // A doc's push is quiet only on that very doc; a message's push shows on a doc.
+    expect(shouldPresent(onDoc, { kind: "doc", docId })).toBe(false);
+    expect(shouldPresent({ ...onDoc, commentId: null }, { kind: "doc", docId })).toBe(false);
+    expect(shouldPresent(onDoc, { kind: "doc", docId: uuidOf(9, 8) })).toBe(true);
+    expect(shouldPresent(onDoc, channelFocus)).toBe(true);
+    expect(shouldPresent(inChannel, { kind: "doc", docId })).toBe(true);
   });
 });
 
@@ -346,24 +399,35 @@ describe("push controller", () => {
     device.tap({ id: "cold", data: { workspaceId, channelId, messageId } });
     device.tap({ id: "bad", data: { channelId } });
     device.tap({ id: "warm", data: { workspaceId, channelId, messageId, parentMessageId } });
+    device.tap({ id: "doc", data: { kind: "doc", workspaceId, docId, commentId } });
     expect(taps).toEqual([
-      { workspaceId, channelId, messageId, parentMessageId: null },
-      { workspaceId, channelId, messageId, parentMessageId },
+      { kind: "message", workspaceId, channelId, messageId, parentMessageId: null },
+      { kind: "message", workspaceId, channelId, messageId, parentMessageId },
+      { kind: "doc", workspaceId, docId, commentId },
     ]);
 
     const inChannel = { workspaceId, channelId, messageId };
     const inThread = { ...inChannel, parentMessageId };
     expect(device.presents(inChannel)).toBe(true);
-    const releaseChannel = push.claimFocus({ channelId, parentMessageId: null });
+    const releaseChannel = push.claimFocus({ kind: "channel", channelId, parentMessageId: null });
     expect(device.presents(inChannel)).toBe(false);
     expect(device.presents(inThread)).toBe(true);
-    const releaseThread = push.claimFocus({ channelId, parentMessageId });
+    const releaseThread = push.claimFocus({ kind: "channel", channelId, parentMessageId });
     expect(device.presents(inThread)).toBe(false);
     expect(device.presents(inChannel)).toBe(true);
     releaseThread();
     expect(device.presents(inChannel)).toBe(false);
     releaseChannel();
     expect(device.presents(inChannel)).toBe(true);
+
+    // The doc in front quiets its own pushes, never another doc's or a channel's.
+    const onDoc = { kind: "doc", workspaceId, docId, commentId };
+    const releaseDoc = push.claimFocus({ kind: "doc", docId });
+    expect(device.presents(onDoc)).toBe(false);
+    expect(device.presents({ ...onDoc, docId: uuidOf(9, 8) })).toBe(true);
+    expect(device.presents(inChannel)).toBe(true);
+    releaseDoc();
+    expect(device.presents(onDoc)).toBe(true);
 
     // A push that arrives while the app is open asks for the badge again.
     const arrivedBefore = pushesArrived();
