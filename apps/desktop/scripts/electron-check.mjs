@@ -32,15 +32,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -55,7 +47,7 @@ const quitCheckFlag = "--quit-check=";
 /** What the main process prints once it is ready to be sent SIGTERM. */
 const quitCheckReady = "quit check ready";
 /** The file the quit check's save writes, in its user-data folder. */
-const quitCheckSaved = "saved";
+const quitCheckSavedFile = "saved";
 
 /** The tests of the local cache, run with vitest inside Electron. */
 const cacheTestFiles = [
@@ -199,14 +191,11 @@ const checkQuits = async (electronBinary) => {
         outcome.code === 0,
         `${quitCase}: SIGTERM quits the app by itself in ${Date.now() - sentAt} ms (exit ${outcome.code ?? outcome.signal})`,
       );
-      const markerPath = path.join(folder, quitCheckSaved);
+      const markerPath = path.join(folder, quitCheckSavedFile);
       if (quitCase === "nothing-to-save") {
         check(!existsSync(markerPath), `${quitCase}: nothing was saved`);
       } else {
-        check(
-          existsSync(markerPath) && readFileSync(markerPath, "utf8") === quitCheckSaved,
-          `${quitCase}: the save was written before the app exited`,
-        );
+        check(existsSync(markerPath), `${quitCase}: the save was written before the app exited`);
       }
     } finally {
       rmSync(folder, { recursive: true, force: true });
@@ -225,7 +214,7 @@ const checkQuits = async (electronBinary) => {
 const runQuitCheck = async (quitCase) => {
   const { app, BrowserWindow } = await import("electron");
   const { makeQuitAfterSaving } = await import("../src/main/quitAfterSaving.ts");
-  const markerPath = path.join(app.getPath("userData"), quitCheckSaved);
+  const markerPath = path.join(app.getPath("userData"), quitCheckSavedFile);
   app.on("window-all-closed", () => {});
   app.on(
     "before-quit",
@@ -235,7 +224,7 @@ const runQuitCheck = async (quitCase) => {
         if (quitCase === "slow-save") {
           await new Promise((resolve) => setTimeout(resolve, 300));
         }
-        writeFileSync(markerPath, quitCheckSaved);
+        writeFileSync(markerPath, "");
       },
       quit: () => app.quit(),
       withinMillis: 3000,

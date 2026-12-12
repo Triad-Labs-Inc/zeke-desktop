@@ -436,7 +436,7 @@ describe("DocSync", () => {
         Effect.gen(function* () {
           yield* listInCache(setup, [setup.notes]);
           const docSync = yield* DocSync;
-          // A quit holds for a save only while a doc is open (`quitAfterSaving.ts`).
+          // A quit holds for a save while a doc is open or a step that may write one is under way (`quitAfterSaving.ts`).
           assert.isFalse(yield* docSync.needsSaveAtQuit);
           const opened = yield* openAsAda(setup, setup.notes);
           assert.isTrue(yield* docSync.needsSaveAtQuit);

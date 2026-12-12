@@ -38,7 +38,8 @@ global timeouts.
 
 - **`pnpm --filter @zeke/desktop electron-check`:** Runs cache tests inside the real Electron Node
   binary plus `scripts/electron-check.mjs` (proving `node:sqlite` and global `WebSocket` `headers`
-  work in Electron's main process; runs under `xvfb-run` in CI).
+  work in Electron's main process, and that a SIGTERM quit still exits while `before-quit` holds
+  for a doc save; runs under `xvfb-run` in CI).
 - **`pnpm --filter @zeke/desktop cache-benchmark`:** Benchmarks SQLite cache queries on a 1M-message
   dataset (`--messages`, `--channels`, `--huge`). Run after changing cache SQL or indexes.
 - **`pnpm --filter @zeke/server live:check`:** Verifies live Durable Object WebSockets, hibernation,

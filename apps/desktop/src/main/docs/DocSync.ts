@@ -132,12 +132,16 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
      */
     let stepsUnderWay = 0;
     const oneAtATime = <A, E, R>(step: Effect.Effect<A, E, R>) =>
-      Effect.suspend(() => {
-        stepsUnderWay += 1;
-        return lifecycle
-          .withPermits(1)(step)
-          .pipe(Effect.ensuring(Effect.sync(() => (stepsUnderWay -= 1))));
-      });
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          stepsUnderWay += 1;
+        }),
+        () => lifecycle.withPermits(1)(step),
+        () =>
+          Effect.sync(() => {
+            stepsUnderWay -= 1;
+          }),
+      );
 
     let current: OpenDoc | undefined;
     const unsentFollowers = makeFollowers<{
