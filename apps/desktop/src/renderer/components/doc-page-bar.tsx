@@ -1,10 +1,18 @@
-import { ChevronRightIcon, EyeIcon, LockIcon, MessageSquareIcon, UsersIcon } from "lucide-react";
+import {
+  ChevronRightIcon,
+  EyeIcon,
+  LockIcon,
+  MessageCircleIcon,
+  MessageSquareIcon,
+  UsersIcon,
+} from "lucide-react";
 import { useState } from "react";
 import type { DocEncoded, DocSessionState } from "../../docsIpc.ts";
 import { docTitleOf, isPrivateDoc } from "../lib/docsSidebar.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { docCapabilitiesOf, isEnded } from "../lib/docCapabilities.ts";
 import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.ts";
+import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
 import { DocPresence } from "./doc-presence.tsx";
@@ -28,6 +36,7 @@ export function DocPageBar({
   store,
   shareSources,
   onRename,
+  comments,
 }: {
   entry: AccountWorkspace;
   /** The doc as the list has it; `undefined` until the list does. */
@@ -38,6 +47,12 @@ export function DocPageBar({
   shareSources: DocShareSources;
   /** Rename: puts the caret in the title. */
   onRename: () => void;
+  /** The Comments button, for someone who may comment; `null` shows none (a viewer). */
+  comments: {
+    readonly open: boolean;
+    readonly count: number;
+    readonly onToggle: () => void;
+  } | null;
 }) {
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
   const isPrivate = doc === undefined || isPrivateDoc(doc);
@@ -49,6 +64,10 @@ export function DocPageBar({
     (snapshot) => capabilitiesOf(snapshot.state).titleEditable,
   );
   const roleChip = useDocSessionValue(store, (snapshot) => capabilitiesOf(snapshot.state).roleChip);
+  const canComment = useDocSessionValue(
+    store,
+    (snapshot) => capabilitiesOf(snapshot.state).canComment,
+  );
   const isOwner = doc?.isOwner === true;
   // Read again when the list hears the doc changed.
   const [details, setDetails, readDetailsAgain] = useDocDetails(
@@ -99,6 +118,7 @@ export function DocPageBar({
             />
           </>
         ) : null}
+        {comments === null || !canComment ? null : <CommentsButton {...comments} />}
         {doc !== undefined && hasDocActions(doc, role, titleEditable) ? (
           <RowMenu label="Doc options" className="size-7 text-muted-foreground [&_svg]:size-4">
             {(then) => (
@@ -146,6 +166,33 @@ function SyncWord({ store }: { store: DocSessionStore }) {
     >
       {word}
     </p>
+  );
+}
+
+/** Opens and closes the comments beside the doc; the open count beside its bubble. */
+function CommentsButton({
+  open,
+  count,
+  onToggle,
+}: {
+  open: boolean;
+  count: number;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={count > 0 ? `Comments, ${count} open` : "Comments"}
+      aria-pressed={open}
+      onClick={onToggle}
+      className={cn(
+        "flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-2 text-[13px]/5 font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+        open && "bg-muted text-foreground",
+      )}
+    >
+      <MessageCircleIcon aria-hidden="true" className="size-4 shrink-0" strokeWidth={2} />
+      {count > 0 ? <span aria-hidden="true">{count}</span> : null}
+    </button>
   );
 }
 

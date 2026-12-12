@@ -564,6 +564,19 @@ export const LiveDocsChanged = Schema.TaggedStruct("DocsChanged", {});
 
 export type LiveDocsChanged = typeof LiveDocsChanged.Type;
 
+/**
+ * A doc's comments changed (one added, replied to, resolved or reopened):
+ * read them again (`docCommentsPath`). Sent only to the connections of
+ * the people who have `comment` or `edit` on the doc now, never to a
+ * viewer, who sees no comments. It names the doc and nothing else. An app
+ * that does not know it ignores it.
+ */
+export const LiveDocCommentsChanged = Schema.TaggedStruct("DocCommentsChanged", {
+  docId: Schema.String,
+});
+
+export type LiveDocCommentsChanged = typeof LiveDocCommentsChanged.Type;
+
 /** Every notice the room sends to an app, as JSON text. */
 export const LiveNotice = Schema.Union([
   LiveHello,
@@ -582,6 +595,7 @@ export const LiveNotice = Schema.Union([
   LiveSlackChanged,
   LiveCustomEmojiChanged,
   LiveDocsChanged,
+  LiveDocCommentsChanged,
   LivePresenceNotice,
   LiveTypingNotice,
   LiveThreadTypingNotice,

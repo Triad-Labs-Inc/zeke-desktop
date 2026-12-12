@@ -13,6 +13,7 @@ import {
   docSyncProtocolVersion,
   encodeDocSyncFrame,
 } from "@zeke/shared/docSyncProtocol";
+import { applyCommentMarkToYDoc, decodeYDocFromUpdate } from "@zeke/doc-format";
 import * as Y from "yjs";
 import type { DocRoleNow, DocRolesRead } from "@zeke/db";
 import type { DocRoomAttachment, DocRoomCheck, DocRoomConnectRequest } from "./docRoomProtocol.ts";
@@ -35,6 +36,10 @@ import { type DocRoomStorage, readYjsUpdate } from "./docRoomStorage.ts";
  *   anyone else is refused with `read_only`, never stored, never relayed.
  *   An empty one (a viewer finishing the handshake) is ignored.
  * - An update is stored before it is relayed or acknowledged.
+ * - A comment's mark is the one change the room makes itself
+ *   (`addCommentMark`), for a commenter the Worker checked: only the
+ *   formatting of the commented text (`applyCommentMarkToYDoc`), never a
+ *   rewrite of the doc, so the commenter still gets no edit rights.
  * - A connection closes `checkAgain` once its last check is older than
  *   `docCheckDeadlineSeconds`, its session expires, or its heartbeat stops;
  *   `accessEnded` when a check or a write finds the person lost the doc;
@@ -108,10 +113,28 @@ const errorMessages: Record<DocSyncErrorCode, string> = {
   invalid_frame: "The room could not read this frame.",
 };
 
+/** What the Worker asks the room to mark for a comment it just stored. */
+export interface DocCommentMarkRequest {
+  readonly workspaceId: string;
+  readonly docId: string;
+  readonly commentId: string;
+  /** The encoded Yjs relative positions where the commented text starts and ends. */
+  readonly anchorStart: Uint8Array;
+  readonly anchorEnd: Uint8Array;
+}
+
 export interface OpenSocket {
   readonly socket: DocSocket;
   readonly attachment: DocRoomAttachment;
 }
+
+/**
+ * The size past which the room adds no more comment marks: 85% of
+ * `docMaxEncodedBytes`. Anyone who may comment can add marks, so without
+ * this headroom they could fill the doc to its limit and lock its editors
+ * out with `doc_too_large`.
+ */
+export const docMaxCommentMarkBytes = Math.floor(docMaxEncodedBytes * 0.85);
 
 const send = (socket: DocSocket, frame: DocSyncFrame) => {
   try {
@@ -521,6 +544,57 @@ export const makeDocRoomCore = (input: {
         }
       }
       presence.settle();
+    },
+
+    /**
+     * Marks the text a new comment is about, as the room's own change: the
+     * Worker stored the comment and checked its author may comment. Builds
+     * the doc from storage in a local Y.Doc, formats only the commented
+     * text, then stores and relays just that update to every connection.
+     * `false`, with nothing stored, for a room that holds no doc or
+     * another one, a deleted doc, an anchor that marks no text, or a mark
+     * that would take the doc past {@link docMaxCommentMarkBytes} (the
+     * comment stays in Postgres, unanchored). A mark changes no block, so
+     * it owes no projection and leaves the doc's edit time alone.
+     */
+    addCommentMark: (mark: DocCommentMarkRequest, now: number): boolean => {
+      if (deleted) {
+        return false;
+      }
+      const meta = storage.readMeta();
+      if (
+        meta === undefined ||
+        meta.workspaceId !== mark.workspaceId ||
+        meta.docId !== mark.docId
+      ) {
+        return false;
+      }
+      let update: Uint8Array | null;
+      let ydoc: Y.Doc | undefined;
+      try {
+        ydoc = decodeYDocFromUpdate(storage.readSnapshot());
+        update = applyCommentMarkToYDoc(
+          ydoc,
+          { start: mark.anchorStart, end: mark.anchorEnd },
+          mark.commentId,
+        );
+      } catch {
+        return false;
+      } finally {
+        ydoc?.destroy();
+      }
+      if (
+        update === null ||
+        storage.append(update, now, { maxBytes: docMaxCommentMarkBytes, edit: false }).kind !==
+          "stored"
+      ) {
+        return false;
+      }
+      const relayed: DocSyncFrame = { kind: "Update", clientSeq: 0, update };
+      for (const open of openSockets()) {
+        send(open.socket, relayed);
+      }
+      return true;
     },
 
     /** The doc was deleted: closes every connection and forgets the doc. */

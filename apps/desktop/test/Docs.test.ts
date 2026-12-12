@@ -8,7 +8,7 @@ import { afterEach } from "vitest";
 import * as Y from "yjs";
 import { IpcChannel } from "../src/ipc.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
-import { Docs, DocsListener } from "../src/main/docs/Docs.ts";
+import { type DocCommentsChange, Docs, DocsListener } from "../src/main/docs/Docs.ts";
 import { docNotices } from "../src/main/docs/docNotices.ts";
 import { makeDocsIpcHandlers, notValidSentence } from "../src/main/docs/docsIpc.ts";
 import { DocSync, DocSyncListener } from "../src/main/docs/DocSync.ts";
@@ -87,14 +87,21 @@ const adaWorld = (cacheFolder = makeCacheFolder()): Setup => {
 /** Runs `use` once Ada's workspaces are listed and her docs view has settled. */
 const run = <A, E>(
   setup: Setup,
-  use: (views: Array<DocsView>) => Effect.Effect<A, E, Docs | DocSync | Cache>,
+  use: (
+    views: Array<DocsView>,
+    commentChanges: Array<DocCommentsChange>,
+  ) => Effect.Effect<A, E, Docs | DocSync | Cache>,
   done: (view: DocsView) => boolean = (view) =>
     view.workspace?.status === "loaded" && !view.workspace.fromCache,
 ) => {
   const views: Array<DocsView> = [];
+  const commentChanges: Array<DocCommentsChange> = [];
   const docsListener = Layer.succeed(
     DocsListener,
-    DocsListener.of({ changed: (view) => Effect.sync(() => views.push(view)) }),
+    DocsListener.of({
+      changed: (view) => Effect.sync(() => views.push(view)),
+      commentsChanged: (change) => Effect.sync(() => commentChanges.push(change)),
+    }),
   );
   const docSyncListener = Layer.succeed(
     DocSyncListener,
@@ -112,7 +119,7 @@ const run = <A, E>(
     yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
     yield* waitForWorkspaces((view) => view.accounts.every((list) => list.status !== "loading"));
     yield* waitForDocs(done);
-    return yield* use(views);
+    return yield* use(views, commentChanges);
   }).pipe(
     Effect.provide(
       Docs.layer.pipe(
@@ -205,6 +212,134 @@ describe("Docs", () => {
           const view = yield* waitForDocs((latest) => titles(latest).includes("Plan"));
           assert.sameMembers(titles(view), ["Notes", "Plan"]);
           assert.strictEqual(listReads(setup), before + 1);
+        }),
+      );
+    }),
+  );
+
+  it.effect("comments, replies, resolves and lists, refusing a viewer and a bad comment", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      const pricing = setup.routes.addDoc(setup.engine, grace, "Pricing");
+      pricing.access.set(ada.id, "view");
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const docs = yield* Docs;
+          const anchor = { start: "AQID", end: "AQIE" };
+          const created = yield* docs.createComment(ada.id, setup.engine, setup.notes.id, {
+            body: "  Is this final?  ",
+            quote: "  Beta activation ",
+            anchor,
+            mentionedUserIds: [grace.id, grace.id],
+          });
+          if (created.status !== "done") throw new Error(created.message);
+          assert.strictEqual(created.value.body, "Is this final?");
+          assert.strictEqual(created.value.quote, "Beta activation");
+          assert.deepStrictEqual(created.value.mentionedUserIds, [grace.id]);
+          // The room gets the anchor to mark the text; the app sends no edit.
+          assert.deepStrictEqual(setup.routes.commentAnchors.get(created.value.id), anchor);
+
+          const requests = setup.world.server.requests.length;
+          assert.deepStrictEqual(
+            yield* docs.createComment(ada.id, setup.engine, setup.notes.id, {
+              body: "   ",
+              quote: "",
+            }),
+            { status: "error", message: docNotices.badComment },
+          );
+          assert.strictEqual(setup.world.server.requests.length, requests);
+
+          const reply = yield* docs.replyToComment(
+            ada.id,
+            setup.engine,
+            setup.notes.id,
+            created.value.id,
+            { body: "Yes" },
+          );
+          assert.strictEqual(reply.status === "done" && reply.value.body, "Yes");
+          const resolved = yield* docs.setCommentResolved(
+            ada.id,
+            setup.engine,
+            setup.notes.id,
+            created.value.id,
+            true,
+          );
+          assert.isTrue(resolved.status === "done" && resolved.value.resolvedAt !== null);
+
+          const listed = yield* docs.listComments(ada.id, setup.engine, setup.notes.id);
+          if (listed.status !== "done") throw new Error(listed.message);
+          assert.deepStrictEqual(
+            listed.value.comments.map((comment) => [comment.body, comment.replies.length]),
+            [["Is this final?", 1]],
+          );
+
+          assert.deepStrictEqual(
+            yield* docs.replyToComment(
+              ada.id,
+              setup.engine,
+              setup.notes.id,
+              "40000000-0000-4000-8000-000000000999",
+              { body: "Hello" },
+            ),
+            { status: "error", message: docNotices.commentGone },
+          );
+          assert.deepStrictEqual(yield* docs.listComments(ada.id, setup.engine, pricing.id), {
+            status: "error",
+            message: docNotices.notAllowed,
+          });
+
+          const handlers = yield* makeDocsIpcHandlers;
+          const encoded = yield* handlers[IpcChannel.listDocComments]({
+            accountId: ada.id,
+            workspaceId: setup.engine,
+            docId: setup.notes.id,
+          });
+          assert.strictEqual(
+            encoded.status === "done" && typeof encoded.value.comments[0]?.createdAt,
+            "string",
+          );
+          assert.deepStrictEqual(
+            yield* handlers[IpcChannel.createDocComment]({
+              accountId: ada.id,
+              workspaceId: setup.engine,
+              docId: setup.notes.id,
+              input: {
+                body: "Hi",
+                quote: "",
+                anchor: { start: "not base64!", end: "" },
+                mentionedUserIds: [],
+              },
+            }),
+            { status: "error", message: notValidSentence },
+          );
+
+          // A long selection keeps the first 500 characters of its quote.
+          const long = yield* docs.createComment(ada.id, setup.engine, setup.notes.id, {
+            body: "About all of this",
+            quote: "x".repeat(600),
+          });
+          if (long.status !== "done") throw new Error(long.message);
+          assert.strictEqual(long.value.quote, "x".repeat(500));
+        }),
+      );
+    }),
+  );
+
+  it.effect("passes DocCommentsChanged on to the window, naming the doc", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, (_views, commentChanges) =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust("1 second");
+          yield* settle;
+          commentChanges.length = 0;
+          for (const socket of setup.liveWorld.room.openSockets(setup.engine)) {
+            socket.notify({ _tag: "DocCommentsChanged", docId: setup.notes.id });
+          }
+          yield* waitUntil("the comment notice passed on", () => commentChanges.length > 0);
+          assert.deepStrictEqual(commentChanges, [
+            { accountId: ada.id, workspaceId: setup.engine, docId: setup.notes.id },
+          ]);
         }),
       );
     }),

@@ -69,6 +69,7 @@ import {
   SlackEmojiScopeMissing,
   SlackEmojiTryLater,
   DocActionNotAllowed,
+  DocCommentNotFound,
   DocFolderNotFound,
   DocNotFound,
 } from "@zeke/shared";
@@ -294,6 +295,7 @@ const routeFailures = [
   routeFailure(DocNotFound, refusalStatuses.DocNotFound),
   routeFailure(DocFolderNotFound, refusalStatuses.DocFolderNotFound),
   routeFailure(DocActionNotAllowed, refusalStatuses.DocActionNotAllowed),
+  routeFailure(DocCommentNotFound, refusalStatuses.DocCommentNotFound),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

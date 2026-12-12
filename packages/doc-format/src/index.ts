@@ -16,3 +16,8 @@ export {
   docHeadingLevels,
   docYjsFragmentName,
 } from "./docSchema.ts";
+export {
+  applyCommentMarkToYDoc,
+  commentMarkAttrKey,
+  type DocCommentAnchorBytes,
+} from "./docCommentMarks.ts";

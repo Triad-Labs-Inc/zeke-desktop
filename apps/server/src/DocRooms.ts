@@ -10,7 +10,7 @@ import {
   docConnectionHeader,
   encodeDocConnectRequest,
 } from "./docs/docRoomProtocol.ts";
-import type { DocRoomSnapshot } from "./docs/docRoomCore.ts";
+import type { DocCommentMarkRequest, DocRoomSnapshot } from "./docs/docRoomCore.ts";
 import { liveUnavailable } from "./Rooms.ts";
 
 /** How long a doc's room may take to accept a WebSocket. */
@@ -53,6 +53,7 @@ export interface DocRoomTransport {
     changes: DocRolesRead<DocRoleNow>,
   ) => Effect.Effect<void, unknown>;
   readonly docDeleted: (docId: string) => Effect.Effect<void, unknown>;
+  readonly addCommentMark: (input: DocCommentMarkRequest) => Effect.Effect<boolean, unknown>;
   readonly readSnapshot: (docId: string) => Effect.Effect<DocRoomSnapshot | null, unknown>;
   /** Runs `effect` after the current request without delaying its answer (a Worker's `waitUntil`). */
   readonly inBackground: (effect: Effect.Effect<void>) => Effect.Effect<void>;
@@ -145,6 +146,14 @@ export class DocRooms extends Context.Service<
     ) => Effect.Effect<void>;
 
     /**
+     * Asks the room to mark the text of a comment just stored (only the
+     * comment's mark, never another change). Answers whether it did; never
+     * fails: a room it cannot reach (two seconds) answers `false`, and the
+     * comment stands on the doc as a whole.
+     */
+    readonly addCommentMark: (input: DocCommentMarkRequest) => Effect.Effect<boolean>;
+
+    /**
      * Tells the room its doc was deleted; never fails. A room it could not
      * reach (two seconds) is handed to the `retryDocDeleted` that
      * `DocRooms.make` was given, which leaves a `delete` job on the
@@ -184,6 +193,7 @@ export class DocRooms extends Context.Service<
     check: () => Effect.fail(liveUnavailable),
     accessChanged: () => Effect.void,
     docDeleted: () => Effect.void,
+    addCommentMark: () => Effect.succeed(false),
     wipeDeletedDoc: () => Effect.fail(liveUnavailable),
     readSnapshot: () => Effect.fail(liveUnavailable),
     inBackground: () => Effect.void,
@@ -234,6 +244,16 @@ export class DocRooms extends Context.Service<
           tellTimeout,
           "Telling a doc's room it was deleted failed.",
         ).pipe(Effect.catch(() => retryDocDeleted?.(docId) ?? Effect.void)),
+
+      addCommentMark: (input) =>
+        transport.addCommentMark(input).pipe(
+          Effect.timeoutOption(tellTimeout),
+          Effect.map((done) => Option.getOrElse(done, () => false)),
+          // A fixed sentence, never the cause: it could hold an id.
+          Effect.catchCause(() =>
+            Effect.logWarning("Marking a doc comment failed.").pipe(Effect.as(false)),
+          ),
+        ),
 
       wipeDeletedDoc: (docId) =>
         reach(transport.docDeleted(docId), tellTimeout, "Wiping a deleted doc's room failed."),

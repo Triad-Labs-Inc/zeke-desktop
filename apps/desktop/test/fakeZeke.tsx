@@ -1598,6 +1598,8 @@ export function stubZeke(
     closedDocSessions: docs.closedSessions,
     pushDocs: docs.pushDocs,
     pushDocSessionEvent: docs.pushDocSessionEvent,
+    setDocComments: docs.setComments,
+    pushDocCommentsChanged: docs.pushDocCommentsChanged,
     searchCalls: search.searchCalls,
     openSearchResultCalls: search.openSearchResultCalls,
     stopOpeningSearch: search.stopOpening,

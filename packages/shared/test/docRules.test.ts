@@ -6,7 +6,9 @@ import {
   docFolderNameMaxLength,
   docTitleMaxLength,
   normalizeDocFolderName,
+  normalizeDocCommentQuote,
   normalizeDocTitle,
+  truncateDocCommentQuote,
 } from "../src/docRules.ts";
 
 describe("doc roles", () => {
@@ -52,5 +54,16 @@ describe("doc folder names", () => {
     expect(normalizeDocFolderName("Ops\u0000")).toBeNull();
     expect(normalizeDocFolderName("Ops \ud83c")).toBeNull();
     expect(normalizeDocFolderName("\udf3f")).toBeNull();
+  });
+});
+
+describe("doc comment quotes", () => {
+  it("cuts a long quote to its first 500 characters instead of losing it", () => {
+    const quote = truncateDocCommentQuote(`  ${"q".repeat(600)}  `);
+    expect(quote).toBe("q".repeat(500));
+    expect(normalizeDocCommentQuote(quote)).toBe(quote);
+    expect(truncateDocCommentQuote("  Beta  ")).toBe("Beta");
+    // Counted in code points, so a pair is never split.
+    expect(Array.from(truncateDocCommentQuote("😀".repeat(501)))).toHaveLength(500);
   });
 });

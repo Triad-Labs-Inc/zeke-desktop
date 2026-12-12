@@ -23,7 +23,7 @@ import type {
   WorkspaceStorageViewEncoded,
 } from "@zeke/shared";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
-import type { DocSessionEvent } from "../docsIpc.ts";
+import type { DocCommentsChangedEvent, DocSessionEvent } from "../docsIpc.ts";
 import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
 import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
@@ -617,6 +617,33 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.saveUnsentDocCopy, { accountId, workspaceId, docId, title }),
   discardUnsentDocUpdates: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.discardUnsentDocUpdates, { accountId, workspaceId, docId }),
+  listDocComments: (accountId, workspaceId, docId) =>
+    ipcRenderer.invoke(IpcChannel.listDocComments, { accountId, workspaceId, docId }),
+  createDocComment: (accountId, workspaceId, docId, input) =>
+    ipcRenderer.invoke(IpcChannel.createDocComment, { accountId, workspaceId, docId, input }),
+  replyToDocComment: (accountId, workspaceId, docId, commentId, input) =>
+    ipcRenderer.invoke(IpcChannel.replyToDocComment, {
+      accountId,
+      workspaceId,
+      docId,
+      commentId,
+      input,
+    }),
+  setDocCommentResolved: (accountId, workspaceId, docId, commentId, resolved) =>
+    ipcRenderer.invoke(IpcChannel.setDocCommentResolved, {
+      accountId,
+      workspaceId,
+      docId,
+      commentId,
+      resolved,
+    }),
+  onDocCommentsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, event: DocCommentsChangedEvent) => listener(event);
+    ipcRenderer.on(IpcChannel.docCommentsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.docCommentsChanged, handler);
+    };
+  },
   onDocsChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: DocsViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.docsChanged, handler);

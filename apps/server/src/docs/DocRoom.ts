@@ -4,7 +4,7 @@ import { Clock, Effect, Option } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { connectDocProjectionWriter } from "./docProjectionQueue.ts";
-import { type DocSocket, makeDocRoomCore } from "./docRoomCore.ts";
+import { type DocCommentMarkRequest, type DocSocket, makeDocRoomCore } from "./docRoomCore.ts";
 import type { DocRoleNow, DocRolesRead } from "@zeke/db";
 import {
   type DocRoomAttachment,
@@ -29,8 +29,8 @@ import { type DocSql, makeDocRoomStorage } from "./docRoomStorage.ts";
  * sleeps without one.
  *
  * Only the Worker reaches it: the upgrade it forwards with the checked
- * `DocRoomConnectRequest`, the `check`, `accessChanged` and `docDeleted`
- * RPC methods, and the projection consumer's read-only `readSnapshot`.
+ * `DocRoomConnectRequest`, the `check`, `accessChanged`, `addCommentMark`
+ * and `docDeleted` RPC methods, and the projection consumer's read-only `readSnapshot`.
  * After edits it sends a job to the doc projection queue
  * (`docProjectionQueue.ts`), whose producer binding it declares here, on
  * a Worker with a database only. It never logs a doc's content or an id.
@@ -209,6 +209,10 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
         /** A write changed these people's roles on the doc. */
         accessChanged: (changes: DocRolesRead<DocRoleNow>) =>
           withSockets((now) => core.accessChanged(changes, now)),
+
+        /** Marks the text of a comment the Worker just stored; whether it did. */
+        addCommentMark: (input: DocCommentMarkRequest) =>
+          withSockets((now) => core.addCommentMark(input, now)),
 
         /**
          * The doc was deleted: closes everyone, then deletes the alarm and

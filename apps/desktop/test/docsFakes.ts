@@ -66,6 +66,37 @@ const RouteBody = Schema.fromJsonString(
   }),
 );
 
+/** What a comment route's body may hold, read loosely. */
+const CommentBody = Schema.fromJsonString(
+  Schema.Struct({
+    body: Schema.optionalKey(Schema.String),
+    quote: Schema.optionalKey(Schema.String),
+    anchor: Schema.optionalKey(
+      Schema.NullOr(Schema.Struct({ start: Schema.String, end: Schema.String })),
+    ),
+    mentionedUserIds: Schema.optionalKey(Schema.Array(Schema.String)),
+    resolved: Schema.optionalKey(Schema.Boolean),
+  }),
+);
+
+/** A comment on the fake server, as the routes answer it. */
+export interface FakeComment {
+  readonly _tag: "DocComment";
+  readonly id: string;
+  readonly docId: string;
+  readonly authorId: string;
+  readonly authorName: string;
+  readonly authorImage: null;
+  readonly quote: string;
+  readonly body: string;
+  readonly mentionedUserIds: ReadonlyArray<string>;
+  resolvedAt: string | null;
+  resolvedByUserId: string | null;
+  resolvedByName: string | null;
+  readonly createdAt: string;
+  readonly replies: Array<Record<string, unknown>>;
+}
+
 /** The update that changes nothing, as a viewer answers the room's `SyncStep1`. */
 const isEmptyUpdate = (update: Uint8Array) =>
   update.length === 2 && update[0] === 0 && update[1] === 0;
@@ -78,6 +109,9 @@ export const installDocRoutes = (server: FakeServer) => {
   const routes = {
     docs: [] as Array<FakeDoc>,
     folders: [] as Array<FakeFolder>,
+    comments: [] as Array<FakeComment>,
+    /** The anchor each comment was made with, as the room would get it. */
+    commentAnchors: new Map<string, { readonly start: string; readonly end: string } | null>(),
     next: 100,
     /** Adds a doc of `owner`'s in `workspaceId`; returns it. */
     addDoc(workspaceId: string, owner: TestUser, title: string): FakeDoc {
@@ -235,6 +269,71 @@ export const installDocRoutes = (server: FakeServer) => {
     const isOwner = doc.ownerId === user.id;
     if (action === "live/check" && method === "POST") {
       return json(200, { _tag: "DocLiveChecked", role, formatVersion: doc.formatVersion });
+    }
+    if (action !== undefined && /^comments(?:\/|$)/.test(action)) {
+      // Comments are for `comment` and `edit`: a viewer is refused every route.
+      if (role === "view") return json(403, { _tag: "DocActionNotAllowed", message: "No." });
+      const request = Option.getOrElse(
+        body === undefined ? Option.none() : Schema.decodeUnknownOption(CommentBody)(body),
+        (): typeof CommentBody.Type => ({}),
+      );
+      if (action === "comments" && method === "GET") {
+        return json(200, {
+          _tag: "DocCommentList",
+          comments: routes.comments.filter((each) => each.docId === doc.id),
+        });
+      }
+      if (action === "comments" && method === "POST") {
+        routes.next += 1;
+        const comment: FakeComment = {
+          _tag: "DocComment",
+          id: docUuid(routes.next),
+          docId: doc.id,
+          authorId: user.id,
+          authorName: user.name,
+          authorImage: null,
+          quote: request.quote ?? "",
+          body: request.body ?? "",
+          mentionedUserIds: request.mentionedUserIds ?? [],
+          resolvedAt: null,
+          resolvedByUserId: null,
+          resolvedByName: null,
+          createdAt: at,
+          replies: [],
+        };
+        routes.comments.push(comment);
+        routes.commentAnchors.set(comment.id, request.anchor ?? null);
+        return json(200, comment);
+      }
+      const [, commentId, step] = action.split("/");
+      const comment = routes.comments.find(
+        (each) => each.id === commentId && each.docId === doc.id,
+      );
+      if (comment === undefined) return notFound("DocCommentNotFound");
+      if (step === "replies" && method === "POST") {
+        routes.next += 1;
+        const reply = {
+          _tag: "DocCommentReply",
+          id: docUuid(routes.next),
+          commentId: comment.id,
+          authorId: user.id,
+          authorName: user.name,
+          authorImage: null,
+          body: request.body ?? "",
+          mentionedUserIds: request.mentionedUserIds ?? [],
+          createdAt: at,
+        };
+        comment.replies.push(reply);
+        return json(200, reply);
+      }
+      if (step === "resolve" && method === "POST") {
+        const resolved = request.resolved === true;
+        comment.resolvedAt = resolved ? at : null;
+        comment.resolvedByUserId = resolved ? user.id : null;
+        comment.resolvedByName = resolved ? user.name : null;
+        return json(200, comment);
+      }
+      return new Response("Not found", { status: 404 });
     }
     if (action === undefined && method === "GET") return json(200, detailsOf(doc, user.id));
     if (action === undefined && method === "PATCH") {

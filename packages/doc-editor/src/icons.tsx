@@ -66,6 +66,6 @@ export const CheckIcon = () => (
 
 export const CommentIcon = () => (
   <Icon>
-    <path d="M5 5h14v10H10l-4 4v-4H5z" />
+    <path d="M21 12a8 8 0 0 1-11.8 7L4 20l1.2-4.6A8 8 0 1 1 21 12z" />
   </Icon>
 );

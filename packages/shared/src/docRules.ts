@@ -125,3 +125,69 @@ export const normalizeDocFolderName = (name: string): string | null => {
   const length = characterCount(trimmed);
   return length >= 1 && length <= docFolderNameMaxLength ? trimmed : null;
 };
+
+/**
+ * The longest comment or reply, in characters (Unicode code points, as
+ * Postgres' `char_length` counts them), once trimmed. The `doc_comments`
+ * and `doc_comment_replies` CHECK constraints use the same value.
+ */
+export const docCommentBodyMaxLength = 4000;
+
+/** The longest quote of the commented text a comment keeps, in characters, once trimmed. */
+export const docCommentQuoteMaxLength = 500;
+
+/**
+ * The most bytes each end of a comment's anchor may have: one encoded Yjs
+ * relative position, a few dozen bytes in practice.
+ */
+export const docCommentAnchorMaxBytes = 512;
+
+/** The most people one comment or reply may mention; any more are dropped. */
+export const docCommentMaxMentions = 50;
+
+/**
+ * The most comments one doc may have, open and resolved. Each anchored one
+ * adds a mark to the doc's Yjs copy, so this also bounds what commenters
+ * can add to it.
+ */
+export const docMaxCommentsPerDoc = 1000;
+
+/**
+ * A comment or reply body as it is stored: trimmed, 1 to
+ * {@link docCommentBodyMaxLength} characters, storable as a title is;
+ * `null` for any other.
+ */
+export const normalizeDocCommentBody = (body: string): string | null => {
+  if (!isStorable(body)) {
+    return null;
+  }
+  const trimmed = body.trim();
+  const length = characterCount(trimmed);
+  return length >= 1 && length <= docCommentBodyMaxLength ? trimmed : null;
+};
+
+/**
+ * The commented text cut to a quote that fits: trimmed, then its first
+ * {@link docCommentQuoteMaxLength} characters (Unicode code points, so a
+ * pair is never split), so a long selection keeps its start rather than
+ * losing the quote.
+ */
+export const truncateDocCommentQuote = (quote: string): string => {
+  const trimmed = quote.trim();
+  return characterCount(trimmed) <= docCommentQuoteMaxLength
+    ? trimmed
+    : Array.from(trimmed).slice(0, docCommentQuoteMaxLength).join("").trimEnd();
+};
+
+/**
+ * A comment's quote as it is stored: trimmed, at most
+ * {@link docCommentQuoteMaxLength} characters (an empty quote is allowed);
+ * `null` for any other.
+ */
+export const normalizeDocCommentQuote = (quote: string): string | null => {
+  if (!isStorable(quote)) {
+    return null;
+  }
+  const trimmed = quote.trim();
+  return characterCount(trimmed) <= docCommentQuoteMaxLength ? trimmed : null;
+};

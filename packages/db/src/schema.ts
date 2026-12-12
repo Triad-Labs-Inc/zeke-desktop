@@ -51,6 +51,9 @@ import {
   docAccessRoles,
   docBlockKinds,
   docChangeKinds,
+  docCommentBodyMaxLength,
+  docCommentMaxMentions,
+  docCommentQuoteMaxLength,
   docFolderNameMaxLength,
   docFormatVersion,
   docTitleMaxLength,
@@ -4647,6 +4650,128 @@ export const docChanges = pgTable(
     check(
       "doc_changes_changed_block_ids_check",
       sql`cardinality(${table.changedBlockIds}) <= ${sql.raw(String(docChangeMaxBlockIds))}`,
+    ),
+  ],
+);
+
+/**
+ * A comment on a doc (`docComments.ts`). Its text, author, mentions and
+ * replies live here only: the doc's Yjs copy holds just a `comment` mark
+ * with the comment's id, which the doc's room adds (`@zeke/doc-format`).
+ *
+ * The foreign key to `docs` ties a comment to its doc's workspace, and
+ * deleting the doc deletes its comments. `resolved_by_user_id` is cleared
+ * when that account is deleted; the comment stays resolved.
+ */
+export const docComments = pgTable(
+  "doc_comments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    docId: uuid("doc_id").notNull(),
+    authorId: text("author_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    quote: text("quote").default("").notNull(),
+    body: text("body").notNull(),
+    mentionedUserIds: text("mentioned_user_ids")
+      .array()
+      .default(sql`'{}'::text[]`)
+      .notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedByUserId: text("resolved_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: "doc_comments_doc_fkey",
+      columns: [table.docId, table.workspaceId],
+      foreignColumns: [docs.id, docs.workspaceId],
+    }).onDelete("cascade"),
+    // What `doc_comment_replies` references, so a reply always shares its comment's doc and workspace.
+    unique("doc_comments_id_doc_id_workspace_id_key").on(table.id, table.docId, table.workspaceId),
+    // One doc's comments in order, scoped by its workspace (`listDocComments`), and the foreign key.
+    index("doc_comments_workspace_id_doc_id_created_at_idx").on(
+      table.workspaceId,
+      table.docId,
+      table.createdAt,
+    ),
+    // The foreign keys to `users`, for deleting an account.
+    index("doc_comments_author_id_idx").on(table.authorId),
+    index("doc_comments_resolved_by_user_id_idx")
+      .on(table.resolvedByUserId)
+      .where(sql`${table.resolvedByUserId} is not null`),
+    // `docCommentBodyMaxLength` and the rest in `@zeke/shared/docRules`; change both together.
+    check(
+      "doc_comments_body_check",
+      sql`${table.body} = btrim(${table.body}) and char_length(${table.body}) between 1 and ${sql.raw(String(docCommentBodyMaxLength))}`,
+    ),
+    check(
+      "doc_comments_quote_check",
+      sql`${table.quote} = btrim(${table.quote}) and char_length(${table.quote}) <= ${sql.raw(String(docCommentQuoteMaxLength))}`,
+    ),
+    check(
+      "doc_comments_mentioned_user_ids_check",
+      sql`cardinality(${table.mentionedUserIds}) <= ${sql.raw(String(docCommentMaxMentions))}`,
+    ),
+    check(
+      "doc_comments_resolved_check",
+      sql`${table.resolvedByUserId} is null or ${table.resolvedAt} is not null`,
+    ),
+  ],
+);
+
+/** A reply to a doc comment (`docComments.ts`), deleted with its comment. */
+export const docCommentReplies = pgTable(
+  "doc_comment_replies",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    docId: uuid("doc_id").notNull(),
+    commentId: uuid("comment_id").notNull(),
+    authorId: text("author_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    body: text("body").notNull(),
+    mentionedUserIds: text("mentioned_user_ids")
+      .array()
+      .default(sql`'{}'::text[]`)
+      .notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: "doc_comment_replies_comment_fkey",
+      columns: [table.commentId, table.docId, table.workspaceId],
+      foreignColumns: [docComments.id, docComments.docId, docComments.workspaceId],
+    }).onDelete("cascade"),
+    // One doc's replies in order, scoped by its workspace (`listDocComments`).
+    index("doc_comment_replies_workspace_id_doc_id_created_at_idx").on(
+      table.workspaceId,
+      table.docId,
+      table.createdAt,
+    ),
+    // The foreign key to the comment.
+    index("doc_comment_replies_comment_id_idx").on(table.commentId),
+    // The foreign key to `users`, for deleting an account.
+    index("doc_comment_replies_author_id_idx").on(table.authorId),
+    check(
+      "doc_comment_replies_body_check",
+      sql`${table.body} = btrim(${table.body}) and char_length(${table.body}) between 1 and ${sql.raw(String(docCommentBodyMaxLength))}`,
+    ),
+    check(
+      "doc_comment_replies_mentioned_user_ids_check",
+      sql`cardinality(${table.mentionedUserIds}) <= ${sql.raw(String(docCommentMaxMentions))}`,
     ),
   ],
 );

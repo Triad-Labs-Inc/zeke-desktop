@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import type * as Headers from "effect/http/Headers";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import type { DocRoleNow, DocRolesRead } from "@zeke/db";
+import type { DocCommentMarkRequest } from "../src/docs/docRoomCore.ts";
 import type { DocRoomCheck } from "../src/docs/docRoomProtocol.ts";
 import { DocRooms, type DocRoomTransport } from "../src/DocRooms.ts";
 import { fakeRoomStatus } from "./testRooms.ts";
@@ -22,6 +23,7 @@ export interface RecordedDocRooms {
     readonly changes: DocRolesRead<DocRoleNow>;
   }>;
   readonly deleted: Array<string>;
+  readonly commentMarks: Array<DocCommentMarkRequest>;
 }
 
 export const makeRecordingDocRooms = (
@@ -32,6 +34,7 @@ export const makeRecordingDocRooms = (
   const checks: RecordedDocRooms["checks"] = [];
   const accessChanges: RecordedDocRooms["accessChanges"] = [];
   const deleted: Array<string> = [];
+  const commentMarks: Array<DocCommentMarkRequest> = [];
   const docRooms = DocRooms.make(
     {
       forward: (docId, request) =>
@@ -43,11 +46,12 @@ export const makeRecordingDocRooms = (
       accessChanged: (docId, changes) =>
         Effect.sync(() => void accessChanges.push({ docId, changes })),
       docDeleted: (docId) => Effect.sync(() => void deleted.push(docId)),
+      addCommentMark: (input) => Effect.sync(() => commentMarks.push(input) > 0),
       readSnapshot: () => Effect.succeed(null),
       inBackground: (effect) => effect,
       ...transport,
     },
     retryDocDeleted,
   );
-  return { docRooms, connects, checks, accessChanges, deleted };
+  return { docRooms, connects, checks, accessChanges, deleted, commentMarks };
 };

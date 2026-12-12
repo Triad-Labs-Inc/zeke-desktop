@@ -1,6 +1,8 @@
 import type { DocsViewEncoded } from "@zeke/shared";
 import * as Y from "yjs";
 import type {
+  DocCommentEncoded,
+  DocCommentsChangedEvent,
   DocDetailsEncoded,
   DocEncoded,
   DocFolderEncoded,
@@ -19,10 +21,16 @@ import type {
  * with an empty doc and the state `openState` builds (the listed role,
  * live and synced, by default), or answers `openDocAnswer`; `docUpdates`
  * records what the window sends, `closedSessions` what it closes, and
- * `pushDocSessionEvent` reaches its listeners as main would.
+ * `pushDocSessionEvent` reaches its listeners as main would. Comments
+ * live in `comments` (each names its doc): the comment calls read and
+ * change them as the server would (a viewer is refused), and
+ * `pushDocCommentsChanged` tells the window as main would.
  */
 
-export type DocsCall = Exclude<keyof DocsZekeApi, "docs" | "onDocsChanged" | "onDocSessionEvent">;
+export type DocsCall = Exclude<
+  keyof DocsZekeApi,
+  "docs" | "onDocsChanged" | "onDocSessionEvent" | "onDocCommentsChanged"
+>;
 
 export interface DocsCallRecord {
   readonly name: DocsCall;
@@ -42,6 +50,8 @@ export interface FakeDocsOptions {
   readonly details?: (docId: string) => DocDetailsEncoded;
   /** People only on Slack the share picker finds. */
   readonly shareSlackPeople?: ReadonlyArray<DocShareSlackPerson>;
+  /** The comments on the server at the start, each naming its doc. */
+  readonly comments?: ReadonlyArray<DocCommentEncoded>;
 }
 
 export const emptyDocs: DocsViewEncoded = { _tag: "DocsView", workspace: null };
@@ -81,6 +91,32 @@ export const fakeFolder = (id: string, name: string): DocFolderEncoded => ({
   updatedAt: at,
 });
 
+/** A UUID for a comment or reply, from a small number. */
+export const commentUuid = (n: number) => `40000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+/** An open comment by Grace on `docId`, with no replies unless `extra` says otherwise. */
+export const fakeComment = (
+  id: string,
+  docId: string,
+  extra: Partial<DocCommentEncoded> = {},
+): DocCommentEncoded => ({
+  _tag: "DocComment",
+  id,
+  docId,
+  authorId: "u-grace",
+  authorName: "Grace Hopper",
+  authorImage: null,
+  quote: "",
+  body: "",
+  mentionedUserIds: [],
+  resolvedAt: null,
+  resolvedByUserId: null,
+  resolvedByName: null,
+  createdAt: at,
+  replies: [],
+  ...extra,
+});
+
 /** The docs view of one workspace. */
 export const docsView = (
   accountId: string,
@@ -115,6 +151,9 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     readonly head: string | null;
   }> = [];
   const closedSessions: Array<string> = [];
+  const commentListeners = new Set<(event: DocCommentsChangedEvent) => void>();
+  let comments: ReadonlyArray<DocCommentEncoded> = options.comments ?? [];
+  let commentsMade = 0;
   let created = 0;
   let sessions = 0;
   const refused = { status: "error", message: "Not in this test." } as const;
@@ -146,6 +185,20 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
   };
   const findDoc = (docId: string) => view.workspace?.docs.find((doc) => doc.id === docId);
   const record = (name: DocsCall, args: ReadonlyArray<unknown>) => docCalls.push({ name, args });
+  const viewerRefusal = { status: "error", message: "You can't do that with this doc." } as const;
+  const isViewer = (docId: string) => findDoc(docId)?.role === "view";
+  const changeComment = (
+    commentId: string,
+    edit: (comment: DocCommentEncoded) => DocCommentEncoded,
+  ): DocCommentEncoded | undefined => {
+    let changed: DocCommentEncoded | undefined;
+    comments = comments.map((comment) => {
+      if (comment.id !== commentId) return comment;
+      changed = edit(comment);
+      return changed;
+    });
+    return changed;
+  };
   const detailsAnswer = (docId: string) =>
     options.details === undefined
       ? refused
@@ -280,6 +333,73 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       record("discardUnsentDocUpdates", args);
       return Promise.resolve({ status: "done", value: null });
     },
+    listDocComments: (...args) => {
+      record("listDocComments", args);
+      const docId = args[2];
+      if (isViewer(docId)) return Promise.resolve(viewerRefusal);
+      return Promise.resolve({
+        status: "done",
+        value: {
+          _tag: "DocCommentList",
+          comments: comments.filter((comment) => comment.docId === docId),
+        },
+      });
+    },
+    createDocComment: (...args) => {
+      record("createDocComment", args);
+      const [accountId, , docId, input] = args;
+      if (isViewer(docId)) return Promise.resolve(viewerRefusal);
+      commentsMade += 1;
+      const comment = fakeComment(commentUuid(commentsMade), docId, {
+        authorId: accountId,
+        authorName: "Ada Lovelace",
+        quote: input.quote,
+        body: input.body,
+        mentionedUserIds: [...input.mentionedUserIds],
+      });
+      comments = [...comments, comment];
+      return Promise.resolve({ status: "done", value: comment });
+    },
+    replyToDocComment: (...args) => {
+      record("replyToDocComment", args);
+      const [accountId, , docId, commentId, input] = args;
+      if (isViewer(docId)) return Promise.resolve(viewerRefusal);
+      commentsMade += 1;
+      const reply = {
+        _tag: "DocCommentReply",
+        id: commentUuid(commentsMade),
+        commentId,
+        authorId: accountId,
+        authorName: "Ada Lovelace",
+        authorImage: null,
+        body: input.body,
+        mentionedUserIds: [...input.mentionedUserIds],
+        createdAt: at,
+      } as const;
+      const changed = changeComment(commentId, (comment) => ({
+        ...comment,
+        replies: [...comment.replies, reply],
+      }));
+      return Promise.resolve(changed === undefined ? refused : { status: "done", value: reply });
+    },
+    setDocCommentResolved: (...args) => {
+      record("setDocCommentResolved", args);
+      const [accountId, , docId, commentId, resolved] = args;
+      if (isViewer(docId)) return Promise.resolve(viewerRefusal);
+      const changed = changeComment(commentId, (comment) => ({
+        ...comment,
+        resolvedAt: resolved ? at : null,
+        resolvedByUserId: resolved ? accountId : null,
+        resolvedByName: resolved ? "Ada Lovelace" : null,
+      }));
+      return Promise.resolve(changed === undefined ? refused : { status: "done", value: changed });
+    },
+    onDocCommentsChanged: (listener) => {
+      commentListeners.add(listener);
+      return () => {
+        commentListeners.delete(listener);
+      };
+    },
     onDocsChanged: (listener) => {
       listeners.add(listener);
       return () => {
@@ -298,9 +418,20 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       listener(event);
     }
   };
+  /** Replaces the server's comments (as someone else's change would), without telling the window. */
+  const setComments = (next: ReadonlyArray<DocCommentEncoded>) => {
+    comments = next;
+  };
+  const pushDocCommentsChanged = (event: DocCommentsChangedEvent) => {
+    for (const listener of commentListeners) {
+      listener(event);
+    }
+  };
   return {
     api,
     docCalls,
+    setComments,
+    pushDocCommentsChanged,
     docUpdates,
     docCursors,
     closedSessions,

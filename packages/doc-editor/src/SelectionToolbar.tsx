@@ -16,11 +16,13 @@ import {
   setBlockKind,
   type BlockKind,
 } from "./blocks.ts";
+import { commentSelectionOf, type CommentSelection } from "./commentSelection.ts";
 import {
   BoldIcon,
   CheckIcon,
   ChevronDownIcon,
   CodeIcon,
+  CommentIcon,
   ItalicIcon,
   LinkIcon,
   StrikeIcon,
@@ -58,10 +60,17 @@ export type SelectionToolbarProps = {
   readonly editor: Editor;
   readonly container: RefObject<HTMLDivElement | null>;
   readonly keyRouter: KeyRouter;
+  /** When given, the bar leads with Comment, as board U1 does. */
+  readonly onRequestComment?: (selection: CommentSelection) => void;
 };
 
 /** The formatting bar over a non-empty selection, in edit mode. */
-export function SelectionToolbar({ editor, container, keyRouter }: SelectionToolbarProps) {
+export function SelectionToolbar({
+  editor,
+  container,
+  keyRouter,
+  onRequestComment,
+}: SelectionToolbarProps) {
   // Closed by Escape for this exact selection, or by focus leaving the editor and the toolbar.
   const dismissed = useRef<string | null>(null);
   const blurred = useRef(false);
@@ -156,6 +165,7 @@ export function SelectionToolbar({ editor, container, keyRouter }: SelectionTool
         editor={editor}
         snapshot={snapshot}
         onClose={close}
+        {...(onRequestComment === undefined ? {} : { onRequestComment })}
       />
     </div>
   );
@@ -167,10 +177,12 @@ function ToolbarBody({
   editor,
   snapshot,
   onClose,
+  onRequestComment,
 }: {
   readonly editor: Editor;
   readonly snapshot: OpenSnapshot;
   readonly onClose: () => void;
+  readonly onRequestComment?: (selection: CommentSelection) => void;
 }) {
   const [panel, setPanel] = useState<"none" | "blocks" | "link">("none");
 
@@ -187,6 +199,20 @@ function ToolbarBody({
 
   return (
     <>
+      {onRequestComment === undefined ? null : (
+        <>
+          <button
+            type="button"
+            className="zeke-doc-toolbar__comment"
+            onMouseDown={keepSelection}
+            onClick={() => onRequestComment(commentSelectionOf(editor, snapshot.from, snapshot.to))}
+          >
+            <CommentIcon />
+            Comment
+          </button>
+          <span className="zeke-doc-toolbar__divider" aria-hidden="true" />
+        </>
+      )}
       <div className="zeke-doc-toolbar__group">
         <button
           type="button"
