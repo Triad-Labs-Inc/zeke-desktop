@@ -13,6 +13,7 @@ import {
   type SessionSnapshot,
 } from "./sessionController.ts";
 import type { ChatServices } from "./chatServices.ts";
+import type { DocServices } from "./docServices.ts";
 import type { InboxController, InboxSnapshot } from "./inboxController.ts";
 import type { ManagementServices } from "./managementServices.ts";
 import type {
@@ -98,6 +99,9 @@ export const useChatServices = (): ChatServices => useController().chat;
 
 /** The services Browse channels, a channel's details and Invite people are made with. */
 export const useManagementServices = (): ManagementServices => useController().management;
+
+/** The docs of the workspace the person is in: opening one, its title, renaming it. */
+export const useDocServices = (): DocServices => useController().docs;
 
 /** The services Workspace settings are made with. */
 export const useSettingsServices = (): WorkspaceSettingsServices => useController().settings;

@@ -23,6 +23,7 @@ import {
   designWorkspace,
   fakeFetch,
   fakePushPlatform,
+  inertDocSockets,
   inertLive,
   json,
   memoryStorage,
@@ -265,6 +266,7 @@ const setup = async (
       },
     },
     live: inertLive(),
+    openDocSocket: inertDocSockets,
     now: () => 1_000_000,
     ...(options.push === undefined ? {} : { push: options.push }),
     ...(options.files === undefined ? {} : { files: options.files }),
@@ -640,6 +642,7 @@ describe("session controller", () => {
       openAuthSession: (url) => Promise.resolve(server.browser(url)),
       links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
       live: inertLive(),
+      openDocSocket: inertDocSockets,
       now: () => 1_700_000_000_000,
     });
     await controller.start();
@@ -710,6 +713,7 @@ describe("session controller", () => {
       openAuthSession: (url) => Promise.resolve(server.browser(url)),
       links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
       live: inertLive(),
+      openDocSocket: inertDocSockets,
       now: () => 1_700_000_000_000,
     });
     await controller.start();
@@ -836,6 +840,7 @@ describe("session controller", () => {
       openAuthSession: (url) => Promise.resolve(server.browser(url)),
       links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
       live: inertLive(),
+      openDocSocket: inertDocSockets,
       now: () => 1_700_000_000_000,
     });
     await controller.start();
@@ -951,6 +956,7 @@ describe("session controller", () => {
       openAuthSession: (url) => Promise.resolve(server.browser(url)),
       links: { initialUrl: () => Promise.resolve(null), subscribe: () => () => undefined },
       live: inertLive(),
+      openDocSocket: inertDocSockets,
       now: () => 1_700_000_000_000,
     });
     await controller.start();

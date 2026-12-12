@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { base64UrlEncode } from "../src/lib/base64url.ts";
 import type { SecureStorage } from "../src/lib/authStore.ts";
 import type { SqliteDriver } from "../src/lib/cacheDb.ts";
+import type { DocSocketFactory } from "../src/lib/docConnection.ts";
 import type {
   AppActivity,
   AppActivityState,
@@ -235,6 +236,13 @@ export const fakeAppActivity = (initial: AppActivityState = "active") => {
     },
   };
 };
+
+/** Doc sockets that never open: for tests about other things. */
+export const inertDocSockets: DocSocketFactory = () => ({
+  sendBinary: () => undefined,
+  sendText: () => undefined,
+  close: () => undefined,
+});
 
 /** Live services whose sockets never open and whose timers never run: for tests about other things. */
 export const inertLive = (): LiveServices => ({

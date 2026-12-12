@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // The doc editor's page runs in the iPhone's WKWebView, not Hermes: it
+    // has the whole DOM. It is bundled by `editor-web/build.js` (esbuild).
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx"
+  },
+  "include": ["editor-web/src"]
+}

@@ -144,9 +144,10 @@ describe("screenOfSegments", () => {
     expect(screenOfSegments(["+not-found"])).toBeUndefined();
   });
 
-  it("guards Threads, Browse channels, a channel's details, Invite people, Zeke Sync, Members and Workspace settings as the workspace", () => {
+  it("guards Threads, Browse channels, a channel's details, a doc, Invite people, Zeke Sync, Members and Workspace settings as the workspace", () => {
     const routes = [
       ["threads"],
+      ["doc", "[docId]"],
       ["channels"],
       ["channel", "[channelId]", "details"],
       ["invites"],

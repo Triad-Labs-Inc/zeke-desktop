@@ -23,19 +23,34 @@ config.resolver.nodeModulesPaths = [
 // `@zeke/shared` names its modules in `exports` only.
 config.resolver.unstable_enablePackageExports = true;
 
+// The doc editor's WebView page (`editor-web/`), built into one HTML string
+// before Metro starts, on every machine that bundles the app: a fresh
+// checkout, `expo export`, Xcode and EAS. `virtual:doc-editor-html` names it.
+const { buildEditorHtml } = require("./editor-web/build.js");
+const editorHtmlPath = buildEditorHtml();
+
 // lib0's `react-native` build of `lib0/webcrypto` (used by Yjs) loads
 // `isomorphic-webcrypto`, which is not installed; Yjs only needs
 // `getRandomValues`, which the shim takes from `expo-crypto`.
 const lib0Webcrypto = path.resolve(projectRoot, "src/platform/lib0Webcrypto.ts");
+
+/** Modules Metro takes from these files instead of resolving them. */
+const sourceFiles = new Map([
+  ["lib0/webcrypto", lib0Webcrypto],
+  ["virtual:doc-editor-html", editorHtmlPath],
+]);
+
 /**
  * Typed for the type-aware lint: Metro's `context.resolveRequest` is its default resolver.
  * @param {{ readonly resolveRequest: (context: unknown, moduleName: string, platform: string | null) => unknown }} context
  * @param {string} moduleName
  * @param {string | null} platform
  */
-config.resolver.resolveRequest = (context, moduleName, platform) =>
-  moduleName === "lib0/webcrypto"
-    ? { type: "sourceFile", filePath: lib0Webcrypto }
-    : context.resolveRequest(context, moduleName, platform);
+config.resolver.resolveRequest = (context, moduleName, platform) => {
+  const filePath = sourceFiles.get(moduleName);
+  return filePath === undefined
+    ? context.resolveRequest(context, moduleName, platform)
+    : { type: "sourceFile", filePath };
+};
 
 module.exports = config;

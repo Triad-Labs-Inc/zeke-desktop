@@ -14,3 +14,7 @@ allowBuilds:
   # Linux CI or macOS.
   dtrace-provider: false
   protobufjs: false
+  # The iPhone app's doc editor page is bundled by esbuild
+  # (apps/mobile/editor-web/build.js). Its script only checks the platform
+  # binary, which its optional `@esbuild/<platform>` package already holds.
+  esbuild: false

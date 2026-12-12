@@ -124,7 +124,12 @@
       }
     },
     {
-      "files": ["apps/mobile/app/**", "apps/mobile/src/**", "apps/mobile/modules/**"],
+      "files": [
+        "apps/mobile/app/**",
+        "apps/mobile/src/**",
+        "apps/mobile/modules/**",
+        "apps/mobile/editor-web/**"
+      ],
       "rules": {
         // Hermes implements up to ES2022 and lacks ES2023 `toSorted`/`toReversed`.
         "unicorn/no-array-sort": "off",

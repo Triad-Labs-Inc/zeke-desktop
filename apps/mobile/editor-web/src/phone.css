@@ -1,0 +1,139 @@
+/*
+ * The doc on the iPhone, from the Paper "Docs workspace" phone boards
+ * (M2, M3, M10, M11 and their dark twins): the page on the surface colour,
+ * 20pt side margins and 24pt above the title; the title 28/34 at 700, a
+ * 13/18 line under it, headings 19/26 at 700 with 6pt under them and 18pt
+ * before them, text 17/28, list markers in a 20pt lane, and your caret in
+ * the tertiary colour. Values the boards do not show are marked derived.
+ * Colours come from the app's tokens (`applyTheme` in editorHost.tsx);
+ * type is iOS's own San Francisco, as in the app.
+ */
+
+:root {
+  --font-sans: -apple-system, system-ui, sans-serif;
+  --font-display: -apple-system, system-ui, sans-serif;
+  --font-mono: Menlo, ui-monospace, monospace;
+  -webkit-text-size-adjust: 100%;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--background);
+  color: var(--foreground);
+  -webkit-tap-highlight-color: transparent;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.zeke-doc-page {
+  /* Derived: room below the last line, so it can scroll above the keyboard. */
+  padding: 24px 20px 40vh;
+}
+
+.zeke-doc-title {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--foreground);
+  caret-color: var(--caret);
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 34px;
+  letter-spacing: -0.01em;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.zeke-doc-title::placeholder {
+  color: var(--muted-foreground);
+}
+
+.zeke-doc-meta {
+  margin: 6px 0 0;
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.zeke-doc-page .zeke-doc-editor {
+  margin-top: 20px;
+  font-size: 17px;
+  line-height: 28px;
+}
+
+.zeke-doc-page .zeke-doc-editor .ProseMirror {
+  min-height: 28px;
+  caret-color: var(--caret);
+}
+
+/* Derived: between the 6pt under a heading and the 18pt before one. */
+.zeke-doc-page .zeke-doc-editor .ProseMirror > * + * {
+  margin-top: 12px;
+}
+
+.zeke-doc-page .zeke-doc-editor .ProseMirror > :is(h1, h2, h3):not(:first-child) {
+  margin-top: 18px;
+}
+
+.zeke-doc-page .zeke-doc-editor .ProseMirror > :is(h1, h2, h3) + * {
+  margin-top: 6px;
+}
+
+/* Derived: one step above Heading 2, below the 28/34 title. */
+.zeke-doc-page .zeke-doc-editor .ProseMirror h1 {
+  font-family: var(--font-display);
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 30px;
+  letter-spacing: -0.01em;
+}
+
+.zeke-doc-page .zeke-doc-editor .ProseMirror h2 {
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 26px;
+}
+
+/* Derived: the body size, heavier. */
+.zeke-doc-page .zeke-doc-editor .ProseMirror h3 {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 26px;
+}
+
+.zeke-doc-page .zeke-doc-editor .ProseMirror :is(ul, ol) {
+  padding-left: 20px;
+}
+
+.zeke-doc-page .zeke-doc-editor .ProseMirror ul[data-type="taskList"] {
+  padding-left: 0;
+}
+
+.zeke-doc-page .zeke-doc-editor .ProseMirror ul[data-type="taskList"] li > label {
+  height: 28px;
+}
+
+/* Derived: a touch target's tick, larger than the desktop's 15px box. */
+.zeke-doc-page .zeke-doc-editor .ProseMirror ul[data-type="taskList"] input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+}
+
+/* Derived: the desktop's 13/20 code, scaled with the 17pt text. */
+.zeke-doc-page .zeke-doc-editor .ProseMirror pre {
+  font-size: 14px;
+  line-height: 22px;
+}

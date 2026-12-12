@@ -1,0 +1,415 @@
+import type { DocSessionState } from "@zeke/doc-sync";
+import { describe, expect, it } from "vitest";
+import {
+  base64ToBytes,
+  bytesToBase64,
+  encodeMessage,
+  type EditorToNativeMessage,
+  type NativeToEditorMessage,
+  readNativeToEditor,
+} from "../src/lib/docEditorBridge.ts";
+import type { ActionResult } from "../src/state/workspaceController.ts";
+import type { Doc, DocDetails } from "../src/lib/wire.ts";
+import {
+  createDocEditorLink,
+  type DocEditorLinkDocs,
+  docProblemCopy,
+  type LinkedDocSync,
+} from "../src/state/docEditorLink.ts";
+import type { OpenDocOptions } from "../src/state/docServices.ts";
+import { acmeWorkspace, settle } from "./fakes.ts";
+
+const docId = "2f6c1d5e-8a3b-4c7d-9e0f-1a2b3c4d5e6f";
+const editedAt = "2026-12-12T10:00:00.000Z";
+const now = Date.parse(editedAt);
+
+const plans: Doc = {
+  _tag: "Doc",
+  id: docId,
+  title: "Fernhill launch plan",
+  ownerId: "adaUser01",
+  ownerName: "Ada",
+  isOwner: true,
+  isShared: false,
+  hasPublicLink: false,
+  role: "edit",
+  folderId: null,
+  sharedChannelIds: [],
+  sharedChannels: [],
+  sharedPeople: [],
+  formatVersion: 1,
+  createdAt: editedAt,
+  updatedAt: editedAt,
+  editedAt,
+};
+
+const details: DocDetails = {
+  ...plans,
+  _tag: "DocDetails",
+  isShared: true,
+  isOwner: false,
+  ownerImage: null,
+  entries: [],
+  publicLink: null,
+};
+
+const liveState = (changes: Partial<DocSessionState> = {}): DocSessionState => ({
+  sessionId: "session-1",
+  accountId: "ada",
+  workspaceId: acmeWorkspace.id,
+  docId,
+  status: "live",
+  role: "edit",
+  canEdit: true,
+  unsupportedFormat: false,
+  synced: true,
+  unsentCount: 0,
+  unsentConflict: null,
+  hasUnsentRescue: false,
+  problem: null,
+  ...changes,
+});
+
+const noop = () => undefined;
+
+/** A promise the test resolves when it chooses. */
+const deferred = <A>() => {
+  let resolve: (value: A) => void = noop;
+  const promise = new Promise<A>((yes) => {
+    resolve = yes;
+  });
+  return { promise, resolve };
+};
+
+const sameCopy = () => Promise.resolve({ update: Uint8Array.of(7, 7), state: liveState() });
+const noCopy = () => Promise.reject(new Error("closed"));
+
+const fakeSync = () => {
+  const applied: Array<Uint8Array> = [];
+  let copies = 0;
+  let closes = 0;
+  let copy: () => Promise<{ readonly update: Uint8Array; readonly state: DocSessionState }> =
+    sameCopy;
+  const sync: LinkedDocSync = {
+    applyLocalUpdate: (update) => {
+      applied.push(update);
+    },
+    currentCopy: () => {
+      copies += 1;
+      return copy();
+    },
+    close: () => {
+      closes += 1;
+      return Promise.resolve();
+    },
+  };
+  return {
+    sync,
+    applied,
+    copies: () => copies,
+    closes: () => closes,
+    failCopies: () => {
+      copy = noCopy;
+    },
+  };
+};
+
+const setup = (options: { readonly listed?: Doc } = {}) => {
+  const posted: Array<NativeToEditorMessage> = [];
+  const links: Array<string> = [];
+  const requests: Array<OpenDocOptions> = [];
+  const opening = deferred<LinkedDocSync | null>();
+  const detailsAnswer = deferred<ActionResult<DocDetails>>();
+  const renames: Array<{
+    readonly title: string;
+    readonly answer: ReturnType<typeof deferred<ActionResult<Doc>>>;
+  }> = [];
+  const docs: DocEditorLinkDocs = {
+    openDoc: (request) => {
+      requests.push(request);
+      return opening.promise;
+    },
+    listedDoc: () => Promise.resolve(options.listed),
+    docDetails: () => detailsAnswer.promise,
+    renameDoc: (_docId, title) => {
+      const answer = deferred<ActionResult<Doc>>();
+      renames.push({ title, answer });
+      return answer.promise;
+    },
+  };
+  const link = createDocEditorLink({
+    docId,
+    docs,
+    post: (text) => {
+      const message = readNativeToEditor(text);
+      if (message === undefined) throw new Error(`Not a message: ${text}`);
+      posted.push(message);
+    },
+    openLink: (href) => links.push(href),
+    theme: "light",
+    now,
+  });
+  const fromPage = (message: EditorToNativeMessage) => link.receive(encodeMessage(message));
+  /** The doc's sync told the editor its copy, as `openDocSync` does before it answers. */
+  const snapshot = (bytes: Uint8Array, state = liveState()) =>
+    requests.at(-1)?.listener.snapshot(bytes, state);
+  return {
+    link,
+    posted,
+    links,
+    requests,
+    opening,
+    detailsAnswer,
+    renames,
+    fromPage,
+    snapshot,
+    snapshots: () => posted.filter((message) => message.type === "snapshot"),
+    configs: () => posted.flatMap((message) => (message.type === "config" ? [message.config] : [])),
+  };
+};
+
+/** Opens the doc and shows it on a ready page. */
+const opened = async (context: ReturnType<typeof setup>) => {
+  const sync = fakeSync();
+  context.link.start();
+  context.snapshot(Uint8Array.of(1, 2, 3));
+  context.opening.resolve(sync.sync);
+  await settle();
+  context.fromPage({ type: "ready" });
+  return sync;
+};
+
+describe("the doc screen's link to its page", () => {
+  it("holds the doc until the page is ready, then gives it the snapshot and the screen's config", async () => {
+    const context = setup({ listed: plans });
+    context.link.start();
+    await settle();
+    context.snapshot(Uint8Array.of(1, 2, 3));
+    expect(context.posted).toEqual([]);
+    context.fromPage({ type: "ready" });
+    expect(context.posted).toHaveLength(1);
+    const [sent] = context.snapshots();
+    expect(sent?.type === "snapshot" && base64ToBytes(sent.update)).toEqual(Uint8Array.of(1, 2, 3));
+    expect(sent?.type === "snapshot" && sent.config).toEqual({
+      mode: "edit",
+      showComments: true,
+      theme: "light",
+      placeholder: "Start writing…",
+      title: "Fernhill launch plan",
+      meta: "Private · Edited just now",
+    });
+    expect(context.link.view()).toMatchObject({ pill: null, notice: null, pageKey: 0 });
+  });
+
+  it("gives the page's edits to the sync once it is open, and drops malformed ones", async () => {
+    const context = setup();
+    context.link.start();
+    context.fromPage({ type: "update", update: bytesToBase64(Uint8Array.of(9)) });
+    context.snapshot(Uint8Array.of(1));
+    const sync = fakeSync();
+    context.opening.resolve(sync.sync);
+    await settle();
+    context.fromPage({ type: "update", update: bytesToBase64(Uint8Array.of(4, 5)) });
+    context.link.receive('{"type":"update","update":"A=AA"}');
+    context.link.receive("not json");
+    expect(sync.applied).toEqual([Uint8Array.of(4, 5)]);
+  });
+
+  it("loads a new page after iOS ends the page's process, and gives it the doc's whole copy", async () => {
+    const context = setup({ listed: plans });
+    const sync = await opened(context);
+    context.fromPage({ type: "focus", focused: true });
+    expect(context.link.view().editing).toBe(true);
+    const before = context.posted.length;
+
+    context.link.pageEnded();
+    expect(context.link.view()).toMatchObject({ editing: false, pageKey: 1 });
+    context.requests[0]?.listener.update(Uint8Array.of(8));
+    expect(context.posted).toHaveLength(before);
+
+    context.fromPage({ type: "ready" });
+    await settle();
+    expect(sync.copies()).toBe(1);
+    const last = context.posted.at(-1);
+    expect(last?.type === "snapshot" && base64ToBytes(last.update)).toEqual(Uint8Array.of(7, 7));
+
+    // A later `ready` of the same page asks for nothing again.
+    context.fromPage({ type: "ready" });
+    await settle();
+    expect(sync.copies()).toBe(1);
+  });
+
+  it("gives a page that loaded again before the doc opened its copy once the doc opens", async () => {
+    const context = setup();
+    context.link.start();
+    context.snapshot(Uint8Array.of(1));
+    context.link.pageEnded();
+    context.fromPage({ type: "ready" });
+    expect(context.snapshots()).toEqual([]);
+    const sync = fakeSync();
+    context.opening.resolve(sync.sync);
+    await settle();
+    expect(sync.copies()).toBe(1);
+    expect(context.snapshots()).toHaveLength(1);
+  });
+
+  it("needs no copy when the doc's own snapshot came after the page ended", async () => {
+    const context = setup();
+    context.link.start();
+    context.link.pageEnded();
+    context.snapshot(Uint8Array.of(1));
+    const sync = fakeSync();
+    context.opening.resolve(sync.sync);
+    await settle();
+    context.fromPage({ type: "ready" });
+    await settle();
+    expect(sync.copies()).toBe(0);
+    expect(context.snapshots()).toHaveLength(1);
+  });
+
+  it("says the doc could not be shown when its copy cannot be read", async () => {
+    const context = setup();
+    const sync = await opened(context);
+    sync.failCopies();
+    context.link.pageEnded();
+    context.fromPage({ type: "ready" });
+    await settle();
+    expect(context.link.view().notice).toBe(docProblemCopy.page);
+  });
+
+  it("says the doc could not be opened, unless the screen already left", async () => {
+    const context = setup();
+    context.link.start();
+    context.opening.resolve(null);
+    await settle();
+    expect(context.link.view().notice).toBe(docProblemCopy.notOpen);
+
+    const left = setup();
+    const stop = left.link.start();
+    stop();
+    left.opening.resolve(null);
+    await settle();
+    expect(left.link.view().notice).toBeNull();
+  });
+
+  it("closes the doc on leaving, and one that opens after the screen left", async () => {
+    const context = setup();
+    const stop = context.link.start();
+    const sync = fakeSync();
+    context.opening.resolve(sync.sync);
+    await settle();
+    stop();
+    expect(sync.closes()).toBe(1);
+    expect(context.requests[0]?.signal?.aborted).toBe(true);
+
+    const early = setup();
+    const leave = early.link.start();
+    leave();
+    const late = fakeSync();
+    early.opening.resolve(late.sync);
+    await settle();
+    expect(late.closes()).toBe(1);
+  });
+
+  it("renames only for an editor, through the server", async () => {
+    const context = setup({ listed: { ...plans, role: "comment" } });
+    context.link.start();
+    context.snapshot(Uint8Array.of(1), liveState({ role: "comment", canEdit: false }));
+    await settle();
+    expect(context.link.view().pill).toBe("comment");
+    context.fromPage({ type: "rename", title: "Kestrel plan" });
+    expect(context.renames).toEqual([]);
+
+    const editor = setup({ listed: plans });
+    await opened(editor);
+    editor.fromPage({ type: "rename", title: "  Fernhill launch plan " });
+    expect(editor.renames).toEqual([]);
+    editor.fromPage({ type: "rename", title: "" });
+    expect(editor.renames.map(({ title }) => title)).toEqual([""]);
+    editor.renames[0]?.answer.resolve({ ok: true, value: { ...plans, title: "" } });
+    await settle();
+    expect(editor.link.view().config.title).toBe("");
+  });
+
+  it("never lets an older answer undo a newer title", async () => {
+    const context = setup({ listed: plans });
+    await opened(context);
+    context.fromPage({ type: "rename", title: "Kestrel plan" });
+    context.fromPage({ type: "rename", title: "Kestrel plan v2" });
+    context.renames[1]?.answer.resolve({ ok: true, value: { ...plans, title: "Kestrel plan v2" } });
+    await settle();
+    context.renames[0]?.answer.resolve({ ok: true, value: { ...plans, title: "Kestrel plan" } });
+    await settle();
+    expect(context.link.view().config.title).toBe("Kestrel plan v2");
+
+    // The first details, asked before the renames, answer last: their title is older.
+    context.detailsAnswer.resolve({ ok: true, value: details });
+    await settle();
+    expect(context.link.view().config).toMatchObject({
+      title: "Kestrel plan v2",
+      meta: "Shared by Ada · Edited just now",
+    });
+    expect(context.configs().at(-1)?.title).toBe("Kestrel plan v2");
+  });
+
+  it("takes the details' title when nothing was renamed since", async () => {
+    const context = setup({ listed: plans });
+    await opened(context);
+    context.detailsAnswer.resolve({ ok: true, value: { ...details, title: "Kestrel plan" } });
+    await settle();
+    expect(context.configs().at(-1)?.title).toBe("Kestrel plan");
+  });
+
+  it("shows why a rename failed, and gives the page its title back", async () => {
+    const context = setup({ listed: plans });
+    await opened(context);
+    context.fromPage({ type: "rename", title: "Kestrel plan" });
+    const before = context.configs().length;
+    context.renames[0]?.answer.resolve({
+      ok: false,
+      problem: "This doc isn't available any more.",
+    });
+    await settle();
+    expect(context.link.view().notice).toBe("This doc isn't available any more.");
+    expect(context.configs().slice(before).at(-1)?.title).toBe("Fernhill launch plan");
+  });
+
+  it("opens tapped links, shows Done while focused, and reports the page's errors", async () => {
+    const context = setup({ listed: plans });
+    await opened(context);
+    context.fromPage({ type: "openLink", href: "https://fernhill.example" });
+    expect(context.links).toEqual(["https://fernhill.example"]);
+    context.fromPage({ type: "focus", focused: true });
+    expect(context.link.view().editing).toBe(true);
+    context.link.blur();
+    expect(context.posted.at(-1)).toEqual({ type: "blur" });
+    context.fromPage({ type: "focus", focused: false });
+    expect(context.link.view().editing).toBe(false);
+    context.fromPage({ type: "error", reason: "render" });
+    expect(context.link.view().notice).toBe(docProblemCopy.page);
+  });
+
+  it("gives the page a new config when the theme, the minute or the sync state changes", async () => {
+    const context = setup({ listed: plans });
+    await opened(context);
+    let changes = 0;
+    const stop = context.link.subscribe(() => {
+      changes += 1;
+    });
+    context.link.setLook("dark", now + 2 * 60_000);
+    expect(context.configs().at(-1)).toMatchObject({
+      theme: "dark",
+      meta: "Private · Edited 2m ago",
+    });
+    const sent = context.configs().length;
+    context.link.setLook("dark", now + 2 * 60_000);
+    expect(context.configs()).toHaveLength(sent);
+
+    context.requests[0]?.listener.state(liveState({ status: "offline", canEdit: true }));
+    expect(context.link.view().pill).toBe("offline");
+    context.requests[0]?.listener.state(liveState({ canEdit: false }));
+    expect(context.configs().at(-1)?.mode).toBe("comment");
+    stop();
+    expect(changes).toBe(3);
+  });
+});
