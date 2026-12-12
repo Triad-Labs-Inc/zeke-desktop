@@ -81,6 +81,14 @@ A doc room's guarantee for lost access is its check deadline (`docCheckDeadlineS
 connection whose app has not re-checked by then closes. Writes that change who has a doc also tell
 its room each person's role read again from Postgres (`tellDocRooms.ts`), but that is best-effort,
 capped per person, and skipped on sign-out, so never rely on it alone.
+
+Who is in a doc and their cursors live in the doc room's memory only, never its SQLite or Postgres:
+the people list is rebuilt from socket attachments after hibernation, while cursors are simply lost
+until people move them again. A woken room cannot clear a cursor it forgot, so every `Presence`
+frame lists the connections whose cursors may show and clients drop every other cursor. The room stamps a cursor's sender from the connection (a client's
+`Cursor` frame names nobody), relays it to the others only, and ignores a viewer's. Cursor frames
+have their own rate window, because typing moves the cursor as often as it sends an edit.
+
 The workspace `Room`:
 
 - **Bodiless notices only:** The room never receives or stores message text; it broadcasts small

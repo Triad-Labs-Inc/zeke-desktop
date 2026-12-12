@@ -17,6 +17,7 @@
     "./desktopInvites": "./src/desktopInvites.ts",
     "./desktopSignIn": "./src/desktopSignIn.ts",
     "./desktopSlackLinks": "./src/desktopSlackLinks.ts",
+    "./docPresence": "./src/docPresence.ts",
     "./docRules": "./src/docRules.ts",
     "./docSyncProtocol": "./src/docSyncProtocol.ts",
     "./draftKeys": "./src/draftKeys.ts",

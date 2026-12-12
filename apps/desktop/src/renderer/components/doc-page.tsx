@@ -309,7 +309,16 @@ const DocBody = memo(function DocBody({
   if (ydoc === null) {
     return null;
   }
-  return <DocEditor ydoc={ydoc} mode={mode} editorRef={editorRef} onOpenLink={openLink} />;
+  return (
+    <DocEditor
+      ydoc={ydoc}
+      mode={mode}
+      editorRef={editorRef}
+      onOpenLink={openLink}
+      remoteCursors={store.cursors}
+      onLocalCursorChange={store.sendCursor}
+    />
+  );
 });
 
 /**

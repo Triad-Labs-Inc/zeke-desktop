@@ -7,12 +7,14 @@ import { docCapabilitiesOf, isEnded } from "../lib/docCapabilities.ts";
 import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
+import { DocPresence } from "./doc-presence.tsx";
 import { DocMenuItems, hasDocActions, RowMenu } from "./docs-sidebar-rows.tsx";
 
 /**
  * The bar over an open doc, 44 high, from the board "A4 · Opened by
  * someone who can only view": where the doc is (Private or Shared, then
- * its title), and at the right a quiet sync word only while it matters,
+ * its title), and at the right who else is here (`DocPresence`, the one
+ * part that truncates), a quiet sync word only while it matters,
  * "You can view" (or "You can comment") for who may not edit, and the
  * doc's ⋯ (Rename, Move to folder, Delete, as the person may).
  */
@@ -61,7 +63,8 @@ export function DocPageBar({
           {docTitleOf(doc?.title ?? "")}
         </span>
       </nav>
-      <div className="flex shrink-0 items-center gap-3">
+      <div className="flex min-w-0 items-center gap-3">
+        <DocPresence store={store} userId={entry.accountId} />
         <SyncWord store={store} />
         <RoleChip chip={roleChip} />
         {doc !== undefined && hasDocActions(doc, role, titleEditable) ? (
@@ -105,7 +108,10 @@ export function syncWordOf(state: DocSessionState | null): string | null {
 function SyncWord({ store }: { store: DocSessionStore }) {
   const word = useDocSessionValue(store, (snapshot) => syncWordOf(snapshot.state));
   return (
-    <p role="status" className="text-[13px]/5 text-muted-foreground empty:hidden">
+    <p
+      role="status"
+      className="shrink-0 text-[13px]/5 whitespace-nowrap text-muted-foreground empty:hidden"
+    >
       {word}
     </p>
   );
@@ -118,7 +124,7 @@ function RoleChip({ chip }: { chip: "view" | "comment" | null }) {
   }
   const Icon = chip === "view" ? EyeIcon : MessageSquareIcon;
   return (
-    <p className="flex h-7 items-center gap-1.5 rounded-[7px] bg-muted px-2.5 text-[13px]/5 font-medium text-foreground">
+    <p className="flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] bg-muted px-2.5 text-[13px]/5 font-medium whitespace-nowrap text-foreground">
       <Icon aria-hidden="true" className="size-[15px] shrink-0 text-muted-foreground" />
       {chip === "view" ? "You can view" : "You can comment"}
     </p>

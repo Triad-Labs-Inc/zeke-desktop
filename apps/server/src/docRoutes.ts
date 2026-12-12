@@ -16,6 +16,7 @@ import {
   ShareDocRequest,
   UnshareDocRequest,
 } from "@zeke/shared";
+import { docMaxPresenceNameLength } from "@zeke/shared/docSyncProtocol";
 import { DateTime, Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { DocRooms } from "./DocRooms.ts";
@@ -249,6 +250,22 @@ const bearerDocAccess = (rawWorkspaceId: string, rawDocId: string) =>
   });
 
 /** `GET /api/workspaces/<id>/docs/<docId>/live`. */
+/**
+ * The name the doc's others see: at most `docMaxPresenceNameLength` UTF-16
+ * units (what a presence frame allows), cut between code points so an
+ * emoji is never split.
+ */
+const presenceNameOf = (name: string) => {
+  let kept = "";
+  for (const char of name.trim()) {
+    if (kept.length + char.length > docMaxPresenceNameLength) {
+      break;
+    }
+    kept += char;
+  }
+  return kept;
+};
+
 const openDocLive = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
     const { session, access } = yield* bearerDocAccess(rawWorkspaceId, rawDocId);
@@ -260,6 +277,7 @@ const openDocLive = (rawWorkspaceId: string, rawDocId: string) =>
       workspaceId: access.workspaceId,
       docId: access.docId,
       userId: access.userId,
+      userName: presenceNameOf(session.user.name),
       sessionId: session.sessionId,
       sessionExpiresAt: session.expiresAt.getTime(),
       role: access.docRole,

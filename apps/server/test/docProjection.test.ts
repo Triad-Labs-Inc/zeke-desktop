@@ -67,6 +67,7 @@ const makeEditedDoc = (team: Team) =>
       workspaceId: team.workspaceId,
       docId: doc.id,
       userId: team.ada.user.id,
+      userName: "Ada",
       sessionId: "session-ada",
       sessionExpiresAt: start + 24 * 60 * 60_000,
       role: "edit" as const,

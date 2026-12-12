@@ -1,0 +1,50 @@
+/**
+ * The colour of each person in a doc, from their id alone, so their face
+ * in the page bar and their cursor in the text always match, on every
+ * screen. Imports nothing, so the window and the editor can use it
+ * without bundling Effect.
+ *
+ * Each pair is a strong colour (a face's ring, a caret, a name flag, with
+ * white text on it) and a light tint (a face's fill, a selection). In the
+ * dark theme a tint would glare, so the window draws the strong colour
+ * at low opacity instead (`docPresenceDarkTintPercent`).
+ */
+
+export interface DocPresenceColor {
+  readonly strong: string;
+  readonly tint: string;
+}
+
+const green: DocPresenceColor = { strong: "#3F8F6B", tint: "#D9E6DF" };
+
+/** The first two are the Paper file's (Priya's green, Jonah's blue). */
+export const docPresenceColors: ReadonlyArray<DocPresenceColor> = [
+  green,
+  { strong: "#5B6FB5", tint: "#DCE2F0" },
+  { strong: "#B8613F", tint: "#F2DFD6" },
+  { strong: "#8A5A9E", tint: "#E9DEEE" },
+  { strong: "#A27A1E", tint: "#EFE6CF" },
+  { strong: "#2F8A8A", tint: "#D5E8E8" },
+  { strong: "#B04F6E", tint: "#F1DAE1" },
+  { strong: "#56708A", tint: "#DCE3EA" },
+];
+
+/** How much of the strong colour a dark-theme tint is, in percent. */
+export const docPresenceDarkTintPercent = 30;
+
+/**
+ * The colour of the person with id `userId`: FNV-1a (32 bits) over the
+ * id's UTF-16 code units, modulo the palette. Cheap, and the same in
+ * every run.
+ */
+export const docPresenceColorOf = (userId: string): DocPresenceColor => {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < userId.length; index += 1) {
+    hash ^= userId.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return docPresenceColors[hash % docPresenceColors.length] ?? green;
+};
+
+/** The name a face and a flag show: the person's name, or a calm fallback. */
+export const docPresenceName = (name: string): string => name.trim() || "Someone";

@@ -9,6 +9,7 @@ import {
   type DocsViewEncoded,
   WorkspaceId,
 } from "@zeke/shared";
+import { isDocCursorPosition } from "@zeke/shared/docSyncProtocol";
 import { Effect, Option, Schema } from "effect";
 import type {
   DocDetailsEncoded,
@@ -76,6 +77,14 @@ const decodeDocUpdate = Schema.decodeUnknownOption(
   Schema.Struct({ sessionId: Uuid, update: Schema.Uint8Array }),
 );
 
+/** The window's cursor: two short base64 positions, or `null`s, as a frame may carry them. */
+const CursorPosition = Schema.NullOr(Schema.String).check(
+  Schema.makeFilter((value: string | null) => isDocCursorPosition(value)),
+);
+const decodeDocCursor = Schema.decodeUnknownOption(
+  Schema.Struct({ sessionId: Uuid, anchor: CursorPosition, head: CursorPosition }),
+);
+
 /** What each doc channel answers the window. */
 interface DocsIpcAnswers {
   readonly [IpcChannel.getDocs]: DocsViewEncoded;
@@ -96,6 +105,8 @@ interface DocsIpcAnswers {
   readonly [IpcChannel.discardUnsentDocUpdates]: DocsAnswer<null>;
   /** Sent without an answer (`ipcMain.on`). */
   readonly [IpcChannel.sendDocUpdate]: void;
+  /** Sent without an answer (`ipcMain.on`). */
+  readonly [IpcChannel.sendDocCursor]: void;
 }
 
 export type DocsIpcHandlers = {
@@ -240,6 +251,13 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
       return Option.isSome(request)
         ? docSync.applyLocalUpdate(request.value.sessionId, request.value.update)
         : notValid("a doc edit");
+    },
+    // Never stored; the room checks the positions' shape again.
+    [IpcChannel.sendDocCursor]: (input) => {
+      const request = decodeDocCursor(input);
+      return Option.isSome(request)
+        ? docSync.sendCursor(request.value.sessionId, request.value.anchor, request.value.head)
+        : notValid("a doc cursor");
     },
   };
 

@@ -473,3 +473,128 @@ describe("A doc lost with edits not saved", () => {
     expect(within(menu).getByRole("menuitem", { name: "Delete" })).toBeTruthy();
   });
 });
+
+/** Opens Board notes, live, under a Profiler. */
+const openLive = async () => {
+  const zeke = stubZeke({
+    view: oneAccount,
+    workspaces: workspacesAs(),
+    channels: channelsView(),
+    docs: engineDocs([boardNotes]),
+  });
+  const onRender = vi.fn<ProfilerOnRenderCallback>();
+  const user = userEvent.setup();
+  render(
+    <Profiler id="app" onRender={onRender}>
+      <App />
+    </Profiler>,
+  );
+  const opened = await openDoc(user, "Board notes");
+  await waitFor(() => expect(opened.body.getAttribute("contenteditable")).toBe("true"));
+  return { zeke, user, onRender, ...opened };
+};
+
+describe("Who else is in a doc", () => {
+  const priya = { userId: "u-priya", name: "Priya" };
+  const jonah = { userId: "u-jonah", name: "Jonah" };
+  const self = { userId: adaAccount.id, name: "Ada" };
+
+  it("shows the others' faces and names, never the person's own", async () => {
+    const { zeke, page } = await openLive();
+    const bar = within(page).getByRole("banner");
+    act(() =>
+      zeke.pushDocSessionEvent({
+        kind: "presence",
+        sessionId: "s-1",
+        people: [self, priya],
+        cursorConnections: ["c-1"],
+      }),
+    );
+    expect(within(bar).getByText("Priya is here")).toBeTruthy();
+    expect(within(bar).getByTitle("Priya").textContent).toBe("P");
+    expect(within(bar).queryByTitle("Ada")).toBeNull();
+    act(() =>
+      zeke.pushDocSessionEvent({
+        kind: "presence",
+        sessionId: "s-1",
+        people: [self, priya, jonah],
+        cursorConnections: [],
+      }),
+    );
+    expect(within(bar).getByText("Priya and Jonah are here")).toBeTruthy();
+    // Offline: nobody is known to be here any more.
+    act(() => zeke.pushDocSessionEvent({ kind: "state", state: stateOf({ status: "offline" }) }));
+    expect(within(bar).queryByText(/are here/)).toBeNull();
+  });
+
+  it("draws someone's cursor in the text without rendering React", async () => {
+    const { zeke, page, body, onRender } = await openLive();
+    // The room's copy: a paragraph, and Priya's caret after "Kes".
+    const other = new Y.Doc();
+    const line = new Y.XmlElement("paragraph");
+    const words = new Y.XmlText("Kestrel");
+    line.insert(0, [words]);
+    other.getXmlFragment("default").insert(0, [line]);
+    act(() =>
+      zeke.pushDocSessionEvent({
+        kind: "update",
+        sessionId: "s-1",
+        update: Y.encodeStateAsUpdate(other),
+      }),
+    );
+    await waitFor(() => expect(body.textContent).toContain("Kestrel"));
+    const at = btoa(
+      String.fromCharCode(
+        ...Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(words, 3, -1)),
+      ),
+    );
+    act(() =>
+      zeke.pushDocSessionEvent({
+        kind: "presence",
+        sessionId: "s-1",
+        people: [self, priya],
+        cursorConnections: ["c-1"],
+      }),
+    );
+    onRender.mockClear();
+    act(() =>
+      zeke.pushDocSessionEvent({
+        kind: "cursor",
+        sessionId: "s-1",
+        cursor: { connectionId: "c-1", ...priya, anchor: at, head: at },
+      }),
+    );
+    const caret = page.querySelector(".zeke-remote-caret");
+    expect(caret?.textContent).toBe("Priya");
+    expect(onRender).not.toHaveBeenCalled();
+    // The room forgot it (it hibernated), then Priya's connection went: gone with no clearing frame.
+    act(() =>
+      zeke.pushDocSessionEvent({
+        kind: "presence",
+        sessionId: "s-1",
+        people: [self, priya],
+        cursorConnections: ["c-other"],
+      }),
+    );
+    expect(page.querySelector(".zeke-remote-caret")).toBeNull();
+    act(() =>
+      zeke.pushDocSessionEvent({
+        kind: "cursor",
+        sessionId: "s-1",
+        cursor: { connectionId: "c-1", ...priya, anchor: at, head: at },
+      }),
+    );
+    expect(page.querySelector(".zeke-remote-caret")?.textContent).toBe("Priya");
+    // Gone once the doc is not live.
+    act(() => zeke.pushDocSessionEvent({ kind: "state", state: stateOf({ status: "offline" }) }));
+    expect(page.querySelector(".zeke-remote-caret")).toBeNull();
+  });
+
+  it("sends the person's own cursor while they type", async () => {
+    const { zeke, user, body } = await openLive();
+    await user.click(body);
+    await user.keyboard("Kestrel");
+    await waitFor(() => expect(typeof zeke.docCursors.at(-1)?.anchor).toBe("string"));
+    expect(zeke.docCursors.every((each) => each.sessionId === "s-1")).toBe(true);
+  });
+});

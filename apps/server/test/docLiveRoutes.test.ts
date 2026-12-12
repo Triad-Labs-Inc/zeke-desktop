@@ -132,6 +132,8 @@ describe("a doc's live routes", () => {
                 workspaceId: team.workspaceId,
                 docId: doc.id,
                 userId: team.linus.user.id,
+                // The name the others in the doc see; never the email.
+                userName: team.linus.user.name,
                 sessionId: team.linus.sessionId,
                 sessionExpiresAt: 0,
                 role: "comment",

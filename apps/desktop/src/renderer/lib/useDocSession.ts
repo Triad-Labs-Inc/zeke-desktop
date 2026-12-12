@@ -1,6 +1,11 @@
+import {
+  createRemoteCursorStore,
+  type LocalCursor,
+  type RemoteCursorStore,
+} from "@zeke/doc-editor";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import * as Y from "yjs";
-import type { DocSessionEvent, DocSessionState } from "../../docsIpc.ts";
+import type { DocPresencePerson, DocSessionEvent, DocSessionState } from "../../docsIpc.ts";
 
 /**
  * One open doc in the window: its own `Y.Doc`, kept in step with the
@@ -15,6 +20,12 @@ import type { DocSessionEvent, DocSessionState } from "../../docsIpc.ts";
  *   ({@link useDocSessionValue}), so neither a keystroke nor a remote edit
  *   renders anything, and the state main sends after each edit (its
  *   unsent count) renders only what shows that count.
+ *
+ * Presence stays in memory: who is here sits in the store (the page bar
+ * renders when that list changes, never otherwise), and the others'
+ * cursors in a store of their own the editor reads ({@link
+ * DocSessionStore.cursors}), so a cursor moving renders nothing. Both
+ * clear whenever the doc is not live.
  *
  * A `snapshot` after the first one (once unsent edits were discarded or
  * saved as a copy) replaces the window's copy: a new `Y.Doc`, the one
@@ -34,14 +45,35 @@ export interface DocSessionSnapshot {
   readonly state: DocSessionState | null;
   /** Why the doc could not open, plainly, or `null`. */
   readonly error: string | null;
+  /** Everyone in the doc right now, this person included; empty while not live. */
+  readonly people: ReadonlyArray<DocPresencePerson>;
 }
 
 export interface DocSessionStore {
   readonly subscribe: (listener: () => void) => () => void;
   readonly get: () => DocSessionSnapshot;
+  /** The others' carets and selections, for the editor alone. */
+  readonly cursors: RemoteCursorStore;
+  /** Sends this person's caret or selection to main (`null`: none); never waits. */
+  readonly sendCursor: (cursor: LocalCursor | null) => void;
 }
 
-const emptySnapshot: DocSessionSnapshot = { ydoc: null, state: null, error: null };
+const noPeople: ReadonlyArray<DocPresencePerson> = [];
+
+const emptySnapshot: DocSessionSnapshot = {
+  ydoc: null,
+  state: null,
+  error: null,
+  people: noPeople,
+};
+
+/** Whether two lists name the same people, in the same order, with the same names. */
+export const samePeople = (
+  a: ReadonlyArray<DocPresencePerson>,
+  b: ReadonlyArray<DocPresencePerson>,
+) =>
+  a.length === b.length &&
+  a.every((person, index) => person.userId === b[index]?.userId && person.name === b[index]?.name);
 
 /**
  * Whether two values say the same thing, key by key: for flat objects
@@ -66,7 +98,23 @@ export function shallowEqual<A>(a: A, b: A): boolean {
 function createStore() {
   let snapshot = emptySnapshot;
   const listeners = new Set<() => void>();
-  const store: DocSessionStore & { set: (next: DocSessionSnapshot) => void } = {
+  const cursors = createRemoteCursorStore();
+  let cursorTarget: string | null = null;
+  const store: DocSessionStore & {
+    set: (next: DocSessionSnapshot) => void;
+    cursors: typeof cursors;
+    /** The open session cursors go to, or `null` while none is. */
+    setCursorTarget: (sessionId: string | null) => void;
+  } = {
+    cursors,
+    sendCursor: (cursor) => {
+      if (cursorTarget !== null) {
+        window.zeke.sendDocCursor(cursorTarget, cursor?.anchor ?? null, cursor?.head ?? null);
+      }
+    },
+    setCursorTarget: (sessionId) => {
+      cursorTarget = sessionId;
+    },
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {
@@ -111,10 +159,21 @@ export function useDocSession(
         window.zeke.sendDocUpdate(sessionId, update);
       }
     };
+    const setPeople = (people: ReadonlyArray<DocPresencePerson>) => {
+      const current = store.get();
+      if (!samePeople(current.people, people)) {
+        store.set({ ...current, people });
+      }
+    };
     const setState = (state: DocSessionState) => {
       const current = store.get();
       if (!shallowEqual(current.state, state)) {
         store.set({ ...current, state });
+      }
+      // Main says so too; this keeps stale faces and cursors from outliving the connection.
+      if (state.status !== "live") {
+        setPeople(noPeople);
+        store.cursors.clear();
       }
     };
     const replaceDoc = (update: Uint8Array) => {
@@ -139,13 +198,24 @@ export function useDocSession(
           }
           setState(event.state);
         }
+      } else if (event.kind === "presence") {
+        if (event.sessionId === sessionId && store.get().state?.status === "live") {
+          setPeople(event.people);
+          // A cursor the room forgot (it hibernated) is cleared here, not by a frame.
+          store.cursors.prune(event.cursorConnections);
+        }
+      } else if (event.kind === "cursor") {
+        if (event.sessionId === sessionId && store.get().state?.status === "live") {
+          store.cursors.set(event.cursor);
+        }
       } else if (event.state.sessionId === sessionId) {
         setState(event.state);
       }
     };
 
     ydoc.on("update", sendLocal);
-    store.set({ ydoc, state: null, error: null });
+    store.set({ ydoc, state: null, error: null, people: noPeople });
+    store.cursors.clear();
     const stop = window.zeke.onDocSessionEvent((event) => {
       if (!active) {
         return;
@@ -170,6 +240,7 @@ export function useDocSession(
           return;
         }
         sessionId = answer.sessionId;
+        store.setCursorTarget(sessionId);
         Y.applyUpdate(ydoc, answer.snapshot, remoteOrigin);
         setState(answer.state);
         for (const event of early.splice(0)) {
@@ -186,12 +257,14 @@ export function useDocSession(
     );
     return () => {
       active = false;
+      store.setCursorTarget(null);
       stop();
       if (sessionId !== null) {
         closeSession(sessionId);
       }
       ydoc.off("update", sendLocal);
       ydoc.destroy();
+      store.cursors.clear();
     };
   }, [store, accountId, workspaceId, docId]);
 
