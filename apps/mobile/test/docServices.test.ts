@@ -9,7 +9,13 @@ import {
   docStatusPill,
   renamedTitle,
 } from "../src/lib/docScreenModel.ts";
-import type { Doc, DocComment, DocCommentList, DocDetails } from "../src/lib/wire.ts";
+import type {
+  Doc,
+  DocComment,
+  DocCommentList,
+  DocDetails,
+  DocVersionList,
+} from "../src/lib/wire.ts";
 import { createDocServices } from "../src/state/docServices.ts";
 import type { DocSyncListener } from "../src/state/docSyncController.ts";
 import type { WorkspaceBinding } from "../src/state/workspaceController.ts";
@@ -107,6 +113,12 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
     value: listOf(commentOf(firstCommentId)),
   };
   let commentAnswer: ApiResult<DocComment> = { ok: true, value: commentOf(firstCommentId) };
+  /** What each version call sent, with its token. */
+  const versionCalls: Array<unknown> = [];
+  let versionListAnswer: Promise<ApiResult<DocVersionList>> = Promise.resolve({
+    ok: true,
+    value: { _tag: "DocVersionList", versions: [] },
+  });
   const docs = createDocServices({
     serverOrigin: "https://work.zeke.so",
     api: {
@@ -151,6 +163,21 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
         commentCalls.push(["resolve", token, workspaceId, resolvedDocId, commentId, resolved]);
         return Promise.resolve(commentAnswer);
       },
+      listDocVersions: (token, workspaceId, listedDocId) => {
+        versionCalls.push(["list", token, workspaceId, listedDocId]);
+        return versionListAnswer;
+      },
+      getDocVersion: (token, workspaceId, readDocId, versionId) => {
+        versionCalls.push(["read", token, workspaceId, readDocId, versionId]);
+        return Promise.resolve({
+          ok: false,
+          error: { kind: "refused", tag: "DocVersionNotFound", status: 404 },
+        });
+      },
+      copyDocVersion: (token, workspaceId, copiedDocId, versionId) => {
+        versionCalls.push(["copy", token, workspaceId, copiedDocId, versionId]);
+        return Promise.resolve({ ok: true, value: { ...plans, id: "copied-doc" } });
+      },
     },
     cache: () => served,
     openSocket: sockets.openSocket,
@@ -189,6 +216,10 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
     },
     answerComment: (result: ApiResult<DocComment>) => {
       commentAnswer = result;
+    },
+    versionCalls,
+    answerVersions: (result: Promise<ApiResult<DocVersionList>>) => {
+      versionListAnswer = result;
     },
   };
 };
@@ -565,6 +596,38 @@ describe("doc services", () => {
       ["reply", "session-secret", acmeWorkspace.id, docId, firstCommentId, reply],
       ["resolve", "session-secret", acmeWorkspace.id, docId, firstCommentId, true],
     ]);
+  });
+
+  it("asks for versions with the bound token, and says why one is gone", async () => {
+    const context = await setup();
+    context.docs.bind(binding);
+    expect((await context.docs.listDocVersions(docId)).ok).toBe(true);
+    expect(await context.docs.getDocVersion(docId, "v1")).toEqual({
+      ok: false,
+      problem: "That version isn't there any more.",
+    });
+    const copied = await context.docs.copyDocVersion(docId, "v1");
+    expect(copied.ok && copied.value.id).toBe("copied-doc");
+    expect(context.versionCalls).toEqual([
+      ["list", "session-secret", acmeWorkspace.id, docId],
+      ["read", "session-secret", acmeWorkspace.id, docId, "v1"],
+      ["copy", "session-secret", acmeWorkspace.id, docId, "v1"],
+    ]);
+  });
+
+  it("drops a versions answer that comes after the person moved", async () => {
+    const context = await setup();
+    context.docs.bind(binding);
+    const later = answerLater<DocVersionList>();
+    context.answerVersions(later.answer);
+    const asked = context.docs.listDocVersions(docId);
+    context.docs.bind({ ...binding, workspaceId: "1c7a9b0e-4d2e-4e6f-8a9b-2d3e4f5a6b7c" });
+    later.give({ ok: true, value: { _tag: "DocVersionList", versions: [] } });
+    expect(await asked).toEqual({
+      ok: false,
+      problem: "You're no longer in this workspace.",
+      moved: true,
+    });
   });
 
   it("drops a comment answer that comes after the person moved, and says why a call failed", async () => {

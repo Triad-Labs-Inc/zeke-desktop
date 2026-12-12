@@ -14,6 +14,7 @@ import {
   canChangeLinkPreviews,
   canChangeMessageRetention,
   canLeaveWorkspace,
+  canManagePublicDocLinks,
   canRenameWorkspace,
   canSeeStorage,
 } from "@zeke/shared/workspacePermissions";
@@ -34,6 +35,7 @@ export const workspaceSettingsAbilitiesOf = (role: WorkspaceRole) => ({
   retention: canChangeMessageRetention(role),
   storage: canSeeStorage(role),
   leave: canLeaveWorkspace(role),
+  publicDocLinks: canManagePublicDocLinks(role),
 });
 
 export type WorkspaceSettingsAbilities = ReturnType<typeof workspaceSettingsAbilitiesOf>;

@@ -321,3 +321,41 @@ export const docCommentFailureSentence = (failure: ApiFailure): string => {
       return docFailureSentence(failure);
   }
 };
+
+/**
+ * The sentence of a failed Version history call (the list, a version,
+ * opening one as a new doc): a version gone, or a role that no longer
+ * edits, said plainly.
+ */
+export const docVersionFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind !== "refused") {
+    return failureSentence(failure);
+  }
+  switch (failure.tag) {
+    case "DocVersionNotFound":
+      return "That version isn't there any more.";
+    case "DocActionNotAllowed":
+      return "Only people who can edit this doc see its history.";
+    default:
+      return docFailureSentence(failure);
+  }
+};
+
+/**
+ * The sentence of a failed change to the workspace's public links
+ * (Settings, Docs): a link already off, or a role that no longer runs
+ * the workspace.
+ */
+export const publicLinksFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind !== "refused") {
+    return failureSentence(failure);
+  }
+  switch (failure.tag) {
+    case "PublicDocLinkNotFound":
+      return "That public link is already off.";
+    case "WorkspaceActionNotAllowed":
+      return "Only owners and admins can change public links.";
+    default:
+      return settingsFailureSentence(failure);
+  }
+};

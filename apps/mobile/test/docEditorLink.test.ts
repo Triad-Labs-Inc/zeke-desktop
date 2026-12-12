@@ -8,14 +8,17 @@ import {
   type NativeToEditorMessage,
   readNativeToEditor,
 } from "../src/lib/docEditorBridge.ts";
+import type { DocsAnswer } from "../src/lib/docs.ts";
 import type { ActionResult } from "../src/state/workspaceController.ts";
 import type { Doc, DocDetails } from "../src/lib/wire.ts";
+import { docTooLargeNotice, docUnsupportedNotice } from "../src/lib/docScreenModel.ts";
 import {
   createDocEditorLink,
   type DocEditorLinkDocs,
   docProblemCopy,
   type LinkedDocSync,
 } from "../src/state/docEditorLink.ts";
+import { phoneDocNotices } from "../src/state/docSyncController.ts";
 import type { DocCommentResult, OpenDocOptions } from "../src/state/docServices.ts";
 import type { DocComment, DocCommentList } from "../src/lib/wire.ts";
 import { commentOf, firstCommentId, listOf, secondCommentId } from "./docCommentSamples.ts";
@@ -86,12 +89,18 @@ const deferred = <A>() => {
 const sameCopy = () => Promise.resolve({ update: Uint8Array.of(7, 7), state: liveState() });
 const noCopy = () => Promise.reject(new Error("closed"));
 
+const refuseSave = (): Promise<DocsAnswer<Doc>> =>
+  Promise.resolve({ status: "error", message: "Not in this test." });
+
 const fakeSync = () => {
   const applied: Array<Uint8Array> = [];
   /** The page's cursors given to the sync, as `[anchor, head]`. */
   const cursorsSent: Array<readonly [string | null, string | null]> = [];
   let copies = 0;
   let closes = 0;
+  let discards = 0;
+  const saves: Array<string> = [];
+  let saveAnswer: () => Promise<DocsAnswer<Doc>> = refuseSave;
   let copy: () => Promise<{ readonly update: Uint8Array; readonly state: DocSessionState }> =
     sameCopy;
   const sync: LinkedDocSync = {
@@ -109,13 +118,27 @@ const fakeSync = () => {
       closes += 1;
       return Promise.resolve();
     },
+    saveUnsentCopy: (title) => {
+      saves.push(title);
+      return saveAnswer();
+    },
+    discardUnsent: () => {
+      discards += 1;
+      return Promise.resolve();
+    },
   };
   return {
     sync,
     applied,
     cursorsSent,
+    saves,
     copies: () => copies,
     closes: () => closes,
+    discards: () => discards,
+    /** What the next "Save as a new private doc" answers. */
+    answerSaves: (answer: () => Promise<DocsAnswer<Doc>>) => {
+      saveAnswer = answer;
+    },
     failCopies: () => {
       copy = noCopy;
     },
@@ -132,6 +155,7 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
   const opening = deferred<LinkedDocSync | null>();
   const detailsAnswers: Array<ReturnType<typeof deferred<ActionResult<DocDetails>>>> = [];
   const docsChanged = new Set<() => void>();
+  let versionLists = 0;
   const commentsChanged = new Set<(docId: string) => void>();
   const commentLists: Array<ReturnType<typeof deferred<DocCommentResult<DocCommentList>>>> = [];
   const commentWrites: Array<ReturnType<typeof deferred<DocCommentResult<DocComment>>>> = [];
@@ -184,6 +208,12 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
         commentsChanged.delete(listener);
       };
     },
+    listDocVersions: () => {
+      versionLists += 1;
+      return Promise.resolve({ ok: true, value: { _tag: "DocVersionList", versions: [] } });
+    },
+    getDocVersion: () => Promise.resolve({ ok: false, problem: "Not in these tests." }),
+    copyDocVersion: () => Promise.resolve({ ok: false, problem: "Not in these tests." }),
   };
   const link = createDocEditorLink({
     docId,
@@ -232,6 +262,8 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
     commentMessages: () =>
       posted.filter((message) => message.type === "comments" || message.type === "scrollToComment"),
     renames,
+    /** How many times Version history was asked of the server. */
+    versionLists: () => versionLists,
     fromPage,
     snapshot,
     snapshots: () => posted.filter((message) => message.type === "snapshot"),
@@ -345,7 +377,7 @@ describe("the doc screen's link to its page", () => {
     context.link.pageEnded();
     context.fromPage({ type: "ready" });
     await settle();
-    expect(context.link.view().notice).toBe(docProblemCopy.page);
+    expect(context.link.view().notice?.text).toBe(docProblemCopy.page);
   });
 
   it("says the doc could not be opened, unless the screen already left", async () => {
@@ -353,7 +385,7 @@ describe("the doc screen's link to its page", () => {
     context.link.start();
     context.opening.resolve(null);
     await settle();
-    expect(context.link.view().notice).toBe(docProblemCopy.notOpen);
+    expect(context.link.view().notice?.text).toBe(docProblemCopy.notOpen);
 
     const left = setup();
     const stop = left.link.start();
@@ -532,7 +564,7 @@ describe("the doc screen's link to its page", () => {
       problem: "This doc isn't available any more.",
     });
     await settle();
-    expect(context.link.view().notice).toBe("This doc isn't available any more.");
+    expect(context.link.view().notice?.text).toBe("This doc isn't available any more.");
     expect(context.configs().slice(before).at(-1)?.title).toBe("Fernhill launch plan");
   });
 
@@ -548,7 +580,7 @@ describe("the doc screen's link to its page", () => {
     context.fromPage({ type: "focus", focused: false, body: false });
     expect(context.link.view().editing).toBe(false);
     context.fromPage({ type: "error", reason: "render" });
-    expect(context.link.view().notice).toBe(docProblemCopy.page);
+    expect(context.link.view().notice?.text).toBe(docProblemCopy.page);
   });
 
   it("gives the page a new config when the theme, the minute or the sync state changes", async () => {
@@ -1166,5 +1198,229 @@ describe("comments on the doc", () => {
     expect(context.link.view().pendingComment).toBeNull();
     expect(context.link.comments.view().openCount).toBe(2);
     expect(context.posted).toContainEqual({ type: "draftComment", range: null });
+  });
+});
+
+const copyDoc: Doc = {
+  ...plans,
+  id: "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+  title: "Fernhill launch plan (copy)",
+};
+
+describe("a doc that is gone for the person (M21)", () => {
+  it("drops every part of the doc the moment access ends: no comments, Share, faces, history or keyboard", async () => {
+    const context = setup({ listed: plans });
+    await opened(context);
+    context.requests[0]?.listener.presence({
+      people: [{ userId: "bramUser02", name: "Bram" }],
+      cursorConnections: [],
+    });
+    context.fromPage({ type: "focus", focused: true, body: true });
+    expect(context.link.view()).toMatchObject({ history: true, editing: true });
+    expect(context.link.view().others).toHaveLength(1);
+
+    context.requests[0]?.listener.state(
+      liveState({ status: "access-ended", canEdit: false, hasUnsentRescue: true, unsentCount: 2 }),
+    );
+    expect(context.link.view()).toMatchObject({
+      gone: { why: "access-ended", canRescue: true },
+      notice: null,
+      share: null,
+      history: false,
+      pill: null,
+      editing: false,
+      keyboardBar: false,
+      commentEnabled: false,
+      others: [],
+      config: { mode: "view", showComments: false },
+    });
+    expect(context.link.comments.view().enabled).toBe(false);
+  });
+
+  it("offers only Close for a doc deleted with nothing to save, and goes back without discarding", async () => {
+    const context = setup({ listed: plans });
+    const sync = await opened(context);
+    context.requests[0]?.listener.state(liveState({ status: "deleted", canEdit: false }));
+    expect(context.link.view().gone).toEqual({ why: "deleted", canRescue: false });
+
+    await context.link.saveCopy();
+    expect(sync.saves).toEqual([]);
+    const closing = context.link.closeGone();
+    void context.link.closeGone();
+    await closing;
+    expect(sync.discards()).toBe(0);
+    expect(context.link.takeLeave()).toEqual({ kind: "back" });
+    expect(context.link.takeLeave()).toBeNull();
+  });
+
+  it("saves the unsent edits as a new private doc once, and opens it in place of the gone doc", async () => {
+    const context = setup({ listed: plans });
+    const sync = await opened(context);
+    const saved = deferred<DocsAnswer<Doc>>();
+    sync.answerSaves(() => saved.promise);
+    context.requests[0]?.listener.state(
+      liveState({ status: "access-ended", canEdit: false, hasUnsentRescue: true, unsentCount: 1 }),
+    );
+    void context.link.saveCopy();
+    void context.link.saveCopy();
+    void context.link.closeGone();
+    expect(sync.saves).toEqual(["Fernhill launch plan"]);
+    expect(sync.discards()).toBe(0);
+    expect(context.link.view().rescue).toEqual({ busy: "save", problem: null });
+
+    // The rescue leaves the doc's state before the save answers: the modal keeps its buttons.
+    context.requests[0]?.listener.state(liveState({ status: "access-ended", canEdit: false }));
+    expect(context.link.view().gone).toEqual({ why: "access-ended", canRescue: true });
+
+    saved.resolve({ status: "done", value: copyDoc });
+    await settle();
+    expect(context.link.takeLeave()).toEqual({ kind: "doc", docId: copyDoc.id, replace: true });
+  });
+
+  it("keeps the modal with why when the save fails, to try again or Close", async () => {
+    const context = setup({ listed: plans });
+    const sync = await opened(context);
+    sync.answerSaves(() =>
+      Promise.resolve({ status: "error", message: phoneDocNotices.copyTooLarge }),
+    );
+    context.requests[0]?.listener.state(
+      liveState({ status: "access-ended", canEdit: false, hasUnsentRescue: true, unsentCount: 1 }),
+    );
+    await context.link.saveCopy();
+    expect(context.link.view()).toMatchObject({
+      gone: { canRescue: true },
+      rescue: { busy: null, problem: phoneDocNotices.copyTooLarge },
+    });
+    expect(context.link.takeLeave()).toBeNull();
+
+    await context.link.closeGone();
+    expect(sync.discards()).toBe(1);
+    expect(context.link.takeLeave()).toEqual({ kind: "back" });
+  });
+
+  it("goes nowhere when the save answers after the screen left", async () => {
+    const context = setup({ listed: plans });
+    const sync = await opened(context);
+    const saved = deferred<DocsAnswer<Doc>>();
+    sync.answerSaves(() => saved.promise);
+    const stop = context.link.start();
+    context.requests[0]?.listener.state(
+      liveState({ status: "access-ended", canEdit: false, hasUnsentRescue: true, unsentCount: 1 }),
+    );
+    void context.link.saveCopy();
+    stop();
+    saved.resolve({ status: "done", value: copyDoc });
+    await settle();
+    expect(context.link.takeLeave()).toBeNull();
+  });
+});
+
+/** What the top of an open doc says once its sync reports `state`. */
+const noticeOf = async (state: DocSessionState) => {
+  const context = setup({ listed: plans });
+  await opened(context);
+  context.requests[0]?.listener.state(state);
+  return context.link.view().notice;
+};
+
+describe("the doc's notices (M22) and its Version history", () => {
+  it("shows the red notice at the top when the doc is too large to edit, and still lets it be read", async () => {
+    const context = setup({ listed: plans });
+    await opened(context);
+    context.requests[0]?.listener.state(
+      liveState({ canEdit: false, problem: phoneDocNotices.tooLarge }),
+    );
+    expect(context.link.view()).toMatchObject({
+      notice: { tone: "problem", text: docTooLargeNotice, rescue: false },
+      gone: null,
+      share: { isOwner: true },
+      history: true,
+      config: { mode: "comment" },
+    });
+  });
+
+  it("says every other notice calmly: signed out, an edit too large, view only now, a newer format", async () => {
+    expect(
+      await noticeOf(liveState({ status: "offline", problem: phoneDocNotices.sessionEnded })),
+    ).toEqual({
+      tone: "quiet",
+      text: phoneDocNotices.sessionEnded,
+      rescue: false,
+    });
+    expect(await noticeOf(liveState({ problem: phoneDocNotices.editTooLarge }))).toEqual({
+      tone: "problem",
+      text: phoneDocNotices.editTooLarge,
+      rescue: false,
+    });
+    expect(
+      await noticeOf(
+        liveState({
+          role: "view",
+          canEdit: false,
+          unsentConflict: "read-only",
+          unsentCount: 2,
+          problem: phoneDocNotices.readOnly,
+        }),
+      ),
+    ).toEqual({ tone: "quiet", text: phoneDocNotices.readOnly, rescue: true });
+    expect(await noticeOf(liveState({ canEdit: false, unsupportedFormat: true }))).toEqual({
+      tone: "quiet",
+      text: docUnsupportedNotice,
+      rescue: false,
+    });
+    expect(await noticeOf(liveState())).toBeNull();
+  });
+
+  it("saves the edits the room refuses as a copy from the notice, and opens it over the doc", async () => {
+    const context = setup({ listed: plans });
+    const sync = await opened(context);
+    sync.answerSaves(() => Promise.resolve({ status: "done", value: copyDoc }));
+    context.requests[0]?.listener.state(
+      liveState({
+        role: "view",
+        canEdit: false,
+        unsentConflict: "read-only",
+        unsentCount: 1,
+        problem: phoneDocNotices.readOnly,
+      }),
+    );
+    await context.link.saveCopy();
+    expect(sync.saves).toEqual(["Fernhill launch plan"]);
+    expect(context.link.takeLeave()).toEqual({ kind: "doc", docId: copyDoc.id, replace: false });
+  });
+
+  it("offers Version history only to an editor online, and never asks for a commenter's or viewer's", async () => {
+    const context = setup({ listed: plans });
+    await opened(context);
+    expect(context.link.view().history).toBe(true);
+    for (const role of ["comment", "view"] as const) {
+      context.requests[0]?.listener.state(liveState({ role, canEdit: false }));
+      expect(context.link.view().history).toBe(false);
+      context.link.history.openHistory();
+    }
+    context.requests[0]?.listener.state(liveState({ status: "offline" }));
+    expect(context.link.view().history).toBe(false);
+    context.link.history.openHistory();
+    expect(context.versionLists()).toBe(0);
+  });
+
+  it("closes an open history for good when the phone goes offline or the role drops", async () => {
+    const context = setup({ listed: plans });
+    await opened(context);
+    context.link.history.openHistory();
+    await settle();
+    expect(context.versionLists()).toBe(1);
+    expect(context.link.history.view().open).toBe(true);
+
+    context.requests[0]?.listener.state(liveState({ status: "offline" }));
+    expect(context.link.history.view().open).toBe(false);
+    context.requests[0]?.listener.state(liveState());
+    expect(context.link.history.view()).toMatchObject({ allowed: true, open: false });
+
+    context.link.history.openHistory();
+    await settle();
+    context.requests[0]?.listener.state(liveState({ role: "comment", canEdit: false }));
+    expect(context.link.history.view().open).toBe(false);
+    expect(context.versionLists()).toBe(2);
   });
 });

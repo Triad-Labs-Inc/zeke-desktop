@@ -2,7 +2,7 @@ import { type RetentionChoice, retentionChoices } from "@zeke/shared/messageRete
 import { workspaceNameMaxLength } from "@zeke/shared/workspaceNames";
 import { useRouter } from "expo-router";
 import { useCallback, useState } from "react";
-import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, StyleSheet, View } from "react-native";
 import type { Workspace } from "../src/lib/wire.ts";
 import {
   isShorterRetention,
@@ -43,6 +43,7 @@ import { Banner } from "../src/ui/Banner.tsx";
 import { Button } from "../src/ui/Button.tsx";
 import { Card } from "../src/ui/Card.tsx";
 import { ChoiceRows } from "../src/ui/ChoiceRows.tsx";
+import { Disclosure } from "../src/ui/Disclosure.tsx";
 import { ScreenContainer } from "../src/ui/ScreenContainer.tsx";
 import { ScreenHeader } from "../src/ui/ScreenHeader.tsx";
 import { SwitchRow } from "../src/ui/SwitchRow.tsx";
@@ -53,7 +54,8 @@ import { useMounted } from "../src/ui/useMounted.ts";
  * Workspace settings: its name (the owner renames it), "Show link
  * previews" and "Keep messages" (owners and admins change them, everyone
  * sees how long messages are kept), its file storage (owners and admins),
- * and Leave workspace (anyone but the owner). Every control asks
+ * Docs, for every public link (owners and admins, Paper M19), and Leave
+ * workspace (anyone but the owner). Every control asks
  * `@zeke/shared/workspacePermissions`; the server decides.
  *
  * The body is keyed by account and workspace, so a name typed for one
@@ -79,7 +81,8 @@ export default function WorkspaceSettingsScreen() {
 }
 
 function WorkspaceSettings({ onLeft }: { readonly onLeft: () => void }) {
-  const { spacing } = useTheme();
+  const router = useRouter();
+  const { colors, spacing } = useTheme();
   const current = useCurrentWorkspace();
   const { settings, actions } = useWorkspaceSettings();
   const [problem, setProblem] = useState<string | null>(null);
@@ -146,6 +149,30 @@ function WorkspaceSettings({ onLeft }: { readonly onLeft: () => void }) {
           </AppText>
         )}
       </View>
+
+      {can.publicDocLinks ? (
+        <View style={{ gap: spacing.sm }}>
+          <AppText variant="headline" accessibilityRole="header">
+            Docs
+          </AppText>
+          <Card>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Public links"
+              accessibilityHint={`Every public link in ${current.name}, and one switch for all`}
+              onPress={() => router.push("/docs-settings")}
+              style={({ pressed }) => [
+                styles.navRow,
+                { padding: spacing.lg, gap: spacing.md },
+                pressed && { backgroundColor: colors.hover },
+              ]}
+            >
+              <AppText style={styles.flex}>Public links</AppText>
+              <Disclosure />
+            </Pressable>
+          </Card>
+        </View>
+      ) : null}
 
       <RetentionSection
         workspace={current}
@@ -458,6 +485,7 @@ function LeaveSection({
 
 const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "flex-start" },
+  navRow: { flexDirection: "row", alignItems: "center" },
   flex: { flex: 1 },
   track: { height: 8, overflow: "hidden" },
   fill: { height: 8 },

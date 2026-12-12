@@ -7,6 +7,7 @@ import {
 } from "./AppSessionProvider.tsx";
 import { createChannelDetailsController } from "./channelDetailsController.ts";
 import { createChannelsBrowseController } from "./channelsBrowseController.ts";
+import { createDocAdminController } from "./docAdminController.ts";
 import { createInvitesController } from "./invitesController.ts";
 import { createMembersController } from "./membersController.ts";
 import { createWorkspaceSettingsController } from "./workspaceSettingsController.ts";
@@ -85,6 +86,34 @@ export const useWorkspaceSettings = () => {
   }, [controller, role]);
   const settings = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   return { settings, actions: controller };
+};
+
+/**
+ * Workspace settings › Docs' controller (Paper M19): the list loads once
+ * the role allows it, and again each time the screen comes back into view.
+ */
+export const useDocAdmin = () => {
+  const services = useSettingsServices();
+  const role = useWorkspaceRole();
+  const [controller] = useState(() => createDocAdminController(services));
+  useEffect(() => {
+    controller.start();
+    return () => controller.stop();
+  }, [controller]);
+  useEffect(() => {
+    controller.roleChanged(role);
+  }, [controller, role]);
+  const focusedBefore = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (focusedBefore.current) {
+        void controller.reload();
+      }
+      focusedBefore.current = true;
+    }, [controller]),
+  );
+  const docLinks = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  return { docLinks, actions: controller };
 };
 
 /** The Members screen's controller of changes to people. */

@@ -118,6 +118,9 @@ export const useDocsList = (): {
   return { docsList: snapshot, actions: docsList };
 };
 
+/** The docs list's actions alone, for a screen that reads it again without showing it. */
+export const useDocsListActions = (): DocsListController => useController().docsList;
+
 /** The services Workspace settings are made with. */
 export const useSettingsServices = (): WorkspaceSettingsServices => useController().settings;
 

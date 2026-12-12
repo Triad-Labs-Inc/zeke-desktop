@@ -5,6 +5,7 @@ import {
   docCommentFailureSentence,
   docFailureSentence,
   docShareFailureSentence,
+  docVersionFailureSentence,
 } from "../lib/failureCopy.ts";
 import type { LiveNotice } from "../lib/liveNotices.ts";
 import type { AppActivity, SetTimer } from "../lib/liveRoom.ts";
@@ -17,6 +18,8 @@ import type {
   DocDetails,
   DocRole,
   DocShareTarget,
+  DocVersionDetail,
+  DocVersionList,
 } from "../lib/wire.ts";
 import {
   type DocSync,
@@ -57,6 +60,9 @@ export interface DocServicesOptions {
     | "createDocComment"
     | "replyToDocComment"
     | "setDocCommentResolved"
+    | "listDocVersions"
+    | "getDocVersion"
+    | "copyDocVersion"
   >;
   readonly cache: () => CacheDb | null;
   readonly openSocket: DocSocketFactory;
@@ -326,12 +332,13 @@ export const createDocServices = (options: DocServicesOptions) => {
   };
 
   /**
-   * A comment route in the bound workspace. Comments are never kept on
+   * A comment or version route in the bound workspace. Neither is kept on
    * the phone: an answer is only handed on while the person is still in
    * the workspace and account they asked from.
    */
   const commentCall = async <A>(
     call: (bound: WorkspaceBinding) => Promise<ApiResult<A>>,
+    sentence: (failure: ApiFailure) => string = docCommentFailureSentence,
   ): Promise<DocCommentResult<A>> => {
     const bound = binding;
     if (bound === null) {
@@ -348,7 +355,7 @@ export const createDocServices = (options: DocServicesOptions) => {
       if (result.error.kind === "unauthorized") {
         options.onSessionEnded(bound.accountId);
       }
-      const problem = docCommentFailureSentence(result.error);
+      const problem = sentence(result.error);
       return result.error.kind === "refused" && result.error.tag === "DocActionNotAllowed"
         ? { ok: false, problem, notAllowed: true }
         : { ok: false, problem };
@@ -447,6 +454,36 @@ export const createDocServices = (options: DocServicesOptions) => {
           commentId,
           resolved,
         ),
+      ),
+
+    /**
+     * The doc's kept versions, newest first (Paper M17); the server answers
+     * editors only. Never kept on the phone, like comments.
+     */
+    listDocVersions: (docId: string): Promise<DocCommentResult<DocVersionList>> =>
+      commentCall(
+        (bound) => options.api.listDocVersions(bound.token, bound.workspaceId, docId),
+        docVersionFailureSentence,
+      ),
+
+    /** One kept version with its Yjs state, for a read-only preview (Paper M18); editors only. */
+    getDocVersion: (
+      docId: string,
+      versionId: string,
+    ): Promise<DocCommentResult<DocVersionDetail>> =>
+      commentCall(
+        (bound) => options.api.getDocVersion(bound.token, bound.workspaceId, docId, versionId),
+        docVersionFailureSentence,
+      ),
+
+    /**
+     * Opens a kept version as a new Private doc of the person's own; the
+     * open doc is never written to. Editors only.
+     */
+    copyDocVersion: (docId: string, versionId: string): Promise<DocCommentResult<Doc>> =>
+      commentCall(
+        (bound) => options.api.copyDocVersion(bound.token, bound.workspaceId, docId, versionId),
+        docVersionFailureSentence,
       ),
 
     /** Calls `listener` on every `DocsChanged` of the bound workspace; the answer stops it. */
