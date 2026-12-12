@@ -41,10 +41,12 @@ import type {
   WorkspacesViewEncoded,
 } from "@zeke/shared";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
+import { DocsIpcChannel, type DocsZekeApi } from "./docsIpc.ts";
 import { InboxIpcChannel, type InboxZekeApi } from "./inboxIpc.ts";
 import { SearchIpcChannel, type SearchZekeApi } from "./searchIpc.ts";
 import { ThreadsIpcChannel, type ThreadsZekeApi } from "./threadsIpc.ts";
 
+export { docsChannels, type DocsChannel } from "./docsIpc.ts";
 export { inboxChannels, type InboxChannel } from "./inboxIpc.ts";
 export { searchChannels, type SearchChannel } from "./searchIpc.ts";
 export { threadsChannels, type ThreadsChannel } from "./threadsIpc.ts";
@@ -280,6 +282,7 @@ export const IpcChannel = {
   ...ThreadsIpcChannel,
   ...InboxIpcChannel,
   ...SearchIpcChannel,
+  ...DocsIpcChannel,
 } as const;
 
 /**
@@ -655,7 +658,7 @@ export interface SlackInviteInput {
  * so do messages calls: a message typed in one channel is never sent to
  * another.
  */
-export interface ZekeApi extends ThreadsZekeApi, InboxZekeApi, SearchZekeApi {
+export interface ZekeApi extends ThreadsZekeApi, InboxZekeApi, SearchZekeApi, DocsZekeApi {
   getAccounts(): Promise<AccountsViewEncoded>;
   /** Opens the system browser at the sign-in page. */
   startSignIn(): Promise<AccountsViewEncoded>;

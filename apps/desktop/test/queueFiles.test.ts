@@ -5,9 +5,10 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Cache } from "../src/main/cache/Cache.ts";
-import { readUnsentFrom } from "../src/main/cache/cacheDatabase.ts";
+import { readCarriedFrom } from "../src/main/cache/cacheDatabase.ts";
 import { cacheFileName, keptFileName, queueFileName } from "../src/main/cache/cacheFiles.ts";
 import { reduceToQueue, writeQueueFile } from "../src/main/cache/queueFiles.ts";
+import { noCarriedDocs } from "../src/main/cache/cacheDocs.ts";
 import type { UnsentMessage } from "../src/main/cache/unsentMessages.ts";
 import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 
@@ -66,7 +67,7 @@ const unsent = (n: number): UnsentMessage => ({
 /** Writes a kept file of Ada's, named for `time`, holding `queue`. */
 const writeKeptFile = (folder: string, time: number, queue: ReadonlyArray<UnsentMessage>) => {
   const fileName = cacheFileName(ada);
-  writeQueueFile(folder, fileName, queue, undefined);
+  writeQueueFile(folder, fileName, queue, undefined, noCarriedDocs);
   const kept = keptFileName(fileName, time, 0);
   fs.renameSync(path.join(folder, queueFileName(fileName)), path.join(folder, kept));
   return kept;
@@ -94,7 +95,8 @@ describe("a reduction to the queue", () => {
     const first = reduceToQueue(inputs);
     expect(first.queue.map((entry) => entry.text)).toEqual(["Unsent 1", "Unsent 2", "Unsent 3"]);
     expect(first.leftover).toEqual([second]);
-    const texts = () => readUnsentFrom(path.join(folder, fileName), ada).map((entry) => entry.text);
+    const texts = () =>
+      readCarriedFrom(path.join(folder, fileName), ada).queue.map((entry) => entry.text);
     expect(texts()).toEqual(["Unsent 1", "Unsent 2", "Unsent 3"]);
 
     // A later reduction, from the memory that adopted that queue and holds
@@ -135,7 +137,7 @@ describe("an account's files reduced to the queue by the cache", () => {
           ["Unsent 1", "Unsent 2", "Unsent 3"],
         );
         assert.deepStrictEqual(
-          readUnsentFrom(path.join(folder, fileName), ada).map((entry) => entry.text),
+          readCarriedFrom(path.join(folder, fileName), ada).queue.map((entry) => entry.text),
           ["Unsent 1", "Unsent 2", "Unsent 3"],
         );
         // The kept file left over was deleted by the retry.
@@ -176,7 +178,7 @@ describe("an account's files reduced to the queue by the cache", () => {
         );
         // The reduction's file holds the kept file's messages already.
         assert.deepStrictEqual(
-          readUnsentFrom(path.join(folder, fileName), ada).map((entry) => entry.text),
+          readCarriedFrom(path.join(folder, fileName), ada).queue.map((entry) => entry.text),
           ["Unsent 1", "Unsent 2", "Unsent 3"],
         );
         assert.deepStrictEqual(

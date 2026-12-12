@@ -1586,8 +1586,9 @@ describe("a full disk", () => {
     assert.strictEqual(describeCacheError(firstOpen), "database or disk is full");
     assert.strictEqual(classifyCacheFailure(firstOpen), "passing");
 
-    // A transaction that fills the file: SQLite rolls it back itself.
-    const database = openCacheDatabase(filePath, { maxPageCount: 30 });
+    // A transaction that fills the file: SQLite rolls it back itself. (The
+    // tables and indexes take a page each: the doc tables take twelve.)
+    const database = openCacheDatabase(filePath, { maxPageCount: 42 });
     database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
     database.replaceChannels(engine, [channel(generalId, "general")], []);
     let full: unknown;

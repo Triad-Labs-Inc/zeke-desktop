@@ -28,6 +28,7 @@ import {
 import { Accounts } from "../accounts/Accounts.ts";
 import type { ChannelKey } from "../channelKey.ts";
 import { Channels } from "../channels/Channels.ts";
+import { makeFollowers } from "../followers.ts";
 import { CustomEmoji } from "../customEmoji/CustomEmoji.ts";
 import { Members } from "../members/Members.ts";
 import { Slack } from "../slack/Slack.ts";
@@ -59,7 +60,7 @@ import {
   withPresence,
 } from "./liveLists.ts";
 import { LiveSocket } from "./LiveSocket.ts";
-import { type HeardNotice, makeNoticeFollowers } from "./noticeFollowers.ts";
+import type { HeardNotice } from "./noticeFollowers.ts";
 import { makeOwnSignals } from "./ownSignals.ts";
 
 /**
@@ -230,7 +231,8 @@ const makeLive = ({ serverAddress }: LiveSettings) =>
       refusedTokens: new Set(),
     });
     const ownSignals = yield* makeOwnSignals(channels);
-    const noticeFollowers = makeNoticeFollowers();
+    // Each runs in the connection's fiber, so it must not wait, and forks its work.
+    const noticeFollowers = makeFollowers<HeardNotice>();
     const coalesced = yield* makeCoalesced(scope);
 
     const connectionFibers = yield* FiberMap.make<string>();

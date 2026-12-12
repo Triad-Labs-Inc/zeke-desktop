@@ -89,7 +89,7 @@ const sendOn = (socket: LiveSocketConnection, message: LiveClientMessage) =>
     try: () => writeLiveClientMessage(message),
     catch: () => "not encoded" as const,
   }).pipe(
-    Effect.flatMap((text) => socket.send(text)),
+    Effect.flatMap((text) => socket.sendText(text)),
     Effect.catch(() => Effect.logWarning("A live message could not be encoded; nothing was sent.")),
   );
 

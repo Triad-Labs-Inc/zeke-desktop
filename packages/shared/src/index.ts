@@ -445,6 +445,7 @@ export {
   type FollowedThreadsViewEncoded,
   FollowedThreadsWorkspaceView,
 } from "./DesktopThreads.ts";
+export { DocsStatus, DocsView, type DocsViewEncoded, DocsWorkspaceView } from "./DesktopDocs.ts";
 export {
   InboxItemTarget,
   type InboxItemTargetEncoded,

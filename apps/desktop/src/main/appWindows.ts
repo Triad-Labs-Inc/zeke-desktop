@@ -1,4 +1,4 @@
-import { app, BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent } from "electron";
 import { Effect } from "effect";
 import { isAppPage, type IpcSender } from "./appPage.ts";
 import { makeWindowHiding } from "./macOptions/windowClosing.ts";
@@ -81,9 +81,10 @@ export const sendToAppWindow = (
 /**
  * What an IPC call says about its sender, for `isAppSender`: whether it
  * came from the main frame of one of the app's windows, and that frame's
- * address.
+ * address. For an `invoke` (`ipcMain.handle`) and a `send` (`ipcMain.on`)
+ * alike: both are checked the same way.
  */
-export const ipcSenderOf = (event: IpcMainInvokeEvent): IpcSender => {
+export const ipcSenderOf = (event: IpcMainInvokeEvent | IpcMainEvent): IpcSender => {
   const frame = event.senderFrame;
   const mainFrame = event.sender.mainFrame;
   return {

@@ -3,8 +3,9 @@ import {
   attempt,
   classifyCacheFailure,
   openCacheDatabase,
-  readUnsentFrom,
+  readCarriedFrom,
 } from "./cacheDatabase.ts";
+import { type CarriedDocs, joinCarriedDocs, noCarriedDocs } from "./cacheDocs.ts";
 import {
   cacheFileExists,
   installQueueFile,
@@ -25,7 +26,9 @@ import { mergeQueues, type UnsentMessage } from "./unsentMessages.ts";
  * must go without the person choosing it (a token rejected or answering
  * for someone else, an account not saved with a token at start-up): the
  * server copies go, the unsent messages stay, in a file that holds only
- * them. Synchronous and closure-free; `Cache.ts` calls it and decides what
+ * them, with the unsent doc edits (`cacheDocs.ts`), which are the
+ * person's own writing too, and the snapshots of their docs only (the
+ * edits may build on what a snapshot holds). Synchronous and closure-free; `Cache.ts` calls it and decides what
  * a failure means. The names and states of the files involved are in the
  * table at the top of `cacheFiles.ts`.
  */
@@ -44,6 +47,7 @@ export const writeQueueFile = (
   fileName: string,
   queue: ReadonlyArray<UnsentMessage>,
   maxPageCount: number | undefined,
+  docs: CarriedDocs,
 ) => {
   const writing = queueWritingFileName(fileName);
   // Left over from a write that stopped: not finished, so not needed.
@@ -52,6 +56,7 @@ export const writeQueueFile = (
     const database = openCacheDatabase(prepareCacheFile(folder, writing), { maxPageCount });
     try {
       database.replaceUnsent(queue);
+      database.docs.replaceCarried(docs);
     } finally {
       database.close();
     }
@@ -77,6 +82,8 @@ export const maxKeptFileTries = 3;
 export interface ReducedQueue {
   /** The queue now on the disk. */
   readonly queue: ReadonlyArray<UnsentMessage>;
+  /** The unsent doc edits, and their docs' snapshots, now on the disk beside the queue. */
+  readonly docs: CarriedDocs;
   /**
    * Kept files whose queue is in `queue` but which could not be moved to
    * deletion: never to be merged again, and deleted later.
@@ -145,14 +152,18 @@ export const reduceToQueue = ({
   const toDelete: Array<string> = [];
   const stuck: Array<string> = [];
   let queue: ReadonlyArray<UnsentMessage> = [];
+  // Oldest first, as the kept files are older than the account's file.
+  let keptDocs: CarriedDocs = noCarriedDocs;
   for (const kept of keptCacheFiles(folder, fileName)) {
-    if (alreadyHeld.has(kept)) {
-      toDelete.push(kept);
-      continue;
-    }
-    const read = attempt(() => readUnsentFrom(path.join(folder, kept), accountId));
+    // Memory holds an `alreadyHeld` file's queue, never its doc edits,
+    // which live on the file only: those are read all the same.
+    const held = alreadyHeld.has(kept);
+    const read = attempt(() => readCarriedFrom(path.join(folder, kept), accountId));
     if (read.ok) {
-      queue = mergeQueues(queue, read.value);
+      if (!held) {
+        queue = mergeQueues(queue, read.value.queue);
+      }
+      keptDocs = joinCarriedDocs(keptDocs, read.value.docs);
       toDelete.push(kept);
       continue;
     }
@@ -161,7 +172,7 @@ export const reduceToQueue = ({
       if (!skipBusyKept) {
         throw read.error;
       }
-      // Left in place with its queue, which is carried over later.
+      // Left in place, which is carried over later.
       stuck.push(kept);
     }
     if (kind === "unusable") {
@@ -170,32 +181,35 @@ export const reduceToQueue = ({
     }
   }
   let mainIsNewer = false;
-  if (inMemoryIsWhole) {
-    queue = mergeQueues(queue, inMemory);
-  } else {
-    let fromFile: ReadonlyArray<UnsentMessage> = [];
-    if (cacheFileExists(folder, fileName)) {
-      const read = attempt(() => readUnsentFrom(path.join(folder, fileName), accountId));
-      if (read.ok) {
-        fromFile = read.value;
-      } else {
-        const kind = classifyCacheFailure(read.error);
-        if (kind === "passing") {
-          throw read.error;
-        }
-        // An unusable file is replaced below, like any other; its queue
-        // cannot be read, so nothing of the person's is lost with it.
-        mainIsNewer = kind === "newer";
+  let fromFile: ReadonlyArray<UnsentMessage> = [];
+  let mainDocs: CarriedDocs = noCarriedDocs;
+  if (cacheFileExists(folder, fileName)) {
+    const read = attempt(() => readCarriedFrom(path.join(folder, fileName), accountId));
+    if (read.ok) {
+      fromFile = read.value.queue;
+      // The doc edits live on the file only: read whatever memory holds.
+      mainDocs = read.value.docs;
+    } else {
+      const kind = classifyCacheFailure(read.error);
+      if (kind === "passing") {
+        throw read.error;
       }
+      // An unusable file is replaced below, like any other; nothing in it
+      // can be read, so nothing of the person's is lost with it.
+      mainIsNewer = kind === "newer";
     }
-    queue = mergeQueues(queue, mergeQueues(fromFile, inMemory));
   }
+  // When memory holds the whole queue, the file's is in it already.
+  queue = mergeQueues(queue, inMemoryIsWhole ? inMemory : mergeQueues(fromFile, inMemory));
   if (mainIsNewer) {
     // Kept as it is, under a kept name, for the newer app.
     keepUnusableCacheFile(folder, fileName, nextKeptName(folder, fileName, now));
   }
-  if (queue.length > 0) {
-    writeQueueFile(folder, fileName, queue, maxPageCount);
+  // The account's own edits first, so they keep their `seq`s; a kept
+  // file's edit whose `seq` is taken gets a new one (`replaceCarried`).
+  const docs = joinCarriedDocs(mainDocs, keptDocs);
+  if (queue.length > 0 || docs.updates.length > 0) {
+    writeQueueFile(folder, fileName, queue, maxPageCount, docs);
     installQueueFile(folder, fileName);
   } else {
     moveToDeletion(folder, fileName);
@@ -204,5 +218,5 @@ export const reduceToQueue = ({
   // it: a failure to move one must not throw, or the caller would keep
   // its old memory and a retry would write over this queue without them.
   const leftover = toDelete.filter((kept) => !attempt(() => moveToDeletion(folder, kept)).ok);
-  return { queue, leftover, stuck };
+  return { queue, docs, leftover, stuck };
 };

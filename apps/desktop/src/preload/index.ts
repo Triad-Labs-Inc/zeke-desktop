@@ -5,6 +5,7 @@ import type {
   ChannelsViewEncoded,
   ComposerChoicesViewEncoded,
   CustomEmojiViewEncoded,
+  DocsViewEncoded,
   FollowedThreadsViewEncoded,
   InboxViewEncoded,
   JoinViewEncoded,
@@ -22,6 +23,7 @@ import type {
   WorkspaceStorageViewEncoded,
 } from "@zeke/shared";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
+import type { DocSessionEvent } from "../docsIpc.ts";
 import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
 import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
@@ -576,6 +578,53 @@ const api: ZekeApi = {
   openSearchResult: (accountId, workspaceId, target) =>
     ipcRenderer.invoke(IpcChannel.openSearchResult, { accountId, workspaceId, target }),
   stopOpeningSearchResult: () => ipcRenderer.invoke(IpcChannel.stopOpeningSearchResult),
+  docs: () => ipcRenderer.invoke(IpcChannel.getDocs),
+  refreshDocs: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.refreshDocs, { accountId, workspaceId }),
+  createDoc: (accountId, workspaceId, request) =>
+    ipcRenderer.invoke(IpcChannel.createDoc, { accountId, workspaceId, request }),
+  renameDoc: (accountId, workspaceId, docId, title) =>
+    ipcRenderer.invoke(IpcChannel.renameDoc, { accountId, workspaceId, docId, title }),
+  moveDoc: (accountId, workspaceId, docId, folderId) =>
+    ipcRenderer.invoke(IpcChannel.moveDoc, { accountId, workspaceId, docId, folderId }),
+  deleteDoc: (accountId, workspaceId, docId) =>
+    ipcRenderer.invoke(IpcChannel.deleteDoc, { accountId, workspaceId, docId }),
+  createDocFolder: (accountId, workspaceId, name) =>
+    ipcRenderer.invoke(IpcChannel.createDocFolder, { accountId, workspaceId, name }),
+  renameDocFolder: (accountId, workspaceId, folderId, name) =>
+    ipcRenderer.invoke(IpcChannel.renameDocFolder, { accountId, workspaceId, folderId, name }),
+  deleteDocFolder: (accountId, workspaceId, folderId) =>
+    ipcRenderer.invoke(IpcChannel.deleteDocFolder, { accountId, workspaceId, folderId }),
+  getDocDetails: (accountId, workspaceId, docId) =>
+    ipcRenderer.invoke(IpcChannel.getDocDetails, { accountId, workspaceId, docId }),
+  shareDoc: (accountId, workspaceId, docId, target, role) =>
+    ipcRenderer.invoke(IpcChannel.shareDoc, { accountId, workspaceId, docId, target, role }),
+  unshareDoc: (accountId, workspaceId, docId, target) =>
+    ipcRenderer.invoke(IpcChannel.unshareDoc, { accountId, workspaceId, docId, target }),
+  openDoc: (accountId, workspaceId, docId) =>
+    ipcRenderer.invoke(IpcChannel.openDoc, { accountId, workspaceId, docId }),
+  closeDoc: (sessionId) => ipcRenderer.invoke(IpcChannel.closeDoc, { sessionId }),
+  // `send`, never a synchronous send: typing never waits on the main process.
+  sendDocUpdate: (sessionId, update) =>
+    ipcRenderer.send(IpcChannel.sendDocUpdate, { sessionId, update }),
+  saveUnsentDocCopy: (accountId, workspaceId, docId, title) =>
+    ipcRenderer.invoke(IpcChannel.saveUnsentDocCopy, { accountId, workspaceId, docId, title }),
+  discardUnsentDocUpdates: (accountId, workspaceId, docId) =>
+    ipcRenderer.invoke(IpcChannel.discardUnsentDocUpdates, { accountId, workspaceId, docId }),
+  onDocsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: DocsViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.docsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.docsChanged, handler);
+    };
+  },
+  onDocSessionEvent: (listener) => {
+    const handler = (_event: IpcRendererEvent, event: DocSessionEvent) => listener(event);
+    ipcRenderer.on(IpcChannel.docSessionEvent, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.docSessionEvent, handler);
+    };
+  },
   setChannelNotify: (accountId, workspaceId, channelId, setting) =>
     ipcRenderer.invoke(IpcChannel.setChannelNotify, {
       accountId,

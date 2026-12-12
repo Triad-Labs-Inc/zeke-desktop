@@ -8,7 +8,7 @@ const decodeFiles = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Arra
 /**
  * Reading the send queue's rows (`unsent_messages`) of a cache file, of
  * any layout from 2 up: for `cacheDatabase.ts`, which reads the queue of
- * the account's open file, and of a file it only reads (`readUnsentFrom`).
+ * the account's open file, and of a file it only reads (`readCarriedFrom`).
  */
 
 /**

@@ -20,9 +20,9 @@ import type { DatabaseSync } from "node:sqlite";
  * drop it; and no recovery path deletes a file whose queue can be read:
  * `keepUnusableCacheFile` in `cacheFiles.ts` moves such a file aside,
  * and `Cache.ts` carries its queue over into the new file with
- * `readUnsentFrom` in `cacheDatabase.ts`, which reads that one table of a
+ * `readCarriedFrom` in `cacheDatabase.ts`, which reads that one table of a
  * file of any layout from 2 up to this one, whatever else in it is
- * damaged. So a step that changes the table must teach `readUnsentFrom`
+ * damaged. So a step that changes the table must teach `readCarriedFrom`
  * to read the layouts before it too (see `unsentQueueQueryFor`).
  */
 export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
@@ -574,7 +574,68 @@ export const migrations: ReadonlyArray<(database: DatabaseSync) => void> = [
       ALTER TABLE channels ADD COLUMN details TEXT;
     `);
   },
+  (database) => {
+    // Docs (`cacheDocs.ts`). `doc_lists` marks a workspace whose list was
+    // saved, so an empty list reads apart from none; `doc_list_docs` and
+    // `doc_list_folders` hold each encoded `Doc` and `DocFolder` in the
+    // server's order (`position`), so a start offline lists them at once.
+    // `doc_snapshots` holds the merged Yjs state of a doc opened here
+    // (server copy plus this computer's edits), a copy the next sync
+    // corrects.
+    //
+    // `unsent_doc_updates` is like `unsent_messages`: the person's own
+    // edits the doc's room has not stored yet, which only this computer
+    // has. Written durably; a later step must keep every row. `seq` is the
+    // rowid, so the order of the rows is the order they were written, and
+    // it travels as the frame's `clientSeq`.
+    //
+    // Runs and the send queue are kept: every table starts empty.
+    database.exec(`
+      CREATE TABLE doc_lists (
+        workspace_id TEXT PRIMARY KEY,
+        saved_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE doc_list_docs (
+        workspace_id TEXT NOT NULL,
+        doc_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        doc TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, doc_id)
+      ) STRICT;
+      CREATE INDEX doc_list_docs_position_idx ON doc_list_docs (workspace_id, position);
+
+      CREATE TABLE doc_list_folders (
+        workspace_id TEXT NOT NULL,
+        folder_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        folder TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, folder_id)
+      ) STRICT;
+      CREATE INDEX doc_list_folders_position_idx ON doc_list_folders (workspace_id, position);
+
+      CREATE TABLE doc_snapshots (
+        workspace_id TEXT NOT NULL,
+        doc_id TEXT NOT NULL,
+        snapshot BLOB NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, doc_id)
+      ) STRICT;
+
+      CREATE TABLE unsent_doc_updates (
+        seq INTEGER PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        doc_id TEXT NOT NULL,
+        update_bytes BLOB NOT NULL,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX unsent_doc_updates_doc_idx ON unsent_doc_updates (workspace_id, doc_id, seq);
+    `);
+  },
 ];
+
+/** The first layout with the doc tables (`cacheDocs.ts`), for reading a kept or reduced file. */
+export const docsLayoutVersion = 27;
 
 /**
  * The layout of the tables, kept in SQLite's `user_version`: the number of

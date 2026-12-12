@@ -37,6 +37,7 @@ import type {
   ThreadCursor,
   ThreadStretch,
 } from "./messageRuns.ts";
+import { disabledDocCache, type DocCacheMethods, makeDocCache } from "./docCache.ts";
 import { maxKeptFileTries, reduceToQueue } from "./queueFiles.ts";
 import { makePendingRemovals } from "./pendingRemovals.ts";
 import { makePreviewStore, previewCacheMaxBytes } from "./previewFiles.ts";
@@ -954,7 +955,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
               skipBusyKept: entry.failedTries >= maxKeptFileTries,
             });
             // At once: the disk holds this queue now (see `reduceToQueue`).
-            keeper.adoptReduced(accountId, reduced.queue, reduced.leftover);
+            keeper.adoptReduced(accountId, reduced.queue, reduced.leftover, reduced.stuck);
             stuck = reduced.stuck;
           },
         );
@@ -1223,6 +1224,12 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
       });
 
     return Cache.of({
+      // The doc list, snapshots and unsent doc edits (`docCache.ts`).
+      ...makeDocCache({
+        withFile,
+        write,
+        isHidden: (accountId, workspaceId) => pending.isHidden(accountId, workspaceId),
+      }),
       workspaces: (accountId) =>
         withFile(accountId, { ...read, fallback: [] }, (database) => database.workspaces()).pipe(
           Effect.map((workspaces) =>
@@ -1795,7 +1802,12 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
               // the next reduction or carry-over, which only finds copies
               // of messages in this queue, since nothing changes it before.
               if (accountId !== undefined) {
-                keeper.adoptReduced(accountId, reduced.value.queue, reduced.value.leftover);
+                keeper.adoptReduced(
+                  accountId,
+                  reduced.value.queue,
+                  reduced.value.leftover,
+                  reduced.value.stuck,
+                );
               }
             }
             return failures === 0 ? undefined : lastError;
@@ -1816,7 +1828,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
 
 export class Cache extends Context.Service<
   Cache,
-  {
+  DocCacheMethods & {
     /** The account's workspaces as last saved, in the server's order; empty for none. */
     workspaces(accountId: string): Effect.Effect<ReadonlyArray<WorkspaceView>>;
     /**
@@ -2203,6 +2215,7 @@ export class Cache extends Context.Service<
         );
       };
       return Cache.of({
+        ...disabledDocCache,
         workspaces: () => Effect.succeed([]),
         saveWorkspaces: (accountId, workspaces) =>
           change(accountId, (queue) => withWorkspaceList(queue, idsOf(workspaces))),

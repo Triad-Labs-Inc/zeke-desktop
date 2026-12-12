@@ -10,15 +10,17 @@ import { Clock, Effect, Queue, Random, Ref, Result, type Scope } from "effect";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import type { ServerApi } from "../ServerApi.ts";
 import {
+  heartbeat,
+  openWithinMillis,
+  pauseBeforeReconnect,
+  stableAfterMillis,
+} from "../sockets/connectionTimings.ts";
+import {
   type CloseReaction,
   checkDelayMillis,
   type ConnectionStatus,
   heartbeatMillis,
-  openWithinMillis,
-  pauseBeforeReconnect,
-  pongWithinMillis,
   reactionToClose,
-  stableAfterMillis,
 } from "./liveLists.ts";
 import type { LiveSocket, LiveSocketConnection } from "./LiveSocket.ts";
 
@@ -91,31 +93,6 @@ const reactionToEnd = (end: OpenEnd): CloseReaction => {
   return "reconnect-later";
 };
 
-/**
- * Sends `ping` every `heartbeatMillis`, and ends as `lost` when nothing
- * arrives within `pongWithinMillis` after it. A sleeping laptop or a
- * dead network closes nothing, and a close the server starts can reach
- * the app late, so this is how the app notices.
- *
- * The wait for the answer is part of the interval, not added to it, so a
- * ping goes out exactly every `heartbeatMillis`: the room counts its
- * silence from the last ping (`heartbeatSilenceMilliseconds` in the
- * server's `roomRouting.ts`).
- */
-const heartbeat = (socket: LiveSocketConnection, heard: Ref.Ref<number>): Effect.Effect<OpenEnd> =>
-  Effect.gen(function* () {
-    yield* Effect.sleep(heartbeatMillis);
-    for (;;) {
-      const pingedAt = yield* Clock.currentTimeMillis;
-      yield* socket.send(livePing);
-      yield* Effect.sleep(pongWithinMillis);
-      if ((yield* Ref.get(heard)) < pingedAt) {
-        return { kind: "lost" } as const;
-      }
-      yield* Effect.sleep(heartbeatMillis - pongWithinMillis);
-    }
-  });
-
 /** Reads the socket until it closes, keeping `heard` at the time anything last arrived. */
 const readSocket = (
   socket: LiveSocketConnection,
@@ -128,7 +105,7 @@ const readSocket = (
       if (event.kind === "closed") {
         return { kind: "closed", code: event.code } as const;
       }
-      if (event.kind === "message") {
+      if (event.kind === "text") {
         yield* Ref.set(heard, yield* Clock.currentTimeMillis);
         // `pong`, and kinds this version does not know, read as nothing.
         const notice = readLiveNotice(event.text);
@@ -202,7 +179,9 @@ export const makeConnectionRunner = (options: {
         const heard = yield* Ref.make(openedAt);
         const end = yield* Effect.raceAll([
           readSocket(socket, heard, hooks),
-          heartbeat(socket, heard),
+          // The room counts its silence from the last ping
+          // (`heartbeatSilenceMilliseconds` in the server's `roomRouting.ts`).
+          heartbeat(socket, heard, livePing, heartbeatMillis),
           checkRegularly(target, hooks),
         ]);
         const upMillis = (yield* Clock.currentTimeMillis) - openedAt;
@@ -270,7 +249,11 @@ export const makeConnectionRunner = (options: {
           }
           reaction = "reconnect-later";
         }
-        const pause = pauseBeforeReconnect(reaction, attempt, yield* Random.next);
+        const pause = pauseBeforeReconnect(
+          reaction === "reconnect-now",
+          attempt,
+          yield* Random.next,
+        );
         attempt += 1;
         yield* hooks.down("waiting");
         yield* Effect.sleep(pause);

@@ -4,6 +4,7 @@ import {
   autoUpdater,
   BrowserWindow,
   ipcMain,
+  type IpcMainEvent,
   type IpcMainInvokeEvent,
   Menu,
   utilityProcess,
@@ -32,6 +33,7 @@ import {
   releaseNotesChannels,
   slackChannels,
   customEmojiChannels,
+  docsChannels,
   workspaceStorageChannels,
   messageRetentionChannels,
   unreadChannels,
@@ -96,6 +98,12 @@ import {
 import { electronLiveListener } from "./live/electronServices.ts";
 import { Live } from "./live/Live.ts";
 import { type LiveIpcHandlers, makeLiveIpcHandlers } from "./live/liveIpc.ts";
+import { Docs } from "./docs/Docs.ts";
+import { DocSocket } from "./docs/DocSocket.ts";
+import { DocSync } from "./docs/DocSync.ts";
+import { type DocsIpcHandlers, makeDocsIpcHandlers } from "./docs/docsIpc.ts";
+import { electronDocsListener, electronDocSyncListener } from "./docs/electronServices.ts";
+import { openNetWebSocket } from "./docs/netWebSocket.ts";
 import { electronInboxListener } from "./inbox/electronServices.ts";
 import { Inbox } from "./inbox/Inbox.ts";
 import { type InboxIpcHandlers, makeInboxIpcHandlers } from "./inbox/inboxIpc.ts";
@@ -153,6 +161,7 @@ import {
 } from "./notificationSettings/notificationSettingsIpc.ts";
 import { electronNotifier } from "./notifications/electronServices.ts";
 import { Notifications } from "./notifications/Notifications.ts";
+import { makeQuitAfterSaving } from "./quitAfterSaving.ts";
 import { ServerApi } from "./ServerApi.ts";
 import { electronSlackListener } from "./slack/electronServices.ts";
 import { Slack } from "./slack/Slack.ts";
@@ -187,8 +196,8 @@ const onMac = process.platform === "darwin";
 /**
  * Whether the app is quitting: set by `before-quit`, which ⌘Q, the
  * Dock's Quit, the menu's Quit, `app.quit()` and a logout or shutdown
- * all emit before Electron closes the windows. Never set back: a quit
- * nothing here cancels.
+ * all emit before Electron closes the windows. Never set back: a quit is
+ * only put off here, while the open doc saves, never cancelled.
  */
 let quitting = false;
 
@@ -419,7 +428,21 @@ const servicesLayer = (
   );
   const inbox = Inbox.layer.pipe(Layer.provide([server, electronInboxListener(appPageUrl())]));
   const search = Search.layer.pipe(Layer.provide(server));
-  return Layer.mergeAll(followedThreads, inbox, search).pipe(
+  // The open doc's sync, over Electron's `net.WebSocket` (main process
+  // only, after `app.whenReady()`), and the docs list on top of it and of
+  // `Live`, whose `DocsChanged` notices keep the list live.
+  const docSync = DocSync.layer({ serverAddress }).pipe(
+    Layer.provide([
+      server,
+      DocSocket.layerWith(openNetWebSocket),
+      electronDocSyncListener(appPageUrl()),
+    ]),
+  );
+  const docs = Docs.layer.pipe(
+    Layer.provide([server, electronDocsListener(appPageUrl())]),
+    Layer.provideMerge(docSync),
+  );
+  return Layer.mergeAll(followedThreads, inbox, search, docs).pipe(
     Layer.provideMerge(Layer.mergeAll(live, slackReads, messageLinks)),
     Layer.provideMerge(
       notifications.pipe(
@@ -450,7 +473,7 @@ const servicesLayer = (
 };
 
 /** Refuses a window call that is not from our own page in our own window's main frame; see `isAppSender`. */
-const refuseOtherSenders = (event: IpcMainInvokeEvent) => {
+const refuseOtherSenders = (event: IpcMainInvokeEvent | IpcMainEvent) => {
   if (!isAppSender(ipcSenderOf(event), appPageUrl())) {
     throw new Error("These calls are answered only for the app's window.");
   }
@@ -471,6 +494,24 @@ const answerWindowCalls = <Channel extends string>(
       return Effect.runPromise(ready[channel](input));
     });
   }
+};
+
+/**
+ * Takes the window's messages on `channel` (sent with `ipcRenderer.send`,
+ * so the window never waits on main) with `handler`, once it is ready, and
+ * only from our own page in our own window's main frame: one from anywhere
+ * else is dropped quietly, as there is no answer to refuse.
+ */
+const answerWindowSends = (
+  channel: string,
+  handler: Promise<(input: unknown) => Effect.Effect<void>>,
+) => {
+  ipcMain.on(channel, (event, input: unknown) => {
+    if (!isAppSender(ipcSenderOf(event), appPageUrl())) {
+      return;
+    }
+    void handler.then((ready) => Effect.runFork(ready(input)));
+  });
 };
 
 /** Everything that runs once the app is ready. */
@@ -503,6 +544,14 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const followedThreadsHandlers = Promise.withResolvers<FollowedThreadsIpcHandlers>();
     const inboxHandlers = Promise.withResolvers<InboxIpcHandlers>();
     const searchHandlers = Promise.withResolvers<SearchIpcHandlers>();
+    const docsHandlers = Promise.withResolvers<DocsIpcHandlers>();
+    // The window's doc edits come by `send`, not `invoke` (typing never
+    // waits on main). Until the services are ready no doc is open, so
+    // nothing is lost.
+    answerWindowSends(
+      IpcChannel.sendDocUpdate,
+      docsHandlers.promise.then((handlers) => handlers[IpcChannel.sendDocUpdate]),
+    );
 
     // Not through `answerWindowCalls`: the answer is about the window that
     // asks, which only the event names.
@@ -539,6 +588,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(threadsChannels, followedThreadsHandlers.promise);
     answerWindowCalls(inboxChannels, inboxHandlers.promise);
     answerWindowCalls(searchChannels, searchHandlers.promise);
+    answerWindowCalls(docsChannels, docsHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
     // Its settings, like the theme below, belong to the computer. The
@@ -673,10 +723,13 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       followedThreadsHandlers.resolve(yield* makeFollowedThreadsIpcHandlers);
       inboxHandlers.resolve(yield* makeInboxIpcHandlers);
       searchHandlers.resolve(yield* makeSearchIpcHandlers);
-      // Electron calls this outside this Effect; it runs with its services.
-      const runFork = Effect.runForkWith(
-        yield* Effect.context<Accounts | Join | Unread | SlackReads | Attachments | Slack>(),
-      );
+      docsHandlers.resolve(yield* makeDocsIpcHandlers);
+      // Electron calls these outside this Effect; they run with its services.
+      const services = yield* Effect.context<
+        Accounts | Join | Unread | SlackReads | Attachments | Slack | DocSync
+      >();
+      const runFork = Effect.runForkWith(services);
+      const runPromise = Effect.runPromiseWith(services);
       const accounts = yield* Accounts;
       const join = yield* Join;
       const slack = yield* Slack;
@@ -689,9 +742,27 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       // Uploads never sent hold the person's open-upload slots on the
       // server: a clean quit asks to remove them, never waiting for it.
       // Few of those requests leave before the app exits; what they miss
-      // stays recorded and the next start removes it (`Attachments`).
+      // stays recorded and the next start removes it (`Attachments`). Asked
+      // once: the doc's save below makes the quit emit `before-quit` twice.
       const attachments = yield* Attachments;
-      app.on("before-quit", () => runFork(attachments.removeUnsentUploads));
+      let removingUnsentUploads = false;
+      app.on("before-quit", () => {
+        if (!removingUnsentUploads) {
+          removingUnsentUploads = true;
+          runFork(attachments.removeUnsentUploads);
+        }
+      });
+      // The open doc's edits still queued in memory, and its merged copy,
+      // are written before the app exits.
+      const docSync = yield* DocSync;
+      app.on(
+        "before-quit",
+        makeQuitAfterSaving({
+          save: () => runPromise(docSync.saveNow),
+          quit: () => app.quit(),
+          withinMillis: 3000,
+        }),
+      );
       // The window's real focus, from Electron: the channel on screen is
       // marked read only while the person can see it.
       // Focus also asks Slack whether the person read anything there (`SlackReads`).

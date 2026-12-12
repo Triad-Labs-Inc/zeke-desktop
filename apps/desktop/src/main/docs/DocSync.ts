@@ -1,0 +1,786 @@
+import type { Doc } from "@zeke/shared";
+import { Clock, Context, Effect, Fiber, Layer, Queue, Random, Semaphore } from "effect";
+import { randomUUID } from "node:crypto";
+import type { DocOpenAnswer, DocsAnswer, DocSessionEvent } from "../../docsIpc.ts";
+import { Accounts } from "../accounts/Accounts.ts";
+import { findSession } from "../accounts/accountSessions.ts";
+import { Cache } from "../cache/Cache.ts";
+import { makeCoalesced } from "../coalesced.ts";
+import { makeFollowers } from "../followers.ts";
+import { ServerApi } from "../ServerApi.ts";
+import { reconnectDelayMillis, stableAfterMillis } from "../sockets/connectionTimings.ts";
+import { Workspaces } from "../workspaces/Workspaces.ts";
+import { type DocConnectionEnd, makeDocConnectionRunner } from "./docConnection.ts";
+import { docNotices } from "./docNotices.ts";
+import { saveRescueCopy } from "./docRescue.ts";
+import {
+  type DocSession,
+  type DocStep,
+  type LocalOutcome,
+  makeDocSession,
+  mergedDocState,
+} from "./docSession.ts";
+import { DocSocket, type DocSocketConnection } from "./DocSocket.ts";
+import { docSendDelayMillis, docSnapshotDelayMillis } from "./docSyncRules.ts";
+
+/**
+ * The open doc's live sync in the main process: one doc at a time (opening
+ * another closes it), its Yjs copy (`docSession.ts`), its connection to the
+ * doc's room (`docConnection.ts`), and this computer's copies of it in the
+ * cache.
+ *
+ * - Opening is instant: the cached snapshot and unsent edits make the
+ *   first copy, which the window gets before any network answer; the
+ *   connection starts behind it.
+ * - The window's edits arrive without an answer (`applyLocalUpdate`),
+ *   queue in order, are applied here, written durably to the cache
+ *   (`unsent_doc_updates`, whose `seq` is the frame's `clientSeq`), and
+ *   sent a moment later in one frame when the doc may send. Only the
+ *   room's `Ack` takes them out.
+ * - The room's edits are applied here and passed to the window as they
+ *   are. The merged copy is saved to the cache a moment after a change
+ *   (`docSnapshotDelayMillis`), never once per frame, and at a close.
+ * - When the person loses the doc (`accessEnded`, a 404 from the check) or
+ *   it is deleted, nothing reconnects. Without unsent edits its copies are
+ *   forgotten; with some, they are kept, and the window can save them as a
+ *   new private doc (`saveUnsentDocCopy`) or discard them. So can a doc
+ *   the person may only view now; one they can still edit cannot, since
+ *   its edits are still on their way to the room.
+ * - It follows the accounts and the workspaces: a doc of an account no
+ *   longer signed in, or of a workspace the person left, closes.
+ * - Opening, closing, forgetting and the rescue's steps run one at a time
+ *   (`lifecycle`), so two quick opens never leave a second connection
+ *   running behind the one on screen.
+ *
+ * Nothing here logs a token, an id or a doc's bytes: fixed sentences, with
+ * at most a failure's name.
+ */
+
+/** Hears about every open doc's event, to pass it on to the window. */
+export class DocSyncListener extends Context.Service<
+  DocSyncListener,
+  { event(event: DocSessionEvent): Effect.Effect<void> }
+>()("@zeke/desktop/DocSyncListener") {}
+
+/**
+ * Where an open doc stands here:
+ *
+ * - `open`: shown, and its copies are written to the cache.
+ * - `ended`: still shown, but its copies were forgotten (access ended
+ *   without unsent edits, or its rescue is done): nothing is written.
+ * - `closed`: closed here; nothing is written.
+ */
+type OpenDocPhase = "open" | "ended" | "closed";
+
+/** One run of a doc's connection; `connectionEnded` clears `OpenDoc.connection` only while it still names this one. */
+interface DocConnection {
+  fiber: Fiber.Fiber<void> | undefined;
+}
+
+/** One doc open here. */
+interface OpenDoc {
+  readonly session: DocSession;
+  /** The account's token when the doc opened: the doc closes once the account no longer holds it. */
+  readonly token: string;
+  /** Serializes the steps of the connection and of the window's edits, so frames leave in order. */
+  readonly lock: Semaphore.Semaphore;
+  /** The window's edits, oldest first, applied one at a time. */
+  readonly local: Queue.Queue<Uint8Array>;
+  phase: OpenDocPhase;
+  /** The socket of the connection's current try, while it is open. */
+  socket: DocSocketConnection | undefined;
+  /** The connection, while it runs. */
+  connection: DocConnection | undefined;
+  /** The fiber that applies the window's edits, from `local`. */
+  drain: Fiber.Fiber<void> | undefined;
+  /** When the connection's current try opened, while it is open. */
+  openedAt: number | undefined;
+  /** Connections in a row that ended as `session-ended` without staying up, for the pause. */
+  sessionEndedInARow: number;
+  /** No new connection starts before this time (`Clock` millis): the pause after `session-ended`. */
+  reconnectAt: number;
+}
+
+/** What the log says about a window edit that was dropped. */
+const droppedEditLogs = {
+  refused: "The window sent a doc edit it may not make; it was dropped.",
+  "too-large": "The window sent a doc edit too large for one frame; it was dropped.",
+  invalid: "The window sent a doc edit that is not valid; it was dropped.",
+} as const satisfies Record<Exclude<LocalOutcome, "applied" | "empty">, string>;
+
+const sameDoc = (open: OpenDoc, accountId: string, workspaceId: string, docId: string) =>
+  open.session.accountId === accountId &&
+  open.session.workspaceId === workspaceId &&
+  open.session.docId === docId;
+
+const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
+  Effect.gen(function* () {
+    const accounts = yield* Accounts;
+    const workspaces = yield* Workspaces;
+    const server = yield* ServerApi;
+    const cache = yield* Cache;
+    const docSocket = yield* DocSocket;
+    const listener = yield* DocSyncListener;
+    const scope = yield* Effect.scope;
+    const coalesced = yield* makeCoalesced(scope);
+    const { serverAddress } = options;
+    /** One lifecycle step at a time: open, close, forget, the rescue's steps, following sign-ins. */
+    const lifecycle = yield* Semaphore.make(1);
+    const oneAtATime = lifecycle.withPermits(1);
+
+    let current: OpenDoc | undefined;
+    const unsentFollowers = makeFollowers<{
+      readonly accountId: string;
+      readonly workspaceId: string;
+    }>();
+    const tellUnsent = (accountId: string, workspaceId: string) =>
+      unsentFollowers.tell({ accountId, workspaceId });
+
+    const tokenOf = (accountId: string) =>
+      Effect.map(findSession(accounts, accountId), (lookup) =>
+        lookup.found ? lookup.session.token : undefined,
+      );
+
+    const emitState = (open: OpenDoc) =>
+      listener.event({ kind: "state", state: open.session.state() });
+
+    const saveSnapshot = (open: OpenDoc) =>
+      Effect.gen(function* () {
+        if (open.phase !== "open") {
+          return;
+        }
+        const { accountId, workspaceId, docId } = open.session;
+        yield* cache.saveDocSnapshot(accountId, workspaceId, docId, open.session.encode());
+      });
+
+    const saveSnapshotSoon = (open: OpenDoc) =>
+      coalesced(
+        `doc snapshot ${open.session.sessionId}`,
+        Effect.sleep(docSnapshotDelayMillis).pipe(Effect.andThen(saveSnapshot(open))),
+      );
+
+    /** Does what `step` says: frames out, the room's update to the window, the cache. */
+    const act = (open: OpenDoc, step: DocStep) =>
+      Effect.gen(function* () {
+        const socket = open.socket;
+        if (socket !== undefined) {
+          for (const frame of step.frames) {
+            yield* socket.sendBinary(frame);
+          }
+        }
+        if (step.forward !== undefined) {
+          yield* listener.event({
+            kind: "update",
+            sessionId: open.session.sessionId,
+            update: step.forward,
+          });
+        }
+        if (step.unreadable) {
+          yield* Effect.logWarning("A doc's room sent something this app could not read.");
+        }
+        const { accountId, workspaceId, docId } = open.session;
+        if (step.removed.length > 0) {
+          yield* cache.deleteUnsentDocUpdates(accountId, workspaceId, docId, step.removed);
+          if (open.session.pending().length === 0) {
+            yield* tellUnsent(accountId, workspaceId);
+          }
+        }
+        if (step.snapshotDirty) {
+          yield* saveSnapshotSoon(open);
+        }
+        if (step.stateChanged) {
+          yield* emitState(open);
+        }
+      });
+
+    /** Runs `next` on the session and acts on its step, one at a time per doc. */
+    const run = (open: OpenDoc, next: (session: DocSession) => DocStep) =>
+      open.lock.withPermits(1)(Effect.suspend(() => act(open, next(open.session))));
+
+    /** Sends the unsent edits not sent yet, a moment from now, as one frame. */
+    const sendSoon = (open: OpenDoc) =>
+      coalesced(
+        `doc send ${open.session.sessionId}`,
+        Effect.sleep(docSendDelayMillis).pipe(
+          Effect.andThen(run(open, (session) => session.flush())),
+        ),
+      );
+
+    /** One window edit: applied here and written durably; answers whether it was taken. */
+    const keepLocal = (open: OpenDoc, update: Uint8Array) =>
+      open.lock.withPermits(1)(
+        Effect.gen(function* () {
+          const outcome = open.session.applyLocal(update);
+          if (outcome === "empty") {
+            return false;
+          }
+          if (outcome !== "applied") {
+            yield* Effect.logWarning(droppedEditLogs[outcome]);
+            // Edits queued behind it were made on the window's copy that
+            // holds the dropped one: the copy sent below replaces them.
+            yield* Queue.clear(open.local);
+            // The window already shows the edit: it gets this copy back, and `problem` says why.
+            yield* listener.event({
+              kind: "snapshot",
+              sessionId: open.session.sessionId,
+              update: open.session.encode(),
+              state: open.session.state(),
+            });
+            return false;
+          }
+          const { accountId, workspaceId, docId } = open.session;
+          const seq = yield* cache.appendUnsentDocUpdate(accountId, workspaceId, docId, update);
+          if (seq === undefined) {
+            yield* Effect.logWarning(
+              "The local cache could not keep a doc edit; it is kept in memory until it is sent.",
+            );
+          }
+          const wasEmpty = open.session.pending().length === 0;
+          yield* act(open, open.session.addPending(update, seq));
+          if (wasEmpty) {
+            yield* tellUnsent(accountId, workspaceId);
+          }
+          return true;
+        }),
+      );
+
+    /** One window edit: applied here, written durably, then sent soon. */
+    const takeLocal = (open: OpenDoc, update: Uint8Array) =>
+      keepLocal(open, update).pipe(
+        Effect.flatMap((taken) => (taken ? sendSoon(open) : Effect.void)),
+      );
+
+    /** Applies the window's edits from `local`, oldest first, until interrupted. */
+    const startDrain = (open: OpenDoc) =>
+      Effect.gen(function* () {
+        open.drain = yield* Effect.forkIn(
+          Effect.forever(
+            // Uninterruptible, so stopping the drain never loses an edit already taken off `local`.
+            Queue.take(open.local).pipe(
+              Effect.flatMap((update) => Effect.uninterruptible(takeLocal(open, update))),
+            ),
+          ).pipe(Effect.ignoreCause),
+          scope,
+        );
+      });
+
+    /**
+     * Stops the drain and writes the edits still queued in `local`, in
+     * order, so one the window sent just before a close or a quit is kept.
+     */
+    const stopDrain = (open: OpenDoc) =>
+      Effect.gen(function* () {
+        const drain = open.drain;
+        open.drain = undefined;
+        if (drain !== undefined) {
+          yield* Fiber.interrupt(drain);
+        }
+        for (const update of yield* Queue.clear(open.local)) {
+          yield* keepLocal(open, update);
+        }
+      });
+
+    /** The person lost the doc, or it was deleted: keep a rescue, or forget it. */
+    const endAccess = (open: OpenDoc, kind: "access-ended" | "deleted") =>
+      Effect.gen(function* () {
+        yield* Effect.logInfo(
+          kind === "deleted"
+            ? "An open doc was deleted; it no longer syncs."
+            : "The person lost an open doc; it no longer syncs.",
+        );
+        const kept = open.session.end(kind);
+        const { accountId, workspaceId, docId } = open.session;
+        if (kept) {
+          // Written now, so the rescue survives a restart too.
+          yield* saveSnapshot(open);
+        } else {
+          open.phase = "ended";
+          yield* cache.forgetDoc(accountId, workspaceId, docId);
+        }
+        yield* emitState(open);
+        yield* tellUnsent(accountId, workspaceId);
+      });
+
+    const connectionEnded = (open: OpenDoc, connection: DocConnection, end: DocConnectionEnd) =>
+      open.lock.withPermits(1)(
+        Effect.gen(function* () {
+          open.socket = undefined;
+          // Cleared first, so `followSignIns` can start a new one; never a newer connection.
+          if (open.connection === connection) {
+            open.connection = undefined;
+          }
+          if (end === "access-ended" || end === "deleted") {
+            yield* endAccess(open, end);
+            return;
+          }
+          // Forked, never awaited: `followSignIns` waits for `lifecycle`,
+          // whose holder may be waiting for this fiber to stop.
+          if (end === "session-ended") {
+            // `Accounts` confirms, and signs the account out if it must;
+            // a token it confirms again reconnects, after a pause that
+            // grows while the doc's check refuses a token `Accounts` keeps.
+            const now = yield* Clock.currentTimeMillis;
+            const stable = open.openedAt !== undefined && now - open.openedAt >= stableAfterMillis;
+            const attempt = stable ? 0 : open.sessionEndedInARow;
+            open.sessionEndedInARow = attempt + 1;
+            const pause = reconnectDelayMillis(attempt, yield* Random.next);
+            // `followSignIns` also runs when the check changes the account; it waits too.
+            open.reconnectAt = now + pause;
+            yield* Effect.forkIn(
+              accounts.checkAccounts.pipe(
+                Effect.andThen(Effect.sleep(pause)),
+                Effect.andThen(followSignIns),
+              ),
+              scope,
+            );
+            yield* act(open, open.session.offline(docNotices.sessionEnded));
+            return;
+          }
+          const { accountId } = open.session;
+          if (yield* accounts.holdsToken({ accountId, token: open.token })) {
+            // Not signed out: the account is being checked, or the server
+            // was out of reach. `followSignIns` reconnects once it is
+            // `signed-in`, perhaps already by now.
+            yield* Effect.forkIn(followSignIns, scope);
+            yield* act(open, open.session.offline());
+            return;
+          }
+          yield* act(open, open.session.offline(docNotices.sessionEnded));
+        }),
+      );
+
+    const runner =
+      serverAddress === undefined
+        ? undefined
+        : makeDocConnectionRunner({ server, docSocket, address: serverAddress, tokenOf });
+
+    /** Starts the doc's connection, in the background. */
+    const connect = (open: OpenDoc) =>
+      Effect.gen(function* () {
+        if (runner === undefined) {
+          yield* run(open, (session) => session.offline());
+          return;
+        }
+        const { accountId, workspaceId, docId } = open.session;
+        const connection: DocConnection = { fiber: undefined };
+        // Set before the fork, so a connection that ends at once still clears it.
+        open.connection = connection;
+        connection.fiber = yield* Effect.forkIn(
+          runner(
+            { accountId, workspaceId, docId },
+            {
+              connecting: Effect.sync(() => {
+                open.openedAt = undefined;
+              }).pipe(Effect.andThen(run(open, (session) => session.connecting()))),
+              opened: (socket) =>
+                Effect.acquireRelease(
+                  Clock.currentTimeMillis.pipe(
+                    Effect.map((now) => {
+                      open.socket = socket;
+                      open.openedAt = now;
+                    }),
+                  ),
+                  () =>
+                    Effect.sync(() => {
+                      open.socket = undefined;
+                    }),
+                ).pipe(Effect.andThen(run(open, (session) => session.opened()))),
+              // A frame that fails here unexpectedly is skipped: the
+              // connection keeps reading.
+              heard: (bytes) =>
+                run(open, (session) => session.receive(bytes)).pipe(
+                  Effect.catchCause(() =>
+                    Effect.logWarning("A doc's frame could not be handled; it was skipped."),
+                  ),
+                ),
+              down: run(open, (session) => session.offline()),
+            },
+          ).pipe(Effect.flatMap((end) => connectionEnded(open, connection, end))),
+          scope,
+        );
+      });
+
+    /** Stops the doc's connection; the socket closes with its scope. */
+    const disconnect = (open: OpenDoc) =>
+      Effect.gen(function* () {
+        const fiber = open.connection?.fiber;
+        open.connection = undefined;
+        open.socket = undefined;
+        if (fiber !== undefined) {
+          yield* Fiber.interrupt(fiber);
+        }
+      });
+
+    /** Closes the doc: its connection and its queue stop; `save` writes its queued edits and its copy first. */
+    const closeOpen = (open: OpenDoc, save: boolean) =>
+      Effect.gen(function* () {
+        if (current === open) {
+          current = undefined;
+        }
+        yield* disconnect(open);
+        // `current` no longer names it, so the window's edits stop arriving here.
+        if (save) {
+          yield* stopDrain(open);
+        } else if (open.drain !== undefined) {
+          yield* Fiber.interrupt(open.drain);
+        }
+        yield* Queue.shutdown(open.local);
+        // A doc whose copies were forgotten (`ended`) writes nothing.
+        if (save) {
+          yield* saveSnapshot(open);
+        }
+        open.phase = "closed";
+        open.session.close();
+        yield* emitState(open);
+      });
+
+    const openDoc = (
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+    ): Effect.Effect<DocOpenAnswer> =>
+      oneAtATime(
+        Effect.gen(function* () {
+          if (current !== undefined) {
+            yield* closeOpen(current, true);
+          }
+          const lookup = yield* findSession(accounts, accountId);
+          if (!lookup.found) {
+            return { status: "error", message: lookup.notice } as const;
+          }
+          const cached = yield* cache.cachedDoc(accountId, workspaceId, docId);
+          const listed = (yield* cache.docList(accountId, workspaceId))?.docs.find(
+            (doc) => doc.id === docId,
+          );
+          const session = makeDocSession({
+            sessionId: randomUUID(),
+            accountId,
+            workspaceId,
+            docId,
+            snapshot: cached.snapshot,
+            unsent: cached.unsent,
+            listed:
+              listed === undefined
+                ? undefined
+                : { role: listed.role, formatVersion: listed.formatVersion },
+          });
+          const open: OpenDoc = {
+            session,
+            token: lookup.session.token,
+            lock: yield* Semaphore.make(1),
+            local: yield* Queue.unbounded<Uint8Array>(),
+            phase: "open",
+            socket: undefined,
+            connection: undefined,
+            drain: undefined,
+            openedAt: undefined,
+            sessionEndedInARow: 0,
+            reconnectAt: 0,
+          };
+          current = open;
+          const snapshot = session.encode();
+          const state = session.state();
+          yield* listener.event({
+            kind: "snapshot",
+            sessionId: session.sessionId,
+            update: snapshot,
+            state,
+          });
+          yield* startDrain(open);
+          yield* connect(open);
+          return { status: "opened", sessionId: session.sessionId, snapshot, state } as const;
+        }),
+      );
+
+    /** The open doc of `sessionId`, if it is still the one open. */
+    const openOf = (sessionId: string) =>
+      current !== undefined && current.session.sessionId === sessionId ? current : undefined;
+
+    /** The open doc of `accountId` / `workspaceId` / `docId`, if it is the one open. */
+    const openDocOf = (accountId: string, workspaceId: string, docId: string) =>
+      current !== undefined && sameDoc(current, accountId, workspaceId, docId)
+        ? current
+        : undefined;
+
+    /** Takes the doc's cached copies away and tells the docs list. */
+    const forget = (accountId: string, workspaceId: string, docId: string) =>
+      Effect.gen(function* () {
+        yield* cache.forgetDoc(accountId, workspaceId, docId);
+        yield* tellUnsent(accountId, workspaceId);
+      });
+
+    /**
+     * After every unsent edit left (discarded, or saved as a copy): an
+     * open doc of them starts again from the room's copy alone.
+     */
+    const startOverAfterRescue = (open: OpenDoc) =>
+      Effect.gen(function* () {
+        if (open.session.isEnded()) {
+          // Nothing reconnects; the doc only stops offering its rescue.
+          open.phase = "ended";
+          open.session.reset();
+          yield* emitState(open);
+          return;
+        }
+        yield* disconnect(open);
+        const snapshot = yield* open.lock.withPermits(1)(Effect.sync(() => open.session.reset()));
+        yield* listener.event({
+          kind: "snapshot",
+          sessionId: open.session.sessionId,
+          update: snapshot,
+          state: open.session.state(),
+        });
+        yield* connect(open);
+      });
+
+    /**
+     * What a rescue saves: the merged copy and the `seqs` of the unsent
+     * edits in it, taken in one step, so an edit made later is never
+     * counted as saved. Refused while the person can still edit the open
+     * doc: its edits are still on their way to the room.
+     */
+    const rescueOf = (accountId: string, workspaceId: string, docId: string) =>
+      Effect.gen(function* () {
+        const open = openDocOf(accountId, workspaceId, docId);
+        if (open !== undefined) {
+          return yield* open.lock.withPermits(1)(
+            Effect.sync(() => {
+              const { session } = open;
+              if (!session.isEnded() && session.canEdit()) {
+                return { status: "error", message: docNotices.stillEditable } as const;
+              }
+              const seqs = session.pending().map((each) => each.seq);
+              return seqs.length === 0
+                ? ({ status: "error", message: docNotices.nothingToSave } as const)
+                : ({ status: "done", value: { seqs, bytes: session.encode() } } as const);
+            }),
+          );
+        }
+        const cached = yield* cache.cachedDoc(accountId, workspaceId, docId);
+        if (cached.unsent.length === 0) {
+          return { status: "error", message: docNotices.nothingToSave } as const;
+        }
+        return {
+          status: "done",
+          value: {
+            seqs: cached.unsent.map((each) => each.seq),
+            bytes: mergedDocState(cached.snapshot, cached.unsent),
+          },
+        } as const;
+      });
+
+    /** The rescue was saved as a copy: only its `seqs` leave; edits made since stay. */
+    const rescueSaved = (
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      seqs: ReadonlyArray<number>,
+    ) =>
+      Effect.gen(function* () {
+        const open = openDocOf(accountId, workspaceId, docId);
+        if (open === undefined) {
+          yield* cache.deleteUnsentDocUpdates(accountId, workspaceId, docId, seqs);
+          const left = (yield* cache.cachedDoc(accountId, workspaceId, docId)).unsent;
+          // The snapshot holds the saved edits merged in: it goes with the last of them.
+          yield* left.length === 0
+            ? forget(accountId, workspaceId, docId)
+            : tellUnsent(accountId, workspaceId);
+          return;
+        }
+        const removed = yield* open.lock.withPermits(1)(
+          Effect.sync(() => open.session.removePending(seqs)),
+        );
+        yield* cache.deleteUnsentDocUpdates(accountId, workspaceId, docId, removed);
+        if (open.session.pending().length > 0) {
+          yield* emitState(open);
+          yield* tellUnsent(accountId, workspaceId);
+          return;
+        }
+        yield* startOverAfterRescue(open);
+        yield* forget(accountId, workspaceId, docId);
+      });
+
+    const saveUnsentDocCopy = (
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      title: string,
+    ): Effect.Effect<DocsAnswer<Doc>> =>
+      Effect.gen(function* () {
+        if (serverAddress === undefined) {
+          return { status: "error", message: docNotices.noServer } as const;
+        }
+        const lookup = yield* findSession(accounts, accountId);
+        if (!lookup.found) {
+          return { status: "error", message: lookup.notice } as const;
+        }
+        const rescue = yield* oneAtATime(rescueOf(accountId, workspaceId, docId));
+        if (rescue.status === "error") {
+          return rescue;
+        }
+        // The upload runs outside `lifecycle`: it may take a while, and
+        // opening another doc meanwhile must not wait for it.
+        const saved = yield* saveRescueCopy({
+          server,
+          docSocket,
+          address: serverAddress,
+          token: lookup.session.token,
+          workspaceId,
+          title,
+          bytes: rescue.value.bytes,
+        });
+        if (saved.status === "done") {
+          yield* oneAtATime(rescueSaved(accountId, workspaceId, docId, rescue.value.seqs));
+        }
+        return saved;
+      });
+
+    const discardUnsentDocUpdates = (accountId: string, workspaceId: string, docId: string) =>
+      oneAtATime(
+        Effect.gen(function* () {
+          const open = openDocOf(accountId, workspaceId, docId);
+          if (open !== undefined) {
+            yield* startOverAfterRescue(open);
+          }
+          yield* forget(accountId, workspaceId, docId);
+        }),
+      );
+
+    /**
+     * Closes an open doc whose account no longer holds the token it opened
+     * with, or whose workspace is gone; reconnects one whose connection
+     * stopped while its account was being checked, once it is `signed-in`.
+     */
+    const followSignIns: Effect.Effect<void> = oneAtATime(
+      Effect.gen(function* () {
+        const open = current;
+        if (open === undefined) {
+          return;
+        }
+        const { accountId, workspaceId } = open.session;
+        // `holdsToken`, not `signedInSessions`: a check of every account
+        // (after another account's 401) makes this one `checking` for a
+        // moment, and its doc must not close then.
+        if (!(yield* accounts.holdsToken({ accountId, token: open.token }))) {
+          // Signed out, its token dropped or replaced: its cache is going, so nothing is written.
+          yield* closeOpen(open, false);
+          return;
+        }
+        const listed = (yield* workspaces.view).accounts.find(
+          (account) => account.accountId === accountId,
+        );
+        if (
+          listed?.status === "loaded" &&
+          !listed.workspaces.some((workspace) => workspace.id === workspaceId)
+        ) {
+          yield* closeOpen(open, false);
+          return;
+        }
+        if (
+          runner !== undefined &&
+          open.phase === "open" &&
+          !open.session.isEnded() &&
+          open.connection === undefined &&
+          (yield* Clock.currentTimeMillis) >= open.reconnectAt &&
+          (yield* findSession(accounts, accountId)).found
+        ) {
+          yield* connect(open);
+        }
+      }),
+    );
+    const followChanges = Effect.forkIn(followSignIns, scope).pipe(Effect.asVoid);
+    yield* accounts.follow(followChanges);
+    yield* workspaces.follow(followChanges);
+
+    // The app's scope closes at a quit only in tests; the open doc's copy is written then.
+    yield* Effect.addFinalizer(() => (current === undefined ? Effect.void : saveSnapshot(current)));
+
+    return DocSync.of({
+      openDoc,
+      closeDoc: (sessionId) =>
+        oneAtATime(
+          Effect.suspend(() => {
+            const open = openOf(sessionId);
+            return open === undefined ? Effect.void : closeOpen(open, true);
+          }),
+        ),
+      closeAndForget: (accountId, workspaceId, docId) =>
+        oneAtATime(
+          Effect.gen(function* () {
+            const open = openDocOf(accountId, workspaceId, docId);
+            if (open !== undefined) {
+              yield* closeOpen(open, false);
+            }
+            yield* forget(accountId, workspaceId, docId);
+          }),
+        ),
+      applyLocalUpdate: (sessionId, update) =>
+        Effect.sync(() => {
+          const open = openOf(sessionId);
+          if (open !== undefined) {
+            Queue.offerUnsafe(open.local, update);
+          }
+        }),
+      saveUnsentDocCopy,
+      discardUnsentDocUpdates,
+      followUnsent: (follower) =>
+        unsentFollowers.follow(({ accountId, workspaceId }) => follower(accountId, workspaceId)),
+      saveNow: oneAtATime(
+        Effect.suspend(() => {
+          const open = current;
+          if (open === undefined) {
+            return Effect.void;
+          }
+          // The queued edits are written first; the drain then goes on, for edits after them.
+          return stopDrain(open).pipe(
+            Effect.andThen(startDrain(open)),
+            Effect.andThen(saveSnapshot(open)),
+          );
+        }),
+      ),
+    });
+  });
+export class DocSync extends Context.Service<
+  DocSync,
+  {
+    /**
+     * Opens a doc from this computer's copy at once, closing any other,
+     * and starts its connection (see the top of this file).
+     */
+    openDoc(accountId: string, workspaceId: string, docId: string): Effect.Effect<DocOpenAnswer>;
+    /** Closes the doc of `sessionId`, if it is the one open, writing its copy. */
+    closeDoc(sessionId: string): Effect.Effect<void>;
+    /** The doc was deleted here: closes it if open, and forgets its copies. */
+    closeAndForget(accountId: string, workspaceId: string, docId: string): Effect.Effect<void>;
+    /** One edit of the window, queued in order; never waits (see the top of this file). */
+    applyLocalUpdate(sessionId: string, update: Uint8Array): Effect.Effect<void>;
+    /**
+     * Saves the doc's unsent edits, merged with this computer's copy, as a
+     * new Private doc titled "`title` (copy)", then forgets the edits it
+     * saved (and the old doc's copies once none is left). Refused while
+     * the person can still edit the open doc. Answers the new doc, or a
+     * calm sentence.
+     */
+    saveUnsentDocCopy(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      title: string,
+    ): Effect.Effect<DocsAnswer<Doc>>;
+    /** Forgets the doc's unsent edits and copy; an open doc starts again from the room's. */
+    discardUnsentDocUpdates(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+    ): Effect.Effect<void>;
+    /** Runs `follower` whenever a workspace's docs with unsent edits may have changed. */
+    followUnsent(
+      follower: (accountId: string, workspaceId: string) => Effect.Effect<void>,
+    ): Effect.Effect<void>;
+    /** Writes the open doc's copy now (before a quit). */
+    readonly saveNow: Effect.Effect<void>;
+  }
+>()("@zeke/desktop/DocSync") {
+  static readonly layer = (options: { readonly serverAddress: string | undefined }) =>
+    Layer.effect(DocSync, makeDocSync(options));
+}

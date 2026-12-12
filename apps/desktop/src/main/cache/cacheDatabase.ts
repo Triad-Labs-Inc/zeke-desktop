@@ -12,7 +12,16 @@ import { Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { isChangedParent, makeMessageRows } from "./cacheMessages.ts";
-import { cacheLayoutVersion, migrations } from "./cacheMigrations.ts";
+import {
+  allUnsentDocUpdatesSql,
+  type CarriedDocs,
+  carriedDocSnapshotsSql,
+  noCarriedDocs,
+  makeDocRows,
+  toCarriedDocSnapshots,
+  toCarriedDocUpdates,
+} from "./cacheDocs.ts";
+import { cacheLayoutVersion, docsLayoutVersion, migrations } from "./cacheMigrations.ts";
 import { detailsColumnOf, detailsOfColumn } from "./channelDetails.ts";
 import {
   CacheFileUnusable,
@@ -228,19 +237,22 @@ const withoutPreview = (view: ChannelView): ChannelView => {
 const encodeUnsentFiles = Schema.encodeSync(Schema.Array(MessageFile));
 
 /**
- * Reads only the queue of unsent messages from the file at `filePath`, a
- * file kept aside because it could not be used, or the file of an account
- * whose cache must go (see `Cache.ts`), and changes nothing in it: it is
- * opened read-only, so not even closing it can write to it (a read-write
- * connection may fold the write-ahead log into the file when it closes).
- * Whatever else in the file is damaged, the queue may still be readable.
- * A file of the first layout has no queue (empty); a newer layout than
- * this app's is not read at all (throws {@link CacheFileUnusable}
- * `newer-layout`): its queue may not mean what this app thinks, and the
- * newer app reads it back itself. Throws when the file or the table
- * cannot be read.
+ * Reads only what a file holds of the person's own writing, the queue of
+ * unsent messages and the unsent doc edits with their docs' snapshots
+ * (`cacheDocs.ts`), from the file
+ * at `filePath`: a file kept aside because it could not be used, or the
+ * file of an account whose cache must go (see `Cache.ts`). It changes
+ * nothing in it: it is opened read-only, so not even closing it can write
+ * to it (a read-write connection may fold the write-ahead log into the
+ * file when it closes). Whatever else in the file is damaged, these may
+ * still be readable: a doc table that cannot be read gives no doc edits
+ * rather than costing the queue. A layout before a table has none of it (empty); a
+ * newer layout than this app's is not read at all (throws
+ * {@link CacheFileUnusable} `newer-layout`): its rows may not mean what
+ * this app thinks, and the newer app reads them back itself. Throws when
+ * the file or a table cannot be read.
  */
-export const readUnsentFrom = (filePath: string, accountId: string) => {
+export const readCarriedFrom = (filePath: string, accountId: string) => {
   const database = new DatabaseSync(filePath, { readOnly: true });
   try {
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMillis}`);
@@ -248,10 +260,26 @@ export const readUnsentFrom = (filePath: string, accountId: string) => {
     if (version > cacheLayoutVersion) {
       throw new CacheFileUnusable("newer-layout");
     }
-    if (version < 2) {
-      return [];
+    const queue =
+      version < 2
+        ? []
+        : toUnsentMessages(database.prepare(unsentQueueQueryFor(version)).all(), accountId);
+    let docs: CarriedDocs = noCarriedDocs;
+    if (version >= docsLayoutVersion) {
+      try {
+        docs = {
+          updates: toCarriedDocUpdates(database.prepare(allUnsentDocUpdatesSql).all()),
+          snapshots: toCarriedDocSnapshots(database.prepare(carriedDocSnapshotsSql).all()),
+        };
+      } catch (error) {
+        // A damaged doc table must not cost the queue read above; its rows
+        // cannot be recovered. A passing failure is tried again.
+        if (classifyCacheFailure(error) !== "unusable") {
+          throw error;
+        }
+      }
     }
-    return toUnsentMessages(database.prepare(unsentQueueQueryFor(version)).all(), accountId);
+    return { queue, docs };
   } finally {
     database.close();
   }
@@ -698,8 +726,16 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
         };
   };
 
-  /** Deletes a workspace's channels and its row, and drops their runs. Inside a transaction. */
+  /** The statements on the doc tables (`cacheDocs.ts`). */
+  const docs = makeDocRows(database, (work) => durably(database, work));
+
+  /**
+   * Deletes a workspace's channels and its row, and drops their runs; and
+   * its docs' list, snapshots and unsent edits, which cannot reach a room
+   * of a workspace gone for the person. Inside a transaction.
+   */
   const deleteWorkspaceRows = (workspaceId: string) => {
+    docs.deleteWorkspaceDocs(workspaceId);
     for (const row of statements.runsOf.all(workspaceId)) {
       statements.dropRun.run(textOf(row["runId"]));
     }
@@ -833,6 +869,9 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
   };
 
   return {
+    /** The doc list, snapshots and unsent doc edits (`cacheDocs.ts`). */
+    docs,
+
     close: () => database.close(),
 
     /** Whether the connection is still open: `inTransaction` closes it after a failed rollback. */

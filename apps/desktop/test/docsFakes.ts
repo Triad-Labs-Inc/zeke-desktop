@@ -1,0 +1,484 @@
+import { DocRole } from "@zeke/shared";
+import {
+  decodeDocSyncFrame,
+  type DocSyncFrame,
+  docMaxEncodedBytes,
+  docPing,
+  docPong,
+  docSyncCloseCodes,
+  docSyncProtocolVersion,
+  encodeDocSyncFrame,
+} from "@zeke/shared/docSyncProtocol";
+import { Option, Schema } from "effect";
+import * as Y from "yjs";
+import { DocSocket } from "../src/main/docs/DocSocket.ts";
+import type { OpenRawSocket, RawSocketHandlers } from "../src/main/sockets/scopedSocket.ts";
+import {
+  type FakeServer,
+  isActiveMember,
+  json,
+  notFound,
+  requestUrl,
+  type TestUser,
+} from "./accountsFakes.ts";
+
+/**
+ * Stand-ins for the doc side of the server: the doc and folder routes on
+ * the fake server (`accountsFakes.ts`), with the real ones' checks in the
+ * real order (sign-in, membership, the doc, the body; `docRoutes.ts`), and
+ * a fake doc room behind `DocSocket.layerWith` that plays the room's part
+ * (`docRoomCore.ts`) on each socket the app opens, over a real Yjs doc.
+ */
+
+/** A doc on the fake server. */
+export interface FakeDoc {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly ownerId: string;
+  title: string;
+  folderId: string | null;
+  /** Everyone but the owner who has it, with their role. */
+  readonly access: Map<string, DocRole>;
+  formatVersion: number;
+  deleted: boolean;
+}
+
+export interface FakeFolder {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly ownerId: string;
+  name: string;
+}
+
+const at = "2026-12-01T12:00:00.000Z";
+
+/** The text a doc's tests write in, in the room and in every copy. */
+export const docText = (ydoc: Y.Doc) => ydoc.getText("t").toJSON();
+
+/** What a doc or folder route's body may hold, read loosely: each route takes its own fields. */
+const RouteBody = Schema.fromJsonString(
+  Schema.Struct({
+    title: Schema.optionalKey(Schema.String),
+    name: Schema.optionalKey(Schema.String),
+    folderId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    target: Schema.optionalKey(Schema.Struct({ userId: Schema.optionalKey(Schema.String) })),
+    role: Schema.optionalKey(DocRole),
+  }),
+);
+
+/** The update that changes nothing, as a viewer answers the room's `SyncStep1`. */
+const isEmptyUpdate = (update: Uint8Array) =>
+  update.length === 2 && update[0] === 0 && update[1] === 0;
+
+/** A UUID for a doc or a folder, from a small number. */
+export const docUuid = (n: number) => `30000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+/** Adds the doc and folder routes, the live check included, in front of whatever answers now. */
+export const installDocRoutes = (server: FakeServer) => {
+  const routes = {
+    docs: [] as Array<FakeDoc>,
+    folders: [] as Array<FakeFolder>,
+    next: 100,
+    /** Adds a doc of `owner`'s in `workspaceId`; returns it. */
+    addDoc(workspaceId: string, owner: TestUser, title: string): FakeDoc {
+      routes.next += 1;
+      const doc: FakeDoc = {
+        id: docUuid(routes.next),
+        workspaceId,
+        ownerId: owner.id,
+        title,
+        folderId: null,
+        access: new Map(),
+        formatVersion: 1,
+        deleted: false,
+      };
+      routes.docs.push(doc);
+      return doc;
+    },
+    /** The person's role on `doc`, or `undefined` when they do not have it. */
+    roleOf(doc: FakeDoc, userId: string): DocRole | undefined {
+      if (doc.deleted) return undefined;
+      return doc.ownerId === userId ? "edit" : doc.access.get(userId);
+    },
+  };
+
+  const docOf = (doc: FakeDoc, userId: string) => ({
+    _tag: "Doc",
+    id: doc.id,
+    title: doc.title,
+    ownerId: doc.ownerId,
+    isOwner: doc.ownerId === userId,
+    isShared: doc.access.size > 0,
+    role: routes.roleOf(doc, userId),
+    folderId: doc.ownerId === userId ? doc.folderId : null,
+    sharedChannelIds: [],
+    formatVersion: doc.formatVersion,
+    createdAt: at,
+    updatedAt: at,
+    editedAt: at,
+  });
+
+  const detailsOf = (doc: FakeDoc, userId: string) => ({
+    ...docOf(doc, userId),
+    _tag: "DocDetails",
+    ownerName: "Owner",
+    ownerImage: null,
+    entries: [...doc.access].map(([entryUserId, role]) => ({
+      kind: "user",
+      userId: entryUserId,
+      name: "Someone",
+      image: null,
+      role,
+    })),
+  });
+
+  const folderOf = (folder: FakeFolder) => ({
+    _tag: "DocFolder",
+    id: folder.id,
+    name: folder.name,
+    createdAt: at,
+    updatedAt: at,
+  });
+
+  const answering = server.answer;
+  server.answer = async (input, init) => {
+    const url = requestUrl(input);
+    const match = /^\/api\/workspaces\/([^/]+)\/(docs|doc-folders)(?:\/([^/]+))?(?:\/(.+))?$/.exec(
+      url.pathname,
+    );
+    if (match === null) {
+      return answering(input, init);
+    }
+    const [, workspaceId, collection, item, action] = match;
+    const method = init?.method ?? "GET";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    server.requests.push({ method, path: url.pathname, headers, body });
+    if (server.mode === "down") throw new TypeError("fetch failed");
+    if (server.mode === "unavailable") {
+      return json(503, { _tag: "WorkspacesUnavailable", message: "Not now." });
+    }
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    if (user === undefined) return json(401, { _tag: "NotSignedIn", message: "Sign in." });
+    const workspace = server.workspaces.find(
+      (candidate) => candidate.id === workspaceId && isActiveMember(candidate, user.id),
+    );
+    if (workspace === undefined) return notFound("WorkspaceNotFound");
+    const parsed = Option.getOrElse(
+      body === undefined ? Option.none() : Schema.decodeUnknownOption(RouteBody)(body),
+      (): typeof RouteBody.Type => ({}),
+    );
+
+    if (collection === "doc-folders") {
+      if (item === undefined && method === "POST") {
+        routes.next += 1;
+        const folder: FakeFolder = {
+          id: docUuid(routes.next),
+          workspaceId: workspace.id,
+          ownerId: user.id,
+          name: parsed.name ?? "",
+        };
+        routes.folders.push(folder);
+        return json(200, folderOf(folder));
+      }
+      const folder = routes.folders.find(
+        (candidate) => candidate.id === item && candidate.ownerId === user.id,
+      );
+      if (folder === undefined) return notFound("DocFolderNotFound");
+      if (method === "PATCH") {
+        folder.name = parsed.name ?? "";
+        return json(200, folderOf(folder));
+      }
+      if (method === "DELETE") {
+        routes.folders = routes.folders.filter((candidate) => candidate !== folder);
+        const moved = routes.docs.filter((doc) => doc.folderId === folder.id);
+        for (const doc of moved) doc.folderId = null;
+        return json(200, {
+          _tag: "DocFolderDeleted",
+          id: folder.id,
+          movedDocIds: moved.map((doc) => doc.id),
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    }
+
+    if (item === undefined) {
+      if (method === "GET") {
+        return json(200, {
+          _tag: "DocList",
+          docs: routes.docs
+            .filter((doc) => doc.workspaceId === workspace.id && routes.roleOf(doc, user.id))
+            .map((doc) => docOf(doc, user.id)),
+          folders: routes.folders
+            .filter((folder) => folder.workspaceId === workspace.id && folder.ownerId === user.id)
+            .map(folderOf),
+        });
+      }
+      if (method === "POST") {
+        const doc = routes.addDoc(workspace.id, user, parsed.title ?? "");
+        if (typeof parsed.folderId === "string") doc.folderId = parsed.folderId;
+        return json(200, docOf(doc, user.id));
+      }
+      return new Response("Not found", { status: 404 });
+    }
+    const doc = routes.docs.find(
+      (candidate) =>
+        candidate.id === item &&
+        candidate.workspaceId === workspace.id &&
+        routes.roleOf(candidate, user.id) !== undefined,
+    );
+    if (doc === undefined) return notFound("DocNotFound");
+    const role = routes.roleOf(doc, user.id);
+    const isOwner = doc.ownerId === user.id;
+    if (action === "live/check" && method === "POST") {
+      return json(200, { _tag: "DocLiveChecked", role, formatVersion: doc.formatVersion });
+    }
+    if (action === undefined && method === "GET") return json(200, detailsOf(doc, user.id));
+    if (action === undefined && method === "PATCH") {
+      if (role !== "edit") return json(403, { _tag: "DocActionNotAllowed", message: "No." });
+      doc.title = parsed.title ?? "";
+      return json(200, docOf(doc, user.id));
+    }
+    if (action === undefined && method === "DELETE") {
+      if (!isOwner) return json(403, { _tag: "DocActionNotAllowed", message: "No." });
+      doc.deleted = true;
+      return json(200, { _tag: "DocDeleted", id: doc.id });
+    }
+    if (action === "folder" && method === "PUT") {
+      if (!isOwner) return json(403, { _tag: "DocActionNotAllowed", message: "No." });
+      doc.folderId = parsed.folderId ?? null;
+      return json(200, docOf(doc, user.id));
+    }
+    if ((action === "share" || action === "unshare") && method === "POST") {
+      if (!isOwner) return json(403, { _tag: "DocActionNotAllowed", message: "No." });
+      const userId = parsed.target?.userId;
+      if (userId !== undefined) {
+        if (action === "unshare") doc.access.delete(userId);
+        else if (parsed.role !== undefined) doc.access.set(userId, parsed.role);
+      }
+      return json(200, detailsOf(doc, user.id));
+    }
+    return new Response("Not found", { status: 404 });
+  };
+  return routes;
+};
+
+export type DocRoutes = ReturnType<typeof installDocRoutes>;
+
+/** One socket the app opened to a doc, as the fake room sees it. */
+export interface FakeDocSocket {
+  readonly docId: string;
+  readonly userId: string | undefined;
+  readonly headers: Record<string, string>;
+  readonly accepted: boolean;
+  /** The frames the app sent, decoded, in order (`ping` as text). */
+  readonly received: Array<DocSyncFrame | string>;
+  closedByApp: boolean;
+  closedByRoom: boolean;
+  readonly send: (frame: DocSyncFrame) => void;
+  readonly close: (code: number) => void;
+}
+
+/**
+ * The fake room of every doc on `routes`. A socket opens when its token is
+ * a session whose person has the doc (an active member with a role), as
+ * the Worker checks before the upgrade; otherwise it fails without
+ * opening. On open the room sends `Hello` and its `SyncStep1`. It stores
+ * an editor's non-empty update, relays it to the doc's other sockets and
+ * acknowledges it; refuses anyone else's with `read_only`. `ping` gets
+ * `pong` unless `silent`. With `hang`, no socket opens or fails.
+ */
+export const makeFakeDocRoom = (server: FakeServer, routes: DocRoutes) => {
+  const ydocs = new Map<string, Y.Doc>();
+  const room = {
+    sockets: [] as Array<FakeDocSocket>,
+    silent: false,
+    hang: false,
+    /** Refuses every update with `invalid_frame` while set. */
+    unreadable: false,
+    /** Stores updates without acknowledging them while set. */
+    noAcks: false,
+  };
+
+  const ydocOf = (docId: string) => {
+    const known = ydocs.get(docId);
+    if (known !== undefined) return known;
+    const created = new Y.Doc();
+    ydocs.set(docId, created);
+    return created;
+  };
+
+  const isOpen = (socket: FakeDocSocket) =>
+    socket.accepted && !socket.closedByApp && !socket.closedByRoom;
+
+  const roleNow = (socket: FakeDocSocket) => {
+    const doc = routes.docs.find((candidate) => candidate.id === socket.docId);
+    return doc === undefined || socket.userId === undefined
+      ? undefined
+      : routes.roleOf(doc, socket.userId);
+  };
+
+  const helloFor = (socket: FakeDocSocket): DocSyncFrame => {
+    const doc = routes.docs.find((candidate) => candidate.id === socket.docId);
+    return {
+      kind: "Hello",
+      protocolVersion: docSyncProtocolVersion,
+      role: roleNow(socket) ?? "view",
+      formatVersion: doc?.formatVersion ?? 1,
+      maxDocBytes: docMaxEncodedBytes,
+    };
+  };
+
+  const receiveUpdate = (socket: FakeDocSocket, update: Uint8Array, clientSeq: number) => {
+    if (room.unreadable) {
+      socket.send({ kind: "Error", code: "invalid_frame", message: "No.", clientSeq });
+      return;
+    }
+    if (roleNow(socket) !== "edit") {
+      if (!isEmptyUpdate(update)) {
+        socket.send(
+          clientSeq > 0
+            ? { kind: "Error", code: "read_only", message: "No.", clientSeq }
+            : { kind: "Error", code: "read_only", message: "No." },
+        );
+      }
+      return;
+    }
+    Y.applyUpdate(ydocOf(socket.docId), update);
+    for (const other of room.sockets) {
+      if (other !== socket && other.docId === socket.docId && isOpen(other)) {
+        other.send({ kind: "Update", clientSeq: 0, update });
+      }
+    }
+    if (clientSeq > 0 && !room.noAcks) socket.send({ kind: "Ack", clientSeq });
+  };
+
+  const open: OpenRawSocket = (url, headers, handlers: RawSocketHandlers) => {
+    const match = /\/api\/workspaces\/([^/]+)\/docs\/([^/]+)\/live$/.exec(new URL(url).pathname);
+    const docId = match?.[2] ?? "";
+    const bearer = headers["authorization"]?.replace(/^Bearer /, "");
+    const user = bearer === undefined ? undefined : server.sessions.get(bearer);
+    const workspace = server.workspaces.find((candidate) => candidate.id === match?.[1]);
+    const doc = routes.docs.find((candidate) => candidate.id === docId);
+    const accepted =
+      !room.hang &&
+      server.mode === "up" &&
+      user !== undefined &&
+      workspace !== undefined &&
+      isActiveMember(workspace, user.id) &&
+      doc !== undefined &&
+      routes.roleOf(doc, user.id) !== undefined;
+    const socket: FakeDocSocket = {
+      docId,
+      userId: user?.id,
+      headers,
+      accepted,
+      received: [],
+      closedByApp: false,
+      closedByRoom: false,
+      send: (frame) => {
+        if (isOpen(socket)) handlers.receivedBinary(encodeDocSyncFrame(frame));
+      },
+      close: (code) => {
+        if (!isOpen(socket)) return;
+        socket.closedByRoom = true;
+        handlers.closed(code);
+      },
+    };
+    room.sockets.push(socket);
+    if (!room.hang) {
+      if (accepted) {
+        handlers.opened();
+        socket.send(helloFor(socket));
+        socket.send({ kind: "SyncStep1", stateVector: Y.encodeStateVector(ydocOf(docId)) });
+      } else {
+        socket.closedByRoom = true;
+        handlers.closed(1006);
+      }
+    }
+    return {
+      send: (data) => {
+        if (!isOpen(socket)) return;
+        if (typeof data === "string") {
+          socket.received.push(data);
+          if (data === docPing && !room.silent) handlers.receivedText(docPong);
+          return;
+        }
+        const frame = decodeDocSyncFrame(data);
+        if (frame === null) return;
+        socket.received.push(frame);
+        if (frame.kind === "SyncStep1") {
+          socket.send({
+            kind: "SyncStep2",
+            update: Y.encodeStateAsUpdate(ydocOf(docId), frame.stateVector),
+          });
+        } else if (frame.kind === "SyncStep2") {
+          receiveUpdate(socket, frame.update, 0);
+        } else if (frame.kind === "Update") {
+          receiveUpdate(socket, frame.update, frame.clientSeq);
+        }
+      },
+      close: () => {
+        socket.closedByApp = true;
+      },
+    };
+  };
+
+  return Object.assign(room, {
+    layer: DocSocket.layerWith(open),
+    /** The sockets still open, to `docId` if given. */
+    openSockets: (docId?: string) =>
+      room.sockets.filter(
+        (socket) => isOpen(socket) && (docId === undefined || socket.docId === docId),
+      ),
+    /** The room's copy of the doc. */
+    ydocOf,
+    /** Someone else edits the doc in the room: stored, and relayed to every open socket. */
+    edit: (docId: string, change: (ydoc: Y.Doc) => void) => {
+      const ydoc = ydocOf(docId);
+      const before = Y.encodeStateVector(ydoc);
+      change(ydoc);
+      const update = Y.encodeStateAsUpdate(ydoc, before);
+      for (const socket of room.sockets) {
+        if (socket.docId === docId && isOpen(socket)) {
+          socket.send({ kind: "Update", clientSeq: 0, update });
+        }
+      }
+    },
+    /** The person's role changed (or `null`: lost): a fresh `Hello`, or a close with `accessEnded`. */
+    setRole: (docId: string, userId: string, role: DocRole | null) => {
+      const doc = routes.docs.find((candidate) => candidate.id === docId);
+      if (doc === undefined) return;
+      if (role === null) doc.access.delete(userId);
+      else doc.access.set(userId, role);
+      for (const socket of room.sockets) {
+        if (socket.docId !== docId || socket.userId !== userId || !isOpen(socket)) continue;
+        if (role === null) socket.close(docSyncCloseCodes.accessEnded);
+        else socket.send(helloFor(socket));
+      }
+    },
+    /** The doc is deleted: its sockets close with `docDeleted`. */
+    deleteDoc: (docId: string) => {
+      const doc = routes.docs.find((candidate) => candidate.id === docId);
+      if (doc !== undefined) doc.deleted = true;
+      for (const socket of room.sockets) {
+        if (socket.docId === docId) socket.close(docSyncCloseCodes.docDeleted);
+      }
+    },
+    /** Closes every open socket of the doc with `code`. */
+    closeAll: (docId: string, code: number) => {
+      for (const socket of room.sockets) {
+        if (socket.docId === docId) socket.close(code);
+      }
+    },
+  });
+};
+
+export type FakeDocRoom = ReturnType<typeof makeFakeDocRoom>;
+
+/** The `Update` frames the app sent on `socket`. */
+export const updatesOn = (socket: FakeDocSocket | undefined) =>
+  (socket?.received ?? []).flatMap((frame) =>
+    typeof frame !== "string" && frame.kind === "Update" ? [frame] : [],
+  );

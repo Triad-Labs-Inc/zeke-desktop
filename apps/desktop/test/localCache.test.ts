@@ -16,6 +16,7 @@ import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
 import { cacheFileName, queueFileName, renameCacheFile } from "../src/main/cache/cacheFiles.ts";
 import { writeQueueFile } from "../src/main/cache/queueFiles.ts";
+import { noCarriedDocs } from "../src/main/cache/cacheDocs.ts";
 import { firstRecheckPause } from "../src/main/accounts/accountChecks.ts";
 import { Channels } from "../src/main/channels/Channels.ts";
 import { catchUpPageSize, maxCatchUpPages } from "../src/main/messages/messageLists.ts";
@@ -1268,6 +1269,7 @@ describe("Offline sending with the cache", () => {
             },
           ],
           undefined,
+          noCarriedDocs,
         );
         renameCacheFile(folder, queueFileName(fileName), fileName);
         // Another program holds the file as Zeke starts.
@@ -1550,7 +1552,13 @@ describe("A cache folder Zeke cannot list or search, or that is a file", () => {
       Effect.gen(function* () {
         const world = cachedWorld();
         const fileName = cacheFileName(ada.id);
-        writeQueueFile(world.folder, fileName, [older(world.engine, world.general.id)], undefined);
+        writeQueueFile(
+          world.folder,
+          fileName,
+          [older(world.engine, world.general.id)],
+          undefined,
+          noCarriedDocs,
+        );
         renameCacheFile(world.folder, queueFileName(fileName), fileName);
         const seen = yield* sendWithFolderAt(world, 0o000);
         // "Older" may be in the file: "Newer" waits rather than go first.
@@ -1575,6 +1583,7 @@ describe("A cache folder Zeke cannot list or search, or that is a file", () => {
             cacheFileName(ada.id),
             [older(world.engine, world.general.id)],
             undefined,
+            noCarriedDocs,
           );
           const seen = yield* sendWithFolderAt(world, mode);
           assert.deepStrictEqual(seen.sent, ["Hello from Grace", "Hello from Ada"]);

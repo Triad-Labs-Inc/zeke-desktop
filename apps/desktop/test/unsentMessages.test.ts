@@ -17,7 +17,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect } from "vitest";
 import { Cache } from "../src/main/cache/Cache.ts";
-import { readUnsentFrom } from "../src/main/cache/cacheDatabase.ts";
+import { readCarriedFrom } from "../src/main/cache/cacheDatabase.ts";
 import { cacheLayoutVersion, migrations } from "../src/main/cache/cacheMigrations.ts";
 import {
   cacheFileName,
@@ -27,6 +27,7 @@ import {
   renameCacheFile,
 } from "../src/main/cache/cacheFiles.ts";
 import { maxKeptFileTries, reduceToQueue, writeQueueFile } from "../src/main/cache/queueFiles.ts";
+import { noCarriedDocs } from "../src/main/cache/cacheDocs.ts";
 import { asPosition, type PlacedMessage, sentStretch } from "../src/main/cache/messageRuns.ts";
 import { keptFileRetryPause } from "../src/main/cache/queueKeeper.ts";
 import {
@@ -656,7 +657,13 @@ describe("the queue and the account's files", () => {
         mkdirSync(folder, { recursive: true });
         // A complete queue-only file, and no account's file: the rename
         // into its place failed.
-        writeQueueFile(folder, cacheFileName(ada), [unsent(1), unsent(2)], undefined);
+        writeQueueFile(
+          folder,
+          cacheFileName(ada),
+          [unsent(1), unsent(2)],
+          undefined,
+          noCarriedDocs,
+        );
         const queue = yield* withCache(folder, (cache) => cache.unsentMessages(ada));
         assert.deepStrictEqual(textsOf(queue), ["Unsent 1", "Unsent 2"]);
         assert.deepStrictEqual(queueOnDisk(folder), ["Unsent 1 waiting", "Unsent 2 waiting"]);
@@ -668,7 +675,7 @@ describe("the queue and the account's files", () => {
     const folder = makeCacheFolder();
     mkdirSync(folder, { recursive: true });
     const fileName = cacheFileName(ada);
-    writeQueueFile(folder, fileName, [unsent(1), unsent(2)], undefined);
+    writeQueueFile(folder, fileName, [unsent(1), unsent(2)], undefined, noCarriedDocs);
     // The retry has not read the files (memory is not the whole queue) and
     // holds only a message queued meanwhile.
     const { queue } = reduceToQueue({
@@ -699,7 +706,13 @@ describe("the queue and the account's files", () => {
         // A new sign-in started a new file with message 3, while the older
         // queue (1 and 2) still waited in a complete queue-only file.
         yield* writeAdaQueue(folder, [3]);
-        writeQueueFile(folder, cacheFileName(ada), [unsent(1), unsent(2)], undefined);
+        writeQueueFile(
+          folder,
+          cacheFileName(ada),
+          [unsent(1), unsent(2)],
+          undefined,
+          noCarriedDocs,
+        );
         const queue = yield* withCache(folder, (cache) =>
           Effect.gen(function* () {
             yield* cache.keepOnlyAccounts([ada]);
@@ -724,7 +737,7 @@ describe("the queue and the account's files", () => {
         mkdirSync(folder, { recursive: true });
         const fileName = cacheFileName(ada);
         // Written to the end, but under the name of a write in progress.
-        writeQueueFile(folder, fileName, [unsent(1)], undefined);
+        writeQueueFile(folder, fileName, [unsent(1)], undefined, noCarriedDocs);
         renameSync(
           path.join(folder, queueFileName(fileName)),
           path.join(folder, queueWritingFileName(fileName)),
@@ -1254,7 +1267,7 @@ describe("the queue and the account's files", () => {
       `);
       raw.close();
       assert.deepStrictEqual(
-        readUnsentFrom(filePath, ada).map((entry) => [entry.text, entry.workspaceName]),
+        readCarriedFrom(filePath, ada).queue.map((entry) => [entry.text, entry.workspaceName]),
         [
           ["Unsent 1", ""],
           ["Unsent 2", ""],
@@ -1525,7 +1538,7 @@ describe("the queue and the account's files", () => {
         toLayout11(filePath);
         migrateKeepingRuns(filePath);
         assert.deepStrictEqual(
-          readUnsentFrom(filePath, ada).map((entry) => [entry.text, entry.files]),
+          readCarriedFrom(filePath, ada).queue.map((entry) => [entry.text, entry.files]),
           [["Unsent 1", undefined]],
         );
         const photo = {
@@ -1576,7 +1589,7 @@ describe("the queue and the account's files", () => {
           ],
         );
         // Read back from the file by a reader of every layout, and by a new run.
-        assert.deepStrictEqual(readUnsentFrom(filePath, ada)[1]?.files, [photo, notes]);
+        assert.deepStrictEqual(readCarriedFrom(filePath, ada).queue[1]?.files, [photo, notes]);
         const again = yield* withCache(folder, (cache) => cache.newestMessages(key, 10));
         assert.deepStrictEqual(again?.messages[1]?.files, [photo, notes]);
         const database = new DatabaseSync(filePath);
@@ -1602,7 +1615,7 @@ describe("the queue and the account's files", () => {
     `);
     database.close();
     assert.deepStrictEqual(
-      readUnsentFrom(filePath, ada).map((entry) => entry.text),
+      readCarriedFrom(filePath, ada).queue.map((entry) => entry.text),
       ["No files"],
     );
   });
@@ -1630,7 +1643,7 @@ describe("the queue and the account's files", () => {
         toLayout4(filePath);
         // Layout 4's queue reads as messages of their channels.
         assert.deepStrictEqual(
-          readUnsentFrom(filePath, ada).map((entry) => [entry.text, entry.reply]),
+          readCarriedFrom(filePath, ada).queue.map((entry) => [entry.text, entry.reply]),
           [
             ["Unsent 1", null],
             ["Unsent 2", null],
@@ -1682,7 +1695,7 @@ describe("the queue and the account's files", () => {
         );
         // Layout 5's queue reads back with the reply's thread and flag.
         assert.deepStrictEqual(
-          readUnsentFrom(filePath, ada).map((entry) => entry.reply),
+          readCarriedFrom(filePath, ada).queue.map((entry) => entry.reply),
           [null, null, reply.reply],
         );
         const database = new DatabaseSync(filePath);
@@ -1719,7 +1732,7 @@ describe("the queue and the account's files", () => {
         `);
         raw.close();
         assert.deepStrictEqual(
-          readUnsentFrom(filePath, ada).map((entry) => entry.text),
+          readCarriedFrom(filePath, ada).queue.map((entry) => entry.text),
           ["Unsent 1", "Unsent 2"],
         );
         const [channels, messages, queue] = yield* withCache(folder, (cache) =>
@@ -2101,7 +2114,8 @@ describe("the queue and recovery", () => {
             return [failed, yield* cache.unsentMessages(ada), keptNow] as const;
           }),
         [],
-        29,
+        // The tables take a page each (the doc tables twelve of them).
+        41,
       );
       assert.strictEqual(afterFailure.length, 2);
       // Kept while its queue was nowhere else on the disk.
@@ -2176,7 +2190,7 @@ describe("the queue and recovery", () => {
     const fileBefore = readFileSync(kept);
     const logBefore = readFileSync(`${kept}-wal`);
     assert.deepStrictEqual(
-      readUnsentFrom(kept, ada).map((entry) => entry.text),
+      readCarriedFrom(kept, ada).queue.map((entry) => entry.text),
       ["Only in the log"],
     );
     // A read-write connection would have folded the log into the file as it closed.
@@ -2191,7 +2205,7 @@ describe("the queue and recovery", () => {
     copyFileSync(`${kept}-wal`, `${newerFile}-wal`);
     newer.close();
     const newerLog = readFileSync(`${newerFile}-wal`);
-    assert.throws(() => readUnsentFrom(newerFile, ada), /newer-layout/);
+    assert.throws(() => readCarriedFrom(newerFile, ada).queue, /newer-layout/);
     assert.isTrue(readFileSync(`${newerFile}-wal`).equals(newerLog));
   });
 

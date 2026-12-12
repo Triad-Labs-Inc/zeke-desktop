@@ -17,11 +17,8 @@ import {
 } from "@zeke/shared/notifySettings";
 import { Effect, Layer, Option, Schema } from "effect";
 import { Live, LiveListener } from "../src/main/live/Live.ts";
-import {
-  LiveSocket,
-  type OpenRawSocket,
-  type RawSocketHandlers,
-} from "../src/main/live/LiveSocket.ts";
+import { LiveSocket } from "../src/main/live/LiveSocket.ts";
+import type { OpenRawSocket, RawSocketHandlers } from "../src/main/sockets/scopedSocket.ts";
 import {
   NotificationSettings,
   NotificationSettingsListener,
@@ -147,7 +144,8 @@ export const makeFakeRoom = (server: FakeServer) => {
       closedByApp: false,
       closedByRoom: false,
       notify: (notice) => {
-        if (!socket.closedByApp && !socket.closedByRoom) handlers.received(writeLiveNotice(notice));
+        if (!socket.closedByApp && !socket.closedByRoom)
+          handlers.receivedText(writeLiveNotice(notice));
       },
       close: (code) => {
         if (socket.closedByApp || socket.closedByRoom) return;
@@ -166,9 +164,10 @@ export const makeFakeRoom = (server: FakeServer) => {
     }
     return {
       send: (text) => {
-        if (socket.closedByApp || socket.closedByRoom) return;
+        // The live room takes text only.
+        if (typeof text !== "string" || socket.closedByApp || socket.closedByRoom) return;
         socket.sent.push(text);
-        if (text === livePing && !room.silent) handlers.received(livePong);
+        if (text === livePing && !room.silent) handlers.receivedText(livePong);
       },
       close: () => {
         socket.closedByApp = true;

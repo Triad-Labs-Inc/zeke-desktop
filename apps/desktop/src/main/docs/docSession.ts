@@ -1,0 +1,521 @@
+import type { DocAccessRole } from "@zeke/shared/docRules";
+import {
+  decodeDocSyncFrame,
+  type DocSyncFrame,
+  docMaxEncodedBytes,
+  docMaxFrameBytes,
+  docSyncProtocolVersion,
+  encodeDocSyncFrame,
+} from "@zeke/shared/docSyncProtocol";
+import * as Y from "yjs";
+import type { DocSessionState, DocSessionStatus } from "../../docsIpc.ts";
+import type { UnsentDocUpdate } from "../cache/cacheDocs.ts";
+import { docNotices } from "./docNotices.ts";
+import { docMaxUpdateBytes, groupForFrames, isKnownDocFormat } from "./docSyncRules.ts";
+
+/**
+ * One open doc in the main process: its Yjs copy, the edits the room has
+ * not stored yet, and what the room said. Synchronous and free of Effect
+ * and of I/O: each step answers what to do next ({@link DocStep}: frames
+ * to send, an update to forward to the window, unsent edits to forget),
+ * and `DocSync.ts` does it. Tests drive it directly.
+ *
+ * The copy here is the doc as this computer has it: the cached snapshot,
+ * the unsent edits, every edit of the room since, and every edit of the
+ * window. Applying an update twice changes nothing (Yjs), so the unsent
+ * edits travel twice after a reconnect (inside `SyncStep2`, and as
+ * `Update` frames that ask for an `Ack`), and only the `Ack` takes them out.
+ *
+ * Frames sent on the current connection are remembered, in the order
+ * they left, with the unsent edits they carry, so an `Ack` (or an
+ * `Error`) for a `clientSeq` names exactly those: the room answers frames
+ * in order, so every frame sent before it has had its answer. Matched by
+ * place, never by comparing `clientSeq`s: memory's `seq`s sit far above
+ * the cache's, and both may be in flight. A new connection starts that
+ * record over and sends every unsent edit again.
+ */
+
+/** An edit the room has not stored yet: its `seq` (the cache's, or one of memory's), its bytes. */
+interface PendingUpdate {
+  readonly seq: number;
+  readonly update: Uint8Array;
+  /** Whether the cache holds it (`unsent_doc_updates`); one that is not lives for the session. */
+  readonly durable: boolean;
+}
+
+/** What the caller must do after a step. */
+export interface DocStep {
+  /** Frames to send now, in order. */
+  readonly frames: ReadonlyArray<Uint8Array>;
+  /** An update from the room, for the window. */
+  readonly forward: Uint8Array | undefined;
+  /** The `seq`s of durable unsent edits to take out of the cache. */
+  readonly removed: ReadonlyArray<number>;
+  /** Whether {@link DocSession.state} changed, so the window should hear it. */
+  readonly stateChanged: boolean;
+  /** Whether the merged copy changed, so its snapshot should be saved soon. */
+  readonly snapshotDirty: boolean;
+  /** Whether the room sent something this app could not read (logged, nothing else). */
+  readonly unreadable: boolean;
+}
+
+const nothing: DocStep = {
+  frames: [],
+  forward: undefined,
+  removed: [],
+  stateChanged: false,
+  snapshotDirty: false,
+  unreadable: false,
+};
+
+const step = (changes: Partial<DocStep>): DocStep => ({ ...nothing, ...changes });
+
+/** How a window's edit was taken. */
+export type LocalOutcome =
+  /** Applied here; append it to the unsent edits ({@link DocSession.addPending}). */
+  | "applied"
+  /** No bytes: nothing changed in the window, nothing to do. */
+  | "empty"
+  /** The person may not edit now (a viewer, a newer format, access ended, the doc past its size limit): dropped. */
+  | "refused"
+  /** Too large for one frame: dropped, and `problem` says so until the next edit is taken. */
+  | "too-large"
+  /** Not a Yjs update: dropped. */
+  | "invalid";
+
+/** Marks the window's edits on the Yjs copy, so they are never forwarded back to it. */
+const fromWindow = "window";
+/** Marks the room's edits on the Yjs copy. */
+const fromRoom = "room";
+
+/** The update that changes nothing: a viewer's answer to the room's `SyncStep1`. */
+const emptyUpdate = Y.encodeStateAsUpdate(new Y.Doc());
+
+/** `seq`s for edits the cache could not keep: far past any rowid the cache gives. */
+const firstMemorySeq = 0x8000_0000;
+
+export interface DocSessionInit {
+  readonly sessionId: string;
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly docId: string;
+  /** What this computer has of the doc. */
+  readonly snapshot: Uint8Array | undefined;
+  readonly unsent: ReadonlyArray<UnsentDocUpdate>;
+  /** The doc as the workspace's list last said, if it lists it. */
+  readonly listed: { readonly role: DocAccessRole; readonly formatVersion: number } | undefined;
+}
+
+/**
+ * A fresh Yjs copy of `snapshot` with the `unsent` edits applied; one that
+ * is not a Yjs update is skipped.
+ */
+const docOf = (snapshot: Uint8Array | undefined, unsent: ReadonlyArray<UnsentDocUpdate>) => {
+  const ydoc = new Y.Doc({ gc: true });
+  const updates = [
+    ...(snapshot === undefined ? [] : [snapshot]),
+    ...unsent.map((each) => each.update),
+  ];
+  for (const update of updates) {
+    try {
+      Y.applyUpdate(ydoc, update, fromRoom);
+    } catch {
+      // A cache row this app did not write as it reads it: skipped, as a
+      // copy the room corrects.
+    }
+  }
+  return ydoc;
+};
+
+/** The merged Yjs state of `snapshot` and `unsent`, for a rescued copy (`docRescue.ts`). */
+export const mergedDocState = (
+  snapshot: Uint8Array | undefined,
+  unsent: ReadonlyArray<UnsentDocUpdate>,
+) => Y.encodeStateAsUpdate(docOf(snapshot, unsent));
+
+export const makeDocSession = (init: DocSessionInit) => {
+  const { sessionId, accountId, workspaceId, docId } = init;
+  let ydoc = docOf(init.snapshot, init.unsent);
+  let pending: Array<PendingUpdate> = init.unsent.map((each) => ({ ...each, durable: true }));
+  let memorySeq = firstMemorySeq;
+  /** Roughly how large the merged copy is, in bytes; measured exactly once it nears the limit. */
+  let approxBytes =
+    (init.snapshot?.length ?? 0) + init.unsent.reduce((sum, each) => sum + each.update.length, 0);
+
+  let status: DocSessionStatus = "connecting";
+  /** Whether the socket is open and the room said hello. */
+  let live = false;
+  let roomRole: DocAccessRole | null = null;
+  let roomFormat: number | null = null;
+  let roomProtocolNewer = false;
+  let maxDocBytes = docMaxEncodedBytes;
+  let synced = false;
+  let unsentConflict: "read-only" | null = null;
+  let hasUnsentRescue = false;
+  /**
+   * The doc has passed what the room takes (its size limit, or a frame's):
+   * nothing is sent, and the window's edits are refused, until a new
+   * connection finds the copy fits again.
+   */
+  let tooLarge = false;
+  let problem: string | null = null;
+  /** The window's last edit was dropped as too large for a frame. */
+  let editTooLarge = false;
+  /** The unsent edits sent on this connection, by `seq`. */
+  let sent = new Set<number>();
+  /** The frames sent on this connection that asked for an `Ack`, in the order they left. */
+  let frames: Array<{ readonly clientSeq: number; readonly seqs: ReadonlyArray<number> }> = [];
+
+  const role = (): DocAccessRole | null => roomRole ?? init.listed?.role ?? null;
+  const unsupportedFormat = () =>
+    roomProtocolNewer || !isKnownDocFormat(roomFormat ?? init.listed?.formatVersion ?? 0);
+  const ended = () => status === "access-ended" || status === "deleted" || status === "closed";
+  const canEdit = () => !ended() && !unsupportedFormat() && role() === "edit";
+  const canSend = () => live && canEdit() && !tooLarge && unsentConflict === null;
+
+  const state = (): DocSessionState => ({
+    sessionId,
+    accountId,
+    workspaceId,
+    docId,
+    status,
+    role: role(),
+    canEdit: canEdit() && !tooLarge,
+    unsupportedFormat: unsupportedFormat(),
+    synced,
+    unsentCount: pending.length,
+    unsentConflict,
+    hasUnsentRescue,
+    problem: tooLarge
+      ? docNotices.tooLarge
+      : unsentConflict !== null
+        ? docNotices.readOnly
+        : (problem ?? (editTooLarge ? docNotices.editTooLarge : null)),
+  });
+
+  /** The merged copy as one Yjs update; also measures it. */
+  const encode = () => {
+    const bytes = Y.encodeStateAsUpdate(ydoc);
+    approxBytes = bytes.length;
+    return bytes;
+  };
+
+  /** One `Update` frame carrying `group`, recorded as sent. */
+  const frameOf = (group: ReadonlyArray<PendingUpdate>, update: Uint8Array) => {
+    const seqs = group.map((each) => each.seq);
+    const clientSeq = seqs[seqs.length - 1] ?? 0;
+    for (const seq of seqs) {
+      sent.add(seq);
+    }
+    frames.push({ clientSeq, seqs });
+    return encodeDocSyncFrame({ kind: "Update", clientSeq, update });
+  };
+
+  /** Frames carrying every unsent edit not sent on this connection yet, when it may send. */
+  const flush = (): ReadonlyArray<Uint8Array> => {
+    if (!canSend()) {
+      return [];
+    }
+    const unsentHere = pending.filter((each) => !sent.has(each.seq));
+    return groupForFrames(unsentHere).flatMap((group) => {
+      if (group.length === 1 && group[0] !== undefined) {
+        return [frameOf(group, group[0].update)];
+      }
+      let merged: Uint8Array;
+      try {
+        merged = Y.mergeUpdates(group.map((each) => each.update));
+      } catch {
+        // A cached row this app cannot merge: each goes alone, so the
+        // room's `invalid_frame` names (and drops) only the bad one.
+        return group.map((each) => frameOf([each], each.update));
+      }
+      return [frameOf(group, merged)];
+    });
+  };
+
+  /**
+   * Takes the frame answered for `clientSeq` off the record, with every
+   * frame sent before it (the room answers in order). Answers them, the
+   * answered one last; none when no frame of this connection has it.
+   */
+  const answered = (clientSeq: number) => {
+    const at = frames.findIndex((frame) => frame.clientSeq === clientSeq);
+    if (at === -1) {
+      return [];
+    }
+    const done = frames.slice(0, at + 1);
+    frames = frames.slice(at + 1);
+    return done;
+  };
+
+  /** Drops the unsent edits `seqs`; answers the durable ones, for the cache. */
+  const dropPending = (seqs: ReadonlySet<number>) => {
+    const removed = pending.filter((each) => seqs.has(each.seq) && each.durable);
+    pending = pending.filter((each) => !seqs.has(each.seq));
+    for (const seq of seqs) {
+      sent.delete(seq);
+    }
+    return removed.map((each) => each.seq);
+  };
+
+  const applyFromRoom = (update: Uint8Array): boolean => {
+    try {
+      Y.applyUpdate(ydoc, update, fromRoom);
+      approxBytes += update.length;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const receiveFrame = (frame: DocSyncFrame): DocStep => {
+    switch (frame.kind) {
+      case "Hello": {
+        const couldEdit = canEdit();
+        roomRole = frame.role;
+        roomFormat = frame.formatVersion;
+        roomProtocolNewer = frame.protocolVersion > docSyncProtocolVersion;
+        maxDocBytes = Math.min(frame.maxDocBytes, docMaxEncodedBytes);
+        if (!ended()) {
+          live = true;
+          status = "live";
+        }
+        if (!canEdit()) {
+          // No edit can follow to clear it.
+          editTooLarge = false;
+        }
+        if (canEdit()) {
+          unsentConflict = null;
+          if (!couldEdit) {
+            // Edit access came back on this connection: edits the room
+            // refused as `read_only` go again.
+            sent = new Set();
+            frames = [];
+          }
+        } else if (pending.length > 0) {
+          unsentConflict = "read-only";
+        }
+        return step({ frames: flush(), stateChanged: true });
+      }
+      case "SyncStep1": {
+        let update = emptyUpdate;
+        let becameTooLarge = false;
+        if (canEdit() && !tooLarge) {
+          try {
+            update = Y.encodeStateAsUpdate(ydoc, frame.stateVector);
+          } catch {
+            return step({ unreadable: true });
+          }
+          // `SyncStep2` is its kind byte and the update. One the room would
+          // refuse closes the connection, again at every reconnect.
+          if (1 + update.length > docMaxFrameBytes) {
+            update = emptyUpdate;
+            tooLarge = true;
+            becameTooLarge = true;
+          }
+        }
+        return step({
+          frames: [encodeDocSyncFrame({ kind: "SyncStep2", update })],
+          stateChanged: becameTooLarge,
+        });
+      }
+      case "SyncStep2":
+      case "Update": {
+        if (!applyFromRoom(frame.update)) {
+          return step({ unreadable: true });
+        }
+        const firstSync = frame.kind === "SyncStep2" && !synced;
+        if (firstSync) {
+          synced = true;
+        }
+        return step({ forward: frame.update, snapshotDirty: true, stateChanged: firstSync });
+      }
+      case "Ack": {
+        const done = answered(frame.clientSeq);
+        if (done.length === 0) {
+          return nothing;
+        }
+        const removed = dropPending(new Set(done.flatMap((each) => each.seqs)));
+        return step({ removed, stateChanged: true, snapshotDirty: true });
+      }
+      case "Error": {
+        const done = frame.clientSeq === undefined ? [] : answered(frame.clientSeq);
+        const exact = done[done.length - 1];
+        if (frame.code === "read_only") {
+          // Not stored: sent again if edit access comes back on this connection.
+          for (const seq of exact?.seqs ?? []) {
+            sent.delete(seq);
+          }
+          if (pending.length > 0) {
+            unsentConflict = "read-only";
+          }
+          return step({ stateChanged: true });
+        }
+        if (frame.code === "doc_too_large") {
+          tooLarge = true;
+          return step({ stateChanged: true });
+        }
+        // `invalid_frame`: the room could not read it. An edit it names is
+        // dropped, or it would be refused again at every reconnect.
+        const removed = exact === undefined ? [] : dropPending(new Set(exact.seqs));
+        return step({ removed, stateChanged: exact !== undefined, unreadable: true });
+      }
+    }
+    return frame satisfies never;
+  };
+
+  return {
+    sessionId,
+    accountId,
+    workspaceId,
+    docId,
+    state,
+    encode,
+
+    /** The doc's unsent edits, oldest first. */
+    pending: (): ReadonlyArray<PendingUpdate> => pending,
+
+    /** Whether the doc can no longer reach its room: access ended, deleted, or closed. */
+    isEnded: ended,
+
+    /** Whether the person may edit the doc now: `edit`, a format this app knows, access not ended. */
+    canEdit,
+
+    /**
+     * Takes the unsent edits `seqs` out (saved elsewhere, as a copy);
+     * answers the durable ones, for the cache. Edits added since stay.
+     */
+    removePending: (seqs: ReadonlyArray<number>): ReadonlyArray<number> =>
+      dropPending(new Set(seqs)),
+
+    /**
+     * A new try to connect starts: nothing is sent on it yet. A copy past
+     * the size limit tries again when it fits now; the room says again if
+     * it does not. Why the last try failed no longer holds.
+     */
+    connecting: (): DocStep => {
+      live = false;
+      sent = new Set();
+      frames = [];
+      const wasTooLarge = tooLarge;
+      if (tooLarge && encode().length <= maxDocBytes) {
+        tooLarge = false;
+      }
+      const hadProblem = problem !== null;
+      problem = null;
+      if (ended() || status === "connecting") {
+        return wasTooLarge === tooLarge && !hadProblem ? nothing : step({ stateChanged: true });
+      }
+      status = "connecting";
+      return step({ stateChanged: true });
+    },
+
+    /** The socket opened: ask the room for what this copy lacks. */
+    opened: (): DocStep =>
+      step({
+        frames: [encodeDocSyncFrame({ kind: "SyncStep1", stateVector: Y.encodeStateVector(ydoc) })],
+      }),
+
+    /** The connection is down and waits for its next try; `notice` says why, when it is not a pause. */
+    offline: (notice: string | null = null): DocStep => {
+      live = false;
+      sent = new Set();
+      frames = [];
+      if (ended()) {
+        return nothing;
+      }
+      const changed = status !== "offline" || problem !== notice;
+      status = "offline";
+      problem = notice;
+      return step({ stateChanged: changed });
+    },
+
+    /** One binary frame from the room. */
+    receive: (bytes: Uint8Array): DocStep => {
+      const frame = decodeDocSyncFrame(bytes);
+      return frame === null ? step({ unreadable: true }) : receiveFrame(frame);
+    },
+
+    /** A window's edit: checked, then applied here (never forwarded back). */
+    applyLocal: (update: Uint8Array): LocalOutcome => {
+      if (update.length === 0) {
+        return "empty";
+      }
+      if (!canEdit() || tooLarge) {
+        return "refused";
+      }
+      if (update.length > docMaxUpdateBytes) {
+        editTooLarge = true;
+        return "too-large";
+      }
+      try {
+        Y.applyUpdate(ydoc, update, fromWindow);
+      } catch {
+        return "invalid";
+      }
+      approxBytes += update.length;
+      return "applied";
+    },
+
+    /**
+     * Adds an applied window edit to the unsent edits, with the cache's
+     * `seq`, or one of memory's when the cache could not keep it. A doc
+     * that grows past its limit stops sending (`tooLarge`): the room would
+     * refuse it.
+     */
+    addPending: (update: Uint8Array, seq: number | undefined): DocStep => {
+      editTooLarge = false;
+      pending.push(
+        seq === undefined
+          ? { seq: memorySeq++, update, durable: false }
+          : { seq, update, durable: true },
+      );
+      if (!tooLarge && approxBytes > maxDocBytes && encode().length > maxDocBytes) {
+        tooLarge = true;
+      }
+      return step({ stateChanged: true, snapshotDirty: true });
+    },
+
+    /** Frames for the unsent edits not sent yet, when the doc may send now. */
+    flush: (): DocStep => step({ frames: flush() }),
+
+    /**
+     * The room or the check said the person lost the doc, or it was
+     * deleted: nothing reconnects. Answers whether unsent edits are kept
+     * for a rescue.
+     */
+    end: (kind: "access-ended" | "deleted"): boolean => {
+      live = false;
+      status = kind;
+      editTooLarge = false;
+      hasUnsentRescue = pending.length > 0;
+      return hasUnsentRescue;
+    },
+
+    /** The doc was closed here. */
+    close: () => {
+      live = false;
+      status = "closed";
+    },
+
+    /**
+     * The unsent edits were discarded (or saved as a copy): a fresh, empty
+     * copy, so the room's state alone fills it again. Answers its
+     * snapshot, for the window.
+     */
+    reset: (): Uint8Array => {
+      ydoc = new Y.Doc({ gc: true });
+      pending = [];
+      sent = new Set();
+      frames = [];
+      synced = false;
+      unsentConflict = null;
+      hasUnsentRescue = false;
+      tooLarge = false;
+      editTooLarge = false;
+      return encode();
+    },
+  };
+};
+
+export type DocSession = ReturnType<typeof makeDocSession>;

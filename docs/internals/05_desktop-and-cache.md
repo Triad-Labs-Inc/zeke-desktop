@@ -3,8 +3,14 @@
 ## Electron process and security boundary
 
 - **Main process (`apps/desktop/src/main`):** Effect services holding per-account session tokens
-  (encrypted via async `safeStorage`), WebSockets (`LiveSocket.ts` is the only module touching
-  `WebSocket`), local SQLite cache, file downloads, notifications, and auto-updates.
+  (encrypted via async `safeStorage`), WebSockets, local SQLite cache, file downloads,
+  notifications, and auto-updates. Doc sync is binary, so it uses Electron's `net.WebSocket` with
+  `useSessionCookies: false`, which works only after `app.whenReady()` and is proven in the real
+  binary by `electron-check`, not by Vitest ([DocSocket.ts](../../apps/desktop/src/main/docs/DocSocket.ts)).
+- **Docs sync:** main holds the window's working Yjs copy and its unsent edits; the window
+  reaches it over async binary IPC, never `sendSync`, so typing never waits on main
+  ([DocSync.ts](../../apps/desktop/src/main/docs/DocSync.ts)). Unsent doc edits survive like unsent
+  messages: a token dropped without the person choosing it, or a cache file set aside, keeps them.
 - **Preload (`apps/desktop/src/preload`):** Thin typed bridge exposing `window.zeke` (`src/ipc.ts`).
   Every IPC handler checks `appPage.ts` so only the app's own page and frame can call main.
 - **Renderer (`apps/desktop/src/renderer`):** Plain React with zero credentials, zero Node APIs,
