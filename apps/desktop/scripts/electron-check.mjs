@@ -16,6 +16,11 @@
  *   `src/main/docs/DocSocket.ts`): the `Authorization` header and no
  *   cookies on the upgrade, a binary frame each way, a text `ping`
  *   answered `pong`, and a close code of the server's own (`4001`).
+ * - A quit Electron starts itself (SIGTERM here, as ⌘Q or the Dock's Quit
+ *   would) still ends the app while `before-quit` holds it for a save
+ *   (`src/main/quitAfterSaving.ts`): the save is written and the app
+ *   exits, even with a window open and a last window's close that does
+ *   not quit, as on macOS with "Keep Zeke running" on.
  *
  * Run it with `pnpm --filter @zeke/desktop electron-check`, which downloads
  * the Electron binary first. Started with plain Node, this file runs the
@@ -25,9 +30,17 @@
  * when any check fails. No dependency: plain JavaScript, so Electron runs
  * it as it is.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -37,6 +50,10 @@ import { fileURLToPath } from "node:url";
 const scriptPath = fileURLToPath(import.meta.url);
 const desktopFolder = path.dirname(path.dirname(scriptPath));
 const insideFlag = "--inside-electron";
+/** Starts Electron as the app's main process for one quit check: `--quit-check=<case>`. */
+const quitCheckFlag = "--quit-check=";
+/** What the main process prints once it is ready to be sent SIGTERM. */
+const quitCheckReady = "quit check ready";
 
 /** The tests of the local cache, run with vitest inside Electron. */
 const cacheTestFiles = [
@@ -105,7 +122,129 @@ const launch = () => {
     scriptPath,
     insideFlag,
   ]);
-  console.log("\nElectron check passed.");
+  return checkQuits(electronBinary);
+};
+
+/**
+ * The cases of `runQuitCheck`: with nothing to save, a save done at once
+ * (a quit asked for again in a microtask would be lost here), and a save
+ * that takes a while.
+ */
+const quitCases = ["nothing-to-save", "save-at-once", "slow-save"];
+
+/**
+ * Started with plain Node: starts Electron as the main process once per
+ * case, sends it SIGTERM once ready, and requires it to exit by itself
+ * within `quitWithinMillis`, its save written.
+ *
+ * @param {string} electronBinary
+ */
+const checkQuits = async (electronBinary) => {
+  console.log("\nElectron check, a quit from SIGTERM while saving:");
+  const quitWithinMillis = 5000;
+  for (const quitCase of quitCases) {
+    const folder = mkdtempSync(path.join(tmpdir(), "zeke-electron-quit-check-"));
+    try {
+      const child = spawn(
+        electronBinary,
+        [
+          "--no-sandbox",
+          `--user-data-dir=${folder}`,
+          scriptPath,
+          `${quitCheckFlag}${quitCase}`,
+          folder,
+        ],
+        { stdio: ["ignore", "pipe", "inherit"], env: electronEnv(false), cwd: desktopFolder },
+      );
+      /** @type {Promise<{ code: number | null, signal: NodeJS.Signals | null }>} */
+      const exited = new Promise((resolve) =>
+        child.once("exit", (code, signal) => resolve({ code, signal })),
+      );
+      /** @type {Promise<boolean>} */
+      const started = new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(false), 30_000);
+        let output = "";
+        child.stdout.on("data", (chunk) => {
+          output += String(chunk);
+          if (output.includes(quitCheckReady)) {
+            clearTimeout(timer);
+            resolve(true);
+          }
+        });
+        void exited.then(() => resolve(false));
+      });
+      const ready = await started;
+      if (!ready) {
+        child.kill("SIGKILL");
+        throw new Error(`Check failed: Electron did not start for the quit check (${quitCase}).`);
+      }
+      const sentAt = Date.now();
+      child.kill("SIGTERM");
+      /** @type {Promise<undefined>} */
+      const tooLate = new Promise((resolve) =>
+        setTimeout(() => resolve(undefined), quitWithinMillis),
+      );
+      const outcome = await Promise.race([exited, tooLate]);
+      if (outcome === undefined) {
+        child.kill("SIGKILL");
+        throw new Error(
+          `Check failed: after SIGTERM the app did not quit within ${quitWithinMillis} ms (${quitCase}).`,
+        );
+      }
+      check(
+        outcome.code === 0,
+        `${quitCase}: SIGTERM quits the app by itself in ${Date.now() - sentAt} ms (exit ${outcome.code ?? outcome.signal})`,
+      );
+      const markerPath = path.join(folder, "saved");
+      if (quitCase === "nothing-to-save") {
+        check(!existsSync(markerPath), `${quitCase}: nothing was saved`);
+      } else {
+        check(
+          existsSync(markerPath) && readFileSync(markerPath, "utf8") === "saved",
+          `${quitCase}: the save was written before the app exited`,
+        );
+      }
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
+};
+
+/**
+ * Inside Electron, as the main process: holds `before-quit` for a save
+ * with `makeQuitAfterSaving`, as `index.ts` does, with a window open and a
+ * last window's close that does not quit (the app on macOS with "Keep
+ * Zeke running" on). Plain Node then sends SIGTERM.
+ *
+ * @param {string} quitCase
+ * @param {string} folder
+ */
+const runQuitCheck = async (quitCase, folder) => {
+  const { app, BrowserWindow } = await import("electron");
+  const { makeQuitAfterSaving } = await import("../src/main/quitAfterSaving.ts");
+  const markerPath = path.join(folder, "saved");
+  app.on("window-all-closed", () => {});
+  app.on(
+    "before-quit",
+    makeQuitAfterSaving({
+      needsSave: () => quitCase !== "nothing-to-save",
+      save: async () => {
+        if (quitCase === "slow-save") {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+        writeFileSync(markerPath, "saved");
+      },
+      quit: () => app.quit(),
+      withinMillis: 3000,
+    }),
+  );
+  await app.whenReady();
+  // A window is open, as in the app: the quit closes it before ending.
+  const window = new BrowserWindow({ show: false });
+  if (window.isDestroyed()) {
+    throw new Error("The quit check's window did not open.");
+  }
+  console.log(quitCheckReady);
 };
 
 /**
@@ -387,14 +526,18 @@ const runChecks = async () => {
   }
 };
 
-if (process.argv.includes(insideFlag)) {
-  runChecks().then(
-    () => process.exit(0),
-    (error) => {
-      console.error(error instanceof Error ? error.message : error);
-      process.exit(1);
-    },
-  );
+/** @param {unknown} error */
+const failWith = (error) => {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+};
+
+const quitCase = process.argv.find((argument) => argument.startsWith(quitCheckFlag));
+if (quitCase !== undefined) {
+  const folder = process.argv[process.argv.indexOf(quitCase) + 1];
+  runQuitCheck(quitCase.slice(quitCheckFlag.length), folder).catch(failWith);
+} else if (process.argv.includes(insideFlag)) {
+  runChecks().then(() => process.exit(0), failWith);
 } else {
-  launch();
+  launch().then(() => console.log("\nElectron check passed."), failWith);
 }

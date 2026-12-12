@@ -762,6 +762,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       app.on(
         "before-quit",
         makeQuitAfterSaving({
+          needsSave: () => Effect.runSync(docSync.isDocOpen),
           save: () => runPromise(docSync.saveNow),
           quit: () => app.quit(),
           withinMillis: 3000,

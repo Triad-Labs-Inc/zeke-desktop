@@ -749,6 +749,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
       discardUnsentDocUpdates,
       followUnsent: (follower) =>
         unsentFollowers.follow(({ accountId, workspaceId }) => follower(accountId, workspaceId)),
+      isDocOpen: Effect.sync(() => current !== undefined),
       saveNow: oneAtATime(
         Effect.suspend(() => {
           const open = current;
@@ -803,6 +804,8 @@ export class DocSync extends Context.Service<
     followUnsent(
       follower: (accountId: string, workspaceId: string) => Effect.Effect<void>,
     ): Effect.Effect<void>;
+    /** Whether a doc is open, so `saveNow` has anything to write. */
+    readonly isDocOpen: Effect.Effect<boolean>;
     /** Writes the open doc's copy now (before a quit). */
     readonly saveNow: Effect.Effect<void>;
   }
