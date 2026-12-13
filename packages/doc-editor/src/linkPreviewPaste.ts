@@ -1,4 +1,5 @@
 import { Extension } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
@@ -26,9 +27,40 @@ export const pastedPreviewUrlOf = (text: string): string | undefined => {
   return linkPreviewUrlOf(trimmed);
 };
 
+/** Whether `block` still holds the pasted link (as a link mark or in its text). */
+const blockStillHasLink = (
+  block: ProseMirrorNode,
+  rawText: string,
+  url: string,
+  stored: string,
+): boolean => {
+  const matches = (candidate: string | undefined) => candidate === url || candidate === stored;
+  let foundMark = false;
+  block.descendants((child) => {
+    if (foundMark) return false;
+    for (const mark of child.marks) {
+      if (mark.type.name === "link" && typeof mark.attrs["href"] === "string") {
+        if (matches(linkPreviewUrlOf(mark.attrs["href"]))) {
+          foundMark = true;
+          return false;
+        }
+      }
+    }
+    return true;
+  });
+  if (foundMark) return true;
+  const text = block.textContent;
+  if (rawText !== "" && text.includes(rawText)) return true;
+  for (const token of text.split(/\s+/)) {
+    if (token !== "" && matches(linkPreviewUrlOf(token))) return true;
+  }
+  return false;
+};
+
 const unfurl = async (
   view: EditorView,
   adapter: DocLinkPreviewAdapter,
+  rawText: string,
   url: string,
   blockId: string,
 ) => {
@@ -39,6 +71,7 @@ const unfurl = async (
   const found = findBlock(state, blockId);
   if (type === undefined || found === null) return;
   const stored = linkPreviewUrlOf(data.url) ?? url;
+  if (!blockStillHasLink(found.node, rawText, url, stored)) return;
   const after = found.pos + found.node.nodeSize;
   const $after = state.doc.resolve(after);
   if ($after.nodeAfter?.type === type && $after.nodeAfter.attrs["url"] === stored) return;
@@ -69,7 +102,8 @@ export const LinkPreviewPaste = Extension.create<LinkPreviewPasteOptions>({
           handlePaste: (view, event) => {
             const adapter = readAdapter();
             if (adapter?.resolveLinkPreview === undefined || !view.editable) return false;
-            const url = pastedPreviewUrlOf(event.clipboardData?.getData("text/plain") ?? "");
+            const rawText = (event.clipboardData?.getData("text/plain") ?? "").trim();
+            const url = pastedPreviewUrlOf(rawText);
             if (url === undefined || view.state.selection.$from.parent.type.spec.code === true) {
               return false;
             }
@@ -78,7 +112,7 @@ export const LinkPreviewPaste = Extension.create<LinkPreviewPasteOptions>({
             queueMicrotask(() => {
               if (view.isDestroyed) return;
               const blockId = blockIdOf(view.state.selection.$from.parent);
-              if (blockId !== null) void unfurl(view, adapter, url, blockId);
+              if (blockId !== null) void unfurl(view, adapter, rawText, url, blockId);
             });
             return false;
           },

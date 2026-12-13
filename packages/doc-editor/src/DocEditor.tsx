@@ -22,7 +22,12 @@ import {
 import type { CommentSelection } from "./commentSelection.ts";
 import { DocImageWithView } from "./DocImageView.tsx";
 import { DocLinkPreviewWithView } from "./DocLinkPreviewView.tsx";
-import { createImageUploadController, DocImageUploads, pickImages } from "./imageUploads.ts";
+import {
+  createImageUploadController,
+  discardSources,
+  DocImageUploads,
+  pickImages,
+} from "./imageUploads.ts";
 import { createKeyRouter, DocEditorKeys } from "./keyRouter.ts";
 import { LinkPreviewPaste } from "./linkPreviewPaste.ts";
 import { deleteBlock, findBlock, updateImageAttrs } from "./mediaCommands.ts";
@@ -438,8 +443,11 @@ export function DocEditor({
       canUploadImages
         ? () => {
             void pickImages(images.get()).then((files) => {
-              if (files.length > 0 && uploads.canUpload()) {
+              if (files.length === 0) return;
+              if (uploads.canUpload()) {
                 uploads.insert(editor.state.selection.from, files);
+              } else {
+                discardSources(files);
               }
             });
           }

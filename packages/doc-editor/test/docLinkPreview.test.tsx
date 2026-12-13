@@ -256,6 +256,23 @@ describe("pasting a link", () => {
     expect(nodesOf(view.editor(), "docLinkPreview")).toHaveLength(0);
   });
 
+  it("adds no card when the pasted link was removed before resolve finished", async () => {
+    const answer = deferred<DocLinkPreviewData | null>();
+    const linkPreviewAdapter = adapterWith({
+      resolveLinkPreview: answering(() => answer.promise),
+    });
+    const ydoc = seededDoc([paragraph(text("Notes: "))]);
+    const view = await setup({ mode: "edit", linkPreviewAdapter }, ydoc);
+    await pasteLink(view, url);
+    act(() => {
+      view.editor().commands.undo();
+    });
+    expect(view.body().textContent).toBe("Notes: ");
+    answer.resolve(ready());
+    await flush();
+    expect(nodesOf(view.editor(), "docLinkPreview")).toHaveLength(0);
+  });
+
   it("an undo right after takes the card alone and leaves the pasted link", async () => {
     const linkPreviewAdapter = adapterWith();
     const ydoc = seededDoc([paragraph(text("Notes: "))]);

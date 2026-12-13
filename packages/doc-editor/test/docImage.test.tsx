@@ -105,6 +105,17 @@ describe("drawing an image", () => {
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(imageElement(container).getAttribute("src")).toBe(`${srcOf(imageId)}?attempt=2`);
   });
+
+  it("retries a failed data: image by remounting it cleanly", async () => {
+    const dataUrl = "data:image/png;base64,AAAA";
+    const imageAdapter: DocImageAdapter = { imageSrc: () => dataUrl };
+    const { container, user } = await setup({ mode: "view", imageAdapter });
+    fireEvent.error(imageElement(container));
+    expect(screen.getByText("This image didn’t load.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.queryByText("This image didn’t load.")).toBeNull();
+    expect(imageElement(container).getAttribute("src")).toBe(dataUrl);
+  });
 });
 
 describe("the floating toolbar", () => {

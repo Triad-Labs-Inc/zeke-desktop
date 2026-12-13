@@ -32,7 +32,7 @@ import {
   ImageIcon,
   MoreIcon,
 } from "./icons.tsx";
-import { pickImages, type UploadEntry } from "./imageUploads.ts";
+import { discardSources, pickImages, type UploadEntry } from "./imageUploads.ts";
 import {
   deleteNodeAt,
   duplicateNodeAt,
@@ -104,9 +104,10 @@ export function DocImageView({ node, editor, getPos, selected }: ReactNodeViewPr
 
   const src = useImageSrc(adapter, imageId);
   const [attempt, setAttempt] = useState(0);
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
   const shownSrc = src === null ? null : retrySrc(src, attempt);
-  const loadFailed = shownSrc !== null && failedSrc === shownSrc;
+  const imgKey = shownSrc === null ? null : `${shownSrc}#${attempt}`;
+  const loadFailed = imgKey !== null && failedKey === imgKey;
 
   const [panel, setPanel] = useState<Panel>("none");
   const [captionOpen, setCaptionOpen] = useState(false);
@@ -159,8 +160,14 @@ export function DocImageView({ node, editor, getPos, selected }: ReactNodeViewPr
 
   const replaceImage = async () => {
     if (blockId === null || media.uploads === null) return;
-    const [file] = await pickImages(adapter);
-    if (file !== undefined) media.uploads.replace(blockId, file);
+    const [file, ...extra] = await pickImages(adapter, { multiple: false });
+    discardSources(extra);
+    if (file === undefined) return;
+    if (!media.uploads.canUpload()) {
+      discardSources([file]);
+      return;
+    }
+    media.uploads.replace(blockId, file);
   };
 
   const startResize = (side: "left" | "right") => (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -274,19 +281,22 @@ export function DocImageView({ node, editor, getPos, selected }: ReactNodeViewPr
                   <button
                     type="button"
                     className="zeke-doc-image__text-button"
-                    onClick={() => setAttempt((count) => count + 1)}
+                    onClick={() => {
+                      setFailedKey(null);
+                      setAttempt((count) => count + 1);
+                    }}
                   >
                     Retry
                   </button>
                 </div>
               ) : (
                 <img
-                  key={shownSrc}
+                  key={imgKey}
                   className="zeke-doc-image__img"
                   src={shownSrc}
                   alt={alt || caption}
                   draggable={false}
-                  onError={() => setFailedSrc(shownSrc)}
+                  onError={() => setFailedKey(imgKey)}
                 />
               )}
               {replacement === null ? null : (

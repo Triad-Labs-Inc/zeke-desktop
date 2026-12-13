@@ -442,16 +442,18 @@ export const filesOf = (data: DataTransfer | null): ReadonlyArray<File> => {
  * Each file is read only once its placeholder starts, so a refused one
  * shows why there rather than holding the others back.
  */
-export const pickWithFileInput = (): Promise<ReadonlyArray<Source>> =>
+export const pickWithFileInput = (multiple = true): Promise<ReadonlyArray<Source>> =>
   new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = docImageAccept;
-    input.multiple = true;
+    input.multiple = multiple;
     input.addEventListener(
       "change",
       () => {
-        resolve(Array.from(input.files ?? []).map(docImageUploadFileOf));
+        const picked = Array.from(input.files ?? []);
+        const chosen = multiple ? picked : picked.slice(0, 1);
+        resolve(chosen.map(docImageUploadFileOf));
       },
       { once: true },
     );
@@ -459,9 +461,19 @@ export const pickWithFileInput = (): Promise<ReadonlyArray<Source>> =>
     input.click();
   });
 
+/** Silences rejections on picked file promises that will not be uploaded. */
+export const discardSources = (sources: ReadonlyArray<Source>) => {
+  for (const source of sources) {
+    if (source instanceof Promise) void source.catch(() => {});
+  }
+};
+
 /** The app's picker when it has one, else a file input. */
-export const pickImages = (adapter: DocImageAdapter | undefined): Promise<ReadonlyArray<Source>> =>
-  (adapter?.pickImages?.() ?? pickWithFileInput()).catch(() => []);
+export const pickImages = (
+  adapter: DocImageAdapter | undefined,
+  options?: { readonly multiple?: boolean },
+): Promise<ReadonlyArray<Source>> =>
+  (adapter?.pickImages?.() ?? pickWithFileInput(options?.multiple ?? true)).catch(() => []);
 
 const noUploads: UploadsState = { placeholders: [], decorations: DecorationSet.empty };
 
