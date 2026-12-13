@@ -177,7 +177,7 @@ export const slackChannelKinds = ["channel", "im", "mpim"] as const;
 export type SlackChannelKind = (typeof slackChannelKinds)[number];
 
 /** Where a per-user DM sync link row stands (`slack_dm_sync_links.state`). */
-export const slackDmSyncLinkStates = ["active", "removing"] as const;
+export const slackDmSyncLinkStates = ["active", "stopped", "removing"] as const;
 
 export type SlackDmSyncLinkState = (typeof slackDmSyncLinkStates)[number];
 

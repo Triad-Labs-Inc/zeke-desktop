@@ -46,6 +46,8 @@ import {
   messages,
   type PeopleAddedEvent,
   slackChannels,
+  slackDmSyncLinks,
+  slackDmSyncs,
   slackLinks,
   slackPeople,
   slackWorkspaces,
@@ -54,6 +56,7 @@ import {
   workspaceMembers,
   workspaces,
 } from "./schema.ts";
+import { dmOutboundAllowedSql } from "./slack/slackDmOutboundRule.ts";
 import {
   activeMember,
   lockMemberRows,
@@ -130,6 +133,10 @@ export interface ConversationSlackDetails {
   readonly broughtInByName: string | null;
   readonly linkedAt: Date;
   readonly history: SlackHistoryStatus | null;
+  /** Whether Zeke replies mirror out to Slack (false when an all-Zeke DM has a non-syncing member). */
+  readonly outbound: boolean;
+  /** Whether the viewer personally has an active per-DM sync row and can stop syncing this DM. */
+  readonly canStop: boolean;
 }
 
 /**
@@ -155,6 +162,8 @@ export interface ConversationOfMember {
   readonly slackPeople: ReadonlyArray<ConversationSlackPersonDetails>;
   /** Active Slack DM sync metadata, or `null` for a plain Zeke conversation. */
   readonly slack: ConversationSlackDetails | null;
+  /** Whether the viewer personally stopped Slack sync for this DM and can resume it. */
+  readonly slackStopped: boolean;
   /** When its newest entry was saved, or `null` while it has none. */
   readonly lastEntryAt: Date | null;
   /** Whether it is the asker's notes: its people key names only them ({@link peopleKey}). */
@@ -354,6 +363,45 @@ export const conversationRowsQuery = (
       where ${slackLinks.workspaceId} = ${channels.workspaceId}
         and ${slackLinks.channelId} = ${channels.id}
         and ${slackLinks.status} = 'active')`;
+  const slackStopped = sql<boolean>`exists (
+    select 1 from ${slackDmSyncLinks} as stopped_link
+    join ${slackLinks} as stopped_slack_link
+      on stopped_slack_link.id = stopped_link.link_id
+        and stopped_slack_link.workspace_id = stopped_link.workspace_id
+        and stopped_slack_link.channel_id = ${channels.id}
+    join ${slackWorkspaces} as stopped_ws
+      on stopped_ws.workspace_id = stopped_link.workspace_id
+        and stopped_ws.status = 'connected'
+        and stopped_ws.allow_dm_sync
+    join ${slackDmSyncs} as own_dm_sync
+      on own_dm_sync.workspace_id = stopped_link.workspace_id
+        and own_dm_sync.user_id = stopped_link.user_id
+        and own_dm_sync.state = 'active'
+    join ${slackChannels} as stopped_ch
+      on stopped_ch.workspace_id = stopped_slack_link.workspace_id
+        and stopped_ch.slack_channel_id = stopped_slack_link.slack_channel_id
+        and stopped_ch.kind <> 'channel'
+        and not stopped_ch.gone
+        and not stopped_ch.is_deleted
+        and not stopped_ch.is_archived
+    where stopped_link.workspace_id = ${workspaceId}::uuid
+      and stopped_link.user_id = ${userId}
+      and stopped_link.state = 'stopped'
+      and not exists (
+        select 1 from ${slackLinks} as other_channel_link
+        where other_channel_link.workspace_id = stopped_slack_link.workspace_id
+          and other_channel_link.channel_id = stopped_slack_link.channel_id
+          and other_channel_link.status = 'active'
+          and other_channel_link.id <> stopped_slack_link.id
+      )
+      and not exists (
+        select 1 from ${slackLinks} as other_slack_link
+        where other_slack_link.workspace_id = stopped_slack_link.workspace_id
+          and other_slack_link.slack_channel_id = stopped_slack_link.slack_channel_id
+          and other_slack_link.status = 'active'
+          and other_slack_link.id <> stopped_slack_link.id
+      )
+  )`;
   return (
     db
       .select({
@@ -362,6 +410,7 @@ export const conversationRowsQuery = (
         lastEntryAt: newest.createdAt,
         isNotes,
         hasSlackLink,
+        slackStopped,
         isFavorite: sql<boolean>`${channelFavorites.userId} is not null`,
         isHidden: sql<boolean>`not coalesce(${isListedFor(userId)}, false)`,
         previewText: lastEntry.previewText,
@@ -504,6 +553,23 @@ const selectConversations = (
               broughtInByName: users.name,
               linkedAt: slackLinks.linkedAt,
               history: sql<unknown>`${latestHistoryOf(slackLinks.id)}`,
+              outbound: dmOutboundAllowedSql({
+                workspaceId: sql`${slackLinks.workspaceId}`,
+                channelId: sql`${slackLinks.channelId}`,
+                linkId: sql`${slackLinks.id}`,
+                slackTeamId: sql`${slackWorkspaces.slackTeamId}`,
+              }),
+              canStop: sql<boolean>`exists (
+                select 1 from ${slackDmSyncLinks} as own_sync_link
+                join ${slackDmSyncs} as own_dm_sync
+                  on own_dm_sync.workspace_id = own_sync_link.workspace_id
+                    and own_dm_sync.user_id = own_sync_link.user_id
+                    and own_dm_sync.state = 'active'
+                where own_sync_link.workspace_id = ${slackLinks.workspaceId}
+                  and own_sync_link.user_id = ${userId}
+                  and own_sync_link.link_id = ${slackLinks.id}
+                  and own_sync_link.state = 'active'
+              )`,
             })
             .from(slackLinks)
             .innerJoin(
@@ -574,6 +640,8 @@ const selectConversations = (
         broughtInByName: row.broughtInByName,
         linkedAt: row.linkedAt,
         history: historyStatusOf(row.history),
+        outbound: row.outbound,
+        canStop: row.canStop,
       });
     }
     return rows.map((row): ConversationOfMember => {
@@ -584,6 +652,7 @@ const selectConversations = (
         people: conversationPeopleList,
         slackPeople: conversationSlackPeopleList,
         slack: slackByConversation.get(row.id) ?? null,
+        slackStopped: row.slackStopped,
         lastEntryAt: row.lastEntryAt,
         isNotes: row.isNotes,
         isFavorite: row.isFavorite,

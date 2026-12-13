@@ -9,7 +9,7 @@ import {
   listActiveDmSyncersBySlackIds,
   listDueSlackDmDiscoveries,
   listKnownSlackPeopleByIds,
-  listMemberActiveDmChannelIds,
+  listMemberKnownDmChannelIds,
   markSlackDmPermissionRevoked,
   releaseSlackDmDiscovery,
   saveSlackDmDiscoveryCursor,
@@ -421,7 +421,7 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
       const newlyLinked: Array<{
         readonly linkId: string;
         readonly needsBoundary: boolean;
-        readonly copyId: string | null;
+        readonly copyIds: ReadonlyArray<string>;
         readonly activityMillis: number;
       }> = [];
 
@@ -461,12 +461,16 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
           for (const userId of linked.revealedUserIds) {
             revealedUserIds.add(userId);
           }
-          if (linked.copyId !== null || linked.needsBoundary) {
+          const copyIds = [
+            ...linked.resumedCopyIds,
+            ...(linked.copyId === null ? [] : [linked.copyId]),
+          ];
+          if (copyIds.length > 0 || linked.needsBoundary) {
             linksChanged = true;
             newlyLinked.push({
               linkId: linked.linkId,
               needsBoundary: linked.needsBoundary,
-              copyId: linked.copyId,
+              copyIds,
               activityMillis: dm.activityMillis,
             });
           }
@@ -496,7 +500,7 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
 
           // Skip DMs already linked or terminally settled on this page before any per-DM Slack API call.
           const alreadyLinked = yield* input.run(
-            listMemberActiveDmChannelIds({
+            listMemberKnownDmChannelIds({
               workspaceId: lease.workspaceId,
               userId: lease.userId,
               slackChannelIds: parsedDms
@@ -597,9 +601,7 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
               linkId: item.linkId,
             });
           }
-          if (item.copyId !== null) {
-            copyIdsToEnqueue.push(item.copyId);
-          }
+          copyIdsToEnqueue.push(...item.copyIds);
         }
         if (copyIdsToEnqueue.length > 0) {
           yield* input.enqueueHistory(copyIdsToEnqueue);
@@ -721,6 +723,7 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
         listActiveDmSyncersBySlackIds({
           teamId: event.teamId,
           slackUserIds: event.candidateSlackUserIds,
+          slackChannelId: event.slackChannelId,
         }),
       );
       if (syncers.length === 0) {
@@ -766,7 +769,7 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
           }),
         );
         if (linked === undefined) {
-          return "not_applicable" as const;
+          continue;
         }
         if (linked.needsBoundary) {
           yield* input.readBoundary({
@@ -774,8 +777,12 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
             linkId: linked.linkId,
           });
         }
-        if (linked.copyId !== null) {
-          yield* input.enqueueHistory([linked.copyId]);
+        const copyIds = [
+          ...linked.resumedCopyIds,
+          ...(linked.copyId === null ? [] : [linked.copyId]),
+        ];
+        if (copyIds.length > 0) {
+          yield* input.enqueueHistory(copyIds);
         }
         yield* tellDmUsersRefreshed({
           rooms: input.rooms,

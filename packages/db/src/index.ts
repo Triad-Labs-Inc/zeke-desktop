@@ -982,6 +982,12 @@ export {
   stopSlackDmSync,
 } from "./slack/slackDmSync.ts";
 export {
+  resumeChannelSlackDmSync,
+  type ResumedChannelSlackDm,
+  stopChannelSlackDmSync,
+  type StoppedChannelSlackDm,
+} from "./slack/slackDmLinkControl.ts";
+export {
   type ActiveDmSyncer,
   claimSlackDmDiscovery,
   finishSlackDmDiscovery,
@@ -990,7 +996,7 @@ export {
   listActiveDmSyncersBySlackIds,
   listDueSlackDmDiscoveries,
   listKnownSlackPeopleByIds,
-  listMemberActiveDmChannelIds,
+  listMemberKnownDmChannelIds,
   markSlackDmPermissionRevoked,
   releaseSlackDmDiscovery,
   saveSlackDmDiscoveryCursor,

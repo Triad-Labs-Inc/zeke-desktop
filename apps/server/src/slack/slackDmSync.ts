@@ -1,8 +1,13 @@
 import { grantsDmSync } from "@zeke/shared/slackDms";
 import {
+  type ChannelAccess,
   type Database,
+  resumeChannelSlackDmSync,
+  type ResumedChannelSlackDm,
   setSlackAllowDmSync,
   startSlackDmSync,
+  stopChannelSlackDmSync,
+  type StoppedChannelSlackDm,
   stopSlackDmSync,
   type WorkspaceMember,
 } from "@zeke/db";
@@ -122,9 +127,36 @@ export const makeSlackDmSync = (input: {
       }),
     );
 
+  const stopChannel = (
+    access: ChannelAccess,
+  ): Effect.Effect<StoppedChannelSlackDm, WorkspacesUnavailable> =>
+    run(stopChannelSlackDmSync(access)).pipe(Effect.catchTags(databaseFailures));
+
+  const resumeChannel = (
+    access: ChannelAccess,
+  ): Effect.Effect<
+    ResumedChannelSlackDm,
+    | SlackNotConnected
+    | SlackDmSyncDisabled
+    | SlackAccountNeeded
+    | SlackDmScopesMissing
+    | WorkspacesUnavailable
+  > =>
+    run(resumeChannelSlackDmSync(access)).pipe(
+      Effect.catchTags({
+        ...databaseFailures,
+        SlackDmNotConnected: () => Effect.fail(notConnected),
+        SlackDmSyncNotAllowed: () => Effect.fail(dmSyncDisabled),
+        SlackDmAccountMissing: () => Effect.fail(dmAccountNeeded),
+        SlackDmMissingScopes: () => Effect.fail(dmScopesMissing),
+      }),
+    );
+
   return {
     setAllow,
     start,
     stop,
+    stopChannel,
+    resumeChannel,
   };
 };

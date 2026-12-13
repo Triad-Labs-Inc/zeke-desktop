@@ -62,8 +62,11 @@ export const toConversation = (conversation: ConversationOfMember): Conversation
           broughtInByName: conversation.slack.broughtInByName,
           linkedAt: DateTime.fromDateUnsafe(conversation.slack.linkedAt),
           ...(conversation.slack.history === null ? {} : { history: conversation.slack.history }),
+          outbound: conversation.slack.outbound,
+          ...(conversation.slack.canStop ? { canStop: true as const } : {}),
         },
       }),
+  ...(conversation.slackStopped ? { slackStopped: true as const } : {}),
   lastEntryAt:
     conversation.lastEntryAt === null ? null : DateTime.fromDateUnsafe(conversation.lastEntryAt),
   isNotes: conversation.isNotes,

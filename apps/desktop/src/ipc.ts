@@ -141,6 +141,8 @@ export const IpcChannel = {
   setSlackDmPolicy: "slack:set-dm-policy",
   startSlackDmSync: "slack:start-dm-sync",
   stopSlackDmSync: "slack:stop-dm-sync",
+  stopChannelSlackDmSync: "slack:stop-channel-dm-sync",
+  resumeChannelSlackDmSync: "slack:resume-channel-dm-sync",
   setSlackSharedChannels: "slack:set-shared-channels",
   slackLinkChoices: "slack:link-choices",
   /** Main to window: the Slack connection, a connection's progress or the notice changed. */
@@ -373,6 +375,8 @@ export const slackChannels = [
   IpcChannel.setSlackDmPolicy,
   IpcChannel.startSlackDmSync,
   IpcChannel.stopSlackDmSync,
+  IpcChannel.stopChannelSlackDmSync,
+  IpcChannel.resumeChannelSlackDmSync,
   IpcChannel.setSlackSharedChannels,
   IpcChannel.slackLinkChoices,
 ] as const;
@@ -632,6 +636,10 @@ export type MessagePdfAnswer =
   | { readonly status: "gone" }
   | { readonly status: "unavailable" };
 
+/** Result of stopping or resuming Slack sync on a single DM conversation. */
+export type SlackDmLinkActionResult =
+  { readonly ok: true } | { readonly ok: false; readonly notice: string };
+
 /** One Slack person to invite by email over IPC. */
 export interface SlackInviteInput {
   readonly slackPersonId: string;
@@ -861,6 +869,18 @@ export interface ZekeApi extends ThreadsZekeApi, InboxZekeApi, SearchZekeApi, Do
     workspaceId: string,
     removeCopies: boolean,
   ): Promise<SlackViewEncoded>;
+  /** Stops Slack sync on a single DM conversation (keeping its history in Zeke). */
+  stopChannelSlackDmSync(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+  ): Promise<SlackDmLinkActionResult>;
+  /** Resumes Slack sync on a single DM conversation previously stopped by this member. */
+  resumeChannelSlackDmSync(
+    accountId: string,
+    workspaceId: string,
+    channelId: string,
+  ): Promise<SlackDmLinkActionResult>;
   /** Turns workspace "Shared channels (Slack Connect)" on or off (owners and admins). */
   setSlackSharedChannels(
     accountId: string,

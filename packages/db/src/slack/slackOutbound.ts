@@ -24,6 +24,7 @@ import {
   messages,
   slackAccounts,
   slackChannels,
+  slackDmSyncLinks,
   slackDmSyncs,
   slackLinks,
   slackOutbound,
@@ -34,6 +35,7 @@ import {
   users,
 } from "../schema.ts";
 import type { EncryptedSlackToken } from "./slackConnections.ts";
+import { dmOutboundAllowedSql } from "./slackDmOutboundRule.ts";
 import { findLinkedChannelOfLink, type LinkedChannel } from "./slackLinks.ts";
 import { uuidShape } from "../workspaces.ts";
 
@@ -254,6 +256,8 @@ export const slackSyncOf = (
       readonly slack_user_id: string | null;
       readonly account_scopes: string | null;
       readonly has_active_dm_sync: boolean;
+      readonly has_active_dm_sync_link: boolean;
+      readonly dm_outbound_allowed: boolean;
       readonly bot_user_id: string | null;
       readonly bot_ready: boolean;
       readonly bot_can_post: boolean;
@@ -264,6 +268,15 @@ export const slackSyncOf = (
           account.slack_user_id,
           account.scopes as account_scopes,
           dm_sync.user_id is not null as has_active_dm_sync,
+          dm_sync_link.link_id is not null as has_active_dm_sync_link,
+          case when slack_channel.kind = 'channel' then true
+            else ${dmOutboundAllowedSql({
+              workspaceId: sql`link.workspace_id`,
+              channelId: sql`link.channel_id`,
+              linkId: sql`link.id`,
+              slackTeamId: sql`connected.slack_team_id`,
+            })}
+          end as dm_outbound_allowed,
           connected.bot_user_id, connected.bot_state = 'ready' as bot_ready,
           -- The channel list's botPosts (channelListQuery in channels.ts) is
           -- this same rule: change both together.
@@ -292,6 +305,11 @@ export const slackSyncOf = (
           on dm_sync.workspace_id = link.workspace_id
             and dm_sync.user_id = ${scope.userId}
             and dm_sync.state = 'active'
+        left join slack_dm_sync_links as dm_sync_link
+          on dm_sync_link.workspace_id = link.workspace_id
+            and dm_sync_link.user_id = ${scope.userId}
+            and dm_sync_link.link_id = link.id
+            and dm_sync_link.state = 'active'
         where link.channel_id = ${scope.channelId}::uuid
           and link.workspace_id = ${scope.workspaceId}::uuid
           and link.status = 'active'
@@ -306,12 +324,15 @@ export const slackSyncOf = (
           return undefined;
         }
         const botOn = options.botOn === true;
-        // On a synced DM, only a member with active DM sync and DM scopes acts in Slack;
-        // a channel-only grant or stopped DM sync stays quietly in Zeke.
+        // On a synced DM, only a member with active DM sync, an active per-DM
+        // sync link, DM scopes, and outbound allowed (no non-syncing active
+        // Zeke participant in an all-Zeke DM) posts to Slack.
         const slackUserId =
           row.slack_user_id !== null &&
           (!row.is_dm ||
             (row.has_active_dm_sync &&
+              row.has_active_dm_sync_link &&
+              row.dm_outbound_allowed &&
               row.account_scopes !== null &&
               grantsDmSync(row.account_scopes)))
             ? row.slack_user_id
@@ -1000,6 +1021,15 @@ export const findSlackJobToken = (
         allowDmSync: slackWorkspaces.allowDmSync,
         slackChannelKind: slackChannels.kind,
         dmSyncState: slackDmSyncs.state,
+        dmSyncLinkState: slackDmSyncLinks.state,
+        dmOutboundAllowed: sql<boolean>`case when ${slackChannels.kind} = 'channel' then true
+          else ${dmOutboundAllowedSql({
+            workspaceId: sql`${slackLinks.workspaceId}`,
+            channelId: sql`${slackLinks.channelId}`,
+            linkId: sql`${slackLinks.id}`,
+            slackTeamId: sql`${slackWorkspaces.slackTeamId}`,
+          })}
+        end`,
       })
       .from(slackAccounts)
       .innerJoin(
@@ -1029,6 +1059,15 @@ export const findSlackJobToken = (
           eq(slackDmSyncs.state, "active"),
         ),
       )
+      .leftJoin(
+        slackDmSyncLinks,
+        and(
+          eq(slackDmSyncLinks.workspaceId, slackAccounts.workspaceId),
+          eq(slackDmSyncLinks.userId, slackAccounts.userId),
+          eq(slackDmSyncLinks.linkId, slackLinks.id),
+          eq(slackDmSyncLinks.state, "active"),
+        ),
+      )
       .where(
         and(
           eq(slackAccounts.workspaceId, job.workspaceId),
@@ -1046,11 +1085,16 @@ export const findSlackJobToken = (
     ) {
       return undefined;
     }
-    // On a synced DM, re-verify workspace policy, active personal DM sync, and DM scopes
-    // at delivery time so stopping DM sync prevents a queued job from using the member's token.
+    // On a synced DM, re-verify workspace policy, active personal DM sync, active
+    // per-DM link, and DM scopes at delivery time so stopping DM sync (globally or
+    // for this DM) prevents a queued job from using the member's token.
     if (
       row.slackChannelKind !== "channel" &&
-      (!row.allowDmSync || row.dmSyncState !== "active" || !grantsDmSync(row.scopes))
+      (!row.allowDmSync ||
+        row.dmSyncState !== "active" ||
+        row.dmSyncLinkState !== "active" ||
+        !row.dmOutboundAllowed ||
+        !grantsDmSync(row.scopes))
     ) {
       return undefined;
     }
@@ -1088,20 +1132,39 @@ export const findSlackJobAuthorName = (
  */
 export const findSlackJobLink = (
   job: SlackJob,
-): Effect.Effect<LinkedChannel | undefined, DatabaseError, Database> =>
-  findLinkedChannelOfLink(job.linkId).pipe(
-    Effect.map((linked) =>
+): Effect.Effect<LinkedChannel | "suppressed" | undefined, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const linked = yield* findLinkedChannelOfLink(job.linkId);
+    if (
       typeof linked === "string" ||
       linked.channelId !== job.channelId ||
       linked.workspaceId !== job.workspaceId ||
       // As `slackSyncOf`: a private Slack channel's link to a public Zeke
       // channel is not synced (the server turns it off).
       (linked.slackChannelPrivate && linked.channelVisibility === "public")
-        ? undefined
-        : linked,
-    ),
-    Effect.withSpan("findSlackJobLink"),
-  );
+    ) {
+      return undefined;
+    }
+    if (linked.isDm) {
+      const drizzle = drizzleOf(yield* Database);
+      const [row] = yield* drizzle
+        .select({
+          allowed: dmOutboundAllowedSql({
+            workspaceId: sql`${slackLinks.workspaceId}`,
+            channelId: sql`${slackLinks.channelId}`,
+            linkId: sql`${slackLinks.id}`,
+            slackTeamId: sql`${linked.teamId}`,
+          }),
+        })
+        .from(slackLinks)
+        .where(eq(slackLinks.id, linked.linkId))
+        .pipe(Effect.mapError(toDatabaseError));
+      if (row?.allowed !== true) {
+        return "suppressed" as const;
+      }
+    }
+    return linked;
+  }).pipe(Effect.withSpan("findSlackJobLink"));
 
 /** What a job needs of Zeke when it runs, read together. */
 export interface SlackJobFacts {

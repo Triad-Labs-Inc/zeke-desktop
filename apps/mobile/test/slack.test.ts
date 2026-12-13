@@ -620,6 +620,37 @@ describe("Zeke Sync controller", () => {
     expect(setup.bodyOf(`POST ${setup.path("/slack/dms/stop")}`)).toEqual({ removeCopies: false });
     expect(setup.slack.getSnapshot().connection).toEqual(withScopes);
 
+    const dmId = "77777777-7777-4777-8777-777777777777";
+    setup.answer(`POST ${setup.path(`/slack/dms/${dmId}/stop`)}`, {
+      _tag: "SlackDmLinkUpdated",
+      changed: true,
+    });
+    expect(await setup.slack.stopChannelDmSync(dmId)).toEqual({
+      ok: true,
+      value: { _tag: "SlackDmLinkUpdated", changed: true },
+    });
+    setup.answer(`POST ${setup.path(`/slack/dms/${dmId}/resume`)}`, {
+      _tag: "SlackDmLinkUpdated",
+      changed: true,
+    });
+    expect(await setup.slack.resumeChannelDmSync(dmId)).toEqual({
+      ok: true,
+      value: { _tag: "SlackDmLinkUpdated", changed: true },
+    });
+
+    // Per-DM failure maps SlackAccountNeeded cleanly and never pollutes global Slack settings notice.
+    setup.answer(
+      `POST ${setup.path(`/slack/dms/${dmId}/resume`)}`,
+      { _tag: "SlackAccountNeeded", postedAsYou: false },
+      403,
+    );
+    const failedResume = await setup.slack.resumeChannelDmSync(dmId);
+    expect(failedResume).toEqual({
+      ok: false,
+      problem: "Connect your Slack account first.",
+    });
+    expect(setup.slack.getSnapshot().notice).toBeNull();
+
     const noScopes = slackSetup({
       connection: withAccount({ dmSync: dmSync({ hasScopes: false }) }),
     });

@@ -93,9 +93,10 @@ export const runDmPromotionPass = (
             yield* input.readBoundary({ workspaceId: input.workspaceId, linkId: link.linkId });
           }
         }
-        const copyIds = result.merged.flatMap(({ link }) =>
-          link.copyId === null ? [] : [link.copyId],
-        );
+        const copyIds = result.merged.flatMap(({ link }) => [
+          ...link.resumedCopyIds,
+          ...(link.copyId === null ? [] : [link.copyId]),
+        ]);
         if (copyIds.length > 0) {
           yield* input.enqueueHistory(copyIds);
         }

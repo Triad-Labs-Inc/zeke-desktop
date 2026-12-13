@@ -451,3 +451,25 @@ export const filterByName = <A extends { readonly name: string }>(
   const needle = query.trim().toLowerCase();
   return needle === "" ? items : items.filter(({ name }) => name.toLowerCase().includes(needle));
 };
+
+/**
+ * Quiet composer caption when a synced Slack DM keeps the viewer's replies in
+ * Zeke (either because the viewer stopped syncing this DM or because an
+ * all-Zeke DM is inbound-only regardless of whether the viewer can stop sync).
+ */
+export const dmSlackSyncCaption = (input: {
+  readonly synced: boolean;
+  readonly outbound: boolean;
+  readonly stopped: boolean;
+}): string | null => {
+  if (!input.synced) {
+    return null;
+  }
+  if (input.stopped) {
+    return "You stopped Slack sync for this DM. Replies stay in Zeke.";
+  }
+  if (!input.outbound) {
+    return "Replies stay in Zeke — Slack messages still arrive here.";
+  }
+  return null;
+};

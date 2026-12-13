@@ -7,7 +7,11 @@ import { conversationDocsOf, docsTabPlaceOf } from "../../src/lib/docsListModel.
 import { toTypedText } from "../../src/lib/mentionPicker.ts";
 import { copiedText, messageMenu, streamRows, targetNotice } from "../../src/lib/messageModel.ts";
 import { messageTargetOf } from "../../src/lib/searchModel.ts";
-import { channelAccessibilityName, historyTitle } from "../../src/lib/slackModel.ts";
+import {
+  channelAccessibilityName,
+  dmSlackSyncCaption,
+  historyTitle,
+} from "../../src/lib/slackModel.ts";
 import type { Message } from "../../src/lib/wire.ts";
 import { ChannelNotifySheet } from "../../src/screens/ChannelNotifySheet.tsx";
 import { ChatStream } from "../../src/screens/ChatStream.tsx";
@@ -16,11 +20,12 @@ import {
   ConversationDocsTab,
   ConversationTabs,
 } from "../../src/screens/ConversationDocsTab.tsx";
+import { DmSlackSyncPill } from "../../src/screens/DmSlackSyncPill.tsx";
 import { MessageActionSheet } from "../../src/screens/MessageActionSheet.tsx";
 import { useAttachments } from "../../src/screens/useAttachments.ts";
 import { useChatPlace } from "../../src/screens/useChatPlace.ts";
 import { usePushFocus } from "../../src/screens/usePushFocus.ts";
-import { useDocsList, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
+import { useDocsList, useSlackActions, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
 import { useChannelChat } from "../../src/state/useChat.ts";
 import type { ActionResult } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
@@ -67,6 +72,7 @@ function ChannelChat({
   const { chat, actions } = useChannelChat(channelId, targetMessageId);
   const place = useChatPlace(channelId, chat);
   const { workspace, actions: workspaceActions } = useWorkspace();
+  const slackActions = useSlackActions();
   const [choosingNotify, setChoosingNotify] = useState(false);
   const { attachments, sendWith } = useAttachments(channelId, null);
   const notify = workspace.notify.get(channelId) ?? "usual";
@@ -158,6 +164,16 @@ function ChannelChat({
   const canJoin =
     !isMember && !archived && place.channel !== undefined && place.channel.visibility === "public";
 
+  const dmSlack = place.conversation?.slack ?? null;
+  const dmCanStop = dmSlack?.canStop === true;
+  const dmSlackStopped = place.conversation?.slackStopped === true;
+  const dmOutbound = dmSlack?.outbound !== false;
+  const dmCaption = dmSlackSyncCaption({
+    synced: dmSlack !== null,
+    outbound: dmOutbound,
+    stopped: dmSlackStopped,
+  });
+
   // A linked channel's copy still running says so, calmly, under its name.
   const copying = place.channel?.slack?.history;
   const headerCaption =
@@ -187,7 +203,26 @@ function ChannelChat({
             <AppText variant="headline" numberOfLines={1} style={styles.shrink}>
               {row.kind === "channel" ? `#${row.title}` : row.title}
             </AppText>
-            {row.slack ? <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" /> : null}
+            {row.kind !== "channel" ? (
+              <DmSlackSyncPill
+                synced={row.slack}
+                outbound={dmOutbound}
+                canStop={dmCanStop}
+                stopped={dmSlackStopped}
+                onStop={() => slackActions.stopChannelDmSync(channelId)}
+                onResume={() => slackActions.resumeChannelDmSync(channelId)}
+                onDone={(done) => {
+                  if (done.ok) {
+                    setProblem(null);
+                    void workspaceActions.refresh();
+                  } else {
+                    setProblem(done.problem);
+                  }
+                }}
+              />
+            ) : row.slack ? (
+              <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" />
+            ) : null}
             {row.external ? (
               <QuietLabel label="EXT" accessibilityLabel="Shared with another company" />
             ) : null}
@@ -405,35 +440,44 @@ function ChannelChat({
               />
             </View>
           ) : canPost ? (
-            <MessageComposer
-              draft={chat.draft}
-              placeholder={
-                row === undefined
-                  ? "Message"
-                  : row.kind === "channel"
-                    ? `Message #${row.title}`
-                    : `Message ${row.title}`
-              }
-              candidates={place.candidates}
-              inChannel={isChannel}
-              channelName={place.channel?.name ?? ""}
-              peopleInChannel={place.peopleInChannel}
-              editing={editing}
-              attachments={attachments}
-              onChangeDraft={(text) => {
-                void actions.saveDraft(text);
-              }}
-              onSend={(text) => sendWith((files) => actions.send(text, files))}
-              onSaveEdit={async (messageId, text) => {
-                const result = await actions.editMessage(messageId, text);
-                if (result.ok) {
-                  setEditing(null);
+            <>
+              {dmCaption === null ? null : (
+                <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.xs }}>
+                  <AppText variant="caption" color="secondary">
+                    {dmCaption}
+                  </AppText>
+                </View>
+              )}
+              <MessageComposer
+                draft={chat.draft}
+                placeholder={
+                  row === undefined
+                    ? "Message"
+                    : row.kind === "channel"
+                      ? `Message #${row.title}`
+                      : `Message ${row.title}`
                 }
-                return result;
-              }}
-              onCancelEdit={() => setEditing(null)}
-              onSearchSlack={searchSlack}
-            />
+                candidates={place.candidates}
+                inChannel={isChannel}
+                channelName={place.channel?.name ?? ""}
+                peopleInChannel={place.peopleInChannel}
+                editing={editing}
+                attachments={attachments}
+                onChangeDraft={(text) => {
+                  void actions.saveDraft(text);
+                }}
+                onSend={(text) => sendWith((files) => actions.send(text, files))}
+                onSaveEdit={async (messageId, text) => {
+                  const result = await actions.editMessage(messageId, text);
+                  if (result.ok) {
+                    setEditing(null);
+                  }
+                  return result;
+                }}
+                onCancelEdit={() => setEditing(null)}
+                onSearchSlack={searchSlack}
+              />
+            </>
           ) : null}
         </KeyboardAvoidingView>
       )}

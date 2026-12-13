@@ -60,6 +60,8 @@ export const ConversationView = Schema.Struct({
   slackPeople: Schema.optionalKey(Schema.Array(ConversationSlackPerson)),
   /** Slack DM sync metadata, or `null` / absent for a plain Zeke conversation. */
   slack: Schema.optionalKey(Schema.NullOr(ConversationSlack)),
+  /** Whether the signed-in member personally stopped Slack sync for this DM and can resume it. */
+  slackStopped: Schema.optionalKey(Schema.Literal(true)),
   /** Whether it is the person's notes, their conversation with only themselves. */
   isNotes: Schema.Boolean,
   /** When its newest entry was saved, or `null` while it has none. */

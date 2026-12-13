@@ -165,6 +165,10 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.startSlackDmSync, { accountId, workspaceId }),
   stopSlackDmSync: (accountId, workspaceId, removeCopies) =>
     ipcRenderer.invoke(IpcChannel.stopSlackDmSync, { accountId, workspaceId, removeCopies }),
+  stopChannelSlackDmSync: (accountId, workspaceId, channelId) =>
+    ipcRenderer.invoke(IpcChannel.stopChannelSlackDmSync, { accountId, workspaceId, channelId }),
+  resumeChannelSlackDmSync: (accountId, workspaceId, channelId) =>
+    ipcRenderer.invoke(IpcChannel.resumeChannelSlackDmSync, { accountId, workspaceId, channelId }),
   setSlackSharedChannels: (accountId, workspaceId, enabled) =>
     ipcRenderer.invoke(IpcChannel.setSlackSharedChannels, { accountId, workspaceId, enabled }),
   refreshSlackPeople: (accountId, workspaceId) =>

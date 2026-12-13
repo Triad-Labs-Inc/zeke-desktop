@@ -601,6 +601,34 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
                 : Effect.void,
             ),
           ),
+      stopChannelDmSync: dmSync.stopChannel,
+      resumeChannelDmSync: (access) =>
+        dmSync.resumeChannel(access).pipe(
+          Effect.tap((resumed) => {
+            if (!resumed.changed) {
+              return Effect.void;
+            }
+            const copyIds = [
+              ...resumed.resumedCopyIds,
+              ...(resumed.copyId === null ? [] : [resumed.copyId]),
+            ];
+            return resumed.needsBoundary || copyIds.length > 0
+              ? inBackground(
+                  Effect.gen(function* () {
+                    if (resumed.needsBoundary) {
+                      yield* readDmBoundary({
+                        workspaceId: access.workspaceId,
+                        linkId: resumed.linkId,
+                      });
+                    }
+                    if (copyIds.length > 0) {
+                      yield* options.work.enqueueHistory(copyIds);
+                    }
+                  }),
+                )
+              : Effect.void;
+          }),
+        ),
       takeDmRemovalStep: dmRemoval.step,
       discoverUnseenDm: dmDiscovery.discoverUnseenDm,
       takeDmPromotionStep: dmPromotion.takePromotionStep,

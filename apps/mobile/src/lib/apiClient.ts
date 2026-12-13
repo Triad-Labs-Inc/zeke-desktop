@@ -142,6 +142,7 @@ import {
   readSlackConnectFinished,
   readSlackConnection,
   readSlackConnectStarted,
+  readSlackDmLinkUpdated,
   readSlackLinkChoices,
   readSlackPeoplePage,
   readSlackSyncRetried,
@@ -162,6 +163,7 @@ import {
   type SlackConnectFinished,
   type SlackConnection,
   type SlackConnectStarted,
+  type SlackDmLinkUpdated,
   type SlackLinkChoices,
   type SlackPeoplePerson,
   type SlackSyncRetried,
@@ -354,6 +356,12 @@ export const apiPaths = {
   slackDmsStart: (workspaceId: string) => `${workspacePath(workspaceId)}/slack/dms/start`,
   /** `workspaceSlackDmsStopPath` in `Slack.ts`. */
   slackDmsStop: (workspaceId: string) => `${workspacePath(workspaceId)}/slack/dms/stop`,
+  /** `workspaceSlackDmStopPath` in `Slack.ts`. */
+  slackDmStop: (workspaceId: string, channelId: string) =>
+    `${workspacePath(workspaceId)}/slack/dms/${encodeURIComponent(channelId)}/stop`,
+  /** `workspaceSlackDmResumePath` in `Slack.ts`. */
+  slackDmResume: (workspaceId: string, channelId: string) =>
+    `${workspacePath(workspaceId)}/slack/dms/${encodeURIComponent(channelId)}/resume`,
   /** `slackConnectFinishPath` in `Slack.ts`. */
   slackConnectFinish: "/api/slack/connect/finish",
   /** `publicChannelsPath` in `Channels.ts`. */
@@ -917,6 +925,7 @@ const slackRefusals: ReadonlyArray<RefusalTag> = [
   ...workspaceItemRefusals,
   "SlackNotSetUp",
   "SlackNotConnected",
+  "SlackAccountNeeded",
   "SlackTooManyAttempts",
   "SlackDmSyncDisabled",
   "SlackDmScopesMissing",
@@ -2516,6 +2525,38 @@ export const createApiClient = (options: ApiClientOptions) => {
         },
         slackRefusals,
         readSlackConnection,
+      ),
+
+    /** Stops Slack sync on a single DM conversation for the signed-in person. */
+    stopChannelSlackDmSync: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+    ): Promise<ApiResult<SlackDmLinkUpdated>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.slackDmStop(workspaceId, channelId),
+          token,
+        },
+        slackRefusals,
+        readSlackDmLinkUpdated,
+      ),
+
+    /** Resumes Slack sync on a single DM conversation for the signed-in person. */
+    resumeChannelSlackDmSync: (
+      token: string,
+      workspaceId: string,
+      channelId: string,
+    ): Promise<ApiResult<SlackDmLinkUpdated>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.slackDmResume(workspaceId, channelId),
+          token,
+        },
+        slackRefusals,
+        readSlackDmLinkUpdated,
       ),
 
     /** The regular check that keeps a live connection (`liveCheckPath`). */

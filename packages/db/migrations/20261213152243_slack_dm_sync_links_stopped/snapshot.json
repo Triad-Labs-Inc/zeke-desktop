@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "9e4f2227-f96d-4a01-9950-7b8109142796",
+  "prevIds": [
+    "01b542dc-a9ea-48e2-966d-876ebcfe5d12"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "slack_dm_sync_links"
+      ],
+      "writes": [
+        "s|ck|public.slack_dm_sync_links.slack_dm_sync_links_state_check"
+      ],
+      "reads": [
+        "n|tbl|public.slack_dm_sync_links",
+        "n|sch|public",
+        "n|col|public.slack_dm_sync_links.state",
+        "e|col|public.slack_dm_sync_links.state"
+      ],
+      "sqlHash": "bac4f679e1a228d8"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"slack_dm_sync_links\",\"slack_dm_sync_links_state_check\"]",
+      "set": {
+        "value": "\"state\" in ('active', 'stopped', 'removing')"
+      }
+    }
+  ]
+}

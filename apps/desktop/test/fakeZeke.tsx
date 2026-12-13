@@ -273,6 +273,8 @@ type SlackCall =
   | "setSlackDmPolicy"
   | "startSlackDmSync"
   | "stopSlackDmSync"
+  | "stopChannelSlackDmSync"
+  | "resumeChannelSlackDmSync"
   | "setSlackSharedChannels"
   | "slackLinkChoices";
 
@@ -580,6 +582,8 @@ export function stubZeke(
       /** What became of each message sent (`sendMessage`); `queued` by default. */
       sendOutcome?: MessageSendOutcome;
       join?: JoinViewEncoded;
+      stopChannelSlackDmSync?: ZekeApi["stopChannelSlackDmSync"];
+      resumeChannelSlackDmSync?: ZekeApi["resumeChannelSlackDmSync"];
       /** Answers the first ask for the join view; defaults to the current view. */
       getJoin?: ZekeApi["getJoin"];
       /** The join view each call answers with; defaults to the current one. */
@@ -1036,6 +1040,26 @@ export function stubZeke(
       respondSlack("startSlackDmSync", accountId, workspaceId),
     stopSlackDmSync: (accountId, workspaceId, removeCopies) =>
       respondSlack("stopSlackDmSync", accountId, workspaceId, removeCopies),
+    stopChannelSlackDmSync: (accountId, workspaceId, channelId) => {
+      slackCalls.push({
+        name: "stopChannelSlackDmSync",
+        arguments: [accountId, workspaceId, channelId],
+      });
+      return (
+        options.stopChannelSlackDmSync?.(accountId, workspaceId, channelId) ??
+        Promise.resolve({ ok: true })
+      );
+    },
+    resumeChannelSlackDmSync: (accountId, workspaceId, channelId) => {
+      slackCalls.push({
+        name: "resumeChannelSlackDmSync",
+        arguments: [accountId, workspaceId, channelId],
+      });
+      return (
+        options.resumeChannelSlackDmSync?.(accountId, workspaceId, channelId) ??
+        Promise.resolve({ ok: true })
+      );
+    },
     setSlackSharedChannels: (accountId, workspaceId, enabled) =>
       respondSlack("setSlackSharedChannels", accountId, workspaceId, enabled),
     slackLinkChoices: (accountId, workspaceId, slackChannelId) => {

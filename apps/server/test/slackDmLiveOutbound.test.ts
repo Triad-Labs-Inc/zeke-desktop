@@ -30,6 +30,7 @@ import {
   workspaceSlackAccountDisconnectPath,
   workspaceSlackAccountReadsPath,
   workspaceSlackConnectPath,
+  workspaceSlackDmsStartPath,
   workspaceSlackDmsStopPath,
 } from "@zeke/shared";
 import { messageSlackFileDownloadPath } from "@zeke/shared/slackFiles";
@@ -560,13 +561,20 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
   );
 
   it.live(
-    "sends DM writes strictly with active DM-syncing own tokens, keeps channel-only & disconnected writes 'Only in Zeke' over HTTP, allows post-disconnect local edits/deletes, and posts after a teammate leaves",
+    "enforces both-or-neither outbound on all-Zeke DMs, mirrors mixed Slack-only DMs with active own tokens, keeps channel-only & disconnected writes 'Only in Zeke' over HTTP, allows post-disconnect local edits/deletes, and posts after a teammate leaves",
     () =>
       withSlackTeam(
         (team) =>
           Effect.gen(function* () {
             const teamId = team.slack.teams.test.id;
             seedBasePeople(team);
+            team.slack.addUser({
+              id: "U30EXT01",
+              teamId,
+              displayName: "Sam External",
+              realName: "Sam External",
+              email: "sam@example.test",
+            });
             team.slack.addChannel({
               id: "D30LINGRA",
               teamId,
@@ -581,6 +589,19 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
               name: "dm-linus-ada",
               kind: "im",
               members: [team.slack.people.linus.id, team.slack.people.ada.id],
+              latestTs: "1700000100.000100",
+            });
+            team.slack.addChannel({
+              id: "G30MIXED1",
+              teamId,
+              name: "mpdm-linus--grace--ada--sam",
+              kind: "mpim",
+              members: [
+                team.slack.people.linus.id,
+                team.slack.people.grace.id,
+                team.slack.people.ada.id,
+                "U30EXT01",
+              ],
               latestTs: "1700000100.000100",
             });
 
@@ -601,7 +622,7 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
               userId: team.ada.user.id,
             }).pipe(Effect.provideService(Database, team.database));
 
-            // Pre-existing Zeke DMs merge with Slack DMs when Linus turns DM sync on.
+            // Pre-existing all-Zeke DMs merge with Slack DMs when Linus turns DM sync on.
             const linusGrace = yield* startConversation(linusMember, [team.grace.user.id]).pipe(
               Effect.provideService(Database, team.database),
             );
@@ -611,20 +632,53 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
 
             yield* connectWithDms(team, team.linus, team.slack.people.linus);
 
+            const linusConvos = yield* listConversationsOf(linusMember).pipe(
+              Effect.provideService(Database, team.database),
+            );
+            const mixedDm = linusConvos.find((c) =>
+              c.slackPeople.some((p) => p.name === "Sam External"),
+            );
+            assert.isDefined(mixedDm);
+
             const linusGraceAccess = yield* findChannelAccess(
               linusMember,
               linusGrace.conversation.id,
             ).pipe(Effect.provideService(Database, team.database));
-            const graceAccess = yield* findChannelAccess(
+            const graceLinusAccess = yield* findChannelAccess(
               graceMember,
               linusGrace.conversation.id,
             ).pipe(Effect.provideService(Database, team.database));
-            const adaAccess = yield* findChannelAccess(adaMember, linusAda.conversation.id).pipe(
+            const linusMixedAccess = yield* findChannelAccess(linusMember, mixedDm.id).pipe(
               Effect.provideService(Database, team.database),
             );
 
-            // 1. Linus (active DM sync + DM scopes) posts, edits, reacts, and deletes strictly as himself.
-            const sentByLinus = yield* sendMessage(linusGraceAccess, {
+            // 0. All-Zeke DM with one-sided sync (Linus ON, Grace OFF): both stay quietly in Zeke
+            //    without one-sided Slack mirroring or repetitive "Only in Zeke" labels.
+            const oneSidedLinus = yield* sendMessage(linusGraceAccess, {
+              clientMessageId: crypto.randomUUID(),
+              text: "Quietly in Zeke until Grace enables DM sync",
+              reply: null,
+              slackBot: true,
+            }).pipe(Effect.provideService(Database, team.database));
+            assert.isFalse(oneSidedLinus.message.onlyInZeke);
+            assert.isUndefined(oneSidedLinus.slackJobId);
+
+            const oneSidedGrace = yield* sendMessage(graceLinusAccess, {
+              clientMessageId: crypto.randomUUID(),
+              text: "Grace reply also quietly in Zeke",
+              reply: null,
+              slackBot: true,
+            }).pipe(Effect.provideService(Database, team.database));
+            assert.isFalse(oneSidedGrace.message.onlyInZeke);
+            assert.isUndefined(oneSidedGrace.slackJobId);
+            assert.strictEqual(
+              team.slack.written.filter((w) => w.form["channel"] === "D30LINGRA").length,
+              0,
+            );
+
+            // 1. Mixed DM with a Slack-only participant (Sam): Linus (active DM sync + DM scopes)
+            //    posts, edits, reacts, and deletes strictly as himself.
+            const sentByLinus = yield* sendMessage(linusMixedAccess, {
               clientMessageId: crypto.randomUUID(),
               text: "Hello from Zeke DM",
               reply: null,
@@ -635,7 +689,32 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
             yield* team.slackService.sendToSlack([sentByLinus.slackJobId]);
             yield* team.takeOutbound();
 
-            const edited = yield* editMessage(linusGraceAccess, {
+            // Reveal `mixedDm` to Grace and Ada by opting them in, then turn Grace disconnected
+            // and Ada off DM sync (keeping messages) while Linus keeps `mixedDm` actively synced.
+            yield* connectWithDms(team, team.grace, {
+              id: team.slack.people.grace.id,
+              teamId,
+            });
+            yield* connectWithDms(team, team.ada, team.slack.people.ada);
+            const graceDisconnected = yield* team.fetchSlack(
+              workspaceSlackAccountDisconnectPath(team.workspaceId),
+              jsonRequest("POST", team.grace.token, {}),
+            );
+            assert.strictEqual(graceDisconnected.status, 200);
+            const adaStopped = yield* team.fetchSlack(
+              workspaceSlackDmsStopPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, { removeCopies: false }),
+            );
+            assert.strictEqual(adaStopped.status, 200);
+
+            const graceMixedAccess = yield* findChannelAccess(graceMember, mixedDm.id).pipe(
+              Effect.provideService(Database, team.database),
+            );
+            const adaMixedAccess = yield* findChannelAccess(adaMember, mixedDm.id).pipe(
+              Effect.provideService(Database, team.database),
+            );
+
+            const edited = yield* editMessage(linusMixedAccess, {
               messageId: sentByLinus.message.id,
               text: "Hello edited from Zeke DM",
               slackBot: true,
@@ -644,7 +723,7 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
             yield* team.slackService.sendToSlack([edited.slackJobId]);
             yield* team.takeOutbound();
 
-            const reacted = yield* setReaction(linusGraceAccess, {
+            const reacted = yield* setReaction(linusMixedAccess, {
               messageId: sentByLinus.message.id,
               emoji: "👍",
               on: true,
@@ -654,7 +733,7 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
             yield* team.slackService.sendToSlack([reacted.slackJobId]);
             yield* team.takeOutbound();
 
-            const toDelete = yield* sendMessage(linusGraceAccess, {
+            const toDelete = yield* sendMessage(linusMixedAccess, {
               clientMessageId: crypto.randomUUID(),
               text: "Delete me in DM",
               reply: null,
@@ -663,7 +742,7 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
             assert.isDefined(toDelete.slackJobId);
             yield* team.slackService.sendToSlack([toDelete.slackJobId]);
             yield* team.takeOutbound();
-            const deleted = yield* deleteMessage(linusGraceAccess, {
+            const deleted = yield* deleteMessage(linusMixedAccess, {
               messageId: toDelete.message.id,
               slackBot: true,
             }).pipe(Effect.provideService(Database, team.database));
@@ -674,7 +753,7 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
             yield* team.slackService.sendToSlack([deleted.slackJobId]);
             yield* team.takeOutbound();
 
-            const dmWrites = team.slack.written.filter((w) => w.form["channel"] === "D30LINGRA");
+            const dmWrites = team.slack.written.filter((w) => w.form["channel"] === "G30MIXED1");
             assert.deepStrictEqual(
               dmWrites.map((w) => w.method),
               [
@@ -688,9 +767,9 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
             assert.isTrue(dmWrites.every((w) => w.userId === team.slack.people.linus.id));
 
             // 2. Ada has a channel-only Slack grant (no DM scopes, no DM sync): her write in
-            //    the synced DM stays quietly "Only in Zeke" and never posts to Slack.
+            //    the mixed synced DM stays "Only in Zeke" and never posts to Slack.
             const writesBeforeAda = team.slack.written.length;
-            const sentByAda = yield* sendMessage(adaAccess, {
+            const sentByAda = yield* sendMessage(adaMixedAccess, {
               clientMessageId: crypto.randomUUID(),
               text: "Ada private note in Zeke only",
               reply: null,
@@ -700,11 +779,11 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
             assert.isUndefined(sentByAda.slackJobId);
             assert.strictEqual(team.slack.written.length, writesBeforeAda);
 
-            // 3. Grace (disconnected) sends via HTTP -> both POST response and GET history
-            //    expose `onlyInZeke: true` on the wire, with no Slack outbound calls.
+            // 3. Grace (disconnected) sends via HTTP in the mixed DM -> both POST response and
+            //    GET history expose `onlyInZeke: true` on the wire, with no Slack outbound calls.
             const graceHttpSent = yield* expectJson(
               yield* team.fetchSlack(
-                channelMessagesPath(team.workspaceId, linusGrace.conversation.id),
+                channelMessagesPath(team.workspaceId, mixedDm.id),
                 jsonRequest("POST", team.grace.token, {
                   clientMessageId: crypto.randomUUID(),
                   text: "Grace reply in Zeke only",
@@ -716,10 +795,10 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
             assert.strictEqual(graceHttpSent.message.onlyInZeke, true);
 
             const graceHttpPage = yield* expectJson(
-              yield* team.fetchSlack(
-                channelMessagesPath(team.workspaceId, linusGrace.conversation.id),
-                { method: "GET", headers: bearer(team.grace.token) },
-              ),
+              yield* team.fetchSlack(channelMessagesPath(team.workspaceId, mixedDm.id), {
+                method: "GET",
+                headers: bearer(team.grace.token),
+              }),
               200,
               MessagePage,
             );
@@ -732,7 +811,7 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
             assert.strictEqual(wireGraceMsg?.onlyInZeke, true);
             assert.isUndefined(wireLinusMsg?.onlyInZeke);
 
-            const graceReacted = yield* setReaction(graceAccess, {
+            const graceReacted = yield* setReaction(graceMixedAccess, {
               messageId: sentByLinus.message.id,
               emoji: "👀",
               on: true,
@@ -741,7 +820,8 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
             assert.isUndefined(graceReacted.slackJobId);
             assert.strictEqual(team.slack.written.length, writesBeforeAda);
 
-            // 4. Even if Grace leaves the Zeke workspace, Linus can still post in the synced 1:1 DM.
+            // 4. Once Grace leaves the Zeke workspace, Linus is the only active Zeke member in
+            //    D30LINGRA, so outbound automatically resumes to reach Grace in Slack.
             yield* removeWorkspaceMember(adaMember, team.grace.user.id).pipe(
               Effect.provideService(Database, team.database),
             );
@@ -760,7 +840,11 @@ describe("Slack DM live inbound, unseen discovery, outbound & read marks", () =>
             // 5. With Ada also opted in (so D30LINADA stays actively synced), Linus sends a
             //    message to Slack, then disconnects Slack: he can still edit and delete his
             //    previously synced Zeke-authored message locally without SlackAccountNeeded.
-            yield* connectWithDms(team, team.ada, team.slack.people.ada);
+            const adaRestarted = yield* team.fetchSlack(
+              workspaceSlackDmsStartPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {}),
+            );
+            assert.strictEqual(adaRestarted.status, 200);
             const linusAdaAccess = yield* findChannelAccess(
               linusMember,
               linusAda.conversation.id,

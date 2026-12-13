@@ -1,3 +1,4 @@
+import { grantsDmSync } from "@zeke/shared/slackDms";
 import { and, asc, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
@@ -7,6 +8,7 @@ import {
   drizzleOf,
   inTransaction,
   isUniqueViolation,
+  type Transaction,
   toDatabaseError,
 } from "../Database.ts";
 import { lockChannelRows } from "../channelRowLock.ts";
@@ -15,11 +17,17 @@ import {
   channels,
   conversationPeople,
   conversationSlackPeople,
+  isSlackDmChannel,
+  slackAccounts,
+  slackChannels,
+  slackDmSyncLinks,
   slackDmSyncs,
+  slackLinks,
   slackPeople,
   slackWorkspaces,
   workspaceMembers,
 } from "../schema.ts";
+import { stoppedDmSyncUserIdsInTx } from "./slackDmLinks.ts";
 import { type MergedSlackDm, mergeSlackDmInTx } from "./slackDmMerge.ts";
 import { lockSlackOf } from "./slackLock.ts";
 import { activeMember, conversationPeopleKey, lockMemberRows, uuidShape } from "../workspaces.ts";
@@ -79,6 +87,102 @@ type PromotionOutcome =
   | { readonly kind: "retry"; readonly collidingChannelId: string };
 
 const skipped: PromotionOutcome = { kind: "skipped" };
+
+/**
+ * Registers `slack_dm_sync_links` (`active`) for newly promoted, revealed active DM
+ * syncers who hold connected DM scopes and have not stopped this Slack DM, so outbound
+ * parity (`dmOutboundAllowedSql`), `canStop`, and read marks take effect immediately.
+ */
+const activateRevealedSyncLinksInTx = (
+  tx: Transaction,
+  input: {
+    readonly workspaceId: string;
+    readonly channelId: string;
+    readonly revealed: ReadonlyArray<string>;
+  },
+): Effect.Effect<void, DatabaseError> =>
+  Effect.gen(function* () {
+    const { workspaceId, channelId, revealed } = input;
+    const [workspace] = yield* tx
+      .select({
+        status: slackWorkspaces.status,
+        slackTeamId: slackWorkspaces.slackTeamId,
+        allowDmSync: slackWorkspaces.allowDmSync,
+      })
+      .from(slackWorkspaces)
+      .where(eq(slackWorkspaces.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+    if (workspace?.status !== "connected" || !workspace.allowDmSync) {
+      return;
+    }
+
+    const [activeLink] = yield* tx
+      .select({
+        id: slackLinks.id,
+        slackChannelId: slackLinks.slackChannelId,
+      })
+      .from(slackLinks)
+      .innerJoin(
+        slackChannels,
+        and(
+          eq(slackChannels.workspaceId, slackLinks.workspaceId),
+          eq(slackChannels.slackChannelId, slackLinks.slackChannelId),
+          isSlackDmChannel,
+        ),
+      )
+      .where(
+        and(
+          eq(slackLinks.workspaceId, workspaceId),
+          eq(slackLinks.channelId, channelId),
+          eq(slackLinks.status, "active"),
+        ),
+      )
+      .for("update", { of: slackLinks })
+      .pipe(Effect.mapError(toDatabaseError));
+    if (activeLink === undefined) {
+      return;
+    }
+
+    const scopedAccounts = yield* tx
+      .select({ userId: slackAccounts.userId, scopes: slackAccounts.scopes })
+      .from(slackAccounts)
+      .where(
+        and(
+          eq(slackAccounts.workspaceId, workspaceId),
+          eq(slackAccounts.slackTeamId, workspace.slackTeamId),
+          eq(slackAccounts.status, "connected"),
+          isNotNull(slackAccounts.tokenCiphertext),
+          inArray(slackAccounts.userId, [...revealed]),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const stoppedSet = yield* stoppedDmSyncUserIdsInTx(
+      tx,
+      workspaceId,
+      activeLink.slackChannelId,
+      revealed,
+    );
+    const linkUserIds = scopedAccounts
+      .filter((row) => grantsDmSync(row.scopes) && !stoppedSet.has(row.userId))
+      .map((row) => row.userId);
+    if (linkUserIds.length === 0) {
+      return;
+    }
+
+    yield* tx
+      .insert(slackDmSyncLinks)
+      .values(
+        linkUserIds.map((userId) => ({
+          workspaceId,
+          userId,
+          linkId: activeLink.id,
+          slackChannelId: activeLink.slackChannelId,
+          state: "active" as const,
+        })),
+      )
+      .onConflictDoNothing()
+      .pipe(Effect.mapError(toDatabaseError));
+  });
 
 /**
  * One conversation's promotion, in its own transaction.
@@ -278,6 +382,8 @@ const promoteOneInTx = (
           )
           .onConflictDoNothing()
           .pipe(Effect.mapError(toDatabaseError));
+
+        yield* activateRevealedSyncLinksInTx(tx, { workspaceId, channelId, revealed });
       }
 
       yield* tx

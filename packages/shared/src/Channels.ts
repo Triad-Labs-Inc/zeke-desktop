@@ -311,6 +311,10 @@ export const ConversationSlack = Schema.Struct({
   broughtInByName: Schema.NullOr(Schema.String),
   linkedAt: Schema.DateTimeUtcFromString,
   history: Schema.optionalKey(Schema.NullOr(SlackHistory)),
+  /** Whether Zeke replies mirror out to Slack (false for all-Zeke DMs with a non-syncing member). */
+  outbound: Schema.optionalKey(Schema.Boolean),
+  /** Whether the signed-in member actively syncs this DM and can stop syncing it. */
+  canStop: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export type ConversationSlack = typeof ConversationSlack.Type;
@@ -350,6 +354,8 @@ export const Conversation = Schema.TaggedStruct("Conversation", {
   slackPeople: Schema.optionalKey(Schema.Array(ConversationSlackPerson)),
   /** Active Slack DM sync metadata, or `null` for a plain Zeke conversation. */
   slack: Schema.optionalKey(Schema.NullOr(ConversationSlack)),
+  /** Whether the signed-in member personally stopped Slack sync for this DM and can resume it. */
+  slackStopped: Schema.optionalKey(Schema.Literal(true)),
   /** When its newest entry was saved, or `null` while it has none. */
   lastEntryAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   /**

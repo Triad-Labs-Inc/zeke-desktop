@@ -323,10 +323,15 @@ export const readSlackReadMarkFacts = (
               on dm_sync.workspace_id = link.workspace_id
                 and dm_sync.user_id = ${key.userId}
                 and dm_sync.state = 'active'
+            left join slack_dm_sync_links as dm_sync_link
+              on dm_sync_link.workspace_id = link.workspace_id
+                and dm_sync_link.user_id = ${key.userId}
+                and dm_sync_link.link_id = link.id
+                and dm_sync_link.state = 'active'
             where link.channel_id = ${key.channelId}::uuid
               and link.workspace_id = ${key.workspaceId}::uuid
               and link.status = 'active'
-              and (slack_channel.kind = 'channel' or (connected.allow_dm_sync and dm_sync.user_id is not null))
+              and (slack_channel.kind = 'channel' or (connected.allow_dm_sync and dm_sync.user_id is not null and dm_sync_link.link_id is not null))
               and not (slack_channel.is_private and channel.visibility = 'public')
           ),
           read_rows as (

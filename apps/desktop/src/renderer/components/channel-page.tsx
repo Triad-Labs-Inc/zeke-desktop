@@ -56,7 +56,11 @@ import {
   SlackConnectBar,
   slackLockedReason,
 } from "./slack-connect-bar.tsx";
-import { SlackDmComposerHint, SlackDmSyncedMark } from "./slack-dm-history.tsx";
+import {
+  SlackDmComposerHint,
+  SlackDmHeaderMark,
+  type SlackDmHeaderMode,
+} from "./slack-dm-history.tsx";
 import { SharedChannelMark, SlackSharedInviteBanner } from "./slack-shared-channels.tsx";
 import { SlackNotDeletedList } from "./slack-not-sent.tsx";
 import { SendingPausedNotice } from "./sending-paused.tsx";
@@ -301,13 +305,63 @@ export function ChannelPage({
     postsThroughSlackBot(isSyncedWithSlack(channel), slackView, botPosts);
   const syncedDm =
     conversation !== undefined && isSyncedSlackDm(conversation) ? conversation : undefined;
+  const stopDmSync =
+    syncedDm !== undefined && syncedDm.conversation.slack.canStop === true
+      ? async () => {
+          const result = await window.zeke.stopChannelSlackDmSync(
+            entry.accountId,
+            entry.workspace.id,
+            syncedDm.id,
+          );
+          if (result.ok) {
+            void channels.act(() => window.zeke.refreshChannels());
+          }
+          return result;
+        }
+      : undefined;
+  const resumeDmSync =
+    conversation !== undefined && conversation.conversation.slackStopped === true
+      ? async () => {
+          const result = await window.zeke.resumeChannelSlackDmSync(
+            entry.accountId,
+            entry.workspace.id,
+            conversation.id,
+          );
+          if (result.ok) {
+            void channels.act(() => window.zeke.refreshChannels());
+          }
+          return result;
+        }
+      : undefined;
+  const dmHeaderMark = ((): {
+    readonly mode: SlackDmHeaderMode;
+    readonly external: boolean;
+    readonly onAction: typeof stopDmSync;
+  } | null => {
+    if (syncedDm !== undefined) {
+      const external = syncedDm.conversation.slack.external;
+      if (syncedDm.conversation.slackStopped === true && resumeDmSync !== undefined) {
+        return { mode: "stopped-shared", external, onAction: resumeDmSync };
+      }
+      const mode: SlackDmHeaderMode =
+        syncedDm.conversation.slack.outbound === false ? "inbound-only" : "synced";
+      return { mode, external, onAction: stopDmSync };
+    }
+    if (resumeDmSync !== undefined && conversation !== undefined) {
+      return { mode: "stopped", external: false, onAction: resumeDmSync };
+    }
+    return null;
+  })();
   const composerHint =
     canPost && syncedDm !== undefined ? (
       <SlackDmComposerHint
+        key={channelKey(entry, syncedDm)}
         conversation={syncedDm}
         viewerId={entry.accountId}
         slackView={slackView}
         onOpenSlackSettings={onOpenSlackSettings}
+        onStopSync={stopDmSync}
+        onResumeSync={resumeDmSync}
       />
     ) : throughSlackBot && slackView !== undefined ? (
       <SlackBotHint slack={slack} view={slackView} />
@@ -573,8 +627,13 @@ export function ChannelPage({
               sharedInvite={channel.slack.sharedInvite}
             />
           ) : null}
-          {syncedDm !== undefined ? (
-            <SlackDmSyncedMark external={syncedDm.conversation.slack.external} />
+          {dmHeaderMark !== null && conversation !== undefined ? (
+            <SlackDmHeaderMark
+              key={channelKey(entry, conversation)}
+              mode={dmHeaderMark.mode}
+              external={dmHeaderMark.external}
+              onAction={dmHeaderMark.onAction}
+            />
           ) : null}
           {conversation === undefined ? (
             <SlackHistoryPill history={channel?.slack?.history} />

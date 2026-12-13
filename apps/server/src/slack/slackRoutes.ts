@@ -26,6 +26,7 @@ import {
   SlackConnectFinished,
   slackConnectFinishPath,
   SlackConnectStarted,
+  SlackDmLinkUpdated,
   slackEventsPath,
   slackOAuthCallbackPath,
   SlackPeoplePage,
@@ -58,7 +59,7 @@ import {
 } from "../jsonRoutes.ts";
 import { Push } from "../Push.ts";
 import { Rooms } from "../Rooms.ts";
-import { signedInMember } from "../signedInRequests.ts";
+import { signedInAccess, signedInMember } from "../signedInRequests.ts";
 import { type SlackChange, type SlackChannelCreated, Slack } from "../Slack.ts";
 import {
   tellChannelRead,
@@ -128,6 +129,7 @@ import { slackEventsMaxBodySize } from "./slackSignature.ts";
  */
 
 const encodeConnection = HttpServerResponse.schemaJson(SlackConnection);
+const encodeDmLinkUpdated = HttpServerResponse.schemaJson(SlackDmLinkUpdated);
 const encodeStarted = HttpServerResponse.schemaJson(SlackConnectStarted);
 const encodeFinished = HttpServerResponse.schemaJson(SlackConnectFinished);
 const encodePeoplePage = HttpServerResponse.schemaJson(SlackPeoplePage);
@@ -668,6 +670,32 @@ const stopDmSync = (rawWorkspaceId: string) =>
     return yield* encodeConnection(yield* slack.connection(member), privateResponse);
   });
 
+/** `POST /api/workspaces/<id>/slack/dms/<channelId>/stop`: stop Slack DM sync on one DM for the signed-in member. */
+const stopChannelDmSync = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    yield* requireJsonContentType;
+    const slack = yield* Slack;
+    const { changed } = yield* slack.stopChannelDmSync(access);
+    if (changed) {
+      yield* tellSlackChanged(access.workspaceId, true);
+    }
+    return yield* encodeDmLinkUpdated({ _tag: "SlackDmLinkUpdated", changed }, privateResponse);
+  });
+
+/** `POST /api/workspaces/<id>/slack/dms/<channelId>/resume`: resume Slack DM sync on one DM for the signed-in member. */
+const resumeChannelDmSync = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
+    yield* requireJsonContentType;
+    const slack = yield* Slack;
+    const { changed } = yield* slack.resumeChannelDmSync(access);
+    if (changed) {
+      yield* tellSlackChanged(access.workspaceId, true);
+    }
+    return yield* encodeDmLinkUpdated({ _tag: "SlackDmLinkUpdated", changed }, privateResponse);
+  });
+
 /**
  * `PUT /api/workspaces/<id>/slack/shared-channels`: owners and admins turn
  * Slack Connect shared channels on or off for the workspace. 404 when
@@ -760,7 +788,15 @@ export const routeWorkspaceSlack = (
   }
   if (item === "dms") {
     if (third !== undefined) {
-      return undefined;
+      if (method !== "POST" || second === undefined) {
+        return undefined;
+      }
+      if (third === "stop") {
+        return answerFailures(stopChannelDmSync(rawWorkspaceId, decodeSegment(second)));
+      }
+      return third === "resume"
+        ? answerFailures(resumeChannelDmSync(rawWorkspaceId, decodeSegment(second)))
+        : undefined;
     }
     if (second === undefined) {
       return method === "PUT" ? answerFailures(setAllowDmSync(rawWorkspaceId)) : undefined;

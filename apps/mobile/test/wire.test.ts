@@ -368,6 +368,7 @@ import {
   readSlackConnectFinished,
   readSlackConnection,
   readSlackConnectStarted,
+  readSlackDmLinkUpdated,
   readSlackHistory,
   readSlackLinkChoices,
   readSlackSharedInvite,
@@ -721,6 +722,25 @@ describe("workspace shell wire contracts", () => {
       { ...groupConversation, slack: { kind: "channel", external: false } },
       {
         ...groupConversation,
+        slack: {
+          kind: "im",
+          external: false,
+          linkedAt: "2026-12-03T10:00:00.000Z",
+          outbound: "yes",
+        },
+      },
+      {
+        ...groupConversation,
+        slack: {
+          kind: "im",
+          external: false,
+          linkedAt: "2026-12-03T10:00:00.000Z",
+          canStop: false,
+        },
+      },
+      { ...groupConversation, slackStopped: false },
+      {
+        ...groupConversation,
         lastEntryPreview: { kind: "image", text: "", authorName: null, isSelf: false },
       },
       { ...groupConversation, isNotes: undefined },
@@ -739,6 +759,37 @@ describe("workspace shell wire contracts", () => {
     };
     expect(sharedDecodes(SharedChannelSequences, sequences)).toBe(false);
     expect(readChannelSequences(sequences)).toBeUndefined();
+
+    const perDmControl = {
+      ...groupConversation,
+      slack: {
+        kind: "im" as const,
+        external: false,
+        broughtInByUserId: null,
+        broughtInByName: null,
+        linkedAt: "2026-12-03T10:00:00.000Z",
+        outbound: false,
+        canStop: true as const,
+      },
+      slackStopped: true as const,
+    };
+    expect(sharedDecodes(SharedConversation, perDmControl)).toBe(true);
+    expect(readConversation(perDmControl)).toEqual({
+      ...groupConversation,
+      slack: {
+        kind: "im",
+        external: false,
+        linkedAt: "2026-12-03T10:00:00.000Z",
+        outbound: false,
+        canStop: true,
+      },
+      slackStopped: true,
+    });
+    expect(readSlackDmLinkUpdated({ _tag: "SlackDmLinkUpdated", changed: true })).toEqual({
+      _tag: "SlackDmLinkUpdated",
+      changed: true,
+    });
+    expect(readSlackDmLinkUpdated({ _tag: "SlackDmLinkUpdated", changed: "yes" })).toBeUndefined();
   });
 
   it("reads every live notice the room writes, as the shared reader does", () => {

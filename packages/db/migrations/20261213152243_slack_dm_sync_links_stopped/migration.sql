@@ -1,0 +1,1 @@
+ALTER TABLE "slack_dm_sync_links" DROP CONSTRAINT "slack_dm_sync_links_state_check", ADD CONSTRAINT "slack_dm_sync_links_state_check" CHECK ("state" in ('active', 'stopped', 'removing'));

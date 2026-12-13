@@ -42,6 +42,7 @@ import {
   type ThreadReplierDetails,
   writtenExcerptWith,
 } from "./messageRowParts.ts";
+import { dmOutboundAllowedSql } from "./slack/slackDmOutboundRule.ts";
 import {
   type DocSharedEvent,
   isSlackDmChannel,
@@ -986,6 +987,12 @@ const activeDmLinkedAt = (workspaceId: string, channelId: string) => sql`(
   where ${slackLinks.workspaceId} = ${workspaceId}::uuid
     and ${slackLinks.channelId} = ${channelId}::uuid
     and ${slackLinks.status} = 'active'
+    and ${dmOutboundAllowedSql({
+      workspaceId: sql`${slackLinks.workspaceId}`,
+      channelId: sql`${slackLinks.channelId}`,
+      linkId: sql`${slackLinks.id}`,
+      slackTeamId: sql`${slackWorkspaces.slackTeamId}`,
+    })}
   limit 1
 )`;
 

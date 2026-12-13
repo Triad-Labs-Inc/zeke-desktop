@@ -16,6 +16,7 @@ import {
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { Context, Effect, Layer, Ref, Result, Semaphore } from "effect";
+import type { SlackDmLinkActionResult } from "../../ipc.ts";
 import { Accounts, type SignedInSession, SystemBrowser } from "../accounts/Accounts.ts";
 import { describeFailure, findSession, isUnconfirmed } from "../accounts/accountSessions.ts";
 import { type SlackCallFailure, ServerApi, ServerUnreachable } from "../ServerApi.ts";
@@ -51,6 +52,7 @@ import {
 } from "./slackLists.ts";
 import { makeAutoSyncActions } from "./slackAutoSyncActions.ts";
 import { makeChannelsActions } from "./slackChannelsActions.ts";
+import { makeSlackDmControl } from "./slackDmControl.ts";
 import { noticeFor, sharedChannelsToggleNoticeFor, slackNotices } from "./slackNotices.ts";
 import { makePeopleActions } from "./slackPeopleActions.ts";
 import type { PeopleShow } from "./slackPeopleLists.ts";
@@ -780,6 +782,8 @@ const makeSlack = ({ build }: SlackSettings) =>
         },
       ).pipe(Effect.andThen(Effect.forkIn(autoSync.reloadAutoSync, scope)), Effect.asVoid);
 
+    const dmControl = makeSlackDmControl({ server, sessionFor });
+
     const setDmPolicy = (accountId: string, workspaceId: string, allowed: boolean) =>
       runWorkspaceAction(
         "switchingDmPolicy",
@@ -883,6 +887,8 @@ const makeSlack = ({ build }: SlackSettings) =>
       setDmPolicy,
       startDmSync,
       stopDmSync,
+      stopChannelDmSync: dmControl.stopChannelDmSync,
+      resumeChannelDmSync: dmControl.resumeChannelDmSync,
       setSharedChannels,
       followBot: (follower: Effect.Effect<void>) =>
         Effect.sync(() => {
@@ -997,6 +1003,18 @@ export class Slack extends Context.Service<
     startDmSync(accountId: string, workspaceId: string): Effect.Effect<void>;
     /** Stops personal Slack DM sync for the signed-in member, optionally removing copies. */
     stopDmSync(accountId: string, workspaceId: string, removeCopies: boolean): Effect.Effect<void>;
+    /** Stops Slack sync for a single DM conversation (keeping its history in Zeke). */
+    stopChannelDmSync(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+    ): Effect.Effect<SlackDmLinkActionResult>;
+    /** Resumes Slack sync for a single DM conversation previously stopped by this member. */
+    resumeChannelDmSync(
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+    ): Effect.Effect<SlackDmLinkActionResult>;
     /** Turns workspace "Shared channels (Slack Connect)" on or off (owners and admins). */
     setSharedChannels(
       accountId: string,

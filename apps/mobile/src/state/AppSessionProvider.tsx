@@ -189,3 +189,6 @@ export const useSlack = (
   const snapshot = useSyncExternalStore(slack.subscribe, slack.getSnapshot);
   return { slack: snapshot, actions: slack };
 };
+
+/** Zeke Sync actions without opening or subscribing to the Slack settings store. */
+export const useSlackActions = (): SlackController => useController().slack;

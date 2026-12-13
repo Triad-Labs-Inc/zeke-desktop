@@ -16,6 +16,7 @@ import {
   SlackConnection,
   type SlackConnectPurpose,
   SlackConnectStarted,
+  SlackDmLinkUpdated,
   SlackEmojiImport,
   SlackFileTryLater,
   SlackLinkBotAdded,
@@ -36,6 +37,8 @@ import {
   workspaceSlackChannelsPath,
   workspaceSlackConnectPath,
   workspaceSlackDisconnectPath,
+  workspaceSlackDmResumePath,
+  workspaceSlackDmStopPath,
   workspaceSlackDmsPath,
   workspaceSlackDmsStartPath,
   workspaceSlackDmsStopPath,
@@ -141,6 +144,7 @@ const encodeSetSlackSharedChannels = Schema.encodeEffect(SetSlackSharedChannelsR
 const encodeCreateSlackSharedChannel = Schema.encodeEffect(CreateSlackSharedChannelRequest);
 const decodeSlackSharedChannelCreated = Schema.decodeUnknownEffect(SlackSharedChannelCreated);
 const decodeSlackSyncRetried = Schema.decodeUnknownEffect(SlackSyncRetried);
+const decodeSlackDmLinkUpdated = Schema.decodeUnknownEffect(SlackDmLinkUpdated);
 
 export interface SlackApi {
   /**
@@ -376,6 +380,20 @@ export interface SlackApi {
     workspaceId: string,
     removeCopies: boolean,
   ): Effect.Effect<SlackConnection, SlackCallFailure>;
+
+  /** Stops Slack sync on one DM for the signed-in member, at `POST …/slack/dms/<id>/stop`. */
+  stopChannelSlackDmSync(
+    token: string,
+    workspaceId: string,
+    channelId: string,
+  ): Effect.Effect<SlackDmLinkUpdated, SlackCallFailure>;
+
+  /** Resumes Slack sync on one DM for the signed-in member, at `POST …/slack/dms/<id>/resume`. */
+  resumeChannelSlackDmSync(
+    token: string,
+    workspaceId: string,
+    channelId: string,
+  ): Effect.Effect<SlackDmLinkUpdated, SlackCallFailure>;
 
   /**
    * Turns Slack Connect shared channels on or off for the workspace, at
@@ -646,6 +664,30 @@ export const makeSlackApi = ({
       jsonRequest("POST", JSON.stringify({ removeCopies }), bearer(token)),
       [noSuchWorkspace, slackNotConnected],
       decodeSlackConnection,
+    ),
+
+  stopChannelSlackDmSync: (token, workspaceId, channelId) =>
+    sendReadingRefusals(
+      workspaceSlackDmStopPath(workspaceId, channelId),
+      bodylessJsonRequest("POST", bearer(token)),
+      [noSuchWorkspace, noSuchChannel, slackNotSetUp],
+      decodeSlackDmLinkUpdated,
+    ),
+
+  resumeChannelSlackDmSync: (token, workspaceId, channelId) =>
+    sendReadingRefusals(
+      workspaceSlackDmResumePath(workspaceId, channelId),
+      bodylessJsonRequest("POST", bearer(token)),
+      [
+        noSuchWorkspace,
+        noSuchChannel,
+        slackNotSetUp,
+        slackNotConnected,
+        slackAccountNeeded,
+        slackDmSyncDisabled,
+        slackDmScopesMissing,
+      ],
+      decodeSlackDmLinkUpdated,
     ),
 
   setSlackSharedChannels: (token, workspaceId, enabled) =>
