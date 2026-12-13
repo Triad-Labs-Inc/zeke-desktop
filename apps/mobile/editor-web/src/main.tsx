@@ -24,10 +24,18 @@ if (container !== null && bridge !== undefined) {
   // `react-native-webview`'s bridge to the screen, not `window.postMessage`.
   // oxlint-disable-next-line unicorn/require-post-message-target-origin
   const host = startEditorHost({ container, post: (text) => bridge.postMessage(text) });
-  // The screen's `postMessage` arrives as a `message` event on the window.
-  window.addEventListener("message", (event: MessageEvent<unknown>) => {
-    if (typeof event.data === "string") {
-      host.receive(event.data);
+  // `react-native-webview` dispatches `postMessage` on `window` on iOS and on
+  // `document` (non-bubbling) on Android. Checking `target === currentTarget`
+  // prevents double-delivery if a runtime ever dispatches a bubbling event.
+  const onMessage = (event: Event) => {
+    if (event.target !== event.currentTarget) {
+      return;
     }
-  });
+    const data: unknown = "data" in event ? Reflect.get(event, "data") : undefined;
+    if (typeof data === "string") {
+      host.receive(data);
+    }
+  };
+  window.addEventListener("message", onMessage);
+  document.addEventListener("message", onMessage);
 }

@@ -7,11 +7,23 @@ import { isRecord, isUuid } from "./wire.ts";
  * a push that arrives while the app is open shows a banner.
  */
 
+/** The platforms the mobile app registers push devices for. */
+export type PushDevicePlatform = "ios" | "android";
+
 /** An APNs device token as the server takes it: 64 to 200 hexadecimal characters. */
 const apnsTokenPattern = /^[0-9a-fA-F]{64,200}$/;
 
+/** An FCM registration token as the server takes it: 32 to 512 case-sensitive token characters. */
+const fcmTokenPattern = /^[A-Za-z0-9:_.-]{32,512}$/;
+
 export const isApnsDeviceToken = (value: unknown): value is string =>
   typeof value === "string" && apnsTokenPattern.test(value);
+
+export const isFcmDeviceToken = (value: unknown): value is string =>
+  typeof value === "string" && fcmTokenPattern.test(value);
+
+export const isPushDeviceToken = (platform: PushDevicePlatform, value: unknown): value is string =>
+  platform === "ios" ? isApnsDeviceToken(value) : isFcmDeviceToken(value);
 
 /**
  * APNs' gateway for this run: a development run of the app (Xcode, a

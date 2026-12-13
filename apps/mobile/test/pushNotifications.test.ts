@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createApiClient } from "../src/lib/apiClient.ts";
 import {
   isApnsDeviceToken,
+  isFcmDeviceToken,
+  isPushDeviceToken,
   pushEnvironmentOf,
   type PushPermission,
   type PushTarget,
@@ -24,6 +26,7 @@ import {
   scriptedFetch,
   settle,
   testDeviceToken as deviceToken,
+  testFcmDeviceToken as fcmDeviceToken,
 } from "./fakes.ts";
 
 const serverOrigin = "https://work.zeke.so";
@@ -45,6 +48,8 @@ const setup = (
   options: {
     readonly permission?: PushPermission;
     readonly isDevRuntime?: boolean;
+    readonly devicePlatform?: "ios" | "android";
+    readonly token?: string;
     readonly bundleId?: string;
   } = {},
 ) => {
@@ -95,15 +100,79 @@ const authOf = (entry: { readonly request: { readonly headers: Record<string, st
   entry.request.headers["authorization"];
 
 describe("push rules", () => {
-  it("takes only an APNs token's shape, and picks the gateway by the run", () => {
+  it("takes only valid APNs or FCM token shapes, and picks the gateway by the run", () => {
     expect(isApnsDeviceToken(deviceToken)).toBe(true);
     expect(isApnsDeviceToken("AB".repeat(100))).toBe(true);
     expect(isApnsDeviceToken("ab".repeat(31))).toBe(false);
     expect(isApnsDeviceToken("a".repeat(201))).toBe(false);
     expect(isApnsDeviceToken(`${"ab".repeat(31)}zz`)).toBe(false);
     expect(isApnsDeviceToken(undefined)).toBe(false);
+    expect(isFcmDeviceToken(fcmDeviceToken)).toBe(true);
+    expect(isFcmDeviceToken("a".repeat(31))).toBe(false);
+    expect(isFcmDeviceToken("a".repeat(32))).toBe(true);
+    expect(isFcmDeviceToken("a".repeat(512))).toBe(true);
+    expect(isFcmDeviceToken("a".repeat(513))).toBe(false);
+    expect(isFcmDeviceToken("short")).toBe(false);
+    expect(isFcmDeviceToken(`${fcmDeviceToken} space`)).toBe(false);
+    expect(isFcmDeviceToken(undefined)).toBe(false);
+    expect(isPushDeviceToken("ios", deviceToken)).toBe(true);
+    expect(isPushDeviceToken("ios", fcmDeviceToken)).toBe(false);
+    expect(isPushDeviceToken("android", fcmDeviceToken)).toBe(true);
+    expect(isPushDeviceToken("android", "short")).toBe(false);
     expect(pushEnvironmentOf(true)).toBe("sandbox");
     expect(pushEnvironmentOf(false)).toBe("production");
+  });
+
+  it("registers and unregisters an Android FCM token preserving exact case", async () => {
+    const { net, push } = setup({ devicePlatform: "android", token: fcmDeviceToken });
+    push.bindAccount(ada);
+    await settle();
+    const post = net.next(`POST ${devicesPath}`);
+    expect(post.body).toEqual({
+      platform: "android",
+      token: fcmDeviceToken,
+      environment: "production",
+      bundleId: "so.zeke.mobile",
+    });
+    post.answer(200, registered);
+    await settle();
+    expect(push.getSnapshot().registered).toBe(true);
+
+    const removing = push.unregister(ada.token);
+    await settle();
+    const del = net.next(`DELETE ${devicesPath}`);
+    expect(del.body).toEqual({
+      platform: "android",
+      token: fcmDeviceToken,
+      environment: "production",
+    });
+    del.answer(200, unregistered);
+    await removing;
+
+    // Development Android build sends sandbox environment and rejects malformed tokens.
+    const dev = setup({
+      devicePlatform: "android",
+      isDevRuntime: true,
+      bundleId: "so.zeke.mobile.dev",
+      token: fcmDeviceToken,
+    });
+    dev.push.bindAccount(ada);
+    await settle();
+    const devPost = dev.net.next(`POST ${devicesPath}`);
+    expect(devPost.body).toEqual({
+      platform: "android",
+      token: fcmDeviceToken,
+      environment: "sandbox",
+      bundleId: "so.zeke.mobile.dev",
+    });
+    devPost.answer(200, registered);
+    await settle();
+
+    const invalid = setup({ devicePlatform: "android", token: "short" });
+    invalid.push.bindAccount(ada);
+    await settle();
+    expect(invalid.net.requests).toHaveLength(0);
+    expect(invalid.push.getSnapshot().problem).toMatch(/couldn't set up push notifications/i);
   });
 
   it("reads a tap's target only from UUIDs, and opens a reply in its thread", () => {

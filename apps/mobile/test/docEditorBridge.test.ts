@@ -1303,6 +1303,23 @@ describe("the editor's page", () => {
     expect(toolbarStates()).toEqual([]);
   });
 
+  it("reports commentable DOM selections for commenters without emitting toolbarState", async () => {
+    const room = docWith("Kestrel Freight");
+    send(snapshotOf(room, commentConfig));
+    await settle();
+    selectOnPage(0, 7);
+    document.dispatchEvent(new Event("selectionchange"));
+    await settle();
+    document.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    await settle();
+    expect(posted.filter((message) => message.type === "commentSelection")).toEqual([
+      { type: "commentSelection", canComment: true },
+      { type: "commentSelection", canComment: false },
+    ]);
+    expect(toolbarStates()).toEqual([]);
+  });
+
   it("tells the screen when the body, not the title, has the keyboard", async () => {
     send(snapshotOf(docWith("Kestrel Freight")));
     root().querySelector("textarea")?.focus();

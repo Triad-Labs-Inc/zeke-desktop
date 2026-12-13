@@ -12,10 +12,18 @@ import { darkColors, lightColors, splashMarkSize } from "./src/theme/tokens.ts";
  * link scheme, so it never takes sign-in or invite links away from an
  * installed copy on the same phone (see `mobileLinkScheme`).
  *
- * The Apple team ID is never written here. EAS or Xcode signing supplies it,
- * and the server names it in its `apple-app-site-association` file.
+ * The Apple team ID and Android signing fingerprints are never written here.
+ * EAS supplies them at build time, and the server serves them from
+ * `/.well-known/apple-app-site-association` and `/.well-known/assetlinks.json`.
  */
 const universalLinkHost = new URL(productionServerOrigin).host;
+
+/** Android adaptive icon assets matching the Zeke "Two of us" mark. */
+export const androidAdaptiveIcon = {
+  foregroundImage: "./assets/adaptive-icon.png",
+  monochromeImage: "./assets/adaptive-icon-monochrome.png",
+  backgroundColor: "#37352F",
+} as const;
 
 /**
  * Why Zeke asks for the photo library and the camera, as iOS shows it the
@@ -41,15 +49,19 @@ export const splashScreen = {
 } as const;
 
 /** The Expo config of one variant; `APP_VARIANT` picks the one built. */
-export const expoConfigFor = (variant: string | undefined): ExpoConfig => {
+export const expoConfigFor = (
+  variant: string | undefined,
+  googleServicesFile: string | undefined = process.env["GOOGLE_SERVICES_JSON"],
+): ExpoConfig => {
   const isDevelopment = variant === "development";
+  const resolvedGoogleServicesFile = googleServicesFile?.trim() || undefined;
   return {
     name: isDevelopment ? "Zeke Dev" : "Zeke",
     slug: "zeke-mobile",
     owner: "triad-labs-inc",
     version: "0.1.0",
     icon: "./assets/icon.png",
-    platforms: ["ios"],
+    platforms: ["ios", "android"],
     orientation: "portrait",
     userInterfaceStyle: "automatic",
     scheme: isDevelopment ? mobileLinkScheme.development : mobileLinkScheme.installed,
@@ -68,6 +80,36 @@ export const expoConfigFor = (variant: string | undefined): ExpoConfig => {
         NSPhotoLibraryAddUsageDescription: photoLibraryAddUsage,
         NSCameraUsageDescription: cameraUsage,
       },
+    },
+    android: {
+      package: isDevelopment ? mobileDevelopmentBundleId : mobileBundleId,
+      adaptiveIcon: androidAdaptiveIcon,
+      // Edge-to-edge is always enabled in Expo SDK 58.
+      softwareKeyboardLayoutMode: "resize",
+      ...(resolvedGoogleServicesFile === undefined
+        ? {}
+        : { googleServicesFile: resolvedGoogleServicesFile }),
+      blockedPermissions: ["android.permission.RECORD_AUDIO"],
+      ...(isDevelopment
+        ? {}
+        : {
+            intentFilters: [
+              {
+                action: "VIEW",
+                autoVerify: true,
+                data: [
+                  { scheme: "https", host: universalLinkHost, path: "/invite" },
+                  { scheme: "https", host: universalLinkHost, pathPrefix: "/invite/" },
+                  {
+                    scheme: "https",
+                    host: universalLinkHost,
+                    pathPattern: "/workspaces/.*/channels/.*/messages/.*",
+                  },
+                ],
+                category: ["BROWSABLE", "DEFAULT"],
+              },
+            ],
+          }),
     },
     extra: {
       eas: {

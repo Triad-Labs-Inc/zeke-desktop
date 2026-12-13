@@ -2,7 +2,7 @@
 
 How to publish a new macOS release of Zeke, verify it, withdraw a bad release, and handle certificate or secret rotation.
 
-Pushing tag `v<version>` on a commit of `main` triggers **Release** (`.github/workflows/release.yml`). It builds `arm64` and `x64` apps, signs them with our Developer ID certificate, notarises them with Apple, verifies the archives against the app's own update rules, and uploads them to the R2 bucket `zeke-desktop-releases`. `https://work.zeke.so/download` then serves the new DMGs and installed apps pick up the update from `https://work.zeke.so/download/mac` (`macUpdateFeedUrl` in `packages/shared/src/desktopDownloads.ts`). When `apps/mobile/` changed since the previous `v*` tag, the workflow also runs a parallel `mobile` job that builds and auto-submits the iOS app to TestFlight via EAS (`apps/mobile/eas.json`). Running **Release** manually via `workflow_dispatch` on `main` runs only the `mobile` TestFlight job without shipping a Mac release.
+Pushing tag `v<version>` on a commit of `main` triggers **Release** (`.github/workflows/release.yml`). It builds `arm64` and `x64` apps, signs them with our Developer ID certificate, notarises them with Apple, verifies the archives against the app's own update rules, and uploads them to the R2 bucket `zeke-desktop-releases`. `https://work.zeke.so/download` then serves the new DMGs and installed apps pick up the update from `https://work.zeke.so/download/mac` (`macUpdateFeedUrl` in `packages/shared/src/desktopDownloads.ts`). When `apps/mobile/` changed since the previous `v*` tag, the workflow also runs parallel `mobile` (iOS TestFlight build and auto-submit) and `mobile-android` (distributable Android APK build) jobs via EAS (`apps/mobile/eas.json`). Running **Release** manually via `workflow_dispatch` on `main` runs only the mobile jobs without shipping a Mac release.
 
 The update feed address is baked into every installed app and must never change. Update verification rules live in `apps/desktop/src/main/updates/updateRules.ts` and are summarised in [05_desktop-and-cache.md](../internals/05_desktop-and-cache.md).
 
@@ -30,7 +30,7 @@ Enter every secret by hand in **Settings > Environments > `release`** (never pas
 | `CLOUDFLARE_ACCOUNT_ID`      | Cloudflare Account ID                                               | Step 3 |
 | `R2_ACCESS_KEY_ID`           | R2 account token Access Key ID                                      | Step 3 |
 | `R2_SECRET_ACCESS_KEY`       | R2 account token Secret Access Key                                  | Step 3 |
-| `EXPO_TOKEN`                 | Expo / EAS access token for iOS TestFlight builds & auto-submit     | Step 4 |
+| `EXPO_TOKEN`                 | Expo / EAS access token for iOS TestFlight & Android APK builds     | Step 4 |
 
 ### 1. Developer ID Application certificate
 
@@ -59,17 +59,18 @@ Requires an App Store Connect **Admin** (must be a **Team** key for `notarytool`
 2. Name it `zeke-desktop-release-upload`, grant **Object Read & Write** scoped only to `zeke-desktop-releases` (Read is needed to list keys and read archived feeds during withdrawals).
 3. Save `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`.
 
-### 4. Expo / EAS iOS credentials and token
+### 4. Expo / EAS mobile credentials and token
 
 1. Create an access token in Expo (`triad-labs-inc` organization **Access Tokens**) → `EXPO_TOKEN`.
 2. Run `pnpm --filter @zeke/mobile exec eas login` and `pnpm --filter @zeke/mobile exec eas credentials --platform ios` once interactively (profile `production`) to store the Apple Distribution certificate, App Store provisioning profile for `so.zeke.mobile`, and App Store Connect API key on Expo's servers so CI can run `--auto-submit --non-interactive`.
+3. For Android, store the signing keystore for `so.zeke.mobile` under Expo **Credentials → Android** and upload `google-services.json` as an Expo File environment variable named `GOOGLE_SERVICES_JSON` (`preview` and `production`). Until Google Play Console is set up, `production.android.buildType` in `apps/mobile/eas.json` produces a distributable APK and `mobile-android` writes its download link to the GitHub job summary.
 
-On `v*` tags, the `mobile` job checks only `apps/mobile/` since the previous `v*` tag so desktop-only `packages/shared/` edits do not consume EAS builds; use manual `workflow_dispatch` on `main` when a `packages/shared/`-only change needs a TestFlight build or to retry a failed mobile build without re-tagging desktop.
+On `v*` tags, the `mobile` and `mobile-android` jobs check only `apps/mobile/` since the previous `v*` tag so desktop-only `packages/shared/` edits do not consume EAS builds; use manual `workflow_dispatch` on `main` when a `packages/shared/`-only change needs mobile builds or to retry a failed mobile build without re-tagging desktop.
 
 ### 5. GitHub `release` environment and tag ruleset
 
 1. **Settings > Environments > `release`**:
-   - Restrict deployment branches and tags to Tag `v*` and Branch `main` (Withdraw release and manual mobile TestFlight dispatches run from `main`).
+   - Restrict deployment branches and tags to Tag `v*` and Branch `main` (Withdraw release and manual mobile dispatches run from `main`).
    - Add all ten secrets above.
    - Enable **Required reviewers** (and **Prevent self-review** when there are two or more reviewers) and uncheck **Allow administrators to bypass configured protection rules**.
 2. **Settings > Rules > Rulesets > New tag ruleset** (`release tags`, Active):

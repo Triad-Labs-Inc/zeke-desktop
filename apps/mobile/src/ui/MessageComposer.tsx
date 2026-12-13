@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ActionSheetIOS, Alert, Pressable, StyleSheet, TextInput, View } from "react-native";
+import { Alert, Pressable, StyleSheet, TextInput, View } from "react-native";
 import {
   activeMention,
   broadcastQuestion,
@@ -17,6 +17,7 @@ import type { StagedUpload } from "../state/uploadController.ts";
 import type { ActionResult } from "../state/workspaceController.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { iconStroke } from "../theme/tokens.ts";
+import { showActionMenu } from "./actionMenu.ts";
 import { AppText } from "./AppText.tsx";
 import { AttachmentChips } from "./AttachmentChips.tsx";
 import { Check } from "./icons.ts";
@@ -250,18 +251,12 @@ export function MessageComposer({
     if (attachments === undefined) {
       return;
     }
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        options: [...attachChoices.map(({ label }) => label), "Cancel"],
-        cancelButtonIndex: attachChoices.length,
-        title: "Attach",
-      },
-      (index) => {
-        const choice = attachChoices[index];
-        if (choice !== undefined) {
-          attachments.onAttach(choice.source);
-        }
-      },
+    showActionMenu(
+      "Attach",
+      attachChoices.map((choice) => ({
+        label: choice.label,
+        onPress: () => attachments.onAttach(choice.source),
+      })),
     );
   };
   return (

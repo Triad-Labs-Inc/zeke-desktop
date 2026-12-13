@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { StyleSheet, TextInput, type TextInputProps, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider.tsx";
-import { fontFamilies } from "../theme/tokens.ts";
+import { platformFontFamilies } from "../theme/fonts.ts";
 import { AppText } from "./AppText.tsx";
 
 /** A labelled text field with an optional hint or error below it. */
@@ -84,6 +84,6 @@ export function TextInputField({
 
 const styles = StyleSheet.create({
   input: { minHeight: 48, borderWidth: 1, paddingVertical: 12 },
-  monospace: { fontFamily: fontFamilies.mono, fontSize: 13 },
+  monospace: { fontFamily: platformFontFamilies.mono, fontSize: 13 },
   multiline: { minHeight: 96, textAlignVertical: "top" },
 });

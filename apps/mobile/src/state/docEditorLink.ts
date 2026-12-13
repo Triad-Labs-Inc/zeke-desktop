@@ -170,8 +170,10 @@ export interface DocEditorLinkView {
   readonly keyboardBar: boolean;
   /** What the formatting bar shows as on. */
   readonly toolbar: ToolbarState;
-  /** Whether iOS's selection menu offers Comment: to whoever may comment, never a viewer. */
+  /** Whether the selection menu offers Comment: to whoever may comment, never a viewer. */
   readonly commentEnabled: boolean;
+  /** Whether the body currently has a commentable DOM text selection (for Android's Comment bar). */
+  readonly canCommentSelection: boolean;
   /** The text a comment is being written about, highlighted in the doc, or `null`. */
   readonly pendingComment: CommentSelection | null;
   /** The image a comment is being written about, ringed in the doc, or `null`. */
@@ -229,6 +231,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   /** Whether the body (not the title) has the keyboard's focus. */
   let bodyFocused = false;
   let toolbar: ToolbarState = initialToolbarState;
+  let commentSelection = false;
   let pendingComment: CommentSelection | null = null;
   let pendingBlockComment: BlockCommentDraft | null = null;
   let commentNotice: string | null = null;
@@ -393,6 +396,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       keyboardBar: config.mode === "edit" && typing && bodyFocused,
       toolbar,
       commentEnabled,
+      canCommentSelection: commentEnabled && commentSelection,
       pendingComment: commentEnabled ? pendingComment : null,
       pendingBlockComment: commentEnabled ? pendingBlockComment : null,
       ...images.view(gone !== null),
@@ -702,6 +706,12 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
           toolbar = message.state;
           changed();
           return;
+        case "commentSelection":
+          if (commentSelection !== message.canComment) {
+            commentSelection = message.canComment;
+            changed();
+          }
+          return;
         case "commentRequested": {
           if (!view.commentEnabled) return;
           const { selection } = message;
@@ -779,6 +789,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       editing = false;
       bodyFocused = false;
       toolbar = initialToolbarState;
+      commentSelection = false;
       // The new page has no highlight to clear.
       pendingComment = null;
       commentNotice = null;

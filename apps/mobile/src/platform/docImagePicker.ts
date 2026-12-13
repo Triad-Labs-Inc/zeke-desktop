@@ -2,6 +2,7 @@ import * as DocumentPicker from "expo-document-picker";
 import { File } from "expo-file-system";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
+import { Platform } from "react-native";
 import { docImageProblem } from "@zeke/shared/docImageRules";
 import {
   docImageConvertedMaxSide,
@@ -34,7 +35,9 @@ export type DocImagePick =
 const pickedMaxBytes = 80 * 1024 * 1024;
 
 const cameraDenied =
-  "Zeke can't use the camera. Allow it in Settings › Zeke › Camera, then try again.";
+  Platform.OS === "ios"
+    ? "Zeke can't use the camera. Allow it in Settings › Zeke › Camera, then try again."
+    : "Zeke can't use the camera. Allow camera permission in Settings, then try again.";
 
 const couldNotOpen = (what: string) => `Zeke couldn't open ${what}. Try again.`;
 

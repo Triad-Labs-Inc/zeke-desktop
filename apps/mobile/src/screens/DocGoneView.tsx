@@ -110,6 +110,7 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.18,
     shadowRadius: 20,
     shadowOffset: { width: 0, height: 12 },
+    elevation: 12,
   },
   title: { fontSize: 20, lineHeight: 26, letterSpacing: 0 },
   buttons: { gap: 10 },

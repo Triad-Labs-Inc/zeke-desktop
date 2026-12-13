@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { type StyleProp, Text, type TextStyle } from "react-native";
 import { useTheme } from "../theme/ThemeProvider.tsx";
-import { type ColorTokens, fontFamilies, type TextVariant } from "../theme/tokens.ts";
+import { platformFontFamilies } from "../theme/fonts.ts";
+import type { ColorTokens, TextVariant } from "../theme/tokens.ts";
 
 /** Text in one of the type scale's styles and one of the theme's colors. */
 export function AppText({
@@ -28,7 +29,7 @@ export function AppText({
   readonly children: ReactNode;
 }) {
   const theme = useTheme();
-  const family = variant === "display" ? fontFamilies.display : fontFamilies.sans;
+  const family = variant === "display" ? platformFontFamilies.display : platformFontFamilies.sans;
   return (
     <Text
       {...(numberOfLines === undefined ? {} : { numberOfLines })}

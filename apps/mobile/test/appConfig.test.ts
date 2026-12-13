@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import rootPackageJson from "../../../package.json" with { type: "json" };
 import {
+  androidAdaptiveIcon,
   cameraUsage,
   expoConfigFor,
   photoLibraryAddUsage,
@@ -52,15 +53,52 @@ describe("resolveAppConfig", () => {
     const installed = expoConfigFor(undefined);
     expect(development.ios?.bundleIdentifier).toBe(mobileDevelopmentBundleId);
     expect(installed.ios?.bundleIdentifier).toBe(mobileBundleId);
+    expect(development.android?.package).toBe(mobileDevelopmentBundleId);
+    expect(installed.android?.package).toBe(mobileBundleId);
+    expect(development.android?.intentFilters).toBeUndefined();
+    expect(installed.android?.intentFilters).toEqual([
+      {
+        action: "VIEW",
+        autoVerify: true,
+        data: [
+          { scheme: "https", host: "work.zeke.so", path: "/invite" },
+          { scheme: "https", host: "work.zeke.so", pathPrefix: "/invite/" },
+          {
+            scheme: "https",
+            host: "work.zeke.so",
+            pathPattern: "/workspaces/.*/channels/.*/messages/.*",
+          },
+        ],
+        category: ["BROWSABLE", "DEFAULT"],
+      },
+    ]);
     for (const config of [development, installed]) {
+      expect(config.platforms).toEqual(["ios", "android"]);
       expect(config.owner).toBe("triad-labs-inc");
       expect(config.extra?.["eas"]).toEqual({
         projectId: "e165316b-95f8-405f-8174-8b71150b87ef",
       });
       expect(config.ios?.buildNumber).toBeUndefined();
+      expect(config.android?.softwareKeyboardLayoutMode).toBe("resize");
+      expect(config.android?.blockedPermissions).toEqual(["android.permission.RECORD_AUDIO"]);
+      expect(config.android?.adaptiveIcon).toEqual(androidAdaptiveIcon);
       expect(config.plugins).toContain("expo-notifications");
       expect(config.ios?.infoPlist?.["UIBackgroundModes"]).toEqual(["remote-notification"]);
     }
+    for (const image of [
+      androidAdaptiveIcon.foregroundImage,
+      androidAdaptiveIcon.monochromeImage,
+    ]) {
+      expect(existsSync(new URL(`.${image}`, import.meta.url))).toBe(true);
+    }
+    expect(expoConfigFor(undefined, "").android?.googleServicesFile).toBeUndefined();
+    expect(expoConfigFor(undefined, "   ").android?.googleServicesFile).toBeUndefined();
+    expect(expoConfigFor(undefined, "/tmp/google-services.json").android?.googleServicesFile).toBe(
+      "/tmp/google-services.json",
+    );
+    expect(easConfig.build.development.android.buildType).toBe("apk");
+    expect(easConfig.build.preview.android.buildType).toBe("apk");
+    expect(easConfig.build.production.android.buildType).toBe("apk");
     expect(`pnpm@${easConfig.build.base.pnpm}`).toBe(rootPackageJson.packageManager);
     // Each variant's scheme reads back as the same build and bundle ID.
     expect(

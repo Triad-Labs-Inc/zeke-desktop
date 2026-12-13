@@ -1,20 +1,56 @@
 import Constants, { ExecutionEnvironment } from "expo-constants";
 import * as Notifications from "expo-notifications";
 import { Linking, Platform } from "react-native";
-import type { PushPermission } from "../lib/pushNotifications.ts";
+import type { PushDevicePlatform, PushPermission } from "../lib/pushNotifications.ts";
 import { isRecord } from "../lib/wire.ts";
 import { noPushPlatform, type PushPlatform, type PushTap } from "../state/pushController.ts";
 
 /**
- * iOS's notifications through `expo-notifications`, for the push
- * controller: the permission, the raw APNs device token (the server sends
- * through APNs itself, never through Expo's push service), the badge, the
- * banner of a push that arrives while the app is open, and taps.
+ * iOS (APNs) and Android (FCM) notifications through `expo-notifications`, for
+ * the push controller: permission, raw native push token (the server sends
+ * straight to APNs / FCM, never through Expo's push service), Android
+ * notification channels, badges, foreground banners, and taps.
  *
- * A push's custom data (where a tap goes) is beside `aps` in the APNs
- * payload: `expo-notifications` hands it over as the content's `data`, and
- * as the push trigger's `payload`.
+ * A push's custom data (where a tap goes) is beside `aps` in APNs payloads and
+ * in `message.data` for FCM payloads.
  */
+
+/** Android notification channel IDs matching `apps/server/src/push/fcmClient.ts`. */
+export const androidMessagesChannelId = "messages";
+export const androidSilentMessagesChannelId = "messages-silent";
+
+let androidChannelsReady: Promise<void> | null = null;
+
+/**
+ * Creates Android's notification channels before requesting permission or
+ * reading a token (required on Android 8+ and for the Android 13+ permission
+ * prompt). Clears the cached promise on error so a later try can retry.
+ */
+const ensureAndroidChannels = (): Promise<void> => {
+  if (Platform.OS !== "android") {
+    return Promise.resolve();
+  }
+  if (androidChannelsReady === null) {
+    androidChannelsReady = Promise.all([
+      Notifications.setNotificationChannelAsync(androidMessagesChannelId, {
+        name: "Messages",
+        importance: Notifications.AndroidImportance.HIGH,
+        sound: "default",
+      }),
+      Notifications.setNotificationChannelAsync(androidSilentMessagesChannelId, {
+        name: "Silent notifications",
+        importance: Notifications.AndroidImportance.DEFAULT,
+        sound: null,
+      }),
+    ])
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        androidChannelsReady = null;
+        throw error;
+      });
+  }
+  return androidChannelsReady;
+};
 
 const permissionOf = (status: Notifications.NotificationPermissionsStatus): PushPermission => {
   const ios = status.ios?.status;
@@ -34,15 +70,21 @@ const permissionOf = (status: Notifications.NotificationPermissionsStatus): Push
   return status.granted ? "granted" : status.canAskAgain ? "undetermined" : "denied";
 };
 
-/** The push's custom data: the content's `data`, or the trigger's raw APNs payload. */
+/** The push's custom data: the content's `data`, or the trigger's raw APNs / FCM payload. */
 const dataOf = (notification: Notifications.Notification): unknown => {
   const { content } = notification.request;
-  if (content.data !== undefined && Object.keys(content.data).length > 0) {
+  if (isRecord(content.data) && Object.keys(content.data).length > 0) {
     return content.data;
   }
   const trigger: unknown = notification.request.trigger;
-  if (isRecord(trigger) && trigger["type"] === "push" && isRecord(trigger["payload"])) {
-    return trigger["payload"];
+  if (isRecord(trigger) && trigger["type"] === "push") {
+    if (isRecord(trigger["payload"])) {
+      return trigger["payload"];
+    }
+    const remoteMessage = trigger["remoteMessage"];
+    if (isRecord(remoteMessage) && isRecord(remoteMessage["data"])) {
+      return remoteMessage["data"];
+    }
   }
   return undefined;
 };
@@ -54,30 +96,53 @@ const tapOf = (response: Notifications.NotificationResponse): PushTap => ({
 
 /**
  * Whether this run is a development one: Expo Go or a development client,
- * whose tokens are APNs sandbox tokens. A store or TestFlight build is
- * `standalone` (or `bare`) and not a development bundle.
+ * whose iOS tokens are APNs sandbox tokens. A store / TestFlight / release APK
+ * build is `standalone` (or `bare`).
  */
 const isDevRuntime = __DEV__ || Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
 
-const expoPushPlatform: PushPlatform = {
+const makeExpoPushPlatform = (devicePlatform: PushDevicePlatform): PushPlatform => ({
   available: true,
+  devicePlatform,
   isDevRuntime,
-  permission: async () => permissionOf(await Notifications.getPermissionsAsync()),
-  requestPermission: async () =>
-    permissionOf(
-      await Notifications.requestPermissionsAsync({
-        ios: { allowAlert: true, allowBadge: true, allowSound: true },
-      }),
-    ),
+  permission: async () => {
+    if (devicePlatform === "android") {
+      await ensureAndroidChannels();
+    }
+    return permissionOf(await Notifications.getPermissionsAsync());
+  },
+  requestPermission: async () => {
+    if (devicePlatform === "android") {
+      await ensureAndroidChannels();
+    }
+    return permissionOf(
+      await Notifications.requestPermissionsAsync(
+        devicePlatform === "ios"
+          ? { ios: { allowAlert: true, allowBadge: true, allowSound: true } }
+          : undefined,
+      ),
+    );
+  },
   readToken: async () => {
+    if (devicePlatform === "android") {
+      await ensureAndroidChannels();
+    }
     const token = await Notifications.getDevicePushTokenAsync();
-    if (token.type !== "ios" || typeof token.data !== "string") {
-      throw new Error("iOS gave no APNs device token.");
+    if (token.type !== devicePlatform || typeof token.data !== "string") {
+      throw new Error(
+        devicePlatform === "ios"
+          ? "iOS gave no APNs device token."
+          : "Android gave no FCM registration token.",
+      );
     }
     return token.data;
   },
   setBadge: async (count) => {
-    await Notifications.setBadgeCountAsync(count);
+    try {
+      await Notifications.setBadgeCountAsync(count);
+    } catch {
+      // Some Android launchers do not support app icon badges.
+    }
   },
   setPresenter: (decide) => {
     Notifications.setNotificationHandler({
@@ -104,7 +169,12 @@ const expoPushPlatform: PushPlatform = {
     return response === null ? null : tapOf(response);
   },
   openSettings: () => Linking.openSettings(),
-};
+});
 
-/** This phone's notifications; any platform but iOS gets none. */
-export const pushPlatform: PushPlatform = Platform.OS === "ios" ? expoPushPlatform : noPushPlatform;
+/** This phone's notifications on iOS and Android; other platforms get none. */
+export const pushPlatform: PushPlatform =
+  Platform.OS === "ios"
+    ? makeExpoPushPlatform("ios")
+    : Platform.OS === "android"
+      ? makeExpoPushPlatform("android")
+      : noPushPlatform;

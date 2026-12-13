@@ -1050,7 +1050,7 @@ export const createSessionController = (services: SessionServices) => {
           } catch {
             return {
               ok: false,
-              problem: "Zeke couldn't clear what it keeps on this iPhone. Try again.",
+              problem: "Zeke couldn't clear what it keeps on this phone. Try again.",
             };
           }
         }

@@ -15,6 +15,7 @@ import {
 } from "../src/state/j1Router.ts";
 import { j1StateOf } from "../src/state/sessionController.ts";
 import { ThemeProvider, useTheme } from "../src/theme/ThemeProvider.tsx";
+import { ActionMenuHost } from "../src/ui/ActionMenuHost.tsx";
 import { AppText } from "../src/ui/AppText.tsx";
 import { Button } from "../src/ui/Button.tsx";
 import { ScreenContainer } from "../src/ui/ScreenContainer.tsx";
@@ -195,6 +196,7 @@ function ThemedApp() {
       <AppErrorBoundary>
         <ThemedStack />
       </AppErrorBoundary>
+      <ActionMenuHost />
     </ThemeProvider>
   );
 }

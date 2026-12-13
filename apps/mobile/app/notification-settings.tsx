@@ -36,7 +36,7 @@ function SectionTitle({ children }: { readonly children: string }) {
 /**
  * The account's notification settings, for every workspace and device:
  * pause, what notifies, how a notification looks and sounds, and whether
- * this iPhone gets pushes at all.
+ * this phone gets pushes at all.
  */
 export default function NotificationSettingsScreen() {
   const { colors, spacing } = useTheme();
@@ -188,7 +188,7 @@ export default function NotificationSettingsScreen() {
       )}
 
       <View style={{ gap: spacing.sm }}>
-        <SectionTitle>On this iPhone</SectionTitle>
+        <SectionTitle>On this phone</SectionTitle>
         <Card>
           <View style={[styles.column, { padding: spacing.lg, gap: spacing.md }]}>
             <AppText>{pushStatus.message}</AppText>

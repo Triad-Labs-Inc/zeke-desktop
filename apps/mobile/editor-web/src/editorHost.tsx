@@ -208,6 +208,39 @@ function ToolbarReporter({
   return null;
 }
 
+/**
+ * Reports whether the current DOM text selection inside the body can take a
+ * comment, for both editors and commenters (used by Android's selection
+ * Comment bar where iOS's native UIMenu module is absent).
+ */
+function CommentSelectionReporter({
+  editorRef,
+  report,
+}: {
+  readonly editorRef: RefObject<DocEditorHandle | null>;
+  readonly report: (canComment: boolean) => void;
+}) {
+  useEffect(() => {
+    const editor = editorRef.current?.getEditor();
+    if (editor === undefined) return undefined;
+    const read = () => {
+      const range = domSelectionRange(editor.view, document.getSelection());
+      report(range !== null && commentRefusalOf(editor.state, range.from, range.to) === null);
+    };
+    read();
+    document.addEventListener("selectionchange", read);
+    editor.on("transaction", read);
+    editor.on("blur", read);
+    return () => {
+      document.removeEventListener("selectionchange", read);
+      editor.off("transaction", read);
+      editor.off("blur", read);
+      report(false);
+    };
+  }, [editorRef, report]);
+  return null;
+}
+
 interface EditorHostOptions {
   readonly container: HTMLElement;
   /** Sends a message to the screen (`window.ReactNativeWebView.postMessage`). */
@@ -431,6 +464,7 @@ function EditorPage({
   send,
   editorRef,
   reportToolbar,
+  reportCommentSelection,
   remoteCursors,
   reportCursor,
   media,
@@ -442,6 +476,7 @@ function EditorPage({
   readonly send: (message: EditorToNativeMessage) => void;
   readonly editorRef: RefObject<DocEditorHandle | null>;
   readonly reportToolbar: (state: ToolbarState) => void;
+  readonly reportCommentSelection: (canComment: boolean) => void;
   readonly remoteCursors: RemoteCursorStore;
   readonly reportCursor: (cursor: LocalCursor | null) => void;
   readonly media: PageMedia;
@@ -501,6 +536,13 @@ function EditorPage({
           />
         </>
       ) : null}
+      {commenting ? (
+        <CommentSelectionReporter
+          key={`comment-selection:${ydoc.guid}`}
+          editorRef={editorRef}
+          report={reportCommentSelection}
+        />
+      ) : null}
     </main>
   );
 }
@@ -553,6 +595,13 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
     if (toolbar !== null && sameToolbarState(toolbar, state)) return;
     toolbar = state;
     send({ type: "toolbarState", state });
+  };
+
+  let commentSelection = false;
+  const reportCommentSelection = (canComment: boolean) => {
+    if (commentSelection === canComment) return;
+    commentSelection = canComment;
+    send({ type: "commentSelection", canComment });
   };
 
   /**
@@ -795,6 +844,7 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
         send={send}
         editorRef={editorRef}
         reportToolbar={reportToolbar}
+        reportCommentSelection={reportCommentSelection}
         remoteCursors={remoteCursors}
         reportCursor={reportCursor}
         media={media}

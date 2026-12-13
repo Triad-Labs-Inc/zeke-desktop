@@ -197,6 +197,8 @@ export type EditorToNativeMessage =
   | { readonly type: "focus"; readonly focused: boolean; readonly body: boolean }
   /** What the keyboard's bar shows changed. */
   | { readonly type: "toolbarState"; readonly state: ToolbarState }
+  /** Whether a commentable DOM text selection exists in the body (for Android selection commenting). */
+  | { readonly type: "commentSelection"; readonly canComment: boolean }
   /** The selection Comment was asked for. */
   | { readonly type: "commentRequested"; readonly selection: CommentSelection }
   /** The text of an open comment was tapped: the screen shows that comment. */
@@ -480,6 +482,10 @@ export const readEditorToNative = (text: string): EditorToNativeMessage | undefi
     case "toolbarState": {
       const state = readToolbarState(field("state"));
       return state === undefined ? undefined : { type: "toolbarState", state };
+    }
+    case "commentSelection": {
+      const canComment = field("canComment");
+      return typeof canComment === "boolean" ? { type: "commentSelection", canComment } : undefined;
     }
     case "commentRequested": {
       const selection = readCommentSelection(field("selection"));
