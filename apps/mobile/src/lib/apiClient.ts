@@ -759,7 +759,15 @@ export interface ApiClientOptions {
   readonly serverOrigin: string;
   /** This build's link scheme, one of `mobileLinkScheme`; the `origin` header is `<scheme>:/`. */
   readonly scheme: string;
+  /** Every JSON call. */
   readonly fetch: Fetch;
+  /**
+   * Every call whose body or answer is raw bytes: a file's piece, a doc
+   * image's upload, a doc image or a preview's picture read. The phone
+   * passes one that hands bytes to and from the OS as they are; `fetch`
+   * when not given.
+   */
+  readonly fetchBytes?: Fetch;
   /** How long one attempt may take. */
   readonly timeoutMs?: number;
   /** How many more times a `GET` is tried after a network failure or a 502, 503 or 504. */
@@ -999,13 +1007,6 @@ const isTransient = (result: ApiResult<Answer>) =>
   result.value.status === 503 ||
   result.value.status === 504;
 
-/** What a bytes read answers: the bytes of a 200, else the status and any JSON refusal. */
-interface BytesAnswer {
-  readonly status: number;
-  readonly bytes: Uint8Array | null;
-  readonly body: unknown;
-}
-
 interface RequestSpec {
   readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   readonly path: string;
@@ -1031,24 +1032,30 @@ export const createApiClient = (options: ApiClientOptions) => {
   const getRetries = options.getRetries ?? defaultGetRetries;
   const sleep = options.sleep ?? realSleep;
 
-  /** One attempt; resolves with the status and, for a 200 or a refusal status, the JSON body. */
-  const attempt = async (spec: RequestSpec): Promise<ApiResult<Answer>> => {
-    const headers: Record<string, string> = { accept: "application/json", origin };
-    if (spec.method !== "GET") {
-      // Raw bytes need `application/octet-stream`, the file routes' CSRF rule.
-      headers["content-type"] =
-        spec.body instanceof Uint8Array ? "application/octet-stream" : "application/json";
-    }
-    if (spec.token !== undefined) {
-      headers["authorization"] = `Bearer ${spec.token}`;
-    }
+  const fetchBytes = options.fetchBytes ?? options.fetch;
+
+  /** The headers every call sends: what it accepts, our origin, and the token if any. */
+  const headersFor = (accept: string, token: string | undefined): Record<string, string> => ({
+    accept,
+    origin,
+    ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+  });
+
+  /**
+   * Runs one request with a signal that both the timeout and the caller's
+   * `signal` abort; a request that throws (no network, aborted) reads as
+   * offline, and as a timeout when the timeout ended it.
+   */
+  const withDeadline = async <A>(
+    spec: Pick<RequestSpec, "timeoutMs" | "signal">,
+    run: (signal: AbortSignal, abort: () => void) => Promise<ApiResult<A>>,
+  ): Promise<ApiResult<A>> => {
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
     }, spec.timeoutMs ?? timeoutMs);
-    // The caller's signal and the timeout end the same request.
     const abortFromCaller = () => controller.abort();
     if (spec.signal?.aborted === true) {
       controller.abort();
@@ -1056,25 +1063,41 @@ export const createApiClient = (options: ApiClientOptions) => {
       spec.signal?.addEventListener("abort", abortFromCaller, { once: true });
     }
     try {
-      const response = await options.fetch(`${options.serverOrigin}${spec.path}`, {
-        method: spec.method,
-        headers,
-        ...(spec.body === undefined ? {} : { body: spec.body }),
-        credentials: "omit",
-        // A redirect could carry the bearer token somewhere else.
-        redirect: "error",
-        signal: controller.signal,
-      });
-      const readBody = response.status === 200 || refusalStatusSet.has(response.status);
-      // A body that is not JSON reads as no body.
-      const body: unknown = readBody ? await response.json().catch(() => undefined) : undefined;
-      return ok({ status: response.status, body });
+      return await run(controller.signal, () => controller.abort());
     } catch {
       return fail({ kind: "offline", reason: timedOut ? "timeout" : "network" });
     } finally {
       clearTimeout(timer);
       spec.signal?.removeEventListener("abort", abortFromCaller);
     }
+  };
+
+  /** One attempt; resolves with the status and, for a 200 or a refusal status, the JSON body. */
+  const attempt = (spec: RequestSpec): Promise<ApiResult<Answer>> => {
+    const headers = headersFor("application/json", spec.token);
+    const sendsBytes = spec.body instanceof Uint8Array;
+    if (spec.method !== "GET") {
+      // Raw bytes need `application/octet-stream`, the file routes' CSRF rule.
+      headers["content-type"] = sendsBytes ? "application/octet-stream" : "application/json";
+    }
+    return withDeadline(spec, async (signal) => {
+      const response = await (sendsBytes ? fetchBytes : options.fetch)(
+        `${options.serverOrigin}${spec.path}`,
+        {
+          method: spec.method,
+          headers,
+          ...(spec.body === undefined ? {} : { body: spec.body }),
+          credentials: "omit",
+          // A redirect could carry the bearer token somewhere else.
+          redirect: "error",
+          signal,
+        },
+      );
+      const readBody = response.status === 200 || refusalStatusSet.has(response.status);
+      // A body that is not JSON reads as no body.
+      const body: unknown = readBody ? await response.json().catch(() => undefined) : undefined;
+      return ok({ status: response.status, body });
+    });
   };
 
   /** Sends `spec`; a `GET` is tried again after a transient failure, a write never is. */
@@ -1116,63 +1139,35 @@ export const createApiClient = (options: ApiClientOptions) => {
    * read, and a body over it after. A failure is never retried here; the
    * caller asks again when it needs to.
    */
-  const readBytes = async (
+  const readBytes = (
     spec: Omit<RequestSpec, "method" | "body">,
     refusals: ReadonlyArray<RefusalTag>,
     maxBytes: number,
-  ): Promise<ApiResult<Uint8Array>> => {
-    const headers: Record<string, string> = { accept: "*/*", origin };
-    if (spec.token !== undefined) {
-      headers["authorization"] = `Bearer ${spec.token}`;
-    }
-    const controller = new AbortController();
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, spec.timeoutMs ?? timeoutMs);
-    const abortFromCaller = () => controller.abort();
-    if (spec.signal?.aborted === true) {
-      controller.abort();
-    } else {
-      spec.signal?.addEventListener("abort", abortFromCaller, { once: true });
-    }
-    let answer: BytesAnswer;
-    try {
-      const response = await options.fetch(`${options.serverOrigin}${spec.path}`, {
+  ): Promise<ApiResult<Uint8Array>> =>
+    withDeadline(spec, async (signal, abort) => {
+      const response = await fetchBytes(`${options.serverOrigin}${spec.path}`, {
         method: "GET",
-        headers,
+        headers: headersFor("*/*", spec.token),
         credentials: "omit",
         redirect: "error",
-        signal: controller.signal,
+        signal,
       });
       if (response.status !== 200) {
         const body: unknown = refusalStatusSet.has(response.status)
           ? await response.json().catch(() => undefined)
           : undefined;
-        answer = { status: response.status, bytes: null, body };
-      } else {
-        const said = Number(response.headers.get("content-length") ?? "");
-        if (Number.isFinite(said) && said > maxBytes) {
-          controller.abort();
-          return fail({ kind: "invalid_response" });
-        }
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        answer = { status: 200, bytes, body: undefined };
+        return fail(failureFor(response.status, body, refusals));
       }
-    } catch {
-      return fail({ kind: "offline", reason: timedOut ? "timeout" : "network" });
-    } finally {
-      clearTimeout(timer);
-      spec.signal?.removeEventListener("abort", abortFromCaller);
-    }
-    if (answer.bytes === null) {
-      return fail(failureFor(answer.status, answer.body, refusals));
-    }
-    return answer.bytes.length === 0 || answer.bytes.length > maxBytes
-      ? fail({ kind: "invalid_response" })
-      : ok(answer.bytes);
-  };
+      const said = Number(response.headers.get("content-length") ?? "");
+      if (Number.isFinite(said) && said > maxBytes) {
+        abort();
+        return fail({ kind: "invalid_response" });
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      return bytes.length === 0 || bytes.length > maxBytes
+        ? fail({ kind: "invalid_response" })
+        : ok(bytes);
+    });
 
   /**
    * Sends `{ code }` to an invite route, as the desktop app does: a code

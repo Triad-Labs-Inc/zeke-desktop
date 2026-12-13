@@ -5,9 +5,6 @@
  */
 import type HouseIcon from "lucide-react-native/icons/house";
 
-export { default as AlignCenter } from "lucide-react-native/icons/text-align-center";
-export { default as AlignLeft } from "lucide-react-native/icons/text-align-start";
-export { default as AlignRight } from "lucide-react-native/icons/text-align-end";
 export { default as Bell } from "lucide-react-native/icons/bell";
 export { default as BellOff } from "lucide-react-native/icons/bell-off";
 export { default as Bold } from "lucide-react-native/icons/bold";
@@ -48,7 +45,6 @@ export { default as Search } from "lucide-react-native/icons/search";
 export { default as Share } from "lucide-react-native/icons/share";
 export { default as Star } from "lucide-react-native/icons/star";
 export { default as Strikethrough } from "lucide-react-native/icons/strikethrough";
-export { default as TextQuote } from "lucide-react-native/icons/text-quote";
 export { default as Trash2 } from "lucide-react-native/icons/trash-2";
 export { default as Users } from "lucide-react-native/icons/users";
 export { default as WifiOff } from "lucide-react-native/icons/wifi-off";

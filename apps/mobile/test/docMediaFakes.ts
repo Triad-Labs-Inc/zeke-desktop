@@ -1,5 +1,6 @@
 import type { ApiResult } from "../src/lib/apiClient.ts";
-import type { DocImageUploaded, DocLinkPreview, DocLinkPreviewList } from "../src/lib/wire.ts";
+import type { DocLinkPreview } from "../src/lib/docMediaModel.ts";
+import type { DocImageUploaded, DocLinkPreviewList } from "../src/lib/wire.ts";
 import type { DocImageFiles, DocMediaApi } from "../src/state/docMedia.ts";
 
 /** Ids as the server issues them: UUIDs. */

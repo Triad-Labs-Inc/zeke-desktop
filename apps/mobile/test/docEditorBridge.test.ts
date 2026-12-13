@@ -4,10 +4,9 @@ import { runInThisContext } from "node:vm";
 import editorHtml from "virtual:doc-editor-html";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { base64ToBytes, bytesToBase64 } from "../src/lib/base64.ts";
 import {
-  base64ToBytes,
   blockChoices,
-  bytesToBase64,
   createEditorOutbox,
   type EditorConfig,
   type EditorToNativeMessage,
@@ -465,7 +464,6 @@ describe("image and link preview messages", () => {
       { type: "deleteBlock", blockId: "img-1" },
       { type: "draftBlockComment", blockId: "img-1" },
       { type: "draftBlockComment", blockId: null },
-      { type: "scrollToBlock", blockId: "img-1" },
     ];
     for (const message of messages) {
       expect(readNativeToEditor(encodeMessage(message))).toEqual(message);
@@ -495,7 +493,8 @@ describe("image and link preview messages", () => {
       { type: "updateImage", blockId: "img-1", patch: { align: "justify" } },
       { type: "updateImage", blockId: "img-1", patch: { caption: "x".repeat(2001) } },
       { type: "deleteBlock", blockId: "[data-block-id]" },
-      { type: "scrollToBlock" },
+      // Native never scrolls to a block by its id: an image's comment scrolls to it.
+      { type: "scrollToBlock", blockId: "img-1" },
     ]) {
       expect(readNativeToEditor(JSON.stringify(bad))).toBeUndefined();
     }
@@ -553,17 +552,15 @@ describe("image and link preview messages", () => {
     }
   });
 
-  it("keeps the latest block scroll and block draft waiting past a snapshot", () => {
+  it("keeps the latest block draft waiting past a snapshot, and drops media answers", () => {
     const posted: Array<string> = [];
     const outbox = createEditorOutbox((text) => posted.push(text));
     outbox.send({ type: "draftBlockComment", blockId: "img-1" });
     outbox.send({ type: "image", imageId: imageA, dataUrl: null });
-    outbox.send({ type: "scrollToBlock", blockId: "img-1" });
     outbox.send({ type: "snapshot", update: "AAA=", config: editConfig });
     expect(outbox.pending()).toEqual([
       { type: "snapshot", update: "AAA=", config: editConfig },
       { type: "draftBlockComment", blockId: "img-1" },
-      { type: "scrollToBlock", blockId: "img-1" },
     ]);
   });
 });
@@ -1554,6 +1551,20 @@ describe("the editor's page", () => {
     expect(imagesIn(room).map((attrs) => attrs["blockId"])).not.toContain("img-1");
   });
 
+  it("adds an image sent right after a new copy of the doc, as a page that loaded again gets it", async () => {
+    const room = mediaDoc();
+    posted.length = 0;
+    // No wait between them: the screen sends the copy, then the image that went up meanwhile.
+    send(snapshotOf(room));
+    send(encodeMessage({ type: "insertImage", image: { id: imageB, width: 640, height: 480 } }));
+    await settle();
+    for (const update of updates()) Y.applyUpdate(room, update);
+    expect(imagesIn(room).map((attrs) => attrs["imageId"])).toEqual(
+      expect.arrayContaining([imageA, imageB]),
+    );
+    expect(imagesIn(room)).toHaveLength(2);
+  });
+
   it("changes no image for a commenter or a viewer", async () => {
     for (const config of [commentConfig, viewConfig]) {
       send(snapshotOf(mediaDoc(), config));
@@ -1592,7 +1603,7 @@ describe("the editor's page", () => {
     send(commentsOf([]));
   });
 
-  it("scrolls to an image, and to the image a comment stands on", async () => {
+  it("scrolls to the image a comment stands on", async () => {
     const scrolledTo: Array<string | null> = [];
     Object.defineProperty(Element.prototype, "scrollIntoView", {
       configurable: true,
@@ -1604,9 +1615,8 @@ describe("the editor's page", () => {
       send(snapshotOf(mediaDoc(), commentConfig));
       send(commentsOf([commentA], null, [{ blockId: "img-1", commentIds: [commentA] }]));
       await settle();
-      send(encodeMessage({ type: "scrollToBlock", blockId: "img-1" }));
       send(encodeMessage({ type: "scrollToComment", commentId: commentA }));
-      expect(scrolledTo).toEqual(["img-1", "img-1"]);
+      expect(scrolledTo).toEqual(["img-1"]);
     } finally {
       Reflect.deleteProperty(Element.prototype, "scrollIntoView");
       send(commentsOf([]));

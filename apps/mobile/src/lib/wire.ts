@@ -5,13 +5,6 @@ import {
 } from "@zeke/shared/docImageRules";
 import { type DocAccessRole, docAccessRoles, isValidDocBlockId } from "@zeke/shared/docRules";
 import {
-  linkPreviewDescriptionMaxUnits,
-  linkPreviewImageMaxSide,
-  linkPreviewSiteNameMaxUnits,
-  linkPreviewTitleMaxUnits,
-} from "@zeke/shared/linkPreviewRules";
-import { linkUrlMaxLength } from "@zeke/shared/messageLinks";
-import {
   type DocCommentInboxReason,
   docCommentInboxReasons,
   inboxMessageItemKinds,
@@ -63,6 +56,7 @@ import {
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { isUtcInstantText } from "@zeke/shared/utcInstants";
 import { uuidPattern } from "@zeke/shared/uuids";
+import { type DocLinkPreview, readDocLinkPreview } from "./docMediaModel.ts";
 
 /**
  * The server answers the app reads, as plain types with hand-written
@@ -4323,24 +4317,6 @@ export interface DocImageUploaded {
   readonly formatVersion: number;
 }
 
-/**
- * A page a doc's preview block names (`DocLinkPreview`): `loading` while
- * the server still reads it, `ready` with something to show, `none` when
- * nothing could be read.
- */
-export interface DocLinkPreview {
-  readonly pageId: string;
-  readonly url: string;
-  readonly state: "loading" | "ready" | "none";
-  readonly siteName?: string;
-  readonly title?: string;
-  readonly description?: string;
-  readonly hasImage: boolean;
-  readonly hasIcon: boolean;
-  readonly imageWidth?: number;
-  readonly imageHeight?: number;
-}
-
 /** `GET` `docLinkPreviewsPath`: every page the doc lists; empty while previews are off. */
 export interface DocLinkPreviewList {
   readonly _tag: "DocLinkPreviewList";
@@ -4358,16 +4334,6 @@ const isDocImageContentType = isOneOf(docImageContentTypes);
 
 const isImageSideValue = (value: unknown): value is number =>
   isIntAtLeast(value, 1) && value <= docImageMaxSide;
-
-const isPreviewImageSide = (value: unknown): value is number =>
-  isIntAtLeast(value, 1) && value <= linkPreviewImageMaxSide;
-
-const isTextUpTo =
-  (max: number) =>
-  (value: unknown): value is string =>
-    typeof value === "string" && value.length <= max;
-
-const isPreviewState = isOneOf(["loading", "ready", "none"] as const);
 
 const readDocImage = (value: unknown): DocImage | undefined => {
   if (!isRecord(value) || value["_tag"] !== "DocImage") {
@@ -4396,49 +4362,11 @@ export const readDocImageUploaded = (body: unknown): DocImageUploaded | undefine
     : undefined;
 };
 
-export const readDocLinkPreview = (value: unknown): DocLinkPreview | undefined => {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-  const { pageId, url, state, siteName, title, description, hasImage, hasIcon } = value;
-  const { imageWidth, imageHeight } = value;
-  if (!isUuid(pageId) || !isTextUpTo(linkUrlMaxLength)(url) || !isPreviewState(state)) {
-    return undefined;
-  }
-  if (
-    !isAbsentOr(siteName, isTextUpTo(linkPreviewSiteNameMaxUnits)) ||
-    !isAbsentOr(title, isTextUpTo(linkPreviewTitleMaxUnits)) ||
-    !isAbsentOr(description, isTextUpTo(linkPreviewDescriptionMaxUnits))
-  ) {
-    return undefined;
-  }
-  if (
-    !isBoolean(hasImage) ||
-    !isBoolean(hasIcon) ||
-    !isAbsentOr(imageWidth, isPreviewImageSide) ||
-    !isAbsentOr(imageHeight, isPreviewImageSide)
-  ) {
-    return undefined;
-  }
-  return {
-    pageId,
-    url,
-    state,
-    ...(siteName === undefined ? {} : { siteName }),
-    ...(title === undefined ? {} : { title }),
-    ...(description === undefined ? {} : { description }),
-    hasImage,
-    hasIcon,
-    ...(imageWidth === undefined ? {} : { imageWidth }),
-    ...(imageHeight === undefined ? {} : { imageHeight }),
-  };
-};
-
 export const readDocLinkPreviewList = (body: unknown): DocLinkPreviewList | undefined => {
   if (!isRecord(body) || body["_tag"] !== "DocLinkPreviewList") {
     return undefined;
   }
-  const previews = readEach(body["previews"], readDocLinkPreview);
+  const previews = readEach(body["previews"], (value) => readDocLinkPreview(value));
   return previews === undefined ? undefined : { _tag: "DocLinkPreviewList", previews };
 };
 

@@ -6,11 +6,6 @@ import {
   type DocBlockCommentTarget,
   DocEditor,
   type DocEditorHandle,
-  type DocImageAdapter,
-  type DocImageViewInfo,
-  type DocLinkPreviewAdapter,
-  type DocLinkPreviewData,
-  type DocLinkPreviewPicture,
   domSelectionRange,
   isSafeDocLinkUrl,
   type LocalCursor,
@@ -35,21 +30,20 @@ import {
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import * as Y from "yjs";
+import { base64ToBytes, bytesToBase64 } from "../../src/lib/base64.ts";
 import {
-  base64ToBytes,
-  bytesToBase64,
   type EditorConfig,
   type EditorErrorReason,
   type DocRange,
   type EditorToNativeMessage,
   encodeMessage,
   type FormatCommand,
-  type LinkPreviewData,
   readNativeToEditor,
   type ToolbarState,
 } from "../../src/lib/docEditorBridge.ts";
 import { sameToolbarState } from "../../src/lib/docFormattingModel.ts";
 import { darkColors, lightColors } from "../../src/theme/tokens.ts";
+import { createPageMedia, type PageMedia } from "./pageMedia.ts";
 
 /**
  * The doc editor inside the iPhone's WebView: `@zeke/doc-editor` bound to a
@@ -73,16 +67,12 @@ import { darkColors, lightColors } from "../../src/theme/tokens.ts";
  * goes to the screen as `commentSelected`, except while an editor is
  * typing: then it only places the caret.
  *
- * Images and link previews come from the screen, never the network (the
- * page's Content-Security-Policy allows `data:` images only): the editor's
- * adapters ask the screen for an image's or a picture's `data:` address
- * and a link's preview, and draw what it answers. An image that could not
- * be read draws as not loaded, and is asked for again when it draws again
- * (Retry) a little later. A tap on an image opens the screen's own sheet
+ * Images and link previews come from the screen, never the network
+ * (`pageMedia.ts`). A tap on an image opens the screen's own sheet
  * (`showImageToolbar={false}`); its commands (caption, size, Replace,
  * Delete) come back by the block's id. The screen uploads images itself
  * and sends only the stored image's id and sides (`insertImage`,
- * `replaceImage`).
+ * `replaceImage`), once this page shows the doc.
  */
 
 /** The origin of every change the screen sends: never posted back. */
@@ -112,51 +102,6 @@ const noComments: ShownComments = {
   blocks: new Map(),
   draftBlockId: null,
 };
-
-/**
- * What an image that could not be read draws from: an empty `data:`
- * image, which never decodes, so the editor shows it as not loaded with
- * Retry. Nothing leaves the page for it.
- */
-const unreadableImage = "data:image/gif;base64,";
-
-/** How long after a failed read an image is asked for again when it draws again. */
-const imageRetryMs = 2_000;
-
-/** How long the page waits for the screen's answer about a preview before it asks again. */
-const previewAnswerMs = 20_000;
-
-/** Tells whoever listens for `key` that it may read differently now. */
-const notify = (registry: Map<string, Set<() => void>>, key: string) => {
-  for (const listener of registry.get(key) ?? []) listener();
-};
-
-/** Listens for changes to `key`; the answer stops it. */
-const listen = (registry: Map<string, Set<() => void>>, key: string, onChange: () => void) => {
-  let set = registry.get(key);
-  if (set === undefined) {
-    set = new Set();
-    registry.set(key, set);
-  }
-  set.add(onChange);
-  return () => {
-    set.delete(onChange);
-    if (set.size === 0) registry.delete(key);
-  };
-};
-
-const pictureKey = (pageId: string, picture: DocLinkPreviewPicture) => `${pageId}/${picture}`;
-
-/** A preview as the screen sent it, as the editor takes it: the same fields. */
-const previewData = (preview: LinkPreviewData): DocLinkPreviewData => preview;
-
-/** Media the page draws, as the screen's adapters hand it to the editor. */
-interface PageMedia {
-  readonly imageAdapter: DocImageAdapter;
-  readonly readOnlyPreviews: DocLinkPreviewAdapter;
-  readonly editingPreviews: DocLinkPreviewAdapter;
-  readonly requestBlockComment: (target: DocBlockCommentTarget) => void;
-}
 
 type PageEditor = ReturnType<DocEditorHandle["getEditor"]>;
 
@@ -489,6 +434,7 @@ function EditorPage({
   remoteCursors,
   reportCursor,
   media,
+  requestBlockComment,
 }: {
   readonly shown: Shown;
   readonly comments: ShownComments;
@@ -499,6 +445,7 @@ function EditorPage({
   readonly remoteCursors: RemoteCursorStore;
   readonly reportCursor: (cursor: LocalCursor | null) => void;
   readonly media: PageMedia;
+  readonly requestBlockComment: (target: DocBlockCommentTarget) => void;
 }) {
   const { ydoc, config, draftRange } = shown;
   const commenting = config.mode !== "view" && config.showComments;
@@ -537,7 +484,7 @@ function EditorPage({
         linkPreviewAdapter={config.mode === "edit" ? media.editingPreviews : media.readOnlyPreviews}
         openBlockComments={comments.blocks}
         draftCommentBlockId={commenting ? comments.draftBlockId : null}
-        {...(commenting ? { onRequestBlockComment: media.requestBlockComment } : {})}
+        {...(commenting ? { onRequestBlockComment: requestBlockComment } : {})}
       />
       {config.mode === "edit" ? (
         // Keyed by the doc: a snapshot brings a new editor to watch.
@@ -571,128 +518,26 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
   let pending: Array<Uint8Array> = [];
   let flushScheduled = false;
   let stopUpdates: () => void = nothing;
-  /** A comment or block to bring into view once a doc shows: asked before the first snapshot. */
-  let pendingScroll: { readonly kind: "comment" | "block"; readonly id: string } | null = null;
+  /** A comment to bring into view once a doc shows: asked before the first snapshot. */
+  let pendingScroll: string | null = null;
 
   const send = (message: EditorToNativeMessage) => post(encodeMessage(message));
 
-  // --- Images and link previews, from the screen ---------------------------
+  const media = createPageMedia({ send, canResolve: () => shown?.config.mode === "edit" });
 
-  interface ImageEntry {
-    dataUrl: string | null;
-    asking: boolean;
-    failedAt: number | null;
-  }
-  const images = new Map<string, ImageEntry>();
-  const imageListeners = new Map<string, Set<() => void>>();
-  /** Each picture asked for: its `data:` address, or `null` while unanswered or for none. */
-  const pictures = new Map<string, string | null>();
-  const pictureListeners = new Map<string, Set<() => void>>();
-  const previews = new Map<string, DocLinkPreviewData>();
-  const previewWaiters = {
-    read: new Map<string, Array<(preview: DocLinkPreviewData | null) => void>>(),
-    resolve: new Map<string, Array<(preview: DocLinkPreviewData | null) => void>>(),
+  /** Someone who may comment asked to comment on a whole image. */
+  const requestBlockComment = (target: DocBlockCommentTarget) => {
+    if (shown === null || shown.config.mode === "view" || !shown.config.showComments) return;
+    send({ type: "blockCommentRequested", blockId: target.blockId, quote: target.quote });
   };
 
-  const askImage = (imageId: string, entry: ImageEntry) => {
-    entry.asking = true;
-    send({ type: "imageRequested", imageId });
-  };
-
-  /** What the editor draws `imageId` from; asks the screen when it has nothing yet. */
-  const imageSrc = (imageId: string): string | null => {
-    let entry = images.get(imageId);
-    if (entry === undefined) {
-      entry = { dataUrl: null, asking: false, failedAt: null };
-      images.set(imageId, entry);
-    }
-    if (entry.dataUrl !== null) return entry.dataUrl;
-    if (!entry.asking && (entry.failedAt === null || Date.now() - entry.failedAt >= imageRetryMs)) {
-      askImage(imageId, entry);
-    }
-    return entry.failedAt === null ? null : unreadableImage;
-  };
-
-  const pictureSrc = (pageId: string, picture: DocLinkPreviewPicture): string | null => {
-    const key = pictureKey(pageId, picture);
-    if (!pictures.has(key)) {
-      pictures.set(key, null);
-      send({ type: "pictureRequested", pageId, picture });
-    }
-    return pictures.get(key) ?? null;
-  };
-
-  /** Asks the screen about `url`'s preview; a missing answer reads as still loading. */
-  const askPreview = (kind: "read" | "resolve", url: string): Promise<DocLinkPreviewData | null> =>
-    new Promise((resolve) => {
-      const waiting = previewWaiters[kind];
-      const list = waiting.get(url);
-      let settled = false;
-      const settle = (preview: DocLinkPreviewData | null) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(preview);
-      };
-      const timer = setTimeout(() => {
-        const current = waiting.get(url)?.filter((each) => each !== settle) ?? [];
-        if (current.length === 0) waiting.delete(url);
-        else waiting.set(url, current);
-        settle(
-          kind === "read"
-            ? { pageId: "", url, state: "loading", hasImage: false, hasIcon: false }
-            : null,
-        );
-      }, previewAnswerMs);
-      if (list === undefined) {
-        waiting.set(url, [settle]);
-        send(
-          kind === "read"
-            ? { type: "linkPreviewRequested", url }
-            : { type: "linkPreviewResolveRequested", url },
-        );
-      } else {
-        list.push(settle);
-      }
-    });
-
-  const imageAdapter: DocImageAdapter = {
-    imageSrc,
-    subscribeImageSrc: (imageId, onChange) => listen(imageListeners, imageId, onChange),
-    onTapImage: (image: DocImageViewInfo) => send({ type: "imageTapped", image }),
-  };
-  const readOnlyPreviews: DocLinkPreviewAdapter = {
-    readLinkPreview: (url) => askPreview("read", url),
-    getCachedPreview: (url) => previews.get(url),
-    pictureSrc,
-    subscribePictureSrc: (pageId, picture, onChange) =>
-      listen(pictureListeners, pictureKey(pageId, picture), onChange),
-  };
-  const editingPreviews: DocLinkPreviewAdapter = {
-    ...readOnlyPreviews,
-    resolveLinkPreview: (url) => {
-      if (shown?.config.mode !== "edit") return Promise.resolve(null);
-      return askPreview("resolve", url);
-    },
-  };
-  const media: PageMedia = {
-    imageAdapter,
-    readOnlyPreviews,
-    editingPreviews,
-    requestBlockComment: (target) => {
-      if (shown === null || shown.config.mode === "view" || !shown.config.showComments) return;
-      send({ type: "blockCommentRequested", blockId: target.blockId, quote: target.quote });
-    },
-  };
-
-  /** Scrolls to the comment or block asked for, once the editor shows a doc; never a viewer's comment. */
+  /** Scrolls to the comment asked for, once the editor shows a doc; never a viewer's. */
   const scrollToPending = () => {
     const handle = editorRef.current;
     if (pendingScroll === null || shown === null || handle === null) return;
-    const { kind, id } = pendingScroll;
+    const commentId = pendingScroll;
     pendingScroll = null;
-    if (kind === "block") handle.scrollToBlock(id);
-    else if (shown.config.mode !== "view") handle.scrollToComment(id);
+    if (shown.config.mode !== "view") handle.scrollToComment(commentId);
   };
 
   const remoteCursors = createRemoteCursorStore();
@@ -826,7 +671,7 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
 
   const receive = (text: string) => {
     const message = readNativeToEditor(text);
-    if (message === undefined) {
+    if (message === undefined || media.receive(message)) {
       return;
     }
     switch (message.type) {
@@ -903,46 +748,9 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
         return;
       }
       case "scrollToComment":
-        pendingScroll = { kind: "comment", id: message.commentId };
+        pendingScroll = message.commentId;
         scrollToPending();
         return;
-      case "scrollToBlock":
-        pendingScroll = { kind: "block", id: message.blockId };
-        scrollToPending();
-        return;
-      case "image": {
-        const entry = images.get(message.imageId) ?? {
-          dataUrl: null,
-          asking: false,
-          failedAt: null,
-        };
-        entry.asking = false;
-        if (message.dataUrl === null) {
-          if (entry.dataUrl !== null) return;
-          entry.failedAt = Date.now();
-        } else {
-          entry.dataUrl = message.dataUrl;
-          entry.failedAt = null;
-        }
-        images.set(message.imageId, entry);
-        notify(imageListeners, message.imageId);
-        return;
-      }
-      case "linkPreview": {
-        const preview = message.preview === null ? null : previewData(message.preview);
-        if (preview !== null && preview.state !== "loading") previews.set(preview.url, preview);
-        const waiting = previewWaiters[message.kind];
-        const settles = waiting.get(message.url) ?? [];
-        waiting.delete(message.url);
-        for (const settle of settles) settle(preview);
-        return;
-      }
-      case "picture": {
-        const key = pictureKey(message.pageId, message.picture);
-        pictures.set(key, message.dataUrl);
-        notify(pictureListeners, key);
-        return;
-      }
       case "insertImage":
         if (shown?.config.mode === "edit") editorRef.current?.insertImage(message.image);
         return;
@@ -958,6 +766,8 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
         return;
       case "deleteBlock":
         if (shown?.config.mode === "edit") editorRef.current?.deleteBlock(message.blockId);
+        return;
+      default:
         return;
     }
   };
@@ -988,6 +798,7 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
         remoteCursors={remoteCursors}
         reportCursor={reportCursor}
         media={media}
+        requestBlockComment={requestBlockComment}
       />
     );
   }

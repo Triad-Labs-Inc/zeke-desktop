@@ -1,7 +1,7 @@
 import { docImageMaxBytes } from "@zeke/shared/docImageRules";
 import { linkPreviewPictureMaxBytes } from "@zeke/shared/linkPreviewPictures";
 import { describe, expect, it } from "vitest";
-import { base64ToBytes } from "../src/lib/docEditorBridge.ts";
+import { base64ToBytes } from "../src/lib/base64.ts";
 import {
   createBoundedMemory,
   dataUrlBase64Of,

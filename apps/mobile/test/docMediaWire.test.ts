@@ -246,6 +246,37 @@ describe("the doc media routes", () => {
     expect(body).toEqual({ url });
   });
 
+  it("sends every raw-bytes call, and only those, through the bytes transport", async () => {
+    const url = "https://kestrel.example/fleet";
+    const route = (request: { readonly url: string }) =>
+      request.url.endsWith("/images")
+        ? json(200, uploadedOf(imageId, docId))
+        : request.url.endsWith("/link-previews")
+          ? json(200, { _tag: "DocLinkPreviewList", previews: [previewOf(url)] })
+          : bytesResponse(pngBytes(8, 8));
+    const jsonFetch = fakeFetch(route);
+    const bytes = fakeFetch(route);
+    const api = createApiClient({
+      serverOrigin: origin,
+      scheme: "zeke",
+      fetch: jsonFetch.fetch,
+      fetchBytes: bytes.fetch,
+      sleep: noWait,
+    });
+    await api.uploadDocImage("t", workspaceId, docId, pngBytes());
+    await api.readDocImage("t", workspaceId, docId, imageId, docImageMaxBytes);
+    await api.readDocLinkPreviewPicture("t", workspaceId, docId, pageId, "image", 1000);
+    await api.listDocLinkPreviews("t", workspaceId, docId);
+    expect(bytes.requests.map((request) => [request.method, request.url])).toEqual([
+      ["POST", `${origin}${docImagesPath(workspaceId, docId)}`],
+      ["GET", `${origin}${docImagePath(workspaceId, docId, imageId)}`],
+      ["GET", `${origin}${docLinkPreviewPicturePath(workspaceId, docId, pageId, "image")}`],
+    ]);
+    expect(jsonFetch.requests.map((request) => [request.method, request.url])).toEqual([
+      ["GET", `${origin}${docLinkPreviewsPath(workspaceId, docId)}`],
+    ]);
+  });
+
   it("sends a comment on a whole image as the shared request takes it", async () => {
     const { api, requests } = apiWith(() => json(500, {}));
     await api.createDocComment("t", workspaceId, docId, {

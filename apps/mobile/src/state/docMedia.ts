@@ -1,19 +1,21 @@
 import { docImageKindOf, docImageMaxBytes, docImageProblem } from "@zeke/shared/docImageRules";
 import { imageSizeOf } from "@zeke/shared/imageSizes";
 import { isShownPictureSize, linkPreviewPictureMaxBytes } from "@zeke/shared/linkPreviewPictures";
-import type { LinkPreviewPicture } from "@zeke/shared/linkPreviewRules";
 import type { ApiClient, ApiResult } from "../lib/apiClient.ts";
-import { base64ToBytes } from "../lib/docEditorBridge.ts";
+import { base64ToBytes } from "../lib/base64.ts";
 import {
   createBoundedMemory,
   dataUrlBase64Of,
   dataUrlKindOf,
+  type DocLinkPreview,
   docImageExtensions,
   docImageProblemCopy,
   imageDataUrlOf,
+  type LinkPreviewPicture,
+  stillLoadingPreview,
+  type UploadedImage,
 } from "../lib/docMediaModel.ts";
 import { docImageUploadFailureSentence } from "../lib/failureCopy.ts";
-import type { DocLinkPreview } from "../lib/wire.ts";
 import type { WorkspaceBinding } from "./workspaceController.ts";
 
 /**
@@ -71,13 +73,6 @@ export interface DocMediaOptions {
   readonly onSessionEnded: (accountId: string) => void;
 }
 
-/** The server's answer for an uploaded image: its id and the sides it read from the bytes. */
-export interface UploadedImage {
-  readonly id: string;
-  readonly width: number;
-  readonly height: number;
-}
-
 export type DocMediaResult<A> =
   { readonly ok: true; readonly value: A } | { readonly ok: false; readonly problem: string };
 
@@ -97,15 +92,6 @@ const pictureMemoryMaxEntries = 300;
 const previewListsKept = 8;
 
 const notInWorkspace = "You're no longer in this workspace.";
-
-/** A preview the page should ask for again: the list could not be read just now. */
-const stillLoading = (url: string): DocLinkPreview => ({
-  pageId: "",
-  url,
-  state: "loading",
-  hasImage: false,
-  hasIcon: false,
-});
 
 /** A memory's key: the account, the workspace, and the ids of what is kept. */
 const keyOf = (bound: WorkspaceBinding, ...ids: ReadonlyArray<string>) =>
@@ -141,7 +127,7 @@ const createPreviewList = (load: () => Promise<ReadonlyArray<DocLinkPreview> | n
       if (cached !== undefined && cached.state !== "loading") return cached;
       if (!loaded || cached !== undefined || !missed.has(url)) {
         const ok = await refresh();
-        if (!ok) return byUrl.get(url) ?? stillLoading(url);
+        if (!ok) return byUrl.get(url) ?? stillLoadingPreview(url);
         if (!byUrl.has(url)) missed.add(url);
       }
       return byUrl.get(url) ?? null;

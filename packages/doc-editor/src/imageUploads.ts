@@ -1,4 +1,4 @@
-import { type Editor, Extension } from "@tiptap/core";
+import { Extension } from "@tiptap/core";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { dropPoint, insertPoint } from "@tiptap/pm/transform";
@@ -261,27 +261,17 @@ export const createImageUploadController = (
       return;
     }
     const { state } = current;
-    const imageAttrs = { imageId: uploaded.id, width: uploaded.width, height: uploaded.height };
     if (record.entry.target.kind === "replace") {
-      const found = findBlock(state, record.entry.target.blockId);
       drop(id);
-      if (found === null || found.node.type.name !== "docImage" || !current.editable) return;
-      // Everything but the image stays: the block id (and so its comments), size, caption, alt.
-      current.dispatch(
-        state.tr.setNodeMarkup(found.pos, undefined, { ...found.node.attrs, ...imageAttrs }),
-      );
+      setUploadedImage(current, record.entry.target.blockId, uploaded);
       return;
     }
     // A placeholder is never dropped by a change; the end of the doc is only a last resort.
     const at = blockBoundaryOf(state.doc, placeholderPos(state, id) ?? state.doc.content.size);
     drop(id);
-    const type = imageNodeOf(state);
-    const transaction = state.tr.setMeta(imageUploadsKey, { finished: id } satisfies UploadMeta);
-    if (type !== undefined && current.editable) {
-      const pos = insertPoint(state.doc, at, type) ?? state.doc.content.size;
-      transaction.insert(pos, type.create(imageAttrs));
-    }
-    current.dispatch(transaction);
+    // The placeholder goes in the same change as its image, or alone when the body no longer edits.
+    const finished = state.tr.setMeta(imageUploadsKey, { finished: id } satisfies UploadMeta);
+    if (!insertUploadedImage(current, at, uploaded, finished)) current.dispatch(finished);
   };
 
   const run = async (id: string) => {
@@ -422,24 +412,29 @@ export const createImageUploadController = (
   };
 };
 
+/** What placing an uploaded image uses of the editor's view. */
+type PlacingView = Pick<EditorView, "state" | "editable" | "dispatch">;
+
 /**
- * Adds an image the app uploaded itself (the iPhone uploads from its own
- * picker) as a block of its own at the block position nearest `pos`, as a
- * finished upload goes in. False when the body does not edit.
+ * Adds an uploaded image as a block of its own at the block boundary
+ * nearest `at`, in `transaction` (a finished upload's, which also drops
+ * its placeholder) or a new one. False, dispatching nothing, when the
+ * body does not edit. The iPhone, which uploads from its own picker,
+ * places its images this way too.
  */
 export const insertUploadedImage = (
-  editor: Editor,
-  pos: number,
+  view: PlacingView,
+  at: number,
   image: UploadedDocImage,
+  transaction: Transaction = view.state.tr,
 ): boolean => {
-  const { state } = editor;
+  const { state } = view;
   const type = imageNodeOf(state);
-  if (type === undefined || !editor.isEditable) return false;
-  const at = imageInsertPosOf(state, pos);
-  const where = insertPoint(state.doc, at, type) ?? state.doc.content.size;
-  editor.view.dispatch(
-    state.tr.insert(
-      where,
+  if (type === undefined || !view.editable) return false;
+  const pos = insertPoint(state.doc, at, type) ?? state.doc.content.size;
+  view.dispatch(
+    transaction.insert(
+      pos,
       type.create({ imageId: image.id, width: image.width, height: image.height }),
     ),
   );
@@ -447,20 +442,20 @@ export const insertUploadedImage = (
 };
 
 /**
- * Shows an image the app uploaded itself in the image block `blockId`,
- * keeping its block id (and so its comments), size, caption and
- * alternative text, as a finished Replace does. False when there is no
+ * Shows an uploaded image in the image block `blockId`, as a finished
+ * Replace does: everything but the image stays, the block id (and so its
+ * comments), size, caption and alternative text. False when there is no
  * such image block or the body does not edit.
  */
 export const setUploadedImage = (
-  editor: Editor,
+  view: PlacingView,
   blockId: string,
   image: UploadedDocImage,
 ): boolean => {
-  const found = findBlock(editor.state, blockId);
-  if (found === null || found.node.type.name !== "docImage" || !editor.isEditable) return false;
-  editor.view.dispatch(
-    editor.state.tr.setNodeMarkup(found.pos, undefined, {
+  const found = findBlock(view.state, blockId);
+  if (found === null || found.node.type.name !== "docImage" || !view.editable) return false;
+  view.dispatch(
+    view.state.tr.setNodeMarkup(found.pos, undefined, {
       ...found.node.attrs,
       imageId: image.id,
       width: image.width,

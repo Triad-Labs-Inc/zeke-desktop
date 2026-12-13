@@ -4,8 +4,12 @@ import { Alert, KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-
 import { SafeAreaView } from "react-native-safe-area-context";
 import { SelectionMenuView } from "../../modules/selection-menu/index.ts";
 import { type CommentDraft, commentsButtonLabel } from "../lib/docCommentsModel.ts";
-import type { ImageInfo } from "../lib/docEditorBridge.ts";
-import { type DocImageTile, docImageCopy, docImageQuoteOf } from "../lib/docMediaModel.ts";
+import {
+  type DocImageInfo,
+  type DocImageTile,
+  docImageCopy,
+  docImageQuoteOf,
+} from "../lib/docMediaModel.ts";
 import { docStatusLabels } from "../lib/docScreenModel.ts";
 import { docPath, docTitleOf } from "../lib/docsListModel.ts";
 import { sharePeopleOf } from "../lib/docShareModel.ts";
@@ -71,7 +75,7 @@ const chooseImageSource = (title: string, onSource: (source: DocImageSource) => 
 
 /** The large view of an image: its file once written, or why it could not be. */
 interface ViewerState {
-  readonly image: ImageInfo;
+  readonly image: DocImageInfo;
   readonly uri: string | null;
   readonly problem: string | null;
 }
@@ -215,12 +219,23 @@ export function DocEditorView({
   );
 
   const [viewer, setViewer] = useState<ViewerState | null>(null);
-  const [sheetNotice, setSheetNotice] = useState<string | null>(null);
+  /** What the image sheet says (a Share that failed), for the image it was said about. */
+  const [sheetNotice, setSheetNotice] = useState<{
+    readonly blockId: string;
+    readonly message: string;
+  } | null>(null);
+  // An image's sheet opens with nothing said: never what another image's (or an earlier) Share said.
+  const sheetBlockId = imageSheet?.blockId ?? null;
+  const [noticeSheet, setNoticeSheet] = useState(sheetBlockId);
+  if (noticeSheet !== sheetBlockId) {
+    setNoticeSheet(sheetBlockId);
+    setSheetNotice(null);
+  }
   /** What runs once the image sheet has finished closing: the comment sheet opens then. */
   const afterImageSheet = useRef<(() => void) | null>(null);
 
   const openViewer = useCallback(
-    (image: ImageInfo) => {
+    (image: DocImageInfo) => {
       setViewer({ image, uri: null, problem: null });
       void link.imageFile(image.imageId).then((uri) => {
         setViewer((current) =>
@@ -233,7 +248,7 @@ export function DocEditorView({
     [link],
   );
 
-  const onImageTile = (tile: DocImageTile, image: ImageInfo) => {
+  const onImageTile = (tile: DocImageTile, image: DocImageInfo) => {
     setSheetNotice(null);
     switch (tile) {
       case "fullscreen":
@@ -246,8 +261,12 @@ export function DocEditorView({
       case "share":
         void link.imageFile(image.imageId).then(async (uri) => {
           const shared = uri !== null && (await shareDownloadedFile(uri));
-          if (!shared)
-            setSheetNotice(uri === null ? docImageCopy.notLoaded : docImageCopy.shareUnavailable);
+          if (!shared) {
+            setSheetNotice({
+              blockId: image.blockId,
+              message: uri === null ? docImageCopy.notLoaded : docImageCopy.shareUnavailable,
+            });
+          }
         });
         return;
       case "replace":
@@ -542,7 +561,7 @@ export function DocEditorView({
         image={imageSheet}
         mode={config.mode}
         showComments={config.showComments}
-        notice={sheetNotice}
+        notice={sheetNotice?.blockId === sheetBlockId ? sheetNotice.message : null}
         onClose={link.closeImageSheet}
         onDismiss={() => {
           setViewer(null);

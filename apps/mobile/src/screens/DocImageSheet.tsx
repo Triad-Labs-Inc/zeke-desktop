@@ -1,7 +1,8 @@
 import { type ReactNode, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
-import type { EditorMode, ImageInfo, ImagePatch } from "../lib/docEditorBridge.ts";
+import type { EditorMode, ImagePatch } from "../lib/docEditorBridge.ts";
 import {
+  type DocImageInfo,
   type DocImageTile,
   docImageAltOf,
   docImageAlignmentChoices,
@@ -69,7 +70,7 @@ export function DocImageSheet({
   children,
 }: {
   /** The tapped image, or `null` while the sheet is closed. */
-  readonly image: ImageInfo | null;
+  readonly image: DocImageInfo | null;
   readonly mode: EditorMode;
   readonly showComments: boolean;
   /** Why the last action did nothing (Share unavailable), or `null`. */
@@ -77,7 +78,7 @@ export function DocImageSheet({
   readonly onClose: () => void;
   /** The sheet finished closing. */
   readonly onDismiss: () => void;
-  readonly onTile: (tile: DocImageTile, image: ImageInfo) => void;
+  readonly onTile: (tile: DocImageTile, image: DocImageInfo) => void;
   readonly onUpdate: (blockId: string, patch: ImagePatch) => void;
   readonly onDelete: (blockId: string) => void;
   /** Shown over the sheet: the large view. */
@@ -120,10 +121,10 @@ function SheetBody({
   onUpdate,
   onDelete,
 }: {
-  readonly image: ImageInfo;
+  readonly image: DocImageInfo;
   readonly view: ReturnType<typeof docImageSheetOf>;
   readonly notice: string | null;
-  readonly onTile: (tile: DocImageTile, image: ImageInfo) => void;
+  readonly onTile: (tile: DocImageTile, image: DocImageInfo) => void;
   readonly onUpdate: (blockId: string, patch: ImagePatch) => void;
   readonly onDelete: (blockId: string) => void;
 }) {

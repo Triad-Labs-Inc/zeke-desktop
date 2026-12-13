@@ -1,8 +1,7 @@
 import type { DocSessionState } from "@zeke/doc-sync";
 import { describe, expect, it } from "vitest";
+import { base64ToBytes, bytesToBase64 } from "../src/lib/base64.ts";
 import {
-  base64ToBytes,
-  bytesToBase64,
   encodeMessage,
   type EditorToNativeMessage,
   type NativeToEditorMessage,
@@ -33,7 +32,7 @@ import {
   previewOf,
   uploadedOf,
 } from "./docMediaFakes.ts";
-import { imageDataUrlOf } from "../src/lib/docMediaModel.ts";
+import { docImageCopy, imageDataUrlOf } from "../src/lib/docMediaModel.ts";
 import { acmeWorkspace, settle } from "./fakes.ts";
 
 const docId = "2f6c1d5e-8a3b-4c7d-9e0f-1a2b3c4d5e6f";
@@ -1579,6 +1578,98 @@ describe("images and link previews (Paper I3, I4)", () => {
       blockId: "img-1",
       image: { id: otherImageId, width: 64, height: 48 },
     });
+  });
+
+  it("places an image that went up while the page loaded again only after the doc's copy", async () => {
+    const { context, sync } = await openedAs("edit");
+    const answer = deferred<Awaited<ReturnType<typeof context.mediaApi.answers.upload>>>();
+    context.mediaApi.answers.upload = () => answer.promise;
+    // A camera pick: iOS ends the page's process while the photo goes up.
+    const adding = context.link.addImage(pngBytes());
+    context.link.pageEnded();
+    answer.resolve({ ok: true, value: uploadedOf(imageId, docId) });
+    await adding;
+    const before = context.posted.length;
+    expect(context.link.view().imageNotice).toBeNull();
+
+    context.fromPage({ type: "ready" });
+    await settle();
+    expect(sync.copies()).toBe(1);
+    const sent = context.posted.slice(before);
+    const copyAt = sent.findIndex((message) => message.type === "snapshot");
+    const placedAt = sent.findIndex((message) => message.type === "insertImage");
+    expect(copyAt).toBeGreaterThanOrEqual(0);
+    // After the copy, so the new page has a doc to add it to.
+    expect(placedAt).toBeGreaterThan(copyAt);
+    expect(sent[placedAt]).toEqual({
+      type: "insertImage",
+      image: { id: imageId, width: 64, height: 48 },
+    });
+    // Placed once: a later copy of the doc already has it.
+    context.snapshot(Uint8Array.of(4));
+    expect(context.posted.filter((message) => message.type === "insertImage")).toHaveLength(1);
+  });
+
+  it("holds a replaced image for a page loading again, and places it after the copy too", async () => {
+    const { context } = await openedAs("edit");
+    context.mediaApi.uploadAs(otherImageId);
+    context.link.pageEnded();
+    await context.link.replaceImage("img-1", pngBytes());
+    expect(context.posted.some((message) => message.type === "replaceImage")).toBe(false);
+    context.fromPage({ type: "ready" });
+    await settle();
+    expect(context.posted.slice(-1)).toEqual([
+      {
+        type: "replaceImage",
+        blockId: "img-1",
+        image: { id: otherImageId, width: 64, height: 48 },
+      },
+    ]);
+    expect(context.posted.at(-2)?.type).toBe("snapshot");
+  });
+
+  it("says so, and places nothing, when edit access ends before an image is placed", async () => {
+    // Access ends while the image goes up.
+    const { context } = await openedAs("edit");
+    const answer = deferred<Awaited<ReturnType<typeof context.mediaApi.answers.upload>>>();
+    context.mediaApi.answers.upload = () => answer.promise;
+    const adding = context.link.addImage(pngBytes());
+    context.requests[0]?.listener.state(liveState({ role: "view", canEdit: false }));
+    answer.resolve({ ok: true, value: uploadedOf(imageId, docId) });
+    await adding;
+    expect(context.link.view().imageNotice).toEqual({
+      message: docImageCopy.notPlaced,
+      busy: false,
+    });
+    expect(context.posted.some((message) => message.type === "insertImage")).toBe(false);
+
+    // Access ends while a finished image waits for the page to load again.
+    const waiting = (await openedAs("edit")).context;
+    waiting.link.pageEnded();
+    await waiting.link.addImage(pngBytes());
+    waiting.requests[0]?.listener.state(liveState({ role: "comment", canEdit: false }));
+    expect(waiting.link.view().imageNotice?.message).toBe(docImageCopy.notPlaced);
+    waiting.fromPage({ type: "ready" });
+    await settle();
+    expect(waiting.posted.some((message) => message.type === "insertImage")).toBe(false);
+  });
+
+  it("places nothing once the doc closed, with the image still going up or waiting", async () => {
+    const context = setup({ listed: plans });
+    const stop = context.link.start();
+    context.snapshot(Uint8Array.of(1));
+    context.opening.resolve(fakeSync().sync);
+    await settle();
+    context.fromPage({ type: "ready" });
+    context.detailsAnswer.resolve({ ok: true, value: details });
+    await settle();
+    context.link.pageEnded();
+    await context.link.addImage(pngBytes());
+    stop();
+    context.fromPage({ type: "ready" });
+    context.snapshot(Uint8Array.of(2));
+    await settle();
+    expect(context.posted.some((message) => message.type === "insertImage")).toBe(false);
   });
 
   it("changes an image's caption, size and alt text, and deletes it, only for an editor", async () => {

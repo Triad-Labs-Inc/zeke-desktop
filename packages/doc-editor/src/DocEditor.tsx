@@ -26,6 +26,7 @@ import {
   createImageUploadController,
   discardSources,
   DocImageUploads,
+  imageInsertPosOf,
   insertUploadedImage,
   pickImages,
   setUploadedImage,
@@ -408,10 +409,14 @@ export function DocEditor({
         if (editor.isEditable) deleteBlock(editor, blockId);
       },
       insertImage: (image) => {
-        insertUploadedImage(editor, editor.state.selection.from, image);
+        insertUploadedImage(
+          editor.view,
+          imageInsertPosOf(editor.state, editor.state.selection.from),
+          image,
+        );
       },
       setImage: (blockId, image) => {
-        setUploadedImage(editor, blockId, image);
+        setUploadedImage(editor.view, blockId, image);
       },
     }),
     [editor, comments, openBlockComments, uploads],
