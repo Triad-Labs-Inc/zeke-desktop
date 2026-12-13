@@ -295,20 +295,49 @@ describe("Picking doc images", () => {
       assert.strictEqual(answers.several.status, "done");
       if (answers.several.status === "done") {
         assert.deepStrictEqual(
-          answers.several.value.map((image) => image.name),
+          answers.several.value.images.map((image) => image.name),
           ["van.png"],
         );
         assert.deepStrictEqual(
-          Array.from(answers.several.value[0]?.bytes ?? []),
+          Array.from(answers.several.value.images[0]?.bytes ?? []),
           Array.from(pngOf(64, 48)),
         );
+        assert.strictEqual(answers.several.value.notice, docMediaNotices.notAnImage);
       }
       assert.deepStrictEqual(
-        answers.one.status === "done" ? answers.one.value.map((image) => image.name) : [],
-        ["van.png"],
+        answers.one.status === "done"
+          ? {
+              names: answers.one.value.images.map((image) => image.name),
+              notice: answers.one.value.notice,
+            }
+          : null,
+        { names: ["van.png"], notice: null },
       );
       assert.deepStrictEqual(answers.none, { status: "error", message: docMediaNotices.tooBig });
-      assert.deepStrictEqual(answers.cancelled, { status: "done", value: [] });
+      assert.deepStrictEqual(answers.cancelled, {
+        status: "done",
+        value: { images: [], notice: null },
+      });
+
+      // Selecting more than 10 images keeps the first 10 and reports the cap.
+      const eleven = Array.from({ length: 11 }, (_, index) => {
+        const file = path.join(folder, `pic-${index}.png`);
+        writeFileSync(file, pngOf(8, 8));
+        return file;
+      });
+      setup.shell.picked = eleven;
+      const capped = yield* run(
+        setup,
+        Effect.gen(function* () {
+          const answer = yield* handlers;
+          return yield* answer[IpcChannel.pickDocImages]({});
+        }),
+      );
+      assert.strictEqual(capped.status, "done");
+      if (capped.status === "done") {
+        assert.strictEqual(capped.value.images.length, 10);
+        assert.strictEqual(capped.value.notice, docMediaNotices.tooManyPicked);
+      }
     }),
   );
 });

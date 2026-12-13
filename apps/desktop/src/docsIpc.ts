@@ -156,9 +156,16 @@ export interface NewDocCommentInput {
 }
 
 /** An image picked from disk, as main hands it over: its bytes and its file's name. */
+/** A single image file picked from disk, ready to upload. */
 export interface PickedDocImage {
   readonly bytes: Uint8Array;
   readonly name: string;
+}
+
+/** The result of picking images from disk: usable images, plus a quiet notice if any were skipped. */
+export interface PickedDocImages {
+  readonly images: ReadonlyArray<PickedDocImage>;
+  readonly notice: string | null;
 }
 
 /** A reply, as the window sends it. */
@@ -443,9 +450,7 @@ export interface DocsZekeApi {
    * unless `multiple` is `false`). Each image is read only once its size
    * fits a doc; nothing when the picker is cancelled.
    */
-  pickDocImages(request: {
-    readonly multiple?: boolean;
-  }): Promise<DocsAnswer<ReadonlyArray<PickedDocImage>>>;
+  pickDocImages(request: { readonly multiple?: boolean }): Promise<DocsAnswer<PickedDocImages>>;
   /**
    * Saves one image of the doc where the person chooses in the system's
    * Save dialog, marked as downloaded from the Internet.

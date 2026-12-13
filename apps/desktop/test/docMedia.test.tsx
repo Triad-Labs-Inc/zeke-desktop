@@ -427,14 +427,16 @@ describe("The link preview memory", () => {
     expect(load).toHaveBeenCalledTimes(3);
   });
 
-  it("answers nothing when the list cannot be read, and tries again next time", async () => {
+  it("keeps transient load failures retryable so the editor retries and recovers", async () => {
     const load = vi
       .fn<PreviewLoad>()
       .mockResolvedValueOnce({ status: "error", message: "No." })
       .mockResolvedValueOnce({ status: "error", message: "No." })
       .mockResolvedValue({ status: "done", value: [fakeLinkPreview(pageId, url)] });
     const cache = createLinkPreviewCache(load);
-    expect(await cache.read(url)).toBeNull();
+    expect((await cache.read(url))?.state).toBe("loading");
+    expect((await cache.read(url))?.state).toBe("loading");
     expect((await cache.read(url))?.pageId).toBe(pageId);
+    expect(load).toHaveBeenCalledTimes(3);
   });
 });

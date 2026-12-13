@@ -67,34 +67,47 @@ const abortError = () => new DOMException("The upload was cancelled.", "AbortErr
 /** The preview as the editor takes it: the wire's fields, as they are. */
 const previewData = (preview: DocLinkPreviewEncoded): DocLinkPreviewData => preview;
 
+/** Placeholder returned on transient list failure so `DocLinkPreviewView` retries. */
+const retryLoading = (url: string): DocLinkPreviewData => ({
+  pageId: "",
+  url,
+  state: "loading",
+  hasImage: false,
+  hasIcon: false,
+});
+
 /**
  * One doc's link previews, by link: loaded from `load` once, read again
  * (one request at a time) for a link it lacks or a page still loading.
+ * A transient load failure stays `loading` rather than `null`, so the
+ * editor's retry loop recovers once the connection returns.
  */
 export const createLinkPreviewCache = (
   load: () => Promise<DocsAnswer<ReadonlyArray<DocLinkPreviewEncoded>>>,
 ) => {
   const byUrl = new Map<string, DocLinkPreviewData>();
-  // Links already read again once for being missing.
+  // Links confirmed absent after a successful refresh.
   const missedOnce = new Set<string>();
   let loaded = false;
-  let running: Promise<void> | null = null;
+  let running: Promise<boolean> | null = null;
 
-  const refresh = (): Promise<void> => {
+  const refresh = (): Promise<boolean> => {
     if (running !== null) {
       return running;
     }
     running = load()
       .then(
         (answer) => {
-          if (answer.status === "done") {
-            loaded = true;
-            for (const preview of answer.value) {
-              byUrl.set(preview.url, previewData(preview));
-            }
+          if (answer.status !== "done") {
+            return false;
           }
+          loaded = true;
+          for (const preview of answer.value) {
+            byUrl.set(preview.url, previewData(preview));
+          }
+          return true;
         },
-        () => {},
+        () => false,
       )
       .finally(() => {
         running = null;
@@ -104,15 +117,23 @@ export const createLinkPreviewCache = (
 
   const read = async (url: string): Promise<DocLinkPreviewData | null> => {
     if (!loaded) {
-      await refresh();
+      const ok = await refresh();
+      if (!ok) {
+        return byUrl.get(url) ?? retryLoading(url);
+      }
     }
     const cached = byUrl.get(url);
     if (cached !== undefined && cached.state !== "loading") {
       return cached;
     }
     if (cached !== undefined || !missedOnce.has(url)) {
-      missedOnce.add(url);
-      await refresh();
+      const ok = await refresh();
+      if (!ok) {
+        return byUrl.get(url) ?? retryLoading(url);
+      }
+      if (!byUrl.has(url)) {
+        missedOnce.add(url);
+      }
     }
     return byUrl.get(url) ?? null;
   };
@@ -247,7 +268,10 @@ export function useDocMedia({
                 setNotice(answer.message);
                 return [];
               }
-              return answer.value;
+              if (answer.value.notice !== null) {
+                setNotice(answer.value.notice);
+              }
+              return answer.value.images;
             },
           }
         : readOnlyImageAdapter,

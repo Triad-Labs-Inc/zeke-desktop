@@ -20,7 +20,7 @@ import { randomUUID } from "node:crypto";
 import { open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { Context, Effect, Layer, Result } from "effect";
-import type { DocsAnswer, PickedDocImage } from "../../docsIpc.ts";
+import type { DocsAnswer, PickedDocImage, PickedDocImages } from "../../docsIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { DocMediaPictures } from "../docMediaPictures/DocMediaPictures.ts";
@@ -84,6 +84,7 @@ export const docMediaNotices = {
   notAllowed: "You can't add images or link previews to this doc.",
   previewsNotLoaded: "Zeke could not load the link previews.",
   tooMuchPicked: "These images are too large to add at once. Try fewer.",
+  tooManyPicked: "Only the first 10 images were added.",
 } as const;
 
 /** The file name extension Zeke saves each kind with. */
@@ -301,7 +302,9 @@ const makeDocMedia = Effect.gen(function* () {
     pickImages: (multiple) =>
       Effect.gen(function* () {
         const paths = yield* shell.chooseImages(multiple);
-        const chosen = paths.slice(0, multiple ? docImagesPerPick : 1);
+        const limit = multiple ? docImagesPerPick : 1;
+        const chosen = paths.slice(0, limit);
+        const truncated = multiple && paths.length > limit;
         // One at a time, so a pick never holds more than its budget.
         const read = yield* Effect.promise(async () => {
           const found: Array<PickedDocImage | { readonly problem: string }> = [];
@@ -316,11 +319,14 @@ const makeDocMedia = Effect.gen(function* () {
           return found;
         });
         const images = read.filter((each): each is PickedDocImage => "bytes" in each);
-        const firstProblem = read.find((each) => "problem" in each);
-        if (images.length === 0 && firstProblem !== undefined && "problem" in firstProblem) {
+        const firstProblem = read.find(
+          (each): each is { readonly problem: string } => "problem" in each,
+        );
+        if (images.length === 0 && firstProblem !== undefined) {
           return refused(firstProblem.problem);
         }
-        return done(images);
+        const notice = firstProblem?.problem ?? (truncated ? docMediaNotices.tooManyPicked : null);
+        return done({ images, notice });
       }),
 
     saveImage: (accountId, workspaceId, docId, imageId, suggestedName) =>
@@ -392,7 +398,7 @@ export class DocMedia extends Context.Service<
       bytes: Uint8Array,
     ): Effect.Effect<DocsAnswer<DocImageUploaded>>;
     /** Images the person picks from disk (one unless `multiple`), each checked to fit a doc. */
-    pickImages(multiple: boolean): Effect.Effect<DocsAnswer<ReadonlyArray<PickedDocImage>>>;
+    pickImages(multiple: boolean): Effect.Effect<DocsAnswer<PickedDocImages>>;
     /** Saves one image of the doc where the person chooses, marked as downloaded. */
     saveImage(
       accountId: string,

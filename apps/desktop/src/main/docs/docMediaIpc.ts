@@ -13,7 +13,7 @@ import type {
   DocLinkPreviewEncoded,
   DocLinkPreviewResolvedEncoded,
   DocsAnswer,
-  PickedDocImage,
+  PickedDocImages,
 } from "../../docsIpc.ts";
 import { IpcChannel } from "../../ipc.ts";
 import { DocMedia } from "./DocMedia.ts";
@@ -65,7 +65,7 @@ const decodeResolve = Schema.decodeUnknownOption(
 /** What each channel answers the window. */
 interface DocMediaIpcAnswers {
   readonly [IpcChannel.uploadDocImage]: DocsAnswer<DocImageUploadedEncoded>;
-  readonly [IpcChannel.pickDocImages]: DocsAnswer<ReadonlyArray<PickedDocImage>>;
+  readonly [IpcChannel.pickDocImages]: DocsAnswer<PickedDocImages>;
   readonly [IpcChannel.saveDocImage]: DocsAnswer<"saved" | "canceled">;
   readonly [IpcChannel.listDocLinkPreviews]: DocsAnswer<ReadonlyArray<DocLinkPreviewEncoded>>;
   readonly [IpcChannel.resolveDocLinkPreview]: DocsAnswer<DocLinkPreviewResolvedEncoded | null>;

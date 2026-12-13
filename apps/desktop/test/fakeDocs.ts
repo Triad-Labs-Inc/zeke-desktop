@@ -637,7 +637,10 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     },
     pickDocImages: (request) => {
       record("pickDocImages", [request]);
-      return Promise.resolve({ status: "done", value: options.pickedImages ?? [] });
+      return Promise.resolve({
+        status: "done",
+        value: { images: options.pickedImages ?? [], notice: null },
+      });
     },
     saveDocImage: (request) => {
       record("saveDocImage", [request]);
