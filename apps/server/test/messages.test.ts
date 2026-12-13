@@ -35,6 +35,7 @@ import {
 import { Context, Effect, Logger, Schema } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import { afterEach, vi } from "vitest";
+import { AndroidAssetLinks } from "../src/androidAssetLinks.ts";
 import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth } from "../src/betterAuth.ts";
@@ -923,7 +924,10 @@ describe("the text of a message", () => {
                   Effect.provideService(DocMedia, DocMedia.unavailable),
                   Effect.provideService(DocRooms, DocRooms.none),
                 )
-                .pipe(Effect.provideService(AppleAppSiteAssociation, AppleAppSiteAssociation.none))
+                .pipe(
+                  Effect.provideService(AppleAppSiteAssociation, AppleAppSiteAssociation.none),
+                  Effect.provideService(AndroidAssetLinks, AndroidAssetLinks.none),
+                )
                 .pipe(
                   Effect.provideService(DatabaseHealth, DatabaseHealth.none),
                   Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),

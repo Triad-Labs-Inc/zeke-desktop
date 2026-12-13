@@ -15,6 +15,7 @@ import {
   generalOf,
   makeConsumer,
   registerNew,
+  registerNewAndroid,
   saveSettings,
   send,
 } from "./pushTestKit.ts";
@@ -228,4 +229,39 @@ describe("badge-only pushes after a read elsewhere", () => {
       badgeRepeatKey({ kind: "message", workspaceId: "w", channelId: "c", messageId: "m" }),
     );
   });
+
+  it.live("skip Android devices for badge-only pushes", () =>
+    withTeam((team) =>
+      Effect.gen(function* () {
+        const general = yield* generalOf(team);
+        const iosToken = yield* registerNew(team, team.linus);
+        const androidToken = yield* registerNewAndroid(team, team.linus);
+        const consumer = yield* makeConsumer(team, { fcmSetUp: true });
+        yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} look`);
+        yield* consumer.deliverQueued;
+        assert.deepStrictEqual(
+          consumer.fcmRequests.map((request) => request.token),
+          [androidToken],
+        );
+        consumer.fcmRequests.splice(0);
+
+        // Read on desktop: badge-only push goes to iOS only, never FCM.
+        yield* markRead(team, team.linus, general);
+        yield* consumer.deliverQueued;
+        assert.deepStrictEqual(
+          consumer.badgeRequests.map((request) => request.token),
+          [iosToken],
+        );
+        assert.deepStrictEqual(consumer.fcmRequests, []);
+
+        // With APNs off and FCM on, badge-only jobs are a no-op.
+        const fcmOnly = yield* makeConsumer(team, { apnsSetUp: false, fcmSetUp: true });
+        assert.deepStrictEqual(
+          yield* fcmOnly.deliver({ kind: "badge", userId: team.linus.user.id }),
+          { retryInSeconds: null },
+        );
+        assert.deepStrictEqual(fcmOnly.fcmRequests, []);
+      }),
+    ),
+  );
 });

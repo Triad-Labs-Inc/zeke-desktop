@@ -19,8 +19,10 @@ import { Auth } from "../src/Auth.ts";
 import type { PushJob } from "../src/push/pushJobs.ts";
 import { pushQueueMaxBatchMessages, sendDelayedPushJobs } from "../src/push/pushQueue.ts";
 import { newApnsToken } from "./apnsTestKeys.ts";
+import { newFcmToken } from "./fcmTestKeys.ts";
 import { fakeSignedInAuth, makeTestFetch, type TestSession } from "./testBetterAuth.ts";
 import {
+  androidDevice,
   devicesOf,
   generalOf,
   iosDevice,
@@ -28,6 +30,7 @@ import {
   react,
   register,
   registerNew,
+  registerNewAndroid,
   saveSettings,
   send,
   unregister,
@@ -110,10 +113,57 @@ describe("POST and DELETE /api/push/devices", () => {
     ),
   );
 
-  it.live("refuses anything but an APNs token of the app's own bundle", () =>
+  it.live("registers and unregisters an Android FCM token preserving exact case", () =>
+    withTeam((team) =>
+      Effect.gen(function* () {
+        const token = newFcmToken();
+        assert.notStrictEqual(token, token.toLowerCase());
+        yield* expectJson(
+          yield* register(team, team.linus, androidDevice(token)),
+          200,
+          PushDeviceRegistered,
+        );
+        const [device] = yield* devicesOf(team, team.linus);
+        assert.deepStrictEqual(device === undefined ? undefined : { ...device, id: "" }, {
+          id: "",
+          platform: "android",
+          token,
+          environment: "production",
+          bundleId: mobileBundleId,
+        });
+
+        // Lowercased token does not match the case-sensitive Android token.
+        yield* expectJson(
+          yield* unregister(team, team.linus, {
+            platform: "android",
+            token: token.toLowerCase(),
+            environment: "production",
+          }),
+          200,
+          PushDeviceUnregistered,
+        );
+        assert.strictEqual((yield* devicesOf(team, team.linus)).length, 1);
+
+        // Exact token removes it.
+        yield* expectJson(
+          yield* unregister(team, team.linus, {
+            platform: "android",
+            token,
+            environment: "production",
+          }),
+          200,
+          PushDeviceUnregistered,
+        );
+        assert.deepStrictEqual(yield* devicesOf(team, team.linus), []);
+      }),
+    ),
+  );
+
+  it.live("refuses invalid tokens, platforms, or bundles", () =>
     withTeam((team) =>
       Effect.gen(function* () {
         const token = newApnsToken();
+        const fcmToken = newFcmToken();
         const refused = [
           { ...iosDevice(token), token: "z".repeat(64) },
           { ...iosDevice(token), token: token.slice(1) },
@@ -121,7 +171,10 @@ describe("POST and DELETE /api/push/devices", () => {
           { ...iosDevice(token), environment: "staging" },
           { ...iosDevice(token), bundleId: "com.example.other" },
           { ...iosDevice(token), bundleId: `${mobileDevelopmentBundleId}.other` },
-          { ...iosDevice(token), platform: "android" },
+          { ...iosDevice(token), platform: "web" },
+          { ...androidDevice(fcmToken), token: "too-short" },
+          { ...androidDevice(fcmToken), token: `${fcmToken} space` },
+          { ...androidDevice(fcmToken), bundleId: "com.example.other" },
           { token, environment: "production", bundleId: mobileBundleId },
         ];
         for (const body of refused) {
@@ -700,5 +753,177 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
       assert.isFalse(failed);
       assert.strictEqual(calls, 2);
     }),
+  );
+
+  it.live(
+    "delivers mixed iOS and Android alerts, cleans up dead FCM tokens, and retries busy Android devices",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const general = yield* generalOf(team);
+          const iosToken = yield* registerNew(team, team.linus);
+          const androidOk = yield* registerNewAndroid(team, team.linus);
+          const androidDead = yield* registerNewAndroid(team, team.linus);
+          const androidBusy = yield* registerNewAndroid(team, team.linus);
+          const busyId = (yield* devicesOf(team, team.linus)).find(
+            (device) => device.token === androidBusy,
+          )?.id;
+
+          const fcmAnswers = new Map<string, () => Response>([
+            [
+              androidDead,
+              () =>
+                new Response(
+                  JSON.stringify({
+                    error: {
+                      code: 404,
+                      status: "NOT_FOUND",
+                      details: [
+                        {
+                          "@type": "type.googleapis.com/google.firebase.fcm.v1.FcmError",
+                          errorCode: "UNREGISTERED",
+                        },
+                      ],
+                    },
+                  }),
+                  { status: 404 },
+                ),
+            ],
+            [
+              androidBusy,
+              () =>
+                new Response(JSON.stringify({ error: { code: 503, status: "UNAVAILABLE" } }), {
+                  status: 503,
+                  headers: { "retry-after": "75" },
+                }),
+            ],
+          ]);
+
+          const consumer = yield* makeConsumer(team, {
+            fcmSetUp: true,
+            fcmAnswer: (token) =>
+              fcmAnswers.get(token)?.() ?? new Response(JSON.stringify({ name: "messages/ok" })),
+          });
+
+          const mention = yield* send(
+            team,
+            team.ada,
+            general,
+            `ship it ${personToken(team.linus.user.id)}`,
+          );
+          assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: null }]);
+
+          assert.deepStrictEqual(
+            consumer.requests.map((request) => request.token),
+            [iosToken],
+          );
+          assert.deepStrictEqual(
+            consumer.fcmRequests.map((request) => request.token).toSorted(),
+            [androidOk, androidDead, androidBusy].toSorted(),
+          );
+          const okBody = consumer.fcmRequests.find((r) => r.token === androidOk)?.body;
+          assert.deepStrictEqual(okBody, {
+            message: {
+              token: androidOk,
+              notification: {
+                title: "Ada in # general · Team",
+                body: "ship it @Linus",
+              },
+              data: {
+                workspaceId: team.workspaceId,
+                channelId: general,
+                messageId: mention,
+              },
+              android: {
+                priority: "HIGH",
+                collapse_key: `msg:${mention}`,
+                notification: {
+                  tag: `msg:${mention}`,
+                  channel_id: "messages",
+                  default_sound: true,
+                  notification_count: 1,
+                },
+              },
+            },
+          });
+
+          // Dead FCM token was deleted; others remain.
+          const remaining = (yield* devicesOf(team, team.linus)).map((device) => device.token);
+          assert.deepStrictEqual(
+            remaining.toSorted(),
+            [iosToken, androidOk, androidBusy].toSorted(),
+          );
+
+          // Busy Android device got a per-device delayed retry.
+          assert.strictEqual(team.pushJobs.length, 1);
+          assert.strictEqual(team.pushJobs[0]?.targetDeviceId, busyId);
+          assert.strictEqual(team.pushWork.retries[0]?.delaySeconds, 75);
+
+          // Once FCM recovers, the retry hits only the busy Android device.
+          fcmAnswers.delete(androidBusy);
+          consumer.requests.splice(0);
+          consumer.fcmRequests.splice(0);
+          assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: null }]);
+          assert.deepStrictEqual(consumer.requests, []);
+          assert.deepStrictEqual(
+            consumer.fcmRequests.map((request) => request.token),
+            [androidBusy],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live("delivers Android alerts even when APNs is not set up", () =>
+    withTeam((team) =>
+      Effect.gen(function* () {
+        const general = yield* generalOf(team);
+        yield* registerNew(team, team.linus);
+        const androidToken = yield* registerNewAndroid(team, team.linus);
+        const consumer = yield* makeConsumer(team, { apnsSetUp: false, fcmSetUp: true });
+        yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} android only`);
+        assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: null }]);
+        assert.deepStrictEqual(consumer.requests, []);
+        assert.deepStrictEqual(
+          consumer.fcmRequests.map((request) => request.token),
+          [androidToken],
+        );
+      }),
+    ),
+  );
+
+  it.live("skips Android devices registered for a bundle FCM is not configured for", () =>
+    withTeam((team) =>
+      Effect.gen(function* () {
+        const general = yield* generalOf(team);
+        const prodToken = yield* registerNewAndroid(team, team.linus);
+        const devToken = newFcmToken();
+        yield* expectJson(
+          yield* register(
+            team,
+            team.linus,
+            androidDevice(devToken, "sandbox", mobileDevelopmentBundleId),
+          ),
+          200,
+          PushDeviceRegistered,
+        );
+        const consumer = yield* makeConsumer(team, {
+          apnsSetUp: false,
+          fcmSetUp: true,
+          fcmBundleId: mobileDevelopmentBundleId,
+        });
+        yield* send(team, team.ada, general, `${personToken(team.linus.user.id)} dev android`);
+        assert.deepStrictEqual(yield* consumer.deliverQueued, [{ retryInSeconds: null }]);
+        assert.deepStrictEqual(
+          consumer.fcmRequests.map((request) => request.token),
+          [devToken],
+        );
+        // The skipped production token stays untouched.
+        assert.deepStrictEqual(
+          (yield* devicesOf(team, team.linus)).map((device) => device.token).toSorted(),
+          [prodToken, devToken].toSorted(),
+        );
+      }),
+    ),
   );
 });

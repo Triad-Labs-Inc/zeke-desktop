@@ -11,6 +11,7 @@ import { makeSignature } from "better-auth/crypto";
 import { Context, Effect, Logger, Redacted } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { AndroidAssetLinks } from "../src/androidAssetLinks.ts";
 import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth } from "../src/Auth.ts";
 import { authFromBetterAuth, type BetterAuthServer, makeBetterAuth } from "../src/betterAuth.ts";
@@ -105,6 +106,7 @@ export interface TestServices {
   readonly slack?: Slack["Service"];
   readonly linkPreviews?: LinkPreviews["Service"];
   readonly appleAppSiteAssociation?: AppleAppSiteAssociation["Service"];
+  readonly androidAssetLinks?: AndroidAssetLinks["Service"];
 }
 
 /**
@@ -129,6 +131,10 @@ export const makeTestHandler = (
         Effect.provideService(Docs, services.docs ?? Docs.unavailable),
         Effect.provideService(DocMedia, services.docMedia ?? DocMedia.unavailable),
         Effect.provideService(DocRooms, services.docRooms ?? DocRooms.none),
+        Effect.provideService(
+          AndroidAssetLinks,
+          services.androidAssetLinks ?? AndroidAssetLinks.none,
+        ),
       ),
     ).pipe(
       Effect.provideService(DatabaseHealth, DatabaseHealth.none),

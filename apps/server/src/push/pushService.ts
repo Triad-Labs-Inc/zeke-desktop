@@ -30,23 +30,26 @@ import {
   type ApnsTarget,
   defaultRetrySeconds,
 } from "./apnsClient.ts";
+import type { FcmAlert, FcmClient } from "./fcmClient.ts";
 import type { PushJob, PushWork } from "./pushJobs.ts";
 
 /**
  * The push queue's consumer: what one job (`pushJobs.ts`) becomes.
  *
- * 1. With APNs not set up (`apnsSetUp.ts`), nothing: the job is done.
+ * 1. With neither APNs (`apnsSetUp.ts`) nor FCM (`fcmSetUp.ts`) set up,
+ *    nothing: the job is done.
  * 2. Who it notifies, read from Postgres by the shared rules
  *    (`listPushRecipientsForMessage` / `listPushRecipientsForReaction`, and
  *    for a doc `listPushRecipientsForDocComment` /
  *    `readPushRecipientForDocPublicLink`): every membership, role, setting
  *    and device as they are now. A doc comment never reaches a viewer.
- * 3. One alert to each of the others' iOS devices of a bundle APNs is set
- *    up for, to that bundle's topic (only the job's
+ * 3. One alert to each of the others' reachable iOS (APNs) and Android (FCM)
+ *    devices of a bundle that gateway is set up for (only the job's
  *    `targetDeviceId` for a retry of one device), worded by the shared
  *    rules with that person's "Show the message", carrying their app
- *    badge as it is now (`aps.badge`, `listBadgeCounts`).
- * 4. A token APNs says is dead is deleted. When every alert should be
+ *    badge as it is now (`aps.badge` / `notification_count`, `listBadgeCounts`).
+ *    Silent badge-only jobs (`job.kind === "badge"`) go to iOS only.
+ * 4. A token APNs or FCM says is dead is deleted. When every alert should be
  *    tried again, the whole job is retried; when only some should, each of
  *    those devices gets a delayed job of its own so devices already reached
  *    are normally not alerted twice. If handing off those jobs fails, the
@@ -74,18 +77,25 @@ export interface PushDeliveryDeps {
   readonly run: <A, E>(query: Effect.Effect<A, E, Database>) => Effect.Effect<A, E | TimeoutError>;
   /** `undefined` when APNs is not set up. */
   readonly apns: ApnsClient | undefined;
+  /** `undefined` when FCM is not set up. */
+  readonly fcm?: FcmClient | undefined;
   /** Queues per-device retries with their delays; `false` retries the original job. */
   readonly enqueueDelayed: PushWork["enqueueDelayed"];
 }
 
-/** One push planned for one device: an alert, or a badge alone. */
+/** One push planned for one device: an iOS alert, an iOS badge alone, or an Android alert. */
 type PlannedPush =
-  | { readonly kind: "alert"; readonly device: PushDeviceTarget; readonly alert: ApnsAlert }
-  | { readonly kind: "badge"; readonly device: PushDeviceTarget; readonly badge: ApnsBadge };
+  | { readonly kind: "ios-alert"; readonly device: PushDeviceTarget; readonly alert: ApnsAlert }
+  | { readonly kind: "ios-badge"; readonly device: PushDeviceTarget; readonly badge: ApnsBadge }
+  | { readonly kind: "android-alert"; readonly device: PushDeviceTarget; readonly alert: FcmAlert };
 
-/** The badge `planned` sets, noted on its device once sent; `null` for none. */
-const badgeOf = (planned: PlannedPush) =>
-  planned.kind === "alert" ? planned.alert.badge : planned.badge.badge;
+/** The badge `planned` sets on iOS, noted on its device once sent; `null` for none or Android. */
+const recordedBadgeOf = (planned: PlannedPush) =>
+  planned.kind === "ios-alert"
+    ? planned.alert.badge
+    : planned.kind === "ios-badge"
+      ? planned.badge.badge
+      : null;
 
 /** Where APNs sends to `device`. */
 const apnsTargetOf = (device: PushDeviceTarget): ApnsTarget => ({
@@ -94,12 +104,32 @@ const apnsTargetOf = (device: PushDeviceTarget): ApnsTarget => ({
   environment: device.environment,
 });
 
-/** Whether `device` may get `job`'s push: iOS, a bundle APNs is set up for, the retry's device. */
-const reachable = (device: PushDeviceTarget, job: PushJob, apnsBundleIds: ReadonlyArray<string>) =>
+interface GatewayBundles {
+  readonly apns: ReadonlyArray<string> | undefined;
+  readonly fcm: ReadonlyArray<string> | undefined;
+}
+
+/** Whether `device` matches `job`'s optional retry target and its platform gateway's bundles. */
+const reachableForAlert = (device: PushDeviceTarget, job: PushJob, bundles: GatewayBundles) => {
+  if (job.targetDeviceId !== undefined && device.id !== job.targetDeviceId) {
+    return false;
+  }
+  if (device.platform === "ios") {
+    // Never send to a device registered for a bundle APNs is not set up for:
+    // APNs would answer DeviceTokenNotForTopic and delete healthy tokens if
+    // APNS_BUNDLE_ID were misconfigured.
+    return bundles.apns !== undefined && bundles.apns.includes(device.bundleId);
+  }
+  return bundles.fcm !== undefined && bundles.fcm.includes(device.bundleId);
+};
+
+/** Whether `device` may get a badge-only push: iOS only, with APNs configured for its bundle. */
+const reachableForBadge = (
+  device: PushDeviceTarget,
+  job: PushJob,
+  apnsBundleIds: ReadonlyArray<string>,
+) =>
   device.platform === "ios" &&
-  // Never send to a device registered for a bundle APNs is not set up for:
-  // APNs would answer DeviceTokenNotForTopic and delete healthy tokens if
-  // APNS_BUNDLE_ID were misconfigured.
   apnsBundleIds.includes(device.bundleId) &&
   (job.targetDeviceId === undefined || device.id === job.targetDeviceId);
 
@@ -128,28 +158,47 @@ interface AlertPlace {
 
 const alertsFor = (
   job: PushJob,
-  apnsBundleIds: ReadonlyArray<string>,
+  bundles: GatewayBundles,
   place: AlertPlace,
   recipient: PushRecipient,
   content: NotificationContent,
 ): ReadonlyArray<PlannedPush> =>
   recipient.devices
-    .filter((device) => reachable(device, job, apnsBundleIds))
-    .map((device): PlannedPush => ({
-      kind: "alert",
-      device,
-      alert: {
-        ...apnsTargetOf(device),
-        title: content.title,
-        subtitle: content.subtitle,
-        body: content.body,
-        threadId: place.threadId,
-        playSound: recipient.playSound,
-        badge: recipient.badgeCount,
-        collapseId: place.collapseId,
-        target: place.target,
-      },
-    }));
+    .filter((device) => reachableForAlert(device, job, bundles))
+    .map((device): PlannedPush => {
+      if (device.platform === "android") {
+        return {
+          kind: "android-alert",
+          device,
+          alert: {
+            token: device.token,
+            bundleId: device.bundleId,
+            title: content.title,
+            subtitle: content.subtitle,
+            body: content.body,
+            playSound: recipient.playSound,
+            badge: recipient.badgeCount,
+            collapseId: place.collapseId,
+            target: place.target,
+          },
+        };
+      }
+      return {
+        kind: "ios-alert",
+        device,
+        alert: {
+          ...apnsTargetOf(device),
+          title: content.title,
+          subtitle: content.subtitle,
+          body: content.body,
+          threadId: place.threadId,
+          playSound: recipient.playSound,
+          badge: recipient.badgeCount,
+          collapseId: place.collapseId,
+          target: place.target,
+        },
+      };
+    });
 
 /** Why a doc comment reaches `recipient`, as its Inbox item says (`doc_reason`). */
 const docCommentReasonOf = (recipient: PushRecipient, replyId: string | null) => {
@@ -159,7 +208,7 @@ const docCommentReasonOf = (recipient: PushRecipient, replyId: string | null) =>
   return replyId === null ? "comment" : "reply";
 };
 
-/** A badge alone for each of the person's devices not already sent `badgeCount`. */
+/** A badge alone for each of the person's iOS devices not already sent `badgeCount`. */
 const badgePushesFor = (
   job: PushJob,
   apnsBundleIds: ReadonlyArray<string>,
@@ -168,25 +217,28 @@ const badgePushesFor = (
   found.devices
     .filter(
       (device) =>
-        reachable(device, job, apnsBundleIds) &&
+        reachableForBadge(device, job, apnsBundleIds) &&
         // The phone was sent this count already: nothing to send.
         device.sentBadge !== found.badgeCount,
     )
     .map((device) => ({
-      kind: "badge",
+      kind: "ios-badge",
       device,
       badge: { ...apnsTargetOf(device), badge: found.badgeCount },
     }));
 
 export const makePushDelivery = (deps: PushDeliveryDeps) => {
-  const { apns, run } = deps;
+  const { apns, fcm, run } = deps;
 
   /** The job's pushes, or `undefined` when its read failed and it should be tried again. */
-  const plan = (job: PushJob, apnsBundleIds: ReadonlyArray<string>) =>
+  const plan = (job: PushJob, bundles: GatewayBundles) =>
     Effect.gen(function* () {
       if (job.kind === "badge") {
+        if (bundles.apns === undefined) {
+          return [];
+        }
         const found = yield* run(readPushBadge(job.userId));
-        return found === undefined ? [] : badgePushesFor(job, apnsBundleIds, found);
+        return found === undefined ? [] : badgePushesFor(job, bundles.apns, found);
       }
       if (job.kind === "message") {
         const found = yield* run(listPushRecipientsForMessage(job));
@@ -203,7 +255,7 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
         return found.recipients.flatMap((recipient) =>
           alertsFor(
             job,
-            apnsBundleIds,
+            bundles,
             alertPlace,
             recipient,
             notificationContent({
@@ -237,7 +289,7 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
         return found.recipients.flatMap((recipient) =>
           alertsFor(
             job,
-            apnsBundleIds,
+            bundles,
             alertPlace,
             recipient,
             docCommentNotificationContent({
@@ -260,7 +312,7 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
         const { link } = found;
         return alertsFor(
           job,
-          apnsBundleIds,
+          bundles,
           {
             threadId: `doc:${link.docId}`,
             collapseId: `doc-link:${link.docId}`,
@@ -282,7 +334,7 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
       const { message, recipient } = found;
       return alertsFor(
         job,
-        apnsBundleIds,
+        bundles,
         {
           threadId: message.channelId,
           collapseId: `react:${message.messageId}`,
@@ -322,7 +374,7 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
       ),
     );
 
-  /** Notes the badges that reached their devices; a failure only costs a repeated badge later. */
+  /** Notes the badges that reached their iOS devices; a failure only costs a repeated badge later. */
   const noteSent = (sent: ReadonlyArray<{ readonly deviceId: string; readonly badge: number }>) =>
     run(recordSentBadges(sent)).pipe(
       Effect.catch(() =>
@@ -330,29 +382,42 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
       ),
     );
 
+  const sendPlanned = (planned: PlannedPush): Effect.Effect<ApnsOutcome> => {
+    if (planned.kind === "android-alert") {
+      return fcm === undefined ? Effect.succeed({ kind: "drop" }) : fcm.send(planned.alert);
+    }
+    if (apns === undefined) {
+      return Effect.succeed({ kind: "drop" });
+    }
+    return planned.kind === "ios-alert" ? apns.send(planned.alert) : apns.sendBadge(planned.badge);
+  };
+
   const deliver = (job: PushJob): Effect.Effect<PushResult> =>
     Effect.gen(function* () {
-      if (apns === undefined) {
+      if (apns === undefined && fcm === undefined) {
         return done;
       }
-      const pushes = yield* plan(job, apns.bundleIds);
+      if (job.kind === "badge" && apns === undefined) {
+        return done;
+      }
+      const pushes = yield* plan(job, { apns: apns?.bundleIds, fcm: fcm?.bundleIds });
       if (pushes === undefined) {
         return { retryInSeconds: defaultRetrySeconds };
       }
       const outcomes = yield* Effect.forEach(
         pushes,
         (planned) =>
-          Effect.map(
-            planned.kind === "alert" ? apns.send(planned.alert) : apns.sendBadge(planned.badge),
-            (outcome): readonly [PlannedPush, ApnsOutcome] => [planned, outcome],
-          ),
+          Effect.map(sendPlanned(planned), (outcome): readonly [PlannedPush, ApnsOutcome] => [
+            planned,
+            outcome,
+          ]),
         { concurrency: 4 },
       );
       const retries: Array<{ readonly device: PushDeviceTarget; readonly seconds: number }> = [];
       const sent: Array<{ readonly deviceId: string; readonly badge: number }> = [];
       for (const [planned, outcome] of outcomes) {
         const { device } = planned;
-        const badge = badgeOf(planned);
+        const badge = recordedBadgeOf(planned);
         if (outcome.kind === "delete-token") {
           yield* forget(device);
         } else if (outcome.kind === "retry") {

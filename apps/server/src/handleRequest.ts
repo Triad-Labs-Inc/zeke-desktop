@@ -10,6 +10,7 @@ import { DateTime, Effect, Option } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { isAccountPath, routeAccount } from "./accountRoutes.ts";
+import { androidAssetLinksPath, androidAssetLinksResponse } from "./androidAssetLinks.ts";
 import {
   appleAppSiteAssociationPath,
   appleAppSiteAssociationResponse,
@@ -164,6 +165,9 @@ export const handleRequest = Effect.gen(function* () {
     }
     if (pathname === appleAppSiteAssociationPath) {
       return yield* appleAppSiteAssociationResponse;
+    }
+    if (pathname === androidAssetLinksPath) {
+      return yield* androidAssetLinksResponse;
     }
     const pageFont = pageFontResponse(pathname);
     if (pageFont !== undefined) {

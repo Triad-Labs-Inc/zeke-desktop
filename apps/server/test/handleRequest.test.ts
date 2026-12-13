@@ -3,6 +3,7 @@ import { type DatabaseStatus, HealthReport, SignInUnavailable } from "@zeke/shar
 import { Context, Effect, Schema } from "effect";
 import { createHash } from "node:crypto";
 import * as HttpEffect from "effect/http/HttpEffect";
+import { AndroidAssetLinks } from "../src/androidAssetLinks.ts";
 import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth } from "../src/Auth.ts";
 import { Channels } from "../src/Channels.ts";
@@ -44,6 +45,7 @@ const makeFetchWorker = (status: DatabaseStatus, auth: Auth["Service"] = Auth.un
         Effect.provideService(Docs, Docs.unavailable),
         Effect.provideService(DocMedia, DocMedia.unavailable),
         Effect.provideService(DocRooms, DocRooms.none),
+        Effect.provideService(AndroidAssetLinks, AndroidAssetLinks.none),
       )
       .pipe(
         Effect.provideService(DatabaseHealth, DatabaseHealth.of({ check: Effect.succeed(status) })),

@@ -21,8 +21,8 @@ import { PushDevices } from "../PushDevices.ts";
  * (a `userId` in the body is ignored), like the account routes:
  *
  * - `POST /api/push/devices` with `RegisterPushDeviceRequest`
- *   (`content-type: application/json`): registers the phone's APNs token
- *   for the person, answered `PushDeviceRegistered`.
+ *   (`content-type: application/json`): registers the phone's APNs or FCM
+ *   token for the person, answered `PushDeviceRegistered`.
  * - `DELETE /api/push/devices` with `UnregisterPushDeviceRequest`:
  *   removes it if it is the person's, answered `PushDeviceUnregistered`
  *   either way, so the answer never tells whose a token is.
@@ -31,14 +31,15 @@ import { PushDevices } from "../PushDevices.ts";
  *   (`listBadgeCounts`), which the phone shows while the app is open.
  *
  * Sign-in comes first (401, or 503 when it cannot be checked), then the
- * body: anything but one of the app's own bundle IDs, an APNs token's shape, iOS
- * and a known environment is 400 `InvalidWorkspaceRequest`. A token is
- * stored in lowercase and never logged.
+ * body: anything but one of the app's own bundle IDs, a valid iOS (APNs) or
+ * Android (FCM) token shape, and a known environment is 400
+ * `InvalidWorkspaceRequest`. APNs tokens are stored in lowercase; FCM tokens
+ * keep their exact case. Tokens are never logged.
  */
 
 // The routes' one tag for a refused body: see `accountRoutes.ts`.
 const invalidDeviceRequest = new InvalidWorkspaceRequest({
-  message: `Send JSON like { "platform": "ios", "token": "<APNs device token, hex>", "environment": "production" | "sandbox", "bundleId": ${mobileBundleIds.map((id) => `"${id}"`).join(" | ")} }.`,
+  message: `Send JSON like { "platform": "ios" | "android", "token": "<APNs hex or FCM registration token>", "environment": "production" | "sandbox", "bundleId": ${mobileBundleIds.map((id) => `"${id}"`).join(" | ")} }.`,
 });
 
 const encodeRegistered = HttpServerResponse.schemaJson(PushDeviceRegistered);
@@ -51,7 +52,7 @@ const registerDevice = Effect.gen(function* () {
   yield* (yield* PushDevices).register(session.user.id, {
     sessionId: session.sessionId,
     platform: body.platform,
-    token: normalizedPushToken(body.token),
+    token: normalizedPushToken(body.platform, body.token),
     environment: body.environment,
     bundleId: body.bundleId,
   });
@@ -64,7 +65,7 @@ const unregisterDevice = Effect.gen(function* () {
   const body = yield* decodeJsonBody(UnregisterPushDeviceRequest, invalidDeviceRequest);
   yield* (yield* PushDevices).unregister(user.id, {
     platform: body.platform,
-    token: normalizedPushToken(body.token),
+    token: normalizedPushToken(body.platform, body.token),
     environment: body.environment,
   });
   return yield* encodeUnregistered({ _tag: "PushDeviceUnregistered" }, privateResponse);
