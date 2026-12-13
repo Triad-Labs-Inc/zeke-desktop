@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import { blockChoices, type FormatCommand, type ToolbarState } from "../lib/docEditorBridge.ts";
 import {
   blockChoiceLabels,
@@ -18,13 +18,13 @@ import {
   Code,
   Heading,
   type Icon,
+  ImagePlus,
   Italic,
   Link,
   List,
   ListChecks,
   MessageSquare,
   Strikethrough,
-  TextQuote,
 } from "../ui/icons.ts";
 
 const buttonIcons: Readonly<Record<Exclude<KeyboardBarButton["id"], "divider">, Icon>> = {
@@ -36,8 +36,7 @@ const buttonIcons: Readonly<Record<Exclude<KeyboardBarButton["id"], "divider">, 
   link: Link,
   bulletList: List,
   taskList: ListChecks,
-  blockquote: TextQuote,
-  codeBlock: Code,
+  image: ImagePlus,
 };
 
 /** Paper M3, M4: icons drawn at 2 points, Bold a little heavier. */
@@ -45,14 +44,13 @@ const iconStrokeWidth = 2;
 
 /**
  * The bar above the keyboard while an editor writes in a doc's body
- * (Paper M3, M4): the tray's toggle, bold, italic and the common blocks on
- * the left, in one row that fits a 390-point iPhone, and Comment at the
- * end, filled while the selection can take a comment and quiet otherwise.
- * Where the row does not fit (a narrower window, larger iOS text) the
- * formatting buttons scroll sideways and Comment stays whole at the end.
- * The tray opens over the bar, above the keyboard, with the rest of the
- * desktop's controls: strikethrough, inline code and link, then every
- * block kind.
+ * (Paper M3, M4, I3 Option A): the tray's toggle, bold, italic, the two
+ * lists and Image on the left, in one row that never scrolls, and Comment
+ * at the end, filled while the selection can take a comment and quiet
+ * otherwise. Image opens the phone's picker (`onImage`). The tray opens
+ * over the bar, above the keyboard, with the rest of the desktop's
+ * controls: strikethrough, inline code and link, then every block kind,
+ * Quote and Code block among them.
  *
  * Its buttons are React Native views: pressing one never takes the
  * keyboard's focus from the doc's WebView, so the keyboard stays up.
@@ -61,11 +59,14 @@ export function DocKeyboardBar({
   toolbar,
   onCommand,
   onEditLink,
+  onImage,
   onComment,
 }: {
   readonly toolbar: ToolbarState;
   readonly onCommand: (command: FormatCommand) => void;
   readonly onEditLink: () => void;
+  /** Image: the phone's picker for an image to add near the caret. */
+  readonly onImage: () => void;
   readonly onComment: () => void;
 }) {
   const { colors, radii } = useTheme();
@@ -84,6 +85,10 @@ export function DocKeyboardBar({
       case "editLink":
         setBlocksOpen(false);
         onEditLink();
+        return;
+      case "pickImage":
+        setBlocksOpen(false);
+        onImage();
         return;
       case "none":
         return;
@@ -192,16 +197,9 @@ export function DocKeyboardBar({
           { backgroundColor: colors.surfacePaper, borderTopColor: colors.border },
         ]}
       >
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          bounces={false}
-          keyboardShouldPersistTaps="always"
-          style={styles.toolsScroll}
-          contentContainerStyle={styles.toolsContent}
-        >
+        <View style={styles.tools}>
           {keyboardBarButtons.map((button) => renderButton(button, false))}
-        </ScrollView>
+        </View>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Comment"
@@ -245,8 +243,9 @@ export function DocKeyboardBar({
 }
 
 // At 1.15× the 14-point label is about 76 points wide, so Comment is about
-// 120 points and the row about 385: a 390-point iPhone still shows every
-// button, and its 21-point line stays inside the 34-point button.
+// 120 points and the row (six 36-point buttons, the hairline, Comment)
+// about 350: it fits a 375-point iPhone without scrolling, and its
+// 21-point line stays inside the 34-point button.
 const commentMaxFontSizeMultiplier = 1.15;
 
 // Paper M3, M4: a 48-point bar on the paper surface under a 1-point line,
@@ -262,8 +261,7 @@ const styles = StyleSheet.create({
   },
   button: { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
   divider: { width: 1, height: 22 },
-  toolsScroll: { flex: 1, minWidth: 0, alignSelf: "stretch" },
-  toolsContent: { alignItems: "center" },
+  tools: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center" },
   comment: { height: 34, borderWidth: 1, justifyContent: "center", paddingHorizontal: 10 },
   commentInner: { flexDirection: "row", alignItems: "center", gap: 6 },
   commentText: { fontSize: 14, lineHeight: 18 },

@@ -218,6 +218,152 @@ export function ImageViewerModal({
   );
 }
 
+/**
+ * A doc's image over everything, from a file already on the phone (the
+ * doc's own image cache, `docMedia.ts`): the same large view as a
+ * message's picture, pinch to zoom, with Close and Share (Save Image,
+ * AirDrop…). Shows a spinner while the file is being written, and why
+ * not with Try again when it could not be.
+ */
+export function LocalImageViewerModal({
+  visible,
+  title,
+  uri,
+  problem,
+  onRetry,
+  onClose,
+}: {
+  readonly visible: boolean;
+  /** The image's caption, or "Image". */
+  readonly title: string;
+  /** The image's local file, or `null` while it is being written or could not be. */
+  readonly uri: string | null;
+  /** Why the image could not be shown, or `null`. */
+  readonly problem: string | null;
+  readonly onRetry: () => void;
+  readonly onClose: () => void;
+}) {
+  const [shareFailedUri, setShareFailedUri] = useState<string | null>(null);
+  const [drawFailed, setDrawFailed] = useState<string | null>(null);
+  const [stage, setStage] = useState<{ readonly width: number; readonly height: number } | null>(
+    null,
+  );
+  const failed = uri !== null && drawFailed === uri;
+  const shareFailed = visible && uri !== null && shareFailedUri === uri;
+  const canShare = uri !== null && !failed;
+
+  const close = () => {
+    setShareFailedUri(null);
+    setDrawFailed(null);
+    onClose();
+  };
+
+  const share = async () => {
+    if (uri === null) return;
+    setShareFailedUri(null);
+    const shared = await shareDownloadedFile(uri);
+    if (!shared) setShareFailedUri(uri);
+  };
+
+  return (
+    <Modal
+      visible={visible}
+      animationType="fade"
+      presentationStyle="fullScreen"
+      onRequestClose={close}
+    >
+      {/* oxlint-disable-next-line react/style-prop-object -- expo-status-bar's `style` is a word, not a style. */}
+      <StatusBar style="light" />
+      <SafeAreaView style={[styles.fill, { backgroundColor: surround }]}>
+        <View style={styles.bar}>
+          <Pressable accessibilityRole="button" onPress={close} hitSlop={12}>
+            <AppText variant="callout" style={{ color: ink }}>
+              Close
+            </AppText>
+          </Pressable>
+          <AppText
+            variant="footnote"
+            numberOfLines={1}
+            align="center"
+            style={[styles.title, { color: ink }]}
+          >
+            {title}
+          </AppText>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ disabled: !canShare }}
+            disabled={!canShare}
+            onPress={() => {
+              void share();
+            }}
+            hitSlop={12}
+          >
+            <AppText variant="callout" style={{ color: ink, opacity: canShare ? 1 : 0.4 }}>
+              Share
+            </AppText>
+          </Pressable>
+        </View>
+        <View
+          style={styles.stage}
+          onLayout={({ nativeEvent }) => {
+            const { width, height } = nativeEvent.layout;
+            setStage({ width, height });
+          }}
+        >
+          {problem !== null || failed ? (
+            <View style={styles.problem}>
+              <AppText variant="callout" align="center" style={{ color: ink }}>
+                {problem ?? "Zeke couldn't show this image."}
+              </AppText>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setDrawFailed(null);
+                  onRetry();
+                }}
+                hitSlop={12}
+              >
+                <AppText variant="callout" style={[styles.action, { color: ink }]}>
+                  Try again
+                </AppText>
+              </Pressable>
+            </View>
+          ) : uri === null ? (
+            <ActivityIndicator accessibilityLabel="Loading image" color={ink} />
+          ) : (
+            <ScrollView
+              style={styles.fill}
+              contentContainerStyle={styles.zoomed}
+              maximumZoomScale={maxZoom}
+              minimumZoomScale={1}
+              centerContent
+              bouncesZoom
+              showsHorizontalScrollIndicator={false}
+              showsVerticalScrollIndicator={false}
+            >
+              <Image
+                accessibilityLabel={title}
+                accessibilityIgnoresInvertColors
+                source={{ uri }}
+                resizeMode="contain"
+                style={stage === null ? styles.fill : stage}
+                onError={() => setDrawFailed(uri)}
+              />
+            </ScrollView>
+          )}
+        </View>
+        {shareFailed ? (
+          <View accessibilityRole="alert" style={styles.notice}>
+            <AppText variant="footnote" align="center" style={{ color: ink }}>
+              Sharing isn't available right now.
+            </AppText>
+          </View>
+        ) : null}
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
 const styles = StyleSheet.create({
   fill: { flex: 1, alignSelf: "stretch" },
   zoomed: { flexGrow: 1, alignItems: "center", justifyContent: "center" },

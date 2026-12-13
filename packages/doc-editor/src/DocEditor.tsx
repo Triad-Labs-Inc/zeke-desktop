@@ -26,7 +26,10 @@ import {
   createImageUploadController,
   discardSources,
   DocImageUploads,
+  imageInsertPosOf,
+  insertUploadedImage,
   pickImages,
+  setUploadedImage,
 } from "./imageUploads.ts";
 import { createKeyRouter, DocEditorKeys } from "./keyRouter.ts";
 import { LinkPreviewPaste } from "./linkPreviewPaste.ts";
@@ -38,6 +41,7 @@ import type {
   DocImageEditableAttrs,
   DocImageUploadFile,
   DocLinkPreviewAdapter,
+  UploadedDocImage,
 } from "./mediaTypes.ts";
 import { ReadOnlyGuard } from "./readOnlyGuard.ts";
 import {
@@ -73,6 +77,13 @@ export type DocEditorHandle = {
   readonly updateImageAttrs: (blockId: string, patch: Partial<DocImageEditableAttrs>) => void;
   /** Removes the block `blockId`; undoable. */
   readonly deleteBlock: (blockId: string) => void;
+  /**
+   * Adds an image the app uploaded itself (the iPhone's own picker) near
+   * the caret, as a block of its own; only while the body edits.
+   */
+  readonly insertImage: (image: UploadedDocImage) => void;
+  /** Shows an image the app uploaded itself in the image block `blockId`, keeping the rest. */
+  readonly setImage: (blockId: string, image: UploadedDocImage) => void;
 };
 
 export type DocEditorProps = {
@@ -396,6 +407,16 @@ export function DocEditor({
       },
       deleteBlock: (blockId) => {
         if (editor.isEditable) deleteBlock(editor, blockId);
+      },
+      insertImage: (image) => {
+        insertUploadedImage(
+          editor.view,
+          imageInsertPosOf(editor.state, editor.state.selection.from),
+          image,
+        );
+      },
+      setImage: (blockId, image) => {
+        setUploadedImage(editor.view, blockId, image);
       },
     }),
     [editor, comments, openBlockComments, uploads],

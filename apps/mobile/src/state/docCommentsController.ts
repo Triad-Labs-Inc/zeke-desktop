@@ -2,6 +2,7 @@ import {
   type CommentFilter,
   commentCounts,
   isOpenComment,
+  openBlockCommentsOf,
   openCommentIdsOf,
 } from "../lib/docCommentsModel.ts";
 import type { DocComment, DocCommentReply } from "../lib/wire.ts";
@@ -80,9 +81,16 @@ export interface DocCommentsView {
 interface DocCommentsOptions {
   readonly docId: string;
   readonly services: DocCommentServices;
-  /** The comments the page draws changed: the open ones' ids and the selected one. */
-  readonly onHighlights: (openIds: ReadonlySet<string>, activeId: string | null) => void;
-  /** The page should bring this open comment's text into view. */
+  /**
+   * The comments the page draws changed: the open ones' ids, the selected
+   * one, and the open ones on whole blocks (images), by block.
+   */
+  readonly onHighlights: (
+    openIds: ReadonlySet<string>,
+    activeId: string | null,
+    blocks: ReadonlyMap<string, ReadonlyArray<string>>,
+  ) => void;
+  /** The page should bring this open comment's text, or the image it stands on, into view. */
   readonly onScrollTo: (commentId: string) => void;
 }
 
@@ -93,6 +101,7 @@ const notDoneCopy = "That didn't work. Try again in a moment.";
 const nothing = () => undefined;
 const noComments: ReadonlyArray<DocComment> = [];
 const noIds: ReadonlySet<string> = new Set();
+const noBlocks: ReadonlyMap<string, ReadonlyArray<string>> = new Map();
 
 const byCreatedAt = (a: DocCommentReply, b: DocCommentReply) =>
   a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0;
@@ -121,6 +130,7 @@ export const createDocCommentsController = (options: DocCommentsOptions) => {
   let access: DocCommentAccess = { canComment: false, viewsOnly: false, offline: false };
   let comments: ReadonlyArray<DocComment> = noComments;
   let openIds: ReadonlySet<string> = noIds;
+  let openBlocks: ReadonlyMap<string, ReadonlyArray<string>> = noBlocks;
   let loaded = false;
   let error: string | null = null;
   let sheetOpen = false;
@@ -143,6 +153,7 @@ export const createDocCommentsController = (options: DocCommentsOptions) => {
   /** What the page was last told to draw. */
   let drawnIds: ReadonlySet<string> = noIds;
   let drawnActive: string | null = null;
+  let drawnBlocks: ReadonlyMap<string, ReadonlyArray<string>> = noBlocks;
 
   const enabled = () => access.canComment && !stopped;
 
@@ -169,14 +180,16 @@ export const createDocCommentsController = (options: DocCommentsOptions) => {
   /** The page draws the open comments, and the selected one while it is open. */
   const drawHighlights = () => {
     const nextIds = enabled() ? openIds : noIds;
+    const nextBlocks = enabled() ? openBlocks : noBlocks;
     const nextActive =
       enabled() && activeCommentId !== null && nextIds.has(activeCommentId)
         ? activeCommentId
         : null;
-    if (nextIds === drawnIds && nextActive === drawnActive) return;
+    if (nextIds === drawnIds && nextActive === drawnActive && nextBlocks === drawnBlocks) return;
     drawnIds = nextIds;
     drawnActive = nextActive;
-    options.onHighlights(nextIds, nextActive);
+    drawnBlocks = nextBlocks;
+    options.onHighlights(nextIds, nextActive, nextBlocks);
   };
 
   const changed = () => {
@@ -190,6 +203,7 @@ export const createDocCommentsController = (options: DocCommentsOptions) => {
   const setComments = (next: ReadonlyArray<DocComment>) => {
     comments = next;
     openIds = openCommentIdsOf(next);
+    openBlocks = openBlockCommentsOf(next);
   };
 
   /** Shows the comment asked for from outside the doc, once the comments are here. */
@@ -366,8 +380,8 @@ export const createDocCommentsController = (options: DocCommentsOptions) => {
     },
 
     /**
-     * Shows a comment's text in the doc: the sheet closes and the text
-     * scrolls into view. The comment stays selected and highlighted, and
+     * Shows a comment's text in the doc, or the image it stands on: the
+     * sheet closes and the text or image scrolls into view. The comment stays selected and highlighted, and
      * the sheet opens on it again, until the sheet is closed (`closeSheet`).
      */
     showInDoc: (commentId: string) => {
@@ -389,7 +403,7 @@ export const createDocCommentsController = (options: DocCommentsOptions) => {
       changed();
     },
 
-    /** A new comment on the text it quotes (Paper M5). */
+    /** A new comment on the text it quotes (Paper M5), or on a whole image. */
     createComment: (comment: NewDocComment) =>
       run(
         () => services.createDocComment(docId, comment),

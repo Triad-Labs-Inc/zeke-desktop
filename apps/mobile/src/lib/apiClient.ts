@@ -1,5 +1,14 @@
 import { desktopCodeExchangePath, signOutPath } from "@zeke/shared/desktopSignIn";
-import { docLiveCheckPath, docPath, workspaceDocsPath } from "@zeke/shared/docUrls";
+import {
+  docImagePath,
+  docImagesPath,
+  docLinkPreviewPicturePath,
+  docLinkPreviewsPath,
+  docLinkPreviewsResolvePath,
+  docLiveCheckPath,
+  docPath,
+  workspaceDocsPath,
+} from "@zeke/shared/docUrls";
 import type { InboxFilter } from "@zeke/shared/inboxFilters";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
@@ -32,6 +41,9 @@ import {
   type DocDetails,
   type DocFolder,
   type DocFolderDeleted,
+  type DocImageUploaded,
+  type DocLinkPreviewList,
+  type DocLinkPreviewResolved,
   type DocList,
   type DocLiveChecked,
   type DocRole,
@@ -92,6 +104,9 @@ import {
   readDocDetails,
   readDocFolder,
   readDocFolderDeleted,
+  readDocImageUploaded,
+  readDocLinkPreviewList,
+  readDocLinkPreviewResolved,
   readDocList,
   readDocLiveChecked,
   readDocVersionDetail,
@@ -744,7 +759,15 @@ export interface ApiClientOptions {
   readonly serverOrigin: string;
   /** This build's link scheme, one of `mobileLinkScheme`; the `origin` header is `<scheme>:/`. */
   readonly scheme: string;
+  /** Every JSON call. */
   readonly fetch: Fetch;
+  /**
+   * Every call whose body or answer is raw bytes: a file's piece, a doc
+   * image's upload, a doc image or a preview's picture read. The phone
+   * passes one that hands bytes to and from the OS as they are; `fetch`
+   * when not given.
+   */
+  readonly fetchBytes?: Fetch;
   /** How long one attempt may take. */
   readonly timeoutMs?: number;
   /** How many more times a `GET` is tried after a network failure or a 502, 503 or 504. */
@@ -931,6 +954,25 @@ const docCommentRefusals: ReadonlyArray<RefusalTag> = [...docRefusals, "DocComme
 /** A route of one kept version: also a version gone. */
 const docVersionRefusals: ReadonlyArray<RefusalTag> = [...docRefusals, "DocVersionNotFound"];
 
+/** A doc image route: also an image not the doc's, and a full storage pool. */
+const docImageRefusals: ReadonlyArray<RefusalTag> = [
+  ...docRefusals,
+  "DocImageNotFound",
+  "StoragePoolFull",
+];
+
+/** A doc link preview route: also a page the doc does not list. */
+const docLinkPreviewRefusals: ReadonlyArray<RefusalTag> = [
+  ...docRefusals,
+  "DocLinkPreviewNotFound",
+];
+
+/** How long an image upload may take: up to 25 MiB on a phone's connection. */
+const docImageUploadTimeoutMs = 3 * 60_000;
+
+/** How long reading an image's bytes may take. */
+const docImageReadTimeoutMs = 2 * 60_000;
+
 /** A folder route: a workspace or a folder not the person's. */
 const docFolderRefusals: ReadonlyArray<RefusalTag> = [
   ...workspaceRefusals,
@@ -990,24 +1032,30 @@ export const createApiClient = (options: ApiClientOptions) => {
   const getRetries = options.getRetries ?? defaultGetRetries;
   const sleep = options.sleep ?? realSleep;
 
-  /** One attempt; resolves with the status and, for a 200 or a refusal status, the JSON body. */
-  const attempt = async (spec: RequestSpec): Promise<ApiResult<Answer>> => {
-    const headers: Record<string, string> = { accept: "application/json", origin };
-    if (spec.method !== "GET") {
-      // Raw bytes need `application/octet-stream`, the file routes' CSRF rule.
-      headers["content-type"] =
-        spec.body instanceof Uint8Array ? "application/octet-stream" : "application/json";
-    }
-    if (spec.token !== undefined) {
-      headers["authorization"] = `Bearer ${spec.token}`;
-    }
+  const fetchBytes = options.fetchBytes ?? options.fetch;
+
+  /** The headers every call sends: what it accepts, our origin, and the token if any. */
+  const headersFor = (accept: string, token: string | undefined): Record<string, string> => ({
+    accept,
+    origin,
+    ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+  });
+
+  /**
+   * Runs one request with a signal that both the timeout and the caller's
+   * `signal` abort; a request that throws (no network, aborted) reads as
+   * offline, and as a timeout when the timeout ended it.
+   */
+  const withDeadline = async <A>(
+    spec: Pick<RequestSpec, "timeoutMs" | "signal">,
+    run: (signal: AbortSignal, abort: () => void) => Promise<ApiResult<A>>,
+  ): Promise<ApiResult<A>> => {
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
     }, spec.timeoutMs ?? timeoutMs);
-    // The caller's signal and the timeout end the same request.
     const abortFromCaller = () => controller.abort();
     if (spec.signal?.aborted === true) {
       controller.abort();
@@ -1015,25 +1063,41 @@ export const createApiClient = (options: ApiClientOptions) => {
       spec.signal?.addEventListener("abort", abortFromCaller, { once: true });
     }
     try {
-      const response = await options.fetch(`${options.serverOrigin}${spec.path}`, {
-        method: spec.method,
-        headers,
-        ...(spec.body === undefined ? {} : { body: spec.body }),
-        credentials: "omit",
-        // A redirect could carry the bearer token somewhere else.
-        redirect: "error",
-        signal: controller.signal,
-      });
-      const readBody = response.status === 200 || refusalStatusSet.has(response.status);
-      // A body that is not JSON reads as no body.
-      const body: unknown = readBody ? await response.json().catch(() => undefined) : undefined;
-      return ok({ status: response.status, body });
+      return await run(controller.signal, () => controller.abort());
     } catch {
       return fail({ kind: "offline", reason: timedOut ? "timeout" : "network" });
     } finally {
       clearTimeout(timer);
       spec.signal?.removeEventListener("abort", abortFromCaller);
     }
+  };
+
+  /** One attempt; resolves with the status and, for a 200 or a refusal status, the JSON body. */
+  const attempt = (spec: RequestSpec): Promise<ApiResult<Answer>> => {
+    const headers = headersFor("application/json", spec.token);
+    const sendsBytes = spec.body instanceof Uint8Array;
+    if (spec.method !== "GET") {
+      // Raw bytes need `application/octet-stream`, the file routes' CSRF rule.
+      headers["content-type"] = sendsBytes ? "application/octet-stream" : "application/json";
+    }
+    return withDeadline(spec, async (signal) => {
+      const response = await (sendsBytes ? fetchBytes : options.fetch)(
+        `${options.serverOrigin}${spec.path}`,
+        {
+          method: spec.method,
+          headers,
+          ...(spec.body === undefined ? {} : { body: spec.body }),
+          credentials: "omit",
+          // A redirect could carry the bearer token somewhere else.
+          redirect: "error",
+          signal,
+        },
+      );
+      const readBody = response.status === 200 || refusalStatusSet.has(response.status);
+      // A body that is not JSON reads as no body.
+      const body: unknown = readBody ? await response.json().catch(() => undefined) : undefined;
+      return ok({ status: response.status, body });
+    });
   };
 
   /** Sends `spec`; a `GET` is tried again after a transient failure, a write never is. */
@@ -1068,6 +1132,42 @@ export const createApiClient = (options: ApiClientOptions) => {
     const value = read(body);
     return value === undefined ? fail({ kind: "invalid_response" }) : ok(value);
   };
+
+  /**
+   * Reads a route's bytes with a `GET` (an image), once, never past
+   * `maxBytes`: a `content-length` over it is refused before the body is
+   * read, and a body over it after. A failure is never retried here; the
+   * caller asks again when it needs to.
+   */
+  const readBytes = (
+    spec: Omit<RequestSpec, "method" | "body">,
+    refusals: ReadonlyArray<RefusalTag>,
+    maxBytes: number,
+  ): Promise<ApiResult<Uint8Array>> =>
+    withDeadline(spec, async (signal, abort) => {
+      const response = await fetchBytes(`${options.serverOrigin}${spec.path}`, {
+        method: "GET",
+        headers: headersFor("*/*", spec.token),
+        credentials: "omit",
+        redirect: "error",
+        signal,
+      });
+      if (response.status !== 200) {
+        const body: unknown = refusalStatusSet.has(response.status)
+          ? await response.json().catch(() => undefined)
+          : undefined;
+        return fail(failureFor(response.status, body, refusals));
+      }
+      const said = Number(response.headers.get("content-length") ?? "");
+      if (Number.isFinite(said) && said > maxBytes) {
+        abort();
+        return fail({ kind: "invalid_response" });
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      return bytes.length === 0 || bytes.length > maxBytes
+        ? fail({ kind: "invalid_response" })
+        : ok(bytes);
+    });
 
   /**
    * Sends `{ code }` to an invite route, as the desktop app does: a code
@@ -2669,7 +2769,10 @@ export const createApiClient = (options: ApiClientOptions) => {
         readDocCommentList,
       ),
 
-    /** A new comment, on the text `anchor` names, or on the doc as a whole without one. */
+    /**
+     * A new comment: on the text `anchor` names, on the block
+     * `targetBlockId` names (an image), or on the doc as a whole with neither.
+     */
     createDocComment: (
       token: string,
       workspaceId: string,
@@ -2678,6 +2781,8 @@ export const createApiClient = (options: ApiClientOptions) => {
         readonly body: string;
         readonly quote: string;
         readonly anchor?: DocCommentAnchor | null;
+        /** The block (an image) the comment stands on as a whole; never with an `anchor`. */
+        readonly targetBlockId?: string | null;
         readonly mentionedUserIds?: ReadonlyArray<string>;
       },
     ): Promise<ApiResult<DocComment>> =>
@@ -2770,6 +2875,93 @@ export const createApiClient = (options: ApiClientOptions) => {
         },
         docVersionRefusals,
         readDoc,
+      ),
+
+    /**
+     * Adds an image to the doc, its raw bytes as the body; editors only.
+     * The server reads its kind and sides from the bytes.
+     */
+    uploadDocImage: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      bytes: Uint8Array<ArrayBuffer>,
+    ): Promise<ApiResult<DocImageUploaded>> =>
+      call(
+        {
+          method: "POST",
+          path: docImagesPath(workspaceId, docId),
+          token,
+          body: bytes,
+          timeoutMs: docImageUploadTimeoutMs,
+        },
+        docImageRefusals,
+        readDocImageUploaded,
+      ),
+
+    /** One image's bytes, at most `maxBytes`; anyone who may open the doc. */
+    readDocImage: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      imageId: string,
+      maxBytes: number,
+      signal?: AbortSignal,
+    ): Promise<ApiResult<Uint8Array>> =>
+      readBytes(
+        {
+          path: docImagePath(workspaceId, docId, imageId),
+          token,
+          timeoutMs: docImageReadTimeoutMs,
+          ...(signal === undefined ? {} : { signal }),
+        },
+        docImageRefusals,
+        maxBytes,
+      ),
+
+    /** Every page the doc's previews may name; anyone who may open it, viewers too. */
+    listDocLinkPreviews: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+    ): Promise<ApiResult<DocLinkPreviewList>> =>
+      call(
+        { method: "GET", path: docLinkPreviewsPath(workspaceId, docId), token },
+        docRefusals,
+        readDocLinkPreviewList,
+      ),
+
+    /** Has the server read a pasted link's page and list it on the doc; editors only. */
+    resolveDocLinkPreview: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      url: string,
+    ): Promise<ApiResult<DocLinkPreviewResolved>> =>
+      call(
+        {
+          method: "POST",
+          path: docLinkPreviewsResolvePath(workspaceId, docId),
+          token,
+          body: JSON.stringify({ url }),
+        },
+        docLinkPreviewRefusals,
+        readDocLinkPreviewResolved,
+      ),
+
+    /** A listed page's image or its site's icon, at most `maxBytes`; anyone who may open the doc. */
+    readDocLinkPreviewPicture: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      pageId: string,
+      picture: "image" | "icon",
+      maxBytes: number,
+    ): Promise<ApiResult<Uint8Array>> =>
+      readBytes(
+        { path: docLinkPreviewPicturePath(workspaceId, docId, pageId, picture), token },
+        docLinkPreviewRefusals,
+        maxBytes,
       ),
 
     /** Whether the workspace allows public links, and every doc with one on; owners and admins. */

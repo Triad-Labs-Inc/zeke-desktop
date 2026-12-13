@@ -35,7 +35,7 @@ describe("the keyboard's formatting bar", () => {
     );
   });
 
-  it("leads with the tray, bold and italic, then the common blocks (Paper M3)", () => {
+  it("leads with the tray, bold and italic, the lists, then Image (Paper I3, Option A)", () => {
     expect(keyboardBarButtons.map((each) => each.id)).toEqual([
       "blocks",
       "bold",
@@ -43,11 +43,34 @@ describe("the keyboard's formatting bar", () => {
       "divider",
       "bulletList",
       "taskList",
-      "blockquote",
-      "codeBlock",
+      "image",
     ]);
     // The rest of the desktop's inline controls are in the tray (Paper M4).
     expect(trayButtons.map((each) => each.id)).toEqual(["strike", "code", "link"]);
+  });
+
+  it("keeps Quote and Code block in the tray's block menu, off the main row", () => {
+    const mainRow: ReadonlyArray<string> = keyboardBarButtons.map((each) => each.id);
+    expect(mainRow).not.toContain("blockquote");
+    expect(mainRow).not.toContain("codeBlock");
+    // The tray lists every block kind, these two among them.
+    expect(blockChoices).toContain("blockquote");
+    expect(blockChoices).toContain("codeBlock");
+  });
+
+  it("fits one row of a 375-point iPhone, so it never scrolls", () => {
+    // Six 36-point buttons, the hairline, 12 points of padding, and Comment at its widest (120).
+    const buttons = keyboardBarButtons.filter((each) => each.id !== "divider").length;
+    const dividers = keyboardBarButtons.length - buttons;
+    expect(buttons * 36 + dividers + 12 + 120).toBeLessThanOrEqual(375);
+  });
+
+  it("opens the picker from Image, which is never shown as on and works in a code block", () => {
+    const inCode: ToolbarState = { ...initialToolbarState, block: "codeBlock", inCode: true };
+    expect(buttonAction(button("image"), initialToolbarState)).toEqual({ kind: "pickImage" });
+    expect(buttonAction(button("image"), inCode)).toEqual({ kind: "pickImage" });
+    expect(isButtonActive(button("image"), initialToolbarState, false)).toBe(false);
+    expect(isButtonEnabled(button("image"), inCode)).toBe(true);
   });
 
   it("shows marks, the link and the block around the selection as on", () => {
@@ -82,7 +105,7 @@ describe("the keyboard's formatting bar", () => {
       expect(isButtonEnabled(button(id), inCode)).toBe(false);
       expect(buttonAction(button(id), inCode)).toEqual({ kind: "none" });
     }
-    expect(isButtonEnabled(button("codeBlock"), inCode)).toBe(true);
+    expect(isButtonEnabled(button("taskList"), inCode)).toBe(true);
     expect(isButtonEnabled(button("blocks"), inCode)).toBe(true);
   });
 

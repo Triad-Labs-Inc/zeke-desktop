@@ -1,9 +1,8 @@
 import type { DocPresenceNow, DocSessionState } from "@zeke/doc-sync";
 import { sameDocPresencePeople } from "@zeke/shared/docPresence";
 import type { DocPresencePerson, DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
+import { base64ToBytes, bytesToBase64 } from "../lib/base64.ts";
 import {
-  base64ToBytes,
-  bytesToBase64,
   type CommentSelection,
   createEditorOutbox,
   type EditorConfig,
@@ -38,12 +37,14 @@ import {
   docPlaceOf,
   docRoleOf,
   docStatusPill,
-  renamedTitle,
 } from "../lib/docScreenModel.ts";
 import { docShareEntryOf } from "../lib/docShareModel.ts";
-import type { Doc, DocDetails } from "../lib/wire.ts";
+import type { DocImageInfo } from "../lib/docMediaModel.ts";
 import { createDocCommentsController, type DocCommentServices } from "./docCommentsController.ts";
 import { createDocHistoryController, type DocHistoryServices } from "./docHistoryController.ts";
+import { createDocImageLink, type DocImageMedia, type ImageNotice } from "./docImageLink.ts";
+import { createDocMediaLink, type DocMediaLinkServices } from "./docMediaLink.ts";
+import { createDocTitleLink } from "./docTitleLink.ts";
 import type { DocServices, OpenDocOptions } from "./docServices.ts";
 import { type DocSync, phoneDocNotices } from "./docSyncController.ts";
 
@@ -71,6 +72,16 @@ import { type DocSync, phoneDocNotices } from "./docSyncController.ts";
  * Version history (`docHistoryController.ts`, Paper M17, M18): the link
  * says when an editor may open it: online, in a doc that has not ended.
  *
+ * The doc's details and the person's renames are read and sent in
+ * `docTitleLink.ts`.
+ *
+ * Images and link previews (Paper I3, I4): the page asks for what it
+ * draws and `docMediaLink.ts` answers from the session's media. A tapped
+ * image opens the image sheet, and images go up, in `docImageLink.ts`;
+ * what an editor changes there goes to the page by the block's id.
+ * Someone who may comment comments on an image as a whole
+ * (`pendingBlockComment`); a viewer gets no comment of any kind.
+ *
  * When the person's access ends or the doc is deleted (Paper M21), `gone`
  * says so at once and the screen shows an empty page with the modal,
  * never the doc: with edits made here that never reached it, "Save as a
@@ -89,8 +100,14 @@ export type LinkedDocSync = Pick<
   "applyLocalUpdate" | "currentCopy" | "sendCursor" | "close" | "saveUnsentCopy" | "discardUnsent"
 >;
 
+/** What the link uses of the session's doc media. */
+export type DocEditorMedia = DocMediaLinkServices & DocImageMedia;
+
+export type { ImageNotice };
+
 /** What the link uses of the session's doc services. */
 export interface DocEditorLinkDocs extends DocCommentServices, DocHistoryServices {
+  readonly media: DocEditorMedia;
   readonly openDoc: (request: OpenDocOptions) => Promise<LinkedDocSync | null>;
   readonly listedDoc: DocServices["listedDoc"];
   readonly viewerId: DocServices["viewerId"];
@@ -157,6 +174,12 @@ export interface DocEditorLinkView {
   readonly commentEnabled: boolean;
   /** The text a comment is being written about, highlighted in the doc, or `null`. */
   readonly pendingComment: CommentSelection | null;
+  /** The image a comment is being written about, ringed in the doc, or `null`. */
+  readonly pendingBlockComment: BlockCommentDraft | null;
+  /** The image whose sheet is open (Paper I4), or `null`. */
+  readonly imageSheet: DocImageInfo | null;
+  /** An image going up ("Adding image…"), or why one did not, or `null`. */
+  readonly imageNotice: ImageNotice | null;
   /** Why Comment did nothing, said calmly, or `null`. */
   readonly commentNotice: string | null;
   /** The link prompt to show, or `null`. */
@@ -176,6 +199,13 @@ export interface DocEditorLinkView {
   readonly share: { readonly isOwner: boolean } | null;
 }
 
+/** A comment being written about a whole image block. */
+export interface BlockCommentDraft {
+  readonly blockId: string;
+  /** Its caption or alternative text, as the comment quotes it. */
+  readonly quote: string;
+}
+
 const noPeople: ReadonlyArray<DocPresencePerson> = [];
 
 const idleRescue: DocRescueView = { busy: null, problem: null };
@@ -193,7 +223,6 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   const outbox = createEditorOutbox(options.post);
 
   let state: DocSessionState | null = null;
-  let doc: Doc | DocDetails | undefined;
   let theme = options.theme;
   let now = options.now;
   let editing = false;
@@ -201,6 +230,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   let bodyFocused = false;
   let toolbar: ToolbarState = initialToolbarState;
   let pendingComment: CommentSelection | null = null;
+  let pendingBlockComment: BlockCommentDraft | null = null;
   let commentNotice: string | null = null;
   let linkPrompt: LinkPrompt | null = null;
   /** The prompt the last address was typed into, with it: shown again if the page refuses it. */
@@ -211,19 +241,6 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   let needsCopy = false;
   /** The open doc's sync, once opened, while the screen shows it. */
   let sync: LinkedDocSync | null = null;
-  /** Counts renames asked: details asked before one never undo its title. */
-  let renames = 0;
-  /**
-   * The title the person asked for last, until the server has it: it is
-   * what the page shows, and what the next title is compared with, so
-   * `A` → `B` → `A` sends `A` again after `B`.
-   */
-  let requestedTitle: string | undefined;
-  /** Whether a rename is with the server: one at a time, the latest asked goes next. */
-  let renaming = false;
-  /** Counts details asked: an older answer never replaces a newer one's. */
-  let detailsAsked = 0;
-  let detailsShown = 0;
   /** The config the page was last given. */
   let sentConfig: EditorConfig | null = null;
   /** Everyone else in the doc, while it is live. */
@@ -237,6 +254,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     type: "comments",
     openIds: [],
     activeId: null,
+    blocks: [],
   };
   /** Whether the page was given the doc's copy since the screen opened. */
   let snapshotSent = false;
@@ -254,8 +272,13 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   const comments = createDocCommentsController({
     docId,
     services: docs,
-    onHighlights: (openIds, activeId) => {
-      drawnComments = { type: "comments", openIds: [...openIds], activeId };
+    onHighlights: (openIds, activeId, blocks) => {
+      drawnComments = {
+        type: "comments",
+        openIds: [...openIds],
+        activeId,
+        blocks: [...blocks].map(([blockId, commentIds]) => ({ blockId, commentIds })),
+      };
       outbox.send(drawnComments);
     },
     onScrollTo: (commentId) => {
@@ -269,6 +292,32 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
 
   const history = createDocHistoryController({ docId, services: docs });
 
+  const details = createDocTitleLink({
+    docId,
+    docs,
+    canRename: () => view.config.mode === "edit",
+    setProblem: (next) => {
+      problem = next;
+    },
+    changed: () => changed(),
+  });
+
+  const mediaLink = createDocMediaLink({
+    docId,
+    media: docs.media,
+    send: (message) => outbox.send(message),
+    canResolve: () => view.config.mode === "edit",
+  });
+
+  const images = createDocImageLink({
+    docId,
+    media: docs.media,
+    send: (message) => outbox.send(message),
+    // Read now, not from the last view: an answer can come in the middle of a change.
+    canEdit: () => configNow().mode === "edit",
+    changed: () => changed(),
+  });
+
   /** Sends a button of the formatting bar to the page, while the person may edit. */
   const command = (next: FormatCommand) => {
     if (view.config.mode === "edit") {
@@ -277,6 +326,8 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
   };
 
   const configNow = () => {
+    const doc = details.doc();
+    const requestedTitle = details.requestedTitle();
     const config = docEditorConfig({ state, doc, meta: docMetaOf(doc, now), theme });
     return requestedTitle === undefined ? config : { ...config, title: requestedTitle };
   };
@@ -319,6 +370,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
 
   const viewNow = (): DocEditorLinkView => {
     const config = configNow();
+    const doc = details.doc();
     const commentEnabled = config.mode !== "view" && config.showComments;
     const ended = docGoneOf(state);
     // While a save runs its rescue leaves the doc's state: the modal keeps its buttons until it answers.
@@ -342,6 +394,8 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       toolbar,
       commentEnabled,
       pendingComment: commentEnabled ? pendingComment : null,
+      pendingBlockComment: commentEnabled ? pendingBlockComment : null,
+      ...images.view(gone !== null),
       commentNotice: commentEnabled ? commentNotice : null,
       linkPrompt: config.mode === "edit" ? linkPrompt : null,
       pageKey,
@@ -355,6 +409,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
 
   /** After any change: the page gets a config that changed, and the screen renders. */
   const changed = () => {
+    images.checkAccess();
     view = viewNow();
     if (sentConfig === null || !sameConfig(sentConfig, view.config)) {
       sentConfig = view.config;
@@ -372,6 +427,10 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       pendingComment = null;
       commentNotice = null;
       outbox.send({ type: "draftComment", range: null });
+    }
+    if (!view.commentEnabled && pendingBlockComment !== null) {
+      pendingBlockComment = null;
+      outbox.send({ type: "draftBlockComment", blockId: null });
     }
     // A viewer has no comment to scroll to.
     if (!view.commentEnabled) pendingScroll = null;
@@ -400,6 +459,8 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     const config = configNow();
     sentConfig = config;
     outbox.send({ type: "snapshot", update: bytesToBase64(update), config });
+    // Images that went up while the page had no doc go in after its copy.
+    images.pageShowsDoc();
     // The page draws a new doc with no draft highlight.
     pendingComment = null;
     changed();
@@ -427,70 +488,6 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     );
   };
 
-  /** Sends `title` to the server; once it answers, the title asked meanwhile, if any, follows. */
-  const sendRename = (title: string) => {
-    renaming = true;
-    void docs.renameDoc(docId, title).then((result) => {
-      renaming = false;
-      const latest = requestedTitle;
-      if (result.ok) {
-        doc = result.value;
-        problem = null;
-      }
-      if (latest !== undefined && latest !== title) {
-        // The person asked for another title meanwhile: it is their last word,
-        // sent unless the server already has it.
-        if (latest === doc?.title) {
-          requestedTitle = undefined;
-        } else {
-          sendRename(latest);
-        }
-        changed();
-        return;
-      }
-      requestedTitle = undefined;
-      if (!result.ok) {
-        // The page shows the title it had.
-        problem = result.problem;
-      }
-      changed();
-    });
-  };
-
-  const rename = (draft: string) => {
-    const title = renamedTitle(draft, requestedTitle ?? doc?.title ?? "");
-    if (title === undefined || view.config.mode !== "edit") {
-      return;
-    }
-    renames += 1;
-    requestedTitle = title;
-    if (!renaming) {
-      sendRename(title);
-    }
-    changed();
-  };
-
-  /**
-   * Reads the doc's title, role and sharing from the server. A rename
-   * asked since, or still with the server, is newer than these details'
-   * title: the doc keeps the title the person asked for.
-   */
-  const readDetails = (signal: AbortSignal) => {
-    detailsAsked += 1;
-    const asked = detailsAsked;
-    const renamesAsked = renames;
-    const renamingAsked = renaming;
-    void docs.docDetails(docId).then((result) => {
-      if (signal.aborted || !result.ok || asked < detailsShown) return;
-      detailsShown = asked;
-      const titleCurrent = renamesAsked === renames && !renamingAsked && !renaming;
-      doc = titleCurrent
-        ? result.value
-        : { ...result.value, title: doc?.title ?? result.value.title };
-      changed();
-    });
-  };
-
   /**
    * Saves the edits made here that never reached the doc as a new Private
    * doc, from the gone doc's modal (Paper M21) or the read-only notice.
@@ -504,7 +501,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     rescue = { busy: "save", problem: null };
     changed();
     const answer = await open
-      .saveUnsentCopy(doc?.title ?? "")
+      .saveUnsentCopy(details.doc()?.title ?? "")
       .catch(() => ({ status: "error" as const, message: phoneDocNotices.copyFailed }));
     if (left || sync !== open) return;
     if (answer.status === "done") {
@@ -529,6 +526,18 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     if (left) return;
     // Stays busy: the screen is going, and a second tap does nothing.
     leave = { kind: "back" };
+    changed();
+  };
+
+  /** A comment on a whole image starts: the text draft, if any, gives way to it. */
+  const startBlockComment = (draft: BlockCommentDraft) => {
+    if (pendingComment !== null) {
+      pendingComment = null;
+      outbox.send({ type: "draftComment", range: null });
+    }
+    commentNotice = null;
+    pendingBlockComment = draft;
+    outbox.send({ type: "draftBlockComment", blockId: draft.blockId });
     changed();
   };
 
@@ -575,16 +584,13 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
      */
     start: () => {
       left = false;
+      mediaLink.start();
+      images.start();
       history.start();
       const leaving = new AbortController();
-      void docs.listedDoc(docId).then((listed) => {
-        if (!leaving.signal.aborted && doc === undefined && listed !== undefined) {
-          doc = listed;
-          changed();
-        }
-      });
-      readDetails(leaving.signal);
-      const stopDocsChanged = docs.onDocsChanged(() => readDetails(leaving.signal));
+      details.readListed(leaving.signal);
+      details.readDetails(leaving.signal);
+      const stopDocsChanged = docs.onDocsChanged(() => details.readDetails(leaving.signal));
       const stopComments = comments.start();
 
       let opened: LinkedDocSync | null = null;
@@ -644,6 +650,8 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
 
       return () => {
         left = true;
+        mediaLink.stop();
+        images.stop();
         leaving.abort();
         stopDocsChanged();
         stopComments();
@@ -660,6 +668,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
     /** A message from the page. */
     receive: (text: string) => {
       const message = readEditorToNative(text);
+      if (message !== undefined && mediaLink.receive(message)) return;
       switch (message?.type) {
         case "ready": {
           outbox.ready();
@@ -680,7 +689,7 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
           options.openLink(message.href);
           return;
         case "rename":
-          rename(message.title);
+          details.rename(message.title);
           return;
         case "focus":
           if (editing !== message.focused || bodyFocused !== message.body) {
@@ -711,6 +720,16 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
           if (!view.commentEnabled) return;
           commentNotice = commentUnavailableCopy[message.reason];
           changed();
+          return;
+        case "imageTapped":
+          if (view.gone !== null) return;
+          // The keyboard goes down under the image's sheet.
+          if (editing) outbox.send({ type: "blur" });
+          images.openSheet(message.image);
+          return;
+        case "blockCommentRequested":
+          if (!view.commentEnabled) return;
+          startBlockComment({ blockId: message.blockId, quote: message.quote });
           return;
         case "linkRejected":
           if (lastLink === null || view.config.mode !== "edit") return;
@@ -745,12 +764,16 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
      */
     pageEnded: () => {
       outbox.reset();
+      images.pageEnded();
       // The page that had the caret is gone: its cursor leaves, and the new page draws the others'.
       clearOwnCursor();
       if (cursors.size > 0) sendCursors();
-      // The new page draws the comments the last one did.
+      // The new page draws the comments the last one did, and rings the image being commented on.
       if (drawnComments.openIds.length > 0 || drawnComments.activeId !== null) {
         outbox.send(drawnComments);
+      }
+      if (pendingBlockComment !== null) {
+        outbox.send({ type: "draftBlockComment", blockId: pendingBlockComment.blockId });
       }
       needsCopy = true;
       editing = false;
@@ -780,13 +803,37 @@ export const createDocEditorLink = (options: DocEditorLinkOptions) => {
       outbox.send({ type: "requestComment" });
     },
 
-    /** The comment being written was cancelled (or sent): its highlight goes. */
+    /** The comment being written was cancelled (or sent): its highlight, or its image's ring, goes. */
     clearPendingComment: () => {
-      if (pendingComment === null) return;
-      pendingComment = null;
-      outbox.send({ type: "draftComment", range: null });
+      if (pendingComment === null && pendingBlockComment === null) return;
+      if (pendingComment !== null) {
+        pendingComment = null;
+        outbox.send({ type: "draftComment", range: null });
+      }
+      if (pendingBlockComment !== null) {
+        pendingBlockComment = null;
+        outbox.send({ type: "draftBlockComment", blockId: null });
+      }
       changed();
     },
+
+    /** The image sheet closed. */
+    closeImageSheet: images.closeSheet,
+
+    /** The image sheet's Comment (Paper I4): the sheet closes and the comment sheet opens on it. */
+    commentOnImage: (image: DocImageInfo, quote: string) => {
+      if (!view.commentEnabled) return;
+      images.forgetSheet();
+      startBlockComment({ blockId: image.blockId, quote });
+    },
+
+    updateImage: images.updateImage,
+    deleteImage: images.deleteImage,
+    addImage: images.addImage,
+    replaceImage: images.replaceImage,
+    imagePickProblem: images.imagePickProblem,
+    dismissImageNotice: images.dismissImageNotice,
+    imageFile: images.imageFile,
 
     dismissCommentNotice: () => {
       if (commentNotice === null) return;

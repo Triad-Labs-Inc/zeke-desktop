@@ -16,6 +16,7 @@ import {
   commentTimeLabel,
   commentTooLongCopy,
   emptyCommentText,
+  isImageComment,
   isOpenComment,
   mentionedIdsIn,
   mentionedNamesOf,
@@ -38,6 +39,7 @@ import { Sheet } from "../ui/Sheet.tsx";
 import { useMinuteClock } from "../ui/useMinuteClock.ts";
 import { useMounted } from "../ui/useMounted.ts";
 import { type CommentFieldProps, useCommentField } from "./DocCommentField.tsx";
+import { ImageChip } from "./ImageChip.tsx";
 
 /**
  * The doc's comments (Paper M6): "Comments" and Done, Open and Resolved
@@ -48,7 +50,9 @@ import { type CommentFieldProps, useCommentField } from "./DocCommentField.tsx";
  * show how many replies they have. The keyboard comes up only for Reply:
  * a comment opened to read (tapped in the doc, or from the Inbox) does
  * not raise it. A resolved comment offers Reopen.
- * Offline, nothing can be sent and the sheet says why (M20).
+ * Offline, nothing can be sent and the sheet says why (M20). A comment
+ * on a whole image shows a quiet Image chip by its caption; a tap on it
+ * brings the image into view.
  *
  * Only someone who may comment ever sees it: the controller closes it
  * the moment their role drops to view (M10).
@@ -263,11 +267,22 @@ function CommentThread({
       borderRadius: radii.sm,
     },
   ];
+  const onImage = isImageComment(comment);
   const quoteText = (
-    <AppText variant="footnote" color="secondary" numberOfLines={active ? 6 : 2}>
-      {comment.quote}
-    </AppText>
+    <>
+      {onImage ? <ImageChip /> : null}
+      {comment.quote === "" ? null : (
+        <AppText variant="footnote" color="secondary" numberOfLines={active ? 6 : 2}>
+          {comment.quote}
+        </AppText>
+      )}
+    </>
   );
+  const quoteLabel = onImage
+    ? comment.quote === ""
+      ? "On an image"
+      : `On an image: ${comment.quote}`
+    : `On: ${comment.quote}`;
   const action =
     active && typing ? (
       <PillButton
@@ -300,16 +315,18 @@ function CommentThread({
         },
       ]}
     >
-      {comment.quote === "" ? null : resolved ? (
+      {comment.quote === "" && !onImage ? null : resolved ? (
         // A resolved comment has no mark in the doc to show: its quote is only text.
-        <View accessible accessibilityLabel={`On: ${comment.quote}`} style={quoteStyle}>
+        <View accessible accessibilityLabel={quoteLabel} style={quoteStyle}>
           {quoteText}
         </View>
       ) : (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`On: ${comment.quote}`}
-          accessibilityHint="Shows this text in the doc."
+          accessibilityLabel={quoteLabel}
+          accessibilityHint={
+            onImage ? "Shows this image in the doc." : "Shows this text in the doc."
+          }
           onPress={() => comments.showInDoc(comment.id)}
           style={quoteStyle}
         >
@@ -446,7 +463,7 @@ const styles = StyleSheet.create({
   fill: { flex: 1, minWidth: 0 },
   thread: { borderBottomWidth: StyleSheet.hairlineWidth },
   // Paper M6: a 1pt box, 6 by 10 in, 13/18 text.
-  quote: { borderWidth: 1, paddingVertical: 6, paddingHorizontal: 10 },
+  quote: { borderWidth: 1, paddingVertical: 6, paddingHorizontal: 10, gap: 4 },
   message: { flexDirection: "row" },
   byline: { flexDirection: "row", alignItems: "baseline" },
   author: { flexShrink: 1, fontWeight: "600" },

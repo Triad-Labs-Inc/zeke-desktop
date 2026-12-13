@@ -20,7 +20,10 @@ import {
   type DocHistoryServices,
 } from "../src/state/docHistoryController.ts";
 import type { DocCommentResult } from "../src/state/docServices.ts";
-import { settle } from "./fakes.ts";
+import { createDocMedia } from "../src/state/docMedia.ts";
+import { imageDataUrlOf } from "../src/lib/docMediaModel.ts";
+import { fakeDocImageFiles, fakeDocMediaApi, imageId, pngBytes } from "./docMediaFakes.ts";
+import { acmeWorkspace, settle } from "./fakes.ts";
 
 const docId = "2f6c1d5e-8a3b-4c7d-9e0f-1a2b3c4d5e6f";
 const newDocId = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -424,5 +427,49 @@ describe("a version's page", () => {
     context.page.pageEnded();
     context.fromPage({ type: "ready" });
     expect(context.posted.at(-1)).toEqual({ type: "snapshot", update: "AQID", config: dark });
+  });
+});
+
+describe("a version's images and link previews", () => {
+  it("draws the doc's images and previews, and never has the server read a pasted link", async () => {
+    const api = fakeDocMediaApi();
+    const media = createDocMedia({
+      api: api.api,
+      files: fakeDocImageFiles().files,
+      binding: () => ({ accountId: "ada", workspaceId: acmeWorkspace.id, token: "session-secret" }),
+      onSessionEnded: () => undefined,
+    });
+    const posted: Array<NativeToEditorMessage> = [];
+    const page = createVersionPageLink({
+      post: (text) => {
+        const message = readNativeToEditor(text);
+        if (message !== undefined) posted.push(message);
+      },
+      openLink: () => undefined,
+      onError: () => undefined,
+      media: { docId, services: media },
+    });
+    page.start();
+    page.receive(encodeMessage({ type: "ready" }));
+    page.receive(encodeMessage({ type: "imageRequested", imageId }));
+    page.receive(
+      encodeMessage({ type: "linkPreviewResolveRequested", url: "https://kestrel.example" }),
+    );
+    await settle();
+    expect(posted).toEqual(
+      expect.arrayContaining([
+        { type: "image", imageId, dataUrl: imageDataUrlOf(pngBytes()) },
+        { type: "linkPreview", kind: "resolve", url: "https://kestrel.example", preview: null },
+      ]),
+    );
+    expect(api.calls.map((call) => call[0])).toEqual(["image"]);
+    // Closed: answers still out go nowhere.
+    page.stop();
+    page.receive(
+      encodeMessage({ type: "imageRequested", imageId: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" }),
+    );
+    const before = posted.length;
+    await settle();
+    expect(posted).toHaveLength(before);
   });
 });

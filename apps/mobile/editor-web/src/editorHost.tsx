@@ -3,6 +3,7 @@ import {
   commentableSelectionOf,
   commentRefusalOf,
   createRemoteCursorStore,
+  type DocBlockCommentTarget,
   DocEditor,
   type DocEditorHandle,
   domSelectionRange,
@@ -29,9 +30,8 @@ import {
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import * as Y from "yjs";
+import { base64ToBytes, bytesToBase64 } from "../../src/lib/base64.ts";
 import {
-  base64ToBytes,
-  bytesToBase64,
   type EditorConfig,
   type EditorErrorReason,
   type DocRange,
@@ -43,6 +43,7 @@ import {
 } from "../../src/lib/docEditorBridge.ts";
 import { sameToolbarState } from "../../src/lib/docFormattingModel.ts";
 import { darkColors, lightColors } from "../../src/theme/tokens.ts";
+import { createPageMedia, type PageMedia } from "./pageMedia.ts";
 
 /**
  * The doc editor inside the iPhone's WebView: `@zeke/doc-editor` bound to a
@@ -65,6 +66,13 @@ import { darkColors, lightColors } from "../../src/theme/tokens.ts";
  * for a viewer, whatever the list holds. A tap on an open comment's text
  * goes to the screen as `commentSelected`, except while an editor is
  * typing: then it only places the caret.
+ *
+ * Images and link previews come from the screen, never the network
+ * (`pageMedia.ts`). A tap on an image opens the screen's own sheet
+ * (`showImageToolbar={false}`); its commands (caption, size, Replace,
+ * Delete) come back by the block's id. The screen uploads images itself
+ * and sends only the stored image's id and sides (`insertImage`,
+ * `replaceImage`), once this page shows the doc.
  */
 
 /** The origin of every change the screen sends: never posted back. */
@@ -79,13 +87,21 @@ interface Shown {
   readonly draftRange: DocRange | null;
 }
 
-/** The comments the page draws: the open ones, and the one selected. */
+/** The comments the page draws: the open ones, the one selected, and those on whole blocks. */
 interface ShownComments {
   readonly openIds: ReadonlySet<string>;
   readonly activeId: string | null;
+  readonly blocks: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** The block a comment is being written about, ringed; `null` for none. */
+  readonly draftBlockId: string | null;
 }
 
-const noComments: ShownComments = { openIds: new Set(), activeId: null };
+const noComments: ShownComments = {
+  openIds: new Set(),
+  activeId: null,
+  blocks: new Map(),
+  draftBlockId: null,
+};
 
 type PageEditor = ReturnType<DocEditorHandle["getEditor"]>;
 
@@ -417,6 +433,8 @@ function EditorPage({
   reportToolbar,
   remoteCursors,
   reportCursor,
+  media,
+  requestBlockComment,
 }: {
   readonly shown: Shown;
   readonly comments: ShownComments;
@@ -426,8 +444,11 @@ function EditorPage({
   readonly reportToolbar: (state: ToolbarState) => void;
   readonly remoteCursors: RemoteCursorStore;
   readonly reportCursor: (cursor: LocalCursor | null) => void;
+  readonly media: PageMedia;
+  readonly requestBlockComment: (target: DocBlockCommentTarget) => void;
 }) {
   const { ydoc, config, draftRange } = shown;
+  const commenting = config.mode !== "view" && config.showComments;
   return (
     <main className="zeke-doc-page">
       <DocTitle
@@ -456,6 +477,14 @@ function EditorPage({
         remoteCursors={remoteCursors}
         onLocalCursorChange={reportCursor}
         fitCursorFlags
+        // The screen's sheet takes the image's toolbar and handles' place.
+        showImageToolbar={false}
+        imageAdapter={media.imageAdapter}
+        // Only an editor's pasted link has the server read its page.
+        linkPreviewAdapter={config.mode === "edit" ? media.editingPreviews : media.readOnlyPreviews}
+        openBlockComments={comments.blocks}
+        draftCommentBlockId={commenting ? comments.draftBlockId : null}
+        {...(commenting ? { onRequestBlockComment: requestBlockComment } : {})}
       />
       {config.mode === "edit" ? (
         // Keyed by the doc: a snapshot brings a new editor to watch.
@@ -493,6 +522,14 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
   let pendingScroll: string | null = null;
 
   const send = (message: EditorToNativeMessage) => post(encodeMessage(message));
+
+  const media = createPageMedia({ send, canResolve: () => shown?.config.mode === "edit" });
+
+  /** Someone who may comment asked to comment on a whole image. */
+  const requestBlockComment = (target: DocBlockCommentTarget) => {
+    if (shown === null || shown.config.mode === "view" || !shown.config.showComments) return;
+    send({ type: "blockCommentRequested", blockId: target.blockId, quote: target.quote });
+  };
 
   /** Scrolls to the comment asked for, once the editor shows a doc; never a viewer's. */
   const scrollToPending = () => {
@@ -634,7 +671,7 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
 
   const receive = (text: string) => {
     const message = readNativeToEditor(text);
-    if (message === undefined) {
+    if (message === undefined || media.receive(message)) {
       return;
     }
     switch (message.type) {
@@ -690,7 +727,12 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
         remoteCursors.replace(message.cursors);
         return;
       case "comments": {
-        const next = { openIds: new Set(message.openIds), activeId: message.activeId };
+        const next: ShownComments = {
+          openIds: new Set(message.openIds),
+          activeId: message.activeId,
+          blocks: new Map(message.blocks.map((block) => [block.blockId, block.commentIds])),
+          draftBlockId: comments.draftBlockId,
+        };
         if (shown === null) {
           // Kept for the snapshot to come.
           comments = next;
@@ -699,9 +741,33 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
         }
         return;
       }
+      case "draftBlockComment": {
+        const next = { ...comments, draftBlockId: message.blockId };
+        if (shown === null) comments = next;
+        else show(shown, next);
+        return;
+      }
       case "scrollToComment":
         pendingScroll = message.commentId;
         scrollToPending();
+        return;
+      case "insertImage":
+        if (shown?.config.mode === "edit") editorRef.current?.insertImage(message.image);
+        return;
+      case "replaceImage":
+        if (shown?.config.mode === "edit") {
+          editorRef.current?.setImage(message.blockId, message.image);
+        }
+        return;
+      case "updateImage":
+        if (shown?.config.mode === "edit") {
+          editorRef.current?.updateImageAttrs(message.blockId, message.patch);
+        }
+        return;
+      case "deleteBlock":
+        if (shown?.config.mode === "edit") editorRef.current?.deleteBlock(message.blockId);
+        return;
+      default:
         return;
     }
   };
@@ -731,6 +797,8 @@ export const startEditorHost = ({ container, post }: EditorHostOptions) => {
         reportToolbar={reportToolbar}
         remoteCursors={remoteCursors}
         reportCursor={reportCursor}
+        media={media}
+        requestBlockComment={requestBlockComment}
       />
     );
   }

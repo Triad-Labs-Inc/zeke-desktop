@@ -10,17 +10,16 @@
  * ignored, so new kinds (formatting commands, presence, comment
  * highlights) can be added without breaking an older peer.
  *
- * Yjs updates travel as standard base64. A reader checks only that an
- * update looks like base64; its one receiver decodes it, so a snapshot of
- * several megabytes is decoded once. No token, cookie or credential ever
- * goes into the WebView: it only holds the doc's own bytes.
+ * Yjs updates travel as standard base64 (`base64.ts`). A reader checks
+ * only that an update looks like base64; its one receiver decodes it, so a
+ * snapshot of several megabytes is decoded once. No token, cookie or
+ * credential ever goes into the WebView: it only holds the doc's own bytes.
+ *
+ * Images and link previews have messages of their own, read in
+ * `docEditorMediaBridge.ts`.
  */
 
-import {
-  docCommentAnchorMaxBytes,
-  docCommentQuoteMaxLength,
-  docMaxCommentsPerDoc,
-} from "@zeke/shared/docRules";
+import { docCommentAnchorMaxBytes, docCommentQuoteMaxLength } from "@zeke/shared/docRules";
 import {
   type DocRemoteCursor,
   docMaxCursorConnections,
@@ -28,7 +27,26 @@ import {
   isDocCursorPosition,
   isDocPresenceId,
 } from "@zeke/shared/docSyncProtocol";
+import { isBase64 } from "./base64.ts";
+import {
+  type BlockComments,
+  isBlockId,
+  type MediaEditorToNativeMessage,
+  type MediaNativeToEditorMessage,
+  readBlockComments,
+  readCommentIds,
+  readMediaEditorToNative,
+  readMediaNativeToEditor,
+} from "./docEditorMediaBridge.ts";
+import { type Fields, fieldsOfValue, isUuid } from "./docMediaModel.ts";
 import type { DocCommentAnchor } from "./wire.ts";
+
+export type {
+  BlockComments,
+  ImagePatch,
+  MediaEditorToNativeMessage,
+  MediaNativeToEditorMessage,
+} from "./docEditorMediaBridge.ts";
 
 /** What the body lets the person do: `DocEditor`'s mode. */
 export type EditorMode = "edit" | "comment" | "view";
@@ -149,14 +167,19 @@ export type NativeToEditorMessage =
       readonly type: "comments";
       readonly openIds: ReadonlyArray<string>;
       readonly activeId: string | null;
+      /** The open comments on whole blocks (images): each block's count and ring. */
+      readonly blocks: ReadonlyArray<BlockComments>;
     }
+  /** Rings the block a comment is being written about, or nothing. */
+  | { readonly type: "draftBlockComment"; readonly blockId: string | null }
   /** Brings the text of an open comment into view. */
   | { readonly type: "scrollToComment"; readonly commentId: string }
   /**
    * Everyone else's caret or selection to draw now, replacing the last
    * list; empty while the doc is not live. Each has both positions.
    */
-  | { readonly type: "cursors"; readonly cursors: ReadonlyArray<DocRemoteCursor> };
+  | { readonly type: "cursors"; readonly cursors: ReadonlyArray<DocRemoteCursor> }
+  | MediaNativeToEditorMessage;
 
 /** Why the editor reports an error: never any of the doc's text. */
 export type EditorErrorReason = "snapshot" | "update" | "render";
@@ -189,98 +212,13 @@ export type EditorToNativeMessage =
    */
   | { readonly type: "cursor"; readonly anchor: string | null; readonly head: string | null }
   /** Something unexpected happened in the editor. */
-  | { readonly type: "error"; readonly reason: EditorErrorReason };
-
-// --- Base64 -----------------------------------------------------------------
-
-const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-const decodeTable = (() => {
-  const table = new Int16Array(128).fill(-1);
-  for (let index = 0; index < alphabet.length; index += 1) {
-    table[alphabet.charCodeAt(index)] = index;
-  }
-  return table;
-})();
-
-/** How many characters one `String.fromCharCode` call takes: under every engine's argument limit. */
-const chunkSize = 0x2000;
-
-/** Standard base64 (`+/`, padded) of `bytes`, without `Buffer` or `btoa`. */
-export const bytesToBase64 = (bytes: Uint8Array): string => {
-  const parts: Array<string> = [];
-  const codes: Array<number> = [];
-  const full = bytes.length - (bytes.length % 3);
-  for (let index = 0; index < full; index += 3) {
-    const triple = (bytes[index]! << 16) | (bytes[index + 1]! << 8) | bytes[index + 2]!;
-    codes.push(
-      alphabet.charCodeAt(triple >> 18),
-      alphabet.charCodeAt((triple >> 12) & 63),
-      alphabet.charCodeAt((triple >> 6) & 63),
-      alphabet.charCodeAt(triple & 63),
-    );
-    if (codes.length >= chunkSize) {
-      parts.push(String.fromCharCode(...codes));
-      codes.length = 0;
-    }
-  }
-  const rest = bytes.length - full;
-  if (rest === 1) {
-    const value = bytes[full]!;
-    codes.push(alphabet.charCodeAt(value >> 2), alphabet.charCodeAt((value & 3) << 4), 61, 61);
-  } else if (rest === 2) {
-    const value = (bytes[full]! << 8) | bytes[full + 1]!;
-    codes.push(
-      alphabet.charCodeAt(value >> 10),
-      alphabet.charCodeAt((value >> 4) & 63),
-      alphabet.charCodeAt((value & 15) << 2),
-      61,
-    );
-  }
-  parts.push(String.fromCharCode(...codes));
-  return parts.join("");
-};
-
-/** The bytes of standard, padded base64; `undefined` for anything else. */
-export const base64ToBytes = (text: string): Uint8Array | undefined => {
-  if (text.length % 4 !== 0) {
-    return undefined;
-  }
-  const padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
-  const bytes = new Uint8Array((text.length / 4) * 3 - padding);
-  let out = 0;
-  for (let index = 0; index < text.length; index += 4) {
-    const last = index + 4 === text.length;
-    let value = 0;
-    for (let offset = 0; offset < 4; offset += 1) {
-      const code = text.charCodeAt(index + offset);
-      const padded = code === 61 && last && offset >= 4 - padding;
-      const digit = padded ? 0 : code < 128 ? decodeTable[code]! : -1;
-      if (digit < 0) {
-        return undefined;
-      }
-      value = (value << 6) | digit;
-    }
-    bytes[out] = value >> 16;
-    if (out + 1 < bytes.length) bytes[out + 1] = (value >> 8) & 255;
-    if (out + 2 < bytes.length) bytes[out + 2] = value & 255;
-    out += 3;
-  }
-  return bytes;
-};
+  | { readonly type: "error"; readonly reason: EditorErrorReason }
+  | MediaEditorToNativeMessage;
 
 // --- Reading messages --------------------------------------------------------
 
 /** The longest title or address a message may carry; a longer one is not a message of ours. */
 const maxTextLength = 4096;
-
-/** A JSON object's fields, read one at a time. */
-type Fields = (key: string) => unknown;
-
-const fieldsOfValue = (value: unknown): Fields | undefined =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (key) => (Object.hasOwn(value, key) ? (Reflect.get(value, key) as unknown) : undefined)
-    : undefined;
 
 const fieldsOf = (text: string): Fields | undefined => {
   try {
@@ -292,16 +230,6 @@ const fieldsOf = (text: string): Fields | undefined => {
 
 const isShortText = (value: unknown): value is string =>
   typeof value === "string" && value.length <= maxTextLength;
-
-/**
- * Looks like standard, padded base64, without decoding it: a run of one
- * character class (no backtracking on a long snapshot), then up to two `=`.
- * Its receiver decodes it, refusing what still is not.
- */
-const base64Shape = /^[A-Za-z0-9+/]*={0,2}$/;
-
-const isBase64 = (value: unknown): value is string =>
-  typeof value === "string" && value.length % 4 === 0 && base64Shape.test(value);
 
 const isMode = (value: unknown): value is EditorMode =>
   value === "edit" || value === "comment" || value === "view";
@@ -406,21 +334,7 @@ const readCommentSelection = (value: unknown): CommentSelection | undefined => {
 };
 
 /** A comment's id: a UUID, as the server issues them (`DocCommentId`). */
-const commentIdShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export const isCommentId = (value: unknown): value is string =>
-  typeof value === "string" && commentIdShape.test(value);
-
-/** The open comments' ids, all well formed and no more than a doc may have; else `undefined`. */
-const readCommentIds = (value: unknown): ReadonlyArray<string> | undefined => {
-  if (!Array.isArray(value) || value.length > docMaxCommentsPerDoc) return undefined;
-  const ids: Array<string> = [];
-  for (const each of value) {
-    if (!isCommentId(each)) return undefined;
-    ids.push(each);
-  }
-  return ids;
-};
+export const isCommentId = isUuid;
 
 /** A position a cursor in a list has: never `null` (a cursor without one is not drawn). */
 const isCursorPosition = (value: unknown): value is string =>
@@ -513,16 +427,25 @@ export const readNativeToEditor = (text: string): NativeToEditorMessage | undefi
     case "comments": {
       const openIds = readCommentIds(field?.("openIds"));
       const activeId = field?.("activeId");
-      return openIds !== undefined && (activeId === null || isCommentId(activeId))
-        ? { type: "comments", openIds, activeId }
+      const blocks = readBlockComments(field?.("blocks"));
+      return openIds !== undefined &&
+        blocks !== undefined &&
+        (activeId === null || isCommentId(activeId))
+        ? { type: "comments", openIds, activeId, blocks }
         : undefined;
     }
     case "scrollToComment": {
       const commentId = field?.("commentId");
       return isCommentId(commentId) ? { type: "scrollToComment", commentId } : undefined;
     }
+    case "draftBlockComment": {
+      const blockId = field?.("blockId");
+      return blockId === null || isBlockId(blockId)
+        ? { type: "draftBlockComment", blockId }
+        : undefined;
+    }
     default:
-      return undefined;
+      return field === undefined ? undefined : readMediaNativeToEditor(field("type"), field);
   }
 };
 
@@ -589,7 +512,7 @@ export const readEditorToNative = (text: string): EditorToNativeMessage | undefi
       return isErrorReason(reason) ? { type: "error", reason } : undefined;
     }
     default:
-      return undefined;
+      return readMediaEditorToNative(field("type"), field);
   }
 };
 
@@ -602,13 +525,17 @@ export const encodeMessage = (message: NativeToEditorMessage | EditorToNativeMes
  * Holds the screen's messages until the editor is `ready`, then sends
  * them in order; after that, sends each at once. A `snapshot` replaces
  * the whole doc, so one queued drops everything queued before it but the
- * others' cursors and the comments to draw, which outlive the doc's copy
- * (a comment's mark is in every copy of it); a `config` queued after a
+ * others' cursors, the comments to draw and the block a comment is being
+ * written about, which outlive the doc's copy (a comment's mark, and a
+ * block's id, is in every copy of it); a `config` queued after a
  * snapshot goes into it; only the latest `cursors` and `comments` wait.
- * The latest `scrollToComment` waits too, past a snapshot, and goes last:
- * the text it scrolls to is in the doc and drawn by then. When the
- * WebView loads again (its process ended), `reset` holds messages until
- * it is ready.
+ * The latest `scrollToComment` waits too, past a snapshot, and goes
+ * last: the text it scrolls to is in the doc and drawn by then. Media
+ * answers and edits to blocks are for the page that asked or the doc it
+ * shows: a snapshot drops them with the rest. (An uploaded image never
+ * waits here: `docImageLink.ts` holds it until the page shows a doc.)
+ * When the WebView loads again (its process ended), `reset` holds
+ * messages until it is ready.
  */
 export const createEditorOutbox = (post: (text: string) => void) => {
   let ready = false;
@@ -620,11 +547,17 @@ export const createEditorOutbox = (post: (text: string) => void) => {
       case "snapshot":
         queued = [
           message,
-          ...queued.filter((each) => each.type === "cursors" || each.type === "comments"),
+          ...queued.filter(
+            (each) =>
+              each.type === "cursors" ||
+              each.type === "comments" ||
+              each.type === "draftBlockComment",
+          ),
         ];
         return;
       case "cursors":
       case "comments":
+      case "draftBlockComment":
         queued = [...queued.filter((each) => each.type !== message.type), message];
         return;
       case "scrollToComment":

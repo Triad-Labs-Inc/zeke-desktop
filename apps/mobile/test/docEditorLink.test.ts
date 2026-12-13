@@ -1,8 +1,7 @@
 import type { DocSessionState } from "@zeke/doc-sync";
 import { describe, expect, it } from "vitest";
+import { base64ToBytes, bytesToBase64 } from "../src/lib/base64.ts";
 import {
-  base64ToBytes,
-  bytesToBase64,
   encodeMessage,
   type EditorToNativeMessage,
   type NativeToEditorMessage,
@@ -22,6 +21,18 @@ import { phoneDocNotices } from "../src/state/docSyncController.ts";
 import type { DocCommentResult, OpenDocOptions } from "../src/state/docServices.ts";
 import type { DocComment, DocCommentList } from "../src/lib/wire.ts";
 import { commentOf, firstCommentId, listOf, secondCommentId } from "./docCommentSamples.ts";
+import { createDocMedia } from "../src/state/docMedia.ts";
+import {
+  fakeDocImageFiles,
+  fakeDocMediaApi,
+  imageId,
+  otherImageId,
+  pageId,
+  pngBytes,
+  previewOf,
+  uploadedOf,
+} from "./docMediaFakes.ts";
+import { docImageCopy, imageDataUrlOf } from "../src/lib/docMediaModel.ts";
 import { acmeWorkspace, settle } from "./fakes.ts";
 
 const docId = "2f6c1d5e-8a3b-4c7d-9e0f-1a2b3c4d5e6f";
@@ -163,7 +174,16 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
     readonly title: string;
     readonly answer: ReturnType<typeof deferred<ActionResult<Doc>>>;
   }> = [];
+  const mediaApi = fakeDocMediaApi();
+  const imageFiles = fakeDocImageFiles();
+  const media = createDocMedia({
+    api: mediaApi.api,
+    files: imageFiles.files,
+    binding: () => ({ accountId: viewer, workspaceId: acmeWorkspace.id, token: "session-secret" }),
+    onSessionEnded: () => undefined,
+  });
   const docs: DocEditorLinkDocs = {
+    media,
     openDoc: (request) => {
       requests.push(request);
       return opening.promise;
@@ -237,6 +257,8 @@ const setup = (options: { readonly listed?: Doc } = {}) => {
     links,
     requests,
     opening,
+    mediaApi,
+    imageFiles,
     /** The first details, asked on start. */
     detailsAnswer: {
       resolve: (value: ActionResult<DocDetails>) => detailsAnswers[0]?.resolve(value),
@@ -959,7 +981,7 @@ describe("comments on the doc", () => {
     await context.answerComments(open, other);
     expect(context.link.comments.view()).toMatchObject({ enabled: true, openCount: 2 });
     expect(context.commentMessages()).toEqual([
-      { type: "comments", openIds: [firstCommentId, secondCommentId], activeId: null },
+      { type: "comments", openIds: [firstCommentId, secondCommentId], activeId: null, blocks: [] },
     ]);
   });
 
@@ -1034,6 +1056,7 @@ describe("comments on the doc", () => {
       type: "comments",
       openIds: [firstCommentId],
       activeId: firstCommentId,
+      blocks: [],
     });
   });
 
@@ -1062,6 +1085,7 @@ describe("comments on the doc", () => {
       type: "comments",
       openIds: [],
       activeId: null,
+      blocks: [],
     });
     // A notice that comes after asks nothing for a viewer.
     context.commentsChanged();
@@ -1103,11 +1127,12 @@ describe("comments on the doc", () => {
       type: "comments",
       openIds: [firstCommentId],
       activeId: null,
+      blocks: [],
     });
 
     context.link.comments.showInDoc(firstCommentId);
     expect(context.commentMessages().slice(-2)).toEqual([
-      { type: "comments", openIds: [firstCommentId], activeId: firstCommentId },
+      { type: "comments", openIds: [firstCommentId], activeId: firstCommentId, blocks: [] },
       { type: "scrollToComment", commentId: firstCommentId },
     ]);
   });
@@ -1422,5 +1447,315 @@ describe("the doc's notices (M22) and its Version history", () => {
     context.requests[0]?.listener.state(liveState({ role: "comment", canEdit: false }));
     expect(context.link.history.view().open).toBe(false);
     expect(context.versionLists()).toBe(2);
+  });
+});
+
+/** What the link answered the page about its images and previews. */
+const mediaAnswers = (context: ReturnType<typeof setup>) =>
+  context.posted.filter(
+    (message) =>
+      message.type === "image" || message.type === "linkPreview" || message.type === "picture",
+  );
+
+describe("images and link previews (Paper I3, I4)", () => {
+  const imageInfo = {
+    blockId: "img-1",
+    imageId,
+    width: 64,
+    height: 48,
+    widthPercent: null,
+    align: "center",
+    caption: "Bay 4 van",
+    alt: "",
+    openCommentCount: 0,
+  } as const;
+
+  it("answers the page's images, previews and pictures as data: addresses and plain texts", async () => {
+    const { context } = await openedAs("view");
+    const url = "https://kestrel.example/fleet";
+    context.mediaApi.answers.previews = () =>
+      Promise.resolve({
+        ok: true,
+        value: { _tag: "DocLinkPreviewList", previews: [previewOf(url)] },
+      });
+    context.fromPage({ type: "imageRequested", imageId });
+    context.fromPage({ type: "linkPreviewRequested", url });
+    context.fromPage({ type: "pictureRequested", pageId, picture: "image" });
+    await settle();
+    // Each answers when its read is done, in no set order.
+    expect(mediaAnswers(context)).toHaveLength(3);
+    expect(mediaAnswers(context)).toEqual(
+      expect.arrayContaining([
+        { type: "image", imageId, dataUrl: imageDataUrlOf(pngBytes()) },
+        { type: "linkPreview", kind: "read", url, preview: previewOf(url) },
+        { type: "picture", pageId, picture: "image", dataUrl: imageDataUrlOf(pngBytes(8, 8)) },
+      ]),
+    );
+    // Nothing the page is given holds the token or a server address.
+    const sent = JSON.stringify(context.posted);
+    expect(sent).not.toContain("session-secret");
+    expect(sent).not.toContain("/api/workspaces");
+  });
+
+  it("resolves a pasted link only for an editor", async () => {
+    const url = "https://kestrel.example/fleet";
+    for (const role of ["comment", "view"] as const) {
+      const { context } = await openedAs(role);
+      context.fromPage({ type: "linkPreviewResolveRequested", url });
+      await settle();
+      expect(mediaAnswers(context)).toEqual([
+        { type: "linkPreview", kind: "resolve", url, preview: null },
+      ]);
+      expect(context.mediaApi.calls.filter((call) => call[0] === "resolve")).toEqual([]);
+    }
+    const { context } = await openedAs("edit");
+    context.fromPage({ type: "linkPreviewResolveRequested", url });
+    await settle();
+    expect(mediaAnswers(context)).toEqual([
+      { type: "linkPreview", kind: "resolve", url, preview: previewOf(url) },
+    ]);
+  });
+
+  it("opens the image sheet for a tapped image, for every role", async () => {
+    for (const role of ["edit", "comment", "view"] as const) {
+      const { context } = await openedAs(role);
+      context.fromPage({ type: "imageTapped", image: imageInfo });
+      expect(context.link.view().imageSheet).toEqual(imageInfo);
+      context.link.closeImageSheet();
+      expect(context.link.view().imageSheet).toBeNull();
+    }
+  });
+
+  it("takes the keyboard down under the sheet of an image tapped while typing", async () => {
+    const { context } = await openedAs("edit");
+    context.fromPage({ type: "focus", focused: true, body: true });
+    context.fromPage({ type: "imageTapped", image: imageInfo });
+    expect(context.posted.at(-1)).toEqual({ type: "blur" });
+  });
+
+  it("uploads an editor's picked image with a quiet notice, then adds it on the page", async () => {
+    const { context } = await openedAs("edit");
+    const answer = deferred<Awaited<ReturnType<typeof context.mediaApi.answers.upload>>>();
+    context.mediaApi.answers.upload = () => answer.promise;
+    const adding = context.link.addImage(pngBytes());
+    expect(context.link.view().imageNotice).toEqual({ message: "Adding image…", busy: true });
+    answer.resolve({ ok: true, value: uploadedOf(imageId, docId) });
+    await adding;
+    expect(context.link.view().imageNotice).toBeNull();
+    expect(context.posted.at(-1)).toEqual({
+      type: "insertImage",
+      image: { id: imageId, width: 64, height: 48 },
+    });
+  });
+
+  it("says why an image did not go up, until dismissed, and adds nothing", async () => {
+    const { context } = await openedAs("edit");
+    context.mediaApi.answers.upload = () =>
+      Promise.resolve({
+        ok: false,
+        error: { kind: "refused", tag: "StoragePoolFull", status: 409 },
+      });
+    await context.link.addImage(pngBytes());
+    expect(context.link.view().imageNotice).toEqual({
+      message: "This workspace's file storage is full.",
+      busy: false,
+    });
+    expect(context.posted.some((message) => message.type === "insertImage")).toBe(false);
+    context.link.dismissImageNotice();
+    expect(context.link.view().imageNotice).toBeNull();
+    context.link.imagePickProblem("This image is over 25 MB.");
+    expect(context.link.view().imageNotice?.message).toBe("This image is over 25 MB.");
+  });
+
+  it("replaces an image in place by its block, closing the sheet", async () => {
+    const { context } = await openedAs("edit");
+    context.mediaApi.uploadAs(otherImageId);
+    context.fromPage({ type: "imageTapped", image: imageInfo });
+    await context.link.replaceImage("img-1", pngBytes());
+    expect(context.link.view().imageSheet).toBeNull();
+    expect(context.posted.at(-1)).toEqual({
+      type: "replaceImage",
+      blockId: "img-1",
+      image: { id: otherImageId, width: 64, height: 48 },
+    });
+  });
+
+  it("places an image that went up while the page loaded again only after the doc's copy", async () => {
+    const { context, sync } = await openedAs("edit");
+    const answer = deferred<Awaited<ReturnType<typeof context.mediaApi.answers.upload>>>();
+    context.mediaApi.answers.upload = () => answer.promise;
+    // A camera pick: iOS ends the page's process while the photo goes up.
+    const adding = context.link.addImage(pngBytes());
+    context.link.pageEnded();
+    answer.resolve({ ok: true, value: uploadedOf(imageId, docId) });
+    await adding;
+    const before = context.posted.length;
+    expect(context.link.view().imageNotice).toBeNull();
+
+    context.fromPage({ type: "ready" });
+    await settle();
+    expect(sync.copies()).toBe(1);
+    const sent = context.posted.slice(before);
+    const copyAt = sent.findIndex((message) => message.type === "snapshot");
+    const placedAt = sent.findIndex((message) => message.type === "insertImage");
+    expect(copyAt).toBeGreaterThanOrEqual(0);
+    // After the copy, so the new page has a doc to add it to.
+    expect(placedAt).toBeGreaterThan(copyAt);
+    expect(sent[placedAt]).toEqual({
+      type: "insertImage",
+      image: { id: imageId, width: 64, height: 48 },
+    });
+    // Placed once: a later copy of the doc already has it.
+    context.snapshot(Uint8Array.of(4));
+    expect(context.posted.filter((message) => message.type === "insertImage")).toHaveLength(1);
+  });
+
+  it("holds a replaced image for a page loading again, and places it after the copy too", async () => {
+    const { context } = await openedAs("edit");
+    context.mediaApi.uploadAs(otherImageId);
+    context.link.pageEnded();
+    await context.link.replaceImage("img-1", pngBytes());
+    expect(context.posted.some((message) => message.type === "replaceImage")).toBe(false);
+    context.fromPage({ type: "ready" });
+    await settle();
+    expect(context.posted.slice(-1)).toEqual([
+      {
+        type: "replaceImage",
+        blockId: "img-1",
+        image: { id: otherImageId, width: 64, height: 48 },
+      },
+    ]);
+    expect(context.posted.at(-2)?.type).toBe("snapshot");
+  });
+
+  it("says so, and places nothing, when edit access ends before an image is placed", async () => {
+    // Access ends while the image goes up.
+    const { context } = await openedAs("edit");
+    const answer = deferred<Awaited<ReturnType<typeof context.mediaApi.answers.upload>>>();
+    context.mediaApi.answers.upload = () => answer.promise;
+    const adding = context.link.addImage(pngBytes());
+    context.requests[0]?.listener.state(liveState({ role: "view", canEdit: false }));
+    answer.resolve({ ok: true, value: uploadedOf(imageId, docId) });
+    await adding;
+    expect(context.link.view().imageNotice).toEqual({
+      message: docImageCopy.notPlaced,
+      busy: false,
+    });
+    expect(context.posted.some((message) => message.type === "insertImage")).toBe(false);
+
+    // Access ends while a finished image waits for the page to load again.
+    const waiting = (await openedAs("edit")).context;
+    waiting.link.pageEnded();
+    await waiting.link.addImage(pngBytes());
+    waiting.requests[0]?.listener.state(liveState({ role: "comment", canEdit: false }));
+    expect(waiting.link.view().imageNotice?.message).toBe(docImageCopy.notPlaced);
+    waiting.fromPage({ type: "ready" });
+    await settle();
+    expect(waiting.posted.some((message) => message.type === "insertImage")).toBe(false);
+  });
+
+  it("places nothing once the doc closed, with the image still going up or waiting", async () => {
+    const context = setup({ listed: plans });
+    const stop = context.link.start();
+    context.snapshot(Uint8Array.of(1));
+    context.opening.resolve(fakeSync().sync);
+    await settle();
+    context.fromPage({ type: "ready" });
+    context.detailsAnswer.resolve({ ok: true, value: details });
+    await settle();
+    context.link.pageEnded();
+    await context.link.addImage(pngBytes());
+    stop();
+    context.fromPage({ type: "ready" });
+    context.snapshot(Uint8Array.of(2));
+    await settle();
+    expect(context.posted.some((message) => message.type === "insertImage")).toBe(false);
+  });
+
+  it("changes an image's caption, size and alt text, and deletes it, only for an editor", async () => {
+    const { context } = await openedAs("edit");
+    context.fromPage({ type: "imageTapped", image: imageInfo });
+    context.link.updateImage("img-1", { caption: "Bay 5", widthPercent: 60, align: "left" });
+    expect(context.link.view().imageSheet).toMatchObject({
+      caption: "Bay 5",
+      widthPercent: 60,
+      align: "left",
+    });
+    context.link.deleteImage("img-1");
+    expect(context.link.view().imageSheet).toBeNull();
+    expect(context.posted.slice(-2)).toEqual([
+      {
+        type: "updateImage",
+        blockId: "img-1",
+        patch: { caption: "Bay 5", widthPercent: 60, align: "left" },
+      },
+      { type: "deleteBlock", blockId: "img-1" },
+    ]);
+    for (const role of ["comment", "view"] as const) {
+      const other = await openedAs(role);
+      const before = other.context.posted.length;
+      other.context.link.updateImage("img-1", { caption: "No" });
+      other.context.link.deleteImage("img-1");
+      await other.context.link.addImage(pngBytes());
+      expect(other.context.posted.slice(before)).toEqual([]);
+      expect(other.context.mediaApi.calls.filter((call) => call[0] === "upload")).toEqual([]);
+    }
+  });
+
+  it("comments on a whole image, ringing it on the page, and never for a viewer", async () => {
+    const { context } = await openedAs("comment");
+    context.fromPage({ type: "imageTapped", image: imageInfo });
+    context.link.commentOnImage(imageInfo, "Bay 4 van");
+    expect(context.link.view()).toMatchObject({
+      imageSheet: null,
+      pendingComment: null,
+      pendingBlockComment: { blockId: "img-1", quote: "Bay 4 van" },
+    });
+    expect(context.posted.at(-1)).toEqual({ type: "draftBlockComment", blockId: "img-1" });
+    context.link.clearPendingComment();
+    expect(context.link.view().pendingBlockComment).toBeNull();
+    expect(context.posted.at(-1)).toEqual({ type: "draftBlockComment", blockId: null });
+
+    // The page's own request for a block comment goes the same way.
+    context.fromPage({ type: "blockCommentRequested", blockId: "img-1", quote: "" });
+    expect(context.link.view().pendingBlockComment).toEqual({ blockId: "img-1", quote: "" });
+    // The role drops to view: the draft and its ring go.
+    context.requests[0]?.listener.state(liveState({ role: "view", canEdit: false }));
+    expect(context.link.view().pendingBlockComment).toBeNull();
+    expect(context.posted.at(-1)).toEqual({ type: "draftBlockComment", blockId: null });
+
+    const viewing = await openedAs("view");
+    viewing.context.link.commentOnImage(imageInfo, "Bay 4 van");
+    viewing.context.fromPage({ type: "blockCommentRequested", blockId: "img-1", quote: "" });
+    expect(viewing.context.link.view().pendingBlockComment).toBeNull();
+    expect(viewing.context.posted.some((message) => message.type === "draftBlockComment")).toBe(
+      false,
+    );
+  });
+
+  it("gives the page the open comments on images by block, and scrolls to the image of one", async () => {
+    const { context } = await openedAs("edit");
+    await context.answerComments(commentOf(firstCommentId, { targetBlockId: "img-1", quote: "" }));
+    expect(context.commentMessages().at(-1)).toEqual({
+      type: "comments",
+      openIds: [firstCommentId],
+      activeId: null,
+      blocks: [{ blockId: "img-1", commentIds: [firstCommentId] }],
+    });
+    context.link.comments.showInDoc(firstCommentId);
+    expect(context.posted.at(-1)).toEqual({ type: "scrollToComment", commentId: firstCommentId });
+  });
+
+  it("drops media answers that come after the screen left", async () => {
+    const context = setup({ listed: plans });
+    const answer = deferred<Awaited<ReturnType<typeof context.mediaApi.answers.image>>>();
+    context.mediaApi.answers.image = () => answer.promise;
+    const stop = context.link.start();
+    context.fromPage({ type: "ready" });
+    context.fromPage({ type: "imageRequested", imageId });
+    stop();
+    answer.resolve({ ok: true, value: pngBytes() });
+    await settle();
+    expect(context.posted.some((message) => message.type === "image")).toBe(false);
   });
 });

@@ -46,6 +46,7 @@ import {
   createNotificationSettingsController,
 } from "./notificationSettingsController.ts";
 import { createBadgeController } from "./badgeController.ts";
+import type { DocImageFiles } from "./docMedia.ts";
 import { createDocServices } from "./docServices.ts";
 import { createDocsListController } from "./docsListController.ts";
 import { createPushController, noPushPlatform, type PushPlatform } from "./pushController.ts";
@@ -94,6 +95,8 @@ export interface SessionServices {
   readonly push?: PushPlatform;
   /** The phone's files: reading picked files to upload, and downloads. Left out, none can be read. */
   readonly files?: FilePlatform;
+  /** Files of doc images for the large view and Share. Left out, none are written. */
+  readonly docImageFiles?: DocImageFiles;
 }
 
 /** What the phone gives the attachments: picked files' bytes and the downloads folder. */
@@ -381,6 +384,7 @@ export const createSessionController = (services: SessionServices) => {
     random: services.live.random,
     now: services.now,
     newId,
+    ...(services.docImageFiles === undefined ? {} : { docImageFiles: services.docImageFiles }),
     onSessionEnded: (accountId) => {
       void verifySession(accountId);
     },

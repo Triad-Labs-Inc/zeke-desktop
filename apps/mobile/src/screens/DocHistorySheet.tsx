@@ -10,6 +10,7 @@ import {
 } from "../lib/docHistoryModel.ts";
 import { docTitleOf } from "../lib/docsListModel.ts";
 import { openLink } from "../platform/openLink.ts";
+import type { DocMediaLinkServices } from "../state/docMediaLink.ts";
 import {
   createVersionPageLink,
   type DocHistoryController,
@@ -33,6 +34,8 @@ import { type DocPageView, DocPageWebView } from "./DocPageWebView.tsx";
  * returns to the list. Nothing here can change the open doc.
  */
 export function DocHistorySheet({
+  docId,
+  media,
   history,
   view,
   currentTitle,
@@ -41,6 +44,9 @@ export function DocHistorySheet({
   now,
   onCopied,
 }: {
+  readonly docId: string;
+  /** The doc's images and link previews, which a version draws read only. */
+  readonly media: DocMediaLinkServices;
   readonly history: DocHistoryController;
   readonly view: DocHistoryView;
   /** The doc's title now: a version's title shows only when it differs. */
@@ -120,6 +126,8 @@ export function DocHistorySheet({
         </AppText>
       ) : null}
       <VersionPreviewModal
+        docId={docId}
+        media={media}
         history={history}
         preview={view.preview}
         copying={view.copying}
@@ -135,6 +143,8 @@ export function DocHistorySheet({
 
 /** An earlier version, read only, over the history (Paper M18). */
 function VersionPreviewModal({
+  docId,
+  media,
   history,
   preview,
   copying,
@@ -144,6 +154,8 @@ function VersionPreviewModal({
   now,
   onCopied,
 }: {
+  readonly docId: string;
+  readonly media: DocMediaLinkServices;
   readonly history: DocHistoryController;
   readonly preview: DocVersionPreview | null;
   readonly copying: boolean;
@@ -210,6 +222,8 @@ function VersionPreviewModal({
             <VersionPage
               // A new page for each version: nothing of one carries into the next.
               key={target.version.id}
+              docId={docId}
+              media={media}
               snapshot={target.snapshot}
               title={docTitleOf(target.version.title)}
               place={place}
@@ -303,13 +317,20 @@ function OpenAsNewDocButton({
   );
 }
 
-/** The version in the doc's own editor page, read only, with no comments or cursors. */
+/**
+ * The version in the doc's own editor page, read only, with no comments or
+ * cursors; its images and link previews draw from the doc's, never resolved.
+ */
 function VersionPage({
+  docId,
+  media,
   snapshot,
   title,
   place,
   onError,
 }: {
+  readonly docId: string;
+  readonly media: DocMediaLinkServices;
   readonly snapshot: string;
   readonly title: string;
   readonly place: string;
@@ -329,9 +350,15 @@ function VersionPage({
         post: (text) => page?.postMessage(text),
         openLink,
         onError,
+        media: { docId, services: media },
       }),
     };
   });
+  // Answers still out when the preview closes go nowhere.
+  useEffect(() => {
+    link.start();
+    return link.stop;
+  }, [link]);
   const config = useMemo(
     () => versionPreviewConfig({ title, place, theme: scheme }),
     [title, place, scheme],

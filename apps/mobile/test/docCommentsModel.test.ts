@@ -14,6 +14,8 @@ import {
   mentionedIdsIn,
   mentionedNamesOf,
   mentionQueryAt,
+  isImageComment,
+  openBlockCommentsOf,
   openCommentIdsOf,
   pickMention,
   repliesLabel,
@@ -112,5 +114,21 @@ describe("a doc's comments on the phone", () => {
       "Comments, 1 open",
       "Comments, 3 open",
     ]);
+  });
+});
+
+describe("comments on whole images", () => {
+  it("groups the open ones by block, in the order they were made, leaving text and resolved ones out", () => {
+    const onImage = [
+      commentOf(firstCommentId, { targetBlockId: "img-1" }),
+      commentOf(secondCommentId, { targetBlockId: "img-2", resolvedAt }),
+      commentOf(thirdCommentId, { targetBlockId: "img-1" }),
+      commentOf("0d4a5f6b-7e8c-4d9e-9fa0-2b3c4d5e6f70"),
+    ];
+    expect([...openBlockCommentsOf(onImage)]).toEqual([
+      ["img-1", [firstCommentId, thirdCommentId]],
+    ]);
+    expect(openBlockCommentsOf(comments).size).toBe(0);
+    expect(onImage.map(isImageComment)).toEqual([true, true, true, false]);
   });
 });

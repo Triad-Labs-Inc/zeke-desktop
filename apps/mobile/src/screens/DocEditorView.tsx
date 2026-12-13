@@ -1,12 +1,20 @@
 import { useRouter } from "expo-router";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { SelectionMenuView } from "../../modules/selection-menu/index.ts";
-import { commentsButtonLabel } from "../lib/docCommentsModel.ts";
+import { type CommentDraft, commentsButtonLabel } from "../lib/docCommentsModel.ts";
+import {
+  type DocImageInfo,
+  type DocImageTile,
+  docImageCopy,
+  docImageQuoteOf,
+} from "../lib/docMediaModel.ts";
 import { docStatusLabels } from "../lib/docScreenModel.ts";
 import { docPath, docTitleOf } from "../lib/docsListModel.ts";
 import { sharePeopleOf } from "../lib/docShareModel.ts";
+import { type DocImageSource, pickDocImage } from "../platform/docImagePicker.ts";
+import { shareDownloadedFile } from "../platform/fileTransfer.ts";
 import { openLink } from "../platform/openLink.ts";
 import { useDocServices, useDocsListActions, useWorkspace } from "../state/AppSessionProvider.tsx";
 import { createDocEditorLink, type DocEditorLink } from "../state/docEditorLink.ts";
@@ -18,9 +26,11 @@ import { AppText } from "../ui/AppText.tsx";
 import { BackButton } from "../ui/BackButton.tsx";
 import { Banner } from "../ui/Banner.tsx";
 import { Ellipsis, Eye, MessageSquare, WifiOff } from "../ui/icons.ts";
+import { LocalImageViewerModal } from "../ui/ImageViewerModal.tsx";
 import { DocCommentsSheet } from "./DocCommentsSheet.tsx";
 import { DocGoneView } from "./DocGoneView.tsx";
 import { DocHistorySheet } from "./DocHistorySheet.tsx";
+import { DocImageSheet } from "./DocImageSheet.tsx";
 import { DocKeyboardBar } from "./DocKeyboardBar.tsx";
 import { DocNoticeStrip } from "./DocNoticeStrip.tsx";
 import { type DocPageView, DocPageWebView } from "./DocPageWebView.tsx";
@@ -47,7 +57,28 @@ import { NewCommentSheet } from "./NewCommentSheet.tsx";
  * The moment the person's access ends or the doc is deleted (M21), the
  * screen drops the doc entirely, WebView included, and shows only an
  * empty page with Back and the modal (`DocGoneView.tsx`).
+ *
+ * Images (Paper I3, I4): the keyboard bar's Image picks one from the
+ * photo library, the camera or Files and uploads it, with a quiet notice
+ * while it goes; a tapped image opens its sheet (`DocImageSheet.tsx`),
+ * whose Fullscreen opens the large view from a file of the image and
+ * whose Share opens iOS's share sheet with it.
  */
+
+/** iOS's sheet of where an image comes from: Photo Library, Take Photo, Choose File. */
+const chooseImageSource = (title: string, onSource: (source: DocImageSource) => void) =>
+  showActionMenu(title, [
+    { label: "Photo Library", onPress: () => onSource("library") },
+    { label: "Take Photo", onPress: () => onSource("camera") },
+    { label: "Choose File", onPress: () => onSource("files") },
+  ]);
+
+/** The large view of an image: its file once written, or why it could not be. */
+interface ViewerState {
+  readonly image: DocImageInfo;
+  readonly uri: string | null;
+  readonly problem: string | null;
+}
 
 /** How often the meta line's "Edited …" is measured again. */
 const minute = 60_000;
@@ -135,12 +166,35 @@ export function DocEditorView({
     toolbar,
     commentEnabled,
     pendingComment,
+    pendingBlockComment,
+    imageSheet,
+    imageNotice,
     commentNotice,
     linkPrompt,
     others,
     share,
     place: linkPlace,
   } = useSyncExternalStore(link.subscribe, link.view);
+  // The comment being written: on text, or on a whole image.
+  const commentDraft = useMemo<CommentDraft | null>(
+    () =>
+      pendingComment !== null
+        ? {
+            key: `${String(pendingComment.from)}:${String(pendingComment.to)}:${pendingComment.text}`,
+            quote: pendingComment.text,
+            anchor: pendingComment.anchor,
+            targetBlockId: null,
+          }
+        : pendingBlockComment !== null
+          ? {
+              key: `block:${pendingBlockComment.blockId}`,
+              quote: pendingBlockComment.quote,
+              anchor: null,
+              targetBlockId: pendingBlockComment.blockId,
+            }
+          : null,
+    [pendingComment, pendingBlockComment],
+  );
   const commentsView = useSyncExternalStore(link.comments.subscribe, link.comments.view);
   const historyView = useSyncExternalStore(link.history.subscribe, link.history.view);
   // The people `@` offers in a comment; the list changes rarely.
@@ -151,6 +205,77 @@ export function DocEditorView({
   );
 
   const othersNames = useMemo(() => others.map((person) => person.name), [others]);
+
+  /** Picks an image from where the person chooses, then hands its bytes on, or says why not. */
+  const pickImage = useCallback(
+    (title: string, onPicked: (bytes: Uint8Array<ArrayBuffer>) => void) =>
+      chooseImageSource(title, (source) => {
+        void pickDocImage(source).then((picked) => {
+          if (picked.kind === "picked") onPicked(picked.bytes);
+          else if (picked.kind === "problem") link.imagePickProblem(picked.problem);
+        });
+      }),
+    [link],
+  );
+
+  const [viewer, setViewer] = useState<ViewerState | null>(null);
+  /** What the image sheet says (a Share that failed), for the image it was said about. */
+  const [sheetNotice, setSheetNotice] = useState<{
+    readonly blockId: string;
+    readonly message: string;
+  } | null>(null);
+  // An image's sheet opens with nothing said: never what another image's (or an earlier) Share said.
+  const sheetBlockId = imageSheet?.blockId ?? null;
+  const [noticeSheet, setNoticeSheet] = useState(sheetBlockId);
+  if (noticeSheet !== sheetBlockId) {
+    setNoticeSheet(sheetBlockId);
+    setSheetNotice(null);
+  }
+  /** What runs once the image sheet has finished closing: the comment sheet opens then. */
+  const afterImageSheet = useRef<(() => void) | null>(null);
+
+  const openViewer = useCallback(
+    (image: DocImageInfo) => {
+      setViewer({ image, uri: null, problem: null });
+      void link.imageFile(image.imageId).then((uri) => {
+        setViewer((current) =>
+          current?.image.blockId !== image.blockId
+            ? current
+            : { image, uri, problem: uri === null ? docImageCopy.notLoaded : null },
+        );
+      });
+    },
+    [link],
+  );
+
+  const onImageTile = (tile: DocImageTile, image: DocImageInfo) => {
+    setSheetNotice(null);
+    switch (tile) {
+      case "fullscreen":
+        openViewer(image);
+        return;
+      case "comment":
+        afterImageSheet.current = () => link.commentOnImage(image, docImageQuoteOf(image));
+        link.closeImageSheet();
+        return;
+      case "share":
+        void link.imageFile(image.imageId).then(async (uri) => {
+          const shared = uri !== null && (await shareDownloadedFile(uri));
+          if (!shared) {
+            setSheetNotice({
+              blockId: image.blockId,
+              message: uri === null ? docImageCopy.notLoaded : docImageCopy.shareUnavailable,
+            });
+          }
+        });
+        return;
+      case "replace":
+        pickImage("Replace image", (bytes) => {
+          void link.replaceImage(image.blockId, bytes);
+        });
+        return;
+    }
+  };
 
   // The comment an Inbox item or a notification asked for opens once per tap, when the comments load.
   useEffect(() => {
@@ -378,6 +503,17 @@ export function DocEditorView({
           />
         </View>
       )}
+      {imageNotice === null ? null : (
+        <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm }}>
+          <Banner
+            tone={imageNotice.busy ? "info" : "problem"}
+            message={imageNotice.message}
+            {...(imageNotice.busy
+              ? {}
+              : { actionLabel: "Dismiss", onAction: link.dismissImageNotice })}
+          />
+        </View>
+      )}
       <KeyboardAvoidingView behavior="padding" style={styles.fill}>
         <SelectionMenuView
           style={styles.fill}
@@ -401,27 +537,62 @@ export function DocEditorView({
             toolbar={toolbar}
             onCommand={link.command}
             onEditLink={link.editLink}
+            onImage={() =>
+              pickImage("Add an image", (bytes) => {
+                void link.addImage(bytes);
+              })
+            }
             onComment={link.requestComment}
           />
         ) : null}
       </KeyboardAvoidingView>
       <NewCommentSheet
-        // The text stays highlighted in the doc until the comment is sent or cancelled.
-        draft={pendingComment}
+        // The text (or image) stays highlighted in the doc until the comment is sent or cancelled.
+        draft={commentDraft}
         comments={link.comments}
         people={people}
         offline={commentsView.offline}
         onDone={link.clearPendingComment}
       />
-      {pendingComment === null ? (
+      {commentDraft === null ? (
         <DocCommentsSheet comments={link.comments} view={commentsView} people={people} />
       ) : null}
+      <DocImageSheet
+        image={imageSheet}
+        mode={config.mode}
+        showComments={config.showComments}
+        notice={sheetNotice?.blockId === sheetBlockId ? sheetNotice.message : null}
+        onClose={link.closeImageSheet}
+        onDismiss={() => {
+          setViewer(null);
+          setSheetNotice(null);
+          const next = afterImageSheet.current;
+          afterImageSheet.current = null;
+          next?.();
+        }}
+        onTile={onImageTile}
+        onUpdate={link.updateImage}
+        onDelete={link.deleteImage}
+      >
+        <LocalImageViewerModal
+          visible={viewer !== null}
+          title={viewer === null ? "" : viewer.image.caption.trim() || "Image"}
+          uri={viewer?.uri ?? null}
+          problem={viewer?.problem ?? null}
+          onRetry={() => {
+            if (viewer !== null) openViewer(viewer.image);
+          }}
+          onClose={() => setViewer(null)}
+        />
+      </DocImageSheet>
       <DocShareSheet
         docId={docId}
         visible={sharing && canShare}
         onClose={() => setSharing(false)}
       />
       <DocHistorySheet
+        docId={docId}
+        media={docs.media}
         history={link.history}
         view={historyView}
         currentTitle={config.title}
