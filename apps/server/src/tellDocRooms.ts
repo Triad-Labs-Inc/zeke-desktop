@@ -34,8 +34,11 @@ export const tellDocAccessChanged = (access: DocAccess, userIds: ReadonlyArray<s
 
 /**
  * After a write raised the stored format of `access`'s doc (its first image
- * or link preview): its room tells connections of an older format, so an
- * app that cannot read the new one turns read-only at once.
+ * or link preview): awaits the room's format update before answering so
+ * connected apps of an older format receive the new `Hello` and switch to
+ * read-only before the uploader inserts the v2 block into Yjs (older
+ * `@tiptap/y-tiptap` clients would otherwise delete unknown nodes).
+ * `formatVersionChanged` is already timeout-bounded and never fails the write.
  */
 export const tellDocFormatRaised = (
   access: DocAccess,
@@ -46,13 +49,11 @@ export const tellDocFormatRaised = (
       return;
     }
     const docRooms = yield* DocRooms;
-    yield* docRooms.inBackground(
-      docRooms.formatVersionChanged({
-        workspaceId: access.workspaceId,
-        docId: access.docId,
-        formatVersion: raised.formatVersion,
-      }),
-    );
+    yield* docRooms.formatVersionChanged({
+      workspaceId: access.workspaceId,
+      docId: access.docId,
+      formatVersion: raised.formatVersion,
+    });
   });
 
 /** After docs were deleted (one, or a workspace's): their rooms close and forget them. */

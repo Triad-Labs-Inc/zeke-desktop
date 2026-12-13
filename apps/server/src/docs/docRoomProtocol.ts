@@ -85,5 +85,6 @@ export interface DocRoomCheck {
   readonly sessionExpiresAt: number;
   readonly role: DocAccessRole | null;
   readonly readAtMicros: number;
+  /** Optional while an older Worker during a rolling deploy calls a newer DocRoom DO. */
   readonly formatVersion?: number;
 }

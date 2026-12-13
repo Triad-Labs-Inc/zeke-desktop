@@ -17,8 +17,7 @@ import { type LinkPreviewPicture, linkPreviewUrlOf } from "@zeke/shared/linkPrev
 import { fileContentTypes } from "@zeke/shared/messageFileRules";
 import { Effect, Option } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { DocMedia } from "./DocMedia.ts";
-import { pictureAddressOf } from "./docLinkPreviewRoutes.ts";
+import { DocMedia, pictureAddressOf } from "./DocMedia.ts";
 import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
 import { LinkPreviews } from "./LinkPreviews.ts";

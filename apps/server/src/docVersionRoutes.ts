@@ -236,7 +236,7 @@ const copyVersion = (rawWorkspaceId: string, rawDocId: string, rawVersionId: str
     const media = yield* copyMedia(member, access, created, {
       ...read,
       formatVersion: version.formatVersion,
-    }).pipe(Effect.tapError(() => removeCopy(member, created.id)));
+    }).pipe(Effect.onError(() => removeCopy(member, created.id)));
     const seeded = yield* (yield* DocRooms)
       .seedSnapshot({
         workspaceId: member.workspaceId,

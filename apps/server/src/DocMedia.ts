@@ -23,6 +23,7 @@ import {
 import {
   type DocActionNotAllowed,
   DocImageNotFound,
+  type DocLinkPreview,
   DocLinkPreviewNotFound,
   type DocNotFound,
   InvalidWorkspaceRequest,
@@ -30,6 +31,7 @@ import {
   type WorkspaceNotFound,
   WorkspacesUnavailable,
 } from "@zeke/shared";
+import type { LinkPreviewPicture } from "@zeke/shared/linkPreviewRules";
 import {
   docImageContentTypeOf,
   docImageKindOf,
@@ -444,3 +446,25 @@ export class DocMedia extends Context.Service<
     });
   };
 }
+
+/**
+ * A listed page as the apps get it: its texts, whether its pictures can
+ * be tried, never the pictures' addresses on the other site.
+ */
+export const toDocLinkPreview = (page: DocLinkPreviewPage): DocLinkPreview => ({
+  pageId: page.id,
+  url: page.url,
+  state: page.state,
+  ...(page.siteName === null ? {} : { siteName: page.siteName }),
+  ...(page.title === null ? {} : { title: page.title }),
+  ...(page.description === null ? {} : { description: page.description }),
+  hasImage: page.state === "ready" && page.imageUrl !== null,
+  hasIcon: page.state === "ready" && page.iconUrl !== null,
+  ...(page.imageWidth === null || page.imageHeight === null
+    ? {}
+    : { imageWidth: page.imageWidth, imageHeight: page.imageHeight }),
+});
+
+/** The address on the other site of a listed page's picture, when it is ready to try. */
+export const pictureAddressOf = (page: DocLinkPreviewPage, picture: LinkPreviewPicture) =>
+  page.state !== "ready" ? null : picture === "image" ? page.imageUrl : page.iconUrl;

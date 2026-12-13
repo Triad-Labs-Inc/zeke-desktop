@@ -1,6 +1,4 @@
-import type { DocLinkPreviewPage } from "@zeke/db";
 import {
-  type DocLinkPreview,
   DocLinkPreviewResolved,
   InvalidWorkspaceRequest,
   ResolveDocLinkPreviewRequest,
@@ -11,7 +9,12 @@ import { type LinkPreviewPicture, linkPreviewUrlOf } from "@zeke/shared/linkPrev
 import { fileContentTypes } from "@zeke/shared/messageFileRules";
 import { Effect, Option } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { DocMedia, docLinkPreviewNotFound } from "./DocMedia.ts";
+import {
+  DocMedia,
+  docLinkPreviewNotFound,
+  pictureAddressOf,
+  toDocLinkPreview,
+} from "./DocMedia.ts";
 import { docActionNotAllowed, Docs } from "./Docs.ts";
 import { downloadHeaders } from "./files/fileBodies.ts";
 import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "./jsonRoutes.ts";
@@ -66,36 +69,14 @@ const signedInDocAccess = (rawWorkspaceId: string, rawDocId: string) =>
     return yield* (yield* Docs).accessOf(member, rawDocId);
   });
 
-/**
- * A listed page as the apps get it: its texts, whether its pictures can
- * be tried, never the pictures' addresses on the other site.
- */
-export const toDocLinkPreview = (page: DocLinkPreviewPage): DocLinkPreview => ({
-  pageId: page.id,
-  url: page.url,
-  state: page.state,
-  ...(page.siteName === null ? {} : { siteName: page.siteName }),
-  ...(page.title === null ? {} : { title: page.title }),
-  ...(page.description === null ? {} : { description: page.description }),
-  hasImage: page.state === "ready" && page.imageUrl !== null,
-  hasIcon: page.state === "ready" && page.iconUrl !== null,
-  ...(page.imageWidth === null || page.imageHeight === null
-    ? {}
-    : { imageWidth: page.imageWidth, imageHeight: page.imageHeight }),
-});
-
-/** The address on the other site of a listed page's picture, when it is ready to try. */
-export const pictureAddressOf = (page: DocLinkPreviewPage, picture: LinkPreviewPicture) =>
-  page.state !== "ready" ? null : picture === "image" ? page.imageUrl : page.iconUrl;
-
 /** `POST /api/workspaces/<id>/docs/<docId>/link-previews/resolve`. */
 const resolvePreview = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
     const access = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
-    const body = yield* decodeJsonBody(ResolveDocLinkPreviewRequest, invalidResolveRequest);
     if (!canEditWithDocRole(access.docRole)) {
       return yield* docActionNotAllowed;
     }
+    const body = yield* decodeJsonBody(ResolveDocLinkPreviewRequest, invalidResolveRequest);
     const url = linkPreviewUrlOf(body.url);
     if (url === undefined) {
       return yield* noPreviewForLink;

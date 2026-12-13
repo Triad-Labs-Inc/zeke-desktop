@@ -2,7 +2,11 @@ import { mergeAttributes, Node } from "@tiptap/core";
 import {
   clampDocImageWidthPercent,
   defaultDocImageAlignment,
+  docImageAltMaxLength,
+  docImageCaptionMaxLength,
   normalizeDocImageAlignment,
+  normalizeDocImageAlt,
+  normalizeDocImageCaption,
 } from "@zeke/shared/docImageRules";
 import { isSafeDocLinkUrl } from "./docLinks.ts";
 
@@ -83,13 +87,27 @@ export const DocImage = Node.create({
       },
       caption: {
         default: "",
-        parseHTML: (element) => element.getAttribute("data-caption") ?? "",
+        parseHTML: (element) => {
+          const raw = element.getAttribute("data-caption");
+          if (raw === null) {
+            return "";
+          }
+          const clipped = Array.from(raw.trim()).slice(0, docImageCaptionMaxLength).join("");
+          return normalizeDocImageCaption(clipped) ?? "";
+        },
         renderHTML: (attributes: { caption?: string }) =>
           attributes.caption ? { "data-caption": attributes.caption } : {},
       },
       alt: {
         default: "",
-        parseHTML: (element) => element.getAttribute("data-alt") ?? "",
+        parseHTML: (element) => {
+          const raw = element.getAttribute("data-alt");
+          if (raw === null) {
+            return "";
+          }
+          const clipped = Array.from(raw.trim()).slice(0, docImageAltMaxLength).join("");
+          return normalizeDocImageAlt(clipped) ?? "";
+        },
         renderHTML: (attributes: { alt?: string }) =>
           attributes.alt ? { "data-alt": attributes.alt } : {},
       },

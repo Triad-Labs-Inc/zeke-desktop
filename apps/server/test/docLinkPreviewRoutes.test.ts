@@ -257,6 +257,16 @@ describe("doc link preview routes", () => {
             403,
             DocActionNotAllowed,
           );
+          // A viewer is refused before the request body is read or parsed.
+          const viewerMalformed = yield* fetch(
+            docLinkPreviewsResolvePath(team.workspaceId, docId),
+            {
+              method: "POST",
+              headers: { ...bearer(vic.token), "content-type": "application/json" },
+              body: "{not json",
+            },
+          );
+          yield* expectJson(viewerMalformed, 403, DocActionNotAllowed);
           yield* expectJson(
             yield* resolve(fetch, team, team.mary, docId, { url: story }),
             404,
