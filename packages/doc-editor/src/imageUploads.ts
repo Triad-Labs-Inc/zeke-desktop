@@ -1,4 +1,4 @@
-import { Extension } from "@tiptap/core";
+import { type Editor, Extension } from "@tiptap/core";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { dropPoint, insertPoint } from "@tiptap/pm/transform";
@@ -420,6 +420,54 @@ export const createImageUploadController = (
       for (const id of records.keys()) drop(id);
     },
   };
+};
+
+/**
+ * Adds an image the app uploaded itself (the iPhone uploads from its own
+ * picker) as a block of its own at the block position nearest `pos`, as a
+ * finished upload goes in. False when the body does not edit.
+ */
+export const insertUploadedImage = (
+  editor: Editor,
+  pos: number,
+  image: UploadedDocImage,
+): boolean => {
+  const { state } = editor;
+  const type = imageNodeOf(state);
+  if (type === undefined || !editor.isEditable) return false;
+  const at = imageInsertPosOf(state, pos);
+  const where = insertPoint(state.doc, at, type) ?? state.doc.content.size;
+  editor.view.dispatch(
+    state.tr.insert(
+      where,
+      type.create({ imageId: image.id, width: image.width, height: image.height }),
+    ),
+  );
+  return true;
+};
+
+/**
+ * Shows an image the app uploaded itself in the image block `blockId`,
+ * keeping its block id (and so its comments), size, caption and
+ * alternative text, as a finished Replace does. False when there is no
+ * such image block or the body does not edit.
+ */
+export const setUploadedImage = (
+  editor: Editor,
+  blockId: string,
+  image: UploadedDocImage,
+): boolean => {
+  const found = findBlock(editor.state, blockId);
+  if (found === null || found.node.type.name !== "docImage" || !editor.isEditable) return false;
+  editor.view.dispatch(
+    editor.state.tr.setNodeMarkup(found.pos, undefined, {
+      ...found.node.attrs,
+      imageId: image.id,
+      width: image.width,
+      height: image.height,
+    }),
+  );
+  return true;
 };
 
 /** The files of a paste or drop, from `files` or, failing that, its file items. */

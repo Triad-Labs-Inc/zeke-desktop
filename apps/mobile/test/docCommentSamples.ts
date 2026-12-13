@@ -16,6 +16,7 @@ export const commentOf = (id: string, changes: Partial<DocComment> = {}): DocCom
   quote: "Kestrel Freight ships on Friday",
   body: "Is Friday still right?",
   mentionedUserIds: [],
+  targetBlockId: null,
   resolvedAt: null,
   resolvedByUserId: null,
   resolvedByName: null,

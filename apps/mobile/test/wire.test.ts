@@ -3786,12 +3786,14 @@ describe("doc wire contracts", () => {
     quote: "deploy in March",
     body: "Is March right?",
     mentionedUserIds: [],
+    targetBlockId: null,
     resolvedAt: null,
     resolvedByUserId: null,
     resolvedByName: null,
     createdAt: at,
     replies: [reply],
   } as const;
+  const onImage = { ...comment, quote: "Bay 4", targetBlockId: "img-1" } as const;
   const resolved = {
     ...comment,
     resolvedAt: at,
@@ -3866,11 +3868,22 @@ describe("doc wire contracts", () => {
     expectTypeOf<DocDeleted>().toExtend<typeof SharedDocDeleted.Encoded>();
     expectTypeOf<typeof SharedDocFolderDeleted.Encoded>().toExtend<DocFolderDeleted>();
     expectTypeOf<DocFolderDeleted>().toExtend<typeof SharedDocFolderDeleted.Encoded>();
-    expectTypeOf<typeof SharedDocComment.Encoded>().toExtend<DocComment>();
+    // A server from before block comments leaves `targetBlockId` out; the app reads it as `null`.
+    expectTypeOf<
+      Omit<typeof SharedDocComment.Encoded, "targetBlockId"> & { targetBlockId: string | null }
+    >().toExtend<DocComment>();
     expectTypeOf<DocComment>().toExtend<typeof SharedDocComment.Encoded>();
     expectTypeOf<typeof SharedDocCommentReply.Encoded>().toExtend<DocCommentReply>();
     expectTypeOf<DocCommentReply>().toExtend<typeof SharedDocCommentReply.Encoded>();
-    expectTypeOf<typeof SharedDocCommentList.Encoded>().toExtend<DocCommentList>();
+    expectTypeOf<
+      Omit<typeof SharedDocCommentList.Encoded, "comments"> & {
+        comments: ReadonlyArray<
+          Omit<(typeof SharedDocCommentList.Encoded)["comments"][number], "targetBlockId"> & {
+            targetBlockId: string | null;
+          }
+        >;
+      }
+    >().toExtend<DocCommentList>();
     expectTypeOf<DocCommentList>().toExtend<typeof SharedDocCommentList.Encoded>();
     expectTypeOf<typeof SharedDocVersionSummary.Encoded>().toExtend<DocVersionSummary>();
     expectTypeOf<DocVersionSummary>().toExtend<typeof SharedDocVersionSummary.Encoded>();
@@ -3918,6 +3931,7 @@ describe("doc wire contracts", () => {
       ],
       [SharedDocCommentReply, reply, readDocCommentReply],
       [SharedDocComment, comment, readDocComment],
+      [SharedDocComment, onImage, readDocComment],
       [SharedDocComment, resolved, readDocComment],
       [
         SharedDocCommentList,
@@ -3948,6 +3962,13 @@ describe("doc wire contracts", () => {
       "Globex Lin",
       "Deploy bot",
     ]);
+  });
+
+  it("reads a comment from a server before block comments as one on text", () => {
+    const { targetBlockId: _left, ...older } = comment;
+    expect(readDocComment(older)?.targetBlockId).toBeNull();
+    // A block id the doc could not have is refused, though the shared Schema keeps any text.
+    expect(readDocComment({ ...comment, targetBlockId: "img 1<script>" })).toBeUndefined();
   });
 
   it("refuses what the shared Schemas refuse", () => {
@@ -3987,6 +4008,7 @@ describe("doc wire contracts", () => {
       ],
       [SharedDocCommentReply, { ...reply, commentId: "not-a-uuid" }, readDocCommentReply],
       [SharedDocComment, { ...comment, id: "not-a-uuid" }, readDocComment],
+      [SharedDocComment, { ...comment, targetBlockId: 7 }, readDocComment],
       [SharedDocComment, { ...comment, resolvedAt: "soon" }, readDocComment],
       [SharedDocComment, { ...comment, replies: [{ ...reply, body: null }] }, readDocComment],
       [SharedDocVersionSummary, { ...version, versionNumber: 0 }, readDocVersionSummary],

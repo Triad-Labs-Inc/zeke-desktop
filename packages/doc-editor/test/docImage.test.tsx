@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DocBlockCommentTarget, DocImageAdapter, DocImageViewInfo } from "../src/index.ts";
 import { paragraph, renderDocEditor, seededDoc, text } from "./helpers.tsx";
-import { flush, imageBlock, imageId, nodesOf } from "./mediaHelpers.ts";
+import { flush, imageBlock, imageId, nodesOf, replacementImageId } from "./mediaHelpers.ts";
 
 const imageDoc = (attrs: Record<string, unknown> = {}) =>
   seededDoc([
@@ -421,5 +421,45 @@ describe("handle commands", () => {
     act(() => view.rerender({ mode: "edit" }));
     act(() => view.handle.current?.deleteBlock("img-1"));
     expect(nodesOf(view.editor(), "docImage")).toHaveLength(0);
+  });
+
+  it("adds an image the app uploaded as a block of its own, only while editing", async () => {
+    const view = await setup({ mode: "comment" });
+    const uploaded = { id: replacementImageId, width: 1200, height: 900 };
+    act(() => view.handle.current?.insertImage(uploaded));
+    expect(nodesOf(view.editor(), "docImage")).toHaveLength(1);
+    act(() => view.rerender({ mode: "edit" }));
+    act(() => view.handle.current?.insertImage(uploaded));
+    const images = nodesOf(view.editor(), "docImage");
+    expect(images).toHaveLength(2);
+    expect(images.map((node): unknown => node.attrs["imageId"])).toContain(replacementImageId);
+    const added = images.find((node) => node.attrs["imageId"] === replacementImageId);
+    expect(added?.attrs).toMatchObject({ width: 1200, height: 900 });
+    // The doc gives the new block an id of its own.
+    expect(typeof added?.attrs["blockId"]).toBe("string");
+    expect(added?.attrs["blockId"]).not.toBe("img-1");
+  });
+
+  it("shows a replacement in place, keeping its block id, caption, alt, width and alignment", async () => {
+    const view = await setup(
+      { mode: "edit" },
+      { caption: "Bay 4", alt: "A van", widthPercent: 60, align: "left" },
+    );
+    act(() =>
+      view.handle.current?.setImage("img-1", { id: replacementImageId, width: 640, height: 480 }),
+    );
+    expect(imageAttrs(view)).toMatchObject({
+      blockId: "img-1",
+      imageId: replacementImageId,
+      width: 640,
+      height: 480,
+      caption: "Bay 4",
+      alt: "A van",
+      widthPercent: 60,
+      align: "left",
+    });
+    act(() => view.rerender({ mode: "view" }));
+    act(() => view.handle.current?.setImage("img-1", { id: imageId, width: 1, height: 1 }));
+    expect(imageAttrs(view)["imageId"]).toBe(replacementImageId);
   });
 });

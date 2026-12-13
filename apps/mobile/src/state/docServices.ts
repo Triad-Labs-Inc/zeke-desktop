@@ -27,6 +27,12 @@ import {
   discardClosedDocRescue,
   openDocSync,
 } from "./docSyncController.ts";
+import {
+  createDocMedia,
+  type DocImageFiles,
+  type DocMediaApi,
+  noDocImageFiles,
+} from "./docMedia.ts";
 import type { ActionResult, WorkspaceBinding } from "./workspaceController.ts";
 
 /**
@@ -41,6 +47,9 @@ import type { ActionResult, WorkspaceBinding } from "./workspaceController.ts";
  * first without writing (`closeAll(false)`), as the cache is cleared next.
  * A doc still opening then is closed as it opens, writing nothing, and
  * `closeAll` waits for it: nothing is written after the cache is cleared.
+ *
+ * A doc's images and link previews (`docMedia.ts`) are read with the same
+ * binding, and forgotten, files included, whenever it changes.
  */
 
 export interface DocServicesOptions {
@@ -63,7 +72,10 @@ export interface DocServicesOptions {
     | "listDocVersions"
     | "getDocVersion"
     | "copyDocVersion"
-  >;
+  > &
+    DocMediaApi;
+  /** The phone's files of doc images, for the large view and Share; none by default. */
+  readonly docImageFiles?: DocImageFiles;
   readonly cache: () => CacheDb | null;
   readonly openSocket: DocSocketFactory;
   readonly appActivity: AppActivity;
@@ -126,11 +138,16 @@ export type DocCommentResult<A> =
       readonly notAllowed?: true;
     };
 
-/** A new comment: the text it is about (`quote`, `anchor`), and what it says. */
+/**
+ * A new comment: the text it is about (`quote`, `anchor`) or the whole
+ * block (an image) it stands on (`targetBlockId`, never with an anchor),
+ * and what it says.
+ */
 export interface NewDocComment {
   readonly body: string;
   readonly quote: string;
   readonly anchor: DocCommentAnchor | null;
+  readonly targetBlockId?: string | null;
   readonly mentionedUserIds: ReadonlyArray<string>;
 }
 
@@ -182,6 +199,13 @@ export const createDocServices = (options: DocServicesOptions) => {
    */
   let metaSeq = 0;
   const savedMetaSeq = new Map<string, number>();
+
+  const media = createDocMedia({
+    api: options.api,
+    files: options.docImageFiles ?? noDocImageFiles,
+    binding: () => binding,
+    onSessionEnded: options.onSessionEnded,
+  });
 
   /** The current binding, while it is still the one of `accountId` and `workspaceId`. */
   const bindingOf = (accountId: string, workspaceId: string) =>
@@ -364,6 +388,9 @@ export const createDocServices = (options: DocServicesOptions) => {
   };
 
   return {
+    /** The docs' images and link previews, read with the bound workspace's token. */
+    media,
+
     /** The signed-in person's user id, for leaving their own face out of a doc's; `null` signed out. */
     viewerId: (): string | null => binding?.accountId ?? null,
 
@@ -372,6 +399,8 @@ export const createDocServices = (options: DocServicesOptions) => {
       const moved = binding !== null && !samePlace(binding, next);
       binding = next;
       if (moved) {
+        // Nothing read for one place shows in another, or stays on the phone after signing out.
+        media.clear();
         void closeAll(true);
         for (const listener of placeChangedListeners) {
           listener();
@@ -422,14 +451,25 @@ export const createDocServices = (options: DocServicesOptions) => {
     listDocComments: (docId: string): Promise<DocCommentResult<DocCommentList>> =>
       commentCall((bound) => options.api.listDocComments(bound.token, bound.workspaceId, docId)),
 
-    /** A new comment on the text `anchor` names; the doc's room marks that text. */
+    /**
+     * A new comment on the text `anchor` names (the doc's room marks that
+     * text), or on the block `targetBlockId` names as a whole; never both.
+     */
     createDocComment: (
       docId: string,
       comment: NewDocComment,
     ): Promise<DocCommentResult<DocComment>> =>
-      commentCall((bound) =>
-        options.api.createDocComment(bound.token, bound.workspaceId, docId, comment),
-      ),
+      commentCall((bound) => {
+        const targetBlockId = comment.targetBlockId ?? null;
+        return options.api.createDocComment(bound.token, bound.workspaceId, docId, {
+          body: comment.body,
+          quote: comment.quote,
+          mentionedUserIds: comment.mentionedUserIds,
+          ...(targetBlockId === null
+            ? { anchor: comment.anchor }
+            : { anchor: null, targetBlockId }),
+        });
+      }),
 
     replyToDocComment: (
       docId: string,

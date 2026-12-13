@@ -65,6 +65,11 @@ Worker so channel access checks and limits cannot be bypassed:
   and copying on-screen images through Chromium (`apps/desktop/src/renderer/lib/clipboard.ts`),
   because Electron's `nativeImage` decodes only PNG and JPEG whereas Chromium decodes all four doc
   image kinds.
+- The iPhone's doc WebView stays `img-src data:` with no network at all: React Native reads images,
+  previews and their pictures with the Keychain token (`apps/mobile/src/state/docMedia.ts`) and
+  hands the page `data:` addresses and plain texts over the bridge. Uploads also run in React
+  Native, and only the stored image's id and sides go to the page, so a photo's bytes never cross
+  the bridge into the WebView. Never widen the page's policy to `https:` to load media.
 
 ## Hourly sweep and call budget
 

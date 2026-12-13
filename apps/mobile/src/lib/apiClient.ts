@@ -1,5 +1,14 @@
 import { desktopCodeExchangePath, signOutPath } from "@zeke/shared/desktopSignIn";
-import { docLiveCheckPath, docPath, workspaceDocsPath } from "@zeke/shared/docUrls";
+import {
+  docImagePath,
+  docImagesPath,
+  docLinkPreviewPicturePath,
+  docLinkPreviewsPath,
+  docLinkPreviewsResolvePath,
+  docLiveCheckPath,
+  docPath,
+  workspaceDocsPath,
+} from "@zeke/shared/docUrls";
 import type { InboxFilter } from "@zeke/shared/inboxFilters";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
@@ -32,6 +41,9 @@ import {
   type DocDetails,
   type DocFolder,
   type DocFolderDeleted,
+  type DocImageUploaded,
+  type DocLinkPreviewList,
+  type DocLinkPreviewResolved,
   type DocList,
   type DocLiveChecked,
   type DocRole,
@@ -92,6 +104,9 @@ import {
   readDocDetails,
   readDocFolder,
   readDocFolderDeleted,
+  readDocImageUploaded,
+  readDocLinkPreviewList,
+  readDocLinkPreviewResolved,
   readDocList,
   readDocLiveChecked,
   readDocVersionDetail,
@@ -931,6 +946,25 @@ const docCommentRefusals: ReadonlyArray<RefusalTag> = [...docRefusals, "DocComme
 /** A route of one kept version: also a version gone. */
 const docVersionRefusals: ReadonlyArray<RefusalTag> = [...docRefusals, "DocVersionNotFound"];
 
+/** A doc image route: also an image not the doc's, and a full storage pool. */
+const docImageRefusals: ReadonlyArray<RefusalTag> = [
+  ...docRefusals,
+  "DocImageNotFound",
+  "StoragePoolFull",
+];
+
+/** A doc link preview route: also a page the doc does not list. */
+const docLinkPreviewRefusals: ReadonlyArray<RefusalTag> = [
+  ...docRefusals,
+  "DocLinkPreviewNotFound",
+];
+
+/** How long an image upload may take: up to 25 MiB on a phone's connection. */
+const docImageUploadTimeoutMs = 3 * 60_000;
+
+/** How long reading an image's bytes may take. */
+const docImageReadTimeoutMs = 2 * 60_000;
+
 /** A folder route: a workspace or a folder not the person's. */
 const docFolderRefusals: ReadonlyArray<RefusalTag> = [
   ...workspaceRefusals,
@@ -964,6 +998,13 @@ const isTransient = (result: ApiResult<Answer>) =>
   result.value.status === 502 ||
   result.value.status === 503 ||
   result.value.status === 504;
+
+/** What a bytes read answers: the bytes of a 200, else the status and any JSON refusal. */
+interface BytesAnswer {
+  readonly status: number;
+  readonly bytes: Uint8Array | null;
+  readonly body: unknown;
+}
 
 interface RequestSpec {
   readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -1067,6 +1108,70 @@ export const createApiClient = (options: ApiClientOptions) => {
     }
     const value = read(body);
     return value === undefined ? fail({ kind: "invalid_response" }) : ok(value);
+  };
+
+  /**
+   * Reads a route's bytes with a `GET` (an image), once, never past
+   * `maxBytes`: a `content-length` over it is refused before the body is
+   * read, and a body over it after. A failure is never retried here; the
+   * caller asks again when it needs to.
+   */
+  const readBytes = async (
+    spec: Omit<RequestSpec, "method" | "body">,
+    refusals: ReadonlyArray<RefusalTag>,
+    maxBytes: number,
+  ): Promise<ApiResult<Uint8Array>> => {
+    const headers: Record<string, string> = { accept: "*/*", origin };
+    if (spec.token !== undefined) {
+      headers["authorization"] = `Bearer ${spec.token}`;
+    }
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, spec.timeoutMs ?? timeoutMs);
+    const abortFromCaller = () => controller.abort();
+    if (spec.signal?.aborted === true) {
+      controller.abort();
+    } else {
+      spec.signal?.addEventListener("abort", abortFromCaller, { once: true });
+    }
+    let answer: BytesAnswer;
+    try {
+      const response = await options.fetch(`${options.serverOrigin}${spec.path}`, {
+        method: "GET",
+        headers,
+        credentials: "omit",
+        redirect: "error",
+        signal: controller.signal,
+      });
+      if (response.status !== 200) {
+        const body: unknown = refusalStatusSet.has(response.status)
+          ? await response.json().catch(() => undefined)
+          : undefined;
+        answer = { status: response.status, bytes: null, body };
+      } else {
+        const said = Number(response.headers.get("content-length") ?? "");
+        if (Number.isFinite(said) && said > maxBytes) {
+          controller.abort();
+          return fail({ kind: "invalid_response" });
+        }
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        answer = { status: 200, bytes, body: undefined };
+      }
+    } catch {
+      return fail({ kind: "offline", reason: timedOut ? "timeout" : "network" });
+    } finally {
+      clearTimeout(timer);
+      spec.signal?.removeEventListener("abort", abortFromCaller);
+    }
+    if (answer.bytes === null) {
+      return fail(failureFor(answer.status, answer.body, refusals));
+    }
+    return answer.bytes.length === 0 || answer.bytes.length > maxBytes
+      ? fail({ kind: "invalid_response" })
+      : ok(answer.bytes);
   };
 
   /**
@@ -2669,7 +2774,10 @@ export const createApiClient = (options: ApiClientOptions) => {
         readDocCommentList,
       ),
 
-    /** A new comment, on the text `anchor` names, or on the doc as a whole without one. */
+    /**
+     * A new comment: on the text `anchor` names, on the block
+     * `targetBlockId` names (an image), or on the doc as a whole with neither.
+     */
     createDocComment: (
       token: string,
       workspaceId: string,
@@ -2678,6 +2786,8 @@ export const createApiClient = (options: ApiClientOptions) => {
         readonly body: string;
         readonly quote: string;
         readonly anchor?: DocCommentAnchor | null;
+        /** The block (an image) the comment stands on as a whole; never with an `anchor`. */
+        readonly targetBlockId?: string | null;
         readonly mentionedUserIds?: ReadonlyArray<string>;
       },
     ): Promise<ApiResult<DocComment>> =>
@@ -2770,6 +2880,93 @@ export const createApiClient = (options: ApiClientOptions) => {
         },
         docVersionRefusals,
         readDoc,
+      ),
+
+    /**
+     * Adds an image to the doc, its raw bytes as the body; editors only.
+     * The server reads its kind and sides from the bytes.
+     */
+    uploadDocImage: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      bytes: Uint8Array<ArrayBuffer>,
+    ): Promise<ApiResult<DocImageUploaded>> =>
+      call(
+        {
+          method: "POST",
+          path: docImagesPath(workspaceId, docId),
+          token,
+          body: bytes,
+          timeoutMs: docImageUploadTimeoutMs,
+        },
+        docImageRefusals,
+        readDocImageUploaded,
+      ),
+
+    /** One image's bytes, at most `maxBytes`; anyone who may open the doc. */
+    readDocImage: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      imageId: string,
+      maxBytes: number,
+      signal?: AbortSignal,
+    ): Promise<ApiResult<Uint8Array>> =>
+      readBytes(
+        {
+          path: docImagePath(workspaceId, docId, imageId),
+          token,
+          timeoutMs: docImageReadTimeoutMs,
+          ...(signal === undefined ? {} : { signal }),
+        },
+        docImageRefusals,
+        maxBytes,
+      ),
+
+    /** Every page the doc's previews may name; anyone who may open it, viewers too. */
+    listDocLinkPreviews: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+    ): Promise<ApiResult<DocLinkPreviewList>> =>
+      call(
+        { method: "GET", path: docLinkPreviewsPath(workspaceId, docId), token },
+        docRefusals,
+        readDocLinkPreviewList,
+      ),
+
+    /** Has the server read a pasted link's page and list it on the doc; editors only. */
+    resolveDocLinkPreview: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      url: string,
+    ): Promise<ApiResult<DocLinkPreviewResolved>> =>
+      call(
+        {
+          method: "POST",
+          path: docLinkPreviewsResolvePath(workspaceId, docId),
+          token,
+          body: JSON.stringify({ url }),
+        },
+        docLinkPreviewRefusals,
+        readDocLinkPreviewResolved,
+      ),
+
+    /** A listed page's image or its site's icon, at most `maxBytes`; anyone who may open the doc. */
+    readDocLinkPreviewPicture: (
+      token: string,
+      workspaceId: string,
+      docId: string,
+      pageId: string,
+      picture: "image" | "icon",
+      maxBytes: number,
+    ): Promise<ApiResult<Uint8Array>> =>
+      readBytes(
+        { path: docLinkPreviewPicturePath(workspaceId, docId, pageId, picture), token },
+        docLinkPreviewRefusals,
+        maxBytes,
       ),
 
     /** Whether the workspace allows public links, and every doc with one on; owners and admins. */

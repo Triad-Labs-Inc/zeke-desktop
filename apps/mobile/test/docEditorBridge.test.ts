@@ -326,8 +326,14 @@ const commentsJsonOf = (openIds: unknown, activeId: unknown) =>
   JSON.stringify({ type: "comments", openIds, activeId });
 
 /** The comments the page draws: these open ones, and the selected one. */
-const commentsOf = (openIds: ReadonlyArray<string>, activeId: string | null = null) =>
-  encodeMessage({ type: "comments", openIds, activeId });
+const commentsOf = (
+  openIds: ReadonlyArray<string>,
+  activeId: string | null = null,
+  blocks: ReadonlyArray<{
+    readonly blockId: string;
+    readonly commentIds: ReadonlyArray<string>;
+  }> = [],
+) => encodeMessage({ type: "comments", openIds, activeId, blocks });
 
 /**
  * "Kestrel Freight ships on Friday" with "Kestrel" and "ships" marked as
@@ -356,8 +362,14 @@ const tap = (element: Element | undefined) => {
 describe("comment messages", () => {
   it("reads the comments to draw and the comment to scroll to, refusing anything else", () => {
     const messages: ReadonlyArray<NativeToEditorMessage> = [
-      { type: "comments", openIds: [], activeId: null },
-      { type: "comments", openIds: [commentA, commentB], activeId: commentB },
+      { type: "comments", openIds: [], activeId: null, blocks: [] },
+      { type: "comments", openIds: [commentA, commentB], activeId: commentB, blocks: [] },
+      {
+        type: "comments",
+        openIds: [commentA, commentB],
+        activeId: null,
+        blocks: [{ blockId: "img-1", commentIds: [commentB] }],
+      },
       { type: "scrollToComment", commentId: commentA },
     ];
     for (const message of messages) {
@@ -396,16 +408,181 @@ describe("comment messages", () => {
   });
 });
 
+const imageA = "5f0c6a7e-8a3b-4c51-9b7e-2d4f1e6a9c10";
+const imageB = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+const pageA = "c0ffee00-1234-4abc-9def-0123456789ab";
+/** A tiny PNG's `data:` address, as the screen sends one. */
+const pngDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAAAwCAYAAAAAAAAA";
+const imageInfoA = {
+  blockId: "img-1",
+  imageId: imageA,
+  width: 800,
+  height: 600,
+  widthPercent: null,
+  align: "center",
+  caption: "Bay 4 van",
+  alt: "",
+  openCommentCount: 0,
+} as const;
+const previewA = {
+  pageId: pageA,
+  url: "https://kestrel.example/fleet",
+  state: "ready",
+  siteName: "Kestrel Freight",
+  title: "Kestrel Freight — Fleet",
+  description: "Vans and lorries.",
+  hasImage: true,
+  hasIcon: false,
+  imageWidth: 1200,
+  imageHeight: 630,
+} as const;
+
+describe("image and link preview messages", () => {
+  it("reads every media message from the screen, refusing any other address than data:", () => {
+    const messages: ReadonlyArray<NativeToEditorMessage> = [
+      { type: "image", imageId: imageA, dataUrl: pngDataUrl },
+      { type: "image", imageId: imageA, dataUrl: null },
+      { type: "linkPreview", kind: "read", url: previewA.url, preview: previewA },
+      { type: "linkPreview", kind: "resolve", url: previewA.url, preview: null },
+      {
+        type: "linkPreview",
+        kind: "read",
+        url: previewA.url,
+        preview: {
+          pageId: "",
+          url: previewA.url,
+          state: "loading",
+          hasImage: false,
+          hasIcon: false,
+        },
+      },
+      { type: "picture", pageId: pageA, picture: "icon", dataUrl: pngDataUrl },
+      { type: "picture", pageId: pageA, picture: "image", dataUrl: null },
+      { type: "insertImage", image: { id: imageA, width: 800, height: 600 } },
+      { type: "replaceImage", blockId: "img-1", image: { id: imageB, width: 640, height: 480 } },
+      { type: "updateImage", blockId: "img-1", patch: { caption: "Bay 5", widthPercent: null } },
+      { type: "updateImage", blockId: "img-1", patch: { align: "right", alt: "A van" } },
+      { type: "deleteBlock", blockId: "img-1" },
+      { type: "draftBlockComment", blockId: "img-1" },
+      { type: "draftBlockComment", blockId: null },
+      { type: "scrollToBlock", blockId: "img-1" },
+    ];
+    for (const message of messages) {
+      expect(readNativeToEditor(encodeMessage(message))).toEqual(message);
+    }
+    for (const bad of [
+      { type: "image", imageId: imageA, dataUrl: "https://evil.example/a.png" },
+      { type: "image", imageId: imageA, dataUrl: "http://evil.example/a.png" },
+      { type: "image", imageId: imageA, dataUrl: "data:image/svg+xml;base64,PHN2Zz4=" },
+      { type: "image", imageId: imageA, dataUrl: "data:text/html;base64,PGI+" },
+      { type: "image", imageId: imageA, dataUrl: "data:image/png;base64,not base64!" },
+      { type: "image", imageId: "../../etc", dataUrl: null },
+      { type: "picture", pageId: pageA, picture: "favicon", dataUrl: null },
+      { type: "picture", pageId: pageA, picture: "icon", dataUrl: "blob:https://x/1" },
+      { type: "linkPreview", kind: "fetch", url: previewA.url, preview: null },
+      {
+        type: "linkPreview",
+        kind: "read",
+        url: previewA.url,
+        preview: { ...previewA, pageId: "" },
+      },
+      { type: "linkPreview", kind: "read", url: "", preview: null },
+      { type: "insertImage", image: { id: imageA, width: 0, height: 600 } },
+      { type: "insertImage", image: { id: "image", width: 1, height: 1 } },
+      { type: "replaceImage", blockId: "img 1", image: { id: imageA, width: 1, height: 1 } },
+      { type: "updateImage", blockId: "img-1", patch: {} },
+      { type: "updateImage", blockId: "img-1", patch: { widthPercent: 7 } },
+      { type: "updateImage", blockId: "img-1", patch: { align: "justify" } },
+      { type: "updateImage", blockId: "img-1", patch: { caption: "x".repeat(2001) } },
+      { type: "deleteBlock", blockId: "[data-block-id]" },
+      { type: "scrollToBlock" },
+    ]) {
+      expect(readNativeToEditor(JSON.stringify(bad))).toBeUndefined();
+    }
+  });
+
+  it("reads every media message from the page, by ids and links only", () => {
+    const messages: ReadonlyArray<EditorToNativeMessage> = [
+      { type: "imageRequested", imageId: imageA },
+      { type: "linkPreviewRequested", url: previewA.url },
+      { type: "linkPreviewResolveRequested", url: previewA.url },
+      { type: "pictureRequested", pageId: pageA, picture: "image" },
+      { type: "imageTapped", image: imageInfoA },
+      {
+        type: "imageTapped",
+        image: { ...imageInfoA, width: null, height: null, widthPercent: 60 },
+      },
+      { type: "blockCommentRequested", blockId: "img-1", quote: "Bay 4 van" },
+    ];
+    for (const message of messages) {
+      expect(readEditorToNative(encodeMessage(message))).toEqual(message);
+    }
+    for (const bad of [
+      { type: "imageRequested", imageId: "img" },
+      { type: "linkPreviewRequested", url: "x".repeat(2001) },
+      { type: "pictureRequested", pageId: pageA, picture: "favicon" },
+      { type: "imageTapped", image: { ...imageInfoA, blockId: "a b" } },
+      { type: "imageTapped", image: { ...imageInfoA, widthPercent: 140 } },
+      { type: "imageTapped", image: { ...imageInfoA, openCommentCount: -1 } },
+      { type: "imageTapped", image: { ...imageInfoA, align: "middle" } },
+      { type: "blockCommentRequested", blockId: "img-1" },
+      { type: "blockCommentRequested", blockId: "img-1", quote: "x".repeat(1001) },
+    ]) {
+      expect(readEditorToNative(JSON.stringify(bad))).toBeUndefined();
+    }
+  });
+
+  it("reads comments without blocks from an older screen as none", () => {
+    expect(readNativeToEditor(commentsJsonOf([commentA], null))).toEqual({
+      type: "comments",
+      openIds: [commentA],
+      activeId: null,
+      blocks: [],
+    });
+    for (const blocks of [
+      [{ blockId: "img-1", commentIds: [] }],
+      [{ blockId: "img 1", commentIds: [commentA] }],
+      [{ blockId: "img-1", commentIds: ["c-1"] }],
+      {},
+    ]) {
+      expect(
+        readNativeToEditor(
+          JSON.stringify({ type: "comments", openIds: [], activeId: null, blocks }),
+        ),
+      ).toBeUndefined();
+    }
+  });
+
+  it("keeps the latest block scroll and block draft waiting past a snapshot", () => {
+    const posted: Array<string> = [];
+    const outbox = createEditorOutbox((text) => posted.push(text));
+    outbox.send({ type: "draftBlockComment", blockId: "img-1" });
+    outbox.send({ type: "image", imageId: imageA, dataUrl: null });
+    outbox.send({ type: "scrollToBlock", blockId: "img-1" });
+    outbox.send({ type: "snapshot", update: "AAA=", config: editConfig });
+    expect(outbox.pending()).toEqual([
+      { type: "snapshot", update: "AAA=", config: editConfig },
+      { type: "draftBlockComment", blockId: "img-1" },
+      { type: "scrollToBlock", blockId: "img-1" },
+    ]);
+  });
+});
+
 describe("the screen's outbox", () => {
   it("keeps only the latest comments waiting, past a snapshot, which they outlive", () => {
     const posted: Array<string> = [];
     const outbox = createEditorOutbox((text) => posted.push(text));
-    outbox.send({ type: "comments", openIds: [commentA], activeId: null });
-    outbox.send({ type: "comments", openIds: [commentA, commentB], activeId: commentB });
+    outbox.send({ type: "comments", openIds: [commentA], activeId: null, blocks: [] });
+    outbox.send({
+      type: "comments",
+      openIds: [commentA, commentB],
+      activeId: commentB,
+      blocks: [],
+    });
     outbox.send({ type: "snapshot", update: "AAA=", config: editConfig });
     expect(outbox.pending()).toEqual([
       { type: "snapshot", update: "AAA=", config: editConfig },
-      { type: "comments", openIds: [commentA, commentB], activeId: commentB },
+      { type: "comments", openIds: [commentA, commentB], activeId: commentB, blocks: [] },
     ]);
     outbox.ready();
     expect(posted.map((text) => readNativeToEditor(text)?.type)).toEqual(["snapshot", "comments"]);
@@ -417,16 +594,21 @@ describe("the screen's outbox", () => {
     outbox.send({ type: "scrollToComment", commentId: commentA });
     outbox.send({ type: "scrollToComment", commentId: commentB });
     outbox.send({ type: "snapshot", update: "AAA=", config: editConfig });
-    outbox.send({ type: "comments", openIds: [commentA, commentB], activeId: commentB });
+    outbox.send({
+      type: "comments",
+      openIds: [commentA, commentB],
+      activeId: commentB,
+      blocks: [],
+    });
     expect(outbox.pending()).toEqual([
       { type: "snapshot", update: "AAA=", config: editConfig },
-      { type: "comments", openIds: [commentA, commentB], activeId: commentB },
+      { type: "comments", openIds: [commentA, commentB], activeId: commentB, blocks: [] },
       { type: "scrollToComment", commentId: commentB },
     ]);
     outbox.ready();
     expect(posted.map((text) => readNativeToEditor(text))).toEqual([
       { type: "snapshot", update: "AAA=", config: editConfig },
-      { type: "comments", openIds: [commentA, commentB], activeId: commentB },
+      { type: "comments", openIds: [commentA, commentB], activeId: commentB, blocks: [] },
       { type: "scrollToComment", commentId: commentB },
     ]);
 
@@ -494,6 +676,10 @@ describe("the page Metro serves", () => {
   it("is one self-contained HTML document that loads nothing from the network", () => {
     expect(editorHtml.startsWith("<!DOCTYPE html>")).toBe(true);
     expect(editorHtml).toContain("default-src 'none'");
+    // Images, previews' pictures included, draw from data: addresses only: never the network.
+    const policy = /http-equiv="Content-Security-Policy" content="([^"]*)"/.exec(editorHtml)?.[1];
+    expect(policy).toContain("img-src data:");
+    expect(policy).not.toMatch(/https?:|blob:|\*|connect-src|'self'/);
     expect(editorHtml).not.toMatch(/<(link|iframe)\b/i);
     expect(editorHtml).not.toMatch(/<script[^>]+src=/i);
     expect(editorHtml).not.toMatch(/url\(\s*["']?https?:/i);
@@ -593,6 +779,43 @@ const anchorIn = (room: Y.Doc, base64: string) => {
 };
 /** Lets the page post the edits of this task. */
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/** A doc with a line, an image block and a link preview block, as the room would send it. */
+const mediaDoc = (image: Record<string, unknown> = {}, url = "https://fernhill.example/depot") => {
+  const room = new Y.Doc();
+  const line = new Y.XmlElement("paragraph");
+  line.insert(0, [new Y.XmlText("Fernhill depot")]);
+  const figure = new Y.XmlElement("docImage");
+  const attrs: Record<string, string | number> = {
+    blockId: "img-1",
+    imageId: imageA,
+    width: 800,
+    height: 600,
+    align: "center",
+    caption: "Bay 4 van",
+    alt: "",
+    ...image,
+  };
+  for (const [key, value] of Object.entries(attrs)) {
+    // Sizes are numbers in the doc, as the editor writes them; Yjs's typing says text only.
+    // oxlint-disable-next-line typescript/unbound-method -- applied with `figure` as `this`.
+    Reflect.apply(figure.setAttribute, figure, [key, value]);
+  }
+  const card = new Y.XmlElement("docLinkPreview");
+  card.setAttribute("blockId", "lp-1");
+  card.setAttribute("url", url);
+  room.getXmlFragment("default").push([line, figure, card]);
+  return room;
+};
+const imageElement = () => root().querySelector<HTMLImageElement>(".zeke-doc-image__img");
+/** The room's copy's image blocks, with their attributes, after the page's edits. */
+const imagesIn = (room: Y.Doc) =>
+  room
+    .getXmlFragment("default")
+    .toArray()
+    .flatMap((node) =>
+      node instanceof Y.XmlElement && node.nodeName === "docImage" ? [node.getAttributes()] : [],
+    );
 
 /**
  * The page Metro serves, run in jsdom as the WebView runs it: its one
@@ -1243,5 +1466,174 @@ describe("the editor's page", () => {
     tap(commented(commentA));
     expect(selections()).toEqual([]);
     send(commentsOf([]));
+  });
+
+  const asked = (type: EditorToNativeMessage["type"]) =>
+    posted.filter((message) => message.type === type);
+  it("asks the screen for each image it draws, and draws the data: address it answers", async () => {
+    send(snapshotOf(mediaDoc(), viewConfig));
+    await settle();
+    expect(asked("imageRequested")).toEqual([{ type: "imageRequested", imageId: imageA }]);
+    expect(imageElement()).toBeNull();
+    send(encodeMessage({ type: "image", imageId: imageA, dataUrl: pngDataUrl }));
+    await settle();
+    expect(imageElement()?.getAttribute("src")).toBe(pngDataUrl);
+    // Asked once: a new copy of the doc draws it from what the page has.
+    send(snapshotOf(mediaDoc(), viewConfig));
+    await settle();
+    expect(asked("imageRequested")).toHaveLength(1);
+    expect(imageElement()?.getAttribute("src")).toBe(pngDataUrl);
+  });
+
+  it("draws an image the screen could not read as not loaded, from no address at all", async () => {
+    send(snapshotOf(mediaDoc({ imageId: imageB }), viewConfig));
+    await settle();
+    send(encodeMessage({ type: "image", imageId: imageB, dataUrl: null }));
+    await settle();
+    expect(imageElement()?.getAttribute("src")).toBe("data:image/gif;base64,");
+  });
+
+  it("opens the screen's sheet on a tap with the image's details, and draws no toolbar", async () => {
+    send(snapshotOf(mediaDoc(), commentConfig));
+    await settle();
+    expect(root().querySelector(".zeke-doc-image__toolbar")).toBeNull();
+    posted.length = 0;
+    root()
+      .querySelector(".zeke-doc-image__media")
+      ?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(asked("imageTapped")).toEqual([
+      {
+        type: "imageTapped",
+        image: { ...imageInfoA, width: 800, height: 600, widthPercent: null, openCommentCount: 0 },
+      },
+    ]);
+  });
+
+  it("adds, replaces, changes and deletes images for an editor, keeping the block's id", async () => {
+    const room = mediaDoc({ caption: "Bay 4 van", alt: "A van" });
+    send(snapshotOf(room));
+    await settle();
+    posted.length = 0;
+    send(encodeMessage({ type: "insertImage", image: { id: imageB, width: 640, height: 480 } }));
+    send(
+      encodeMessage({
+        type: "replaceImage",
+        blockId: "img-1",
+        image: { id: imageB, width: 320, height: 240 },
+      }),
+    );
+    send(
+      encodeMessage({
+        type: "updateImage",
+        blockId: "img-1",
+        patch: { caption: "  Bay 5 ", widthPercent: 60, align: "left" },
+      }),
+    );
+    await settle();
+    for (const update of updates()) Y.applyUpdate(room, update);
+    const images = imagesIn(room);
+    expect(images).toHaveLength(2);
+    expect(images.find((attrs) => attrs["blockId"] === "img-1")).toMatchObject({
+      imageId: imageB,
+      width: 320,
+      height: 240,
+      caption: "Bay 5",
+      alt: "A van",
+      widthPercent: 60,
+      align: "left",
+    });
+    expect(images.find((attrs) => attrs["blockId"] !== "img-1")).toMatchObject({
+      imageId: imageB,
+      width: 640,
+      height: 480,
+    });
+    posted.length = 0;
+    send(encodeMessage({ type: "deleteBlock", blockId: "img-1" }));
+    await settle();
+    for (const update of updates()) Y.applyUpdate(room, update);
+    expect(imagesIn(room).map((attrs) => attrs["blockId"])).not.toContain("img-1");
+  });
+
+  it("changes no image for a commenter or a viewer", async () => {
+    for (const config of [commentConfig, viewConfig]) {
+      send(snapshotOf(mediaDoc(), config));
+      await settle();
+      posted.length = 0;
+      send(encodeMessage({ type: "insertImage", image: { id: imageB, width: 1, height: 1 } }));
+      send(encodeMessage({ type: "updateImage", blockId: "img-1", patch: { caption: "No" } }));
+      send(encodeMessage({ type: "deleteBlock", blockId: "img-1" }));
+      await settle();
+      expect(updates()).toEqual([]);
+      expect(root().querySelectorAll(".zeke-doc-image")).toHaveLength(1);
+    }
+  });
+
+  it("draws an image's open comments and rings the one being commented on, never for a viewer", async () => {
+    const blocks = [{ blockId: "img-1", commentIds: [commentA] }];
+    send(snapshotOf(mediaDoc(), commentConfig));
+    send(commentsOf([commentA], null, blocks));
+    await settle();
+    expect(root().querySelector(".zeke-doc-image__badge")?.textContent).toBe("1");
+    send(encodeMessage({ type: "draftBlockComment", blockId: "img-1" }));
+    await settle();
+    expect(root().querySelector(".zeke-doc-image")?.getAttribute("data-comment")).toBe("active");
+    posted.length = 0;
+    root()
+      .querySelector(".zeke-doc-image__badge")
+      ?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(selections()).toEqual([{ type: "commentSelected", commentId: commentA }]);
+
+    send(snapshotOf(mediaDoc(), viewConfig));
+    send(commentsOf([commentA], null, blocks));
+    await settle();
+    expect(root().querySelector(".zeke-doc-image__badge")).toBeNull();
+    expect(root().querySelector(".zeke-doc-image")?.hasAttribute("data-comment")).toBe(false);
+    send(encodeMessage({ type: "draftBlockComment", blockId: null }));
+    send(commentsOf([]));
+  });
+
+  it("scrolls to an image, and to the image a comment stands on", async () => {
+    const scrolledTo: Array<string | null> = [];
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: Element) {
+        scrolledTo.push(this.getAttribute("data-block-id"));
+      },
+    });
+    try {
+      send(snapshotOf(mediaDoc(), commentConfig));
+      send(commentsOf([commentA], null, [{ blockId: "img-1", commentIds: [commentA] }]));
+      await settle();
+      send(encodeMessage({ type: "scrollToBlock", blockId: "img-1" }));
+      send(encodeMessage({ type: "scrollToComment", commentId: commentA }));
+      expect(scrolledTo).toEqual(["img-1", "img-1"]);
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+      send(commentsOf([]));
+    }
+  });
+
+  it("asks the screen for a link's preview and its picture, and draws what it answers", async () => {
+    send(snapshotOf(mediaDoc({}, previewA.url), viewConfig));
+    await settle();
+    expect(asked("linkPreviewRequested")).toEqual([
+      { type: "linkPreviewRequested", url: previewA.url },
+    ]);
+    // A viewer's page never asks the server to read a page.
+    expect(asked("linkPreviewResolveRequested")).toEqual([]);
+    send(
+      encodeMessage({ type: "linkPreview", kind: "read", url: previewA.url, preview: previewA }),
+    );
+    await settle();
+    await settle();
+    expect(root().querySelector(".zeke-doc-link-preview__title")?.textContent).toBe(previewA.title);
+    expect(asked("pictureRequested")).toEqual([
+      { type: "pictureRequested", pageId: pageA, picture: "image" },
+    ]);
+    send(encodeMessage({ type: "picture", pageId: pageA, picture: "image", dataUrl: pngDataUrl }));
+    await settle();
+    expect(root().querySelector(".zeke-doc-link-preview__image")?.getAttribute("src")).toBe(
+      pngDataUrl,
+    );
   });
 });

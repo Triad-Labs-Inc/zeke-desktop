@@ -52,8 +52,11 @@ export const blockChoiceLabels: Readonly<Record<BlockChoice, string>> = {
   divider: "Divider",
 };
 
-/** The blocks with a button of their own on the bar; the rest are in its block menu. */
-export type BarBlock = Extract<BlockKind, "bulletList" | "taskList" | "blockquote" | "codeBlock">;
+/**
+ * The blocks with a button of their own on the bar; the rest (Quote and
+ * Code block among them) are in the tray's block menu (Paper I3, Option A).
+ */
+export type BarBlock = Extract<BlockKind, "bulletList" | "taskList">;
 
 export type KeyboardBarButton =
   /** Opens the tray over the bar: the other inline controls and every block kind. */
@@ -63,12 +66,15 @@ export type KeyboardBarButton =
   | { readonly id: "link"; readonly label: string }
   | { readonly id: "divider" }
   /** Turns the block into this kind, or back into text when it already is. */
-  | { readonly id: BarBlock; readonly label: string };
+  | { readonly id: BarBlock; readonly label: string }
+  /** Opens the phone's picker for an image to add near the caret (Paper I3). */
+  | { readonly id: "image"; readonly label: string };
 
 /**
- * The bar's buttons, in order (Paper M3): the tray, bold and italic, a
- * hairline, then the blocks a phone reaches for most. Comment stands
- * apart, at the bar's end. They fit a 390-point iPhone without scrolling.
+ * The bar's buttons, in order (Paper I3, Option A): the tray, bold and
+ * italic, a hairline, the two lists a phone reaches for most, and Image.
+ * Comment stands apart, at the bar's end. They fit one row of a 375-point
+ * iPhone, so the bar never scrolls; Quote and Code block are in the tray.
  */
 export const keyboardBarButtons: ReadonlyArray<KeyboardBarButton> = [
   { id: "blocks", label: "More formatting" },
@@ -77,8 +83,7 @@ export const keyboardBarButtons: ReadonlyArray<KeyboardBarButton> = [
   { id: "divider" },
   { id: "bulletList", label: "Bulleted list" },
   { id: "taskList", label: "To-do list" },
-  { id: "blockquote", label: "Quote" },
-  { id: "codeBlock", label: "Code block" },
+  { id: "image", label: "Image" },
 ];
 
 /** The rest of the desktop's inline controls, in the tray above the block kinds (Paper M4). */
@@ -96,6 +101,7 @@ export const isButtonActive = (
 ): boolean => {
   switch (button.id) {
     case "divider":
+    case "image":
       return false;
     case "blocks":
       return blocksOpen;
@@ -123,6 +129,7 @@ export type ButtonAction =
   | { readonly kind: "command"; readonly command: FormatCommand }
   | { readonly kind: "toggleBlocks" }
   | { readonly kind: "editLink" }
+  | { readonly kind: "pickImage" }
   | { readonly kind: "none" };
 
 /** Choosing a block: the kind it already is turns it back into text, as a toggle. */
@@ -140,6 +147,8 @@ export const buttonAction = (button: KeyboardBarButton, state: ToolbarState): Bu
       return { kind: "toggleBlocks" };
     case "link":
       return { kind: "editLink" };
+    case "image":
+      return { kind: "pickImage" };
     case "bold":
     case "italic":
     case "strike":

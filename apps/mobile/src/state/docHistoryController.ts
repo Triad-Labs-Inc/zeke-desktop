@@ -5,6 +5,7 @@ import {
 } from "../lib/docEditorBridge.ts";
 import { docHistoryCopy, versionProblemOf } from "../lib/docHistoryModel.ts";
 import type { Doc, DocVersionSummary } from "../lib/wire.ts";
+import { createDocMediaLink, type DocMediaLinkServices } from "./docMediaLink.ts";
 import type { DocServices } from "./docServices.ts";
 
 /**
@@ -281,9 +282,20 @@ export const createVersionPageLink = (options: {
   readonly openLink: (href: string) => void;
   /** The page could not draw the version. */
   readonly onError: () => void;
+  /** The doc's images and link previews, drawn read only: a version never resolves a link. */
+  readonly media?: { readonly docId: string; readonly services: DocMediaLinkServices };
 }) => {
   const outbox = createEditorOutbox(options.post);
   let shown: { readonly update: string; readonly config: EditorConfig } | null = null;
+  const mediaLink =
+    options.media === undefined
+      ? null
+      : createDocMediaLink({
+          docId: options.media.docId,
+          media: options.media.services,
+          send: (message) => outbox.send(message),
+          canResolve: () => false,
+        });
   return {
     /** Gives the page the version's whole state, and how to show it. */
     show: (update: string, config: EditorConfig) => {
@@ -298,6 +310,7 @@ export const createVersionPageLink = (options: {
     },
     receive: (text: string) => {
       const message = readEditorToNative(text);
+      if (message !== undefined && mediaLink?.receive(message) === true) return;
       switch (message?.type) {
         case "ready":
           outbox.ready();
@@ -313,6 +326,10 @@ export const createVersionPageLink = (options: {
           return;
       }
     },
+    /** The preview shows: the page's questions about images and previews are answered. */
+    start: () => mediaLink?.start(),
+    /** The preview closed: answers still out go nowhere. */
+    stop: () => mediaLink?.stop(),
     /** iOS ended the page's process: the new page gets the version again on its `ready`. */
     pageEnded: () => {
       outbox.reset();

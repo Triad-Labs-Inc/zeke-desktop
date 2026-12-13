@@ -21,6 +21,7 @@ import type { DocSyncListener } from "../src/state/docSyncController.ts";
 import type { WorkspaceBinding } from "../src/state/workspaceController.ts";
 import { commentOf, firstCommentId, listOf, replyOf } from "./docCommentSamples.ts";
 import { fakeDocSockets, helloFrame } from "./docFakes.ts";
+import { fakeDocImageFiles, fakeDocMediaApi, imageId, pngBytes } from "./docMediaFakes.ts";
 import { acmeWorkspace, fakeAppActivity, fakeClock, nodeSqliteDriver, settle } from "./fakes.ts";
 
 const docId = "2f6c1d5e-8a3b-4c7d-9e0f-1a2b3c4d5e6f";
@@ -119,9 +120,13 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
     ok: true,
     value: { _tag: "DocVersionList", versions: [] },
   });
+  const media = fakeDocMediaApi();
+  const imageFiles = fakeDocImageFiles();
   const docs = createDocServices({
     serverOrigin: "https://work.zeke.so",
+    docImageFiles: imageFiles.files,
     api: {
+      ...media.api,
       checkDocLive: () =>
         Promise.resolve({
           ok: true,
@@ -193,6 +198,8 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
     clock,
     sockets,
     docs,
+    media,
+    imageFiles,
     sessionEnded,
     refuseRename: (result: ApiResult<Doc> | Promise<ApiResult<Doc>>) => {
       renamed = result;
@@ -596,6 +603,61 @@ describe("doc services", () => {
       ["reply", "session-secret", acmeWorkspace.id, docId, firstCommentId, reply],
       ["resolve", "session-secret", acmeWorkspace.id, docId, firstCommentId, true],
     ]);
+  });
+
+  it("comments on a whole image by its block, never with an anchor", async () => {
+    const context = await setup();
+    context.docs.bind(binding);
+    const created = await context.docs.createDocComment(docId, {
+      body: "Is this the right van?",
+      quote: "Bay 4",
+      anchor: { start: "AQID", end: "BAUG" },
+      targetBlockId: "img-1",
+      mentionedUserIds: [],
+    });
+    expect(created.ok).toBe(true);
+    expect(context.commentCalls.at(-1)).toEqual([
+      "create",
+      "session-secret",
+      acmeWorkspace.id,
+      docId,
+      {
+        body: "Is this the right van?",
+        quote: "Bay 4",
+        anchor: null,
+        targetBlockId: "img-1",
+        mentionedUserIds: [],
+      },
+    ]);
+  });
+
+  it("reads images with the bound token, and forgets them and their files on a move or sign-out", async () => {
+    const context = await setup();
+    expect(await context.docs.media.imageDataUrl(docId, imageId)).toBeNull();
+    expect(context.media.calls).toEqual([]);
+    context.docs.bind(binding);
+    const dataUrl = await context.docs.media.imageDataUrl(docId, imageId);
+    expect(dataUrl?.startsWith("data:image/png;base64,")).toBe(true);
+    expect(await context.docs.media.imageFile(docId, imageId)).toBe(
+      `file:///cache/zeke-doc-images/${docId}-${imageId}.png`,
+    );
+    expect(context.media.calls[0]?.slice(0, 5)).toEqual([
+      "image",
+      "session-secret",
+      acmeWorkspace.id,
+      docId,
+      imageId,
+    ]);
+    context.docs.bind({ ...binding, workspaceId: "globex" });
+    expect(context.imageFiles.wipes()).toBe(1);
+    expect(context.docs.media.cachedImage(docId, imageId)).toBeNull();
+    context.docs.bind(null);
+    expect(context.imageFiles.wipes()).toBe(2);
+    // A new upload's bytes are kept for the page at once, without reading them back.
+    context.docs.bind(binding);
+    const uploaded = await context.docs.media.uploadImage(docId, pngBytes());
+    expect(uploaded).toEqual({ ok: true, value: { id: imageId, width: 64, height: 48 } });
+    expect(context.docs.media.cachedImage(docId, imageId)).toBe(dataUrl);
   });
 
   it("asks for versions with the bound token, and says why one is gone", async () => {

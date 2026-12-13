@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
-import type { CommentSelection } from "../lib/docEditorBridge.ts";
 import {
+  type CommentDraft,
   type CommentPerson,
   type CommentText,
   commentBodyProblem,
@@ -13,6 +13,7 @@ import { commentsOfflineCopy, type DocCommentsController } from "../state/docCom
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "../ui/AppText.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
+import { ImageChip } from "./ImageChip.tsx";
 import { useMounted } from "../ui/useMounted.ts";
 import { DocCommentField } from "./DocCommentField.tsx";
 
@@ -22,6 +23,8 @@ import { DocCommentField } from "./DocCommentField.tsx";
  * `@` for people) and Comment under it. The text stays highlighted in the
  * doc until the comment is sent or cancelled; either ends the draft
  * (`onDone`). Offline (M20), Comment stays off and the sheet says why.
+ * A comment on a whole image shows a quiet Image chip and its caption in
+ * the box, and the image stays ringed in the doc.
  */
 export function NewCommentSheet({
   draft,
@@ -30,8 +33,8 @@ export function NewCommentSheet({
   offline,
   onDone,
 }: {
-  /** The text the comment is about, or `null` while none is being written. */
-  readonly draft: CommentSelection | null;
+  /** The text or image the comment is about, or `null` while none is being written. */
+  readonly draft: CommentDraft | null;
   readonly comments: DocCommentsController;
   readonly people: ReadonlyArray<CommentPerson>;
   readonly offline: boolean;
@@ -48,7 +51,7 @@ export function NewCommentSheet({
       {draft === null ? null : (
         // A new box for each draft: it starts empty.
         <NewCommentBody
-          key={`${String(draft.from)}:${String(draft.to)}:${draft.text}`}
+          key={draft.key}
           draft={draft}
           comments={comments}
           people={people}
@@ -67,7 +70,7 @@ function NewCommentBody({
   offline,
   onDone,
 }: {
-  readonly draft: CommentSelection;
+  readonly draft: CommentDraft;
   readonly comments: DocCommentsController;
   readonly people: ReadonlyArray<CommentPerson>;
   readonly offline: boolean;
@@ -91,8 +94,9 @@ function NewCommentBody({
     void comments
       .createComment({
         body: value.text,
-        quote: draft.text,
+        quote: draft.quote,
         anchor: draft.anchor,
+        targetBlockId: draft.targetBlockId,
         mentionedUserIds: mentionedIdsIn(value.text, value.picks),
       })
       .then((failure) => {
@@ -116,10 +120,16 @@ function NewCommentBody({
 
   return (
     <View style={{ gap: spacing.md }}>
-      {draft.text.trim() === "" ? null : (
+      {draft.quote.trim() === "" && draft.targetBlockId === null ? null : (
         <View
           accessible
-          accessibilityLabel={`Commenting on: ${draft.text}`}
+          accessibilityLabel={
+            draft.targetBlockId === null
+              ? `Commenting on: ${draft.quote}`
+              : draft.quote.trim() === ""
+                ? "Commenting on an image"
+                : `Commenting on an image: ${draft.quote}`
+          }
           style={[
             styles.quote,
             {
@@ -129,9 +139,17 @@ function NewCommentBody({
             },
           ]}
         >
-          <AppText variant="footnote" color="secondary" numberOfLines={4} style={styles.quoteText}>
-            {draft.text}
-          </AppText>
+          {draft.targetBlockId === null ? null : <ImageChip />}
+          {draft.quote.trim() === "" ? null : (
+            <AppText
+              variant="footnote"
+              color="secondary"
+              numberOfLines={4}
+              style={styles.quoteText}
+            >
+              {draft.quote}
+            </AppText>
+          )}
         </View>
       )}
       <DocCommentField
@@ -193,7 +211,7 @@ function NewCommentBody({
 
 const styles = StyleSheet.create({
   // Paper M5: a 1pt box, 10 by 12 in, 14/20 text.
-  quote: { borderWidth: 1, paddingVertical: 10, paddingHorizontal: 12 },
+  quote: { borderWidth: 1, paddingVertical: 10, paddingHorizontal: 12, gap: 6 },
   quoteText: { fontSize: 14, lineHeight: 20 },
   // Paper M5: the comment in 17/24.
   body: { fontSize: 17, lineHeight: 24, minHeight: 48 },

@@ -1,4 +1,16 @@
-import { type DocAccessRole, docAccessRoles } from "@zeke/shared/docRules";
+import {
+  docImageContentTypes,
+  docImageMaxBytes,
+  docImageMaxSide,
+} from "@zeke/shared/docImageRules";
+import { type DocAccessRole, docAccessRoles, isValidDocBlockId } from "@zeke/shared/docRules";
+import {
+  linkPreviewDescriptionMaxUnits,
+  linkPreviewImageMaxSide,
+  linkPreviewSiteNameMaxUnits,
+  linkPreviewTitleMaxUnits,
+} from "@zeke/shared/linkPreviewRules";
+import { linkUrlMaxLength } from "@zeke/shared/messageLinks";
 import {
   type DocCommentInboxReason,
   docCommentInboxReasons,
@@ -3840,6 +3852,12 @@ export interface DocComment {
   readonly quote: string;
   readonly body: string;
   readonly mentionedUserIds: ReadonlyArray<string>;
+  /**
+   * The block the comment stands on as a whole (an image), or `null` for a
+   * comment on text or on the doc. A server from before block comments
+   * leaves it out, which reads as `null`.
+   */
+  readonly targetBlockId: string | null;
   readonly resolvedAt: string | null;
   readonly resolvedByUserId: string | null;
   readonly resolvedByName: string | null;
@@ -4142,6 +4160,13 @@ export const readDocComment = (body: unknown): DocComment | undefined => {
   if (!isDateTimeOrNull(resolvedAt) || !isStringOrNull(resolvedByUserId)) {
     return undefined;
   }
+  const targetBlockId = body["targetBlockId"] ?? null;
+  if (
+    targetBlockId !== null &&
+    !(typeof targetBlockId === "string" && isValidDocBlockId(targetBlockId))
+  ) {
+    return undefined;
+  }
   return isStringOrNull(resolvedByName)
     ? {
         _tag: "DocComment",
@@ -4153,6 +4178,7 @@ export const readDocComment = (body: unknown): DocComment | undefined => {
         quote,
         body: commentBody,
         mentionedUserIds,
+        targetBlockId,
         resolvedAt,
         resolvedByUserId,
         resolvedByName,
@@ -4272,5 +4298,157 @@ export const readSlackPeoplePage = (body: unknown): SlackPeoplePage | undefined 
   const matchedUserIds = readEach(body["matchedUserIds"], readString);
   return people !== undefined && isStringOrNull(nextCursor) && matchedUserIds !== undefined
     ? { _tag: "SlackPeoplePage", people, nextCursor }
+    : undefined;
+};
+
+// --- Doc images and link previews (`DocMedia.ts`) ---------------------------
+
+export type DocImageContentType = (typeof docImageContentTypes)[number];
+
+/** One image of a doc, as the server stored it: its kind and sides read from its bytes. */
+export interface DocImage {
+  readonly _tag: "DocImage";
+  readonly id: string;
+  readonly docId: string;
+  readonly contentType: DocImageContentType;
+  readonly size: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** `POST` `docImagesPath`: the image stored, and the doc's stored format now. */
+export interface DocImageUploaded {
+  readonly _tag: "DocImageUploaded";
+  readonly image: DocImage;
+  readonly formatVersion: number;
+}
+
+/**
+ * A page a doc's preview block names (`DocLinkPreview`): `loading` while
+ * the server still reads it, `ready` with something to show, `none` when
+ * nothing could be read.
+ */
+export interface DocLinkPreview {
+  readonly pageId: string;
+  readonly url: string;
+  readonly state: "loading" | "ready" | "none";
+  readonly siteName?: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly hasImage: boolean;
+  readonly hasIcon: boolean;
+  readonly imageWidth?: number;
+  readonly imageHeight?: number;
+}
+
+/** `GET` `docLinkPreviewsPath`: every page the doc lists; empty while previews are off. */
+export interface DocLinkPreviewList {
+  readonly _tag: "DocLinkPreviewList";
+  readonly previews: ReadonlyArray<DocLinkPreview>;
+}
+
+/** `POST` `docLinkPreviewsResolvePath`: the page, now listed on the doc. */
+export interface DocLinkPreviewResolved {
+  readonly _tag: "DocLinkPreviewResolved";
+  readonly preview: DocLinkPreview;
+  readonly formatVersion: number;
+}
+
+const isDocImageContentType = isOneOf(docImageContentTypes);
+
+const isImageSideValue = (value: unknown): value is number =>
+  isIntAtLeast(value, 1) && value <= docImageMaxSide;
+
+const isPreviewImageSide = (value: unknown): value is number =>
+  isIntAtLeast(value, 1) && value <= linkPreviewImageMaxSide;
+
+const isTextUpTo =
+  (max: number) =>
+  (value: unknown): value is string =>
+    typeof value === "string" && value.length <= max;
+
+const isPreviewState = isOneOf(["loading", "ready", "none"] as const);
+
+const readDocImage = (value: unknown): DocImage | undefined => {
+  if (!isRecord(value) || value["_tag"] !== "DocImage") {
+    return undefined;
+  }
+  const { id, docId, contentType, size, width, height } = value;
+  return isUuid(id) &&
+    typeof docId === "string" &&
+    isDocImageContentType(contentType) &&
+    isIntAtLeast(size, 1) &&
+    size <= docImageMaxBytes &&
+    isImageSideValue(width) &&
+    isImageSideValue(height)
+    ? { _tag: "DocImage", id, docId, contentType, size, width, height }
+    : undefined;
+};
+
+export const readDocImageUploaded = (body: unknown): DocImageUploaded | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocImageUploaded") {
+    return undefined;
+  }
+  const image = readDocImage(body["image"]);
+  const { formatVersion } = body;
+  return image !== undefined && isIntAtLeast(formatVersion, 1)
+    ? { _tag: "DocImageUploaded", image, formatVersion }
+    : undefined;
+};
+
+export const readDocLinkPreview = (value: unknown): DocLinkPreview | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { pageId, url, state, siteName, title, description, hasImage, hasIcon } = value;
+  const { imageWidth, imageHeight } = value;
+  if (!isUuid(pageId) || !isTextUpTo(linkUrlMaxLength)(url) || !isPreviewState(state)) {
+    return undefined;
+  }
+  if (
+    !isAbsentOr(siteName, isTextUpTo(linkPreviewSiteNameMaxUnits)) ||
+    !isAbsentOr(title, isTextUpTo(linkPreviewTitleMaxUnits)) ||
+    !isAbsentOr(description, isTextUpTo(linkPreviewDescriptionMaxUnits))
+  ) {
+    return undefined;
+  }
+  if (
+    !isBoolean(hasImage) ||
+    !isBoolean(hasIcon) ||
+    !isAbsentOr(imageWidth, isPreviewImageSide) ||
+    !isAbsentOr(imageHeight, isPreviewImageSide)
+  ) {
+    return undefined;
+  }
+  return {
+    pageId,
+    url,
+    state,
+    ...(siteName === undefined ? {} : { siteName }),
+    ...(title === undefined ? {} : { title }),
+    ...(description === undefined ? {} : { description }),
+    hasImage,
+    hasIcon,
+    ...(imageWidth === undefined ? {} : { imageWidth }),
+    ...(imageHeight === undefined ? {} : { imageHeight }),
+  };
+};
+
+export const readDocLinkPreviewList = (body: unknown): DocLinkPreviewList | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocLinkPreviewList") {
+    return undefined;
+  }
+  const previews = readEach(body["previews"], readDocLinkPreview);
+  return previews === undefined ? undefined : { _tag: "DocLinkPreviewList", previews };
+};
+
+export const readDocLinkPreviewResolved = (body: unknown): DocLinkPreviewResolved | undefined => {
+  if (!isRecord(body) || body["_tag"] !== "DocLinkPreviewResolved") {
+    return undefined;
+  }
+  const preview = readDocLinkPreview(body["preview"]);
+  const { formatVersion } = body;
+  return preview !== undefined && isIntAtLeast(formatVersion, 1)
+    ? { _tag: "DocLinkPreviewResolved", preview, formatVersion }
     : undefined;
 };

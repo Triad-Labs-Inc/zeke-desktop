@@ -23,6 +23,7 @@ export function Sheet({
   title,
   onClose,
   onShow,
+  onDismiss,
   scrollable = true,
   leading,
   trailing,
@@ -33,6 +34,8 @@ export function Sheet({
   readonly onClose: () => void;
   /** Called each time the sheet has opened. */
   readonly onShow?: () => void;
+  /** Called each time the sheet has finished closing: another sheet may open then. */
+  readonly onDismiss?: () => void;
   readonly scrollable?: boolean;
   /** A word on the left, such as Cancel. */
   readonly leading?: SheetAction;
@@ -57,6 +60,7 @@ export function Sheet({
       presentationStyle="pageSheet"
       onRequestClose={onClose}
       {...(onShow === undefined ? {} : { onShow })}
+      {...(onDismiss === undefined ? {} : { onDismiss })}
     >
       <SafeAreaView style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
         {custom ? (

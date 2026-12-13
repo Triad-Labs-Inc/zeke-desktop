@@ -1,6 +1,6 @@
 import { docCommentBodyMaxLength, normalizeDocCommentBody } from "@zeke/shared/docRules";
 import { relativeTimeLabel } from "./sidebarModel.ts";
-import type { DocComment } from "./wire.ts";
+import type { DocComment, DocCommentAnchor } from "./wire.ts";
 
 /**
  * A doc's comments on the phone, as pure functions, following the
@@ -22,6 +22,42 @@ export const openCommentIdsOf = (comments: ReadonlyArray<DocComment>): ReadonlyS
   const open = comments.filter(isOpenComment);
   return open.length === 0 ? noIds : new Set(open.map((comment) => comment.id));
 };
+
+/** Whether the comment stands on a whole image block rather than on text. */
+export const isImageComment = (comment: Pick<DocComment, "targetBlockId">) =>
+  comment.targetBlockId !== null;
+
+const noBlocks: ReadonlyMap<string, ReadonlyArray<string>> = new Map();
+
+/**
+ * The open comments that stand on whole blocks (images), by block id, in
+ * the order they were made: what an image's count and ring show.
+ */
+export const openBlockCommentsOf = (
+  comments: ReadonlyArray<DocComment>,
+): ReadonlyMap<string, ReadonlyArray<string>> => {
+  const byBlock = new Map<string, Array<string>>();
+  for (const comment of comments) {
+    const blockId = comment.targetBlockId;
+    if (blockId === null || !isOpenComment(comment)) continue;
+    const ids = byBlock.get(blockId);
+    if (ids === undefined) byBlock.set(blockId, [comment.id]);
+    else ids.push(comment.id);
+  }
+  return byBlock.size === 0 ? noBlocks : byBlock;
+};
+
+/**
+ * A comment being written: on text (its `anchor`, `null` when the doc
+ * could not map it), or on a whole image block (`targetBlockId`), never
+ * both. `key` tells drafts apart, so each starts with an empty box.
+ */
+export interface CommentDraft {
+  readonly key: string;
+  readonly quote: string;
+  readonly anchor: DocCommentAnchor | null;
+  readonly targetBlockId: string | null;
+}
 
 export const commentsShown = (
   comments: ReadonlyArray<DocComment>,

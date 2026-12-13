@@ -359,3 +359,27 @@ export const publicLinksFailureSentence = (failure: ApiFailure): string => {
       return settingsFailureSentence(failure);
   }
 };
+
+/**
+ * The sentence of a failed doc image upload: a full storage pool, a role
+ * that no longer edits, or an image the server refused, said plainly.
+ */
+export const docImageUploadFailureSentence = (failure: ApiFailure): string => {
+  if (failure.kind !== "refused") {
+    return failure.kind === "offline" && failure.reason === "network"
+      ? "You're offline. The image can be added once you're back online."
+      : failure.kind === "unauthorized"
+        ? failureSentence(failure)
+        : "The image didn't upload. Try again.";
+  }
+  switch (failure.tag) {
+    case "StoragePoolFull":
+      return storageFullSentence;
+    case "DocActionNotAllowed":
+      return "You can't add images to this doc.";
+    case "InvalidWorkspaceRequest":
+      return "This image can't go in a doc. Try a PNG, JPEG, GIF or WebP image under 25 MB.";
+    default:
+      return docFailureSentence(failure);
+  }
+};
