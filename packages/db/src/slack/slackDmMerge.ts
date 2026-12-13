@@ -50,6 +50,7 @@ import {
   activeDmSyncUserIds,
   dmSyncsInTx,
   revealToSyncersInTx,
+  stoppedDmSyncUserIdsInTx,
 } from "./slackDmLinks.ts";
 import { lockMemberRows, uuidShape } from "../workspaces.ts";
 import { lockSlackOf } from "./slackLock.ts";
@@ -306,19 +307,12 @@ const planMergeInTx = (
       return undefined;
     }
     const fromSyncers = yield* syncersOfLinkInTx(tx, workspaceId, from.id);
-    const stoppedRows = yield* tx
-      .select({ userId: slackDmSyncLinks.userId })
-      .from(slackDmSyncLinks)
-      .where(
-        and(
-          eq(slackDmSyncLinks.workspaceId, workspaceId),
-          eq(slackDmSyncLinks.slackChannelId, from.slackChannelId),
-          eq(slackDmSyncLinks.state, "stopped"),
-          inArray(slackDmSyncLinks.userId, [...input.userIds]),
-        ),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-    const stoppedSet = new Set(stoppedRows.map((row) => row.userId));
+    const stoppedSet = yield* stoppedDmSyncUserIdsInTx(
+      tx,
+      workspaceId,
+      from.slackChannelId,
+      input.userIds,
+    );
     const eligibleSyncUserIds = activeSyncUserIds.filter((userId) => !stoppedSet.has(userId));
     // Whoever linked it goes on syncing it, so the new link is made as one of them.
     const actorUserId =

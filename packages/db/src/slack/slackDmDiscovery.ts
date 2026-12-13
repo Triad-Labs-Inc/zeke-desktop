@@ -37,6 +37,7 @@ import {
   activeDmSyncUserIds,
   dmSyncsInTx,
   revealToSyncersInTx,
+  stoppedDmSyncUserIdsInTx,
 } from "./slackDmLinks.ts";
 import { revokedRowSet } from "./slackDmSync.ts";
 import { lockSlackOf } from "./slackLock.ts";
@@ -1001,19 +1002,12 @@ export const linkDiscoveredSlackDm = (
           // Check per-DM stopped opt-outs BEFORE step 10's `slack_channels` upsert so a
           // stopped actor never mutates `slack_channels` before skipping. (`lockSlackOf`
           // already serializes all `slack_dm_sync_links` writers in this workspace.)
-          const stoppedRows = yield* tx
-            .select({ userId: slackDmSyncLinks.userId })
-            .from(slackDmSyncLinks)
-            .where(
-              and(
-                eq(slackDmSyncLinks.workspaceId, input.workspaceId),
-                eq(slackDmSyncLinks.slackChannelId, input.slackChannelId),
-                eq(slackDmSyncLinks.state, "stopped"),
-                inArray(slackDmSyncLinks.userId, [...plan.userIds]),
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-          const stoppedUserIds = new Set(stoppedRows.map((row) => row.userId));
+          const stoppedUserIds = yield* stoppedDmSyncUserIdsInTx(
+            tx,
+            input.workspaceId,
+            input.slackChannelId,
+            plan.userIds,
+          );
           if (stoppedUserIds.has(input.actorUserId)) {
             return { kind: "skip" as const };
           }

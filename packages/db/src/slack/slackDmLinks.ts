@@ -28,6 +28,35 @@ export interface ActivatedDmLink {
   readonly copyId: string | null;
 }
 
+/**
+ * Returns the subset of `userIds` who explicitly stopped syncing `slackChannelId`
+ * in `workspaceId` (`slack_dm_sync_links.state = 'stopped'`). Callers must already
+ * hold `lockSlackOf(tx, workspaceId)`.
+ */
+export const stoppedDmSyncUserIdsInTx = (
+  tx: Transaction,
+  workspaceId: string,
+  slackChannelId: string,
+  userIds: ReadonlyArray<string>,
+): Effect.Effect<ReadonlySet<string>, DatabaseError> =>
+  userIds.length === 0
+    ? Effect.succeed(new Set<string>())
+    : tx
+        .select({ userId: slackDmSyncLinks.userId })
+        .from(slackDmSyncLinks)
+        .where(
+          and(
+            eq(slackDmSyncLinks.workspaceId, workspaceId),
+            eq(slackDmSyncLinks.slackChannelId, slackChannelId),
+            eq(slackDmSyncLinks.state, "stopped"),
+            inArray(slackDmSyncLinks.userId, [...userIds]),
+          ),
+        )
+        .pipe(
+          Effect.mapError(toDatabaseError),
+          Effect.map((rows) => new Set(rows.map((row) => row.userId))),
+        );
+
 /** The users of {@link dmSyncsInTx}'s rows whose DM sync is on and whose scopes grant DMs. */
 export const activeDmSyncUserIds = (
   syncs: ReadonlyArray<{

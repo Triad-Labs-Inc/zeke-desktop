@@ -388,17 +388,6 @@ export const conversationRowsQuery = (
       and stopped_link.user_id = ${userId}
       and stopped_link.state = 'stopped'
       and not exists (
-        select 1 from ${slackDmSyncLinks} as own_active_link
-        join ${slackLinks} as own_active_sl
-          on own_active_sl.id = own_active_link.link_id
-            and own_active_sl.workspace_id = own_active_link.workspace_id
-            and own_active_sl.channel_id = ${channels.id}
-            and own_active_sl.status = 'active'
-        where own_active_link.workspace_id = ${workspaceId}::uuid
-          and own_active_link.user_id = ${userId}
-          and own_active_link.state = 'active'
-      )
-      and not exists (
         select 1 from ${slackLinks} as other_channel_link
         where other_channel_link.workspace_id = stopped_slack_link.workspace_id
           and other_channel_link.channel_id = stopped_slack_link.channel_id
