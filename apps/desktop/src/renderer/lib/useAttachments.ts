@@ -134,9 +134,6 @@ export const noAttachmentActions: AttachmentActions = {
   takeSendEnded: () => undefined,
 };
 
-/** The attribute of an element that takes dropped files (`useFileDrop` in `file-drop.tsx`). */
-export const fileDropAttribute = "data-file-drop";
-
 export const AttachmentsContext = createContext<AttachmentsState>({
   view: undefined,
   imageUrls: new Map(),

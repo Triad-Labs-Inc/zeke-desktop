@@ -366,7 +366,10 @@ export const createImageUploadController = (
       };
     },
     insert: (pos, sources) => {
-      if (!canUpload() || view === null || sources.length === 0) return;
+      if (!canUpload() || view === null || sources.length === 0) {
+        discardSources(sources);
+        return;
+      }
       const at = imageInsertPosOf(view.state, pos);
       const ids = sources.map((source) => add({ kind: "insert" }, source));
       publish();
@@ -374,7 +377,10 @@ export const createImageUploadController = (
       for (const id of ids) void run(id);
     },
     replace: (blockId, source) => {
-      if (!canUpload()) return;
+      if (!canUpload()) {
+        discardSources([source]);
+        return;
+      }
       // One replacement per block: a new one takes the place of the last.
       for (const record of records.values()) {
         const { target } = record.entry;
@@ -463,6 +469,16 @@ export const setUploadedImage = (
     }),
   );
   return true;
+};
+
+/**
+ * Whether an in-flight drag carries files: browsers leave `files` empty
+ * during `dragover`, so we read `types` and `items` instead.
+ */
+const carriesFiles = (data: DataTransfer | null): boolean => {
+  if (data === null) return false;
+  if (Array.from(data.types ?? []).includes("Files")) return true;
+  return Array.from(data.items ?? []).some((item) => item.kind === "file");
 };
 
 /** The files of a paste or drop, from `files` or, failing that, its file items. */
@@ -609,8 +625,23 @@ const uploadsPlugin = (controller: ImageUploadController) =>
         return true;
       },
       handleDOMEvents: {
+        dragenter: (view, event) => {
+          if (view.dragging !== null || !carriesFiles(event.dataTransfer)) return false;
+          // Stop ProseMirror's default dragenter handler from accepting files when uploads are off.
+          return !controller.canUpload();
+        },
+        dragover: (view, event) => {
+          if (view.dragging !== null || !carriesFiles(event.dataTransfer)) return false;
+          // Stop ProseMirror's default dragover handler from accepting files when uploads are off.
+          if (!controller.canUpload()) return true;
+          event.preventDefault();
+          if (event.dataTransfer !== null) {
+            event.dataTransfer.dropEffect = "copy";
+          }
+          return true;
+        },
         drop: (view, event) => {
-          if (!controller.canUpload()) return false;
+          if (view.dragging !== null || !controller.canUpload()) return false;
           const files = filesOf(event.dataTransfer);
           if (files.length === 0) return false;
           event.preventDefault();

@@ -20,6 +20,7 @@ import {
 } from "./docsFixtures.tsx";
 import { fakeDoc, fakeLinkPreview, uploadImageId } from "./fakeDocs.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
+import { pngOf } from "./emojiImages.ts";
 
 installDialogShims();
 installEditorShims();
@@ -301,6 +302,75 @@ describe("A doc's images", () => {
       ).toContain(uploaded),
     );
   });
+
+  it("accepts dragged images in an editable doc (inside the body and on the canvas) without double-uploading", async () => {
+    const { zeke, user } = setUp("edit");
+    render(<App />);
+    const { page, body } = await openBoard(zeke, user);
+    const file = new File([pngOf(32, 32).slice()], "dropped.png", { type: "image/png" });
+
+    // Dragging files over the window frames an editable doc; dropping clears the frame.
+    expect(page.querySelector("[data-file-drop-frame]")).toBeNull();
+    fireEvent.dragEnter(body, { dataTransfer: { types: ["Files"], files: [] } });
+    expect(page.querySelector("[data-file-drop-frame]")).not.toBeNull();
+
+    // Inside .ProseMirror: dragover stays copy (AttachmentsProvider does not override it to none)
+    // and dropping uploads once rather than twice.
+    const bodyOver = {
+      dataTransfer: { types: ["Files"], files: [] as ReadonlyArray<File>, dropEffect: "none" },
+    };
+    expect(fireEvent.dragOver(body, bodyOver)).toBe(false);
+    expect(bodyOver.dataTransfer.dropEffect).toBe("copy");
+
+    fireEvent.drop(body, {
+      dataTransfer: { types: ["Files"], files: [file], dropEffect: "copy" },
+    });
+    await waitFor(() => expect(callsOf(zeke, "uploadDocImage")).toHaveLength(1));
+    expect(page.querySelector("[data-file-drop-frame]")).toBeNull();
+
+    // Outside .ProseMirror (on the doc page canvas): dragover stays copy and drop uploads too.
+    const canvas = page.querySelector<HTMLElement>("article")?.parentElement;
+    if (canvas === null || canvas === undefined) throw new Error("No doc canvas.");
+    fireEvent.dragEnter(canvas, { dataTransfer: { types: ["Files"], files: [] } });
+    expect(page.querySelector("[data-file-drop-frame]")).not.toBeNull();
+    const canvasOver = {
+      dataTransfer: { types: ["Files"], files: [] as ReadonlyArray<File>, dropEffect: "none" },
+    };
+    expect(fireEvent.dragOver(canvas, canvasOver)).toBe(false);
+    expect(canvasOver.dataTransfer.dropEffect).toBe("copy");
+
+    fireEvent.drop(canvas, {
+      dataTransfer: { types: ["Files"], files: [file], dropEffect: "copy" },
+    });
+    await waitFor(() => expect(callsOf(zeke, "uploadDocImage")).toHaveLength(2));
+    expect(page.querySelector("[data-file-drop-frame]")).toBeNull();
+  });
+
+  it.each(["view", "comment"] as const)(
+    "blocks dragged images and shows no drop frame for a %s role",
+    async (role) => {
+      const { zeke, user } = setUp(role);
+      render(<App />);
+      const { page, body } = await openBoard(zeke, user);
+      const file = new File([pngOf(32, 32).slice()], "dropped.png", { type: "image/png" });
+
+      fireEvent.dragEnter(body, { dataTransfer: { types: ["Files"], files: [] } });
+      expect(page.querySelector("[data-file-drop-frame]")).toBeNull();
+      const over = {
+        dataTransfer: { types: ["Files"], files: [] as ReadonlyArray<File>, dropEffect: "copy" },
+      };
+      expect(fireEvent.dragOver(body, over)).toBe(false);
+      expect(over.dataTransfer.dropEffect).toBe("none");
+      fireEvent.drop(body, {
+        dataTransfer: { types: ["Files"], files: [file], dropEffect: "none" },
+      });
+      // Let any accidental async `file.arrayBuffer()` read settle before checking.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(callsOf(zeke, "uploadDocImage")).toHaveLength(0);
+    },
+  );
 });
 
 describe("A doc's link previews", () => {

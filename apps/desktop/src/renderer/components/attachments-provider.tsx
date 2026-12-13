@@ -26,7 +26,6 @@ import {
   type AttachmentsState,
   draftAttachmentsOf,
   FileDragContext,
-  fileDropAttribute,
   type WaitingText,
 } from "../lib/useAttachments.ts";
 import { useMainProcessView } from "../lib/useMainProcessView.ts";
@@ -504,15 +503,14 @@ export function AttachmentsProvider({ children }: { children: ReactNode }) {
       }
     };
     const over = (event: DragEvent) => {
-      if (!isOutsideFileDrag(event.dataTransfer?.types)) {
+      if (event.defaultPrevented || !isOutsideFileDrag(event.dataTransfer?.types)) {
         return;
       }
       // Taken over from the browser, which would open the file in place
-      // of the app; outside a drop area, the pointer says nothing drops.
+      // of the app; any drop target inside already prevented default and
+      // chose its own dropEffect, so anything left here says nothing drops.
       event.preventDefault();
-      const inDropArea =
-        event.target instanceof Element && event.target.closest(`[${fileDropAttribute}]`) !== null;
-      if (!inDropArea && event.dataTransfer !== null) {
+      if (event.dataTransfer !== null) {
         event.dataTransfer.dropEffect = "none";
       }
     };

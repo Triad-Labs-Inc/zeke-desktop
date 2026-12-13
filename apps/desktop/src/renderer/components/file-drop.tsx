@@ -4,7 +4,7 @@ import { maxFileSizeWords } from "@zeke/shared/fileSizes";
 import { UploadIcon } from "lucide-react";
 import type { DragEvent } from "react";
 import { isOutsideFileDrag } from "../lib/fileDrags.ts";
-import { fileDropAttribute, useAttachmentActions, useFileDrag } from "../lib/useAttachments.ts";
+import { useAttachmentActions, useFileDrag } from "../lib/useAttachments.ts";
 
 /**
  * What the drop area says under its title: "Up to 10 files per message ·
@@ -14,37 +14,72 @@ import { fileDropAttribute, useAttachmentActions, useFileDrag } from "../lib/use
 export const dropLimitsLine = `Up to ${maxFilesPerMessage} files per message · ${maxFileSizeWords} max per file`;
 
 /**
- * The props that make an element (a list of messages with its text box)
- * take files dropped on it, adding them to the box of `draft`; none for
- * `null`, where the person cannot post. Only a drag of files counts: a
- * drag of selected text is left to the page, so text still drops into
- * the text box.
+ * Accepts a `dragover` carrying outside files (unless a nested target already
+ * prevented default), setting `dropEffect = "copy"`.
  */
-export function useFileDrop(draft: DraftPlace | null) {
-  const actions = useAttachmentActions();
-  if (draft === null) {
+export function acceptOutsideFileDragOver(event: DragEvent<HTMLElement>) {
+  if (event.defaultPrevented || !isOutsideFileDrag(event.dataTransfer.types)) {
+    return;
+  }
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "copy";
+}
+
+/**
+ * Takes the files from an outside file `drop` (unless a nested target already
+ * prevented default), calling `event.preventDefault()` when files are present.
+ */
+export function takeOutsideDroppedFiles(event: DragEvent<HTMLElement>): ReadonlyArray<File> | null {
+  if (event.defaultPrevented || !isOutsideFileDrag(event.dataTransfer.types)) {
+    return null;
+  }
+  const files = Array.from(event.dataTransfer.files);
+  if (files.length === 0) {
+    return null;
+  }
+  event.preventDefault();
+  return files;
+}
+
+/**
+ * Props that make an element accept files dragged from outside the window
+ * (`onFiles`), or `{}` when dropping is not allowed (`null`). Only outside
+ * file drags count, so dragging selected text stays untouched, and drops
+ * already handled by a nested target (`event.defaultPrevented`) are left
+ * alone.
+ */
+export function outsideFileDropProps(onFiles: ((files: ReadonlyArray<File>) => void) | null) {
+  if (onFiles === null) {
     return {};
   }
   return {
-    [fileDropAttribute]: "",
-    onDragOver: (event: DragEvent<HTMLElement>) => {
-      if (isOutsideFileDrag(event.dataTransfer.types)) {
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "copy";
-      }
-    },
+    onDragOver: acceptOutsideFileDragOver,
     onDrop: (event: DragEvent<HTMLElement>) => {
-      if (!isOutsideFileDrag(event.dataTransfer.types)) {
-        return;
-      }
-      event.preventDefault();
-      const files = Array.from(event.dataTransfer.files);
-      if (files.length > 0) {
-        void actions.addFiles(draft, files);
+      const files = takeOutsideDroppedFiles(event);
+      if (files !== null) {
+        onFiles(files);
       }
     },
   };
 }
+
+/**
+ * The props that make an element (a list of messages with its text box)
+ * take files dropped on it, adding them to the box of `draft`; none for
+ * `null`, where the person cannot post.
+ */
+export function useFileDrop(draft: DraftPlace | null) {
+  const actions = useAttachmentActions();
+  return outsideFileDropProps(
+    draft === null
+      ? null
+      : (files) => {
+          void actions.addFiles(draft, files);
+        },
+  );
+}
+
+const dropFrameClass = "rounded-lg border-[1.5px] border-dashed border-clay/70";
 
 /**
  * Over a list of messages while files are dragged over the window: a
@@ -60,7 +95,9 @@ export function FileDropOverlay({ title }: { title: string }) {
   }
   return (
     <div className="absolute inset-0 z-20 flex bg-background p-2.5">
-      <div className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-lg border-[1.5px] border-dashed border-clay/70 bg-clay/5 px-6 text-center">
+      <div
+        className={`flex flex-1 flex-col items-center justify-center gap-1.5 bg-clay/5 px-6 text-center ${dropFrameClass}`}
+      >
         <span
           aria-hidden="true"
           className="mb-1 flex size-11 items-center justify-center rounded-full border border-clay/30 bg-card text-clay"
@@ -77,5 +114,25 @@ export function FileDropOverlay({ title }: { title: string }) {
         <p className="text-xs/[18px] text-muted-foreground">{dropLimitsLine}</p>
       </div>
     </div>
+  );
+}
+
+/**
+ * Over an editable doc while files are dragged over the window: transparent
+ * and `pointer-events-none` so the text stays visible and drops still hit
+ * the exact block underneath. Kept as a leaf so only this outline re-renders
+ * on file drag events.
+ */
+export function FileDropFrame() {
+  const dragging = useFileDrag();
+  if (!dragging) {
+    return null;
+  }
+  return (
+    <div
+      aria-hidden="true"
+      data-file-drop-frame=""
+      className={`pointer-events-none absolute inset-2.5 z-20 ${dropFrameClass}`}
+    />
   );
 }

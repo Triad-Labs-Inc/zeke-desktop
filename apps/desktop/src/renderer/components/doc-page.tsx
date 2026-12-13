@@ -38,6 +38,7 @@ import { DocHistoryPanel, DocVersionPreviewView } from "./doc-history-panel.tsx"
 import { DocPageBar } from "./doc-page-bar.tsx";
 import type { DocShareSources } from "../lib/docShare.ts";
 import { DocImageViewer } from "./doc-image-viewer.tsx";
+import { acceptOutsideFileDragOver, FileDropFrame, takeOutsideDroppedFiles } from "./file-drop.tsx";
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 
@@ -225,6 +226,7 @@ function OpenDocPage({
   };
 
   const title = doc?.title ?? "";
+  const canDropImages = canEditBody && preview === null;
   return (
     <main aria-label={docTitleOf(title)} className="flex min-w-0 flex-1 bg-background">
       <div className="flex min-w-0 flex-1 flex-col">
@@ -253,57 +255,74 @@ function OpenDocPage({
             linkPreviewAdapter={media.readOnlyLinkPreviewAdapter}
           />
         )}
-        <div hidden={preview !== null} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-          {notices === null ? null : <div className="px-6 pt-2">{notices}</div>}
-          {media.notice === null ? null : (
-            <div className="flex items-center gap-3 px-6 pt-2 text-[13px]/5">
-              <Notice text={media.notice} />
-              <Button variant="ghost" size="md" onClick={media.clearNotice}>
-                Dismiss
-              </Button>
-            </div>
-          )}
-          {gone !== null ? (
-            <DocGone status={gone} />
-          ) : (
-            <div className="px-6 pt-7 pb-24">
-              <article className="mx-auto flex w-full max-w-[680px] flex-col">
-                <DocBanners
-                  store={store}
-                  onSaveCopy={() => docs.saveUnsentCopy(docId, title)}
-                  onDiscard={() => docs.discardUnsent(docId)}
-                />
-                <DocTitle
-                  docId={docId}
-                  doc={doc}
-                  docs={docs}
-                  store={store}
-                  titleRef={titleRef}
-                  editorRef={editorRef}
-                />
-                {doc === undefined ? (
-                  <div className="h-[26px]" />
-                ) : (
-                  <EditedLine editedAt={doc.editedAt} />
-                )}
-                <DocBody
-                  store={store}
-                  editorRef={editorRef}
-                  openCommentIds={side.openIds}
-                  activeCommentId={side.activeCommentId}
-                  draftCommentRange={side.draftRange}
-                  showComments={canComment}
-                  onRequestComment={canComment ? side.requestComment : undefined}
-                  onSelectComment={side.selectFromDoc}
-                  imageAdapter={media.imageAdapter}
-                  linkPreviewAdapter={media.linkPreviewAdapter}
-                  openBlockComments={side.openBlockComments}
-                  draftCommentBlockId={side.draftBlockId}
-                  onRequestBlockComment={canComment ? side.requestBlockComment : undefined}
-                />
-              </article>
-            </div>
-          )}
+        <div
+          hidden={preview !== null}
+          onDragOver={canDropImages ? acceptOutsideFileDragOver : undefined}
+          onDrop={
+            canDropImages
+              ? (event) => {
+                  const files = takeOutsideDroppedFiles(event);
+                  if (files !== null) {
+                    editorRef.current?.uploadImages(files);
+                  }
+                }
+              : undefined
+          }
+          className="relative flex min-h-0 flex-1 flex-col"
+        >
+          {canDropImages ? <FileDropFrame /> : null}
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            {notices === null ? null : <div className="px-6 pt-2">{notices}</div>}
+            {media.notice === null ? null : (
+              <div className="flex items-center gap-3 px-6 pt-2 text-[13px]/5">
+                <Notice text={media.notice} />
+                <Button variant="ghost" size="md" onClick={media.clearNotice}>
+                  Dismiss
+                </Button>
+              </div>
+            )}
+            {gone !== null ? (
+              <DocGone status={gone} />
+            ) : (
+              <div className="px-6 pt-7 pb-24">
+                <article className="mx-auto flex w-full max-w-[680px] flex-col">
+                  <DocBanners
+                    store={store}
+                    onSaveCopy={() => docs.saveUnsentCopy(docId, title)}
+                    onDiscard={() => docs.discardUnsent(docId)}
+                  />
+                  <DocTitle
+                    docId={docId}
+                    doc={doc}
+                    docs={docs}
+                    store={store}
+                    titleRef={titleRef}
+                    editorRef={editorRef}
+                  />
+                  {doc === undefined ? (
+                    <div className="h-[26px]" />
+                  ) : (
+                    <EditedLine editedAt={doc.editedAt} />
+                  )}
+                  <DocBody
+                    store={store}
+                    editorRef={editorRef}
+                    openCommentIds={side.openIds}
+                    activeCommentId={side.activeCommentId}
+                    draftCommentRange={side.draftRange}
+                    showComments={canComment}
+                    onRequestComment={canComment ? side.requestComment : undefined}
+                    onSelectComment={side.selectFromDoc}
+                    imageAdapter={media.imageAdapter}
+                    linkPreviewAdapter={media.linkPreviewAdapter}
+                    openBlockComments={side.openBlockComments}
+                    draftCommentBlockId={side.draftBlockId}
+                    onRequestBlockComment={canComment ? side.requestBlockComment : undefined}
+                  />
+                </article>
+              </div>
+            )}
+          </div>
         </div>
       </div>
       {canComment && side.open && gone === null ? (
