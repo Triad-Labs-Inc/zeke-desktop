@@ -2,6 +2,7 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import { makeAuthDatabase, makeDatabase } from "@zeke/db";
 import { RuntimeContext } from "alchemy";
 import { Config, Context, Effect } from "effect";
+import { AndroidAssetLinks, readAndroidAssetLinks } from "./androidAssetLinks.ts";
 import { AppleAppSiteAssociation, readAppleAppSiteAssociation } from "./appleAppSiteAssociation.ts";
 import { Auth } from "./Auth.ts";
 import { authFromBetterAuth, makeBetterAuth } from "./betterAuth.ts";
@@ -45,6 +46,8 @@ import { readPublicOrigin } from "./publicOrigin.ts";
 import { Push } from "./Push.ts";
 import { makeApnsClient } from "./push/apnsClient.ts";
 import { readApnsSetUp } from "./push/apnsSetUp.ts";
+import { makeFcmClient } from "./push/fcmClient.ts";
+import { readFcmSetUp } from "./push/fcmSetUp.ts";
 import { noPushWork, type PushWork } from "./push/pushJobs.ts";
 import { connectPushQueue, consumePushQueue } from "./push/pushQueue.ts";
 import { makePushDelivery, type PushResult } from "./push/pushService.ts";
@@ -120,10 +123,11 @@ const defaultCache = (): PictureCache | undefined => {
  * health check, sign-in, workspaces, members, invites, channels,
  * conversations, messages, message files, notification settings, the
  * routing notes of live delivery and the Slack bridge (whose secrets are
- * optional: `slack/slackSetUp.ts`), the optional Apple team ID of the
- * mobile app's Universal Links (`appleAppSiteAssociation.ts`), and push
- * devices with the push queue's consumer, which sends to APNs only when
- * its optional credentials are set (`push/apnsSetUp.ts`).
+ * optional: `slack/slackSetUp.ts`), the optional Apple team ID and Android
+ * signing fingerprints of the mobile app's deep links
+ * (`appleAppSiteAssociation.ts`, `androidAssetLinks.ts`), and push devices
+ * with the push queue's consumer, which sends to APNs / FCM only when their
+ * optional credentials are set (`push/apnsSetUp.ts`, `push/fcmSetUp.ts`).
  *
  * The public origin (see `publicOrigin.ts`) is read here only, so a stage
  * without a database never binds it.
@@ -143,7 +147,9 @@ const makeDatabaseServices = (
     const slackSetUp = yield* readSlackSetUp;
     const emailSetUp = yield* readEmailSetUp;
     const appleAppSiteAssociation = yield* readAppleAppSiteAssociation;
+    const androidAssetLinks = yield* readAndroidAssetLinks;
     const apnsSetUp = yield* readApnsSetUp;
+    const fcmSetUp = yield* readFcmSetUp;
     const email =
       emailSetUp === undefined
         ? Email.disabled
@@ -162,6 +168,7 @@ const makeDatabaseServices = (
     });
     return {
       appleAppSiteAssociation,
+      androidAssetLinks,
       databaseHealth: DatabaseHealth.fromDatabase(database),
       retentionSweep: makeRetentionSweep(database),
       linkPreviews,
@@ -191,6 +198,11 @@ const makeDatabaseServices = (
             ? undefined
             : // Called as a plain function, never as a method of another object.
               makeApnsClient(apnsSetUp, { fetch: (input, init) => fetch(input, init) }),
+        fcm:
+          fcmSetUp === undefined
+            ? undefined
+            : // Called as a plain function, never as a method of another object.
+              makeFcmClient(fcmSetUp, { fetch: (input, init) => fetch(input, init) }),
         enqueueDelayed: pushWork.enqueueDelayed,
       }).deliver,
       inbox: Inbox.fromDatabase(database),
@@ -214,6 +226,7 @@ const makeDatabaseServices = (
 /** The services of a stage without a database: each one says it is unavailable. */
 const servicesWithoutDatabase = {
   appleAppSiteAssociation: AppleAppSiteAssociation.none,
+  androidAssetLinks: AndroidAssetLinks.none,
   databaseHealth: DatabaseHealth.none,
   retentionSweep: noRetentionSweep,
   auth: Auth.unavailable,
@@ -336,6 +349,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
         : yield* connectMessageFiles(serverDatabase.kind);
     const {
       appleAppSiteAssociation,
+      androidAssetLinks,
       databaseHealth,
       auth,
       workspaces,
@@ -462,6 +476,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
           Effect.provideService(Docs, docs),
           Effect.provideService(DocMedia, docMedia),
           Effect.provideService(DocRooms, docRooms),
+          Effect.provideService(AndroidAssetLinks, androidAssetLinks),
         )
         .pipe(
           Effect.provideService(DatabaseHealth, databaseHealth),

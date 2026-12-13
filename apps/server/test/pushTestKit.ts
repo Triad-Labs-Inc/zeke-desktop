@@ -13,9 +13,11 @@ import {
 } from "@zeke/shared";
 import { Effect, Logger, Schema } from "effect";
 import { makeApnsClient } from "../src/push/apnsClient.ts";
+import { fcmTokenEndpoint, makeFcmClient } from "../src/push/fcmClient.ts";
 import type { PushJob } from "../src/push/pushJobs.ts";
 import { makePushDelivery } from "../src/push/pushService.ts";
 import { makeTestApnsSetUp, newApnsToken, requestJsonOf, requestUrlOf } from "./apnsTestKeys.ts";
+import { makeTestFcmSetUp, newFcmToken } from "./fcmTestKeys.ts";
 import type { TestSession } from "./testBetterAuth.ts";
 import {
   bearer,
@@ -29,7 +31,7 @@ import {
 /**
  * What the push tests share (`push.test.ts`, `pushBadge.test.ts`): the
  * device and message routes as a person uses them, and the push queue's
- * consumer over a fake APNs.
+ * consumer over a fake APNs and optional fake FCM.
  */
 
 export const iosDevice = (
@@ -43,17 +45,40 @@ export const iosDevice = (
   bundleId,
 });
 
+export const androidDevice = (
+  token: string,
+  environment: "production" | "sandbox" = "production",
+  bundleId: string = mobileBundleId,
+) => ({
+  platform: "android",
+  token,
+  environment,
+  bundleId,
+});
+
 export const register = (team: Team, session: TestSession, body: unknown) =>
   team.fetch(pushDevicesPath, jsonRequest("POST", session.token, body));
 
 export const unregister = (team: Team, session: TestSession, body: unknown) =>
   team.fetch(pushDevicesPath, jsonRequest("DELETE", session.token, body));
 
-/** Registers a new device for `session` through the route; answers its token. */
+/** Registers a new iOS device for `session` through the route; answers its token. */
 export const registerNew = (team: Team, session: TestSession) =>
   Effect.gen(function* () {
     const token = newApnsToken();
     yield* expectJson(yield* register(team, session, iosDevice(token)), 200, PushDeviceRegistered);
+    return token;
+  });
+
+/** Registers a new Android device for `session` through the route; answers its token. */
+export const registerNewAndroid = (team: Team, session: TestSession) =>
+  Effect.gen(function* () {
+    const token = newFcmToken();
+    yield* expectJson(
+      yield* register(team, session, androidDevice(token)),
+      200,
+      PushDeviceRegistered,
+    );
     return token;
   });
 
@@ -185,19 +210,50 @@ export interface ApnsBadgeRequest extends ApnsHeaders {
   readonly badge: number;
 }
 
+export const FcmBody = Schema.Struct({
+  message: Schema.Struct({
+    token: Schema.String,
+    notification: Schema.Struct({
+      title: Schema.String,
+      body: Schema.optionalKey(Schema.String),
+    }),
+    data: Schema.Record(Schema.String, Schema.String),
+    android: Schema.Struct({
+      priority: Schema.String,
+      collapse_key: Schema.String,
+      notification: Schema.Struct({
+        tag: Schema.String,
+        channel_id: Schema.String,
+        default_sound: Schema.Boolean,
+        notification_count: Schema.optionalKey(Schema.Number),
+      }),
+    }),
+  }),
+});
+
+const decodeFcmBody = Schema.decodeUnknownSync(FcmBody);
+
+export interface FcmRequest {
+  readonly url: string;
+  readonly token: string;
+  readonly body: typeof FcmBody.Type;
+}
+
 /**
  * The push queue's consumer over the team's database and rooms, with a
- * fake APNs that answers each token by `answer` (200 by default) and keeps
- * the message alerts (`requests`), doc alerts (`docRequests`) and badges
- * alone (`badgeRequests`) it got, and `deliverQueued` to hand it every job
- * queued so far, delayed ones included.
+ * fake APNs and optional fake FCM that answer each token by `answer` /
+ * `fcmAnswer` (200 by default) and keep the alerts and badges they got, and
+ * `deliverQueued` to hand it every job queued so far, delayed ones included.
  */
 export const makeConsumer = (
   team: Team,
   options: {
     readonly answer?: (token: string) => Response;
+    readonly fcmAnswer?: (token: string) => Response;
     readonly apnsSetUp?: boolean;
+    readonly fcmSetUp?: boolean;
     readonly bundleId?: string;
+    readonly fcmBundleId?: string;
     readonly failRetryHandoff?: boolean;
   } = {},
 ) =>
@@ -205,9 +261,16 @@ export const makeConsumer = (
     const { setUp } = yield* makeTestApnsSetUp(
       options.bundleId === undefined ? {} : { bundleId: options.bundleId },
     );
+    const fcm =
+      options.fcmSetUp === true
+        ? yield* makeTestFcmSetUp(
+            options.fcmBundleId === undefined ? {} : { bundleId: options.fcmBundleId },
+          )
+        : undefined;
     const requests: Array<ApnsRequest> = [];
     const docRequests: Array<DocApnsRequest> = [];
     const badgeRequests: Array<ApnsBadgeRequest> = [];
+    const fcmRequests: Array<FcmRequest> = [];
     const logLines: Array<string> = [];
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const url = requestUrlOf(input);
@@ -231,12 +294,31 @@ export const makeConsumer = (
       }
       return options.answer?.(token) ?? new Response(null);
     };
+    const fcmFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = requestUrlOf(input);
+      if (url === fcmTokenEndpoint) {
+        return new Response(JSON.stringify({ access_token: "ya29.test-fcm", expires_in: 3600 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      const body = decodeFcmBody(requestJsonOf(init));
+      fcmRequests.push({ url, token: body.message.token, body });
+      return (
+        options.fcmAnswer?.(body.message.token) ??
+        new Response(JSON.stringify({ name: "projects/test/messages/1" }))
+      );
+    };
     const delivery = makePushDelivery({
       run: (query) => onDatabase(team.database, query),
       apns:
         options.apnsSetUp === false
           ? undefined
           : makeApnsClient(setUp, { fetch, tokens: new Map() }),
+      fcm:
+        fcm === undefined
+          ? undefined
+          : makeFcmClient(fcm.setUp, { fetch: fcmFetch, tokens: new Map() }),
       enqueueDelayed:
         options.failRetryHandoff === true
           ? () => Effect.succeed(false)
@@ -252,6 +334,7 @@ export const makeConsumer = (
       requests,
       docRequests,
       badgeRequests,
+      fcmRequests,
       logLines,
       deliverQueued,
       deliver: delivery.deliver,

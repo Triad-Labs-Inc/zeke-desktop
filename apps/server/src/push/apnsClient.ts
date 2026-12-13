@@ -88,8 +88,8 @@ export type ApnsAlertTarget =
       readonly commentId: string | null;
     };
 
-/** The keys beside `aps` that say where `target` goes. */
-const targetKeysOf = (target: ApnsAlertTarget) =>
+/** The keys beside `aps` (and in FCM's `data`) that say where `target` goes. */
+export const targetKeysOf = (target: ApnsAlertTarget): Record<string, string> =>
   target.kind === "doc"
     ? {
         kind: "doc",
@@ -177,7 +177,7 @@ const reasonOf = (text: string) => {
 };
 
 /** A numeric `Retry-After`, within one second and {@link maxRetrySeconds}; the default otherwise. */
-const retryAfterOf = (header: string | null) => {
+export const retryAfterOf = (header: string | null) => {
   const seconds = header === null ? Number.NaN : Number(header);
   return Number.isFinite(seconds) && seconds > 0
     ? Math.min(Math.ceil(seconds), maxRetrySeconds)

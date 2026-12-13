@@ -10,6 +10,7 @@ import {
 } from "@zeke/shared";
 import { Context, Effect, Option } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
+import { AndroidAssetLinks } from "../src/androidAssetLinks.ts";
 import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth } from "../src/Auth.ts";
 import { Channels } from "../src/Channels.ts";
@@ -140,6 +141,7 @@ const fetchWith = (downloads: Downloads["Service"], path: string, init?: Request
           Effect.provideService(Docs, Docs.unavailable),
           Effect.provideService(DocMedia, DocMedia.unavailable),
           Effect.provideService(DocRooms, DocRooms.none),
+          Effect.provideService(AndroidAssetLinks, AndroidAssetLinks.none),
         )
         .pipe(
           Effect.provideService(DatabaseHealth, DatabaseHealth.none),

@@ -14,7 +14,7 @@ import { mobileBundleIds } from "./desktopSignIn.ts";
  * moves to this one, so a phone signed into a new account stops getting
  * the old one's pushes. `DELETE` removes it ({@link UnregisterPushDeviceRequest}),
  * answered {@link PushDeviceUnregistered} whether or not it was the
- * person's. Only iOS (APNs) is taken for now.
+ * person's. Both iOS (APNs) and Android (FCM) are supported.
  */
 export const pushDevicesPath = "/api/push/devices";
 
@@ -23,7 +23,7 @@ export const pushPlatforms = ["ios", "android"] as const;
 
 export type PushPlatform = (typeof pushPlatforms)[number];
 
-/** APNs' two gateways: a TestFlight or App Store build is `production`, a development build `sandbox`. */
+/** APNs' two gateways (and the build environment stored for Android devices): `production` or `sandbox`. */
 export const pushEnvironments = ["production", "sandbox"] as const;
 
 export type PushEnvironment = (typeof pushEnvironments)[number];
@@ -41,8 +41,19 @@ export const pushBundleIdMaxLength = 255;
  */
 const apnsDeviceTokenPattern = /^[0-9a-fA-F]{64,200}$/;
 
-/** A token as the server stores and compares it: an APNs token in lowercase. */
-export const normalizedPushToken = (token: string) => token.toLowerCase();
+/**
+ * An FCM registration token as the Android app sends it: case-sensitive
+ * ASCII letters, digits, and `:`, `_`, `.`, `-`, up to {@link pushTokenMaxLength}.
+ */
+const fcmDeviceTokenPattern = /^[A-Za-z0-9:_.-]{32,512}$/;
+
+/**
+ * A token as the server stores and compares it: APNs hex tokens are
+ * lowercased so one phone is one row, while FCM tokens are case-sensitive
+ * and preserved verbatim.
+ */
+export const normalizedPushToken = (platform: PushPlatform, token: string) =>
+  platform === "ios" ? token.toLowerCase() : token;
 
 const ApnsDeviceToken = Schema.String.check(
   Schema.makeFilter(
@@ -52,29 +63,59 @@ const ApnsDeviceToken = Schema.String.check(
   ),
 );
 
+const FcmDeviceToken = Schema.String.check(
+  Schema.makeFilter(
+    (value) =>
+      fcmDeviceTokenPattern.test(value) ||
+      "an FCM registration token: 32 to 512 letters, digits, or : _ . - characters",
+  ),
+);
+
 export const PushEnvironment = Schema.Literals(pushEnvironments);
 
-/**
- * The body of `POST` {@link pushDevicesPath}: one of the app's own bundle
- * IDs only (the App Store build's or a development build's), so a token
- * from another app is never stored. The server sends each device's pushes
- * to its own bundle ID's topic.
- */
-export const RegisterPushDeviceRequest = Schema.Struct({
+const RegisterIosPushDeviceRequest = Schema.Struct({
   platform: Schema.Literal("ios"),
   token: ApnsDeviceToken,
   environment: PushEnvironment,
   bundleId: Schema.Literals(mobileBundleIds),
 });
 
+const RegisterAndroidPushDeviceRequest = Schema.Struct({
+  platform: Schema.Literal("android"),
+  token: FcmDeviceToken,
+  environment: PushEnvironment,
+  bundleId: Schema.Literals(mobileBundleIds),
+});
+
+/**
+ * The body of `POST` {@link pushDevicesPath}: one of the app's own bundle
+ * IDs only (the production build's or a development build's), so a token
+ * from another app is never stored.
+ */
+export const RegisterPushDeviceRequest = Schema.Union([
+  RegisterIosPushDeviceRequest,
+  RegisterAndroidPushDeviceRequest,
+]);
+
 export type RegisterPushDeviceRequest = typeof RegisterPushDeviceRequest.Type;
 
-/** The body of `DELETE` {@link pushDevicesPath}. */
-export const UnregisterPushDeviceRequest = Schema.Struct({
+const UnregisterIosPushDeviceRequest = Schema.Struct({
   platform: Schema.Literal("ios"),
   token: ApnsDeviceToken,
   environment: PushEnvironment,
 });
+
+const UnregisterAndroidPushDeviceRequest = Schema.Struct({
+  platform: Schema.Literal("android"),
+  token: FcmDeviceToken,
+  environment: PushEnvironment,
+});
+
+/** The body of `DELETE` {@link pushDevicesPath}. */
+export const UnregisterPushDeviceRequest = Schema.Union([
+  UnregisterIosPushDeviceRequest,
+  UnregisterAndroidPushDeviceRequest,
+]);
 
 export type UnregisterPushDeviceRequest = typeof UnregisterPushDeviceRequest.Type;
 
