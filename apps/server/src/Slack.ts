@@ -608,7 +608,7 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
             resumed.changed && (resumed.needsBoundary || resumed.copyId !== null)
               ? inBackground(
                   Effect.gen(function* () {
-                    if (resumed.needsBoundary && resumed.linkId !== null) {
+                    if (resumed.needsBoundary) {
                       yield* readDmBoundary({
                         workspaceId: access.workspaceId,
                         linkId: resumed.linkId,

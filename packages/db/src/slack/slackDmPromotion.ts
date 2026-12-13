@@ -1,3 +1,4 @@
+import { grantsDmSync } from "@zeke/shared/slackDms";
 import { and, asc, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
@@ -15,7 +16,12 @@ import {
   channels,
   conversationPeople,
   conversationSlackPeople,
+  isSlackDmChannel,
+  slackAccounts,
+  slackChannels,
+  slackDmSyncLinks,
   slackDmSyncs,
+  slackLinks,
   slackPeople,
   slackWorkspaces,
   workspaceMembers,
@@ -278,6 +284,90 @@ const promoteOneInTx = (
           )
           .onConflictDoNothing()
           .pipe(Effect.mapError(toDatabaseError));
+
+        // Also register `slack_dm_sync_links` (`active`) for newly revealed active DM
+        // syncers who have connected DM scopes and have not stopped this Slack DM, so
+        // outbound parity (`dmOutboundAllowedSql`), `canStop`, and read marks work immediately.
+        const [workspace] = yield* tx
+          .select({
+            status: slackWorkspaces.status,
+            slackTeamId: slackWorkspaces.slackTeamId,
+            allowDmSync: slackWorkspaces.allowDmSync,
+          })
+          .from(slackWorkspaces)
+          .where(eq(slackWorkspaces.workspaceId, workspaceId))
+          .pipe(Effect.mapError(toDatabaseError));
+        if (workspace?.status === "connected" && workspace.allowDmSync) {
+          const [activeLink] = yield* tx
+            .select({
+              id: slackLinks.id,
+              slackChannelId: slackLinks.slackChannelId,
+            })
+            .from(slackLinks)
+            .innerJoin(
+              slackChannels,
+              and(
+                eq(slackChannels.workspaceId, slackLinks.workspaceId),
+                eq(slackChannels.slackChannelId, slackLinks.slackChannelId),
+                isSlackDmChannel,
+              ),
+            )
+            .where(
+              and(
+                eq(slackLinks.workspaceId, workspaceId),
+                eq(slackLinks.channelId, channelId),
+                eq(slackLinks.status, "active"),
+              ),
+            )
+            .for("update", { of: slackLinks })
+            .pipe(Effect.mapError(toDatabaseError));
+          if (activeLink !== undefined) {
+            const scopedAccounts = yield* tx
+              .select({ userId: slackAccounts.userId, scopes: slackAccounts.scopes })
+              .from(slackAccounts)
+              .where(
+                and(
+                  eq(slackAccounts.workspaceId, workspaceId),
+                  eq(slackAccounts.slackTeamId, workspace.slackTeamId),
+                  eq(slackAccounts.status, "connected"),
+                  isNotNull(slackAccounts.tokenCiphertext),
+                  inArray(slackAccounts.userId, revealed),
+                ),
+              )
+              .pipe(Effect.mapError(toDatabaseError));
+            const stoppedRows = yield* tx
+              .select({ userId: slackDmSyncLinks.userId })
+              .from(slackDmSyncLinks)
+              .where(
+                and(
+                  eq(slackDmSyncLinks.workspaceId, workspaceId),
+                  eq(slackDmSyncLinks.slackChannelId, activeLink.slackChannelId),
+                  eq(slackDmSyncLinks.state, "stopped"),
+                  inArray(slackDmSyncLinks.userId, revealed),
+                ),
+              )
+              .pipe(Effect.mapError(toDatabaseError));
+            const stoppedSet = new Set(stoppedRows.map((row) => row.userId));
+            const linkUserIds = scopedAccounts
+              .filter((row) => grantsDmSync(row.scopes) && !stoppedSet.has(row.userId))
+              .map((row) => row.userId);
+            if (linkUserIds.length > 0) {
+              yield* tx
+                .insert(slackDmSyncLinks)
+                .values(
+                  linkUserIds.map((userId) => ({
+                    workspaceId,
+                    userId,
+                    linkId: activeLink.id,
+                    slackChannelId: activeLink.slackChannelId,
+                    state: "active" as const,
+                  })),
+                )
+                .onConflictDoNothing()
+                .pipe(Effect.mapError(toDatabaseError));
+            }
+          }
+        }
       }
 
       yield* tx

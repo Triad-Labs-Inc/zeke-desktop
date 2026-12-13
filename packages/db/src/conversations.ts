@@ -387,6 +387,31 @@ export const conversationRowsQuery = (
     where stopped_link.workspace_id = ${workspaceId}::uuid
       and stopped_link.user_id = ${userId}
       and stopped_link.state = 'stopped'
+      and not exists (
+        select 1 from ${slackDmSyncLinks} as own_active_link
+        join ${slackLinks} as own_active_sl
+          on own_active_sl.id = own_active_link.link_id
+            and own_active_sl.workspace_id = own_active_link.workspace_id
+            and own_active_sl.channel_id = ${channels.id}
+            and own_active_sl.status = 'active'
+        where own_active_link.workspace_id = ${workspaceId}::uuid
+          and own_active_link.user_id = ${userId}
+          and own_active_link.state = 'active'
+      )
+      and not exists (
+        select 1 from ${slackLinks} as other_channel_link
+        where other_channel_link.workspace_id = stopped_slack_link.workspace_id
+          and other_channel_link.channel_id = stopped_slack_link.channel_id
+          and other_channel_link.status = 'active'
+          and other_channel_link.id <> stopped_slack_link.id
+      )
+      and not exists (
+        select 1 from ${slackLinks} as other_slack_link
+        where other_slack_link.workspace_id = stopped_slack_link.workspace_id
+          and other_slack_link.slack_channel_id = stopped_slack_link.slack_channel_id
+          and other_slack_link.status = 'active'
+          and other_slack_link.id <> stopped_slack_link.id
+      )
   )`;
   return (
     db
@@ -547,6 +572,10 @@ const selectConversations = (
               }),
               canStop: sql<boolean>`exists (
                 select 1 from ${slackDmSyncLinks} as own_sync_link
+                join ${slackDmSyncs} as own_dm_sync
+                  on own_dm_sync.workspace_id = own_sync_link.workspace_id
+                    and own_dm_sync.user_id = own_sync_link.user_id
+                    and own_dm_sync.state = 'active'
                 where own_sync_link.workspace_id = ${slackLinks.workspaceId}
                   and own_sync_link.user_id = ${userId}
                   and own_sync_link.link_id = ${slackLinks.id}

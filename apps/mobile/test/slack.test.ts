@@ -638,6 +638,19 @@ describe("Zeke Sync controller", () => {
       value: { _tag: "SlackDmLinkUpdated", changed: true },
     });
 
+    // Per-DM failure maps SlackAccountNeeded cleanly and never pollutes global Slack settings notice.
+    setup.answer(
+      `POST ${setup.path(`/slack/dms/${dmId}/resume`)}`,
+      { _tag: "SlackAccountNeeded", postedAsYou: false },
+      403,
+    );
+    const failedResume = await setup.slack.resumeChannelDmSync(dmId);
+    expect(failedResume).toEqual({
+      ok: false,
+      problem: "Connect your Slack account first.",
+    });
+    expect(setup.slack.getSnapshot().notice).toBeNull();
+
     const noScopes = slackSetup({
       connection: withAccount({ dmSync: dmSync({ hasScopes: false }) }),
     });

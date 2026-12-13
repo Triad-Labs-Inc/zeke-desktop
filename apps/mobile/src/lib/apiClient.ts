@@ -925,6 +925,7 @@ const slackRefusals: ReadonlyArray<RefusalTag> = [
   ...workspaceItemRefusals,
   "SlackNotSetUp",
   "SlackNotConnected",
+  "SlackAccountNeeded",
   "SlackTooManyAttempts",
   "SlackDmSyncDisabled",
   "SlackDmScopesMissing",

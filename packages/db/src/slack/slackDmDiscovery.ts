@@ -112,10 +112,14 @@ export interface ActiveDmSyncer {
 export const listActiveDmSyncersBySlackIds = (input: {
   readonly teamId: string;
   readonly slackUserIds: ReadonlyArray<string>;
+  readonly slackChannelId?: string;
 }): Effect.Effect<ReadonlyArray<ActiveDmSyncer>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const unique = [...new Set(input.slackUserIds)].filter(isSlackIdShape);
     if (!isSlackIdShape(input.teamId) || unique.length === 0) {
+      return [];
+    }
+    if (input.slackChannelId !== undefined && !isSlackIdShape(input.slackChannelId)) {
       return [];
     }
     const drizzle = drizzleOf(yield* Database);
@@ -161,6 +165,17 @@ export const listActiveDmSyncersBySlackIds = (input: {
           eq(slackWorkspaces.slackTeamId, input.teamId),
           eq(slackWorkspaces.status, "connected"),
           eq(slackWorkspaces.allowDmSync, true),
+          ...(input.slackChannelId === undefined
+            ? []
+            : [
+                sql`not exists (
+                  select 1 from ${slackDmSyncLinks} as stopped_dm
+                  where stopped_dm.workspace_id = ${slackDmSyncs.workspaceId}
+                    and stopped_dm.user_id = ${slackDmSyncs.userId}
+                    and stopped_dm.slack_channel_id = ${input.slackChannelId}
+                    and stopped_dm.state = 'stopped'
+                )`,
+              ]),
         ),
       )
       .pipe(Effect.mapError(toDatabaseError));
@@ -463,11 +478,12 @@ export const listDueSlackDmDiscoveries = (input: {
   }).pipe(Effect.withSpan("listDueSlackDmDiscoveries"));
 
 /**
- * Lists which of `slackChannelIds` already have an active `slack_dm_sync_links`
- * row for `(workspaceId, userId)` so a resumed discovery page skips previously
- * linked DMs without spending Slack API calls or re-running link writes.
+ * Lists which of `slackChannelIds` already have an `active` or `stopped`
+ * `slack_dm_sync_links` row for `(workspaceId, userId)` so a discovery page
+ * skips already-synced and explicitly stopped DMs without spending Slack API
+ * calls or re-running link writes.
  */
-export const listMemberActiveDmChannelIds = (input: {
+export const listMemberKnownDmChannelIds = (input: {
   readonly workspaceId: string;
   readonly userId: string;
   readonly slackChannelIds: ReadonlyArray<string>;
@@ -491,7 +507,7 @@ export const listMemberActiveDmChannelIds = (input: {
       )
       .pipe(Effect.mapError(toDatabaseError));
     return new Set(rows.map((row) => row.slackChannelId));
-  }).pipe(Effect.withSpan("listMemberActiveDmChannelIds"));
+  }).pipe(Effect.withSpan("listMemberKnownDmChannelIds"));
 
 /** Looks up which Slack user IDs are already present in `slack_people` for `workspaceId`. */
 export const listKnownSlackPeopleByIds = (
@@ -982,6 +998,26 @@ export const linkDiscoveredSlackDm = (
             return { kind: "retry" as const, candidateChannelId: existingChannelId };
           }
 
+          // Check per-DM stopped opt-outs BEFORE step 10's `slack_channels` upsert so a
+          // stopped actor never mutates `slack_channels` before skipping. (`lockSlackOf`
+          // already serializes all `slack_dm_sync_links` writers in this workspace.)
+          const stoppedRows = yield* tx
+            .select({ userId: slackDmSyncLinks.userId })
+            .from(slackDmSyncLinks)
+            .where(
+              and(
+                eq(slackDmSyncLinks.workspaceId, input.workspaceId),
+                eq(slackDmSyncLinks.slackChannelId, input.slackChannelId),
+                eq(slackDmSyncLinks.state, "stopped"),
+                inArray(slackDmSyncLinks.userId, [...plan.userIds]),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+          const stoppedUserIds = new Set(stoppedRows.map((row) => row.userId));
+          if (stoppedUserIds.has(input.actorUserId)) {
+            return { kind: "skip" as const };
+          }
+
           // Step 10: upsert the Slack DM channel row (`im` / `mpim`).
           yield* tx
             .insert(slackChannels)
@@ -1028,24 +1064,6 @@ export const linkDiscoveredSlackDm = (
             !grantsDmSync(actorSync.scopes) ||
             (input.leaseId !== undefined && actorSync.leaseId !== input.leaseId)
           ) {
-            return { kind: "skip" as const };
-          }
-          // Skip any DM the actor explicitly stopped, and exclude teammates who stopped it
-          // so discovery or live Slack events never re-link a per-DM opt-out.
-          const stoppedRows = yield* tx
-            .select({ userId: slackDmSyncLinks.userId })
-            .from(slackDmSyncLinks)
-            .where(
-              and(
-                eq(slackDmSyncLinks.workspaceId, input.workspaceId),
-                eq(slackDmSyncLinks.slackChannelId, input.slackChannelId),
-                eq(slackDmSyncLinks.state, "stopped"),
-                inArray(slackDmSyncLinks.userId, [...plan.userIds]),
-              ),
-            )
-            .pipe(Effect.mapError(toDatabaseError));
-          const stoppedUserIds = new Set(stoppedRows.map((row) => row.userId));
-          if (stoppedUserIds.has(input.actorUserId)) {
             return { kind: "skip" as const };
           }
           const activeSyncUserIds = activeDmSyncUserIds(participantSyncs).filter(

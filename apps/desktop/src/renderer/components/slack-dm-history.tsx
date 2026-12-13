@@ -1,5 +1,5 @@
 import { LockIcon } from "lucide-react";
-import { useId, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import type { SlackDmLinkActionResult } from "../../ipc.ts";
 import type { ConversationEntry } from "../lib/conversations.ts";
 import { conversationParticipants, isSyncedSlackDm, namesInWords } from "../lib/conversations.ts";
@@ -14,16 +14,16 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 /**
  * Synced Slack DM indicators inside a conversation:
  *
- * - {@link SlackDmSyncedMark}: small grey Slack mark beside a synced DM's
- *   heading, with a plain-word tooltip, plus an amber "EXT DM" pill for an
- *   external Slack Connect DM.
+ * - {@link SlackDmHeaderMark}: small Slack mark beside a synced or per-DM
+ *   stopped conversation's heading (interactive popover when the viewer can
+ *   stop or resume sync, plain tooltip otherwise), plus an amber "EXT DM"
+ *   pill for an external Slack Connect DM.
  * - {@link SlackDmHistoryLine}: padlock pill line between hairlines at the
  *   top of a synced DM's messages saying who brought it in, since/on when,
  *   and that only its participants can see it.
  * - {@link SlackDmComposerHint}: quiet hint under a synced DM's message box
- *   when the viewer's replies stay in Zeke only (not connected / DM sync off)
- *   or when the conversation includes Slack-only participants and DM sync is
- *   confirmed active.
+ *   when replies stay in Zeke (not connected, DM sync off, per-DM stopped, or
+ *   inbound-only all-Zeke DM) or when Slack-only participants are present.
  */
 
 const firstNameOf = (name: string) => name.trim().split(/\s+/)[0] || name;
@@ -40,67 +40,124 @@ const numberWords: Readonly<Record<number, string>> = {
 
 const groupCountWord = (count: number) => numberWords[count] ?? String(count);
 
+/** Shared async state for per-DM stop/resume actions; notice automatically resets when `scopeKey` changes. */
+function useDmSyncAction(scopeKey: string) {
+  const [busy, setBusy] = useState(false);
+  const [noticeState, setNoticeState] = useState<{
+    readonly scopeKey: string;
+    readonly text: string;
+  } | null>(null);
+
+  const notice =
+    noticeState !== null && noticeState.scopeKey === scopeKey ? noticeState.text : null;
+  const clearNotice = useCallback(() => setNoticeState(null), []);
+
+  const run = useCallback(
+    async (act: () => Promise<SlackDmLinkActionResult>): Promise<boolean> => {
+      if (busy) return false;
+      setBusy(true);
+      setNoticeState(null);
+      try {
+        const result = await act();
+        if (result.ok) {
+          return true;
+        }
+        setNoticeState({ scopeKey, text: result.notice });
+        return false;
+      } catch {
+        setNoticeState({ scopeKey, text: "Zeke could not do that. Try again." });
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, scopeKey],
+  );
+
+  return { busy, notice, clearNotice, run };
+}
+
+export type SlackDmHeaderMode = "synced" | "inbound-only" | "stopped-shared" | "stopped";
+
+const headerMarkCopy = (mode: SlackDmHeaderMode, external: boolean) => {
+  switch (mode) {
+    case "synced":
+      return {
+        ariaLabel: external
+          ? "Synced with an external Slack direct message"
+          : "Synced with Slack direct message",
+        muted: false,
+        title: external ? "Synced with external Slack DM" : "Synced with Slack",
+        body: "Messages here mirror both ways with Slack.",
+        actionLabel: "Stop syncing with Slack",
+        busyLabel: "Stopping…",
+        footnote: "Past messages stay in Zeke.",
+      };
+    case "inbound-only":
+      return {
+        ariaLabel: external
+          ? "Synced with an external Slack direct message"
+          : "Synced with Slack direct message",
+        muted: false,
+        title: "Receiving from Slack",
+        body: "Messages from Slack still arrive here, but replies stay in Zeke until everyone turns on Slack DM sync.",
+        actionLabel: "Stop syncing with Slack",
+        busyLabel: "Stopping…",
+        footnote: "Past messages stay in Zeke.",
+      };
+    case "stopped-shared":
+      return {
+        ariaLabel: "Slack sync stopped for you on this direct message",
+        muted: true,
+        title: "Slack sync stopped for you",
+        body: "You stopped syncing this DM. Another person still syncs it from Slack.",
+        actionLabel: "Resume Slack sync",
+        busyLabel: "Resuming…",
+        footnote: null,
+      };
+    default:
+      return {
+        ariaLabel: "Slack sync stopped for this direct message",
+        muted: true,
+        title: "Slack sync stopped",
+        body: "Past messages stay in Zeke. New messages stay in Zeke until you resume syncing.",
+        actionLabel: "Resume Slack sync",
+        busyLabel: "Resuming…",
+        footnote: null,
+      };
+  }
+};
+
 /**
- * Slack's small grey mark after a synced direct message's heading, and,
- * for a Slack Connect DM with someone at another company, the amber
- * "EXT DM" pill beside the company name the heading already shows.
- *
- * When the viewer can stop or resume syncing this DM, pressing the mark
- * opens a quiet popover with the current sync status and action; otherwise
- * it keeps its plain-word tooltip.
+ * Slack's small mark after a synced or per-DM-stopped conversation's heading,
+ * plus the amber "EXT DM" pill for a Slack Connect external DM.
  */
-export function SlackDmSyncedMark({
+export function SlackDmHeaderMark({
+  mode,
   external,
-  outbound = true,
-  canStop = false,
-  canResume = false,
-  onStopSync,
-  onResumeSync,
+  onAction,
 }: {
+  mode: SlackDmHeaderMode;
   external: boolean;
-  outbound?: boolean;
-  canStop?: boolean;
-  canResume?: boolean;
-  onStopSync?: (() => Promise<SlackDmLinkActionResult>) | undefined;
-  onResumeSync?: (() => Promise<SlackDmLinkActionResult>) | undefined;
+  onAction?: (() => Promise<SlackDmLinkActionResult>) | undefined;
 }) {
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const { busy, notice, clearNotice, run } = useDmSyncAction(mode);
   const headingId = useId();
+  const copy = headerMarkCopy(mode, external);
 
-  const label = external
-    ? "Synced with an external Slack direct message"
-    : "Synced with Slack direct message";
-  const interactive =
-    (canStop && onStopSync !== undefined) || (canResume && onResumeSync !== undefined);
-
-  const runAction = async (act: () => Promise<SlackDmLinkActionResult>) => {
-    if (busy) return;
-    setBusy(true);
-    setNotice(null);
-    try {
-      const result = await act();
-      if (result.ok) {
-        setOpen(false);
-      } else {
-        setNotice(result.notice);
-      }
-    } catch {
-      setNotice("Zeke could not do that. Try again.");
-    } finally {
-      setBusy(false);
-    }
-  };
+  const iconClass = copy.muted
+    ? "size-5 shrink-0 p-0 text-slack-mark/50 hover:text-muted-foreground"
+    : "size-5 shrink-0 p-0 text-slack-mark hover:text-muted-foreground";
 
   return (
     <>
-      {interactive ? (
+      {onAction !== undefined ? (
         <Popover
           open={open}
           onOpenChange={(next) => {
             setOpen(next);
-            if (!next) setNotice(null);
+            if (!next) clearNotice();
           }}
         >
           <PopoverTrigger
@@ -108,8 +165,8 @@ export function SlackDmSyncedMark({
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label={label}
-                className="size-5 shrink-0 p-0 text-slack-mark hover:text-muted-foreground"
+                aria-label={copy.ariaLabel}
+                className={iconClass}
               />
             }
           >
@@ -122,71 +179,44 @@ export function SlackDmSyncedMark({
           >
             <div className="space-y-1">
               <p id={headingId} className="font-medium text-foreground">
-                {canResume
-                  ? "Slack sync stopped for you"
-                  : !outbound
-                    ? "Receiving from Slack"
-                    : external
-                      ? "Synced with external Slack DM"
-                      : "Synced with Slack"}
+                {copy.title}
               </p>
-              <p className="leading-relaxed text-muted-foreground">
-                {canResume
-                  ? "You stopped syncing this DM. Another person still syncs it from Slack."
-                  : !outbound
-                    ? "Messages from Slack still arrive here, but replies stay in Zeke until everyone turns on Slack DM sync."
-                    : "Messages here mirror both ways with Slack."}
-              </p>
+              <p className="leading-relaxed text-muted-foreground">{copy.body}</p>
             </div>
             {notice !== null ? (
               <p role="alert" className="text-destructive">
                 {notice}
               </p>
             ) : null}
-            {canStop && onStopSync !== undefined ? (
-              <div className="space-y-1.5 pt-0.5">
-                <Button
-                  variant="outline"
-                  className="h-7 w-full justify-center px-2.5 py-0 text-xs"
-                  disabled={busy}
-                  onClick={() => {
-                    void runAction(onStopSync);
-                  }}
-                >
-                  {busy ? "Stopping…" : "Stop syncing with Slack"}
-                </Button>
-                <p className="text-[11px] text-muted-foreground">Past messages stay in Zeke.</p>
-              </div>
-            ) : canResume && onResumeSync !== undefined ? (
-              <div className="pt-0.5">
-                <Button
-                  variant="outline"
-                  className="h-7 w-full justify-center px-2.5 py-0 text-xs"
-                  disabled={busy}
-                  onClick={() => {
-                    void runAction(onResumeSync);
-                  }}
-                >
-                  {busy ? "Resuming…" : "Resume Slack sync"}
-                </Button>
-              </div>
-            ) : null}
+            <div className="space-y-1.5 pt-0.5">
+              <Button
+                variant="outline"
+                className="h-7 w-full justify-center px-2.5 py-0 text-xs"
+                disabled={busy}
+                onClick={() => {
+                  void run(onAction).then((ok) => {
+                    if (ok) setOpen(false);
+                  });
+                }}
+              >
+                {busy ? copy.busyLabel : copy.actionLabel}
+              </Button>
+              {copy.footnote !== null ? (
+                <p className="text-[11px] text-muted-foreground">{copy.footnote}</p>
+              ) : null}
+            </div>
           </PopoverContent>
         </Popover>
       ) : (
         <Tooltip>
           <TooltipTrigger
             render={
-              <PlainButton
-                variant="ghost"
-                aria-label={label}
-                className="size-5 shrink-0 p-0 text-slack-mark hover:text-muted-foreground"
-              />
+              <PlainButton variant="ghost" aria-label={copy.ariaLabel} className={iconClass} />
             }
           >
             <SlackMark className="size-[13px]" />
           </TooltipTrigger>
-          <TooltipContent side="bottom">{label}</TooltipContent>
+          <TooltipContent side="bottom">{copy.ariaLabel}</TooltipContent>
         </Tooltip>
       )}
       {external ? (
@@ -196,93 +226,6 @@ export function SlackDmSyncedMark({
         </Badge>
       ) : null}
     </>
-  );
-}
-
-/**
- * Quiet muted Slack mark shown beside a DM whose Slack sync the viewer
- * personally stopped, offering a one-click "Resume Slack sync" popover.
- */
-export function SlackDmStoppedMark({
-  onResumeSync,
-}: {
-  onResumeSync: () => Promise<SlackDmLinkActionResult>;
-}) {
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const headingId = useId();
-
-  const resume = async () => {
-    if (busy) return;
-    setBusy(true);
-    setNotice(null);
-    try {
-      const result = await onResumeSync();
-      if (result.ok) {
-        setOpen(false);
-      } else {
-        setNotice(result.notice);
-      }
-    } catch {
-      setNotice("Zeke could not do that. Try again.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) setNotice(null);
-      }}
-    >
-      <PopoverTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Slack sync stopped for this direct message"
-            className="size-5 shrink-0 p-0 text-slack-mark/50 hover:text-muted-foreground"
-          />
-        }
-      >
-        <SlackMark className="size-[13px]" />
-      </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        aria-labelledby={headingId}
-        className="w-64 space-y-2.5 p-3 text-xs"
-      >
-        <div className="space-y-1">
-          <p id={headingId} className="font-medium text-foreground">
-            Slack sync stopped
-          </p>
-          <p className="leading-relaxed text-muted-foreground">
-            Past messages stay in Zeke. New messages stay in Zeke until you resume syncing.
-          </p>
-        </div>
-        {notice !== null ? (
-          <p role="alert" className="text-destructive">
-            {notice}
-          </p>
-        ) : null}
-        <div className="pt-0.5">
-          <Button
-            variant="outline"
-            className="h-7 w-full justify-center px-2.5 py-0 text-xs"
-            disabled={busy}
-            onClick={() => {
-              void resume();
-            }}
-          >
-            {busy ? "Resuming…" : "Resume Slack sync"}
-          </Button>
-        </div>
-      </PopoverContent>
-    </Popover>
   );
 }
 
@@ -355,16 +298,52 @@ export function SlackDmHistoryLine({
   );
 }
 
+function DmHintWithAction({
+  hintKind,
+  text,
+  actionLabel,
+  busyLabel,
+  busy,
+  notice,
+  onAction,
+}: {
+  hintKind: "stopped" | "inbound-only";
+  text: string;
+  actionLabel: string;
+  busyLabel: string;
+  busy: boolean;
+  notice: string | null;
+  onAction: (() => void) | undefined;
+}) {
+  return (
+    <div className="min-w-0 space-y-0.5">
+      <p data-slack-dm-hint={hintKind} className="min-w-0 text-xs/[18px] text-muted-foreground">
+        {text}
+        {onAction === undefined ? null : (
+          <>
+            {" "}
+            <Button
+              variant="link"
+              disabled={busy}
+              className="h-auto p-0 text-xs/[18px] font-medium text-foreground underline decoration-1 [text-underline-position:from-font]"
+              onClick={onAction}
+            >
+              {busy ? busyLabel : actionLabel}
+            </Button>
+          </>
+        )}
+      </p>
+      {notice !== null ? (
+        <p role="alert" className="text-xs/[18px] text-destructive">
+          {notice}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 /**
- * Quiet hint under the message box of a synced Slack DM:
- *
- * - While Slack connection state is unknown, unreachable, or disconnected
- *   at the workspace level, renders nothing so it never promises delivery.
- * - If the viewer's Slack account is not connected (or personal DM sync is
- *   not active), tells them replies stay in Zeke only (or won't reach
- *   Slack-only participants) and offers a link to Settings › Slack.
- * - Otherwise (DM sync confirmed active), if the conversation includes
- *   Slack-only participants, tells them replies reach those people in Slack.
+ * Quiet hint under the message box of a synced Slack DM.
  */
 export function SlackDmComposerHint({
   conversation,
@@ -381,10 +360,13 @@ export function SlackDmComposerHint({
   onStopSync?: (() => Promise<SlackDmLinkActionResult>) | undefined;
   onResumeSync?: (() => Promise<SlackDmLinkActionResult>) | undefined;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const synced = isSyncedSlackDm(conversation);
+  const outbound = synced ? conversation.conversation.slack.outbound !== false : true;
+  const canStop = synced && conversation.conversation.slack.canStop === true;
+  const stoppedForViewer = conversation.conversation.slackStopped === true;
+  const { busy, notice, run } = useDmSyncAction(`${stoppedForViewer}:${outbound}`);
 
-  if (!isSyncedSlackDm(conversation)) {
+  if (!synced) {
     return null;
   }
   const connection = slackView?.connection ?? null;
@@ -398,54 +380,18 @@ export function SlackDmComposerHint({
     slackPeople: slackOnly,
     otherZeke,
   } = conversationParticipants(conversation, viewerId);
-  const outbound = conversation.conversation.slack.outbound !== false;
-  const canStop = conversation.conversation.slack.canStop === true;
-  const stoppedForViewer = conversation.conversation.slackStopped === true;
-
-  const runHintAction = (act: () => Promise<SlackDmLinkActionResult>) => {
-    if (busy) return;
-    setBusy(true);
-    setNotice(null);
-    void act()
-      .then((result) => {
-        if (!result.ok) {
-          setNotice(result.notice);
-        }
-      })
-      .catch(() => {
-        setNotice("Zeke could not do that. Try again.");
-      })
-      .finally(() => {
-        setBusy(false);
-      });
-  };
 
   if (stoppedForViewer) {
-    const resumeLink =
-      onResumeSync === undefined ? null : (
-        <>
-          {" "}
-          <Button
-            variant="link"
-            disabled={busy}
-            className="h-auto p-0 text-xs/[18px] font-medium text-foreground underline decoration-1 [text-underline-position:from-font]"
-            onClick={() => runHintAction(onResumeSync)}
-          >
-            {busy ? "Resuming…" : "Resume syncing"}
-          </Button>
-        </>
-      );
     return (
-      <div className="min-w-0 space-y-0.5">
-        <p data-slack-dm-hint="stopped" className="min-w-0 text-xs/[18px] text-muted-foreground">
-          You stopped Slack sync for this DM. Replies stay in Zeke.{resumeLink}
-        </p>
-        {notice !== null ? (
-          <p role="alert" className="text-xs/[18px] text-destructive">
-            {notice}
-          </p>
-        ) : null}
-      </div>
+      <DmHintWithAction
+        hintKind="stopped"
+        text="You stopped Slack sync for this DM. Replies stay in Zeke."
+        actionLabel="Resume syncing"
+        busyLabel="Resuming…"
+        busy={busy}
+        notice={notice}
+        onAction={onResumeSync === undefined ? undefined : () => void run(onResumeSync)}
+      />
     );
   }
 
@@ -482,35 +428,16 @@ export function SlackDmComposerHint({
       otherZeke !== undefined
         ? `Replies stay in Zeke — ${firstNameOf(otherZeke.name)} doesn't have Slack DM sync on. Messages from Slack still arrive here.`
         : "Replies stay in Zeke until everyone turns on Slack DM sync. Messages from Slack still arrive here.";
-    const stopLink =
-      !canStop || onStopSync === undefined ? null : (
-        <>
-          {" "}
-          <Button
-            variant="link"
-            disabled={busy}
-            className="h-auto p-0 text-xs/[18px] font-medium text-foreground underline decoration-1 [text-underline-position:from-font]"
-            onClick={() => runHintAction(onStopSync)}
-          >
-            {busy ? "Stopping…" : "Stop syncing"}
-          </Button>
-        </>
-      );
     return (
-      <div className="min-w-0 space-y-0.5">
-        <p
-          data-slack-dm-hint="inbound-only"
-          className="min-w-0 text-xs/[18px] text-muted-foreground"
-        >
-          {lead}
-          {stopLink}
-        </p>
-        {notice !== null ? (
-          <p role="alert" className="text-xs/[18px] text-destructive">
-            {notice}
-          </p>
-        ) : null}
-      </div>
+      <DmHintWithAction
+        hintKind="inbound-only"
+        text={lead}
+        actionLabel="Stop syncing"
+        busyLabel="Stopping…"
+        busy={busy}
+        notice={notice}
+        onAction={!canStop || onStopSync === undefined ? undefined : () => void run(onStopSync)}
+      />
     );
   }
 

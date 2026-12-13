@@ -1044,6 +1044,11 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
         // The channel stopped syncing on the way: its author is told.
         return { kind: "failed", reason: "link-off" } as const;
       }
+      if (linked === "suppressed") {
+        // Outbound mirroring on this all-Zeke DM was suppressed while the job waited:
+        // settle quietly instead of showing a misleading "account" or "link-off" error.
+        return { kind: "skipped" } as const;
+      }
       if (linked.boundaryTs === null) {
         // The link's boundary is read right after it commits: until then
         // nothing goes, so every post lands above it and the history copy

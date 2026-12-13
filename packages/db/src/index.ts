@@ -996,7 +996,7 @@ export {
   listActiveDmSyncersBySlackIds,
   listDueSlackDmDiscoveries,
   listKnownSlackPeopleByIds,
-  listMemberActiveDmChannelIds,
+  listMemberKnownDmChannelIds,
   markSlackDmPermissionRevoked,
   releaseSlackDmDiscovery,
   saveSlackDmDiscoveryCursor,

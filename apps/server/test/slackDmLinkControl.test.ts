@@ -557,4 +557,193 @@ describe("Per-DM Slack sync stop/resume and both-or-neither outbound", () => {
       ),
     timeout,
   );
+
+  it.live(
+    "suppresses queued DM outbound when the co-participant stops before delivery, skips queued read marks on per-DM stop, and never uses a stopped user's token during live unseen DM discovery",
+    () =>
+      withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const teamId = team.slack.teams.test.id;
+            seedBasePeople(team);
+            team.slack.addChannel({
+              id: "D72SHARED",
+              teamId,
+              name: "dm-linus-ada",
+              kind: "im",
+              members: [team.slack.people.linus.id, team.slack.people.ada.id],
+              latestTs: "1700000100.000100",
+            });
+
+            yield* connectWorkspace(team, team.ada);
+            yield* team.slackService.sweep;
+
+            const linusMember = yield* findWorkspaceMember({
+              workspaceId: team.workspaceId,
+              userId: team.linus.user.id,
+            }).pipe(Effect.provideService(Database, team.database));
+            const adaMember = yield* findWorkspaceMember({
+              workspaceId: team.workspaceId,
+              userId: team.ada.user.id,
+            }).pipe(Effect.provideService(Database, team.database));
+
+            const dm = yield* startConversation(linusMember, [team.ada.user.id]).pipe(
+              Effect.provideService(Database, team.database),
+            );
+            yield* connectWithDms(team, team.linus, team.slack.people.linus);
+            yield* connectWithDms(team, team.ada, team.slack.people.ada);
+
+            const linusAccess = yield* findChannelAccess(linusMember, dm.conversation.id).pipe(
+              Effect.provideService(Database, team.database),
+            );
+            const adaAccess = yield* findChannelAccess(adaMember, dm.conversation.id).pipe(
+              Effect.provideService(Database, team.database),
+            );
+
+            // 1. Linus queues a post while both sync, then ADA (co-participant) stops this DM before delivery.
+            const queuedForBoth = yield* sendMessage(linusAccess, {
+              clientMessageId: crypto.randomUUID(),
+              text: "Queued before Ada stopped",
+              reply: null,
+            }).pipe(Effect.provideService(Database, team.database));
+            assert.isDefined(queuedForBoth.slackJobId);
+
+            // Also queue a read mark for Ada while active, then Ada stops before sweep drains it.
+            yield* markChannelRead(adaAccess, queuedForBoth.message.sequence).pipe(
+              Effect.provideService(Database, team.database),
+            );
+
+            yield* expectJson(
+              yield* team.fetchSlack(
+                workspaceSlackDmStopPath(team.workspaceId, dm.conversation.id),
+                jsonRequest("POST", team.ada.token, {}),
+              ),
+              200,
+              SlackDmLinkUpdated,
+            );
+
+            const writesBeforeDrain = team.slack.written.length;
+            yield* team.slackService.sendToSlack([queuedForBoth.slackJobId]);
+            yield* team.takeOutbound();
+            yield* makeSlackReadMarksDueForTests(team.workspaceId).pipe(
+              Effect.provideService(Database, team.database),
+            );
+            yield* team.slackService.sweep;
+            assert.strictEqual(team.slack.written.length, writesBeforeDrain);
+
+            // 2. Linus also stops so D72SHARED is unlinked, then Ada resumes? No: test live
+            //    unseen discovery when Linus stopped a DM that Ada never stopped: create an
+            //    unlinked DM where Linus stopped it and Ada didn't!
+            yield* expectJson(
+              yield* team.fetchSlack(
+                workspaceSlackDmStopPath(team.workspaceId, dm.conversation.id),
+                jsonRequest("POST", team.linus.token, {}),
+              ),
+              200,
+              SlackDmLinkUpdated,
+            );
+
+            // Both Linus and Ada stopped D72SHARED -> live webhook must NOT call either user's token.
+            const callersBeforeEvent = team.slack.callers.length;
+            yield* sendSignedSlackEvent(team, {
+              type: "event_callback",
+              team_id: teamId,
+              event_id: "EvBothStopped01",
+              event_time: 1_700_000_500,
+              authorizations: [{ user_id: team.slack.people.linus.id, is_bot: false }],
+              event: {
+                type: "message",
+                channel: "D72SHARED",
+                channel_type: "im",
+                user: team.slack.people.ada.id,
+                text: "Neither should fetch this stopped DM",
+                ts: "1700000500.000100",
+              },
+            });
+            yield* team.takeQueued();
+            assert.strictEqual(team.slack.callers.length, callersBeforeEvent);
+
+            // 3. If Linus stopped a DM that Ada did NOT stop (e.g., Ada was not yet syncing when
+            //    Linus stopped, then Ada turns on DM sync and a live unseen event arrives with
+            //    Linus first in candidates): Linus's token is NEVER used, and Ada discovers it!
+            team.slack.addUser({
+              id: "U72CO01",
+              teamId,
+              realName: "Jordan External",
+              email: "jordan@example.test",
+            });
+            team.slack.addChannel({
+              id: "G72MIXED",
+              teamId,
+              name: "mpdm-linus--ada--jordan",
+              kind: "mpim",
+              members: [team.slack.people.linus.id, team.slack.people.ada.id, "U72CO01"],
+              latestTs: "1700000550.000100",
+            });
+            // Turn Ada's global DM sync off first so only Linus discovers & stops G72MIXED, then Ada turns back on.
+            const adaOff = yield* team.fetchSlack(
+              workspaceSlackDmsStopPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, { removeCopies: false }),
+            );
+            assert.strictEqual(adaOff.status, 200);
+            // Linus discovers G72MIXED via live event, then stops it so it unlinks with Linus `stopped`.
+            yield* sendSignedSlackEvent(team, {
+              type: "event_callback",
+              team_id: teamId,
+              event_id: "EvG72Init01",
+              event_time: 1_700_000_550,
+              authorizations: [{ user_id: team.slack.people.linus.id, is_bot: false }],
+              event: {
+                type: "message",
+                channel: "G72MIXED",
+                channel_type: "mpim",
+                user: "U72CO01",
+                text: "Initial mpim message",
+                ts: "1700000550.000100",
+              },
+            });
+            yield* team.takeQueued();
+            const mpimConvo = (yield* listWireConversations(
+              team,
+              team.linus.token,
+            )).conversations.find((c) => c.slackPeople?.some((p) => p.name === "Jordan External"));
+            assert.isDefined(mpimConvo);
+            yield* expectJson(
+              yield* team.fetchSlack(
+                workspaceSlackDmStopPath(team.workspaceId, mpimConvo.id),
+                jsonRequest("POST", team.linus.token, {}),
+              ),
+              200,
+              SlackDmLinkUpdated,
+            );
+
+            // Re-enable Ada's global DM sync (without rediscovering G72MIXED yet? Discovery runs immediately,
+            // so test discoverUnseenDm directly via `team.slackService.discoverUnseenDm` after stopping!).
+            // Actually, re-enabling Ada's DM sync runs discovery which links G72MIXED for Ada while keeping Linus stopped!
+            const callersBeforeUnseen = team.slack.callers.length;
+            const adaBackOn = yield* team.fetchSlack(
+              workspaceSlackDmsStartPath(team.workspaceId),
+              jsonRequest("POST", team.ada.token, {}),
+            );
+            assert.strictEqual(adaBackOn.status, 200);
+            const callersForAdaDiscovery = team.slack.callers.slice(callersBeforeUnseen);
+            assert.isFalse(
+              callersForAdaDiscovery.some((c) => c.userId === team.slack.people.linus.id),
+            );
+            const linusViewAfterAda = (yield* listWireConversations(
+              team,
+              team.linus.token,
+            )).conversations.find((c) => c.id === mpimConvo.id);
+            const adaViewAfterAda = (yield* listWireConversations(
+              team,
+              team.ada.token,
+            )).conversations.find((c) => c.id === mpimConvo.id);
+            assert.strictEqual(linusViewAfterAda?.slackStopped, true);
+            assert.isUndefined(linusViewAfterAda?.slack?.canStop);
+            assert.strictEqual(adaViewAfterAda?.slack?.canStop, true);
+          }),
+        fakeSlackSetUp,
+      ),
+    timeout,
+  );
 });

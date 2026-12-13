@@ -246,6 +246,7 @@ interface MergePlan {
   };
   readonly actorUserId: string;
   readonly activeSyncUserIds: ReadonlyArray<string>;
+  readonly stoppedSyncUserIds: ReadonlyArray<string>;
 }
 
 /** The reads that decide a merge, under the caller's locks: a plan, or `undefined` to skip. */
@@ -305,9 +306,23 @@ const planMergeInTx = (
       return undefined;
     }
     const fromSyncers = yield* syncersOfLinkInTx(tx, workspaceId, from.id);
+    const stoppedRows = yield* tx
+      .select({ userId: slackDmSyncLinks.userId })
+      .from(slackDmSyncLinks)
+      .where(
+        and(
+          eq(slackDmSyncLinks.workspaceId, workspaceId),
+          eq(slackDmSyncLinks.slackChannelId, from.slackChannelId),
+          eq(slackDmSyncLinks.state, "stopped"),
+          inArray(slackDmSyncLinks.userId, [...input.userIds]),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    const stoppedSet = new Set(stoppedRows.map((row) => row.userId));
+    const eligibleSyncUserIds = activeSyncUserIds.filter((userId) => !stoppedSet.has(userId));
     // Whoever linked it goes on syncing it, so the new link is made as one of them.
     const actorUserId =
-      activeSyncUserIds.find((userId) => fromSyncers.includes(userId)) ?? activeSyncUserIds[0];
+      eligibleSyncUserIds.find((userId) => fromSyncers.includes(userId)) ?? eligibleSyncUserIds[0];
     if (actorUserId === undefined) {
       return undefined;
     }
@@ -329,7 +344,8 @@ const planMergeInTx = (
       slackTeamId: workspace.slackTeamId,
       fromLink: { id: from.id, slackChannelId: from.slackChannelId, kind },
       actorUserId,
-      activeSyncUserIds,
+      activeSyncUserIds: eligibleSyncUserIds,
+      stoppedSyncUserIds: [...stoppedSet],
     };
   });
 
@@ -448,6 +464,23 @@ export const mergeSlackDmInTx = (
       createdConversation: false,
       activeSyncUserIds: plan.activeSyncUserIds,
     });
+    if (plan.stoppedSyncUserIds.length > 0) {
+      // Carry forward per-DM opt-outs onto the merged link so stopped participants
+      // stay stopped and can resume explicitly on the merged DM.
+      yield* tx
+        .insert(slackDmSyncLinks)
+        .values(
+          plan.stoppedSyncUserIds.map((userId) => ({
+            workspaceId,
+            userId,
+            linkId: link.linkId,
+            slackChannelId: plan.fromLink.slackChannelId,
+            state: "stopped" as const,
+          })),
+        )
+        .onConflictDoNothing()
+        .pipe(Effect.mapError(toDatabaseError));
+    }
     if (link.copyId === null) {
       return yield* Effect.die(new Error("A merged Slack DM's link reserved no history copy."));
     }

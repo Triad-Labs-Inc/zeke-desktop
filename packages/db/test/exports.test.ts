@@ -285,7 +285,7 @@ describe("@zeke/db exports", () => {
       "listKnownSlackPeopleByIds",
       "listLiveWorkspaceInvites",
       "listLostSlackReadMarks",
-      "listMemberActiveDmChannelIds",
+      "listMemberKnownDmChannelIds",
       "listMessagesAfter",
       "listMessagesBefore",
       "listMessagesChangedAfter",

@@ -9,7 +9,7 @@ import {
   listActiveDmSyncersBySlackIds,
   listDueSlackDmDiscoveries,
   listKnownSlackPeopleByIds,
-  listMemberActiveDmChannelIds,
+  listMemberKnownDmChannelIds,
   markSlackDmPermissionRevoked,
   releaseSlackDmDiscovery,
   saveSlackDmDiscoveryCursor,
@@ -496,7 +496,7 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
 
           // Skip DMs already linked or terminally settled on this page before any per-DM Slack API call.
           const alreadyLinked = yield* input.run(
-            listMemberActiveDmChannelIds({
+            listMemberKnownDmChannelIds({
               workspaceId: lease.workspaceId,
               userId: lease.userId,
               slackChannelIds: parsedDms
@@ -721,6 +721,7 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
         listActiveDmSyncersBySlackIds({
           teamId: event.teamId,
           slackUserIds: event.candidateSlackUserIds,
+          slackChannelId: event.slackChannelId,
         }),
       );
       if (syncers.length === 0) {
@@ -766,7 +767,7 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
           }),
         );
         if (linked === undefined) {
-          return "not_applicable" as const;
+          continue;
         }
         if (linked.needsBoundary) {
           yield* input.readBoundary({

@@ -217,6 +217,8 @@ export const slackFailureSentence = (failure: ApiFailure): string => {
       return "That Slack account is in another Slack workspace than the one connected here. Connect with an account of that workspace.";
     case "SlackDmSyncDisabled":
       return "An admin turned off direct message sync for this workspace.";
+    case "SlackAccountNeeded":
+      return "Connect your Slack account first.";
     case "SlackDmScopesMissing":
       return "Zeke needs one more permission from Slack to read your direct messages.";
     case "SlackDmSyncRemoving":

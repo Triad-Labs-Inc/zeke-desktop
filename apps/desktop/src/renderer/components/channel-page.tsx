@@ -56,7 +56,11 @@ import {
   SlackConnectBar,
   slackLockedReason,
 } from "./slack-connect-bar.tsx";
-import { SlackDmComposerHint, SlackDmStoppedMark, SlackDmSyncedMark } from "./slack-dm-history.tsx";
+import {
+  SlackDmComposerHint,
+  SlackDmHeaderMark,
+  type SlackDmHeaderMode,
+} from "./slack-dm-history.tsx";
 import { SharedChannelMark, SlackSharedInviteBanner } from "./slack-shared-channels.tsx";
 import { SlackNotDeletedList } from "./slack-not-sent.tsx";
 import { SendingPausedNotice } from "./sending-paused.tsx";
@@ -329,6 +333,25 @@ export function ChannelPage({
           return result;
         }
       : undefined;
+  const dmHeaderMark = ((): {
+    readonly mode: SlackDmHeaderMode;
+    readonly external: boolean;
+    readonly onAction: typeof stopDmSync;
+  } | null => {
+    if (syncedDm !== undefined) {
+      const external = syncedDm.conversation.slack.external;
+      if (syncedDm.conversation.slackStopped === true && resumeDmSync !== undefined) {
+        return { mode: "stopped-shared", external, onAction: resumeDmSync };
+      }
+      const mode: SlackDmHeaderMode =
+        syncedDm.conversation.slack.outbound === false ? "inbound-only" : "synced";
+      return { mode, external, onAction: stopDmSync };
+    }
+    if (resumeDmSync !== undefined && conversation !== undefined) {
+      return { mode: "stopped", external: false, onAction: resumeDmSync };
+    }
+    return null;
+  })();
   const composerHint =
     canPost && syncedDm !== undefined ? (
       <SlackDmComposerHint
@@ -604,18 +627,13 @@ export function ChannelPage({
               sharedInvite={channel.slack.sharedInvite}
             />
           ) : null}
-          {syncedDm !== undefined ? (
-            <SlackDmSyncedMark
-              key={channelKey(entry, syncedDm)}
-              external={syncedDm.conversation.slack.external}
-              outbound={syncedDm.conversation.slack.outbound !== false}
-              canStop={syncedDm.conversation.slack.canStop === true}
-              canResume={syncedDm.conversation.slackStopped === true}
-              onStopSync={stopDmSync}
-              onResumeSync={resumeDmSync}
+          {dmHeaderMark !== null && conversation !== undefined ? (
+            <SlackDmHeaderMark
+              key={channelKey(entry, conversation)}
+              mode={dmHeaderMark.mode}
+              external={dmHeaderMark.external}
+              onAction={dmHeaderMark.onAction}
             />
-          ) : resumeDmSync !== undefined && conversation !== undefined ? (
-            <SlackDmStoppedMark key={channelKey(entry, conversation)} onResumeSync={resumeDmSync} />
           ) : null}
           {conversation === undefined ? (
             <SlackHistoryPill history={channel?.slack?.history} />

@@ -1,5 +1,5 @@
 import { grantsDmSync } from "@zeke/shared/slackDms";
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
@@ -9,7 +9,6 @@ import {
   type Transaction,
   toDatabaseError,
 } from "../Database.ts";
-import { lockChannelRow } from "../channelRowLock.ts";
 import type { ChannelAccess } from "../channels.ts";
 import {
   channelMembers,
@@ -57,38 +56,69 @@ import { lockSlackOf } from "./slackLock.ts";
 export interface StoppedChannelSlackDm {
   readonly changed: boolean;
   readonly unlinked: boolean;
-  readonly affectedUserIds: ReadonlyArray<string>;
 }
 
-export interface ResumedChannelSlackDm {
-  readonly changed: boolean;
-  readonly linkId: string | null;
-  readonly slackChannelId: string | null;
-  readonly needsBoundary: boolean;
-  readonly copyId: string | null;
-  readonly affectedUserIds: ReadonlyArray<string>;
-}
+export type ResumedChannelSlackDm =
+  | { readonly changed: false }
+  | {
+      readonly changed: true;
+      readonly linkId: string;
+      readonly slackChannelId: string;
+      readonly needsBoundary: boolean;
+      readonly copyId: string | null;
+    };
 
-const memberIdsOfChannelInTx = (
+/**
+ * Acquires steps 1–3 (`workspace_members`, `channels` FOR UPDATE, `lockSlackOf`)
+ * and confirms the caller is still an active member of this conversation.
+ */
+const lockConversationForSlackDmInTx = (
   tx: Transaction,
-  workspaceId: string,
-  channelId: string,
-): Effect.Effect<ReadonlyArray<string>, DatabaseError> =>
-  tx
-    .select({ userId: channelMembers.userId })
-    .from(channelMembers)
-    .where(
-      and(eq(channelMembers.workspaceId, workspaceId), eq(channelMembers.channelId, channelId)),
-    )
-    .pipe(
-      Effect.mapError(toDatabaseError),
-      Effect.map((rows) => rows.map((row) => row.userId)),
-    );
+  access: ChannelAccess,
+): Effect.Effect<boolean, DatabaseError> =>
+  Effect.gen(function* () {
+    // Step 1: lock member row and confirm active membership.
+    const lockedMembers = yield* lockMemberRows(tx, access.workspaceId, [access.userId]);
+    if (lockedMembers[0]?.isActive !== true) {
+      return false;
+    }
+
+    // Step 2: lock channel row in one query and confirm it is a conversation.
+    const [channelRow] = yield* tx
+      .select({ kind: channels.kind })
+      .from(channels)
+      .where(and(eq(channels.id, access.channelId), eq(channels.workspaceId, access.workspaceId)))
+      .for("update")
+      .pipe(Effect.mapError(toDatabaseError));
+    if (channelRow?.kind !== "conversation") {
+      return false;
+    }
+
+    // Re-verify channel membership inside the transaction (guards against concurrent retirement).
+    const [membership] = yield* tx
+      .select({ userId: channelMembers.userId })
+      .from(channelMembers)
+      .where(
+        and(
+          eq(channelMembers.workspaceId, access.workspaceId),
+          eq(channelMembers.channelId, access.channelId),
+          eq(channelMembers.userId, access.userId),
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    if (membership === undefined) {
+      return false;
+    }
+
+    // Step 3: workspace Slack lock.
+    yield* lockSlackOf(tx, access.workspaceId);
+    return true;
+  });
 
 /**
  * Stops Slack DM sync for the caller alone on `access.channelId` (keeping all
  * synced messages and files in Zeke). Idempotent when the caller is not
- * actively syncing this DM.
+ * actively syncing this DM or their global DM sync is not active.
  */
 export const stopChannelSlackDmSync = (
   access: ChannelAccess,
@@ -97,30 +127,25 @@ export const stopChannelSlackDmSync = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        // Step 1: lock member row and confirm active membership.
-        const lockedMembers = yield* lockMemberRows(tx, access.workspaceId, [access.userId]);
-        if (lockedMembers[0]?.isActive !== true) {
-          return { changed: false, unlinked: false, affectedUserIds: [] };
+        if (!(yield* lockConversationForSlackDmInTx(tx, access))) {
+          return { changed: false, unlinked: false };
         }
 
-        // Step 2: lock channel row and verify it is a conversation.
-        const visibility = yield* lockChannelRow(tx, access.workspaceId, access.channelId);
-        if (visibility === null) {
-          return { changed: false, unlinked: false, affectedUserIds: [] };
-        }
-        const [channelRow] = yield* tx
-          .select({ kind: channels.kind })
-          .from(channels)
+        // Step 11b: require active personal DM sync (never flip revoked/preserved rows to stopped).
+        const [dmSync] = yield* tx
+          .select({ state: slackDmSyncs.state })
+          .from(slackDmSyncs)
           .where(
-            and(eq(channels.id, access.channelId), eq(channels.workspaceId, access.workspaceId)),
+            and(
+              eq(slackDmSyncs.workspaceId, access.workspaceId),
+              eq(slackDmSyncs.userId, access.userId),
+            ),
           )
+          .for("share")
           .pipe(Effect.mapError(toDatabaseError));
-        if (channelRow?.kind !== "conversation") {
-          return { changed: false, unlinked: false, affectedUserIds: [] };
+        if (dmSync?.state !== "active") {
+          return { changed: false, unlinked: false };
         }
-
-        // Step 3: workspace Slack lock.
-        yield* lockSlackOf(tx, access.workspaceId);
 
         // Step 12: lock the active DM link for this conversation, then the caller's sync-link row.
         const [activeLink] = yield* tx
@@ -144,7 +169,7 @@ export const stopChannelSlackDmSync = (
           .for("update", { of: slackLinks })
           .pipe(Effect.mapError(toDatabaseError));
         if (activeLink === undefined) {
-          return { changed: false, unlinked: false, affectedUserIds: [] };
+          return { changed: false, unlinked: false };
         }
 
         const [ownSyncLink] = yield* tx
@@ -161,7 +186,7 @@ export const stopChannelSlackDmSync = (
           .for("update")
           .pipe(Effect.mapError(toDatabaseError));
         if (ownSyncLink === undefined) {
-          return { changed: false, unlinked: false, affectedUserIds: [] };
+          return { changed: false, unlinked: false };
         }
 
         yield* tx
@@ -182,15 +207,9 @@ export const stopChannelSlackDmSync = (
         const unlinkedCount = sharedSet.has(activeLink.id)
           ? 0
           : yield* unlinkDmLinksInTx(tx, access.workspaceId, [activeLink.id]);
-        const affectedUserIds = yield* memberIdsOfChannelInTx(
-          tx,
-          access.workspaceId,
-          access.channelId,
-        );
         return {
           changed: true,
           unlinked: unlinkedCount > 0,
-          affectedUserIds,
         };
       }),
     );
@@ -199,7 +218,8 @@ export const stopChannelSlackDmSync = (
 /**
  * Resumes Slack DM sync for the caller on `access.channelId` after a previous
  * per-DM stop. Re-activates the DM's `slack_links` row (with a catch-up history
- * copy from its previous boundary) if it was unlinked.
+ * copy from its previous boundary) if it was unlinked, skipping any link that
+ * would conflict with another active link on the same conversation or Slack DM.
  */
 export const resumeChannelSlackDmSync = (
   access: ChannelAccess,
@@ -216,51 +236,9 @@ export const resumeChannelSlackDmSync = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        // Step 1: lock member row.
-        const lockedMembers = yield* lockMemberRows(tx, access.workspaceId, [access.userId]);
-        if (lockedMembers[0]?.isActive !== true) {
-          return {
-            changed: false,
-            linkId: null,
-            slackChannelId: null,
-            needsBoundary: false,
-            copyId: null,
-            affectedUserIds: [],
-          };
+        if (!(yield* lockConversationForSlackDmInTx(tx, access))) {
+          return { changed: false } as const;
         }
-
-        // Step 2: lock channel row and verify it is a conversation.
-        const visibility = yield* lockChannelRow(tx, access.workspaceId, access.channelId);
-        if (visibility === null) {
-          return {
-            changed: false,
-            linkId: null,
-            slackChannelId: null,
-            needsBoundary: false,
-            copyId: null,
-            affectedUserIds: [],
-          };
-        }
-        const [channelRow] = yield* tx
-          .select({ kind: channels.kind })
-          .from(channels)
-          .where(
-            and(eq(channels.id, access.channelId), eq(channels.workspaceId, access.workspaceId)),
-          )
-          .pipe(Effect.mapError(toDatabaseError));
-        if (channelRow?.kind !== "conversation") {
-          return {
-            changed: false,
-            linkId: null,
-            slackChannelId: null,
-            needsBoundary: false,
-            copyId: null,
-            affectedUserIds: [],
-          };
-        }
-
-        // Step 3: workspace Slack lock.
-        yield* lockSlackOf(tx, access.workspaceId);
 
         // Step 5: workspace connected and DM sync allowed.
         const [workspace] = yield* tx
@@ -317,17 +295,12 @@ export const resumeChannelSlackDmSync = (
           .for("share")
           .pipe(Effect.mapError(toDatabaseError));
         if (dmSync?.state !== "active") {
-          return {
-            changed: false,
-            linkId: null,
-            slackChannelId: null,
-            needsBoundary: false,
-            copyId: null,
-            affectedUserIds: [],
-          };
+          return { changed: false } as const;
         }
 
-        // Step 12: find the caller's stopped DM link row on this conversation.
+        // Step 12: find the caller's most recent resumable stopped DM link row on this
+        // conversation, excluding any link whose channel or Slack DM is already actively
+        // linked under a different `slack_links.id` (prevents partial unique index conflicts).
         const [stopped] = yield* tx
           .select({
             linkId: slackLinks.id,
@@ -359,19 +332,28 @@ export const resumeChannelSlackDmSync = (
             and(
               eq(slackLinks.workspaceId, access.workspaceId),
               eq(slackLinks.channelId, access.channelId),
+              sql`not exists (
+                select 1 from ${slackLinks} as other_channel_link
+                where other_channel_link.workspace_id = ${slackLinks.workspaceId}
+                  and other_channel_link.channel_id = ${slackLinks.channelId}
+                  and other_channel_link.status = 'active'
+                  and other_channel_link.id <> ${slackLinks.id}
+              )`,
+              sql`not exists (
+                select 1 from ${slackLinks} as other_slack_link
+                where other_slack_link.workspace_id = ${slackLinks.workspaceId}
+                  and other_slack_link.slack_channel_id = ${slackLinks.slackChannelId}
+                  and other_slack_link.status = 'active'
+                  and other_slack_link.id <> ${slackLinks.id}
+              )`,
             ),
           )
+          .orderBy(desc(slackLinks.linkedAt))
+          .limit(1)
           .for("update", { of: slackLinks })
           .pipe(Effect.mapError(toDatabaseError));
         if (stopped === undefined || (stopped.kind !== "im" && stopped.kind !== "mpim")) {
-          return {
-            changed: false,
-            linkId: null,
-            slackChannelId: null,
-            needsBoundary: false,
-            copyId: null,
-            affectedUserIds: [],
-          };
+          return { changed: false } as const;
         }
 
         const linked = yield* activateDmLinkInTx(tx, {
@@ -385,19 +367,13 @@ export const resumeChannelSlackDmSync = (
           resumeActor: true,
           emitHistoryLine: false,
         });
-        const affectedUserIds = yield* memberIdsOfChannelInTx(
-          tx,
-          access.workspaceId,
-          access.channelId,
-        );
         return {
           changed: true,
           linkId: linked.linkId,
           slackChannelId: stopped.slackChannelId,
           needsBoundary: linked.needsBoundary,
           copyId: linked.copyId,
-          affectedUserIds,
-        };
+        } as const;
       }),
     );
   }).pipe(Effect.withSpan("resumeChannelSlackDmSync"));

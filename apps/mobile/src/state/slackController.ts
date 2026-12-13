@@ -339,6 +339,7 @@ export const createSlackController = (services: SlackServices) => {
     send: (bound: WorkspaceBinding) => Promise<ApiResult<A>>,
     apply: (value: A, bound: WorkspaceBinding) => void,
     onFailure?: (failure: ApiFailure) => void,
+    options?: { readonly recordNotice?: boolean },
   ): Promise<ActionResult<A>> => {
     const bound = binding;
     if (bound === null) {
@@ -347,8 +348,13 @@ export const createSlackController = (services: SlackServices) => {
     if (snapshot.busy !== null) {
       return Promise.resolve({ ok: false, problem: busyProblem });
     }
-    update({ busy: kind, busyRowId: rowId, notice: null });
-    return finishWrite(bound, generation, send, apply, onFailure);
+    const recordNotice = options?.recordNotice !== false;
+    update(
+      recordNotice
+        ? { busy: kind, busyRowId: rowId, notice: null }
+        : { busy: kind, busyRowId: rowId },
+    );
+    return finishWrite(bound, generation, send, apply, onFailure, recordNotice);
   };
 
   /** The rest of a write, once it holds `busy`. */
@@ -358,6 +364,7 @@ export const createSlackController = (services: SlackServices) => {
     send: (bound: WorkspaceBinding) => Promise<ApiResult<A>>,
     apply: (value: A, bound: WorkspaceBinding) => void,
     onFailure?: (failure: ApiFailure) => void,
+    recordNotice = true,
   ): Promise<ActionResult<A>> => {
     const result = await send(bound);
     if (current(started) === null) {
@@ -366,7 +373,9 @@ export const createSlackController = (services: SlackServices) => {
     update({ busy: null, busyRowId: null });
     if (!result.ok) {
       const problem = fail(bound, result.error);
-      update({ notice: problem });
+      if (recordNotice) {
+        update({ notice: problem });
+      }
       onFailure?.(result.error);
       return { ok: false, problem };
     }
@@ -691,6 +700,8 @@ export const createSlackController = (services: SlackServices) => {
         channelId,
         (bound) => api.stopChannelSlackDmSync(bound.token, bound.workspaceId, channelId),
         () => {},
+        undefined,
+        { recordNotice: false },
       ),
 
     /** Resumes Slack sync for a single DM conversation previously stopped by this member. */
@@ -700,6 +711,8 @@ export const createSlackController = (services: SlackServices) => {
         channelId,
         (bound) => api.resumeChannelSlackDmSync(bound.token, bound.workspaceId, channelId),
         () => {},
+        undefined,
+        { recordNotice: false },
       ),
 
     /** Reads the people and channels from Slack again (owners and admins). */

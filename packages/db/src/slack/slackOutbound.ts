@@ -1022,6 +1022,14 @@ export const findSlackJobToken = (
         slackChannelKind: slackChannels.kind,
         dmSyncState: slackDmSyncs.state,
         dmSyncLinkState: slackDmSyncLinks.state,
+        dmOutboundAllowed: sql<boolean>`case when ${slackChannels.kind} = 'channel' then true
+          else ${dmOutboundAllowedSql({
+            workspaceId: sql`${slackLinks.workspaceId}`,
+            channelId: sql`${slackLinks.channelId}`,
+            linkId: sql`${slackLinks.id}`,
+            slackTeamId: sql`${slackWorkspaces.slackTeamId}`,
+          })}
+        end`,
       })
       .from(slackAccounts)
       .innerJoin(
@@ -1085,6 +1093,7 @@ export const findSlackJobToken = (
       (!row.allowDmSync ||
         row.dmSyncState !== "active" ||
         row.dmSyncLinkState !== "active" ||
+        !row.dmOutboundAllowed ||
         !grantsDmSync(row.scopes))
     ) {
       return undefined;
@@ -1123,20 +1132,39 @@ export const findSlackJobAuthorName = (
  */
 export const findSlackJobLink = (
   job: SlackJob,
-): Effect.Effect<LinkedChannel | undefined, DatabaseError, Database> =>
-  findLinkedChannelOfLink(job.linkId).pipe(
-    Effect.map((linked) =>
+): Effect.Effect<LinkedChannel | "suppressed" | undefined, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const linked = yield* findLinkedChannelOfLink(job.linkId);
+    if (
       typeof linked === "string" ||
       linked.channelId !== job.channelId ||
       linked.workspaceId !== job.workspaceId ||
       // As `slackSyncOf`: a private Slack channel's link to a public Zeke
       // channel is not synced (the server turns it off).
       (linked.slackChannelPrivate && linked.channelVisibility === "public")
-        ? undefined
-        : linked,
-    ),
-    Effect.withSpan("findSlackJobLink"),
-  );
+    ) {
+      return undefined;
+    }
+    if (linked.isDm) {
+      const drizzle = drizzleOf(yield* Database);
+      const [row] = yield* drizzle
+        .select({
+          allowed: dmOutboundAllowedSql({
+            workspaceId: sql`${slackLinks.workspaceId}`,
+            channelId: sql`${slackLinks.channelId}`,
+            linkId: sql`${slackLinks.id}`,
+            slackTeamId: sql`${linked.teamId}`,
+          }),
+        })
+        .from(slackLinks)
+        .where(eq(slackLinks.id, linked.linkId))
+        .pipe(Effect.mapError(toDatabaseError));
+      if (row?.allowed !== true) {
+        return "suppressed" as const;
+      }
+    }
+    return linked;
+  }).pipe(Effect.withSpan("findSlackJobLink"));
 
 /** What a job needs of Zeke when it runs, read together. */
 export interface SlackJobFacts {
