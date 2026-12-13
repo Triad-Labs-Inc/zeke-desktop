@@ -38,7 +38,8 @@ import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
  *   `docMediaFormatVersion`. The page is found by the link, in the doc's
  *   workspace only, so no request names a page of its own choosing.
  * - **Reading.** Anyone who may open the doc reads a page it lists
- *   ({@link findDocLinkPreviewPage}, {@link listDocLinkPreviewPagesForUrls});
+ *   ({@link findDocLinkPreviewPage}, {@link listDocLinkPreviewPages},
+ *   {@link listDocLinkPreviewPagesForUrls});
  *   anyone with its public link does by the link's token
  *   ({@link findPublicDocLinkPreviewPage}, {@link listPublicDocLinkPreviewPages}).
  *   A page the doc does not list is never answered, whatever the
@@ -383,6 +384,17 @@ export const findDocLinkPreviewPage = (
     const [page] = yield* readListedPages(access, eq(docLinkPreviews.pageId, pageId));
     return page ?? (yield* new DocLinkPreviewNotFound());
   }).pipe(Effect.withSpan("findDocLinkPreviewPage"));
+
+/**
+ * Every page the doc `access` names lists, by link, for anyone who may
+ * open it (viewers and commenters too): what its preview blocks show.
+ * Empty while the workspace's switch is off. One statement by the doc's
+ * primary key; bounded by `docMaxLinkPreviewsPerDoc`.
+ */
+export const listDocLinkPreviewPages = (
+  access: DocAccess,
+): Effect.Effect<ReadonlyArray<DocLinkPreviewPage>, DatabaseError, Database> =>
+  readListedPages(access, undefined).pipe(Effect.withSpan("listDocLinkPreviewPages"));
 
 /**
  * The pages of `urls` the doc `access` names lists, for anyone who may

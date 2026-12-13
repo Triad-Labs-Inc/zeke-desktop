@@ -5,9 +5,11 @@ import { docYjsFragmentName } from "@zeke/doc-format";
 import {
   DocActionNotAllowed,
   DocDetails,
+  DocLinkPreviewList,
   DocLinkPreviewNotFound,
   docLinkPreviewPicturePath,
   DocLinkPreviewResolved,
+  docLinkPreviewsPath,
   docLinkPreviewsResolvePath,
   DocNotFound,
   docPublicLinkPath,
@@ -428,6 +430,135 @@ describe("doc link preview routes", () => {
             404,
             DocNotFound,
           );
+        }),
+      ),
+    timeout,
+  );
+});
+
+/** `GET` the doc's list of link previews as `session`. */
+const list = (fetch: Fetch, team: Team, session: TestSession, docId: string) =>
+  fetch(docLinkPreviewsPath(team.workspaceId, docId), { headers: bearer(session.token) });
+
+describe("a doc's list of link previews", () => {
+  it.live(
+    "answers every listed page to viewers, commenters and editors, and reads no page",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const site = makeSite();
+          site.answers.set(story, storyPage);
+          site.answers.set("https://alder.example.com/", page(`<title>Alder</title>`));
+          const fetch = previewsFetch(team, site, makeCache().cache);
+          const { docId, vic } = yield* sharedDoc(team);
+          const cam = yield* team.signIn("Cam");
+          yield* team.add(cam, "member");
+          yield* shared(team, team.linus, docId, user(cam), "comment");
+
+          const empty = yield* expectJson(
+            yield* list(fetch, team, vic, docId),
+            200,
+            DocLinkPreviewList,
+          );
+          assert.deepStrictEqual(empty.previews, []);
+
+          const first = yield* resolved(fetch, team, team.ada, docId, story);
+          const second = yield* resolved(
+            fetch,
+            team,
+            team.ada,
+            docId,
+            "https://alder.example.com/",
+          );
+          const fetched = [...site.fetched];
+          for (const reader of [team.linus, team.ada, cam, vic]) {
+            const answer = yield* list(fetch, team, reader, docId);
+            assert.strictEqual(answer.headers.get("cache-control"), "no-store");
+            const listed = yield* expectJson(answer, 200, DocLinkPreviewList);
+            // By link, never the pictures' addresses on the other site.
+            assert.deepStrictEqual(listed.previews, [second.preview, first.preview]);
+          }
+          assert.notInclude(
+            yield* bodyText(yield* list(fetch, team, vic, docId)),
+            "news.example.com/pic.png",
+          );
+          assert.deepStrictEqual(site.fetched, fetched);
+          // A list is read only: no `POST`, no other segment.
+          const posted = yield* fetch(
+            docLinkPreviewsPath(team.workspaceId, docId),
+            jsonRequest("POST", team.ada.token, {}),
+          );
+          assert.strictEqual(posted.status, 404);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "keeps each doc's list to itself, and refuses whoever may not open the doc",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const site = makeSite();
+          site.answers.set(story, storyPage);
+          const fetch = previewsFetch(team, site, makeCache().cache);
+          const { docId } = yield* sharedDoc(team);
+          yield* resolved(fetch, team, team.ada, docId, story);
+          const other = yield* createDoc(team, team.ada, { title: "Unlisted" });
+          const otherList = yield* expectJson(
+            yield* list(fetch, team, team.ada, other.id),
+            200,
+            DocLinkPreviewList,
+          );
+          assert.deepStrictEqual(otherList.previews, []);
+          yield* expectJson(yield* list(fetch, team, team.mary, docId), 404, DocNotFound);
+          yield* expectJson(yield* list(fetch, team, team.eve, docId), 404, WorkspaceNotFound);
+          yield* expectJson(
+            yield* list(fetch, team, team.ada, crypto.randomUUID()),
+            404,
+            DocNotFound,
+          );
+          const signedOut = yield* fetch(docLinkPreviewsPath(team.workspaceId, docId), {});
+          assert.strictEqual(signedOut.status, 401);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "answers an empty list while the workspace shows no link previews",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const site = makeSite();
+          site.answers.set(story, storyPage);
+          const fetch = previewsFetch(team, site, makeCache().cache);
+          const { docId, vic } = yield* sharedDoc(team);
+          const listed = yield* resolved(fetch, team, team.ada, docId, story);
+          const switchTo = (on: boolean) =>
+            onDatabase(
+              team.database,
+              Effect.flatMap(
+                findWorkspaceMember({ workspaceId: team.workspaceId, userId: team.ada.user.id }),
+                (owner) => setWorkspaceLinkPreviews(owner, on),
+              ),
+            );
+          yield* switchTo(false);
+          for (const reader of [team.ada, vic]) {
+            const off = yield* expectJson(
+              yield* list(fetch, team, reader, docId),
+              200,
+              DocLinkPreviewList,
+            );
+            assert.deepStrictEqual(off.previews, []);
+          }
+          yield* switchTo(true);
+          const on = yield* expectJson(
+            yield* list(fetch, team, vic, docId),
+            200,
+            DocLinkPreviewList,
+          );
+          assert.deepStrictEqual(on.previews, [listed.preview]);
         }),
       ),
     timeout,

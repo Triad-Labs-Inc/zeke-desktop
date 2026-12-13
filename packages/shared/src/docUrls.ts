@@ -51,8 +51,12 @@ export const docImagesPath = (workspaceId: string, docId: string) =>
 export const docImagePath = (workspaceId: string, docId: string, imageId: string) =>
   `${docImagesPath(workspaceId, docId)}/${encodeURIComponent(imageId)}`;
 
-/** A doc's link previews: see {@link docLinkPreviewsResolvePath} and {@link docLinkPreviewPicturePath}. */
-const docLinkPreviewsPath = (workspaceId: string, docId: string) =>
+/**
+ * `GET` lists every page the doc's preview blocks may name
+ * (`DocLinkPreviewList`), for anyone who may open the doc; empty while the
+ * workspace shows no link previews. It never makes the server read a page.
+ */
+export const docLinkPreviewsPath = (workspaceId: string, docId: string) =>
   `${docPath(workspaceId, docId)}/link-previews`;
 
 /**

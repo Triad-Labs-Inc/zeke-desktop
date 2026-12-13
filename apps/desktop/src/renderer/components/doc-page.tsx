@@ -1,4 +1,12 @@
-import { type CommentSelection, DocEditor, type DocEditorHandle } from "@zeke/doc-editor";
+import {
+  type CommentSelection,
+  type DocBlockCommentTarget,
+  DocEditor,
+  type DocEditorHandle,
+  type DocImageAdapter,
+  type DocLinkPreviewAdapter,
+} from "@zeke/doc-editor";
+import { docImageUrl } from "@zeke/shared/docImageRules";
 import { docTitleMaxLength } from "@zeke/shared/docRules";
 import { PlusIcon } from "lucide-react";
 import {
@@ -14,20 +22,23 @@ import {
 } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docCapabilitiesOf, isEnded, rescueWhyOf } from "../lib/docCapabilities.ts";
-import { type CommentFilter, openCommentIdsOf } from "../lib/docComments.ts";
+import { type CommentFilter, openBlockCommentsOf, openCommentIdsOf } from "../lib/docComments.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
 import { type DocCommentsController, useDocComments } from "../lib/useDocComments.ts";
+import { useDocMedia } from "../lib/useDocMedia.ts";
 import { useDocVersions } from "../lib/useDocVersions.ts";
 import type { CommentFocus, DocsController } from "../lib/useDocs.ts";
 import { type DocSessionStore, useDocSession, useDocSessionValue } from "../lib/useDocSession.ts";
 import { useNow } from "../lib/useNow.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { DocBanners, DocGone } from "./doc-banners.tsx";
-import { DocCommentsPanel } from "./doc-comments-panel.tsx";
+import { type CommentDraft, DocCommentsPanel } from "./doc-comments-panel.tsx";
 import { DocHistoryPanel, DocVersionPreviewView } from "./doc-history-panel.tsx";
 import { DocPageBar } from "./doc-page-bar.tsx";
 import type { DocShareSources } from "../lib/docShare.ts";
+import { DocImageViewer } from "./doc-image-viewer.tsx";
+import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -53,6 +64,13 @@ import { Button } from "./ui/button.tsx";
  * the doc, from a `Y.Doc` of its own; the open doc's session and editor
  * stay as they are underneath, hidden. At most one panel shows beside
  * the doc: opening one closes the other.
+ *
+ * Images and link previews go through the main process (`useDocMedia`):
+ * anyone who may open the doc sees them, an editor adds them. An image
+ * opens large in the doc's own lightbox (`DocImageViewer`). Someone who
+ * may comment can comment on an image as a whole: the comment names its
+ * block, never marks text, and the image shows how many open comments it
+ * has.
  */
 export function DocPage(props: {
   entry: AccountWorkspace;
@@ -151,6 +169,16 @@ function OpenDocPage({
     canComment,
   });
   const side = useCommentsSide(canComment, comments, editorRef);
+  const canEditBody = useDocSessionValue(
+    store,
+    (snapshot) => docCapabilitiesOf(snapshot.state, undefined).bodyMode === "edit",
+  );
+  const media = useDocMedia({
+    accountId: entry.accountId,
+    workspaceId: entry.workspace.id,
+    docId,
+    canEdit: canEditBody,
+  });
   const viewsOnly = useDocSessionValue(store, (snapshot) => snapshot.state?.role === "view");
   useCommentFocus(
     docs.commentFocus !== null && docs.commentFocus.docId === docId ? docs.commentFocus : null,
@@ -221,10 +249,20 @@ function OpenDocPage({
             onBack={() => versions.select(null)}
             onOpenAsNewDoc={openAsNewDoc}
             onOpenLink={openLink}
+            imageAdapter={media.readOnlyImageAdapter}
+            linkPreviewAdapter={media.readOnlyLinkPreviewAdapter}
           />
         )}
         <div hidden={preview !== null} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           {notices === null ? null : <div className="px-6 pt-2">{notices}</div>}
+          {media.notice === null ? null : (
+            <div className="flex items-center gap-3 px-6 pt-2 text-[13px]/5">
+              <Notice text={media.notice} />
+              <Button variant="ghost" size="md" onClick={media.clearNotice}>
+                Dismiss
+              </Button>
+            </div>
+          )}
           {gone !== null ? (
             <DocGone status={gone} />
           ) : (
@@ -257,6 +295,11 @@ function OpenDocPage({
                   showComments={canComment}
                   onRequestComment={canComment ? side.requestComment : undefined}
                   onSelectComment={side.selectFromDoc}
+                  imageAdapter={media.imageAdapter}
+                  linkPreviewAdapter={media.linkPreviewAdapter}
+                  openBlockComments={side.openBlockComments}
+                  draftCommentBlockId={side.draftBlockId}
+                  onRequestBlockComment={canComment ? side.requestBlockComment : undefined}
                 />
               </article>
             </div>
@@ -285,11 +328,31 @@ function OpenDocPage({
       {historyOpen ? (
         <DocHistoryPanel versions={versions} currentTitle={title} onClose={history.close} />
       ) : null}
+      {media.lightbox === null ? null : (
+        <DocImageViewer
+          key={media.lightbox.blockId}
+          image={media.lightbox}
+          src={docImageUrl({
+            accountId: entry.accountId,
+            workspaceId: entry.workspace.id,
+            docId,
+            imageId: media.lightbox.imageId,
+          })}
+          copyImageAt={(x, y) => window.zeke.copyImageAt(x, y)}
+          onSave={() =>
+            media.lightbox === null
+              ? Promise.resolve({ kind: "canceled" as const })
+              : media.saveImage(media.lightbox)
+          }
+          onClose={media.closeLightbox}
+        />
+      )}
     </main>
   );
 }
 
 const noCommentIds: ReadonlySet<string> = new Set();
+const noBlockComments: ReadonlyMap<string, ReadonlyArray<string>> = new Map();
 
 /**
  * Whether the History shows beside the doc. Showing it closes the
@@ -362,12 +425,13 @@ function useCommentsSide(
   editorRef: RefObject<DocEditorHandle | null>,
 ) {
   const [open, setOpen] = useState(false);
-  // The selection and its key change together: a send still out for an
-  // earlier draft ends only that draft (`endDraft`), never a newer one.
+  // The draft and its key change together: a send still out for an
+  // earlier draft ends only that draft (`endDraft`), never a newer one. A
+  // draft on text has its range in the doc; one on an image, its block.
   const [draft, setDraft] = useState<{
     readonly key: number;
-    readonly selection: CommentSelection;
-    readonly range: { readonly from: number; readonly to: number };
+    readonly draft: CommentDraft;
+    readonly range: { readonly from: number; readonly to: number } | null;
   } | null>(null);
   const lastDraftKey = useRef(0);
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
@@ -382,6 +446,10 @@ function useCommentsSide(
     () => (canComment ? openCommentIdsOf(comments.comments) : noCommentIds),
     [canComment, comments.comments],
   );
+  const openBlockComments = useMemo(
+    () => (canComment ? openBlockCommentsOf(comments.comments) : noBlockComments),
+    [canComment, comments.comments],
+  );
 
   const requestComment = useCallback((selection: CommentSelection) => {
     setOpen(true);
@@ -390,8 +458,20 @@ function useCommentsSide(
     lastDraftKey.current += 1;
     setDraft({
       key: lastDraftKey.current,
-      selection,
+      draft: { quote: selection.text, anchor: selection.anchor, targetBlockId: null },
       range: { from: selection.from, to: selection.to },
+    });
+  }, []);
+  // An image as a whole: no text is marked, and the composer takes the focus.
+  const requestBlockComment = useCallback((target: DocBlockCommentTarget) => {
+    setOpen(true);
+    setFilter("open");
+    setActiveCommentId(null);
+    lastDraftKey.current += 1;
+    setDraft({
+      key: lastDraftKey.current,
+      draft: { quote: target.quote, anchor: null, targetBlockId: target.blockId },
+      range: null,
     });
   }, []);
   const endDraft = useCallback((key: number) => {
@@ -443,14 +523,17 @@ function useCommentsSide(
   return {
     open: canComment && open,
     openIds,
-    draft: canComment ? (draft?.selection ?? null) : null,
+    openBlockComments,
+    draft: canComment ? (draft?.draft ?? null) : null,
     draftKey: draft?.key ?? 0,
     draftRange: canComment ? (draft?.range ?? null) : null,
+    draftBlockId: canComment ? (draft?.draft.targetBlockId ?? null) : null,
     activeCommentId: canComment && open ? activeCommentId : null,
     filter,
     setFilter,
     focusRequest,
     requestComment,
+    requestBlockComment,
     endDraft,
     selectFromDoc,
     selectFromList,
@@ -600,6 +683,11 @@ const DocBody = memo(function DocBody({
   showComments,
   onRequestComment,
   onSelectComment,
+  imageAdapter,
+  linkPreviewAdapter,
+  openBlockComments,
+  draftCommentBlockId,
+  onRequestBlockComment,
 }: {
   store: DocSessionStore;
   editorRef: RefObject<DocEditorHandle | null>;
@@ -611,6 +699,13 @@ const DocBody = memo(function DocBody({
   /** Only for someone who may comment. */
   onRequestComment: ((selection: CommentSelection) => void) | undefined;
   onSelectComment: (commentId: string) => void;
+  imageAdapter: DocImageAdapter;
+  linkPreviewAdapter: DocLinkPreviewAdapter;
+  /** The open comments on whole blocks (images), by block; empty for a viewer. */
+  openBlockComments: ReadonlyMap<string, ReadonlyArray<string>>;
+  draftCommentBlockId: string | null;
+  /** Only for someone who may comment. */
+  onRequestBlockComment: ((target: DocBlockCommentTarget) => void) | undefined;
 }) {
   const ydoc = useDocSessionValue(store, (snapshot) => snapshot.ydoc);
   const mode = useDocSessionValue(
@@ -633,7 +728,12 @@ const DocBody = memo(function DocBody({
       draftCommentRange={draftCommentRange}
       showComments={showComments}
       onSelectComment={onSelectComment}
+      imageAdapter={imageAdapter}
+      linkPreviewAdapter={linkPreviewAdapter}
+      openBlockComments={openBlockComments}
+      draftCommentBlockId={draftCommentBlockId}
       {...(onRequestComment === undefined ? {} : { onRequestComment })}
+      {...(onRequestBlockComment === undefined ? {} : { onRequestBlockComment })}
     />
   );
 });

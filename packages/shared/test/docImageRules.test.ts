@@ -11,6 +11,7 @@ import {
   docImageKinds,
   docImageMaxBytes,
   docImageMaxPixels,
+  docImageProblem,
   docImageStoreKey,
   docImageUrl,
   docImageWidthClass,
@@ -28,6 +29,23 @@ import { fileContentTypes } from "../src/messageFileRules.ts";
 const ascii = (text: string) => Array.from(text, (character) => character.charCodeAt(0));
 const bytesOf = (...parts: ReadonlyArray<ReadonlyArray<number>>) =>
   new Uint8Array([...parts.flat(), ...Array.from({ length: 64 }, () => 0)]);
+
+const u32 = (value: number) => [
+  value >>> 24,
+  (value >>> 16) & 255,
+  (value >>> 8) & 255,
+  value & 255,
+];
+/** A PNG's first bytes, up to its header's size. */
+const png = (width: number, height: number) =>
+  bytesOf(
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    u32(13),
+    ascii("IHDR"),
+    u32(width),
+    u32(height),
+    [8, 6, 0, 0, 0],
+  );
 
 describe("doc image kinds", () => {
   it("are the four inline kinds, each with its content type", () => {
@@ -59,6 +77,20 @@ describe("doc image sizes", () => {
     expect(isDocImageSize(10, 0, 10)).toBe(false);
     expect(isDocImageSize(10, 65_536, 1)).toBe(false);
     expect(isDocImageSize(10, 1.5, 10)).toBe(false);
+  });
+
+  it("name each problem of an image's bytes, the size read from its own header", () => {
+    expect(docImageProblem(png(1920, 1080))).toBeNull();
+    expect(docImageProblem(new Uint8Array())).toBe("empty");
+    expect(docImageProblem(new Uint8Array(docImageMaxBytes + 1))).toBe("too-big");
+    expect(docImageProblem(bytesOf(ascii("<svg xmlns='http://www.w3.org/2000/svg'>")))).toBe(
+      "not-an-image",
+    );
+    expect(docImageProblem(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(
+      "unreadable",
+    );
+    expect(docImageProblem(png(10_000, 5_001))).toBe("too-many-pixels");
+    expect(docImageProblem(png(65_536, 1))).toBe("too-many-pixels");
   });
 
   it("are stored under a key of ids only", () => {
@@ -131,7 +163,7 @@ const place = {
 } as const;
 
 describe("doc image addresses", () => {
-  it("are ids only, and read back exactly, a query ignored", () => {
+  it("are ids only, and read back exactly, a Try again query ignored", () => {
     const address = docImageUrl(place);
     expect(address).toBe(
       "zeke-file://doc-image/account_1/00000000-0000-4000-8000-000000000001/20000000-0000-4000-8000-000000000001/30000000-0000-4000-8000-000000000001",
@@ -150,6 +182,12 @@ describe("doc image addresses", () => {
       address.replace(`/${place.imageId}`, ""),
       address.replace(place.docId, "not-a-uuid"),
       address.replace("account_1", "account%201"),
+      `${address}?attempt=0`,
+      `${address}?attempt=2&x=1`,
+      `${address}?other=1`,
+      `${address}?`,
+      `${address}#attempt=2`,
+      `${address}?attempt=2#x`,
       address.replace("zeke-file://doc-image", "zeke-file://user@doc-image"),
     ]) {
       expect(readDocImageUrl(other)).toBeUndefined();

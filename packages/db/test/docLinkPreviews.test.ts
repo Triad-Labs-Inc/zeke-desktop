@@ -19,6 +19,7 @@ import {
   findDocLinkPreviewWork,
   findPublicDocLinkPreviewPage,
   findWorkspaceMember,
+  listDocLinkPreviewPages,
   listDocLinkPreviewPagesForUrls,
   listPublicDocLinkPreviewPages,
   saveLinkPreviewPage,
@@ -176,6 +177,47 @@ describe("doc link previews", () => {
     ),
   );
 
+  it.live(
+    "lists every page a doc lists for its viewers, commenters and editors, and no other doc's",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam();
+          const other = yield* makeTeam("Kestrel");
+          const maya = yield* team.add("Maya");
+          const eli = yield* team.add("Eli");
+          const vic = yield* team.add("Vic");
+          const cam = yield* team.add("Cam");
+          const owner = yield* team.owned(maya);
+          const sibling = yield* team.owned(maya, "Sibling");
+          yield* shareDoc(owner, { target: user(eli), role: "edit" });
+          yield* shareDoc(owner, { target: user(vic), role: "view" });
+          yield* shareDoc(owner, { target: user(cam), role: "comment" });
+          const first = "https://b.example.com/";
+          const second = "https://a.example.com/";
+          yield* team.readPage(first);
+          yield* team.readPage(second, "Alder");
+          // The same link read and listed by another workspace's doc.
+          yield* other.readPage(first);
+          const foreignDoc = yield* other.owned(other.founder);
+          const foreign = yield* attachDocLinkPreview(foreignDoc, first);
+          assert.deepStrictEqual(yield* listDocLinkPreviewPages(owner), []);
+
+          const a = yield* attachDocLinkPreview(owner, first);
+          const b = yield* attachDocLinkPreview(owner, second);
+          for (const userId of [maya, eli, vic, cam]) {
+            const access = yield* team.docOf(userId, owner.docId);
+            // By link, so a list reads the same however it was listed.
+            assert.deepStrictEqual(yield* listDocLinkPreviewPages(access), [b.page, a.page]);
+          }
+          assert.deepStrictEqual(yield* listDocLinkPreviewPages(sibling), []);
+          assert.deepStrictEqual(yield* listDocLinkPreviewPages(foreignDoc), [foreign.page]);
+          assert.notStrictEqual(foreign.page.id, a.page.id);
+        }),
+      ),
+    timeout,
+  );
+
   it.live("answers nothing while the workspace shows no link previews", () =>
     atLocalDatabase(
       Effect.gen(function* () {
@@ -192,7 +234,9 @@ describe("doc link previews", () => {
         );
         assert.instanceOf(yield* failureOf(attachDocLinkPreview(doc, url)), DocLinkPreviewNotFound);
         assert.deepStrictEqual(yield* listDocLinkPreviewPagesForUrls(doc, [url]), []);
+        assert.deepStrictEqual(yield* listDocLinkPreviewPages(doc), []);
         yield* setWorkspaceLinkPreviews(founder, true);
+        assert.deepStrictEqual(yield* listDocLinkPreviewPages(doc), [page]);
         assert.strictEqual((yield* findDocLinkPreviewPage(doc, page.id)).id, page.id);
       }),
     ),

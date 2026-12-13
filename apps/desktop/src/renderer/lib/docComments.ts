@@ -15,6 +15,24 @@ export const isOpenComment = (comment: DocCommentEncoded) => comment.resolvedAt 
 export const openCommentIdsOf = (comments: ReadonlyArray<DocCommentEncoded>): ReadonlySet<string> =>
   new Set(comments.filter(isOpenComment).map((comment) => comment.id));
 
+/**
+ * The open comments that stand on whole blocks (images), by block id, in
+ * the order they were made: what an image's count and ring show.
+ */
+export const openBlockCommentsOf = (
+  comments: ReadonlyArray<DocCommentEncoded>,
+): ReadonlyMap<string, ReadonlyArray<string>> => {
+  const byBlock = new Map<string, Array<string>>();
+  for (const comment of comments) {
+    const blockId = comment.targetBlockId ?? null;
+    if (blockId === null || !isOpenComment(comment)) continue;
+    const ids = byBlock.get(blockId);
+    if (ids === undefined) byBlock.set(blockId, [comment.id]);
+    else ids.push(comment.id);
+  }
+  return byBlock;
+};
+
 export const commentsShown = (
   comments: ReadonlyArray<DocCommentEncoded>,
   filter: CommentFilter,

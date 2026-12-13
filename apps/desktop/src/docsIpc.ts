@@ -1,6 +1,9 @@
 import type {
   Doc,
   DocComment,
+  DocImageUploaded,
+  DocLinkPreview,
+  DocLinkPreviewResolved,
   DocCommentList,
   DocCommentReply,
   DocDetails,
@@ -60,6 +63,11 @@ export const DocsIpcChannel = {
   listWorkspacePublicDocLinks: "docs:workspace-public-links",
   setWorkspacePublicDocLinks: "docs:set-workspace-public-links",
   revokeWorkspacePublicDocLink: "docs:revoke-workspace-public-link",
+  uploadDocImage: "docs:upload-image",
+  pickDocImages: "docs:pick-images",
+  saveDocImage: "docs:save-image",
+  listDocLinkPreviews: "docs:link-previews",
+  resolveDocLinkPreview: "docs:resolve-link-preview",
   /** Window to main, without an answer (`ipcMain.on`): one Yjs update the person made. */
   sendDocUpdate: "docs:send-update",
   /** Window to main, without an answer (`ipcMain.on`): the person's cursor, for the others. */
@@ -107,6 +115,17 @@ export const docsChannels = [
 
 export type DocsChannel = (typeof docsChannels)[number];
 
+/** The channels the window invokes for a doc's images and link previews (`main/docs/docMediaIpc.ts`). */
+export const docMediaChannels = [
+  DocsIpcChannel.uploadDocImage,
+  DocsIpcChannel.pickDocImages,
+  DocsIpcChannel.saveDocImage,
+  DocsIpcChannel.listDocLinkPreviews,
+  DocsIpcChannel.resolveDocLinkPreview,
+] as const;
+
+export type DocMediaChannel = (typeof docMediaChannels)[number];
+
 export type DocEncoded = typeof Doc.Encoded;
 export type DocFolderEncoded = typeof DocFolder.Encoded;
 export type DocDetailsEncoded = typeof DocDetails.Encoded;
@@ -116,15 +135,37 @@ export type DocCommentReplyEncoded = typeof DocCommentReply.Encoded;
 export type DocVersionListEncoded = typeof DocVersionList.Encoded;
 export type DocVersionDetailEncoded = typeof DocVersionDetail.Encoded;
 export type WorkspacePublicDocLinksEncoded = typeof WorkspacePublicDocLinks.Encoded;
+export type DocImageUploadedEncoded = typeof DocImageUploaded.Encoded;
+export type DocLinkPreviewEncoded = typeof DocLinkPreview.Encoded;
+export type DocLinkPreviewResolvedEncoded = typeof DocLinkPreviewResolved.Encoded;
 
-/** A new comment, as the window sends it: the room marks `anchor`'s text. */
+/**
+ * A new comment, as the window sends it: the room marks `anchor`'s text,
+ * or it stands on the block `targetBlockId` (an image) as a whole; never
+ * both.
+ */
 export interface NewDocCommentInput {
   readonly body: string;
-  /** The commented text as it reads now. */
+  /** The commented text as it reads now (an image's caption, for a block). */
   readonly quote: string;
-  /** Base64 Yjs relative positions; `null` for a comment on the whole doc. */
+  /** Base64 Yjs relative positions; `null` for a comment on a block or the whole doc. */
   readonly anchor: { readonly start: string; readonly end: string } | null;
+  /** The block the comment stands on (an image); `null` or left out for text or the doc. */
+  readonly targetBlockId?: string | null;
   readonly mentionedUserIds: ReadonlyArray<string>;
+}
+
+/** An image picked from disk, as main hands it over: its bytes and its file's name. */
+/** A single image file picked from disk, ready to upload. */
+export interface PickedDocImage {
+  readonly bytes: Uint8Array;
+  readonly name: string;
+}
+
+/** The result of picking images from disk: usable images, plus a quiet notice if any were skipped. */
+export interface PickedDocImages {
+  readonly images: ReadonlyArray<PickedDocImage>;
+  readonly notice: string | null;
 }
 
 /** A reply, as the window sends it. */
@@ -394,6 +435,52 @@ export interface DocsZekeApi {
     workspaceId: string,
     docId: string,
   ): Promise<DocsAnswer<WorkspacePublicDocLinksEncoded>>;
+  /**
+   * Adds an image to the doc from its bytes (editors only); answers the
+   * image's id and sides, read by the server from the bytes.
+   */
+  uploadDocImage(request: {
+    readonly accountId: string;
+    readonly workspaceId: string;
+    readonly docId: string;
+    readonly bytes: Uint8Array;
+  }): Promise<DocsAnswer<DocImageUploadedEncoded>>;
+  /**
+   * Opens the system's picker for PNG, JPEG, GIF and WebP images (several
+   * unless `multiple` is `false`). Each image is read only once its size
+   * fits a doc; nothing when the picker is cancelled.
+   */
+  pickDocImages(request: { readonly multiple?: boolean }): Promise<DocsAnswer<PickedDocImages>>;
+  /**
+   * Saves one image of the doc where the person chooses in the system's
+   * Save dialog, marked as downloaded from the Internet.
+   */
+  saveDocImage(request: {
+    readonly accountId: string;
+    readonly workspaceId: string;
+    readonly docId: string;
+    readonly imageId: string;
+    readonly suggestedName?: string;
+  }): Promise<DocsAnswer<"saved" | "canceled">>;
+  /**
+   * Every link preview the doc lists, for anyone who may open it (viewers
+   * and commenters too); empty while the workspace shows no previews.
+   */
+  listDocLinkPreviews(request: {
+    readonly accountId: string;
+    readonly workspaceId: string;
+    readonly docId: string;
+  }): Promise<DocsAnswer<ReadonlyArray<DocLinkPreviewEncoded>>>;
+  /**
+   * Has the server read `url`'s page and list it on the doc (editors
+   * only); `null` while previews are off or none could be read.
+   */
+  resolveDocLinkPreview(request: {
+    readonly accountId: string;
+    readonly workspaceId: string;
+    readonly docId: string;
+    readonly url: string;
+  }): Promise<DocsAnswer<DocLinkPreviewResolvedEncoded | null>>;
   /** Calls `listener` whenever a doc's comments changed; returns a function that stops it. */
   onDocCommentsChanged(listener: (event: DocCommentsChangedEvent) => void): () => void;
   /** Calls `listener` with every new docs view; returns a function that stops it. */

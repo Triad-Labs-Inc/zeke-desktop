@@ -1,10 +1,13 @@
 import { readMessageFileUrl, readMessageMediaUrl, readSlackPictureUrl } from "@zeke/shared";
 import { readCustomEmojiPictureUrl } from "@zeke/shared/customEmojiPictures";
+import { readDocImageUrl } from "@zeke/shared/docImageRules";
+import { readDocLinkPreviewPictureUrl } from "@zeke/shared/docLinkPreviewRules";
 import { readLinkPreviewPictureUrl } from "@zeke/shared/linkPreviewPictures";
 import { readWorkspaceIconPictureUrl } from "@zeke/shared/workspaceIcons";
 import { fileContentTypes, type FileKind, mediaContentTypes } from "@zeke/shared/messageFileRules";
 import { Effect } from "effect";
 import { CustomEmoji } from "../customEmoji/CustomEmoji.ts";
+import { DocMediaPictures } from "../docMediaPictures/DocMediaPictures.ts";
 import { LinkPreviewPictures } from "../linkPreviewPictures/LinkPreviewPictures.ts";
 import { SlackPictures } from "../slackPictures/SlackPictures.ts";
 import type { PictureAnswer } from "../pictureMemory/pictureMemory.ts";
@@ -104,8 +107,11 @@ const pictureResponse = (answer: PictureAnswer) =>
  * picture, a Slack author's (`slack-picture`, served by `SlackPictures`
  * under the same rules), or a link preview's (`link-preview`, served by
  * `LinkPreviewPictures`, likewise), a custom emoji's (`custom-emoji`,
- * served by `CustomEmoji`, likewise), or a workspace's (`workspace-icon`,
- * served by `WorkspaceIconPictures`, likewise).
+ * served by `CustomEmoji`, likewise), a workspace's (`workspace-icon`,
+ * served by `WorkspaceIconPictures`, likewise), or a doc's image or link
+ * preview picture (`doc-image`, `doc-link-preview`, served by
+ * `DocMediaPictures`, likewise; only a `?attempt=<n>` may follow their
+ * path).
  */
 export const answerFileRequest = (request: {
   readonly method: string;
@@ -142,6 +148,20 @@ export const answerFileRequest = (request: {
     if (workspaceIcon !== undefined) {
       return request.method === "GET"
         ? pictureResponse(yield* (yield* WorkspaceIconPictures).serve(workspaceIcon))
+        : new Response(null, { status: 404 });
+    }
+    const docImage = readDocImageUrl(request.url);
+    if (docImage !== undefined) {
+      return request.method === "GET"
+        ? pictureResponse(yield* (yield* DocMediaPictures).serveImage(docImage))
+        : new Response(null, { status: 404 });
+    }
+    const docPreviewPicture = readDocLinkPreviewPictureUrl(request.url);
+    if (docPreviewPicture !== undefined) {
+      return request.method === "GET"
+        ? pictureResponse(
+            yield* (yield* DocMediaPictures).serveLinkPreviewPicture(docPreviewPicture),
+          )
         : new Response(null, { status: 404 });
     }
     const read = readMessageFileUrl(request.url);

@@ -48,8 +48,11 @@ export const docNotices = {
   publicLinksNotLoaded: "Zeke could not load the public links.",
 } as const;
 
-/** The sentence for a failed docs call. */
-export const docsNoticeOf = (failure: DocsCallFailure): string => {
+/** The sentence for a failed docs call; `fallback` for one with no sentence of its own. */
+export const docsNoticeOf = (
+  failure: DocsCallFailure,
+  fallback: string = docNotices.failed,
+): string => {
   if (failure instanceof NotSignedIn) {
     return docNotices.signedOut;
   }
@@ -86,5 +89,5 @@ export const docsNoticeOf = (failure: DocsCallFailure): string => {
   if (failure instanceof InvalidWorkspaceRequest) {
     return docNotices.invalid;
   }
-  return docNotices.failed;
+  return fallback;
 };

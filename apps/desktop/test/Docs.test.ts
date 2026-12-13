@@ -333,6 +333,78 @@ describe("Docs", () => {
     }),
   );
 
+  it.effect("comments on an image as a whole: its block id, no anchor, kept on the comment", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeDocsIpcHandlers;
+          const doc = { accountId: ada.id, workspaceId: setup.engine, docId: setup.notes.id };
+          const made = yield* handlers[IpcChannel.createDocComment]({
+            ...doc,
+            input: {
+              body: "North side?",
+              quote: "Bay 4",
+              anchor: null,
+              targetBlockId: "img-1",
+              mentionedUserIds: [],
+            },
+          });
+          if (made.status !== "done") throw new Error(made.message);
+          assert.strictEqual(made.value.targetBlockId, "img-1");
+          assert.strictEqual(made.value.quote, "Bay 4");
+          const posts = () =>
+            setup.world.server.requests.filter(
+              (request) =>
+                request.method === "POST" &&
+                request.path.endsWith(`/docs/${setup.notes.id}/comments`),
+            );
+          // A block's comment carries no anchor for the room to mark.
+          assert.deepStrictEqual(JSON.parse(posts()[0]?.body ?? "{}"), {
+            body: "North side?",
+            quote: "Bay 4",
+            targetBlockId: "img-1",
+            mentionedUserIds: [],
+          });
+          assert.strictEqual(setup.routes.commentAnchors.get(made.value.id), null);
+
+          for (const input of [
+            // Text and a block, never both.
+            { anchor: { start: "AQID", end: "AQIE" }, targetBlockId: "img-1" },
+            { anchor: null, targetBlockId: "img 1/.." },
+          ]) {
+            assert.deepStrictEqual(
+              yield* handlers[IpcChannel.createDocComment]({
+                ...doc,
+                input: { body: "Hi", quote: "", mentionedUserIds: [], ...input },
+              }),
+              { status: "error", message: notValidSentence },
+            );
+          }
+          assert.strictEqual(posts().length, 1);
+
+          // A comment on text still sends its anchor, and no block.
+          yield* handlers[IpcChannel.createDocComment]({
+            ...doc,
+            input: {
+              body: "On text",
+              quote: "Beta",
+              anchor: { start: "AQID", end: "AQIE" },
+              targetBlockId: null,
+              mentionedUserIds: [],
+            },
+          });
+          assert.deepStrictEqual(JSON.parse(posts()[1]?.body ?? "{}"), {
+            body: "On text",
+            quote: "Beta",
+            anchor: { start: "AQID", end: "AQIE" },
+            mentionedUserIds: [],
+          });
+        }),
+      );
+    }),
+  );
+
   it.effect("lists, reads and copies a doc's versions for an editor, never touching the doc", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

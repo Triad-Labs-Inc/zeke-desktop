@@ -1,5 +1,5 @@
-import type { CommentSelection } from "@zeke/doc-editor";
-import { XIcon } from "lucide-react";
+import type { CommentAnchor } from "@zeke/doc-editor";
+import { ImageIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DocCommentEncoded, DocCommentReplyEncoded } from "../../docsIpc.ts";
 import {
@@ -26,9 +26,21 @@ import { Button } from "./ui/button.tsx";
  * quote on a yellow bar) and the comments, oldest first. The selected
  * comment opens with its replies, a reply box and Resolve (or Reopen);
  * the others show their first message and how many replies they have.
+ * A comment on an image (board b20IB) shows a quiet Image chip beside its
+ * caption, if any, in place of quoted text.
  *
  * Only someone who may comment ever sees it (`doc-page.tsx`).
  */
+
+/** What a new comment is being written about: text, a whole block (an image), or the doc. */
+export interface CommentDraft {
+  /** The words it quotes: the selected text, or the image's caption. */
+  readonly quote: string;
+  /** The text it marks, or `null` for a block or the doc. */
+  readonly anchor: CommentAnchor | null;
+  /** The block it stands on (an image), or `null`. */
+  readonly targetBlockId: string | null;
+}
 export function DocCommentsPanel({
   comments,
   people,
@@ -47,8 +59,8 @@ export function DocCommentsPanel({
   /** The workspace's people, for `@` and for naming mentions. */
   people: ReadonlyArray<SharePerson>;
   you: { readonly userId: string; readonly name: string };
-  /** The text a new comment is being written about, or `null`. */
-  draft: CommentSelection | null;
+  /** What a new comment is being written about, or `null`. */
+  draft: CommentDraft | null;
   /** New for each new draft, so its box starts empty and takes the focus. */
   draftKey: number;
   /** The draft with this key was sent (`true`) or dropped (`false`); a newer one stays. */
@@ -204,6 +216,44 @@ function Quote({ text, bar }: { text: string; bar: "draft" | "active" | "resting
   );
 }
 
+/** The quiet chip that says a comment stands on an image, with its caption when it has one. */
+function ImageTarget({ caption, bar }: { caption: string; bar: "draft" | "active" | "resting" }) {
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <span className="flex h-5 shrink-0 items-center gap-1 rounded-[5px] border border-border bg-muted px-1.5 text-xs/4 font-medium text-muted-foreground">
+        <ImageIcon aria-hidden="true" className="size-3" strokeWidth={2.2} />
+        Image
+      </span>
+      {caption.trim() === "" ? null : (
+        <span
+          className={cn(
+            "line-clamp-1 min-w-0 text-[13px]/[19px] text-muted-foreground",
+            bar === "active" && "text-foreground",
+          )}
+        >
+          {caption}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** What a comment stands on, as its card shows it: an image's chip, or its quote. */
+function CommentTarget({
+  quote,
+  targetBlockId,
+  bar,
+}: {
+  quote: string;
+  targetBlockId: string | null | undefined;
+  bar: "draft" | "active" | "resting";
+}) {
+  if (targetBlockId !== null && targetBlockId !== undefined) {
+    return <ImageTarget caption={quote} bar={bar} />;
+  }
+  return quote.trim() === "" ? null : <Quote text={quote} bar={bar} />;
+}
+
 /** The box for a new comment (board U4): the quote, the person's avatar and text, then Cancel and Comment. */
 function NewComment({
   draft,
@@ -212,7 +262,7 @@ function NewComment({
   you,
   onDone,
 }: {
-  draft: CommentSelection;
+  draft: CommentDraft;
   comments: DocCommentsController;
   people: ReadonlyArray<SharePerson>;
   you: { readonly userId: string; readonly name: string };
@@ -238,8 +288,11 @@ function NewComment({
     void comments
       .createComment({
         body: value.text,
-        quote: draft.text,
-        anchor: draft.anchor,
+        quote: draft.quote,
+        // A comment on an image marks no text: its block id instead.
+        ...(draft.targetBlockId === null
+          ? { anchor: draft.anchor }
+          : { anchor: null, targetBlockId: draft.targetBlockId }),
         mentionedUserIds: mentionedIdsIn(value.text, value.picks),
       })
       .then((failure) => {
@@ -258,7 +311,7 @@ function NewComment({
       aria-label="New comment"
       className="flex flex-col gap-3 rounded-xl border-[1.5px] border-foreground bg-background p-3"
     >
-      {draft.text.trim() === "" ? null : <Quote text={draft.text} bar="draft" />}
+      <CommentTarget quote={draft.quote} targetBlockId={draft.targetBlockId} bar="draft" />
       <div className="flex gap-2.5">
         <InitialAvatar userId={you.userId} name={you.name} size="quote" />
         <CommentField
@@ -377,9 +430,11 @@ function CommentCard({
         onClick={onSelect}
         className="flex flex-col gap-2.5 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
-        {comment.quote === "" ? null : (
-          <Quote text={comment.quote} bar={active ? "active" : "resting"} />
-        )}
+        <CommentTarget
+          quote={comment.quote}
+          targetBlockId={comment.targetBlockId}
+          bar={active ? "active" : "resting"}
+        />
         <Message message={comment} namesById={namesById} />
         {!active && comment.replies.length > 0 ? (
           <span className="pt-0.5 pl-[34px] text-[12.5px]/[18px] text-muted-foreground">

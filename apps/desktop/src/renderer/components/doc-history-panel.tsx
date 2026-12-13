@@ -1,4 +1,4 @@
-import { DocEditor } from "@zeke/doc-editor";
+import { DocEditor, type DocImageAdapter, type DocLinkPreviewAdapter } from "@zeke/doc-editor";
 import { XIcon } from "lucide-react";
 import { useState } from "react";
 import { windowLocale } from "../lib/days.ts";
@@ -122,16 +122,24 @@ export function DocHistoryPanel({
  * The selected version in place of the doc: a strip with when it was
  * kept, Back to current, and Open as a new doc; then its title and body,
  * read-only, from its own `Y.Doc` (never the open doc's), with no
- * comments. There is nothing to restore a version over the doc with.
+ * comments. Its images and link previews draw through read-only adapters:
+ * they open large, save and copy, and add nothing. There is nothing to
+ * restore a version over the doc with.
  */
 export function DocVersionPreviewView({
   preview,
   onBack,
   onOpenAsNewDoc,
   onOpenLink,
+  imageAdapter,
+  linkPreviewAdapter,
 }: {
   preview: DocVersionPreview;
   onOpenLink: (href: string) => void;
+  /** Draws and opens images; never uploads. */
+  imageAdapter: DocImageAdapter;
+  /** Reads previews the doc lists; never resolves a link. */
+  linkPreviewAdapter: DocLinkPreviewAdapter;
   onBack: () => void;
   /** Makes the new doc and opens it; answers why not, or `null`. */
   onOpenAsNewDoc: (versionId: string) => Promise<string | null>;
@@ -201,6 +209,8 @@ export function DocVersionPreviewView({
                   mode="view"
                   showComments={false}
                   onOpenLink={onOpenLink}
+                  imageAdapter={imageAdapter}
+                  linkPreviewAdapter={linkPreviewAdapter}
                 />
               </>
             )}

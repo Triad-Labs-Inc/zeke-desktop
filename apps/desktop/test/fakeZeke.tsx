@@ -1599,6 +1599,7 @@ export function stubZeke(
     pushDocs: docs.pushDocs,
     pushDocSessionEvent: docs.pushDocSessionEvent,
     setDocComments: docs.setComments,
+    setLinkPreviews: docs.setLinkPreviews,
     failDocVersions: docs.failVersions,
     failPublicDocLinks: docs.failPublicLinks,
     setPublicDocLinks: docs.setPublicLinks,

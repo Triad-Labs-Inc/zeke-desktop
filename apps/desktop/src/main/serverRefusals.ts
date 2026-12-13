@@ -9,6 +9,8 @@ import {
   DocActionNotAllowed,
   DocCommentNotFound,
   DocFolderNotFound,
+  DocImageNotFound,
+  DocLinkPreviewNotFound,
   DocNotFound,
   DocVersionNotFound,
   PublicDocLinkNotFound,
@@ -216,6 +218,15 @@ export const noSuchDocFolder = new DocFolderNotFound({ message: "No such folder.
 export const noSuchDocComment = new DocCommentNotFound({ message: "No such comment." });
 /** The version routes' one answer for a version that is not on the doc (`DocVersionNotFound`). */
 export const noSuchDocVersion = new DocVersionNotFound({ message: "No such version." });
+/** The image routes' one answer for an image that is not one of the doc's (`DocImageNotFound`). */
+export const noSuchDocImage = new DocImageNotFound({ message: "No such image." });
+/**
+ * The link preview routes' one answer for a page the doc does not list,
+ * a picture it has not, or previews turned off (`DocLinkPreviewNotFound`).
+ */
+export const noSuchDocLinkPreview = new DocLinkPreviewNotFound({
+  message: "No such link preview.",
+});
 /** The person sees the doc, but their role does not allow this (`DocActionNotAllowed`). */
 export const docNotAllowed = new DocActionNotAllowed({ message: "Not allowed on this doc." });
 /** The workspace's owner or admins turned public links off (`PublicDocLinksDisabled`). */

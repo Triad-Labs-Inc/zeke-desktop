@@ -58,6 +58,13 @@ Worker so channel access checks and limits cannot be bypassed:
   workspace's "Show link previews" switch is checked before any fetch.
 - The public page draws image widths and alignment with classes from its own stylesheet
   (`docImageWidthClass`): its `style-src 'self'` policy forbids inline styles.
+- Viewers and commenters read a doc's cached previews read-only rather than through the editor-only
+  resolve path, so opening a doc never triggers outbound fetches on their behalf.
+- Desktop keeps bearer tokens and third-party preview addresses out of the window by serving doc
+  media through `DocMediaPictures` (`apps/desktop/src/main/docMediaPictures/DocMediaPictures.ts`)
+  and copying on-screen images through Chromium (`apps/desktop/src/renderer/lib/clipboard.ts`),
+  because Electron's `nativeImage` decodes only PNG and JPEG whereas Chromium decodes all four doc
+  image kinds.
 
 ## Hourly sweep and call budget
 

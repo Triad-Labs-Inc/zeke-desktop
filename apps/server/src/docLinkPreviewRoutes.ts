@@ -1,4 +1,5 @@
 import {
+  DocLinkPreviewList,
   DocLinkPreviewResolved,
   InvalidWorkspaceRequest,
   ResolveDocLinkPreviewRequest,
@@ -26,9 +27,13 @@ import { tellDocFormatRaised } from "./tellDocRooms.ts";
 /**
  * The routes of one doc's link previews, under
  * `/api/workspaces/<id>/docs/<docId>/link-previews`
- * (`docLinkPreviewsResolvePath` and `docLinkPreviewPicturePath` in
- * `@zeke/shared`):
+ * (`docLinkPreviewsPath`, `docLinkPreviewsResolvePath` and
+ * `docLinkPreviewPicturePath` in `@zeke/shared`):
  *
+ * - `GET` (no more segments): every page the doc lists, as
+ *   `DocLinkPreviewList`, for anyone who may open the doc (viewers and
+ *   commenters too, who may not resolve); an empty list while the
+ *   workspace's "Show link previews" is off. It never reads a page.
  * - `POST resolve` with `{ "url": "…" }` (JSON, the CSRF rule): its owner
  *   and editors only. The link must be one a message's preview would read
  *   (`linkPreviewUrlOf`: a public web address, never Zeke's own, never a
@@ -53,6 +58,7 @@ import { tellDocFormatRaised } from "./tellDocRooms.ts";
  */
 
 const encodeResolved = HttpServerResponse.schemaJson(DocLinkPreviewResolved);
+const encodeList = HttpServerResponse.schemaJson(DocLinkPreviewList);
 
 const invalidResolveRequest = new InvalidWorkspaceRequest({
   message: 'Send JSON like { "url": "https://…" } naming the link to preview.',
@@ -67,6 +73,17 @@ const signedInDocAccess = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
     const member = yield* signedInMember(rawWorkspaceId);
     return yield* (yield* Docs).accessOf(member, rawDocId);
+  });
+
+/** `GET /api/workspaces/<id>/docs/<docId>/link-previews`. */
+const listPreviews = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const access = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const pages = yield* (yield* DocMedia).linkPreviewPages(access);
+    return yield* encodeList(
+      { _tag: "DocLinkPreviewList", previews: pages.map(toDocLinkPreview) },
+      privateResponse,
+    );
   });
 
 /** `POST /api/workspaces/<id>/docs/<docId>/link-previews/resolve`. */
@@ -133,7 +150,10 @@ export const routeDocLinkPreviews = (
   rest: ReadonlyArray<string>,
 ) => {
   const [first, second, ...more] = rest;
-  if (more.length > 0 || first === undefined) {
+  if (first === undefined) {
+    return method === "GET" ? answerFailures(listPreviews(workspaceId, docId)) : undefined;
+  }
+  if (more.length > 0) {
     return undefined;
   }
   if (first === "resolve" && second === undefined) {

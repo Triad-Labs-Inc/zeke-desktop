@@ -13,7 +13,7 @@ const place = {
 } as const;
 
 describe("doc link preview picture addresses", () => {
-  it("are ids only, and read back exactly, a query ignored", () => {
+  it("are ids only, and read back exactly, a Try again query ignored", () => {
     const address = docLinkPreviewPictureUrl(place);
     expect(address).toBe(
       "zeke-file://doc-link-preview/account_1/00000000-0000-4000-8000-000000000001/20000000-0000-4000-8000-000000000001/30000000-0000-4000-8000-000000000001/image",
@@ -36,6 +36,12 @@ describe("doc link preview picture addresses", () => {
       `${address}/extra`,
       address.replace(place.pageId, "page"),
       address.replace("account_1", "account%201"),
+      `${address}?attempt=0`,
+      `${address}?attempt=2&x=1`,
+      `${address}?other=1`,
+      `${address}?`,
+      `${address}#attempt=2`,
+      `${address}?attempt=2#x`,
     ]) {
       expect(readDocLinkPreviewPictureUrl(other)).toBeUndefined();
     }

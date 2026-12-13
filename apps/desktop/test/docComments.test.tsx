@@ -512,3 +512,135 @@ describe("Comments for a viewer", () => {
     expect(callsOf(zeke, "listDocComments")).toHaveLength(asked);
   });
 });
+
+describe("Comments on an image", () => {
+  const imageId = "5f0c6a7e-8a3b-4c51-9b7e-2d4f1e6a9c10";
+  const imageCommentId = commentUuid(104);
+
+  /** The board's text, then an image captioned "Bay 4" with block id `img-1`. */
+  function imageText() {
+    const ydoc = new Y.Doc();
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText("Beta activation is 62%.")]);
+    const image = new Y.XmlElement("docImage");
+    ydoc.getXmlFragment(docYjsFragmentName).insert(0, [paragraph, image]);
+    image.setAttribute("blockId", "img-1");
+    image.setAttribute("imageId", imageId);
+    image.setAttribute("caption", "Bay 4");
+    return Y.encodeStateAsUpdate(ydoc);
+  }
+
+  const imageComment = fakeComment(imageCommentId, docId, {
+    quote: "Bay 4",
+    body: "Is this the north side?",
+    targetBlockId: "img-1",
+  });
+
+  async function openImageBoard(role: DocEncoded["role"], comments = [imageComment]) {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(),
+      members: membersView,
+      docs: engineDocs([board(role)]),
+      comments,
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await openDocsPlace(user);
+    await user.click(within(nav).getByRole("button", { name: "Board update" }));
+    const page = await screen.findByRole("main", { name: "Board update" });
+    const body = await waitFor(() => {
+      const element = page.querySelector<HTMLElement>(".ProseMirror");
+      if (element === null) throw new Error("The doc's body did not render.");
+      return element;
+    });
+    act(() => zeke.pushDocSessionEvent({ kind: "update", sessionId: "s-1", update: imageText() }));
+    const block = await waitFor(() => {
+      const element = body.querySelector<HTMLElement>("[data-block-id='img-1']");
+      if (element === null) throw new Error("No image yet.");
+      return element;
+    });
+    return { zeke, user, page, body, block };
+  }
+
+  it("comments on the image as a whole, with an Image chip, its block id and no text anchor", async () => {
+    const { zeke, user, block } = await openImageBoard("comment", []);
+    await user.click(within(block).getByRole("button", { name: "Comment" }));
+
+    const panel = await screen.findByRole("complementary", { name: "Comments" });
+    const draft = within(panel).getByRole("region", { name: "New comment" });
+    expect(within(draft).getByText("Image")).toBeTruthy();
+    expect(within(draft).getByText("Bay 4")).toBeTruthy();
+    const field = within(draft).getByRole("combobox", { name: "Comment" });
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    expect(block.getAttribute("data-comment")).toBe("active");
+
+    await user.type(field, "Is this the north side?");
+    await user.click(within(draft).getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(callsOf(zeke, "createDocComment")).toHaveLength(1));
+    expect(callsOf(zeke, "createDocComment")[0]?.args).toEqual([
+      adaAccount.id,
+      engineId,
+      docId,
+      {
+        body: "Is this the north side?",
+        quote: "Bay 4",
+        anchor: null,
+        targetBlockId: "img-1",
+        mentionedUserIds: [],
+      },
+    ]);
+    // The draft is done: no ring, and the image counts its open comment.
+    await waitFor(() =>
+      expect(within(panel).queryByRole("region", { name: "New comment" })).toBeNull(),
+    );
+    expect(await within(block).findByRole("button", { name: "1 open comment" })).toBeTruthy();
+    const card = within(panel).getByRole("article", { name: "Comment by Ada Lovelace" });
+    expect(within(card).getByText("Image")).toBeTruthy();
+    expect(within(card).getByText("Bay 4")).toBeTruthy();
+  });
+
+  it("drops the image's draft on Cancel", async () => {
+    const { zeke, user, block } = await openImageBoard("edit", []);
+    await user.click(within(block).getByRole("button", { name: "Comment" }));
+    const panel = await screen.findByRole("complementary", { name: "Comments" });
+    const draft = within(panel).getByRole("region", { name: "New comment" });
+    await user.click(within(draft).getByRole("button", { name: "Cancel" }));
+    expect(within(panel).queryByRole("region", { name: "New comment" })).toBeNull();
+    expect(block.getAttribute("data-comment")).toBeNull();
+    expect(callsOf(zeke, "createDocComment")).toEqual([]);
+  });
+
+  it("opens an image's comment from its badge, and scrolls to the image from its card", async () => {
+    const scrolled = vi.fn<(this: Element) => void>();
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value: scrolled,
+    });
+    try {
+      const { user, block } = await openImageBoard("comment");
+      const badge = await within(block).findByRole("button", { name: "1 open comment" });
+      await user.click(badge);
+      const panel = await screen.findByRole("complementary", { name: "Comments" });
+      const card = within(panel).getByRole("article", { name: "Comment by Grace Hopper" });
+      expect(within(card).getByText("Image")).toBeTruthy();
+      const cardButton = within(card).getByRole("button", { expanded: true });
+
+      await user.click(cardButton);
+      expect(scrolled).toHaveBeenCalled();
+      expect(scrolled.mock.contexts.at(-1)?.getAttribute("data-block-id")).toBe("img-1");
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  });
+
+  it("shows a viewer no badge, no Comment button and reads no comments", async () => {
+    const { zeke, block } = await openImageBoard("view");
+    expect(within(block).queryByRole("button", { name: /open comment/ })).toBeNull();
+    expect(within(block).queryByRole("button", { name: "Comment" })).toBeNull();
+    expect(block.getAttribute("data-comment")).toBeNull();
+    expect(callsOf(zeke, "listDocComments")).toEqual([]);
+    expect(screen.queryByRole("complementary", { name: "Comments" })).toBeNull();
+  });
+});
