@@ -224,6 +224,11 @@ const mayMarkInSlack = (access: ChannelAccess) =>
       on dm_sync.workspace_id = link.workspace_id
         and dm_sync.user_id = ${access.userId}
         and dm_sync.state = 'active'
+    left join slack_dm_sync_links as dm_sync_link
+      on dm_sync_link.workspace_id = link.workspace_id
+        and dm_sync_link.user_id = ${access.userId}
+        and dm_sync_link.link_id = link.id
+        and dm_sync_link.state = 'active'
     where link.channel_id = ${access.channelId}::uuid
       and link.workspace_id = ${access.workspaceId}::uuid
       and link.status = 'active'
@@ -240,6 +245,7 @@ const mayMarkInSlack = (access: ChannelAccess) =>
           slack_channel.kind <> 'channel'
           and connected.allow_dm_sync
           and dm_sync.user_id is not null
+          and dm_sync_link.link_id is not null
           and account.dm_read_marks_refused_at is null
           and string_to_array(replace(account.scopes, ' ', ''), ',') @> array[${sql.join(
             slackDmWriteScopes.map((scope) => sql`${scope}`),

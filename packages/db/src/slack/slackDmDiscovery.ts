@@ -485,7 +485,7 @@ export const listMemberActiveDmChannelIds = (input: {
         and(
           eq(slackDmSyncLinks.workspaceId, input.workspaceId),
           eq(slackDmSyncLinks.userId, input.userId),
-          eq(slackDmSyncLinks.state, "active"),
+          inArray(slackDmSyncLinks.state, ["active", "stopped"]),
           inArray(slackDmSyncLinks.slackChannelId, unique),
         ),
       )
@@ -1030,7 +1030,27 @@ export const linkDiscoveredSlackDm = (
           ) {
             return { kind: "skip" as const };
           }
-          const activeSyncUserIds = activeDmSyncUserIds(participantSyncs);
+          // Skip any DM the actor explicitly stopped, and exclude teammates who stopped it
+          // so discovery or live Slack events never re-link a per-DM opt-out.
+          const stoppedRows = yield* tx
+            .select({ userId: slackDmSyncLinks.userId })
+            .from(slackDmSyncLinks)
+            .where(
+              and(
+                eq(slackDmSyncLinks.workspaceId, input.workspaceId),
+                eq(slackDmSyncLinks.slackChannelId, input.slackChannelId),
+                eq(slackDmSyncLinks.state, "stopped"),
+                inArray(slackDmSyncLinks.userId, [...plan.userIds]),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+          const stoppedUserIds = new Set(stoppedRows.map((row) => row.userId));
+          if (stoppedUserIds.has(input.actorUserId)) {
+            return { kind: "skip" as const };
+          }
+          const activeSyncUserIds = activeDmSyncUserIds(participantSyncs).filter(
+            (userId) => !stoppedUserIds.has(userId),
+          );
 
           const resolved = yield* resolveConversationInTx(
             tx,

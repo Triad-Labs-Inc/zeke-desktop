@@ -324,6 +324,13 @@ export interface ConversationSlack {
   readonly kind: "im" | "mpim";
   readonly external: boolean;
   readonly linkedAt: string;
+  readonly outbound?: boolean;
+  readonly canStop?: true;
+}
+
+export interface SlackDmLinkUpdated {
+  readonly _tag: "SlackDmLinkUpdated";
+  readonly changed: boolean;
 }
 
 export interface ConversationLastEntryPreview {
@@ -340,6 +347,7 @@ export interface Conversation {
   readonly people: ReadonlyArray<ConversationPerson>;
   readonly slackPeople?: ReadonlyArray<ConversationSlackPerson>;
   readonly slack?: ConversationSlack | null;
+  readonly slackStopped?: true;
   /** ISO 8601, or `null` while it has no entry. */
   readonly lastEntryAt: string | null;
   readonly isNotes: boolean;
@@ -700,11 +708,24 @@ const readConversationSlack = (value: unknown): ConversationSlack | null | undef
   if (!isRecord(value)) {
     return undefined;
   }
-  const { kind, external, linkedAt } = value;
+  const { kind, external, linkedAt, outbound, canStop } = value;
   if ((kind !== "im" && kind !== "mpim") || typeof external !== "boolean") {
     return undefined;
   }
-  return isDateTimeText(linkedAt) ? { kind, external, linkedAt } : undefined;
+  if (
+    !isDateTimeText(linkedAt) ||
+    !isAbsentOr(outbound, isBoolean) ||
+    (canStop !== undefined && canStop !== true)
+  ) {
+    return undefined;
+  }
+  return {
+    kind,
+    external,
+    linkedAt,
+    ...(outbound === undefined ? {} : { outbound }),
+    ...(canStop === true ? { canStop } : {}),
+  };
 };
 
 const readLastEntryPreview = (value: unknown): ConversationLastEntryPreview | null | undefined => {
@@ -728,8 +749,13 @@ export const readConversation = (body: unknown): Conversation | undefined => {
   if (!isRecord(body) || body["_tag"] !== "Conversation") {
     return undefined;
   }
-  const { id, lastEntryAt, isNotes, isFavorite } = body;
-  if (!isUuid(id) || typeof isNotes !== "boolean" || !isAbsentOr(isFavorite, isBoolean)) {
+  const { id, lastEntryAt, isNotes, isFavorite, slackStopped } = body;
+  if (
+    !isUuid(id) ||
+    typeof isNotes !== "boolean" ||
+    !isAbsentOr(isFavorite, isBoolean) ||
+    (slackStopped !== undefined && slackStopped !== true)
+  ) {
     return undefined;
   }
   if (lastEntryAt !== null && !isDateTimeText(lastEntryAt)) {
@@ -759,6 +785,7 @@ export const readConversation = (body: unknown): Conversation | undefined => {
     people,
     ...(slackPeople === undefined ? {} : { slackPeople }),
     ...(slack === undefined ? {} : { slack }),
+    ...(slackStopped === true ? { slackStopped } : {}),
     lastEntryAt,
     isNotes,
     ...(isFavorite === undefined ? {} : { isFavorite }),
@@ -3518,6 +3545,17 @@ export const isSlackAuthorizeUrl = (value: string) => {
     url.hash === "" &&
     url.search !== ""
   );
+};
+
+export const readSlackDmLinkUpdated = (body: unknown): SlackDmLinkUpdated | undefined => {
+  if (
+    !isRecord(body) ||
+    body["_tag"] !== "SlackDmLinkUpdated" ||
+    typeof body["changed"] !== "boolean"
+  ) {
+    return undefined;
+  }
+  return { _tag: "SlackDmLinkUpdated", changed: body["changed"] };
 };
 
 export const readSlackConnectStarted = (body: unknown): SlackConnectStarted | undefined => {

@@ -1,7 +1,7 @@
 import { archivedChannelRefusal } from "@zeke/shared/workspacePermissions";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
+import { Alert, KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { conversationDocsOf, docsTabPlaceOf } from "../../src/lib/docsListModel.ts";
 import { toTypedText } from "../../src/lib/mentionPicker.ts";
@@ -20,7 +20,7 @@ import { MessageActionSheet } from "../../src/screens/MessageActionSheet.tsx";
 import { useAttachments } from "../../src/screens/useAttachments.ts";
 import { useChatPlace } from "../../src/screens/useChatPlace.ts";
 import { usePushFocus } from "../../src/screens/usePushFocus.ts";
-import { useDocsList, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
+import { useDocsList, useSlack, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
 import { useChannelChat } from "../../src/state/useChat.ts";
 import type { ActionResult } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
@@ -67,6 +67,7 @@ function ChannelChat({
   const { chat, actions } = useChannelChat(channelId, targetMessageId);
   const place = useChatPlace(channelId, chat);
   const { workspace, actions: workspaceActions } = useWorkspace();
+  const { actions: slackActions } = useSlack({ loadChannels: false });
   const [choosingNotify, setChoosingNotify] = useState(false);
   const { attachments, sendWith } = useAttachments(channelId, null);
   const notify = workspace.notify.get(channelId) ?? "usual";
@@ -158,6 +159,60 @@ function ChannelChat({
   const canJoin =
     !isMember && !archived && place.channel !== undefined && place.channel.visibility === "public";
 
+  const dmSlack = place.conversation?.slack ?? null;
+  const dmCanStop = dmSlack?.canStop === true;
+  const dmSlackStopped = place.conversation?.slackStopped === true;
+  const dmInboundOnly = dmSlack !== null && dmSlack.outbound === false && dmCanStop;
+
+  const promptDmSlackSync = () => {
+    if (dmCanStop) {
+      const title = dmInboundOnly ? "Receiving from Slack" : "Synced with Slack";
+      const message = dmInboundOnly
+        ? "Messages from Slack still arrive here, but replies stay in Zeke until everyone turns on Slack DM sync. Past messages stay in Zeke if you stop."
+        : "Messages here mirror both ways with Slack. Past messages stay in Zeke if you stop.";
+      Alert.alert(title, message, [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Stop syncing with Slack",
+          style: "destructive",
+          onPress: () => {
+            void slackActions.stopChannelDmSync(channelId).then((done) => {
+              if (done.ok) {
+                setProblem(null);
+                void workspaceActions.refresh();
+              } else {
+                setProblem(done.problem);
+              }
+            });
+          },
+        },
+      ]);
+      return;
+    }
+    if (dmSlackStopped) {
+      Alert.alert(
+        "Slack sync stopped",
+        "Past messages stay in Zeke. Resume to sync new messages with Slack again.",
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Resume Slack sync",
+            onPress: () => {
+              void slackActions.resumeChannelDmSync(channelId).then((done) => {
+                if (done.ok) {
+                  setProblem(null);
+                  void workspaceActions.refresh();
+                } else {
+                  setProblem(done.problem);
+                }
+              });
+            },
+          },
+        ],
+      );
+    }
+  };
+
   // A linked channel's copy still running says so, calmly, under its name.
   const copying = place.channel?.slack?.history;
   const headerCaption =
@@ -187,7 +242,23 @@ function ChannelChat({
             <AppText variant="headline" numberOfLines={1} style={styles.shrink}>
               {row.kind === "channel" ? `#${row.title}` : row.title}
             </AppText>
-            {row.slack ? <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" /> : null}
+            {row.kind !== "channel" && (dmCanStop || dmSlackStopped) ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  dmCanStop ? "Synced with Slack, options" : "Slack sync stopped, resume"
+                }
+                hitSlop={8}
+                onPress={promptDmSlackSync}
+              >
+                <QuietLabel
+                  label={row.slack ? "Slack" : "Slack paused"}
+                  accessibilityLabel={row.slack ? "Synced with Slack" : "Slack sync stopped"}
+                />
+              </Pressable>
+            ) : row.slack ? (
+              <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" />
+            ) : null}
             {row.external ? (
               <QuietLabel label="EXT" accessibilityLabel="Shared with another company" />
             ) : null}
@@ -405,35 +476,44 @@ function ChannelChat({
               />
             </View>
           ) : canPost ? (
-            <MessageComposer
-              draft={chat.draft}
-              placeholder={
-                row === undefined
-                  ? "Message"
-                  : row.kind === "channel"
-                    ? `Message #${row.title}`
-                    : `Message ${row.title}`
-              }
-              candidates={place.candidates}
-              inChannel={isChannel}
-              channelName={place.channel?.name ?? ""}
-              peopleInChannel={place.peopleInChannel}
-              editing={editing}
-              attachments={attachments}
-              onChangeDraft={(text) => {
-                void actions.saveDraft(text);
-              }}
-              onSend={(text) => sendWith((files) => actions.send(text, files))}
-              onSaveEdit={async (messageId, text) => {
-                const result = await actions.editMessage(messageId, text);
-                if (result.ok) {
-                  setEditing(null);
+            <>
+              {dmInboundOnly ? (
+                <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.xs }}>
+                  <AppText variant="caption" color="secondary">
+                    Replies stay in Zeke — Slack messages still arrive here.
+                  </AppText>
+                </View>
+              ) : null}
+              <MessageComposer
+                draft={chat.draft}
+                placeholder={
+                  row === undefined
+                    ? "Message"
+                    : row.kind === "channel"
+                      ? `Message #${row.title}`
+                      : `Message ${row.title}`
                 }
-                return result;
-              }}
-              onCancelEdit={() => setEditing(null)}
-              onSearchSlack={searchSlack}
-            />
+                candidates={place.candidates}
+                inChannel={isChannel}
+                channelName={place.channel?.name ?? ""}
+                peopleInChannel={place.peopleInChannel}
+                editing={editing}
+                attachments={attachments}
+                onChangeDraft={(text) => {
+                  void actions.saveDraft(text);
+                }}
+                onSend={(text) => sendWith((files) => actions.send(text, files))}
+                onSaveEdit={async (messageId, text) => {
+                  const result = await actions.editMessage(messageId, text);
+                  if (result.ok) {
+                    setEditing(null);
+                  }
+                  return result;
+                }}
+                onCancelEdit={() => setEditing(null)}
+                onSearchSlack={searchSlack}
+              />
+            </>
           ) : null}
         </KeyboardAvoidingView>
       )}

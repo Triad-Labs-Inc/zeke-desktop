@@ -15,7 +15,13 @@ import {
   slackRedirectUrl,
   withSlackRow,
 } from "../lib/slackModel.ts";
-import type { SlackChannel, SlackConnection, SlackLinkChoice, WorkspaceRole } from "../lib/wire.ts";
+import type {
+  SlackChannel,
+  SlackConnection,
+  SlackDmLinkUpdated,
+  SlackLinkChoice,
+  WorkspaceRole,
+} from "../lib/wire.ts";
 import {
   busyProblem,
   type ManagementServices,
@@ -57,7 +63,15 @@ export interface SlackServices extends ManagementServices {
   readonly scheme: string;
 }
 
-export type SlackWrite = "disconnect" | "dm-start" | "dm-stop" | "refresh" | "link" | "unlink";
+export type SlackWrite =
+  | "disconnect"
+  | "dm-start"
+  | "dm-stop"
+  | "dm-channel-stop"
+  | "dm-channel-resume"
+  | "refresh"
+  | "link"
+  | "unlink";
 
 export type SlackConnectPhase = "idle" | "starting" | "browser" | "finishing";
 
@@ -668,6 +682,24 @@ export const createSlackController = (services: SlackServices) => {
         null,
         (bound) => api.stopSlackDmSync(bound.token, bound.workspaceId, removeCopies),
         (next) => takeConnection(next),
+      ),
+
+    /** Stops Slack sync for a single DM conversation (keeping its history in Zeke). */
+    stopChannelDmSync: (channelId: string): Promise<ActionResult<SlackDmLinkUpdated>> =>
+      write(
+        "dm-channel-stop",
+        channelId,
+        (bound) => api.stopChannelSlackDmSync(bound.token, bound.workspaceId, channelId),
+        () => {},
+      ),
+
+    /** Resumes Slack sync for a single DM conversation previously stopped by this member. */
+    resumeChannelDmSync: (channelId: string): Promise<ActionResult<SlackDmLinkUpdated>> =>
+      write(
+        "dm-channel-resume",
+        channelId,
+        (bound) => api.resumeChannelSlackDmSync(bound.token, bound.workspaceId, channelId),
+        () => {},
       ),
 
     /** Reads the people and channels from Slack again (owners and admins). */

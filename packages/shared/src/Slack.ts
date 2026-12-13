@@ -234,6 +234,20 @@ export const workspaceSlackDmsStopPath = (workspaceId: string) =>
   `${workspaceSlackDmsPath(workspaceId)}/stop`;
 
 /**
+ * `POST` stops Slack DM sync for the signed-in person on one conversation
+ * (`channelId`), keeping all synced messages in Zeke. Answers {@link SlackDmLinkUpdated}.
+ */
+export const workspaceSlackDmStopPath = (workspaceId: string, channelId: string) =>
+  `${workspaceSlackDmsPath(workspaceId)}/${encodeURIComponent(channelId)}/stop`;
+
+/**
+ * `POST` resumes Slack DM sync for the signed-in person on one conversation
+ * (`channelId`) after a previous per-DM stop. Answers {@link SlackDmLinkUpdated}.
+ */
+export const workspaceSlackDmResumePath = (workspaceId: string, channelId: string) =>
+  `${workspaceSlackDmsPath(workspaceId)}/${encodeURIComponent(channelId)}/resume`;
+
+/**
  * Slack Connect shared channels:
  * - `PUT`: owners and admins turn shared channels on or off for the workspace
  *   ({@link SetSlackSharedChannelsRequest}, answering {@link SlackConnection}).
@@ -1110,6 +1124,13 @@ export type SetSlackAllowDmSyncRequest = typeof SetSlackAllowDmSyncRequest.Type;
 export const StopSlackDmSyncRequest = Schema.Struct({ removeCopies: Schema.Boolean });
 
 export type StopSlackDmSyncRequest = typeof StopSlackDmSyncRequest.Type;
+
+/** Answered by `POST workspaceSlackDmStopPath` and `POST workspaceSlackDmResumePath`. */
+export const SlackDmLinkUpdated = Schema.TaggedStruct("SlackDmLinkUpdated", {
+  changed: Schema.Boolean,
+});
+
+export type SlackDmLinkUpdated = typeof SlackDmLinkUpdated.Type;
 
 /** Optional JSON body of `POST workspaceSlackAccountDisconnectPath`. */
 export const DisconnectOwnSlackRequest = Schema.Struct({

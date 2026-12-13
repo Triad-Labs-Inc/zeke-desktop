@@ -620,6 +620,24 @@ describe("Zeke Sync controller", () => {
     expect(setup.bodyOf(`POST ${setup.path("/slack/dms/stop")}`)).toEqual({ removeCopies: false });
     expect(setup.slack.getSnapshot().connection).toEqual(withScopes);
 
+    const dmId = "77777777-7777-4777-8777-777777777777";
+    setup.answer(`POST ${setup.path(`/slack/dms/${dmId}/stop`)}`, {
+      _tag: "SlackDmLinkUpdated",
+      changed: true,
+    });
+    expect(await setup.slack.stopChannelDmSync(dmId)).toEqual({
+      ok: true,
+      value: { _tag: "SlackDmLinkUpdated", changed: true },
+    });
+    setup.answer(`POST ${setup.path(`/slack/dms/${dmId}/resume`)}`, {
+      _tag: "SlackDmLinkUpdated",
+      changed: true,
+    });
+    expect(await setup.slack.resumeChannelDmSync(dmId)).toEqual({
+      ok: true,
+      value: { _tag: "SlackDmLinkUpdated", changed: true },
+    });
+
     const noScopes = slackSetup({
       connection: withAccount({ dmSync: dmSync({ hasScopes: false }) }),
     });

@@ -609,6 +609,7 @@ export const fromConversation = (conversation: Conversation, accountId: string):
       ? { slackPeople: conversation.slackPeople }
       : {}),
     ...(conversation.slack !== undefined ? { slack: conversation.slack } : {}),
+    ...(conversation.slackStopped === true ? { slackStopped: true as const } : {}),
     isNotes: conversation.isNotes,
     lastEntryAt: conversation.lastEntryAt,
     ...(conversation.lastEntryPreview === undefined

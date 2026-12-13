@@ -14,7 +14,7 @@ import {
   WorkspaceId,
 } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
-import { IpcChannel, type SlackChannel } from "../../ipc.ts";
+import { IpcChannel, type SlackChannel, type SlackDmLinkActionResult } from "../../ipc.ts";
 import { Slack } from "./Slack.ts";
 import { slackNotices } from "./slackNotices.ts";
 
@@ -55,6 +55,9 @@ const decodeDmPolicy = Schema.decodeUnknownOption(
 );
 const decodeStopDmSync = Schema.decodeUnknownOption(
   Schema.Struct({ ...onWorkspace.fields, removeCopies: Schema.Boolean }),
+);
+const decodeChannelDmSync = Schema.decodeUnknownOption(
+  Schema.Struct({ ...onWorkspace.fields, channelId: ChannelId }),
 );
 const decodeSharedChannels = Schema.decodeUnknownOption(
   Schema.Struct({ ...onWorkspace.fields, enabled: Schema.Boolean }),
@@ -127,11 +130,22 @@ const refused = (what: string) =>
   Effect.logWarning(`The window sent ${what} that is not valid; nothing was done.`);
 
 export type SlackIpcHandlers = Record<
-  Exclude<SlackChannel, typeof IpcChannel.slackLinkChoices>,
+  Exclude<
+    SlackChannel,
+    | typeof IpcChannel.slackLinkChoices
+    | typeof IpcChannel.stopChannelSlackDmSync
+    | typeof IpcChannel.resumeChannelSlackDmSync
+  >,
   (input: unknown) => Effect.Effect<SlackViewEncoded>
 > & {
-  /** The one call that answers something else than the view: the link dialog's choices. */
+  /** The link dialog's choices (not the whole `SlackView`). */
   readonly [IpcChannel.slackLinkChoices]: (input: unknown) => Effect.Effect<SlackLinkChoicesView>;
+  readonly [IpcChannel.stopChannelSlackDmSync]: (
+    input: unknown,
+  ) => Effect.Effect<SlackDmLinkActionResult>;
+  readonly [IpcChannel.resumeChannelSlackDmSync]: (
+    input: unknown,
+  ) => Effect.Effect<SlackDmLinkActionResult>;
 };
 
 export const makeSlackIpcHandlers = Effect.gen(function* () {
@@ -353,6 +367,30 @@ export const makeSlackIpcHandlers = Effect.gen(function* () {
       "a Slack DM sync stop request",
       (request) => slack.stopDmSync(request.accountId, request.workspaceId, request.removeCopies),
     ),
+    [IpcChannel.stopChannelSlackDmSync]: (input) => {
+      const request = decodeChannelDmSync(input);
+      return Option.isSome(request)
+        ? slack.stopChannelDmSync(
+            request.value.accountId,
+            request.value.workspaceId,
+            request.value.channelId,
+          )
+        : refused("a per-DM Slack sync stop request").pipe(
+            Effect.as<SlackDmLinkActionResult>({ ok: false, notice: slackNotices.notDone }),
+          );
+    },
+    [IpcChannel.resumeChannelSlackDmSync]: (input) => {
+      const request = decodeChannelDmSync(input);
+      return Option.isSome(request)
+        ? slack.resumeChannelDmSync(
+            request.value.accountId,
+            request.value.workspaceId,
+            request.value.channelId,
+          )
+        : refused("a per-DM Slack sync resume request").pipe(
+            Effect.as<SlackDmLinkActionResult>({ ok: false, notice: slackNotices.notDone }),
+          );
+    },
     [IpcChannel.setSlackSharedChannels]: decoded(
       decodeSharedChannels,
       "a Slack shared channels request",

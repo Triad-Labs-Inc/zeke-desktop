@@ -86,3 +86,11 @@ Sync bot:
   `authorizations[0]`.
 - **Stopping:** Keeps copies by default; optional "Also remove copies" deletes Slack-origin
   messages/files in batches only for DMs where no other participant still has DM sync active.
+- **Both-or-neither outbound & per-DM stop:** In an all-Zeke DM (`conversation_slack_people` empty),
+  Zeke suppresses outbound mirroring to Slack (`dmOutboundAllowedSql` in `slackDmOutboundRule.ts`)
+  whenever any active workspace member who already reads the DM in Zeke (`channel_members` and
+  `not pending_slack_dm`) does not actively sync it—inbound Slack events still arrive so nothing is
+  missed, and DMs with Slack-only or `pending_slack_dm` participants continue mirroring outbound.
+  Stopping a single DM marks that participant's `slack_dm_sync_links` row `stopped` so discovery and
+  live webhooks do not re-link it until they explicitly resume (or turn global DM sync off and back
+  on).

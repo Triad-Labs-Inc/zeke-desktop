@@ -1,11 +1,13 @@
 import type {
   ChannelAccess,
   ModeratorSlackDelete,
+  ResumedChannelSlackDm,
   SlackChannelEvent,
   SlackLinkMade,
   SlackPeopleListing,
   SlackReadMarkKey,
   SlackSharedChannelLinkMade,
+  StoppedChannelSlackDm,
   WorkspaceMember,
 } from "@zeke/db";
 import type {
@@ -733,6 +735,23 @@ export interface SlackService {
   ) => Effect.Effect<
     { readonly changed: boolean; readonly linksChanged: boolean; readonly removing: boolean },
     WorkspaceNotFound | WorkspacesUnavailable
+  >;
+
+  /** A conversation participant: stop Slack DM sync for themselves on one DM (copies stay). */
+  readonly stopChannelDmSync: (
+    access: ChannelAccess,
+  ) => Effect.Effect<StoppedChannelSlackDm, WorkspacesUnavailable>;
+
+  /** A conversation participant: resume Slack DM sync for themselves on one previously stopped DM. */
+  readonly resumeChannelDmSync: (
+    access: ChannelAccess,
+  ) => Effect.Effect<
+    ResumedChannelSlackDm,
+    | SlackNotConnected
+    | SlackDmSyncDisabled
+    | SlackAccountNeeded
+    | SlackDmScopesMissing
+    | WorkspacesUnavailable
   >;
 
   /** Runs one batched DM copy removal step for the history queue. Never fails. */

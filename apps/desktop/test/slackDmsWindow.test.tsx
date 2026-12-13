@@ -799,4 +799,153 @@ describe("Synced Slack DMs in sidebar, conversation header, history pill, compos
     expect(screen.getByText(/Dana won't see this in Slack\./)).toBeTruthy();
     expect(screen.queryByText(/Dana gets this in Zeke only/)).toBeNull();
   });
+
+  it("shows inbound-only composer hint on one-sided all-Zeke DM and lets the syncer stop syncing from the header popover", async () => {
+    const user = userEvent.setup();
+    const channels = dmChannels(dmMayaId);
+    const mayaDm = channels.workspace!.channels.find((c) => c.id === dmMayaId)!;
+    const patchedChannels: ChannelsViewEncoded = {
+      ...channels,
+      workspace: {
+        ...channels.workspace!,
+        channels: channels.workspace!.channels.map((c) =>
+          c.id === dmMayaId
+            ? {
+                ...mayaDm,
+                conversation: {
+                  ...mayaDm.conversation!,
+                  slack: {
+                    ...mayaDm.conversation!.slack!,
+                    outbound: false,
+                    canStop: true,
+                  },
+                },
+              }
+            : c,
+        ),
+      },
+    };
+    const fake = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: patchedChannels,
+      slack: slackConnected({ dmSync: dmSyncOf("active") }),
+      messages: messagesFor(dmMayaId, []),
+    });
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: /Maya Chen/ });
+
+    // Quiet inbound-only hint under the composer with inline Stop syncing button.
+    expect(
+      screen.getByText(
+        /Replies stay in Zeke — Maya doesn't have Slack DM sync on\. Messages from Slack still arrive here\./,
+      ),
+    ).toBeTruthy();
+
+    // Opening the header Slack mark popover shows Receiving from Slack + Stop syncing button.
+    await user.click(screen.getByRole("button", { name: "Synced with Slack direct message" }));
+    const popover = await screen.findByRole("dialog", { name: "Receiving from Slack" });
+    expect(popover.textContent).toContain("Past messages stay in Zeke.");
+
+    await user.click(screen.getByRole("button", { name: "Stop syncing with Slack" }));
+    expect(fake.slackCalls.some((c) => c.name === "stopChannelSlackDmSync")).toBe(true);
+    expect(fake.channelCalls.some((c) => c.name === "refreshChannels")).toBe(true);
+  });
+
+  it("shows muted Slack stopped mark with Resume Slack sync popover on a per-DM stopped conversation", async () => {
+    const user = userEvent.setup();
+    const channels = dmChannels(dmMayaId);
+    const mayaDm = channels.workspace!.channels.find((c) => c.id === dmMayaId)!;
+    const { slack: _removed, ...restConversation } = mayaDm.conversation!;
+    const stoppedChannels: ChannelsViewEncoded = {
+      ...channels,
+      workspace: {
+        ...channels.workspace!,
+        channels: channels.workspace!.channels.map((c) =>
+          c.id === dmMayaId
+            ? {
+                ...mayaDm,
+                conversation: {
+                  ...restConversation,
+                  slackStopped: true,
+                },
+              }
+            : c,
+        ),
+      },
+    };
+    const fake = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: stoppedChannels,
+      slack: slackConnected({ dmSync: dmSyncOf("active") }),
+      messages: messagesFor(dmMayaId, []),
+    });
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: /Maya Chen/ });
+
+    await user.click(
+      screen.getByRole("button", { name: "Slack sync stopped for this direct message" }),
+    );
+    const popover = await screen.findByRole("dialog", {
+      name: "Slack sync stopped",
+    });
+    expect(popover.textContent).toContain("Past messages stay in Zeke.");
+
+    await user.click(screen.getByRole("button", { name: "Resume Slack sync" }));
+    expect(fake.slackCalls.some((c) => c.name === "resumeChannelSlackDmSync")).toBe(true);
+    expect(fake.channelCalls.some((c) => c.name === "refreshChannels")).toBe(true);
+  });
+
+  it("shows Resume syncing hint and surfaces errors when a viewer stopped a shared DM another teammate still syncs", async () => {
+    const user = userEvent.setup();
+    const channels = dmChannels(dmMayaId);
+    const mayaDm = channels.workspace!.channels.find((c) => c.id === dmMayaId)!;
+    const sharedStoppedChannels: ChannelsViewEncoded = {
+      ...channels,
+      workspace: {
+        ...channels.workspace!,
+        channels: channels.workspace!.channels.map((c) =>
+          c.id === dmMayaId
+            ? {
+                ...mayaDm,
+                conversation: {
+                  ...mayaDm.conversation!,
+                  slack: {
+                    ...mayaDm.conversation!.slack!,
+                    outbound: false,
+                  },
+                  slackStopped: true,
+                },
+              }
+            : c,
+        ),
+      },
+    };
+    const fake = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: sharedStoppedChannels,
+      slack: slackConnected({ dmSync: dmSyncOf("active") }),
+      messages: messagesFor(dmMayaId, []),
+      resumeChannelSlackDmSync: async () => ({
+        ok: false,
+        notice: "Direct message sync is turned off for this workspace by an admin.",
+      }),
+    });
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: /Maya Chen/ });
+    expect(
+      screen.getByText(/You stopped Slack sync for this DM\. Replies stay in Zeke\./),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Resume syncing" }));
+    expect(fake.slackCalls.some((c) => c.name === "resumeChannelSlackDmSync")).toBe(true);
+    expect(
+      await screen.findByText("Direct message sync is turned off for this workspace by an admin."),
+    ).toBeTruthy();
+  });
 });

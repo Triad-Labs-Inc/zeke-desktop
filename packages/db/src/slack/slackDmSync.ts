@@ -284,7 +284,7 @@ export const findSlackDmSyncForMember = (
  * copies. When `linkIds` is provided, unlinks only those ids; when omitted,
  * unlinks every active DM link in `workspaceId`. Lock order: steps 12 & 13.
  */
-const unlinkDmLinksInTx = (
+export const unlinkDmLinksInTx = (
   tx: Transaction,
   workspaceId: string,
   linkIds?: ReadonlyArray<string>,
@@ -600,13 +600,16 @@ export const clearAllSlackDmSyncsInTx = (
     yield* tx
       .delete(slackDmSyncLinks)
       .where(
-        and(eq(slackDmSyncLinks.workspaceId, workspaceId), eq(slackDmSyncLinks.state, "active")),
+        and(
+          eq(slackDmSyncLinks.workspaceId, workspaceId),
+          inArray(slackDmSyncLinks.state, ["active", "stopped"]),
+        ),
       )
       .pipe(Effect.mapError(toDatabaseError));
   });
 
 /** Finds which of `ownLinkIds` still have another active syncer in `workspaceId`. */
-const readSharedLinkIdsInTx = (
+export const readSharedLinkIdsInTx = (
   tx: Transaction,
   workspaceId: string,
   userId: string,
@@ -725,13 +728,27 @@ export const stopMemberSlackDmSyncInTx = (
         .where(and(eq(slackDmSyncs.workspaceId, workspaceId), eq(slackDmSyncs.userId, userId)))
         .pipe(Effect.mapError(toDatabaseError));
       const unlinked = yield* unlinkDmLinksInTx(tx, workspaceId, exclusive);
-      return { changed: existing !== undefined, linksChanged: unlinked > 0, removing: false };
+      return {
+        changed: existing !== undefined,
+        linksChanged: unlinked > 0 || shared.length > 0,
+        removing: false,
+      };
     }
 
     const removing = mode.removeCopies && exclusive.length > 0;
     if (removing) {
-      // Shared links always have this user's row deleted immediately (copies stay for other active syncers).
+      // Shared links and per-DM stopped rows are deleted immediately (copies stay for those).
       yield* deleteMemberDmLinksInTx(tx, workspaceId, userId, shared);
+      yield* tx
+        .delete(slackDmSyncLinks)
+        .where(
+          and(
+            eq(slackDmSyncLinks.workspaceId, workspaceId),
+            eq(slackDmSyncLinks.userId, userId),
+            eq(slackDmSyncLinks.state, "stopped"),
+          ),
+        )
+        .pipe(Effect.mapError(toDatabaseError));
       yield* tx
         .update(slackDmSyncLinks)
         .set({ state: "removing", updatedAt: sql`now()` })
@@ -744,7 +761,16 @@ export const stopMemberSlackDmSyncInTx = (
         )
         .pipe(Effect.mapError(toDatabaseError));
     } else {
-      yield* deleteMemberDmLinksInTx(tx, workspaceId, userId, ownLinkIds);
+      yield* tx
+        .delete(slackDmSyncLinks)
+        .where(
+          and(
+            eq(slackDmSyncLinks.workspaceId, workspaceId),
+            eq(slackDmSyncLinks.userId, userId),
+            inArray(slackDmSyncLinks.state, ["active", "stopped"]),
+          ),
+        )
+        .pipe(Effect.mapError(toDatabaseError));
     }
 
     yield* tx
@@ -754,7 +780,7 @@ export const stopMemberSlackDmSyncInTx = (
       .pipe(Effect.mapError(toDatabaseError));
 
     const unlinked = yield* unlinkDmLinksInTx(tx, workspaceId, exclusive);
-    return { changed: true, linksChanged: unlinked > 0, removing };
+    return { changed: true, linksChanged: unlinked > 0 || shared.length > 0, removing };
   });
 
 /**
