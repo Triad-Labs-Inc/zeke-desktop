@@ -29,8 +29,8 @@ import { activeMember, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./w
  * notes count like any; a Slack copy counts. A doc image (`doc_images`)
  * counts the same way, through the triggers of the migration
  * `doc_images_workspace_storage`, from its insert until it turns `removing`
- * (its doc or workspace was deleted, or storing its bytes failed) or is
- * deleted. Custom emoji, in the same
+ * (its doc or workspace was deleted, storing its bytes failed, or the
+ * sweep found it left `storing`) or is deleted: a `storing` row counts. Custom emoji, in the same
  * store, do not: they are bounded on their own (`maxCustomEmoji` images of
  * at most `customEmojiMaxBytes`, 512 MB a workspace at most). Being a
  * trigger, it counts every writer, a Worker from before the pool too.

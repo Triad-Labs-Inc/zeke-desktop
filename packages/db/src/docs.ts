@@ -1,6 +1,6 @@
 import { canEditWithDocRole, normalizeDocTitle } from "@zeke/shared/docRules";
 import { canDeleteOthersSharedDoc } from "@zeke/shared/workspacePermissions";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -526,7 +526,7 @@ export const deleteDoc = (
             and(
               eq(docImages.workspaceId, member.workspaceId),
               eq(docImages.docId, docId),
-              eq(docImages.status, "ready"),
+              ne(docImages.status, "removing"),
             ),
           )
           .pipe(Effect.mapError(toDatabaseError));

@@ -431,6 +431,37 @@ export const ageMessageFilesForTests = (input: {
   });
 
 /**
+ * Moves back the clocks of the doc images `imageIds`: as if added
+ * `createdMinutesAgo` minutes ago, or marked removing `removingMinutesAgo`
+ * minutes ago, so a test can run the sweep on them. For tests only.
+ */
+export const ageDocImagesForTests = (input: {
+  readonly imageIds: ReadonlyArray<string>;
+  readonly createdMinutesAgo?: number;
+  readonly removingMinutesAgo?: number;
+}): Effect.Effect<void, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    if (input.createdMinutesAgo === undefined && input.removingMinutesAgo === undefined) {
+      return yield* Effect.die(new Error("Say which clock to move back."));
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .update(docImages)
+      .set({
+        ...(input.createdMinutesAgo === undefined
+          ? {}
+          : { createdAt: sql`now() - make_interval(mins => ${input.createdMinutesAgo})` }),
+        ...(input.removingMinutesAgo === undefined
+          ? {}
+          : {
+              removingAt: sql`case when ${docImages.removingAt} is null then null else now() - make_interval(mins => ${input.removingMinutesAgo}) end`,
+            }),
+      })
+      .where(inArray(docImages.id, [...input.imageIds]))
+      .pipe(Effect.mapError(toDatabaseError), Effect.asVoid);
+  });
+
+/**
  * Workspace `workspaceId`'s storage total as the triggers keep it, `null`
  * when it has no row. For tests only.
  */

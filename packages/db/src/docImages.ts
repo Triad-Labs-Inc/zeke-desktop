@@ -41,22 +41,28 @@ import { checkStorageTakes, type StoragePoolFull } from "./workspaceStorage.ts";
  *   lock) adds an image with {@link createDocImage}: one transaction that
  *   locks the doc, raises its stored format to `docMediaFormatVersion`,
  *   checks the workspace's storage pool (`checkStorageTakes`, whose row
- *   is the last lock) and inserts the row `ready`. The server writes the
- *   row before the bytes, and marks it `removing`
+ *   is the last lock) and inserts the row `storing`, counted toward the
+ *   pool and read by nobody. The server writes the row before the bytes,
+ *   then marks it `ready` ({@link markDocImageReady}), or `removing`
  *   ({@link markDocImagesRemoving}) when storing them fails, so no stored
- *   byte is ever without a row.
+ *   byte is ever without a row. A row left `storing` (a request cut off,
+ *   an undo that failed) is marked `removing` by the sweep after
+ *   {@link docImageStoringMinutes} ({@link markStaleStoringDocImagesRemoving}).
  * - **Reading.** Anyone who may open the doc reads its ready images
  *   ({@link findDocImage}), viewers too; anyone with its public link reads
  *   them by the link's token ({@link findPublicDocImage}), which is the
  *   capability, as for the public page.
  * - **Copying.** Opening a version as a new doc copies the images the
- *   version names ({@link cloneDocImagesForCopy}): new rows under the new
- *   doc, counted toward the pool, for the server to copy the bytes to.
+ *   version names ({@link cloneDocImagesForCopy}): new rows `storing`
+ *   under the new doc, counted toward the pool, for the server to copy
+ *   the bytes to and then mark `ready` ({@link markDocImagesReady}).
  * - **Removing.** An image removed from the text keeps its row (an undo,
  *   or an older version, may name it again). Deleting the doc
  *   (`deleteDoc`) or its workspace (`deleteWorkspace`) marks its images
- *   `removing`; the hourly sweep deletes their bytes
- *   ({@link listRemovingDocImages}), then the rows
+ *   `removing`; the hourly sweep deletes their bytes once they have been
+ *   removing for {@link docImageRemovalGraceMinutes}
+ *   ({@link listRemovingDocImages}: a store or copy still running for a
+ *   row marked meanwhile has finished by then), then the rows
  *   ({@link deleteRemovedDocImages}), and marks any row a Worker from
  *   before images left `ready` without a doc ({@link markOrphanDocImagesRemoving}).
  *
@@ -160,7 +166,8 @@ const uuidsOf = (ids: ReadonlyArray<string>) => [
  * type of `docImageContentTypes`, a size and sides within
  * `docImageRules.ts` ({@link DocImageNotValid} otherwise). Refused with
  * `StoragePoolFull` when the workspace's pool cannot take it. Raises the
- * doc's stored format to `docMediaFormatVersion`.
+ * doc's stored format to `docMediaFormatVersion`. The row is `storing`
+ * until the server stored the bytes ({@link markDocImageReady}).
  */
 export const createDocImage = (
   access: DocAccess,
@@ -203,6 +210,7 @@ export const createDocImage = (
             docId: locked.docId,
             uploaderUserId: locked.userId,
             r2Key: docImageStoreKey(locked.workspaceId, id),
+            status: "storing",
             mimeType,
             size: input.size,
             width: input.width,
@@ -292,13 +300,13 @@ export const findPublicDocImage = (
  * workspace, the person an editor of both ({@link DocRoleNotAllowed}
  * otherwise; the target's role is read again under its lock). Each ready
  * image of the source among the ids (others are skipped) gets a new row
- * under the target, with a new id and store key, counted toward the pool
+ * `storing` under the target, with a new id and store key, counted toward the pool
  * at once (`StoragePoolFull` when the pool cannot take them all), and the
  * target's stored format rises to `docMediaFormatVersion` when there is
  * one. Answers each clone with the image it copies, in the order of the
  * source ids, for the server to copy the bytes and rewrite the ids in the
- * copied text; a clone whose copy fails goes to
- * {@link markDocImagesRemoving}.
+ * copied text: then {@link markDocImagesReady}, or
+ * {@link markDocImagesRemoving} when a copy fails.
  */
 export const cloneDocImagesForCopy = (
   source: DocAccess,
@@ -376,6 +384,7 @@ export const cloneDocImagesForCopy = (
               docId: locked.docId,
               uploaderUserId: locked.userId,
               r2Key: clone.targetR2Key,
+              status: "storing" as const,
               mimeType: clone.mimeType,
               size: clone.size,
               width: clone.width,
@@ -387,6 +396,55 @@ export const cloneDocImagesForCopy = (
       }),
     );
   }).pipe(Effect.withSpan("cloneDocImagesForCopy"));
+
+/**
+ * Marks the images `imageIds` of the doc `access` names that
+ * `access.userId` added `ready` once their bytes are stored: only rows
+ * still `storing` (not ones the doc's or the workspace's deletion, an
+ * undo or the sweep marked `removing` meanwhile) of a doc that still
+ * exists (deleting the doc clears `doc_id`). Takes no role, as {@link markDocImagesRemoving}: it finishes the
+ * caller's own write. Answers how many it marked, for the server to treat
+ * fewer than it asked for as a failed store. One statement, locking the
+ * rows in id order.
+ */
+export const markDocImagesReady = (
+  access: DocAccess,
+  imageIds: ReadonlyArray<string>,
+): Effect.Effect<number, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const ids = uuidsOf(imageIds);
+    if (ids.length === 0) {
+      return 0;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .execute<{ readonly id: string }>(
+        sql`with locked as materialized (
+              select id from ${docImages}
+              where id = any(${uuidArray(ids)})
+                and workspace_id = ${access.workspaceId}::uuid
+                and doc_id = ${access.docId}::uuid
+                and uploader_user_id = ${access.userId}
+                and status = 'storing'
+              order by id
+              for update
+            )
+            update ${docImages} as image
+            set status = 'ready'
+            from locked
+            where image.id = locked.id
+            returning image.id`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.length;
+  }).pipe(Effect.withSpan("markDocImagesReady"));
+
+/** {@link markDocImagesReady} for one image: answers 1 when it was marked, else 0. */
+export const markDocImageReady = (
+  access: DocAccess,
+  imageId: string,
+): Effect.Effect<number, DatabaseError, Database> => markDocImagesReady(access, [imageId]);
 
 /**
  * Starts removing the images `imageIds` of the doc `access` names that
@@ -415,7 +473,7 @@ export const markDocImagesRemoving = (
                 and workspace_id = ${access.workspaceId}::uuid
                 and doc_id = ${access.docId}::uuid
                 and uploader_user_id = ${access.userId}
-                and status = 'ready'
+                and status in ('storing', 'ready')
               order by id
               for update
             )
@@ -429,6 +487,47 @@ export const markDocImagesRemoving = (
       .pipe(Effect.mapError(toDatabaseError));
     return rows.length;
   }).pipe(Effect.withSpan("markDocImagesRemoving"));
+
+/**
+ * How long an image may stay `storing` before the sweep takes it for a
+ * store that will never finish: far longer than one request lives.
+ */
+export const docImageStoringMinutes = 15;
+
+/**
+ * The sweep: marks at most `limit` images left `storing` for longer than
+ * `olderThanMinutes` ({@link docImageStoringMinutes} unless a test says)
+ * `removing`, oldest first (`doc_images_storing_idx`), for nobody: an
+ * upload or a copy cut off, or whose undo failed, so its space is freed
+ * and whatever it stored is swept. Rows another statement holds are
+ * skipped. Answers how many.
+ */
+export const markStaleStoringDocImagesRemoving = (input: {
+  readonly limit: number;
+  readonly onlyWorkspaceIds?: ReadonlyArray<string>;
+  readonly olderThanMinutes?: number;
+}): Effect.Effect<number, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const rows = yield* drizzle
+      .execute<{ readonly id: string }>(
+        sql`with stale as (
+            select id from ${docImages}
+            where status = 'storing'
+              and created_at < now() - make_interval(mins => ${input.olderThanMinutes ?? docImageStoringMinutes})
+              and ${onlyWorkspacesOf(input.onlyWorkspaceIds)}
+            order by created_at
+            limit ${input.limit}
+            for update skip locked
+          )
+          update ${docImages} as image set status = 'removing', removing_at = now()
+          from stale where image.id = stale.id
+          returning image.id`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    return rows.length;
+  }).pipe(Effect.withSpan("markStaleStoringDocImagesRemoving"));
 
 /**
  * The sweep: marks at most `limit` images left `ready` with no doc
@@ -464,21 +563,34 @@ export const markOrphanDocImagesRemoving = (input: {
   }).pipe(Effect.withSpan("markOrphanDocImagesRemoving"));
 
 /**
- * The sweep: at most `limit` images `removing`, oldest first
- * (`doc_images_removing_idx`), whose bytes are to be deleted. Ids and keys
- * only. `onlyWorkspaceIds` keeps it to those workspaces' rows: tests share
- * one Postgres, and one test's sweep must not take another's.
+ * How long the sweep leaves an image `removing` before deleting its bytes:
+ * a doc deleted while one of its images was still being stored or copied
+ * marks the row at once, and the store's write must land before the
+ * sweep's delete, or the bytes would outlive their row.
+ */
+export const docImageRemovalGraceMinutes = 15;
+
+/**
+ * The sweep: at most `limit` images `removing` for longer than
+ * `graceMinutes` ({@link docImageRemovalGraceMinutes} unless a test says),
+ * oldest first (`doc_images_removing_idx`), whose bytes are to be deleted.
+ * Ids and keys only. `onlyWorkspaceIds` keeps it to those workspaces'
+ * rows: tests share one Postgres, and one test's sweep must not take
+ * another's.
  */
 export const listRemovingDocImages = (input: {
   readonly limit: number;
   readonly onlyWorkspaceIds?: ReadonlyArray<string>;
+  readonly graceMinutes?: number;
 }): Effect.Effect<ReadonlyArray<RemovingDocImage>, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     return yield* drizzle
       .execute<{ readonly id: string; readonly workspace_id: string; readonly r2_key: string }>(
         sql`select id, workspace_id, r2_key from ${docImages}
-          where status = 'removing' and ${onlyWorkspacesOf(input.onlyWorkspaceIds)}
+          where status = 'removing'
+            and removing_at < now() - make_interval(mins => ${input.graceMinutes ?? docImageRemovalGraceMinutes})
+            and ${onlyWorkspacesOf(input.onlyWorkspaceIds)}
           order by removing_at
           limit ${input.limit}`,
         "objects",

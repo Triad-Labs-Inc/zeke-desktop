@@ -222,11 +222,16 @@ export {
   DocImageNotValid,
   type DocImageRow,
   type DocImagesCloned,
+  docImageRemovalGraceMinutes,
+  docImageStoringMinutes,
   findDocImage,
   findPublicDocImage,
   listRemovingDocImages,
+  markDocImageReady,
+  markDocImagesReady,
   markDocImagesRemoving,
   markOrphanDocImagesRemoving,
+  markStaleStoringDocImagesRemoving,
   type RemovingDocImage,
 } from "./docImages.ts";
 export {

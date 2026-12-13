@@ -1,4 +1,5 @@
 import type { ChannelAccess, DocAccess, WorkspaceMember } from "@zeke/db";
+import { docMediaFormatVersion } from "@zeke/shared/docRules";
 import { Effect } from "effect";
 import { DocRooms, docRoomsAtOnce } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
@@ -33,19 +34,25 @@ export const tellDocAccessChanged = (access: DocAccess, userIds: ReadonlyArray<s
   });
 
 /**
- * After a write raised the stored format of `access`'s doc (its first image
- * or link preview): awaits the room's format update before answering so
- * connected apps of an older format receive the new `Hello` and switch to
- * read-only before the uploader inserts the v2 block into Yjs (older
- * `@tiptap/y-tiptap` clients would otherwise delete unknown nodes).
- * `formatVersionChanged` is already timeout-bounded and never fails the write.
+ * After a write that needs the doc's stored format at `docMediaFormatVersion`
+ * or newer (every image upload and link preview resolve): awaits the room's
+ * format update before answering, so connected apps of an older format
+ * receive the new `Hello` and turn read-only before the uploader inserts
+ * the media block into Yjs (an older `@tiptap/y-tiptap` would delete a
+ * node it does not know).
+ *
+ * Told on every such write, not only the one whose transaction raised the
+ * format: two uploads can race, the one that raised it still storing its
+ * bytes while the other answers first, and that answer must not reach its
+ * app before the room knows. The room's raise is a no-op once it is there.
+ * `formatVersionChanged` is timeout-bounded and never fails the write.
  */
 export const tellDocFormatRaised = (
   access: DocAccess,
-  raised: { readonly formatVersion: number; readonly formatVersionUpgraded: boolean },
+  raised: { readonly formatVersion: number },
 ) =>
   Effect.gen(function* () {
-    if (!raised.formatVersionUpgraded) {
+    if (raised.formatVersion < docMediaFormatVersion) {
       return;
     }
     const docRooms = yield* DocRooms;

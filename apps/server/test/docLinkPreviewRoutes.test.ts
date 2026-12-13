@@ -215,7 +215,8 @@ describe("doc link preview routes", () => {
           const again = yield* resolved(fetch, team, team.linus, docId, story);
           assert.strictEqual(again.preview.pageId, first.preview.pageId);
           assert.deepStrictEqual(site.fetched, [story]);
-          assert.strictEqual(team.recordedDocRooms.formatChanges.length, 1);
+          // Every resolve tells the room again before answering (`tellDocFormatRaised`).
+          assert.strictEqual(team.recordedDocRooms.formatChanges.length, 2);
 
           for (const reader of [team.ada, vic]) {
             const picture = yield* fetch(

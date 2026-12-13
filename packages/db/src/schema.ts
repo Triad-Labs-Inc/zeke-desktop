@@ -4930,7 +4930,7 @@ export const docPublicLinks = pgTable(
 );
 
 /** Where a doc image's row stands: see {@link docImages}. */
-export const docImageStatuses = ["ready", "removing"] as const;
+export const docImageStatuses = ["storing", "ready", "removing"] as const;
 
 export type DocImageStatus = (typeof docImageStatuses)[number];
 
@@ -4955,10 +4955,12 @@ export type DocImageStatus = (typeof docImageStatuses)[number];
  * - `uploader_user_id` becomes null when that account is deleted.
  * - `mime_type`, `size`, `width` and `height` are read from the bytes
  *   (`docImageKindOf`, `imageSizeOf`), never taken from the app.
- * - `status`: `ready` from its insert (the row is written before its
- *   bytes, and marked `removing` when storing them fails), `removing` once
- *   its removal began, with `removing_at`. A removing row is read by
- *   nobody but the sweep, which deletes the bytes, then the row.
+ * - `status`: `storing` from its insert (the row is written before its
+ *   bytes, and read by nobody yet), `ready` once its bytes are stored,
+ *   `removing` once its removal began (storing failed, the doc or the
+ *   workspace was deleted, or the sweep found it left `storing`), with
+ *   `removing_at`. A removing row is read by nobody but the sweep, which
+ *   deletes the bytes, then the row.
  *
  * Its `size` counts toward the workspace's storage pool from its insert
  * until it turns `removing` or is deleted, through the triggers of the
@@ -4978,7 +4980,7 @@ export const docImages = pgTable(
     size: integer("size").notNull(),
     width: integer("width").notNull(),
     height: integer("height").notNull(),
-    status: text("status", { enum: docImageStatuses }).default("ready").notNull(),
+    status: text("status", { enum: docImageStatuses }).default("storing").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     removingAt: timestamp("removing_at", { withTimezone: true }),
   },
@@ -4992,6 +4994,10 @@ export const docImages = pgTable(
     index("doc_images_removing_idx")
       .on(table.removingAt)
       .where(sql`${table.status} = 'removing'`),
+    // The sweep's rows left `storing` (an upload or copy that never finished).
+    index("doc_images_storing_idx")
+      .on(table.createdAt)
+      .where(sql`${table.status} = 'storing'`),
     // The sweep's rows left `ready` with no doc.
     index("doc_images_orphan_idx")
       .on(table.createdAt)

@@ -17,8 +17,11 @@ import {
   findPublicDocLinkPreviewPage,
   listPublicDocLinkPreviewPages,
   listRemovingDocImages,
+  markDocImageReady,
+  markDocImagesReady,
   markDocImagesRemoving,
   markOrphanDocImagesRemoving,
+  markStaleStoringDocImagesRemoving,
 } from "@zeke/db";
 import {
   type DocActionNotAllowed,
@@ -60,9 +63,13 @@ import { databaseFailures, memberFailures, runOn, workspacesUnavailable } from "
  * `LinkPreviews`'.
  *
  * An image's bytes go to the message files' store (`FileStore`) under the
- * row's `r2Key`, row first: a store that fails turns the row `removing`
+ * row's `r2Key`, row first (`storing`, served to nobody), then the row
+ * turns `ready` (`markDocImageReady`). Any failure after the row, a defect
+ * or a request cut off included, turns it `removing`
  * (`markDocImagesRemoving`), so no stored byte is ever without a row, and
- * the sweep deletes whatever was stored. Its kind and size are read from
+ * the sweep deletes whatever was stored; a row whose undo failed too is
+ * left `storing`, and the sweep marks it after `docImageStoringMinutes`.
+ * Its kind and size are read from
  * its bytes, never from the request: PNG, JPEG, GIF or WebP only, so the
  * server never stores or serves markup.
  *
@@ -121,7 +128,7 @@ export interface DocImagesCopied {
   readonly formatVersionUpgraded: boolean;
 }
 
-/** How many images one run of the sweep looks at, for each of its two steps. */
+/** How many images one run of the sweep looks at, for each of its steps. */
 const sweepBatch = 200;
 
 export class DocMedia extends Context.Service<
@@ -130,7 +137,8 @@ export class DocMedia extends Context.Service<
     /**
      * Adds an image from `bytes` to the doc `access` names: its kind and
      * size are read from the bytes first, then the row (editors only, the
-     * workspace's pool checked, the doc's format raised), then the bytes.
+     * workspace's pool checked, the doc's format raised), then the bytes,
+     * then the row turns `ready`. A doc deleted meanwhile answers 404.
      */
     readonly addImage: (
       access: DocAccess,
@@ -155,8 +163,9 @@ export class DocMedia extends Context.Service<
     /**
      * Copies the images `imageIds` of the doc `source` names into the doc
      * `target` names (a version opened as a new doc): new rows, then the
-     * bytes. When a copy of the bytes fails, every new row turns
-     * `removing` and this fails with 503, so no half copy is used.
+     * bytes, then the rows turn `ready`. When a copy of the bytes fails,
+     * every new row turns `removing` and this fails with 503, so no half
+     * copy is used.
      */
     readonly copyImages: (
       source: DocAccess,
@@ -210,8 +219,9 @@ export class DocMedia extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<DocLinkPreviewPage>, WorkspacesUnavailable>;
 
     /**
-     * The hourly sweep: images left `ready` with no doc turn `removing`,
-     * then the bytes of images `removing` are deleted (one store call per
+     * The hourly sweep: images left `storing` too long, and images left
+     * `ready` with no doc, turn `removing`; then the bytes of images
+     * `removing` for longer than `docImageRemovalGraceMinutes` are deleted (one store call per
      * `storeMaxKeysPerRemove` keys, within the run's `budget`), then their
      * rows. Never fails; a failure is logged and waits for the next run.
      */
@@ -259,7 +269,10 @@ export class DocMedia extends Context.Service<
         return Option.map(body, (value): DocImageBytes => ({ image, body: value }));
       });
 
-    /** Turns the caller's own new rows `removing` after their bytes failed; never fails. */
+    /**
+     * Turns the caller's own new rows `removing` after their bytes failed;
+     * never fails. Rows it cannot mark stay `storing` for the sweep.
+     */
     const undoImages = (access: DocAccess, imageIds: ReadonlyArray<string>) =>
       run(markDocImagesRemoving(access, imageIds)).pipe(
         Effect.catch(() =>
@@ -320,15 +333,17 @@ export class DocMedia extends Context.Service<
               DocImageNotValid: () => Effect.fail(docImageRefusalOf("too-many-pixels")),
             }),
           );
-          const stored = yield* store.put(created.image.r2Key, bytes).pipe(
-            Effect.as(true),
-            Effect.orElseSucceed(() => false),
-          );
-          if (!stored) {
-            yield* undoImages(access, [created.image.id]);
-            return yield* docImageStoreUnavailable;
-          }
-          return created;
+          return yield* Effect.gen(function* () {
+            yield* store
+              .put(created.image.r2Key, bytes)
+              .pipe(Effect.mapError(() => docImageStoreUnavailable));
+            const marked = yield* run(markDocImageReady(access, created.image.id)).pipe(
+              Effect.catchTags(databaseFailures),
+            );
+            // The doc was deleted while the bytes were stored: its deletion
+            // marked the row `removing`, and the sweep deletes the bytes.
+            return marked === 1 ? created : yield* docNotFound;
+          }).pipe(Effect.onError(() => undoImages(access, [created.image.id])));
         }),
 
       image: (access, rawImageId) =>
@@ -361,23 +376,28 @@ export class DocMedia extends Context.Service<
               StoragePoolFull: storageFull,
             }),
           );
-          // One at a time: each holds up to `docImageMaxBytes` in memory.
-          for (const clone of cloned.clones) {
-            if (!(yield* copyBytes(clone))) {
-              yield* undoImages(
-                target,
-                cloned.clones.map((each) => each.targetImageId),
-              );
-              return yield* docImageStoreUnavailable;
+          const targetIds = cloned.clones.map((clone) => clone.targetImageId);
+          return yield* Effect.gen(function* () {
+            // One at a time: each holds up to `docImageMaxBytes` in memory.
+            for (const clone of cloned.clones) {
+              if (!(yield* copyBytes(clone))) {
+                return yield* docImageStoreUnavailable;
+              }
             }
-          }
-          return {
-            imageIds: new Map(
-              cloned.clones.map((clone) => [clone.sourceImageId, clone.targetImageId]),
-            ),
-            formatVersion: cloned.formatVersion,
-            formatVersionUpgraded: cloned.formatVersionUpgraded,
-          };
+            const marked = yield* run(markDocImagesReady(target, targetIds)).pipe(
+              Effect.catchTags(databaseFailures),
+            );
+            if (marked !== targetIds.length) {
+              return yield* docNotFound;
+            }
+            return {
+              imageIds: new Map(
+                cloned.clones.map((clone) => [clone.sourceImageId, clone.targetImageId]),
+              ),
+              formatVersion: cloned.formatVersion,
+              formatVersionUpgraded: cloned.formatVersionUpgraded,
+            };
+          }).pipe(Effect.onError(() => undoImages(target, targetIds)));
         }),
 
       copyLinkPreviews: (source, target, urls) =>
@@ -418,6 +438,9 @@ export class DocMedia extends Context.Service<
 
       sweep: (budget) =>
         Effect.gen(function* () {
+          const stale = yield* run(
+            markStaleStoringDocImagesRemoving({ limit: sweepBatch, ...only }),
+          );
           const orphans = yield* run(markOrphanDocImagesRemoving({ limit: sweepBatch, ...only }));
           const removing = yield* run(listRemovingDocImages({ limit: sweepBatch, ...only }));
           let deleted = 0;
@@ -436,7 +459,7 @@ export class DocMedia extends Context.Service<
             }
           }
           yield* Effect.logInfo("Swept doc images.").pipe(
-            Effect.annotateLogs({ orphans, removing: removing.length, deleted }),
+            Effect.annotateLogs({ stale, orphans, removing: removing.length, deleted }),
           );
         }).pipe(
           Effect.catchCause(() =>

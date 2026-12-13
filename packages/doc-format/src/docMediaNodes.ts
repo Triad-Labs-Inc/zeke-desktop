@@ -2,11 +2,7 @@ import { mergeAttributes, Node } from "@tiptap/core";
 import {
   clampDocImageWidthPercent,
   defaultDocImageAlignment,
-  docImageAltMaxLength,
-  docImageCaptionMaxLength,
   normalizeDocImageAlignment,
-  normalizeDocImageAlt,
-  normalizeDocImageCaption,
 } from "@zeke/shared/docImageRules";
 import { isSafeDocLinkUrl } from "./docLinks.ts";
 
@@ -21,17 +17,18 @@ import { isSafeDocLinkUrl } from "./docLinks.ts";
  * open the doc), a link preview by the page's `url` (the doc's list of
  * previews on the server holds what was read of it). So a doc copied to
  * another place shows nothing it may not.
+ *
+ * Neither block is read from HTML (`parseHTML` answers no rules): a paste
+ * of another doc's, or another site's, markup would add a block whose
+ * image this doc does not have, or that the server never resolved, to a
+ * doc whose stored format may still be 1. The app adds them only through
+ * the upload and resolve routes, which raise the format first. Each still
+ * draws a plain fallback (`renderHTML`) for an editor without the app's
+ * node views, and for the clipboard's HTML.
  */
 
-/** A whole positive number from an attribute, or `null`. */
-const readSide = (element: HTMLElement, name: string): number | null => {
-  const raw = element.getAttribute(name);
-  if (raw === null || !/^[0-9]{1,6}$/.test(raw)) {
-    return null;
-  }
-  const side = Number(raw);
-  return side >= 1 ? side : null;
-};
+/** A text attribute trimmed, or `""` when it is not text. */
+const textAttribute = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
 /**
  * An image of the doc's own. `width` and `height` are its intrinsic size
@@ -51,28 +48,21 @@ export const DocImage = Node.create({
     return {
       imageId: {
         default: null,
-        parseHTML: (element) => element.getAttribute("data-image-id"),
         renderHTML: (attributes: { imageId?: string | null }) =>
           attributes.imageId ? { "data-image-id": attributes.imageId } : {},
       },
       width: {
         default: null,
-        parseHTML: (element) => readSide(element, "data-width"),
         renderHTML: (attributes: { width?: number | null }) =>
           typeof attributes.width === "number" ? { "data-width": String(attributes.width) } : {},
       },
       height: {
         default: null,
-        parseHTML: (element) => readSide(element, "data-height"),
         renderHTML: (attributes: { height?: number | null }) =>
           typeof attributes.height === "number" ? { "data-height": String(attributes.height) } : {},
       },
       widthPercent: {
         default: null,
-        parseHTML: (element) => {
-          const raw = element.getAttribute("data-width-percent");
-          return raw === null ? null : clampDocImageWidthPercent(Number(raw));
-        },
         renderHTML: (attributes: { widthPercent?: number | null }) =>
           typeof attributes.widthPercent === "number"
             ? { "data-width-percent": String(clampDocImageWidthPercent(attributes.widthPercent)) }
@@ -80,34 +70,17 @@ export const DocImage = Node.create({
       },
       align: {
         default: defaultDocImageAlignment,
-        parseHTML: (element) => normalizeDocImageAlignment(element.getAttribute("data-align")),
         renderHTML: (attributes: { align?: unknown }) => ({
           "data-align": normalizeDocImageAlignment(attributes.align),
         }),
       },
       caption: {
         default: "",
-        parseHTML: (element) => {
-          const raw = element.getAttribute("data-caption");
-          if (raw === null) {
-            return "";
-          }
-          const clipped = Array.from(raw.trim()).slice(0, docImageCaptionMaxLength).join("");
-          return normalizeDocImageCaption(clipped) ?? "";
-        },
         renderHTML: (attributes: { caption?: string }) =>
           attributes.caption ? { "data-caption": attributes.caption } : {},
       },
       alt: {
         default: "",
-        parseHTML: (element) => {
-          const raw = element.getAttribute("data-alt");
-          if (raw === null) {
-            return "";
-          }
-          const clipped = Array.from(raw.trim()).slice(0, docImageAltMaxLength).join("");
-          return normalizeDocImageAlt(clipped) ?? "";
-        },
         renderHTML: (attributes: { alt?: string }) =>
           attributes.alt ? { "data-alt": attributes.alt } : {},
       },
@@ -115,11 +88,17 @@ export const DocImage = Node.create({
   },
 
   parseHTML() {
-    return [{ tag: "figure[data-doc-image]" }];
+    return [];
   },
 
-  renderHTML({ HTMLAttributes }) {
-    return ["figure", mergeAttributes({ "data-doc-image": "" }, HTMLAttributes)];
+  renderHTML({ node, HTMLAttributes }) {
+    const label =
+      textAttribute(node.attrs["caption"]) || textAttribute(node.attrs["alt"]) || "Image";
+    return [
+      "figure",
+      mergeAttributes({ "data-doc-image": "" }, HTMLAttributes),
+      ["figcaption", label],
+    ];
   },
 });
 
@@ -139,10 +118,6 @@ export const DocLinkPreview = Node.create({
     return {
       url: {
         default: null,
-        parseHTML: (element) => {
-          const url = element.getAttribute("data-url");
-          return url !== null && isSafeDocLinkUrl(url) ? url : null;
-        },
         renderHTML: (attributes: { url?: string | null }) =>
           attributes.url ? { "data-url": attributes.url } : {},
       },
@@ -150,10 +125,14 @@ export const DocLinkPreview = Node.create({
   },
 
   parseHTML() {
-    return [{ tag: "div[data-doc-link-preview]" }];
+    return [];
   },
 
-  renderHTML({ HTMLAttributes }) {
-    return ["div", mergeAttributes({ "data-doc-link-preview": "" }, HTMLAttributes)];
+  renderHTML({ node, HTMLAttributes }) {
+    const url: unknown = node.attrs["url"];
+    const attributes = mergeAttributes({ "data-doc-link-preview": "" }, HTMLAttributes);
+    return typeof url === "string" && isSafeDocLinkUrl(url)
+      ? ["div", attributes, ["a", { href: url, rel: "noopener noreferrer", target: "_blank" }, url]]
+      : ["div", attributes, ["span", "Link preview"]];
   },
 });

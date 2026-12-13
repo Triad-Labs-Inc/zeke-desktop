@@ -2,6 +2,9 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   attachDocLinkPreview,
   claimLinkPreviewPages,
+  createDocImage,
+  docImageRemovalGraceMinutes,
+  docImageStoringMinutes,
   findDocAccess,
   findWorkspaceMember,
   listDocLinkPreviewPagesForUrls,
@@ -9,7 +12,11 @@ import {
   projectDocBlocks,
   saveLinkPreviewPage,
 } from "@zeke/db";
-import { setWorkspaceStorageForTests } from "@zeke/db/testing";
+import {
+  ageDocImagesForTests,
+  setWorkspaceStorageForTests,
+  workspaceStorageForTests,
+} from "@zeke/db/testing";
 import {
   collectDocImageIdsFromYjsUpdate,
   collectDocLinkPreviewUrlsFromYjsUpdate,
@@ -39,7 +46,7 @@ import {
 } from "@zeke/shared";
 import { docImageMaxBytes, docImageStoreKey } from "@zeke/shared/docImageRules";
 import { docMediaFormatVersion, isValidDocPublicLinkToken } from "@zeke/shared/docRules";
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import * as Y from "yjs";
 import { DocMedia } from "../src/DocMedia.ts";
 import { makeSweepBudget } from "../src/sweepBudget.ts";
@@ -120,11 +127,33 @@ const accessOf = (team: Team, session: TestSession, docId: string) =>
     ),
   );
 
+/** The images `removing`, whether or not their grace has passed. */
 const removingImages = (team: Team) =>
   onDatabase(
     team.database,
-    listRemovingDocImages({ limit: 100, onlyWorkspaceIds: [team.workspaceId] }),
+    listRemovingDocImages({ limit: 100, onlyWorkspaceIds: [team.workspaceId], graceMinutes: 0 }),
   );
+
+/** Moves the removing images' clocks past the sweep's grace. */
+const pastRemovalGrace = (team: Team) =>
+  Effect.gen(function* () {
+    const removing = yield* removingImages(team);
+    yield* onDatabase(
+      team.database,
+      ageDocImagesForTests({
+        imageIds: removing.map((image) => image.imageId),
+        removingMinutesAgo: docImageRemovalGraceMinutes + 1,
+      }),
+    );
+  });
+
+/** The workspace's storage total, as the triggers keep it. */
+const storageOf = (team: Team) =>
+  onDatabase(team.database, workspaceStorageForTests(team.workspaceId));
+
+/** A sweep of this team's workspace alone. */
+const sweeperOf = (team: Team) =>
+  DocMedia.fromDatabase(team.database, team.memoryFiles.store, { sweepOnly: [team.workspaceId] });
 
 /** A whole Yjs state: a paragraph with a comment over "Launch", each image, then each preview. */
 const stateWith = (imageIds: ReadonlyArray<string>, previewUrls: ReadonlyArray<string> = []) => {
@@ -159,7 +188,7 @@ const readAll = (response: Response) =>
 
 describe("doc image routes", () => {
   it.live(
-    "lets the owner and editors add images, raising the doc's format once, and anyone with the doc read them",
+    "lets the owner and editors add images, raising the doc's format, and anyone with the doc read them",
     () =>
       withTeam((team) =>
         Effect.gen(function* () {
@@ -190,9 +219,14 @@ describe("doc image routes", () => {
           const details = yield* detailsOf(team, team.linus, docId);
           assert.strictEqual(details.formatVersion, docMediaFormatVersion);
 
+          // Every upload tells the room again, before its answer: another
+          // upload that raised the format may not have told it yet.
           const second = yield* uploaded(team, team.linus, docId, png(10, 10));
           assert.strictEqual(second.formatVersion, docMediaFormatVersion);
-          assert.strictEqual(team.recordedDocRooms.formatChanges.length, 1);
+          assert.deepStrictEqual(team.recordedDocRooms.formatChanges, [
+            { workspaceId: team.workspaceId, docId, formatVersion: docMediaFormatVersion },
+            { workspaceId: team.workspaceId, docId, formatVersion: docMediaFormatVersion },
+          ]);
 
           // A live check reads the format again and hands it to the room.
           const checked = yield* expectJson(
@@ -340,12 +374,123 @@ describe("doc image routes", () => {
           assert.strictEqual(team.memoryFiles.objects.size, 0);
           const removing = yield* removingImages(team);
           assert.strictEqual(removing.length, 1);
+          assert.strictEqual(yield* storageOf(team), 0);
 
-          // The sweep deletes whatever was stored, then the row.
-          const media = DocMedia.fromDatabase(team.database, team.memoryFiles.store, {
-            sweepOnly: [team.workspaceId],
+          // The sweep deletes whatever was stored, then the row, once its grace has passed.
+          yield* sweeperOf(team).sweep(makeSweepBudget(10));
+          assert.strictEqual((yield* removingImages(team)).length, 1);
+          yield* pastRemovalGrace(team);
+          yield* sweeperOf(team).sweep(makeSweepBudget(10));
+          assert.deepStrictEqual(yield* removingImages(team), []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "undoes the row of an upload cut off while its bytes were stored",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const doc = yield* createDoc(team, team.linus, { title: "Cut off" });
+          yield* onDatabase(team.database, setWorkspaceStorageForTests(team.workspaceId, 0));
+          const access = yield* accessOf(team, team.linus, doc.id);
+          const storing = yield* Deferred.make<void>();
+          const media = DocMedia.fromDatabase(team.database, {
+            ...team.memoryFiles.store,
+            put: () => Effect.andThen(Deferred.succeed(storing, undefined), Effect.never),
           });
-          yield* media.sweep(makeSweepBudget(10));
+          const fiber = yield* Effect.forkChild(media.addImage(access, png()));
+          yield* Deferred.await(storing);
+          assert.strictEqual(yield* storageOf(team), png().length);
+          yield* Fiber.interrupt(fiber);
+          assert.strictEqual((yield* removingImages(team)).length, 1);
+          assert.strictEqual(yield* storageOf(team), 0);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "answers 404 for an upload whose doc was deleted while its bytes were stored",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const doc = yield* createDoc(team, team.linus, { title: "Gone meanwhile" });
+          const access = yield* accessOf(team, team.linus, doc.id);
+          const media = DocMedia.fromDatabase(team.database, {
+            ...team.memoryFiles.store,
+            put: (key, bytes) =>
+              send(
+                team,
+                team.linus,
+                "DELETE",
+                `/api/workspaces/${team.workspaceId}/docs/${doc.id}`,
+              ).pipe(Effect.orDie, Effect.andThen(team.memoryFiles.store.put(key, bytes))),
+          });
+          const failure = yield* Effect.flip(media.addImage(access, png()));
+          assert.instanceOf(failure, DocNotFound);
+          // The bytes landed after the doc's deletion marked the row: the
+          // grace keeps them for the sweep, which then deletes both.
+          assert.strictEqual(team.memoryFiles.objects.size, 1);
+          assert.strictEqual((yield* removingImages(team)).length, 1);
+          yield* sweeperOf(team).sweep(makeSweepBudget(10));
+          assert.strictEqual(team.memoryFiles.objects.size, 1);
+          yield* pastRemovalGrace(team);
+          yield* sweeperOf(team).sweep(makeSweepBudget(10));
+          assert.strictEqual(team.memoryFiles.objects.size, 0);
+          assert.deepStrictEqual(yield* removingImages(team), []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "sweeps an image left storing too long, as when an upload's undo failed too",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const doc = yield* createDoc(team, team.linus, { title: "Left storing" });
+          yield* onDatabase(team.database, setWorkspaceStorageForTests(team.workspaceId, 0));
+          const access = yield* accessOf(team, team.linus, doc.id);
+          const bytes = png();
+          const { image } = yield* onDatabase(
+            team.database,
+            createDocImage(access, {
+              mimeType: "image/png",
+              size: bytes.length,
+              width: 64,
+              height: 32,
+            }),
+          );
+          yield* team.memoryFiles.store.put(image.r2Key, bytes);
+          // Never read while storing.
+          yield* expectJson(
+            yield* get(team, team.linus, docImagePath(team.workspaceId, doc.id, image.id)),
+            404,
+            DocImageNotFound,
+          );
+
+          // A fresh one is left alone: its upload may still be running.
+          yield* sweeperOf(team).sweep(makeSweepBudget(10));
+          assert.deepStrictEqual(yield* removingImages(team), []);
+          assert.strictEqual(yield* storageOf(team), bytes.length);
+
+          yield* onDatabase(
+            team.database,
+            ageDocImagesForTests({
+              imageIds: [image.id],
+              createdMinutesAgo: docImageStoringMinutes + 1,
+            }),
+          );
+          yield* sweeperOf(team).sweep(makeSweepBudget(10));
+          assert.strictEqual((yield* removingImages(team)).length, 1);
+          assert.strictEqual(yield* storageOf(team), 0);
+          assert.isTrue(team.memoryFiles.objects.has(image.r2Key));
+
+          yield* pastRemovalGrace(team);
+          yield* sweeperOf(team).sweep(makeSweepBudget(10));
+          assert.isFalse(team.memoryFiles.objects.has(image.r2Key));
           assert.deepStrictEqual(yield* removingImages(team), []);
         }),
       ),
@@ -393,7 +538,8 @@ describe("doc images on the public page", () => {
             `<figure class="doc-image doc-image-align-center"><img src="${publicDocImagePath(token, image.image.id)}" alt="" loading="lazy" decoding="async"><figcaption class="doc-image-caption">Picture 1</figcaption></figure>`,
           );
           assert.notInclude(html, "style=");
-          assert.notInclude(html, "c-1");
+          // A whole word: a random id on the page may hold "c-1" inside it.
+          assert.notMatch(html, /\bc-1\b/);
 
           const served = yield* team.fetch(publicDocImagePath(token, image.image.id), {});
           assert.strictEqual(served.status, 200);
@@ -647,9 +793,13 @@ describe("the doc images sweep", () => {
           assert.strictEqual((yield* removingImages(team)).length, 1);
           assert.isTrue(team.memoryFiles.objects.has(key));
 
-          const media = DocMedia.fromDatabase(team.database, team.memoryFiles.store, {
-            sweepOnly: [team.workspaceId],
-          });
+          const media = sweeperOf(team);
+          // Within the grace nothing is deleted: a store for it may still be running.
+          yield* media.sweep(makeSweepBudget(5));
+          assert.isTrue(team.memoryFiles.objects.has(key));
+          assert.strictEqual((yield* removingImages(team)).length, 1);
+          yield* pastRemovalGrace(team);
+
           // A run with nothing left of its budget leaves them for the next.
           yield* media.sweep(makeSweepBudget(0));
           assert.isTrue(team.memoryFiles.objects.has(key));
