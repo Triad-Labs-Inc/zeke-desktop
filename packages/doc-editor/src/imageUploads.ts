@@ -9,10 +9,9 @@ import {
   docImageContentTypes,
   docImageKindOf,
   docImageMaxBytes,
-  docImageMaxPixels,
-  docImageMaxSide,
+  type DocImageProblem,
+  docImageProblem,
 } from "@zeke/shared/docImageRules";
-import { imageSizeOf } from "@zeke/shared/imageSizes";
 import { findBlock } from "./mediaCommands.ts";
 import type { DocImageAdapter, DocImageUploadFile, UploadedDocImage } from "./mediaTypes.ts";
 
@@ -83,19 +82,16 @@ export const docImageUploadFileOf = async (file: File): Promise<DocImageUploadFi
  * leaves the machine. The kind is read from the bytes, never the name.
  */
 export const docImageUploadProblem = (file: DocImageUploadFile): string | null => {
-  if (file.bytes.length === 0) return uploadMessages.empty;
-  if (file.bytes.length > docImageMaxBytes) return uploadMessages.tooBig;
-  if (docImageKindOf(file.bytes) === null) return uploadMessages.unsupported;
-  const size = imageSizeOf(file.bytes);
-  if (size === null) return uploadMessages.unreadable;
-  if (
-    size.width > docImageMaxSide ||
-    size.height > docImageMaxSide ||
-    size.width * size.height > docImageMaxPixels
-  ) {
-    return uploadMessages.tooManyPixels;
-  }
-  return null;
+  const problem = docImageProblem(file.bytes);
+  return problem === null ? null : uploadProblemMessages[problem];
+};
+
+const uploadProblemMessages: Readonly<Record<DocImageProblem, string>> = {
+  empty: uploadMessages.empty,
+  "too-big": uploadMessages.tooBig,
+  "not-an-image": uploadMessages.unsupported,
+  unreadable: uploadMessages.unreadable,
+  "too-many-pixels": uploadMessages.tooManyPixels,
 };
 
 export type UploadTarget =

@@ -643,10 +643,6 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       record("saveDocImage", [request]);
       return Promise.resolve({ status: "done", value: "saved" });
     },
-    copyDocImage: (request) => {
-      record("copyDocImage", [request]);
-      return Promise.resolve({ status: "done", value: null });
-    },
     listDocLinkPreviews: (request) => {
       record("listDocLinkPreviews", [request]);
       return Promise.resolve({ status: "done", value: linkPreviews[request.docId] ?? [] });

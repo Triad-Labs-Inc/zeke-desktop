@@ -66,7 +66,6 @@ export const DocsIpcChannel = {
   uploadDocImage: "docs:upload-image",
   pickDocImages: "docs:pick-images",
   saveDocImage: "docs:save-image",
-  copyDocImage: "docs:copy-image",
   listDocLinkPreviews: "docs:link-previews",
   resolveDocLinkPreview: "docs:resolve-link-preview",
   /** Window to main, without an answer (`ipcMain.on`): one Yjs update the person made. */
@@ -121,7 +120,6 @@ export const docMediaChannels = [
   DocsIpcChannel.uploadDocImage,
   DocsIpcChannel.pickDocImages,
   DocsIpcChannel.saveDocImage,
-  DocsIpcChannel.copyDocImage,
   DocsIpcChannel.listDocLinkPreviews,
   DocsIpcChannel.resolveDocLinkPreview,
 ] as const;
@@ -459,13 +457,6 @@ export interface DocsZekeApi {
     readonly imageId: string;
     readonly suggestedName?: string;
   }): Promise<DocsAnswer<"saved" | "canceled">>;
-  /** Puts one image of the doc on the system clipboard. */
-  copyDocImage(request: {
-    readonly accountId: string;
-    readonly workspaceId: string;
-    readonly docId: string;
-    readonly imageId: string;
-  }): Promise<DocsAnswer<null>>;
   /**
    * Every link preview the doc lists, for anyone who may open it (viewers
    * and commenters too); empty while the workspace shows no previews.

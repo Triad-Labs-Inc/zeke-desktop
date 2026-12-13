@@ -137,9 +137,9 @@ export function DocVersionPreviewView({
   preview: DocVersionPreview;
   onOpenLink: (href: string) => void;
   /** Draws and opens images; never uploads. */
-  imageAdapter?: DocImageAdapter;
+  imageAdapter: DocImageAdapter;
   /** Reads previews the doc lists; never resolves a link. */
-  linkPreviewAdapter?: DocLinkPreviewAdapter;
+  linkPreviewAdapter: DocLinkPreviewAdapter;
   onBack: () => void;
   /** Makes the new doc and opens it; answers why not, or `null`. */
   onOpenAsNewDoc: (versionId: string) => Promise<string | null>;
@@ -209,8 +209,8 @@ export function DocVersionPreviewView({
                   mode="view"
                   showComments={false}
                   onOpenLink={onOpenLink}
-                  {...(imageAdapter === undefined ? {} : { imageAdapter })}
-                  {...(linkPreviewAdapter === undefined ? {} : { linkPreviewAdapter })}
+                  imageAdapter={imageAdapter}
+                  linkPreviewAdapter={linkPreviewAdapter}
                 />
               </>
             )}

@@ -16,6 +16,10 @@
  *   `src/main/docs/DocSocket.ts`): the `Authorization` header and no
  *   cookies on the upgrade, a binary frame each way, a text `ping`
  *   answered `pong`, and a close code of the server's own (`4001`).
+ * - `webContents.copyImageAt` (Copy image, for a message's picture and a
+ *   doc's: `src/renderer/lib/clipboard.ts`) puts a GIF and a WebP on the
+ *   clipboard, which `nativeImage.createFromBuffer` cannot decode: a
+ *   hidden window draws each, and the clipboard then holds its picture.
  * - A quit Electron starts itself (SIGTERM here, as ⌘Q or the Dock's Quit
  *   would) still ends the app while `before-quit` holds it for a save
  *   (`src/main/quitAfterSaving.ts`): the save is written and the app
@@ -110,7 +114,7 @@ const launch = () => {
     ...cacheTestFiles,
   ]);
   runElectron(electronBinary, "as Node (ELECTRON_RUN_AS_NODE=1)", true, [scriptPath, insideFlag]);
-  // Nothing here loads a page; the sandbox needs setup a CI runner lacks.
+  // The sandbox needs setup a CI runner lacks; the one page loaded is the check's own.
   runElectron(electronBinary, "as the main process", false, [
     "--no-sandbox",
     scriptPath,
@@ -496,6 +500,56 @@ const checkWebSocketHeaders = async () => {
   check(seenAuthorization === "Bearer electron-check", "WebSocket sent the Authorization header");
 };
 
+/** A 1 × 1 picture of each kind `nativeImage` cannot decode, as a doc or message may hold. */
+const copiedPictures = {
+  GIF: "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==",
+  WebP: "data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==",
+};
+
+/**
+ * That `webContents.copyImageAt` copies a GIF and a WebP the page drew,
+ * as Copy image does: the picture under the point reaches the clipboard
+ * (Chromium copies what it decoded, whatever its kind).
+ */
+const checkCopyImageAt = async () => {
+  const { app, BrowserWindow, clipboard, nativeImage } = await import("electron");
+  await app.whenReady();
+  const window = new BrowserWindow({ show: false, width: 240, height: 240 });
+  try {
+    for (const [kind, address] of Object.entries(copiedPictures)) {
+      const page = `<!doctype html><body style="margin:0"><img src="${address}" style="display:block;width:200px;height:200px">`;
+      await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`);
+      /** @type {unknown} */
+      const width = await window.webContents.executeJavaScript(
+        `(async () => { const image = document.querySelector("img"); await image.decode(); return image.naturalWidth; })()`,
+      );
+      check(width === 1, `the page decoded a ${kind}`);
+      clipboard.clear();
+      window.webContents.copyImageAt(100, 100);
+      // It copies once the page answers; wait for the clipboard to hold it.
+      let held = await clipboard.has("image/png");
+      for (let waited = 0; !held && waited < 5_000; waited += 50) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        held = await clipboard.has("image/png");
+      }
+      check(held, `copyImageAt put a ${kind} on the clipboard as a PNG`);
+      const [item] = await clipboard.read();
+      const png = await item?.getType("image/png");
+      const copied =
+        png instanceof Blob
+          ? nativeImage.createFromBuffer(Buffer.from(await png.arrayBuffer()))
+          : nativeImage.createEmpty();
+      check(
+        copied.getSize().width === 1 && copied.getSize().height === 1,
+        `the clipboard's PNG is the ${kind}'s picture`,
+      );
+    }
+  } finally {
+    window.destroy();
+    clipboard.clear();
+  }
+};
+
 /** Inside Electron: runs every check, and exits with their outcome. */
 const runChecks = async () => {
   if (process.versions.electron === undefined) {
@@ -510,6 +564,7 @@ const runChecks = async () => {
     await checkWebSocketHeaders();
     if (process.type === "browser") {
       await checkNetWebSocket();
+      await checkCopyImageAt();
     }
   } finally {
     rmSync(folder, { recursive: true, force: true });

@@ -67,7 +67,6 @@ interface DocMediaIpcAnswers {
   readonly [IpcChannel.uploadDocImage]: DocsAnswer<DocImageUploadedEncoded>;
   readonly [IpcChannel.pickDocImages]: DocsAnswer<ReadonlyArray<PickedDocImage>>;
   readonly [IpcChannel.saveDocImage]: DocsAnswer<"saved" | "canceled">;
-  readonly [IpcChannel.copyDocImage]: DocsAnswer<null>;
   readonly [IpcChannel.listDocLinkPreviews]: DocsAnswer<ReadonlyArray<DocLinkPreviewEncoded>>;
   readonly [IpcChannel.resolveDocLinkPreview]: DocsAnswer<DocLinkPreviewResolvedEncoded | null>;
 }
@@ -119,13 +118,6 @@ export const makeDocMediaIpcHandlers = Effect.gen(function* () {
         "a doc image to save",
         ({ accountId, workspaceId, docId, imageId, suggestedName }) =>
           media.saveImage(accountId, workspaceId, docId, imageId, suggestedName),
-      ),
-    [IpcChannel.copyDocImage]: (input) =>
-      onValid(
-        decodeImageCall(input),
-        "a doc image to copy",
-        ({ accountId, workspaceId, docId, imageId }) =>
-          media.copyImage(accountId, workspaceId, docId, imageId),
       ),
     [IpcChannel.listDocLinkPreviews]: (input) =>
       onValid(

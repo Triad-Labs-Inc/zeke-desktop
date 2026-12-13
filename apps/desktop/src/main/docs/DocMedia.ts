@@ -10,14 +10,11 @@ import {
   StoragePoolFull,
 } from "@zeke/shared";
 import {
-  docImageKindOf,
   docImageMaxBytes,
-  docImageMaxPixels,
-  docImageMaxSide,
-  isDocImageSize,
+  type DocImageProblem,
+  docImageProblem,
 } from "@zeke/shared/docImageRules";
-import type { FileKind } from "@zeke/shared/messageFileRules";
-import { imageSizeOf } from "@zeke/shared/imageSizes";
+import { type FileKind, maxFilesPerMessage } from "@zeke/shared/messageFileRules";
 import { storagePoolFullSentence } from "@zeke/shared/storagePool";
 import { randomUUID } from "node:crypto";
 import { open, rename, rm } from "node:fs/promises";
@@ -26,28 +23,34 @@ import { Context, Effect, Layer, Result } from "effect";
 import type { DocsAnswer, PickedDocImage } from "../../docsIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
+import { DocMediaPictures } from "../docMediaPictures/DocMediaPictures.ts";
 import { safeDownloadName } from "../messageFiles/messageFileLists.ts";
-import { readPictureBody, shownPictureOf } from "../pictureMemory/pictureMemory.ts";
-import { type DocMediaCallFailure, type DocPictureReadFailure, ServerApi } from "../ServerApi.ts";
+import { type DocMediaCallFailure, ServerApi } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { docNotices, docsNoticeOf } from "./docNotices.ts";
 
 /**
  * A doc's images and link previews, for the window's doc page: uploading
- * an image, picking images from disk, saving and copying one, and reading
- * and resolving the doc's link previews. Each asks the server with the
+ * an image, picking images from disk, saving one, and reading and
+ * resolving the doc's link previews. Each asks the server with the
  * account's `signed-in` token, which never leaves the main process, and
  * answers its value or one calm sentence, never a thrown error. The
  * window's own images (`zeke-file://doc-image/…`) are `DocMediaPictures`'.
+ * The window copies an image the way it copies a message's picture
+ * (`copyImageAt`): Chromium decodes all four kinds, Electron's
+ * `nativeImage` only PNG and JPEG.
  *
- * - An image is checked here before it is sent, as the server checks it:
- *   at most `docImageMaxBytes`, one of the four kinds by its bytes, within
- *   `docImageMaxSide` a side and `docImageMaxPixels` in all.
- * - Picking reads a file only once its size is known to fit, so a huge
- *   file is never loaded whole; a file that is no image is left out.
- * - Saving writes the image beside the place chosen under a hidden name,
- *   marks it as downloaded from the Internet (macOS's quarantine, as every
- *   download: `quarantine.ts`), and only then gives it the chosen name.
+ * - An image is checked here before it is sent, as the server checks it
+ *   (`docImageProblem`).
+ * - Picking reads at most {@link docImagesPerPick} files, one at a time,
+ *   each only once its size is known to fit, and stops before
+ *   {@link docImagePickMaxBytes} in all, so a huge pick is never loaded
+ *   whole; a file that is no image is left out.
+ * - Saving takes the image from `DocMediaPictures`' memory (the bytes the
+ *   window shows, read once), writes it beside the place chosen under a
+ *   hidden name, marks it as downloaded from the Internet (macOS's
+ *   quarantine, as every download: `quarantine.ts`), and only then gives
+ *   it the chosen name.
  *
  * Never log an id, a name, a path, a link or bytes.
  */
@@ -55,7 +58,7 @@ import { docNotices, docsNoticeOf } from "./docNotices.ts";
 /** What saving an image did: saved where the person chose, or nothing chosen. */
 export type DocImageSaved = "saved" | "canceled";
 
-/** The system's side of a doc's images: its pickers, the clipboard and macOS's mark. */
+/** The system's side of a doc's images: its pickers and macOS's mark. */
 export class DocMediaShell extends Context.Service<
   DocMediaShell,
   {
@@ -63,8 +66,6 @@ export class DocMediaShell extends Context.Service<
     readonly chooseImages: (multiple: boolean) => Effect.Effect<ReadonlyArray<string>>;
     /** Where the person chose to save an image named `name`, or `undefined` when cancelled. */
     readonly chooseSavePath: (name: string, kind: FileKind) => Effect.Effect<string | undefined>;
-    /** Puts an image on the system clipboard; whether that worked. */
-    readonly copyImage: (bytes: Uint8Array) => Effect.Effect<boolean>;
     /** Marks a file as downloaded from the Internet; whether that worked. */
     readonly markDownloaded: (filePath: string) => Effect.Effect<boolean>;
   }
@@ -80,9 +81,9 @@ export const docMediaNotices = {
   imageGone: "This image is not available any more.",
   notLoaded: "Zeke could not load this image. Try again in a moment.",
   notSaved: "Zeke could not save this image.",
-  notCopied: "Zeke could not copy this image.",
   notAllowed: "You can't add images or link previews to this doc.",
   previewsNotLoaded: "Zeke could not load the link previews.",
+  tooMuchPicked: "These images are too large to add at once. Try fewer.",
 } as const;
 
 /** The file name extension Zeke saves each kind with. */
@@ -93,41 +94,53 @@ const extensions: Readonly<Record<FileKind, string>> = {
   webp: ".webp",
 };
 
+/** An image file's extension, at the end of a name. */
+const imageExtension = /\.(?:png|jpe?g|gif|webp|svg|avif|heic|bmp|tiff?)$/iu;
+
 /**
  * The name an image is offered under in the Save dialog: `suggested` made
- * safe (`safeDownloadName`), its extension replaced by its kind's, or
+ * safe (`safeDownloadName`), an image extension it ends with replaced by
+ * its kind's (any other dot, as in "Q3 v1.2", is part of the name), or
  * "image" with it.
  */
 export const docImageSaveName = (suggested: string | undefined, kind: FileKind) => {
   const cleaned = suggested === undefined ? "" : safeDownloadName(suggested.slice(0, 200));
-  const stem = cleaned.replace(/\.[A-Za-z0-9]{1,8}$/u, "").replace(/[\s.]+$/u, "");
+  const stem = cleaned.replace(imageExtension, "").replace(/[\s.]+$/u, "");
   return `${stem === "" || stem === safeDownloadName("") ? "image" : stem}${extensions[kind]}`;
+};
+
+/** How each problem of an image's bytes reads here. */
+const problemNotices: Readonly<Record<DocImageProblem, string>> = {
+  empty: docMediaNotices.notAnImage,
+  "too-big": docMediaNotices.tooBig,
+  "not-an-image": docMediaNotices.notAnImage,
+  unreadable: docMediaNotices.notAnImage,
+  "too-many-pixels": docMediaNotices.tooManyPixels,
 };
 
 /** Why `bytes` cannot go in a doc, in plain words, or `null` when they can. */
 export const docImageProblemOf = (bytes: Uint8Array): string | null => {
-  if (bytes.length === 0 || bytes.length > docImageMaxBytes) {
-    return bytes.length === 0 ? docMediaNotices.notAnImage : docMediaNotices.tooBig;
-  }
-  if (docImageKindOf(bytes) === null) {
-    return docMediaNotices.notAnImage;
-  }
-  const size = imageSizeOf(bytes);
-  if (size === null) {
-    return docMediaNotices.notAnImage;
-  }
-  return isDocImageSize(bytes.length, size.width, size.height)
-    ? null
-    : docMediaNotices.tooManyPixels;
+  const problem = docImageProblem(bytes);
+  return problem === null ? null : problemNotices[problem];
 };
+
+/** The most images one pick reads: as many as a message takes. */
+export const docImagesPerPick = maxFilesPerMessage;
+
+/** The most bytes one pick reads in all: 100 MiB, four images at their largest. */
+export const docImagePickMaxBytes = 100 * 1024 * 1024;
 
 const refused = (message: string) => ({ status: "error", message }) as const;
 
 const done = <A>(value: A) => ({ status: "done", value }) as const;
 
-/** Reads the image file at `filePath` when it fits a doc, else says why not. */
+/**
+ * Reads the image file at `filePath` when it fits a doc and the
+ * `budget` bytes still left to the pick, else says why not.
+ */
 const readPickedImage = async (
   filePath: string,
+  budget: number,
 ): Promise<PickedDocImage | { readonly problem: string }> => {
   let file;
   try {
@@ -142,6 +155,9 @@ const readPickedImage = async (
     }
     if (found.size > docImageMaxBytes) {
       return { problem: docMediaNotices.tooBig };
+    }
+    if (found.size > budget) {
+      return { problem: docMediaNotices.tooMuchPicked };
     }
     const bytes = new Uint8Array(await file.readFile());
     const problem = docImageProblemOf(bytes);
@@ -198,6 +214,7 @@ export const writeSavedImage = async (
 const makeDocMedia = Effect.gen(function* () {
   const accounts = yield* Accounts;
   const server = yield* ServerApi;
+  const pictures = yield* DocMediaPictures;
   const shell = yield* DocMediaShell;
   const workspaces = yield* Workspaces;
   const scope = yield* Effect.scope;
@@ -208,8 +225,11 @@ const makeDocMedia = Effect.gen(function* () {
       ? Effect.forkIn(accounts.checkAccounts, scope).pipe(Effect.asVoid)
       : Effect.void;
 
-  /** The sentence for a failed call of a doc's images or previews. */
-  const noticeOf = (failure: DocMediaCallFailure | DocPictureReadFailure, workspaceId: string) =>
+  /**
+   * The sentence for a failed call of a doc's images or previews;
+   * `fallback` for a failure with no sentence of its own.
+   */
+  const noticeOf = (failure: DocMediaCallFailure, workspaceId: string, fallback: string) =>
     Effect.gen(function* () {
       if (failure instanceof StoragePoolFull) {
         const name = (yield* workspaces.view).accounts
@@ -227,18 +247,28 @@ const makeDocMedia = Effect.gen(function* () {
         return docMediaNotices.refused;
       }
       if (failure instanceof DocLinkPreviewNotFound) {
-        return docNotices.failed;
+        return fallback;
       }
-      return docsNoticeOf(failure);
+      return docsNoticeOf(failure, fallback);
     });
 
-  /** Runs `call` with the account's token; its value, or the calm sentence for its failure. */
-  const ask = <A, F extends DocMediaCallFailure | DocPictureReadFailure>(
+  /**
+   * Runs `call` with the account's token; its value, or the calm sentence
+   * for its failure. `recover` may answer a failure itself; `fallback` is
+   * the sentence for a failure with none of its own.
+   */
+  const ask = <A, F extends DocMediaCallFailure>(
     accountId: string,
     workspaceId: string,
     what: string,
     call: (session: SignedInSession) => Effect.Effect<A, F>,
-    recover: (failure: F) => DocsAnswer<A> | undefined = () => undefined,
+    {
+      recover = () => undefined,
+      fallback = docNotices.failed,
+    }: {
+      readonly recover?: (failure: F) => DocsAnswer<A> | undefined;
+      readonly fallback?: string;
+    } = {},
   ): Effect.Effect<DocsAnswer<A>> =>
     Effect.gen(function* () {
       const lookup = yield* findSession(accounts, accountId);
@@ -255,38 +285,7 @@ const makeDocMedia = Effect.gen(function* () {
       }
       yield* Effect.logWarning(`${what} failed: ${describeFailure(answer.failure)}`);
       yield* noteRefusal(answer.failure);
-      return refused(yield* noticeOf(answer.failure, workspaceId));
-    });
-
-  /** The whole of one image of the doc, checked as the window's pictures are. */
-  const readImage = (accountId: string, workspaceId: string, docId: string, imageId: string) =>
-    Effect.gen(function* () {
-      const answer = yield* ask(accountId, workspaceId, "Reading a doc image", (session) =>
-        server.readDocImage(session.token, workspaceId, docId, imageId),
-      );
-      if (answer.status === "error") {
-        return answer;
-      }
-      const body = answer.value;
-      const bytes = yield* readPictureBody(body, docImageMaxBytes).pipe(
-        Effect.timeoutOrElse({
-          duration: "2 minutes",
-          orElse: () => Effect.sync(() => body.cancel()).pipe(Effect.as(undefined)),
-        }),
-        Effect.orElseSucceed(() => undefined),
-      );
-      const picture =
-        bytes === undefined
-          ? undefined
-          : shownPictureOf(
-              body.kind,
-              bytes,
-              (width, height) =>
-                width <= docImageMaxSide &&
-                height <= docImageMaxSide &&
-                width * height <= docImageMaxPixels,
-            );
-      return picture === undefined ? refused(docMediaNotices.notLoaded) : done(picture);
+      return refused(yield* noticeOf(answer.failure, workspaceId, fallback));
     });
 
   return DocMedia.of({
@@ -302,10 +301,20 @@ const makeDocMedia = Effect.gen(function* () {
     pickImages: (multiple) =>
       Effect.gen(function* () {
         const paths = yield* shell.chooseImages(multiple);
-        const chosen = multiple ? paths : paths.slice(0, 1);
-        const read = yield* Effect.promise(() =>
-          Promise.all(chosen.map((filePath) => readPickedImage(filePath))),
-        );
+        const chosen = paths.slice(0, multiple ? docImagesPerPick : 1);
+        // One at a time, so a pick never holds more than its budget.
+        const read = yield* Effect.promise(async () => {
+          const found: Array<PickedDocImage | { readonly problem: string }> = [];
+          let budget = docImagePickMaxBytes;
+          for (const filePath of chosen) {
+            const each = await readPickedImage(filePath, budget);
+            if ("bytes" in each) {
+              budget -= each.bytes.length;
+            }
+            found.push(each);
+          }
+          return found;
+        });
         const images = read.filter((each): each is PickedDocImage => "bytes" in each);
         const firstProblem = read.find((each) => "problem" in each);
         if (images.length === 0 && firstProblem !== undefined && "problem" in firstProblem) {
@@ -316,11 +325,18 @@ const makeDocMedia = Effect.gen(function* () {
 
     saveImage: (accountId, workspaceId, docId, imageId, suggestedName) =>
       Effect.gen(function* () {
-        const image = yield* readImage(accountId, workspaceId, docId, imageId);
-        if (image.status === "error") {
-          return image;
+        // Signed out says so; `serveImage` would only say unavailable.
+        const lookup = yield* findSession(accounts, accountId);
+        if (!lookup.found) {
+          return refused(lookup.notice);
         }
-        const { kind, bytes } = image.value;
+        const image = yield* pictures.serveImage({ accountId, workspaceId, docId, imageId });
+        if (image.status !== "ok") {
+          return refused(
+            image.status === "not-found" ? docMediaNotices.imageGone : docMediaNotices.notLoaded,
+          );
+        }
+        const { kind, bytes } = image;
         const target = yield* shell.chooseSavePath(docImageSaveName(suggestedName, kind), kind);
         if (target === undefined) {
           return done<DocImageSaved>("canceled");
@@ -338,28 +354,16 @@ const makeDocMedia = Effect.gen(function* () {
         return done<DocImageSaved>("saved");
       }),
 
-    copyImage: (accountId, workspaceId, docId, imageId) =>
-      Effect.gen(function* () {
-        const image = yield* readImage(accountId, workspaceId, docId, imageId);
-        if (image.status === "error") {
-          return image;
-        }
-        return (yield* shell.copyImage(image.value.bytes))
-          ? done(null)
-          : refused(docMediaNotices.notCopied);
-      }),
-
     listLinkPreviews: (accountId, workspaceId, docId) =>
       Effect.map(
-        ask(accountId, workspaceId, "Loading a doc's link previews", (session) =>
-          server.listDocLinkPreviews(session.token, workspaceId, docId),
+        ask(
+          accountId,
+          workspaceId,
+          "Loading a doc's link previews",
+          (session) => server.listDocLinkPreviews(session.token, workspaceId, docId),
+          { fallback: docMediaNotices.previewsNotLoaded },
         ),
-        (answer) =>
-          answer.status === "done"
-            ? done(answer.value.previews)
-            : answer.message === docNotices.failed
-              ? refused(docMediaNotices.previewsNotLoaded)
-              : answer,
+        (answer) => (answer.status === "done" ? done(answer.value.previews) : answer),
       ),
 
     resolveLinkPreview: (accountId, workspaceId, docId, url) =>
@@ -368,8 +372,11 @@ const makeDocMedia = Effect.gen(function* () {
         workspaceId,
         "Resolving a doc link preview",
         (session) => server.resolveDocLinkPreview(session.token, workspaceId, docId, url),
-        // Previews off, or no read of the page let through: the link stays a link.
-        (failure) => (failure instanceof DocLinkPreviewNotFound ? done(null) : undefined),
+        {
+          // Previews off, or no read of the page let through: the link stays a link.
+          recover: (failure) =>
+            failure instanceof DocLinkPreviewNotFound ? done(null) : undefined,
+        },
       ),
   });
 });
@@ -394,13 +401,6 @@ export class DocMedia extends Context.Service<
       imageId: string,
       suggestedName: string | undefined,
     ): Effect.Effect<DocsAnswer<DocImageSaved>>;
-    /** Puts one image of the doc on the system clipboard. */
-    copyImage(
-      accountId: string,
-      workspaceId: string,
-      docId: string,
-      imageId: string,
-    ): Effect.Effect<DocsAnswer<null>>;
     /** Every page the doc lists, for anyone who may open it. */
     listLinkPreviews(
       accountId: string,

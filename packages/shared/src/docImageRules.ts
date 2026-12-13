@@ -1,6 +1,7 @@
 import { isStorableDocText } from "./docRules.ts";
 import { uuidPattern } from "./uuids.ts";
 import { hasOnlyRetryQuery, parseZekeFileUrl } from "./zekeFileUrl.ts";
+import { imageSizeOf } from "./imageSizes.ts";
 import { detectFileKind, type FileKind, fileKinds, maxImageSide } from "./messageFileRules.ts";
 
 /**
@@ -58,6 +59,25 @@ export const isDocImageSize = (size: number, width: number, height: number): boo
 
 const isDocImageSide = (side: number) =>
   Number.isSafeInteger(side) && side >= 1 && side <= docImageMaxSide;
+
+/** Why an image's bytes cannot go in a doc: each client words it its own way. */
+export type DocImageProblem =
+  "empty" | "too-big" | "not-an-image" | "unreadable" | "too-many-pixels";
+
+/**
+ * Why `bytes` cannot go in a doc, or `null` when they can: the server's
+ * own limits, for a client to check before an image leaves the machine.
+ * The kind is read from the bytes, never a name; the size from the image's
+ * own header (`imageSizeOf`), without decoding it.
+ */
+export const docImageProblem = (bytes: Uint8Array): DocImageProblem | null => {
+  if (bytes.length === 0) return "empty";
+  if (bytes.length > docImageMaxBytes) return "too-big";
+  if (docImageKindOf(bytes) === null) return "not-an-image";
+  const size = imageSizeOf(bytes);
+  if (size === null) return "unreadable";
+  return isDocImageSize(bytes.length, size.width, size.height) ? null : "too-many-pixels";
+};
 
 /**
  * The key of an image's bytes in the server's file store: ids only, never

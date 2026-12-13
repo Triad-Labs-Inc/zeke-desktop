@@ -37,7 +37,7 @@ import { type CommentDraft, DocCommentsPanel } from "./doc-comments-panel.tsx";
 import { DocHistoryPanel, DocVersionPreviewView } from "./doc-history-panel.tsx";
 import { DocPageBar } from "./doc-page-bar.tsx";
 import type { DocShareSources } from "../lib/docShare.ts";
-import { DocImageViewer } from "./image-viewer.tsx";
+import { DocImageViewer } from "./doc-image-viewer.tsx";
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 
@@ -338,11 +338,9 @@ function OpenDocPage({
             docId,
             imageId: media.lightbox.imageId,
           })}
+          copyImageAt={(x, y) => window.zeke.copyImageAt(x, y)}
           onSave={() =>
             media.lightbox === null ? Promise.resolve(null) : media.saveImage(media.lightbox)
-          }
-          onCopy={() =>
-            media.lightbox === null ? Promise.resolve(null) : media.copyImage(media.lightbox)
           }
           onClose={media.closeLightbox}
         />

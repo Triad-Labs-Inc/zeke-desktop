@@ -7,8 +7,9 @@ import type {
 } from "@zeke/doc-editor";
 import { docImageUrl } from "@zeke/shared/docImageRules";
 import { docLinkPreviewPictureUrl } from "@zeke/shared/docLinkPreviewRules";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { DocLinkPreviewEncoded, DocsAnswer } from "../../docsIpc.ts";
+import { copyImageOnScreen } from "./clipboard.ts";
 
 /**
  * What the doc editor needs for one open doc's images and link previews,
@@ -25,6 +26,9 @@ import type { DocLinkPreviewEncoded, DocsAnswer } from "../../docsIpc.ts";
  *   kept in memory: a link the list does not have (a preview someone just
  *   added) reads it once more, and a page still `loading` reads it again
  *   each time the editor asks. Concurrent reads share one request.
+ * - Copy image copies the picture on screen, as a message's picture is
+ *   copied (`copyImageOnScreen`): Chromium copies what it drew, so a GIF
+ *   and a WebP copy too. Save goes through main, once at a time per image.
  * - The read-only adapters (for a version in History) draw and open
  *   images and show previews, and change nothing.
  *
@@ -34,6 +38,28 @@ import type { DocLinkPreviewEncoded, DocsAnswer } from "../../docsIpc.ts";
 
 /** What a failed action says when main answered nothing usable. */
 const failedSentence = "That didn't work. Try again in a moment.";
+
+/** What a failed Copy image says. */
+export const notCopiedSentence = "Couldn't copy the image.";
+
+/** What a failed Copy image says to the log: a fixed sentence, never the image. */
+const copyFailedLog = "Could not copy a doc image";
+
+/**
+ * The `<img>` of the image block `blockId` the person acted on: the one
+ * holding the focus (its own toolbar's menu), else the last one drawn (a
+ * version in History draws over the doc). `null` while none is drawn.
+ */
+export const docImageElementOf = (blockId: string): HTMLImageElement | null => {
+  const blocks = [...document.querySelectorAll<HTMLElement>("[data-block-id]")].filter(
+    (element) => element.getAttribute("data-block-id") === blockId,
+  );
+  const block = blocks.find((element) => element.contains(document.activeElement)) ?? blocks.at(-1);
+  return block?.querySelector("img") ?? null;
+};
+
+/** After the next frame: the menu that asked has closed, and nothing covers the picture. */
+const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 /** An upload the person cancelled: the editor drops its answer. */
 const abortError = () => new DOMException("The upload was cancelled.", "AbortError");
@@ -110,10 +136,8 @@ export interface DocMediaController {
   /** The image opened large, or `null`. */
   readonly lightbox: DocImageViewInfo | null;
   readonly closeLightbox: () => void;
-  /** Saves an image where the person chooses; `null`, or why not. */
+  /** Saves an image where the person chooses; `null`, or why not (nothing while it is saving). */
   readonly saveImage: (image: DocImageViewInfo) => Promise<string | null>;
-  /** Copies an image to the clipboard; `null`, or why not. */
-  readonly copyImage: (image: DocImageViewInfo) => Promise<string | null>;
   /** The last thing about images that went wrong outside the editor's own cards, or `null`. */
   readonly notice: string | null;
   readonly clearNotice: () => void;
@@ -139,8 +163,14 @@ export function useDocMedia({
     [doc],
   );
 
+  // Images on their way to a Save dialog: a second press opens no second dialog.
+  const saving = useRef(new Set<string>());
   const saveImage = useCallback(
     async (image: DocImageViewInfo): Promise<string | null> => {
+      if (saving.current.has(image.imageId)) {
+        return null;
+      }
+      saving.current.add(image.imageId);
       try {
         const answer = await window.zeke.saveDocImage({
           ...doc,
@@ -150,21 +180,26 @@ export function useDocMedia({
         return answer.status === "done" ? null : answer.message;
       } catch {
         return failedSentence;
+      } finally {
+        saving.current.delete(image.imageId);
       }
     },
     [doc],
   );
-  const copyImage = useCallback(
-    async (image: DocImageViewInfo): Promise<string | null> => {
-      try {
-        const answer = await window.zeke.copyDocImage({ ...doc, imageId: image.imageId });
-        return answer.status === "done" ? null : answer.message;
-      } catch {
-        return failedSentence;
-      }
-    },
-    [doc],
-  );
+  const copyImage = useCallback(async (image: DocImageViewInfo): Promise<string | null> => {
+    const element = docImageElementOf(image.blockId);
+    await nextFrame();
+    if (element === null || !element.isConnected) {
+      console.error(copyFailedLog);
+      return notCopiedSentence;
+    }
+    const copied = await copyImageOnScreen(
+      element,
+      (x, y) => window.zeke.copyImageAt(x, y),
+      copyFailedLog,
+    );
+    return copied ? null : notCopiedSentence;
+  }, []);
 
   const readOnlyImageAdapter = useMemo<DocImageAdapter>(
     () => ({
@@ -245,7 +280,6 @@ export function useDocMedia({
     lightbox,
     closeLightbox: useCallback(() => setLightbox(null), []),
     saveImage,
-    copyImage,
     notice,
     clearNotice: useCallback(() => setNotice(null), []),
   };

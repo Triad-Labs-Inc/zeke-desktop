@@ -62,8 +62,10 @@ Worker so channel access checks and limits cannot be bypassed:
   the editor-only `resolve` route, which can make the server fetch a page.
 - The desktop window draws doc images and preview pictures from `zeke-file://doc-image/…` and
   `zeke-file://doc-link-preview/…`, which main answers with the account's token
-  (`DocMediaPictures`). Only `?attempt=<n>` may follow those paths; Save and Copy fetch the bytes in
-  main too, so the window never holds a token or an address on another site.
+  (`DocMediaPictures`). Only `?attempt=<n>` may follow those paths; Save takes the bytes from that
+  same memory in main, so the window never holds a token or an address on another site. Copy image
+  goes through `webContents.copyImageAt` on the picture on screen, as for message pictures:
+  Electron's `nativeImage` decodes only PNG and JPEG, Chromium all four doc image kinds.
 
 ## Hourly sweep and call budget
 

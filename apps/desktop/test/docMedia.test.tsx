@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { docYjsFragmentName } from "@zeke/doc-format";
 import { docImageUrl } from "@zeke/shared/docImageRules";
@@ -34,7 +34,9 @@ afterEach(() => {
 /**
  * A doc's images and link previews in the window (`useDocMedia`,
  * `DocImageViewer`): images draw from the app's scheme by ids only, open
- * in the doc's lightbox with Save and Copy through main, an editor picks
+ * in the doc's lightbox with Save through main and Copy image through
+ * Chromium's `copyImageAt` (every kind it draws, a GIF and a WebP too:
+ * `scripts/electron-check.mjs` proves it in Electron), an editor picks
  * and uploads images and unfurls a pasted link, and anyone who may open
  * the doc (a viewer too) sees its listed previews.
  */
@@ -118,6 +120,15 @@ type PreviewLoad = () => Promise<
 const answer = (previews: ReadonlyArray<DocLinkPreviewEncoded>) =>
   Promise.resolve({ status: "done", value: previews } as const);
 
+/** `element` laid out at 100, 50, 600 by 400, as a browser would. */
+const placeOnScreen = (element: Element) =>
+  vi
+    .spyOn(element, "getBoundingClientRect")
+    .mockReturnValue(DOMRect.fromRect({ x: 100, y: 50, width: 600, height: 400 }));
+
+const copiesOf = (zeke: ReturnType<typeof stubZeke>) =>
+  zeke.messageFileCalls.filter((call) => call.name === "copyImageAt");
+
 const imageSrc = docImageUrl({ accountId: adaAccount.id, workspaceId: engineId, docId, imageId });
 
 describe("A doc's images", () => {
@@ -143,16 +154,14 @@ describe("A doc's images", () => {
     // The caption under the stage.
     expect(within(viewer).getAllByText("Bay 4").length).toBeGreaterThan(0);
 
-    await user.click(within(viewer).getByRole("button", { name: "Copy image" }));
-    await waitFor(() =>
-      expect(callsOf(zeke, "copyDocImage")).toEqual([
-        {
-          name: "copyDocImage",
-          args: [{ accountId: adaAccount.id, workspaceId: engineId, docId, imageId }],
-        },
-      ]),
-    );
+    // Copy image waits for the whole picture, then copies what Chromium drew.
+    const copy = within(viewer).getByRole("button", { name: "Copy image" });
+    expect(copy.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.load(large);
+    placeOnScreen(large);
+    await user.click(copy);
     expect(await within(viewer).findByRole("button", { name: "Copied" })).toBeTruthy();
+    expect(copiesOf(zeke)).toEqual([{ name: "copyImageAt", x: 400, y: 250 }]);
     await user.click(within(viewer).getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(callsOf(zeke, "saveDocImage")).toEqual([
@@ -189,8 +198,53 @@ describe("A doc's images", () => {
     expect(within(viewer).getByRole("alert").textContent).toBe("This picture could not be loaded.");
     await user.click(within(viewer).getByRole("button", { name: "Try again" }));
     expect(within(viewer).getByRole("img", { name: "A van at bay 4" }).getAttribute("src")).toBe(
-      `${imageSrc}?attempt=2`,
+      `${imageSrc}?attempt=1`,
     );
+  });
+
+  it("copies from the image's own menu through copyImageAt, and says when it could not", async () => {
+    const failure = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const answers = [() => Promise.resolve(true), () => Promise.reject(new Error("gone"))];
+    const { zeke, user } = setUp("view", { copyImageAt: () => answers.shift()!() });
+    render(<App />);
+    const { body } = await openBoard(zeke, user);
+    const block = body.querySelector<HTMLElement>("[data-block-id='img-1']");
+    const image = block?.querySelector("img");
+    if (block === null || image === null || image === undefined) throw new Error("No image.");
+    placeOnScreen(image);
+    const copyFromMenu = async () => {
+      await user.click(within(block).getByRole("button", { name: "More actions" }));
+      await user.click(await within(block).findByRole("menuitem", { name: "Copy image" }));
+    };
+    await copyFromMenu();
+    await waitFor(() => expect(copiesOf(zeke)).toEqual([{ name: "copyImageAt", x: 400, y: 250 }]));
+    expect(screen.queryByText("Couldn't copy the image.")).toBeNull();
+    await copyFromMenu();
+    expect(await screen.findByText("Couldn't copy the image.")).toBeTruthy();
+    expect(failure).toHaveBeenCalledWith("Could not copy a doc image");
+    // Nothing went to main but the point.
+    expect(zeke.docCalls.map((call) => call.name)).not.toContain("saveDocImage");
+  });
+
+  it("opens one Save dialog for a second press while the first is open", async () => {
+    let finish: (() => void) | undefined;
+    const { zeke, user } = setUp("view");
+    const save = vi.spyOn(window.zeke, "saveDocImage").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ status: "done", value: "saved" });
+        }),
+    );
+    render(<App />);
+    const { body } = await openBoard(zeke, user);
+    const block = body.querySelector<HTMLElement>("[data-block-id='img-1']");
+    if (block === null) throw new Error("No image block.");
+    await user.click(within(block).getByRole("button", { name: "Download" }));
+    await user.click(within(block).getByRole("button", { name: "Download" }));
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => finish?.());
+    await user.click(within(block).getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
   });
 
   it("downloads from the image's toolbar through main, for a viewer too", async () => {

@@ -1,12 +1,4 @@
-import {
-  BrowserWindow,
-  clipboard,
-  ClipboardItem,
-  dialog,
-  nativeImage,
-  type OpenDialogOptions,
-  type SaveDialogOptions,
-} from "electron";
+import { BrowserWindow, dialog, type OpenDialogOptions, type SaveDialogOptions } from "electron";
 import { Effect, Layer } from "effect";
 import { IpcChannel } from "../../ipc.ts";
 import { sendToAppWindows } from "../appWindows.ts";
@@ -48,7 +40,7 @@ const kindExtensions = { png: ["png"], jpeg: ["jpg", "jpeg"], gif: ["gif"], webp
 
 /**
  * The system's side of a doc's images: the open and save dialogs over the
- * focused window, the clipboard, and macOS's quarantine mark.
+ * focused window, and macOS's quarantine mark.
  */
 export const electronDocMediaShell = Layer.succeed(
   DocMediaShell,
@@ -82,17 +74,6 @@ export const electronDocMediaShell = Layer.succeed(
           ? undefined
           : chosen.filePath;
       }).pipe(Effect.orElseSucceed(() => undefined)),
-    // As a PNG, which every app pastes: decoded by Electron, never by the window.
-    copyImage: (bytes) =>
-      Effect.tryPromise(async () => {
-        const image = nativeImage.createFromBuffer(Buffer.from(bytes));
-        if (image.isEmpty()) {
-          return false;
-        }
-        const png = new Blob([new Uint8Array(image.toPNG())], { type: "image/png" });
-        await clipboard.write([new ClipboardItem({ "image/png": png })]);
-        return true;
-      }).pipe(Effect.orElseSucceed(() => false)),
     markDownloaded: (filePath) =>
       Effect.promise(() => markQuarantined(filePath)).pipe(
         Effect.tap((marked) =>

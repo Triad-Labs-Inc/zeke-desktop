@@ -655,7 +655,6 @@ const api: ZekeApi = {
   uploadDocImage: (request) => ipcRenderer.invoke(IpcChannel.uploadDocImage, request),
   pickDocImages: (request) => ipcRenderer.invoke(IpcChannel.pickDocImages, request),
   saveDocImage: (request) => ipcRenderer.invoke(IpcChannel.saveDocImage, request),
-  copyDocImage: (request) => ipcRenderer.invoke(IpcChannel.copyDocImage, request),
   listDocLinkPreviews: (request) => ipcRenderer.invoke(IpcChannel.listDocLinkPreviews, request),
   resolveDocLinkPreview: (request) => ipcRenderer.invoke(IpcChannel.resolveDocLinkPreview, request),
   onDocCommentsChanged: (listener) => {

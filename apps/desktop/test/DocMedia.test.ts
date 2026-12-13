@@ -14,6 +14,7 @@ import {
   writeSavedImage,
 } from "../src/main/docs/DocMedia.ts";
 import { makeDocMediaIpcHandlers } from "../src/main/docs/docMediaIpc.ts";
+import { DocMediaPictures } from "../src/main/docMediaPictures/DocMediaPictures.ts";
 import { notValidSentence } from "../src/main/docs/docsIpc.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
@@ -38,10 +39,11 @@ import {
 /**
  * A doc's images and link previews in the main process (`DocMedia.ts`)
  * and their IPC answers (`docMediaIpc.ts`), over the fake server and a
- * fake system shell (pickers, clipboard, macOS's mark) on real folders:
- * uploads with the account's token as raw bytes, picking reads only what
- * fits, saving marks the file before it takes its name, and the window's
- * input is checked before anything is asked.
+ * fake system shell (pickers, macOS's mark) on real folders: uploads with
+ * the account's token as raw bytes, picking reads only what fits, saving
+ * takes the bytes the window's pictures already read and marks the file
+ * before it takes its name, and the window's input is checked before
+ * anything is asked.
  */
 
 const folders: Array<string> = [];
@@ -62,11 +64,9 @@ interface FakeShell {
   /** The path the save dialog hands back next; `undefined` cancels. */
   savePath: string | undefined;
   readonly saves: Array<{ readonly name: string; readonly kind: string }>;
-  readonly copied: Array<Uint8Array>;
   /** Each file marked, with its bytes when it was marked. */
   readonly marked: Array<{ readonly path: string; readonly bytes: Array<number> }>;
   markWorks: boolean;
-  copyWorks: boolean;
 }
 
 const makeShell = (): FakeShell => ({
@@ -74,10 +74,8 @@ const makeShell = (): FakeShell => ({
   opens: [],
   savePath: undefined,
   saves: [],
-  copied: [],
   marked: [],
   markWorks: true,
-  copyWorks: true,
 });
 
 const shellLayer = (shell: FakeShell) =>
@@ -93,11 +91,6 @@ const shellLayer = (shell: FakeShell) =>
         Effect.sync(() => {
           shell.saves.push({ name, kind });
           return shell.savePath;
-        }),
-      copyImage: (bytes) =>
-        Effect.sync(() => {
-          shell.copied.push(bytes);
-          return shell.copyWorks;
         }),
       markDownloaded: (filePath) =>
         Effect.sync(() => {
@@ -132,26 +125,29 @@ const adaWorld = (): Setup => {
   return { world, routes, engine, notes, shell: makeShell() };
 };
 
-const run = <A, E>(setup: Setup, use: Effect.Effect<A, E, DocMedia | Workspaces>) =>
-  Effect.gen(function* () {
+const run = <A, E>(
+  setup: Setup,
+  use: Effect.Effect<A, E, DocMedia | DocMediaPictures | Workspaces>,
+) => {
+  const server = ServerApi.layer({
+    serverAddress: serverAddressOf(),
+    scheme,
+    fetch: setup.world.server.fetch,
+  });
+  return Effect.gen(function* () {
     yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
     yield* waitForWorkspaces((view) => view.accounts.every((list) => list.status !== "loading"));
     return yield* use;
   }).pipe(
     Effect.provide(
       DocMedia.layer.pipe(
-        Layer.provide([
-          ServerApi.layer({
-            serverAddress: serverAddressOf(),
-            scheme,
-            fetch: setup.world.server.fetch,
-          }),
-          shellLayer(setup.shell),
-        ]),
+        Layer.provide([server, shellLayer(setup.shell)]),
+        Layer.provideMerge(DocMediaPictures.layer.pipe(Layer.provide(server))),
         Layer.provideMerge(workspacesLayer(setup.world, makeWorkspacesWorld())),
       ),
     ),
   );
+};
 
 const handlers = makeDocMediaIpcHandlers;
 
@@ -317,7 +313,7 @@ describe("Picking doc images", () => {
   );
 });
 
-describe("Saving and copying a doc image", () => {
+describe("Saving a doc image", () => {
   it.effect(
     "fetches the bytes with the account's token, offers a safe name, and marks the file before it is named",
     () =>
@@ -420,7 +416,7 @@ describe("Saving and copying a doc image", () => {
       }),
   );
 
-  it.effect("refuses to save or copy bytes that are not the image they say", () =>
+  it.effect("refuses to save bytes that are not the image they say", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
       setup.routes.images.set("40000000-0000-4000-8000-000000000003", {
@@ -428,55 +424,50 @@ describe("Saving and copying a doc image", () => {
         bytes: new TextEncoder().encode("<html>not a picture</html>"),
         type: "image/png",
       });
-      const answers = yield* run(
+      const answer = yield* run(
         setup,
-        Effect.flatMap(handlers, (answer) =>
-          Effect.all([
-            answer[IpcChannel.saveDocImage]({
-              ...call(setup),
-              imageId: "40000000-0000-4000-8000-000000000003",
-            }),
-            answer[IpcChannel.copyDocImage]({
-              ...call(setup),
-              imageId: "40000000-0000-4000-8000-000000000003",
-            }),
-          ]),
+        Effect.flatMap(handlers, (answers) =>
+          answers[IpcChannel.saveDocImage]({
+            ...call(setup),
+            imageId: "40000000-0000-4000-8000-000000000003",
+          }),
         ),
       );
-      for (const answer of answers) {
-        assert.deepStrictEqual(answer, { status: "error", message: docMediaNotices.notLoaded });
-      }
+      // The window's picture memory keeps none for them, as it would show none.
+      assert.deepStrictEqual(answer, { status: "error", message: docMediaNotices.imageGone });
       assert.deepStrictEqual(setup.shell.saves, []);
-      assert.deepStrictEqual(setup.shell.copied, []);
     }),
   );
 
-  it.effect("copies the image's bytes to the clipboard through the shell", () =>
+  it.effect("saves the bytes the window's picture already read, reading the image once", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
+      const folder = makeFolder();
+      const imageId = "40000000-0000-4000-8000-000000000004";
       const bytes = pngOf(32, 32);
-      setup.routes.images.set("40000000-0000-4000-8000-000000000004", {
-        docId: setup.notes.id,
-        bytes,
-        type: "image/png",
-      });
+      setup.routes.images.set(imageId, { docId: setup.notes.id, bytes, type: "image/png" });
+      setup.shell.savePath = path.join(folder, "image.png");
       const answers = yield* run(
         setup,
         Effect.gen(function* () {
-          const answer = yield* handlers;
-          const request = { ...call(setup), imageId: "40000000-0000-4000-8000-000000000004" };
-          const copied = yield* answer[IpcChannel.copyDocImage](request);
-          setup.shell.copyWorks = false;
-          const failed = yield* answer[IpcChannel.copyDocImage](request);
-          return { copied, failed };
+          const pictures = yield* DocMediaPictures;
+          const media = yield* DocMedia;
+          const { accountId, workspaceId, docId } = call(setup);
+          const shown = yield* pictures.serveImage({ accountId, workspaceId, docId, imageId });
+          const saved = yield* media.saveImage(accountId, workspaceId, docId, imageId, undefined);
+          return { shown: shown.status, saved };
         }),
       );
-      assert.deepStrictEqual(answers.copied, { status: "done", value: null });
-      assert.deepStrictEqual(answers.failed, {
-        status: "error",
-        message: docMediaNotices.notCopied,
-      });
-      assert.deepStrictEqual(Array.from(setup.shell.copied[0] ?? []), Array.from(bytes));
+      assert.strictEqual(answers.shown, "ok");
+      assert.deepStrictEqual(answers.saved, { status: "done", value: "saved" });
+      assert.deepStrictEqual(
+        Array.from(readFileSync(path.join(folder, "image.png"))),
+        Array.from(bytes),
+      );
+      assert.strictEqual(
+        requestsTo(setup, "GET", `/docs/${setup.notes.id}/images/${imageId}`).length,
+        1,
+      );
     }),
   );
 });
@@ -567,6 +558,12 @@ describe("A saved image's name", () => {
     assert.strictEqual(docImageSaveName("../../etc/passwd.gif", "png"), "passwd.png");
     assert.strictEqual(docImageSaveName("van.svg", "gif"), "van.gif");
     assert.strictEqual(docImageSaveName("...", "png"), "image.png");
+  });
+
+  it("keeps a dot that is part of the name, replacing only an image extension", () => {
+    assert.strictEqual(docImageSaveName("Q3 v1.2", "png"), "Q3 v1.2.png");
+    assert.strictEqual(docImageSaveName("Q3 v1.2.JPEG", "png"), "Q3 v1.2.png");
+    assert.strictEqual(docImageSaveName("report.final", "webp"), "report.final.webp");
   });
 
   it("writes nothing under the name when the mark fails", async () => {
