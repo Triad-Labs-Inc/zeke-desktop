@@ -604,8 +604,15 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
       stopChannelDmSync: dmSync.stopChannel,
       resumeChannelDmSync: (access) =>
         dmSync.resumeChannel(access).pipe(
-          Effect.tap((resumed) =>
-            resumed.changed && (resumed.needsBoundary || resumed.copyId !== null)
+          Effect.tap((resumed) => {
+            if (!resumed.changed) {
+              return Effect.void;
+            }
+            const copyIds = [
+              ...resumed.resumedCopyIds,
+              ...(resumed.copyId === null ? [] : [resumed.copyId]),
+            ];
+            return resumed.needsBoundary || copyIds.length > 0
               ? inBackground(
                   Effect.gen(function* () {
                     if (resumed.needsBoundary) {
@@ -614,13 +621,13 @@ export class Slack extends Context.Service<Slack, SlackService>()("@zeke/server/
                         linkId: resumed.linkId,
                       });
                     }
-                    if (resumed.copyId !== null) {
-                      yield* options.work.enqueueHistory([resumed.copyId]);
+                    if (copyIds.length > 0) {
+                      yield* options.work.enqueueHistory(copyIds);
                     }
                   }),
                 )
-              : Effect.void,
-          ),
+              : Effect.void;
+          }),
         ),
       takeDmRemovalStep: dmRemoval.step,
       discoverUnseenDm: dmDiscovery.discoverUnseenDm,

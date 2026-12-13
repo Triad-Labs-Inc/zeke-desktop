@@ -88,7 +88,10 @@ export interface LinkedDiscoveredSlackDm {
   readonly channelId: string;
   readonly linkId: string;
   readonly needsBoundary: boolean;
+  /** The newly reserved history copy, or `null` when none (already active, or no room). */
   readonly copyId: string | null;
+  /** Earlier unfinished copies resumed in their own bands, to queue alongside `copyId`. */
+  readonly resumedCopyIds: ReadonlyArray<string>;
   /** All Zeke participants whose sidebar visibility changed (actor + any other opted-in syncers). */
   readonly revealedUserIds: ReadonlyArray<string>;
   readonly createdConversation: boolean;
@@ -1093,6 +1096,7 @@ export const linkDiscoveredSlackDm = (
               linkId: linked.linkId,
               needsBoundary: linked.needsBoundary,
               copyId: linked.copyId,
+              resumedCopyIds: linked.resumedCopyIds,
               revealedUserIds: resolved.revealedUserIds,
               createdConversation: resolved.createdConversation,
             },

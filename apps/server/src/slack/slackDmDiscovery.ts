@@ -421,7 +421,7 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
       const newlyLinked: Array<{
         readonly linkId: string;
         readonly needsBoundary: boolean;
-        readonly copyId: string | null;
+        readonly copyIds: ReadonlyArray<string>;
         readonly activityMillis: number;
       }> = [];
 
@@ -461,12 +461,16 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
           for (const userId of linked.revealedUserIds) {
             revealedUserIds.add(userId);
           }
-          if (linked.copyId !== null || linked.needsBoundary) {
+          const copyIds = [
+            ...linked.resumedCopyIds,
+            ...(linked.copyId === null ? [] : [linked.copyId]),
+          ];
+          if (copyIds.length > 0 || linked.needsBoundary) {
             linksChanged = true;
             newlyLinked.push({
               linkId: linked.linkId,
               needsBoundary: linked.needsBoundary,
-              copyId: linked.copyId,
+              copyIds,
               activityMillis: dm.activityMillis,
             });
           }
@@ -597,9 +601,7 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
               linkId: item.linkId,
             });
           }
-          if (item.copyId !== null) {
-            copyIdsToEnqueue.push(item.copyId);
-          }
+          copyIdsToEnqueue.push(...item.copyIds);
         }
         if (copyIdsToEnqueue.length > 0) {
           yield* input.enqueueHistory(copyIdsToEnqueue);
@@ -775,8 +777,12 @@ export const makeSlackDmDiscovery = (input: SlackDmDiscoveryInput) => {
             linkId: linked.linkId,
           });
         }
-        if (linked.copyId !== null) {
-          yield* input.enqueueHistory([linked.copyId]);
+        const copyIds = [
+          ...linked.resumedCopyIds,
+          ...(linked.copyId === null ? [] : [linked.copyId]),
+        ];
+        if (copyIds.length > 0) {
+          yield* input.enqueueHistory(copyIds);
         }
         yield* tellDmUsersRefreshed({
           rooms: input.rooms,

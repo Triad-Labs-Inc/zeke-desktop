@@ -64,7 +64,15 @@ export function DmSlackSyncPill({
   };
 
   if (!canStop && !stopped) {
-    return synced ? <QuietLabel label="Slack" accessibilityLabel="Synced with Slack" /> : null;
+    if (!synced) {
+      return null;
+    }
+    return (
+      <QuietLabel
+        label="Slack"
+        accessibilityLabel={outbound ? "Synced with Slack" : "Receiving from Slack"}
+      />
+    );
   }
 
   const label = canStop ? "Slack" : "Slack paused";

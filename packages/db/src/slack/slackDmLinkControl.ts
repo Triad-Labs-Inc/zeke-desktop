@@ -66,6 +66,7 @@ export type ResumedChannelSlackDm =
       readonly slackChannelId: string;
       readonly needsBoundary: boolean;
       readonly copyId: string | null;
+      readonly resumedCopyIds: ReadonlyArray<string>;
     };
 
 /**
@@ -373,6 +374,7 @@ export const resumeChannelSlackDmSync = (
           slackChannelId: stopped.slackChannelId,
           needsBoundary: linked.needsBoundary,
           copyId: linked.copyId,
+          resumedCopyIds: linked.resumedCopyIds,
         } as const;
       }),
     );

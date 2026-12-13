@@ -7,7 +7,11 @@ import { conversationDocsOf, docsTabPlaceOf } from "../../src/lib/docsListModel.
 import { toTypedText } from "../../src/lib/mentionPicker.ts";
 import { copiedText, messageMenu, streamRows, targetNotice } from "../../src/lib/messageModel.ts";
 import { messageTargetOf } from "../../src/lib/searchModel.ts";
-import { channelAccessibilityName, historyTitle } from "../../src/lib/slackModel.ts";
+import {
+  channelAccessibilityName,
+  dmSlackSyncCaption,
+  historyTitle,
+} from "../../src/lib/slackModel.ts";
 import type { Message } from "../../src/lib/wire.ts";
 import { ChannelNotifySheet } from "../../src/screens/ChannelNotifySheet.tsx";
 import { ChatStream } from "../../src/screens/ChatStream.tsx";
@@ -164,7 +168,11 @@ function ChannelChat({
   const dmCanStop = dmSlack?.canStop === true;
   const dmSlackStopped = place.conversation?.slackStopped === true;
   const dmOutbound = dmSlack?.outbound !== false;
-  const dmInboundOnly = dmSlack !== null && !dmOutbound && dmCanStop;
+  const dmCaption = dmSlackSyncCaption({
+    synced: dmSlack !== null,
+    outbound: dmOutbound,
+    stopped: dmSlackStopped,
+  });
 
   // A linked channel's copy still running says so, calmly, under its name.
   const copying = place.channel?.slack?.history;
@@ -433,13 +441,13 @@ function ChannelChat({
             </View>
           ) : canPost ? (
             <>
-              {dmInboundOnly ? (
+              {dmCaption === null ? null : (
                 <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.xs }}>
                   <AppText variant="caption" color="secondary">
-                    Replies stay in Zeke — Slack messages still arrive here.
+                    {dmCaption}
                   </AppText>
                 </View>
-              ) : null}
+              )}
               <MessageComposer
                 draft={chat.draft}
                 placeholder={

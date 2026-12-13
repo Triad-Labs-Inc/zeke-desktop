@@ -28,6 +28,7 @@ import {
   workspaceSlackDmsStopPath,
 } from "@zeke/shared";
 import { Effect } from "effect";
+import { type HistorySettings } from "../src/slack/slackHistory.ts";
 import { slackSignatureOf } from "../src/slack/slackSignature.ts";
 import { fakeGrantedScopes, fakeSlackApp, fakeSlackSetUp } from "./fakeSlack.ts";
 import {
@@ -744,6 +745,129 @@ describe("Per-DM Slack sync stop/resume and both-or-neither outbound", () => {
           }),
         fakeSlackSetUp,
       ),
+    timeout,
+  );
+
+  it.live(
+    "resuming a DM stopped mid-history-copy queues both the unfinished initial copy and the catch-up copy without skipping older messages",
+    () => {
+      const base = Math.floor(Date.now() / 1000) - 30 * 86_400;
+      const at = (n: number) => `${base + n}.000100`;
+      const smallHistory: HistorySettings = {
+        pageSize: 2,
+        repliesPageSize: 2,
+        repliesCallsPerStep: 2,
+        permalinksPerStep: 10,
+        reactorsReadPerStep: 20,
+        authorsReadPerStep: 50,
+        publicCheckSeconds: 0,
+        boundaryWaitSeconds: 15 * 60,
+        pickupPerRun: 20,
+      };
+      return withSlackTeam(
+        (team) =>
+          Effect.gen(function* () {
+            const teamId = team.slack.teams.test.id;
+            seedBasePeople(team);
+            team.slack.addUser({
+              id: "U73SAM01",
+              teamId,
+              realName: "Sam History",
+              email: "sam-history@example.test",
+            });
+            team.slack.addChannel({
+              id: "D73HIST",
+              teamId,
+              name: "dm-linus-sam-hist",
+              kind: "im",
+              members: [team.slack.people.linus.id, "U73SAM01"],
+            });
+            for (const n of [1, 2, 3, 4, 5, 6]) {
+              team.slack.addMessage("D73HIST", {
+                type: "message",
+                user: "U73SAM01",
+                text: `history ${n}`,
+                ts: at(n),
+              });
+            }
+
+            yield* connectWorkspace(team, team.ada);
+            yield* team.slackService.sweep;
+            yield* connectWithDms(team, team.linus, team.slack.people.linus);
+
+            const dm = (yield* listWireConversations(team, team.linus.token)).conversations.find(
+              (c) => c.slackPeople?.some((p) => p.name === "Sam History"),
+            );
+            assert.isDefined(dm);
+            const [initialCopyId = ""] = team.historyQueued;
+            assert.notStrictEqual(initialCopyId, "");
+
+            // Run just ONE page (2 messages) of the initial 6-message copy, leaving 4 older messages undone.
+            assert.deepStrictEqual(yield* team.takeHistory(1), [{ kind: "next" }]);
+
+            // Stop syncing this DM while the initial copy is mid-flight.
+            const stopped = yield* expectJson(
+              yield* team.fetchSlack(
+                workspaceSlackDmStopPath(team.workspaceId, dm.id),
+                jsonRequest("POST", team.linus.token, {}),
+              ),
+              200,
+              SlackDmLinkUpdated,
+            );
+            assert.strictEqual(stopped.changed, true);
+
+            // Drain any stale queued step for the stopped copy; it ends without writing more.
+            yield* team.takeHistory();
+
+            // A new message arrives in Slack while the DM is stopped.
+            team.slack.addMessage("D73HIST", {
+              type: "message",
+              user: "U73SAM01",
+              text: "missed seven",
+              ts: at(7),
+            });
+
+            // Resume syncing: server queues BOTH the interrupted initial copy and the catch-up copy.
+            const resumed = yield* expectJson(
+              yield* team.fetchSlack(
+                workspaceSlackDmResumePath(team.workspaceId, dm.id),
+                jsonRequest("POST", team.linus.token, {}),
+              ),
+              200,
+              SlackDmLinkUpdated,
+            );
+            assert.strictEqual(resumed.changed, true);
+            assert.strictEqual(team.historyQueued.length, 2);
+            assert.include(team.historyQueued, initialCopyId);
+
+            // Run all queued history steps and verify EVERY older and newer message landed in Zeke.
+            yield* team.takeHistory();
+            const linusMember = yield* findWorkspaceMember({
+              workspaceId: team.workspaceId,
+              userId: team.linus.user.id,
+            }).pipe(Effect.provideService(Database, team.database));
+            const dmAccess = yield* findChannelAccess(linusMember, dm.id).pipe(
+              Effect.provideService(Database, team.database),
+            );
+            const page = yield* listMessagesBefore(dmAccess, {
+              before: undefined,
+              limit: 20,
+            }).pipe(Effect.provideService(Database, team.database));
+            const texts = page.messages.filter((m) => m.event === null).map((m) => m.text);
+            assert.deepStrictEqual(texts, [
+              "history 1",
+              "history 2",
+              "history 3",
+              "history 4",
+              "history 5",
+              "history 6",
+              "missed seven",
+            ]);
+          }),
+        fakeSlackSetUp,
+        { history: smallHistory },
+      );
+    },
     timeout,
   );
 });

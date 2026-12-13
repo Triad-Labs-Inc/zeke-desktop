@@ -2,7 +2,11 @@ import { grantsDmSync } from "@zeke/shared/slackDms";
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type DatabaseError, type Transaction, toDatabaseError } from "../Database.ts";
-import { reserveSlackHistory } from "../historyBand.ts";
+import {
+  reserveSlackHistory,
+  resumeSlackHistoryCopies,
+  stampRepliesUntil,
+} from "../historyBand.ts";
 import {
   channelMembers,
   conversationPeople,
@@ -11,6 +15,7 @@ import {
   slackDmSyncs,
   slackLinks,
 } from "../schema.ts";
+import { isSlackTsAfter } from "./slackMessages.ts";
 
 /**
  * Linking a Slack DM to a Zeke conversation, inside the link's
@@ -24,9 +29,22 @@ export interface ActivatedDmLink {
   readonly linkId: string;
   /** No boundary yet: the server reads the Slack DM's newest message. */
   readonly needsBoundary: boolean;
-  /** The history copy reserved, for the queue; `null` when none (an active link, or no room). */
+  /** The newly reserved history copy, for the queue; `null` when none (already active, or no room). */
   readonly copyId: string | null;
+  /** Unfinished copies from earlier activations resumed in their own bands, to queue alongside `copyId`. */
+  readonly resumedCopyIds: ReadonlyArray<string>;
 }
+
+/** The later of two Slack `ts` values, either of which may be absent. */
+const laterTs = (a: string | null, b: string | null): string | null => {
+  if (a === null) {
+    return b;
+  }
+  if (b === null) {
+    return a;
+  }
+  return isSlackTsAfter(b, a) ? b : a;
+};
 
 /**
  * Returns the subset of `userIds` who explicitly stopped syncing `slackChannelId`
@@ -218,6 +236,7 @@ export const activateDmLinkInTx = (
         id: slackLinks.id,
         status: slackLinks.status,
         boundaryTs: slackLinks.boundaryTs,
+        lastSeenTs: slackLinks.lastSeenTs,
       })
       .from(slackLinks)
       .where(
@@ -233,8 +252,9 @@ export const activateDmLinkInTx = (
     let linkId: string;
     let needsBoundary = false;
     let copyId: string | null = null;
+    let resumedCopyIds: ReadonlyArray<string> = [];
     let newlyActivated = false;
-    let previousBoundary: string | null = null;
+    let previousCutoff: string | null = null;
 
     if (existingLink !== undefined && existingLink.status === "active") {
       linkId = existingLink.id;
@@ -273,7 +293,10 @@ export const activateDmLinkInTx = (
       if (activated === undefined) {
         return yield* Effect.die(new Error("Activating a Slack DM link returned no row."));
       }
-      previousBoundary = existingLink?.boundaryTs ?? null;
+      previousCutoff =
+        existingLink === undefined
+          ? null
+          : laterTs(existingLink.boundaryTs, existingLink.lastSeenTs);
       linkId = activated.id;
       needsBoundary = true;
       newlyActivated = true;
@@ -299,20 +322,24 @@ export const activateDmLinkInTx = (
       .pipe(Effect.mapError(toDatabaseError));
 
     if (newlyActivated) {
+      const resumed = yield* resumeSlackHistoryCopies(tx, linkId);
+      const fromTs = resumed.fromTs !== undefined ? resumed.fromTs : previousCutoff;
       const emitLine = input.emitHistoryLine ?? !createdConversation;
       const reserved = yield* reserveSlackHistory(
         tx,
         { workspaceId: input.workspaceId, channelId, userId: input.actorUserId },
         {
           linkId,
-          fromTs: previousBoundary,
+          fromTs,
           line: emitLine
             ? { slackChannelName: input.kind === "mpim" ? "group DM" : "direct message" }
             : null,
         },
       );
       copyId = reserved?.copyId ?? null;
+      resumedCopyIds = resumed.resumedIds;
+      yield* stampRepliesUntil(tx, [...resumedCopyIds, ...(copyId === null ? [] : [copyId])]);
     }
 
-    return { linkId, needsBoundary, copyId };
+    return { linkId, needsBoundary, copyId, resumedCopyIds };
   });

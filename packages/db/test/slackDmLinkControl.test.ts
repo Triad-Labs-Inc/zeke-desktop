@@ -1,9 +1,12 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { assert, describe, it } from "@effect/vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
   findChannelAccess,
+  findSlackHistoryCopy,
   findWorkspaceMember,
   linkDiscoveredSlackDm,
   listConversationsOf,
@@ -11,14 +14,22 @@ import {
   matchSlackPerson,
   promoteMatchedSlackPeople,
   resumeChannelSlackDmSync,
+  saveSlackLinkBoundary,
   saveSlackPersonFromEvent,
   sendMessage,
   startConversation,
+  startSlackHistoryCopy,
   stopChannelSlackDmSync,
   stopSlackDmSync,
 } from "../src/index.ts";
 import { drizzleOf } from "../src/Database.ts";
-import { slackDmSyncLinks, slackLinks, slackPeople, users } from "../src/schema.ts";
+import {
+  slackDmSyncLinks,
+  slackHistoryCopies,
+  slackLinks,
+  slackPeople,
+  users,
+} from "../src/schema.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
 import {
   connectSlack,
@@ -385,6 +396,247 @@ describe("Slack DM per-conversation stop/resume & both-or-neither outbound (db)"
           assert.strictEqual(adaMergedView?.slackStopped, true);
           assert.strictEqual(linusMergedView?.slack?.canStop, true);
           assert.strictEqual(linusMergedView?.slackStopped, false);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "resumes an interrupted history copy (and preserves full range for an unstarted copy) when resuming a stopped DM",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* setupTeamWithDmSync({ linusOptedIn: false });
+          yield* matchSlackUser(team.ada, "UADA1", team.adaId);
+          const drizzle = drizzleOf(yield* Database);
+
+          // Case 1: initial copy already started (has boundary_ts) before Ada stops as last syncer.
+          const startedDm = yield* linkDiscoveredSlackDm({
+            workspaceId: team.workspace.id,
+            actorUserId: team.adaId,
+            actorSlackUserId: "UADA1",
+            slackTeamId: team.teamId,
+            slackChannelId: "D84STARTED",
+            kind: "im",
+            isExternal: false,
+            createdAt: new Date(),
+            participantSlackUserIds: ["UADA1", "ULIN1"],
+          });
+          assert.isDefined(startedDm);
+          assert.isNotNull(startedDm.copyId);
+
+          const [linkRow] = yield* drizzle
+            .select({ activation: slackLinks.activation })
+            .from(slackLinks)
+            .where(eq(slackLinks.id, startedDm.linkId));
+          assert.isDefined(linkRow);
+          const boundaryTs = `${Math.floor(Date.now() / 1000) - 60}.000100`;
+          assert.isTrue(
+            yield* saveSlackLinkBoundary({
+              workspaceId: team.workspace.id,
+              linkId: startedDm.linkId,
+              activation: linkRow.activation,
+              boundaryTs,
+            }),
+          );
+          const foundCopy = yield* findSlackHistoryCopy(startedDm.copyId);
+          if (foundCopy?.kind !== "unstarted") {
+            throw new Error(`expected unstarted copy, got ${foundCopy?.kind ?? "undefined"}`);
+          }
+          const started = yield* startSlackHistoryCopy(foundCopy.linked, startedDm.copyId);
+          assert.strictEqual(started.kind, "started");
+
+          // Stopping marks the unfinished copy `failed` ('unlinked').
+          const adaStartedAccess = yield* findChannelAccess(team.ada, startedDm.channelId);
+          const stop1 = yield* stopChannelSlackDmSync(adaStartedAccess);
+          assert.strictEqual(stop1.changed, true);
+          assert.strictEqual(stop1.unlinked, true);
+          const [failedInitial] = yield* drizzle
+            .select({ state: slackHistoryCopies.state, failure: slackHistoryCopies.failure })
+            .from(slackHistoryCopies)
+            .where(eq(slackHistoryCopies.id, startedDm.copyId));
+          assert.strictEqual(failedInitial?.state, "failed");
+          assert.strictEqual(failedInitial?.failure, "unlinked");
+
+          // Resuming restores the interrupted copy to `copying`, returns it in `resumedCopyIds`,
+          // and creates a separate catch-up copy starting from `boundaryTs`.
+          const resume1 = yield* resumeChannelSlackDmSync(adaStartedAccess);
+          if (!resume1.changed || resume1.copyId === null) {
+            throw new Error("expected resume1 to create a catch-up copy");
+          }
+          assert.deepStrictEqual(resume1.resumedCopyIds, [startedDm.copyId]);
+          assert.notStrictEqual(resume1.copyId, startedDm.copyId);
+
+          const [resumedInitial] = yield* drizzle
+            .select({ state: slackHistoryCopies.state, failure: slackHistoryCopies.failure })
+            .from(slackHistoryCopies)
+            .where(eq(slackHistoryCopies.id, startedDm.copyId));
+          assert.strictEqual(resumedInitial?.state, "copying");
+          assert.isNull(resumedInitial?.failure);
+
+          const [catchUpCopy] = yield* drizzle
+            .select({ fromTs: slackHistoryCopies.fromTs, state: slackHistoryCopies.state })
+            .from(slackHistoryCopies)
+            .where(eq(slackHistoryCopies.id, resume1.copyId));
+          assert.strictEqual(catchUpCopy?.fromTs, boundaryTs);
+          assert.strictEqual(catchUpCopy?.state, "queued");
+
+          // Case 2: initial copy never got a boundary (`boundary_ts` is null) before stopping.
+          yield* saveSlackPersonFromEvent({
+            teamId: team.teamId,
+            person: personRow({
+              slackUserId: "UGRACE99",
+              slackTeamId: team.teamId,
+              name: "Grace Slack",
+            }),
+          });
+          const unstartedDm = yield* linkDiscoveredSlackDm({
+            workspaceId: team.workspace.id,
+            actorUserId: team.adaId,
+            actorSlackUserId: "UADA1",
+            slackTeamId: team.teamId,
+            slackChannelId: "D84UNSTART",
+            kind: "im",
+            isExternal: false,
+            createdAt: new Date(),
+            participantSlackUserIds: ["UADA1", "UGRACE99"],
+          });
+          assert.isDefined(unstartedDm);
+          assert.isNotNull(unstartedDm.copyId);
+
+          const adaUnstartedAccess = yield* findChannelAccess(team.ada, unstartedDm.channelId);
+          assert.strictEqual((yield* stopChannelSlackDmSync(adaUnstartedAccess)).unlinked, true);
+
+          const resume2 = yield* resumeChannelSlackDmSync(adaUnstartedAccess);
+          if (!resume2.changed || resume2.copyId === null) {
+            throw new Error("expected resume2 to create a fresh copy");
+          }
+          assert.deepStrictEqual(resume2.resumedCopyIds, []);
+
+          const [deletedOld] = yield* drizzle
+            .select({ id: slackHistoryCopies.id })
+            .from(slackHistoryCopies)
+            .where(eq(slackHistoryCopies.id, unstartedDm.copyId));
+          assert.isUndefined(deletedOld);
+
+          const [freshCopy] = yield* drizzle
+            .select({ fromTs: slackHistoryCopies.fromTs })
+            .from(slackHistoryCopies)
+            .where(eq(slackHistoryCopies.id, resume2.copyId));
+          assert.isNull(freshCopy?.fromTs);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "backfill migration restores slack_dm_sync_links for pre-existing promoted active syncers while preserving explicit stops and excluding non-syncers",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* setupTeamWithDmSync({ linusOptedIn: true });
+          const graceId = yield* insertUser("Grace");
+          yield* addWorkspaceMemberForTests({
+            workspaceId: team.workspace.id,
+            userId: graceId,
+            role: "member",
+          });
+          const grace = yield* findWorkspaceMember({
+            workspaceId: team.workspace.id,
+            userId: graceId,
+          });
+          yield* saveSlackPersonFromEvent({
+            teamId: team.teamId,
+            person: personRow({ slackUserId: "UGRA85", slackTeamId: team.teamId, name: "Grace" }),
+          });
+          yield* matchSlackUser(team.ada, "UADA1", team.adaId);
+          yield* matchSlackUser(team.ada, "ULIN1", team.linusId);
+          yield* matchSlackUser(team.ada, "UGRA85", graceId);
+
+          // DM 1 (Ada + Linus, both active DM sync): simulate pre-upgrade promoted state where
+          // Linus is revealed in `conversation_people` + `channel_members` without `slack_dm_sync_links`.
+          const zekeAdaLinus = yield* startConversation(team.ada, [team.linusId]);
+          const linked1 = yield* linkDiscoveredSlackDm({
+            workspaceId: team.workspace.id,
+            actorUserId: team.adaId,
+            actorSlackUserId: "UADA1",
+            slackTeamId: team.teamId,
+            slackChannelId: "D85BACKFILL",
+            kind: "im",
+            isExternal: false,
+            createdAt: new Date(),
+            participantSlackUserIds: ["UADA1", "ULIN1"],
+          });
+          assert.isDefined(linked1);
+          assert.strictEqual(linked1.channelId, zekeAdaLinus.conversation.id);
+
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle
+            .delete(slackDmSyncLinks)
+            .where(
+              and(
+                eq(slackDmSyncLinks.workspaceId, team.workspace.id),
+                eq(slackDmSyncLinks.userId, team.linusId),
+                eq(slackDmSyncLinks.linkId, linked1.linkId),
+              ),
+            );
+
+          // Before backfill, Linus's missing sync-link row turns the DM inbound-only.
+          const beforeBackfill = (yield* listConversationsOf(team.ada)).find(
+            (c) => c.id === linked1.channelId,
+          );
+          assert.strictEqual(beforeBackfill?.slack?.outbound, false);
+
+          // DM 2 (Ada + Linus + Grace): Linus explicitly stopped it, Grace has no DM sync.
+          const zekeGroup = yield* startConversation(team.ada, [team.linusId, graceId]);
+          const linked2 = yield* linkDiscoveredSlackDm({
+            workspaceId: team.workspace.id,
+            actorUserId: team.adaId,
+            actorSlackUserId: "UADA1",
+            slackTeamId: team.teamId,
+            slackChannelId: "G85STOPPED",
+            kind: "mpim",
+            isExternal: false,
+            createdAt: new Date(),
+            participantSlackUserIds: ["UADA1", "ULIN1", "UGRA85"],
+          });
+          assert.isDefined(linked2);
+          assert.strictEqual(linked2.channelId, zekeGroup.conversation.id);
+          const linusGroupAccess = yield* findChannelAccess(team.linus, linked2.channelId);
+          assert.strictEqual((yield* stopChannelSlackDmSync(linusGroupAccess)).changed, true);
+
+          // Run the custom backfill migration SQL twice to confirm both effect and idempotency.
+          const migrationSql = readFileSync(
+            resolve(
+              import.meta.dirname,
+              "../migrations/20261213170044_backfill_slack_dm_sync_links/migration.sql",
+            ),
+            "utf8",
+          );
+          yield* drizzle.execute(sql.raw(migrationSql));
+          yield* drizzle.execute(sql.raw(migrationSql));
+
+          // DM 1: Linus was backfilled to active -> outbound is restored to true!
+          const adaDm1 = (yield* listConversationsOf(team.ada)).find(
+            (c) => c.id === linked1.channelId,
+          );
+          const linusDm1 = (yield* listConversationsOf(team.linus)).find(
+            (c) => c.id === linked1.channelId,
+          );
+          assert.strictEqual(adaDm1?.slack?.outbound, true);
+          assert.strictEqual(linusDm1?.slack?.canStop, true);
+
+          // DM 2: Linus's explicit stop is preserved, and non-syncer Grace did not get a row.
+          const linusDm2 = (yield* listConversationsOf(team.linus)).find(
+            (c) => c.id === linked2.channelId,
+          );
+          const graceDm2 = (yield* listConversationsOf(grace)).find(
+            (c) => c.id === linked2.channelId,
+          );
+          assert.strictEqual(linusDm2?.slackStopped, true);
+          assert.strictEqual(linusDm2?.slack?.canStop, false);
+          assert.strictEqual(graceDm2?.slack?.canStop, false);
+          assert.strictEqual(graceDm2?.slack?.outbound, false);
         }),
       ),
     timeout,
