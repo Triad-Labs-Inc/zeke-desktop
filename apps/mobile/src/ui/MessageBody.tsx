@@ -10,7 +10,7 @@ import {
 import { type MentionNames, mentionLook } from "../lib/messageModel.ts";
 import { openLink } from "../platform/openLink.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
-import { fontFamilies } from "../theme/tokens.ts";
+import { platformFontFamilies } from "../theme/fonts.ts";
 
 /**
  * A message's text, drawn from the tree `parseMessage` reads (the one
@@ -187,7 +187,7 @@ const styles = StyleSheet.create({
   italic: { fontStyle: "italic" },
   strike: { textDecorationLine: "line-through" },
   link: { textDecorationLine: "underline" },
-  code: { fontFamily: fontFamilies.mono, fontSize: 14 },
+  code: { fontFamily: platformFontFamilies.mono, fontSize: 14 },
   codeBlock: { borderWidth: StyleSheet.hairlineWidth },
   quote: { borderLeftWidth: 3 },
   listItem: { flexDirection: "row" },

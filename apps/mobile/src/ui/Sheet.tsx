@@ -1,5 +1,13 @@
-import type { ReactNode } from "react";
-import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { type ReactNode, useEffect, useRef } from "react";
+import {
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+} from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "./AppText.tsx";
@@ -48,6 +56,19 @@ export function Sheet({
 }) {
   const { colors, spacing } = useTheme();
   const custom = leading !== undefined || trailing !== undefined;
+  const wasVisible = useRef(visible);
+  const onDismissRef = useRef(onDismiss);
+  useEffect(() => {
+    onDismissRef.current = onDismiss;
+  }, [onDismiss]);
+  // React Native's `Modal.onDismiss` only fires on iOS; trigger it on Android
+  // when `visible` transitions from true to false so chained sheets still open.
+  useEffect(() => {
+    if (Platform.OS !== "ios" && wasVisible.current && !visible) {
+      onDismissRef.current?.();
+    }
+    wasVisible.current = visible;
+  }, [visible]);
   const content = {
     paddingHorizontal: spacing.lg,
     paddingBottom: spacing.xl,
@@ -57,10 +78,10 @@ export function Sheet({
     <Modal
       visible={visible}
       animationType="slide"
-      presentationStyle="pageSheet"
+      {...(Platform.OS === "ios" ? { presentationStyle: "pageSheet" as const } : {})}
       onRequestClose={onClose}
       {...(onShow === undefined ? {} : { onShow })}
-      {...(onDismiss === undefined ? {} : { onDismiss })}
+      {...(Platform.OS === "ios" && onDismiss !== undefined ? { onDismiss } : {})}
     >
       <SafeAreaView style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
         {custom ? (
@@ -99,7 +120,7 @@ export function Sheet({
           {scrollable ? (
             <ScrollView
               keyboardShouldPersistTaps="handled"
-              keyboardDismissMode="interactive"
+              keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
               automaticallyAdjustKeyboardInsets
               contentContainerStyle={content}
             >

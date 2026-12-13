@@ -1,5 +1,5 @@
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, StyleSheet, View } from "react-native";
+import { ActivityIndicator, FlatList, Platform, StyleSheet, View } from "react-native";
 import type { MentionNames, StreamRow } from "../lib/messageModel.ts";
 import type { Message } from "../lib/wire.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
@@ -126,7 +126,7 @@ export function ChatStream({
         }, 120);
       }}
       keyboardShouldPersistTaps="handled"
-      keyboardDismissMode="interactive"
+      keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
       onEndReached={onLoadOlder}
       onEndReachedThreshold={0.4}
       contentContainerStyle={{ paddingVertical: spacing.sm }}

@@ -682,10 +682,10 @@ export interface NotificationSettingsSave {
   readonly [field: string]: unknown;
 }
 
-/** This phone's APNs device, as `RegisterPushDeviceRequest` takes it. */
+/** This phone's push device, as `RegisterPushDeviceRequest` takes it. */
 export interface PushDevice {
-  readonly platform: "ios";
-  /** The raw APNs device token, in hexadecimal. */
+  readonly platform: "ios" | "android";
+  /** The raw APNs hex token or case-sensitive FCM registration token. */
   readonly token: string;
   readonly environment: "production" | "sandbox";
   readonly bundleId: string;

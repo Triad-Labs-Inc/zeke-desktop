@@ -1,10 +1,11 @@
 import { useRef } from "react";
-import { ActionSheetIOS, Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import ReanimatedSwipeable, {
   type SwipeableMethods,
 } from "react-native-gesture-handler/ReanimatedSwipeable";
 import { rowAccessibilityLabel, type SidebarRow } from "../lib/sidebarModel.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
+import { showActionMenu } from "./actionMenu.ts";
 import { AppText } from "./AppText.tsx";
 import { PresenceDot, QuietLabel, UnreadMarks } from "./Marks.tsx";
 import { RowAvatar } from "./RowAvatar.tsx";
@@ -34,26 +35,15 @@ export function SidebarRowView({
   const emphasized = row.unread || row.mentionCount > 0;
 
   const showActions = () => {
-    const actions = [
-      row.isFavorite ? "Remove from Favorites" : "Add to Favorites",
-      ...(onHide === undefined ? [] : ["Hide conversation"]),
-      "Cancel",
-    ];
-    ActionSheetIOS.showActionSheetWithOptions(
+    showActionMenu(row.title, [
       {
-        options: actions,
-        cancelButtonIndex: actions.length - 1,
-        ...(onHide === undefined ? {} : { destructiveButtonIndex: 1 }),
-        title: row.title,
+        label: row.isFavorite ? "Remove from Favorites" : "Add to Favorites",
+        onPress: onToggleFavorite,
       },
-      (index) => {
-        if (index === 0) {
-          onToggleFavorite();
-        } else if (index === 1 && onHide !== undefined) {
-          onHide();
-        }
-      },
-    );
+      ...(onHide === undefined
+        ? []
+        : [{ label: "Hide conversation", destructive: true, onPress: onHide }]),
+    ]);
   };
 
   const content = (

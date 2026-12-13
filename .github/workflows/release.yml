@@ -1,15 +1,15 @@
 # Publishes a release of the Mac app, and (when `apps/mobile/` changed) builds
-# and auto-submits the iOS app to TestFlight via EAS. Every installed copy of
-# Zeke downloads and runs whatever this workflow uploads, so read this before
-# changing it.
+# and auto-submits the iOS app to TestFlight and builds the Android APK via
+# EAS. Every installed copy of Zeke downloads and runs whatever this workflow
+# uploads, so read this before changing it.
 #
 # What starts it:
 # - pushing a tag `v<version>`, where <version> is `version` in
 #   apps/desktop/package.json: releases the Mac app, and also builds and
-#   auto-submits the iOS app to TestFlight when `apps/mobile/` changed since
-#   the previous `v*` tag;
-# - manual `workflow_dispatch` on `main`: builds and auto-submits the iOS app
-#   to TestFlight only (skips the Mac release).
+#   auto-submits the iOS app to TestFlight and builds the Android APK when
+#   `apps/mobile/` changed since the previous `v*` tag;
+# - manual `workflow_dispatch` on `main`: builds iOS (TestFlight) and Android
+#   (APK) only (skips the Mac release).
 # Nothing else; no branch push or pull request.
 #
 # What it does: the `check` job, with no secrets, refuses a tag that must
@@ -33,8 +33,9 @@
 # number is spent and the next try needs a new one.
 #
 # Who can publish: whoever can push a `v*` tag or dispatch on `main`. A tag
-# push runs this file AS IT IS AT THE TAGGED COMMIT, and its `release` and
-# `mobile` jobs get every secret of the `release` environment. So someone able
+# push runs this file AS IT IS AT THE TAGGED COMMIT, and its `release`,
+# `mobile`, and `mobile-android` jobs get every secret of the `release`
+# environment. So someone able
 # to push a `v*` tag on any commit, even one on no branch, could run an edited
 # copy of this workflow with the signing certificate, the bucket's write key,
 # and `EXPO_TOKEN`; the check that the commit is on main runs inside that same
@@ -74,7 +75,7 @@ jobs:
       - name: Refuse any ref but main on manual dispatch
         if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
         run: |
-          echo "::error::Manual mobile TestFlight dispatch runs only on main (got ${GITHUB_REF})."
+          echo "::error::Manual mobile release dispatch runs only on main (got ${GITHUB_REF})."
           exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -129,7 +130,7 @@ jobs:
           # the most recent prior plain `vX.Y.Z` tag merged into this commit.
           prev_tag="$(git tag --list --merged HEAD --sort=-v:refname 'v*' | awk -v cur="${GITHUB_REF_NAME}" '$0 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && $0 != cur { if (!found) { print; found = 1 } }')"
           if [ -z "${prev_tag}" ]; then
-            echo "No previous v* tag found; scheduling mobile TestFlight build."
+            echo "No previous v* tag found; scheduling mobile builds."
             echo "run_mobile=true" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
@@ -140,10 +141,10 @@ jobs:
           set -e
 
           if [ "${diff_status}" -eq 0 ]; then
-            echo "No changes in apps/mobile since ${prev_tag}; skipping mobile TestFlight build."
+            echo "No changes in apps/mobile since ${prev_tag}; skipping mobile builds."
             echo "run_mobile=false" >> "${GITHUB_OUTPUT}"
           elif [ "${diff_status}" -eq 1 ]; then
-            echo "Changes found in apps/mobile since ${prev_tag}; scheduling mobile TestFlight build."
+            echo "Changes found in apps/mobile since ${prev_tag}; scheduling mobile builds."
             echo "run_mobile=true" >> "${GITHUB_OUTPUT}"
           else
             echo "::error::git diff against ${prev_tag} failed with status ${diff_status}."
@@ -309,3 +310,83 @@ jobs:
             exit 1
           fi
           pnpm --filter @zeke/mobile exec eas build --platform ios --profile production --auto-submit --non-interactive
+
+  mobile-android:
+    needs: check
+    if: needs.check.outputs.run_mobile == 'true'
+    # Separate from `desktop-release` and `mobile-release` so Android builds
+    # run in parallel and never block iOS TestFlight or desktop withdrawals.
+    concurrency:
+      group: mobile-android-release
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    # EAS cloud Android APK build; if the runner times out, the remote EAS
+    # build continues on Expo's servers.
+    timeout-minutes: 90
+    environment: release
+    # Keep `EXPO_TOKEN` scoped to the single `eas build` step so `pnpm install`
+    # and tests never run with it in their environment. `eas-cli` is locked in
+    # `pnpm-lock.yaml` (`apps/mobile/package.json`) under `allowBuilds`.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Typecheck and test the mobile app
+        run: |
+          pnpm --filter @zeke/mobile typecheck
+          pnpm --filter @zeke/mobile test
+
+      # `production` in apps/mobile/eas.json builds a distributable APK until
+      # Google Play Console is set up, at which point it switches to
+      # `app-bundle` and `--auto-submit`.
+      - name: Build Android APK via EAS
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "${EXPO_TOKEN}" ]; then
+            echo "::error::EXPO_TOKEN is not set in the release environment."
+            exit 1
+          fi
+          build_json="${RUNNER_TEMP}/eas-android-build.json"
+          if ! pnpm --filter @zeke/mobile exec eas build --platform android --profile production --non-interactive --json > "${build_json}"; then
+            cat "${build_json}" >&2 || true
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+            let build;
+            try {
+              const parsed = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              build = Array.isArray(parsed) ? parsed[0] : parsed;
+            } catch {
+              process.exit(0);
+            }
+            const lines = ["### Android EAS Build"];
+            if (typeof build?.id === "string" && build.id !== "") {
+              lines.push(`- Build ID: \`${build.id}\``);
+            }
+            if (typeof build?.appVersion === "string" && build.appVersion !== "") {
+              const code = typeof build?.appBuildVersion === "string" && build.appBuildVersion !== ""
+                ? ` (versionCode \`${build.appBuildVersion}\`)`
+                : "";
+              lines.push(`- Version: \`${build.appVersion}\`${code}`);
+            }
+            if (typeof build?.artifacts?.buildUrl === "string" && build.artifacts.buildUrl !== "") {
+              lines.push(`- APK download: ${build.artifacts.buildUrl}`);
+              console.log(`Android APK URL: ${build.artifacts.buildUrl}`);
+            }
+            if (summaryPath) {
+              fs.appendFileSync(summaryPath, lines.join("\n") + "\n");
+            }
+          ' "${build_json}"

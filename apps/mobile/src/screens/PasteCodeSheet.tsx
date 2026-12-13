@@ -1,6 +1,6 @@
 import { maxPastedCodeLength } from "@zeke/shared/desktopSignIn";
 import { useState } from "react";
-import { Modal, View } from "react-native";
+import { Modal, Platform, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "../ui/AppText.tsx";
 import { Banner } from "../ui/Banner.tsx";
@@ -31,7 +31,7 @@ export function PasteCodeSheet({
     <Modal
       visible={visible}
       animationType="slide"
-      presentationStyle="pageSheet"
+      {...(Platform.OS === "ios" ? { presentationStyle: "pageSheet" as const } : {})}
       onRequestClose={onClose}
     >
       <ScreenContainer

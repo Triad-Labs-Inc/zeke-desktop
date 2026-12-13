@@ -7,9 +7,10 @@
   "scripts": {
     "start": "expo start",
     "ios": "expo run:ios",
+    "android": "expo run:android",
     "typecheck": "effect-tsgo tsc -p tsconfig.app.json && effect-tsgo tsc -p tsconfig.editor.json && effect-tsgo tsc -p tsconfig.node.json",
     "test": "vitest run",
-    "build": "expo export --platform ios --output-dir out/ios --no-minify --clear"
+    "build": "expo export --platform ios --output-dir out/ios --no-minify --clear && expo export --platform android --output-dir out/android --no-minify --clear"
   },
   "dependencies": {
     "@expo/log-box": "~58.0.0",

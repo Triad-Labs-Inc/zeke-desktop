@@ -335,10 +335,21 @@ export const scriptedFetch = (serverOrigin: string) => {
 /** A synthetic APNs device token: 64 hexadecimal characters. */
 export const testDeviceToken = "ab".repeat(32);
 
-/** iOS's notifications, which the test drives. */
+/** A synthetic case-sensitive FCM registration token. */
+export const testFcmDeviceToken = "dK9x-Example_Token.1234:APA91bF9zQ7mN2pL8vR4wX6yT0cH3jK5nM8qB";
+
+/** Phone notifications (iOS by default, or Android), which the test drives. */
 export const fakePushPlatform = (
-  options: { readonly permission?: PushPermission; readonly isDevRuntime?: boolean } = {},
+  options: {
+    readonly permission?: PushPermission;
+    readonly isDevRuntime?: boolean;
+    readonly devicePlatform?: "ios" | "android";
+    readonly token?: string;
+  } = {},
 ) => {
+  const devicePlatform = options.devicePlatform ?? "ios";
+  const token =
+    options.token ?? (devicePlatform === "android" ? testFcmDeviceToken : testDeviceToken);
   let permission: PushPermission = options.permission ?? "granted";
   let decide: ((data: unknown) => boolean) | null = null;
   const tapListeners = new Set<(tap: PushTap) => void>();
@@ -347,6 +358,7 @@ export const fakePushPlatform = (
   let firstTap: PushTap | null = null;
   const platform: PushPlatform = {
     available: true,
+    devicePlatform,
     isDevRuntime: options.isDevRuntime ?? false,
     permission: () => Promise.resolve(permission),
     requestPermission: () => {
@@ -355,7 +367,7 @@ export const fakePushPlatform = (
     },
     readToken: () => {
       tokenReads += 1;
-      return Promise.resolve(testDeviceToken);
+      return Promise.resolve(token);
     },
     setBadge: (count) => {
       badges.push(count);

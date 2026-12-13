@@ -123,7 +123,7 @@ export const pauseLabel = (pausedUntil: string | null, nowMs: number): string | 
   return `Paused until ${date} at ${clock}`;
 };
 
-/** What the push section asks of the person: allow, open iOS Settings, or try again. */
+/** What the push section asks of the person: allow, open device settings, or try again. */
 export type PushStatusAction = "request" | "open-settings" | "retry";
 
 export interface PushStatusView {
@@ -131,7 +131,7 @@ export interface PushStatusView {
   readonly action: { readonly kind: PushStatusAction; readonly label: string } | null;
 }
 
-/** The push section's words and its one action, from iOS's permission and the registration. */
+/** The push section's words and its one action, from notification permission and registration. */
 export const pushStatusOf = (input: {
   readonly available: boolean;
   readonly permission: PushPermission | null;
@@ -146,23 +146,23 @@ export const pushStatusOf = (input: {
       return { message: "Checking push notifications…", action: null };
     case "undetermined":
       return {
-        message: "Get mentions, direct messages and replies on this iPhone when Zeke is closed.",
+        message: "Get mentions, direct messages and replies on this phone when Zeke is closed.",
         action: { kind: "request", label: "Turn on" },
       };
     case "denied":
       return {
-        message: "Notifications for Zeke are off in iOS Settings.",
+        message: "Notifications for Zeke are off in device settings.",
         action: { kind: "open-settings", label: "Open Settings" },
       };
     default:
       if (input.registered) {
-        return { message: "This iPhone gets push notifications.", action: null };
+        return { message: "This phone gets push notifications.", action: null };
       }
       if (input.registering) {
         return { message: "Setting up push notifications…", action: null };
       }
       return {
-        message: "This iPhone isn't set up for push notifications yet.",
+        message: "This phone isn't set up for push notifications yet.",
         action: { kind: "retry", label: "Try again" },
       };
   }

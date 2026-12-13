@@ -1,4 +1,4 @@
-import { ActionSheetIOS, Alert } from "react-native";
+import { ActionSheetIOS, Alert, Platform, type TextInputProps } from "react-native";
 
 export interface MenuItem {
   readonly label: string;
@@ -6,43 +6,110 @@ export interface MenuItem {
   readonly onPress: () => void;
 }
 
-/** iOS's action sheet over `items`, with Cancel last; nothing shows for no items. */
-export const showActionMenu = (title: string, items: ReadonlyArray<MenuItem>) => {
-  if (items.length === 0) {
-    return;
-  }
-  const destructive = items.findIndex((item) => item.destructive === true);
-  ActionSheetIOS.showActionSheetWithOptions(
-    {
-      title,
-      options: [...items.map(({ label }) => label), "Cancel"],
-      cancelButtonIndex: items.length,
-      ...(destructive === -1 ? {} : { destructiveButtonIndex: destructive }),
-    },
-    (index) => {
-      items[index]?.onPress();
-    },
-  );
-};
-
-/** iOS's text prompt, filled with `value`; `onSubmit` gets what was typed when the person chose `submitLabel`. */
-export const askForText = (options: {
+export interface TextPromptOptions {
   readonly title: string;
   readonly message?: string;
   readonly value?: string;
   readonly submitLabel: string;
+  readonly keyboardType?: TextInputProps["keyboardType"];
+  readonly destructive?: { readonly label: string; readonly onPress: () => void };
+  readonly onCancel?: () => void;
   readonly onSubmit: (text: string) => void;
-}) => {
-  Alert.prompt(
-    options.title,
-    options.message,
-    [
-      { text: "Cancel", style: "cancel" },
-      { text: options.submitLabel, onPress: (text?: string) => options.onSubmit(text ?? "") },
-    ],
-    "plain-text",
-    options.value ?? "",
-  );
+}
+
+export interface ActionMenuHostController {
+  readonly showMenu: (title: string, items: ReadonlyArray<MenuItem>) => void;
+  readonly showPrompt: (options: TextPromptOptions) => void;
+}
+
+let activeHost: ActionMenuHostController | null = null;
+
+/** Registers the Android modal host mounted in the root layout. */
+export const registerActionMenuHost = (host: ActionMenuHostController): (() => void) => {
+  activeHost = host;
+  return () => {
+    if (activeHost === host) {
+      activeHost = null;
+    }
+  };
+};
+
+/**
+ * Action menu over `items`, with Cancel last; nothing shows for no items.
+ * Uses native `ActionSheetIOS` on iOS and the themed `<ActionMenuHost />`
+ * bottom sheet on Android.
+ */
+export const showActionMenu = (title: string, items: ReadonlyArray<MenuItem>) => {
+  if (items.length === 0) {
+    return;
+  }
+  if (Platform.OS === "ios") {
+    const destructive = items.findIndex((item) => item.destructive === true);
+    ActionSheetIOS.showActionSheetWithOptions(
+      {
+        title,
+        options: [...items.map(({ label }) => label), "Cancel"],
+        cancelButtonIndex: items.length,
+        ...(destructive === -1 ? {} : { destructiveButtonIndex: destructive }),
+      },
+      (index) => {
+        items[index]?.onPress();
+      },
+    );
+    return;
+  }
+  if (activeHost !== null) {
+    activeHost.showMenu(title, items);
+    return;
+  }
+  Alert.alert(title, undefined, [
+    ...items.map((item) => ({
+      text: item.label,
+      ...(item.destructive === true ? { style: "destructive" as const } : {}),
+      onPress: item.onPress,
+    })),
+    { text: "Cancel", style: "cancel" },
+  ]);
+};
+
+/**
+ * Text prompt pre-filled with `value`; `onSubmit` gets what was typed when the
+ * person chose `submitLabel`. Uses native `Alert.prompt` on iOS and the themed
+ * `<ActionMenuHost />` dialog on Android.
+ */
+export const askForText = (options: TextPromptOptions) => {
+  if (Platform.OS === "ios") {
+    Alert.prompt(
+      options.title,
+      options.message,
+      [
+        {
+          text: "Cancel",
+          style: "cancel",
+          ...(options.onCancel ? { onPress: options.onCancel } : {}),
+        },
+        ...(options.destructive === undefined
+          ? []
+          : [
+              {
+                text: options.destructive.label,
+                style: "destructive" as const,
+                onPress: options.destructive.onPress,
+              },
+            ]),
+        {
+          text: options.submitLabel,
+          isPreferred: true,
+          onPress: (text?: string) => options.onSubmit(text ?? ""),
+        },
+      ],
+      "plain-text",
+      options.value ?? "",
+      options.keyboardType,
+    );
+    return;
+  }
+  activeHost?.showPrompt(options);
 };
 
 /** Asks before something that can't be undone; `onConfirm` runs only on `confirmLabel`. */

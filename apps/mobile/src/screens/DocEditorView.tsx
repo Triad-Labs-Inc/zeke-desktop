@@ -1,7 +1,7 @@
 import { useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Alert, KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, View } from "react-native";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { SelectionMenuView } from "../../modules/selection-menu/index.ts";
 import { type CommentDraft, commentsButtonLabel } from "../lib/docCommentsModel.ts";
 import {
@@ -21,7 +21,7 @@ import { createDocEditorLink, type DocEditorLink } from "../state/docEditorLink.
 import type { LinkPrompt } from "../lib/docFormattingModel.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { iconStroke } from "../theme/tokens.ts";
-import { showActionMenu } from "../ui/actionMenu.ts";
+import { askForText, showActionMenu } from "../ui/actionMenu.ts";
 import { AppText } from "../ui/AppText.tsx";
 import { BackButton } from "../ui/BackButton.tsx";
 import { Banner } from "../ui/Banner.tsx";
@@ -62,10 +62,10 @@ import { NewCommentSheet } from "./NewCommentSheet.tsx";
  * photo library, the camera or Files and uploads it, with a quiet notice
  * while it goes; a tapped image opens its sheet (`DocImageSheet.tsx`),
  * whose Fullscreen opens the large view from a file of the image and
- * whose Share opens iOS's share sheet with it.
+ * whose Share opens the phone's share sheet with it.
  */
 
-/** iOS's sheet of where an image comes from: Photo Library, Take Photo, Choose File. */
+/** Action menu of where an image comes from: Photo Library, Take Photo, Choose File. */
 const chooseImageSource = (title: string, onSource: (source: DocImageSource) => void) =>
   showActionMenu(title, [
     { label: "Photo Library", onPress: () => onSource("library") },
@@ -83,26 +83,18 @@ interface ViewerState {
 /** How often the meta line's "Edited …" is measured again. */
 const minute = 60_000;
 
-/** iOS's own prompt for the link under the selection: Apply, Remove (for a link), Cancel. */
+/** Prompt for the link under the selection: Apply, Remove (for a link), Cancel. */
 const showLinkPrompt = (prompt: LinkPrompt, link: DocEditorLink) => {
-  Alert.prompt(
-    prompt.title,
-    prompt.problem ?? "Paste or type a web address.",
-    [
-      { text: "Cancel", style: "cancel", onPress: link.closeLinkPrompt },
-      ...(prompt.canRemove
-        ? [{ text: "Remove", style: "destructive" as const, onPress: link.removeLink }]
-        : []),
-      {
-        text: "Apply",
-        isPreferred: true,
-        onPress: (typed?: string) => link.applyLink(typed ?? ""),
-      },
-    ],
-    "plain-text",
-    prompt.value,
-    "url",
-  );
+  askForText({
+    title: prompt.title,
+    message: prompt.problem ?? "Paste or type a web address.",
+    value: prompt.value,
+    submitLabel: "Apply",
+    keyboardType: "url",
+    onCancel: link.closeLinkPrompt,
+    ...(prompt.canRemove ? { destructive: { label: "Remove", onPress: link.removeLink } } : {}),
+    onSubmit: link.applyLink,
+  });
 };
 
 /**
@@ -131,7 +123,8 @@ export function DocEditorView({
   const router = useRouter();
   const docsList = useDocsListActions();
   const { workspace } = useWorkspace();
-  const { colors, scheme, spacing } = useTheme();
+  const { colors, radii, scheme, spacing } = useTheme();
+  const insets = useSafeAreaInsets();
   const [now, setNow] = useState(Date.now);
   // The WebView, read when a message is sent, and the link made once over it.
   const [{ setView, link }] = useState(() => {
@@ -165,6 +158,7 @@ export function DocEditorView({
     keyboardBar,
     toolbar,
     commentEnabled,
+    canCommentSelection,
     pendingComment,
     pendingBlockComment,
     imageSheet,
@@ -523,7 +517,7 @@ export function DocEditorView({
           onComment={link.requestComment}
         >
           <DocPageWebView
-            // A new key after iOS ended the page's process: a new WebView loads
+            // A new key after the OS ended the page's process: a new WebView loads
             // the inline page again (a `reload` would fetch its address instead).
             key={pageKey}
             viewRef={setView}
@@ -544,6 +538,54 @@ export function DocEditorView({
             }
             onComment={link.requestComment}
           />
+        ) : Platform.OS === "android" &&
+          commentEnabled &&
+          !(editing && !bodyFocused) &&
+          canCommentSelection ? (
+          // On Android the native iOS SelectionMenu module is absent, so offer a
+          // Comment bar whenever selectable body text can take a comment without
+          // the editor keyboard bar open (for commenters and blurred editors).
+          <View
+            accessibilityRole="toolbar"
+            accessibilityLabel="Selection actions"
+            style={[
+              styles.androidCommentBar,
+              {
+                backgroundColor: colors.surfacePaper,
+                borderTopColor: colors.border,
+                paddingBottom: insets.bottom,
+              },
+            ]}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Comment on selection"
+              hitSlop={4}
+              onPress={link.requestComment}
+              style={({ pressed }) => [
+                styles.androidCommentButton,
+                {
+                  borderRadius: radii.md,
+                  backgroundColor: colors.primary,
+                  opacity: pressed ? 0.85 : 1,
+                },
+              ]}
+            >
+              <MessageSquare
+                size={16}
+                color={colors.primaryForeground}
+                strokeWidth={iconStroke.strong}
+              />
+              <AppText
+                variant="footnote"
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.3}
+                style={[styles.androidCommentText, { color: colors.primaryForeground }]}
+              >
+                Comment
+              </AppText>
+            </Pressable>
+          </View>
         ) : null}
       </KeyboardAvoidingView>
       <NewCommentSheet
@@ -640,4 +682,21 @@ const styles = StyleSheet.create({
   // Paper M2: a 44-point square for `···`.
   more: { width: 44, alignItems: "center", paddingHorizontal: 0 },
   headerActionText: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
+  androidCommentBar: {
+    minHeight: 48,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    borderTopWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+  },
+  androidCommentButton: {
+    minHeight: 40,
+    paddingHorizontal: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  androidCommentText: { fontSize: 14, lineHeight: 18, fontWeight: "600" },
 });

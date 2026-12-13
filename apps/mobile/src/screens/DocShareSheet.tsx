@@ -28,7 +28,8 @@ import {
   type DocShareSnapshot,
 } from "../state/docShareController.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
-import { fontFamilies, iconStroke } from "../theme/tokens.ts";
+import { platformFontFamilies } from "../theme/fonts.ts";
+import { iconStroke } from "../theme/tokens.ts";
 import { AppText } from "../ui/AppText.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Banner } from "../ui/Banner.tsx";
@@ -703,7 +704,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     borderWidth: StyleSheet.hairlineWidth * 2,
   },
-  mono: { fontFamily: fontFamilies.mono },
+  mono: { fontFamily: platformFontFamilies.mono },
   copyButton: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 44 },
   searchRow: { flexDirection: "row", alignItems: "center" },
   search: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", minHeight: 44 },

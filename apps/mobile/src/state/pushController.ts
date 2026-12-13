@@ -2,7 +2,8 @@ import type { ApiClient, PushDevice } from "../lib/apiClient.ts";
 import { failureSentence } from "../lib/failureCopy.ts";
 import type { AppActivity, SetTimer } from "../lib/liveRoom.ts";
 import {
-  isApnsDeviceToken,
+  isPushDeviceToken,
+  type PushDevicePlatform,
   type PushFocus,
   type PushPermission,
   pushEnvironmentOf,
@@ -40,15 +41,17 @@ export interface PushTap {
   readonly data: unknown;
 }
 
-/** iOS's notifications, through `expo-notifications` on the phone (`platform/expoNotifications.ts`). */
+/** Phone notifications, through `expo-notifications` (`platform/expoNotifications.ts`). */
 export interface PushPlatform {
   /** Whether this device can get pushes at all; `noPushPlatform` cannot. */
   readonly available: boolean;
-  /** A development run (sandbox APNs tokens), not a TestFlight or App Store build. */
+  /** Which native push platform this device uses (`ios` for APNs, `android` for FCM). */
+  readonly devicePlatform: PushDevicePlatform;
+  /** A development run (sandbox APNs tokens), not a release build. */
   readonly isDevRuntime: boolean;
   readonly permission: () => Promise<PushPermission>;
   readonly requestPermission: () => Promise<PushPermission>;
-  /** The raw APNs device token, in hexadecimal; rejects when iOS gives none. */
+  /** The raw APNs hex token or case-sensitive FCM registration token; rejects when unavailable. */
   readonly readToken: () => Promise<string>;
   readonly setBadge: (count: number) => Promise<void>;
   /** Decides, for a push that arrives while the app is open, whether its banner shows. */
@@ -62,6 +65,7 @@ export interface PushPlatform {
 /** A device without pushes: the simulator of a test, or a phone where they could not load. */
 export const noPushPlatform: PushPlatform = {
   available: false,
+  devicePlatform: "ios",
   isDevRuntime: false,
   permission: () => Promise.resolve("denied"),
   requestPermission: () => Promise.resolve("denied"),
@@ -94,7 +98,7 @@ export interface PushServices {
 
 export interface PushSnapshot {
   readonly available: boolean;
-  /** iOS's answer, or `null` before it was asked. */
+  /** The OS's answer, or `null` before it was asked. */
   readonly permission: PushPermission | null;
   /** This phone's token is registered for the active account. */
   readonly registered: boolean;
@@ -103,7 +107,7 @@ export interface PushSnapshot {
   readonly problem: string | null;
 }
 
-const pushSetUpProblem = "Zeke couldn't set up push notifications on this iPhone.";
+const pushSetUpProblem = "Zeke couldn't set up push notifications on this phone.";
 
 export const createPushController = (services: PushServices) => {
   const { api, platform } = services;
@@ -152,7 +156,7 @@ export const createPushController = (services: PushServices) => {
   const readToken = async (): Promise<string | null> => {
     try {
       const token = await platform.readToken();
-      if (!isApnsDeviceToken(token)) {
+      if (!isPushDeviceToken(platform.devicePlatform, token)) {
         return null;
       }
       deviceToken = token;
@@ -200,7 +204,7 @@ export const createPushController = (services: PushServices) => {
       return;
     }
     const device: PushDevice = {
-      platform: "ios",
+      platform: platform.devicePlatform,
       token,
       environment,
       bundleId: services.bundleId,
@@ -278,7 +282,7 @@ export const createPushController = (services: PushServices) => {
         .catch(() => undefined);
       stopActivity = services.appActivity.subscribe((state) => {
         if (state === "active") {
-          // The person may have changed it in iOS Settings meanwhile.
+          // The person may have changed notification permission in Settings meanwhile.
           void register();
         }
       });
@@ -294,7 +298,7 @@ export const createPushController = (services: PushServices) => {
     /**
      * Binds pushes to the signed-in account's session, or to none. Any
      * other binding aborts a `POST` in flight at once and registers this
-     * phone for the new one, when iOS allows notifications.
+     * phone for the new one, when notifications are allowed.
      */
     bindAccount: (next: AccountBinding | null) => {
       if (sameAccountBinding(account, next)) {
@@ -310,7 +314,7 @@ export const createPushController = (services: PushServices) => {
       }
     },
 
-    /** Asks iOS for permission (the prompt's "Turn on"), then registers. */
+    /** Asks the OS for notification permission (the prompt's "Turn on"), then registers. */
     requestPermission: async () => {
       if (!platform.available) {
         return;
@@ -328,10 +332,10 @@ export const createPushController = (services: PushServices) => {
       await register();
     },
 
-    /** Reads iOS's permission again, registering when it allows notifications: a screen opened. */
+    /** Reads permission again, registering when notifications are allowed: a screen opened. */
     refreshPermission: () => register(),
 
-    /** Registers again: "Try again" when iOS allows notifications but the server never heard. */
+    /** Registers again: "Try again" when notifications are allowed but the server never heard. */
     retry: () => {
       registeredFor = null;
       update({ problem: null });
@@ -383,12 +387,12 @@ export const createPushController = (services: PushServices) => {
           }, unregisterTimeoutMs);
         });
         const work = (async () => {
-          // A token is read even when alerts were turned off in iOS Settings.
+          // A token is read even when alerts were turned off in device settings.
           const token = deviceToken ?? (await readToken());
           if (token === null || timedOut) {
             return;
           }
-          const device = { platform: "ios", token, environment } as const;
+          const device = { platform: platform.devicePlatform, token, environment } as const;
           const sendDelete = async () => {
             if (cleanedSessions.has(sessionToken)) {
               return;

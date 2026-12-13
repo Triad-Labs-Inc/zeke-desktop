@@ -25,7 +25,7 @@ import { useMounted } from "../../src/ui/useMounted.ts";
 /**
  * You: the account, its workspaces and other accounts, appearance, the
  * workspace's settings, members, invites and Zeke Sync, notifications,
- * this iPhone's app details and cache, and signing out. Zeke Sync is for
+ * this phone's app details and cache, and signing out. Zeke Sync is for
  * every role: a guest connects their own Slack account to write in synced
  * channels.
  */
@@ -172,7 +172,7 @@ export default function You() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Notifications"
-          accessibilityHint="Pause notifications, choose what notifies you, and push on this iPhone"
+          accessibilityHint="Pause notifications, choose what notifies you, and push on this phone"
           onPress={() => router.push("/notification-settings")}
           style={rowStyle}
         >
@@ -232,7 +232,7 @@ export default function You() {
 }
 
 /**
- * This iPhone: the app's version, build and server (never a token), and
+ * This phone: the app's version, build and server (never a token), and
  * Clear local cache, which keeps the session, drafts and messages waiting
  * to send.
  */
@@ -266,7 +266,7 @@ function ThisPhoneSection() {
   const confirmClear = () => {
     Alert.alert(
       "Clear local cache?",
-      "Zeke removes the messages, channels and files it keeps on this iPhone and loads them again from the server. You stay signed in, and drafts and messages waiting to send stay.",
+      "Zeke removes the messages, channels and files it keeps on this phone and loads them again from the server. You stay signed in, and drafts and messages waiting to send stay.",
       [
         { text: "Cancel", style: "cancel" },
         { text: "Clear", style: "destructive", onPress: clear },
@@ -277,7 +277,7 @@ function ThisPhoneSection() {
   return (
     <View style={{ gap: spacing.sm }}>
       <AppText variant="footnote" color="secondary" accessibilityRole="header">
-        This iPhone
+        This phone
       </AppText>
       <Card>
         {rows.map((row) => (
@@ -307,7 +307,7 @@ function ThisPhoneSection() {
         label="Clear local cache"
         busy={clearing}
         disabled={clearing}
-        accessibilityHint="Removes what Zeke keeps on this iPhone and loads it again"
+        accessibilityHint="Removes what Zeke keeps on this phone and loads it again"
         onPress={confirmClear}
       />
     </View>

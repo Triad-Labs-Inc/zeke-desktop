@@ -42,7 +42,7 @@ export function DocPageWebView({
   readonly viewRef: (view: DocPageView | null) => void;
   /** A message from the page, as text. */
   readonly onMessage: (text: string) => void;
-  /** iOS ended the page's process: the caller loads a new page with a new `key`. */
+  /** The OS ended the page's process: the caller loads a new page with a new `key`. */
   readonly onEnded: () => void;
   readonly backgroundColor: string;
 }) {
@@ -54,6 +54,7 @@ export function DocPageWebView({
       onShouldStartLoadWithRequest={isPageLoad}
       onMessage={(event: WebViewMessageEvent) => onMessage(event.nativeEvent.data)}
       onContentProcessDidTerminate={onEnded}
+      onRenderProcessGone={onEnded}
       style={[styles.fill, { backgroundColor }]}
       containerStyle={{ backgroundColor }}
       // The page keeps nothing on the phone: no cookies, storage or cache.

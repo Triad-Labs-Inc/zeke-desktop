@@ -129,14 +129,20 @@ describe("notification settings model", () => {
 
   it("offers the one push action that helps", () => {
     const base = { available: true, registered: false, registering: false } as const;
-    expect(pushStatusOf({ ...base, available: false, permission: null }).action).toBeNull();
+    expect(pushStatusOf({ ...base, available: false, permission: null })).toEqual({
+      message: "Push notifications aren't available on this device.",
+      action: null,
+    });
     expect(pushStatusOf({ ...base, permission: "undetermined" }).action).toEqual({
       kind: "request",
       label: "Turn on",
     });
-    expect(pushStatusOf({ ...base, permission: "denied" }).action).toEqual({
-      kind: "open-settings",
-      label: "Open Settings",
+    expect(pushStatusOf({ ...base, permission: "denied" })).toEqual({
+      message: "Notifications for Zeke are off in device settings.",
+      action: {
+        kind: "open-settings",
+        label: "Open Settings",
+      },
     });
     expect(pushStatusOf({ ...base, permission: "granted" }).action).toEqual({
       kind: "retry",
@@ -144,7 +150,7 @@ describe("notification settings model", () => {
     });
     expect(pushStatusOf({ ...base, permission: "granted", registering: true }).action).toBeNull();
     expect(pushStatusOf({ ...base, permission: "granted", registered: true })).toEqual({
-      message: "This iPhone gets push notifications.",
+      message: "This phone gets push notifications.",
       action: null,
     });
   });

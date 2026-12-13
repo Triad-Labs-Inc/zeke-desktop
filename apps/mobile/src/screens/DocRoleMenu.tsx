@@ -219,6 +219,7 @@ const styles = StyleSheet.create({
     shadowColor: "#000000",
     shadowRadius: 16,
     shadowOffset: { width: 0, height: 6 },
+    elevation: 8,
   },
   row: { flexDirection: "row", alignItems: "center", minHeight: rowHeight, paddingRight: 16 },
   tick: { width: 40, alignItems: "center" },

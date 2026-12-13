@@ -422,7 +422,14 @@ import { fileTypeBlockedSentence } from "../src/lib/failureCopy.ts";
 import { maxKeptUploads } from "../src/state/uploadController.ts";
 import { workspaceNameProblem } from "../src/lib/workspaceName.ts";
 import { messageBody, uuidOf } from "./chatSamples.ts";
-import { acmeWorkspace, designWorkspace, fakeFetch, json, noWait } from "./fakes.ts";
+import {
+  acmeWorkspace,
+  designWorkspace,
+  fakeFetch,
+  json,
+  noWait,
+  testFcmDeviceToken,
+} from "./fakes.ts";
 import { generalChannel, groupConversation, slackDm } from "./shellSamples.ts";
 import { searchPlanOf } from "../src/lib/searchModel.ts";
 import { parseSearchQuery } from "@zeke/shared/searchQuery";
@@ -1598,7 +1605,12 @@ describe("inbox, notification settings and push device wire contracts", () => {
     if (server === undefined) {
       throw new Error("Settings expected.");
     }
-    const device = { platform: "ios", token: "ab".repeat(32), environment: "sandbox" } as const;
+    const iosDevice = { platform: "ios", token: "ab".repeat(32), environment: "sandbox" } as const;
+    const androidDevice = {
+      platform: "android",
+      token: testFcmDeviceToken,
+      environment: "production",
+    } as const;
     await api.markInboxItemRead("t", workspaceId, { kind: "mention", channelId, messageId });
     await api.markInboxItemRead("t", workspaceId, {
       kind: "thread",
@@ -1611,9 +1623,11 @@ describe("inbox, notification settings and push device wire contracts", () => {
     await api.setChannelNotify("t", workspaceId, channelId, "nothing");
     await api.saveNotificationSettings("t", saveRequestOf(server, { pausedUntil: null }));
     for (const bundleId of mobileBundleIds) {
-      await api.registerPushDevice("t", { ...device, bundleId });
+      await api.registerPushDevice("t", { ...iosDevice, bundleId });
+      await api.registerPushDevice("t", { ...androidDevice, bundleId });
     }
-    await api.unregisterPushDevice("t", device);
+    await api.unregisterPushDevice("t", iosDevice);
+    await api.unregisterPushDevice("t", androidDevice);
     const schemas = [
       MarkInboxItemReadRequest,
       MarkInboxItemReadRequest,
@@ -1623,6 +1637,9 @@ describe("inbox, notification settings and push device wire contracts", () => {
       SaveNotificationSettingsRequest,
       RegisterPushDeviceRequest,
       RegisterPushDeviceRequest,
+      RegisterPushDeviceRequest,
+      RegisterPushDeviceRequest,
+      UnregisterPushDeviceRequest,
       UnregisterPushDeviceRequest,
     ] as const;
     expect(bodies).toHaveLength(schemas.length);
@@ -1897,13 +1914,22 @@ describe("inbox, notification settings and push device wire contracts", () => {
   });
 
   it("refuses a push device of a foreign bundle, as the server does", () => {
-    const device = { platform: "ios", token: "ab".repeat(32), environment: "production" };
-    for (const bundleId of mobileBundleIds) {
-      expect(sharedDecodes(RegisterPushDeviceRequest, { ...device, bundleId })).toBe(true);
+    const devices = [
+      { platform: "ios", token: "ab".repeat(32), environment: "production" },
+      {
+        platform: "android",
+        token: testFcmDeviceToken,
+        environment: "production",
+      },
+    ];
+    for (const device of devices) {
+      for (const bundleId of mobileBundleIds) {
+        expect(sharedDecodes(RegisterPushDeviceRequest, { ...device, bundleId })).toBe(true);
+      }
+      expect(
+        sharedDecodes(RegisterPushDeviceRequest, { ...device, bundleId: "com.example.app" }),
+      ).toBe(false);
     }
-    expect(
-      sharedDecodes(RegisterPushDeviceRequest, { ...device, bundleId: "com.example.app" }),
-    ).toBe(false);
   });
 
   it("reads a channel's new setting from the room's notice", () => {

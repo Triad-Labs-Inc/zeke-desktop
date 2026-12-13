@@ -1,6 +1,7 @@
 import { type ReactElement, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   ScrollView,
   type ScrollViewInstance,
@@ -104,7 +105,7 @@ export function DocCommentsSheet({
           ref={list}
           style={[styles.fill, { marginHorizontal: -spacing.lg }]}
           keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="interactive"
+          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
           automaticallyAdjustKeyboardInsets
           contentContainerStyle={{ paddingBottom: spacing.xl }}
         >

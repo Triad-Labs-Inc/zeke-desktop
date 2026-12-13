@@ -17,7 +17,7 @@ export const getRandomValues = <T extends IntegerArray>(array: T): T =>
   Crypto.getRandomValues(array);
 
 const unavailable = (): never => {
-  throw new Error("crypto.subtle is not available in the iPhone app.");
+  throw new Error("crypto.subtle is not available in the mobile app.");
 };
 
 export const subtle = Object.freeze({
