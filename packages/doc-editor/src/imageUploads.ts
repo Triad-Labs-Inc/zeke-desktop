@@ -153,7 +153,7 @@ export const imageUploadsKey = new PluginKey<UploadsState>("zekeDocImageUploads"
 export interface ImageUploadController {
   readonly getEntries: () => ReadonlyArray<UploadEntry>;
   readonly subscribe: (listener: () => void) => () => void;
-  /** Placeholders for `sources` at the block position nearest `pos`, uploaded in order. */
+  /** Placeholders for `sources` at the block position nearest `pos`, inserted in order. */
   readonly insert: (pos: number, sources: ReadonlyArray<Source>) => void;
   /** Uploads `source` as the new image of the image block `blockId`. */
   readonly replace: (blockId: string, source: Source) => void;
@@ -369,6 +369,8 @@ export const createImageUploadController = (
     return id;
   };
 
+  const canUpload = () => view !== null && view.editable && getAdapter()?.uploadImage !== undefined;
+
   return {
     getEntries: () => entries,
     subscribe: (listener) => {
@@ -378,7 +380,7 @@ export const createImageUploadController = (
       };
     },
     insert: (pos, sources) => {
-      if (view === null || sources.length === 0) return;
+      if (!canUpload() || view === null || sources.length === 0) return;
       const at = imageInsertPosOf(view.state, pos);
       const ids = sources.map((source) => add({ kind: "insert" }, source));
       publish();
@@ -386,6 +388,7 @@ export const createImageUploadController = (
       for (const id of ids) void run(id);
     },
     replace: (blockId, source) => {
+      if (!canUpload()) return;
       // One replacement per block: a new one takes the place of the last.
       for (const record of records.values()) {
         const { target } = record.entry;
@@ -396,6 +399,7 @@ export const createImageUploadController = (
       void run(id);
     },
     retry: (id) => {
+      if (!canUpload()) return;
       void run(id);
     },
     remove: (id) => {
@@ -410,7 +414,7 @@ export const createImageUploadController = (
       for (const id of records.keys()) drop(id);
       if (inserts.length > 0) dispatchMeta({ remove: inserts });
     },
-    canUpload: () => view !== null && view.editable && getAdapter()?.uploadImage !== undefined,
+    canUpload,
     attach: (next) => {
       view = next;
     },
