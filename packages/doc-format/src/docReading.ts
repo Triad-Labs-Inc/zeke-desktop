@@ -80,7 +80,10 @@ export type ExtractedDocBlock = {
   readonly kind: DocBlockKind;
   /** 0 for the first block, counting up without gaps. */
   readonly position: number;
-  /** The block's plain text; a hard break is a newline. */
+  /**
+   * The block's plain text; a hard break is a newline. An image's is its
+   * caption and its alternative text, a link preview's its address.
+   */
   readonly text: string;
 };
 
@@ -126,8 +129,33 @@ const ownKind = (node: ProseMirrorNode): DocBlockKind => {
       return "codeBlock";
     case "horizontalRule":
       return "horizontalRule";
+    case "docImage":
+      return "image";
+    case "docLinkPreview":
+      return "linkPreview";
     default:
       return "paragraph";
+  }
+};
+
+const trimmedText = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+
+/**
+ * A block's plain text for its row: a text block's text (a hard break is
+ * a newline); an image's caption and alternative text, each once, so a
+ * search finds an image by either; a link preview's address.
+ */
+const blockText = (node: ProseMirrorNode): string => {
+  switch (node.type.name) {
+    case "docImage": {
+      const caption = trimmedText(node.attrs["caption"]);
+      const alt = trimmedText(node.attrs["alt"]);
+      return [...new Set([caption, alt])].filter((part) => part !== "").join("\n");
+    }
+    case "docLinkPreview":
+      return trimmedText(node.attrs["url"]);
+    default:
+      return node.textBetween(0, node.content.size, undefined, "\n");
   }
 };
 
@@ -155,7 +183,7 @@ export const extractDocBlocks = (doc: ProseMirrorNode): ExtractedDocBlock[] => {
         blockId,
         kind,
         position: blocks.length,
-        text: node.textBetween(0, node.content.size, undefined, "\n"),
+        text: blockText(node),
       });
       return;
     }

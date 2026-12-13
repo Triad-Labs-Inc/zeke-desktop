@@ -1,13 +1,26 @@
+import type { DocLinkPreviewPage } from "@zeke/db";
 import {
   docFormatVersion,
+  type PublicDocLinkPreview,
+  type PublicDocMedia,
   renderPublicDocHtmlFromBlocks,
   renderPublicDocHtmlFromUpdate,
 } from "@zeke/doc-format";
-import { isValidDocPublicLinkToken, publicDocStylePath } from "@zeke/shared/docRules";
-import { Effect } from "effect";
+import { publicDocImagePath, publicDocLinkPreviewPicturePath } from "@zeke/shared/docUrls";
+import {
+  docMediaFormatVersion,
+  isValidDocPublicLinkToken,
+  publicDocStylePath,
+} from "@zeke/shared/docRules";
+import { linkPreviewPictures } from "@zeke/shared/linkPreviewPictures";
+import { type LinkPreviewPicture, linkPreviewUrlOf } from "@zeke/shared/linkPreviewRules";
+import { fileContentTypes } from "@zeke/shared/messageFileRules";
+import { Effect, Option } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { DocMedia, pictureAddressOf } from "./DocMedia.ts";
 import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
+import { LinkPreviews } from "./LinkPreviews.ts";
 import { escapeHtml } from "./pages.ts";
 import { publicDocStyles } from "./publicDocStyles.ts";
 
@@ -24,6 +37,14 @@ import { publicDocStyles } from "./publicDocStyles.ts";
  * any id. A token of no link (never one, turned off, the doc deleted or
  * made Private) answers the same plain 404, so nobody learns which.
  *
+ * Its images are served under the page's own address
+ * (`GET /p/<token>/images/<imageId>`, an image of that doc only), and its
+ * link previews' cards are drawn from the doc's list of previews, their
+ * pictures served from `GET /p/<token>/link-previews/<pageId>/<image|icon>`
+ * out of the pictures' cache alone: an anonymous visitor never makes the
+ * server fetch another site. The page's policy allows images from this
+ * origin only, and still no inline style and no script.
+ *
  * The text is the doc room's editing copy, read without changing it, so
  * the page is always the latest. Only a doc whose room confirms it holds no
  * copy yet shows its readable copy from Postgres instead: that copy lags
@@ -36,8 +57,8 @@ const publicPrefix = "/p/";
 
 /**
  * Whether `pathname` is under `/p/`. Every such path is answered here: the
- * stylesheet, a doc's page, or (for any other path, deeper ones included,
- * which are never a valid token) the one 404.
+ * stylesheet, a doc's page, its images and its previews' pictures, or (for
+ * any other path) the one 404.
  */
 export const isPublicDocPath = (pathname: string) => pathname.startsWith(publicPrefix);
 
@@ -50,14 +71,24 @@ const robotsHeaders = {
 
 /**
  * Sent with the page and its stylesheet. The policy allows this origin's
- * stylesheet and fonts only: no script at all, no image, no other site,
- * no framing.
+ * stylesheet, fonts and images only: no script at all, no inline style,
+ * no other site, no framing.
  */
 const securityHeaders = {
   ...robotsHeaders,
   "content-security-policy":
-    "default-src 'none'; style-src 'self'; font-src 'self'; base-uri 'none'; " +
+    "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; " +
     "form-action 'none'; frame-ancestors 'none'",
+};
+
+/**
+ * Sent with an image or a picture: the {@link robotsHeaders}, a policy that
+ * allows nothing should it be opened as a page, and this origin's pages only.
+ */
+const pictureHeaders = {
+  ...robotsHeaders,
+  "content-security-policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
+  "cross-origin-resource-policy": "same-origin",
 };
 
 /** The one answer for every address that shows no doc. */
@@ -143,10 +174,69 @@ const page = (title: string, updated: string, bodyHtml: string) =>
     headers: securityHeaders,
   });
 
+/** A listed page as its card draws it, with the public page's own addresses of its pictures. */
+const toPublicPreview = (
+  token: string,
+  url: string,
+  listed: DocLinkPreviewPage,
+): PublicDocLinkPreview | undefined => {
+  if (listed.state !== "ready") {
+    return undefined;
+  }
+  const pictureUrl = (picture: LinkPreviewPicture) =>
+    pictureAddressOf(listed, picture) === null
+      ? undefined
+      : publicDocLinkPreviewPicturePath(token, listed.id, picture);
+  const imageUrl = pictureUrl("image");
+  const iconUrl = pictureUrl("icon");
+  return {
+    url,
+    ...(listed.siteName === null ? {} : { siteName: listed.siteName }),
+    ...(listed.title === null ? {} : { title: listed.title }),
+    ...(listed.description === null ? {} : { description: listed.description }),
+    ...(imageUrl === undefined ? {} : { imageUrl }),
+    ...(iconUrl === undefined ? {} : { iconUrl }),
+    ...(listed.imageWidth === null || listed.imageHeight === null
+      ? {}
+      : { imageWidth: listed.imageWidth, imageHeight: listed.imageHeight }),
+  };
+};
+
+/**
+ * What the page's media blocks draw: each image at the page's own address
+ * (the image route checks it is the doc's), each preview from the doc's
+ * list. A doc below `docMediaFormatVersion` holds no media, so its list is
+ * not read; a list that cannot be read draws plain links.
+ */
+const mediaOf = (token: string, formatVersion: number) =>
+  Effect.gen(function* () {
+    const pages =
+      formatVersion < docMediaFormatVersion
+        ? []
+        : yield* (yield* DocMedia)
+            .publicLinkPreviewPages(token)
+            .pipe(
+              Effect.catch(() =>
+                Effect.logWarning("A public doc page could not read its link previews.").pipe(
+                  Effect.as([]),
+                ),
+              ),
+            );
+    const byUrl = new Map(pages.map((listed) => [listed.url, listed]));
+    const media: PublicDocMedia = {
+      imageUrl: (imageId) => publicDocImagePath(token, imageId),
+      linkPreviewOf: (url) => {
+        const listed = byUrl.get(url) ?? byUrl.get(linkPreviewUrlOf(url) ?? "");
+        return listed === undefined ? undefined : toPublicPreview(token, url, listed);
+      },
+    };
+    return media;
+  });
+
 /** The body from the doc room's copy, or `undefined` when it cannot be read here. */
-const renderFromUpdate = (update: Uint8Array) =>
+const renderFromUpdate = (update: Uint8Array, media: PublicDocMedia) =>
   Effect.try({
-    try: () => renderPublicDocHtmlFromUpdate(update),
+    try: () => renderPublicDocHtmlFromUpdate(update, media),
     catch: (cause) => ({ unreadable: String(cause) }),
   }).pipe(
     Effect.catch(({ unreadable }) =>
@@ -191,23 +281,79 @@ const publicDocPage = (token: string) =>
       if (room.formatVersion > docFormatVersion) {
         return page(publicDoc.title, updatedLabel(new Date(room.updatedAt), now), newerFormat);
       }
-      const bodyHtml = yield* renderFromUpdate(room.update);
+      const media = yield* mediaOf(token, Math.max(publicDoc.formatVersion, room.formatVersion));
+      const bodyHtml = yield* renderFromUpdate(room.update, media);
       if (bodyHtml === undefined) {
         return unavailable();
       }
       return page(publicDoc.title, updatedLabel(new Date(room.updatedAt), now), bodyHtml);
     }
     const blocks = yield* docs.readPublicBlocks(token);
+    const media = yield* mediaOf(token, publicDoc.formatVersion);
     return page(
       publicDoc.title,
       updatedLabel(publicDoc.editedAt, now),
-      renderPublicDocHtmlFromBlocks(blocks),
+      renderPublicDocHtmlFromBlocks(blocks, media),
     );
   }).pipe(Effect.catchTag("WorkspacesUnavailable", () => Effect.succeed(unavailable())));
 
+/** `GET /p/<token>/images/<imageId>`: an image of the doc whose link `token` is. */
+const publicDocImage = (token: string, imageId: string) =>
+  Effect.gen(function* () {
+    const found = yield* (yield* DocMedia).publicImage(token, imageId);
+    if (found === null) {
+      return notFound();
+    }
+    return HttpServerResponse.raw(found.body, {
+      status: 200,
+      headers: {
+        ...pictureHeaders,
+        "content-type": found.image.mimeType,
+        "content-length": String(found.image.size),
+      },
+    });
+  }).pipe(Effect.catchTag("WorkspacesUnavailable", () => Effect.succeed(unavailable())));
+
+/**
+ * `GET /p/<token>/link-previews/<pageId>/<image|icon>`: a picture of a page
+ * the doc lists, from the pictures' cache only. A miss is the one 404:
+ * the page never fetches another site for an anonymous visitor.
+ */
+const publicDocPreviewPicture = (token: string, pageId: string, picture: LinkPreviewPicture) =>
+  Effect.gen(function* () {
+    const listed = yield* (yield* DocMedia).publicLinkPreviewPage(token, pageId);
+    const address = listed === null ? null : pictureAddressOf(listed, picture);
+    if (listed === null || address === null) {
+      return notFound();
+    }
+    const found = yield* (yield* LinkPreviews).cachedPictureAt(
+      listed.workspaceId,
+      picture,
+      address,
+    );
+    if (Option.isNone(found)) {
+      return notFound();
+    }
+    return HttpServerResponse.uint8Array(found.value.bytes, {
+      status: 200,
+      contentType: fileContentTypes[found.value.kind],
+      headers: pictureHeaders,
+    });
+  }).pipe(Effect.catchTag("WorkspacesUnavailable", () => Effect.succeed(unavailable())));
+
+/** A path segment as written, or `undefined` for one that is not valid percent-encoding. */
+const segmentOf = (segment: string) => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * The answer for `GET` on a path under {@link publicPrefix}: the
- * stylesheet, a doc's page, or the one 404.
+ * stylesheet, a doc's page, one of its images or previews' pictures, or
+ * the one 404.
  */
 export const handlePublicDocRequest = (pathname: string) => {
   if (pathname === publicDocStylePath) {
@@ -218,6 +364,22 @@ export const handlePublicDocRequest = (pathname: string) => {
       }),
     );
   }
-  const token = pathname.slice(publicPrefix.length);
-  return publicDocPage(token);
+  const [token = "", kind, id, part, ...more] = pathname
+    .slice(publicPrefix.length)
+    .split("/")
+    .map((segment) => segmentOf(segment) ?? "");
+  if (kind === undefined) {
+    return publicDocPage(token);
+  }
+  if (!isValidDocPublicLinkToken(token) || id === undefined || more.length > 0) {
+    return Effect.succeed(notFound());
+  }
+  if (kind === "images" && part === undefined) {
+    return publicDocImage(token, id);
+  }
+  const picture = linkPreviewPictures.find((candidate) => candidate === part);
+  if (kind === "link-previews" && picture !== undefined) {
+    return publicDocPreviewPicture(token, id, picture);
+  }
+  return Effect.succeed(notFound());
 };

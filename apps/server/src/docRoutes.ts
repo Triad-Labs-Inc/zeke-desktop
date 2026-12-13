@@ -30,6 +30,8 @@ import { Channels } from "./Channels.ts";
 import { Conversations } from "./Conversations.ts";
 import { DocRooms } from "./DocRooms.ts";
 import { routeDocComments } from "./docCommentRoutes.ts";
+import { routeDocImages } from "./docImageRoutes.ts";
+import { routeDocLinkPreviews } from "./docLinkPreviewRoutes.ts";
 import { routeDocVersions } from "./docVersionRoutes.ts";
 import { summaryFields, toDoc } from "./docWire.ts";
 import { Docs } from "./Docs.ts";
@@ -70,6 +72,8 @@ import { tellDocCardPosted, tellDocsChanged } from "./tellRooms.ts";
  *   public page itself is `publicDocPage.ts`.
  * - `docs/<docId>/comments…`: the doc's comments (`docCommentRoutes.ts`).
  * - `docs/<docId>/versions…`: the doc's kept versions (`docVersionRoutes.ts`).
+ * - `docs/<docId>/images…`: the doc's images (`docImageRoutes.ts`).
+ * - `docs/<docId>/link-previews…`: the doc's link previews (`docLinkPreviewRoutes.ts`).
  * - `POST doc-folders`, `PATCH` and `DELETE doc-folders/<folderId>`.
  * - `GET docs/<docId>/live` with `Upgrade: websocket`: the doc's live
  *   connection; the answer is its room's 101. `POST docs/<docId>/live/check`
@@ -385,6 +389,7 @@ const checkDocLive = (rawWorkspaceId: string, rawDocId: string) =>
       sessionExpiresAt: session.expiresAt.getTime(),
       role: access.docRole,
       readAtMicros: access.readAtMicros,
+      formatVersion: access.formatVersion,
     });
     return yield* encodeDocLiveChecked(
       { _tag: "DocLiveChecked", role: access.docRole, formatVersion: access.formatVersion },
@@ -447,6 +452,12 @@ export const routeDocs = (method: string, workspaceId: string, segments: Readonl
   }
   if (collection === "docs" && item !== undefined && action === "versions") {
     return routeDocVersions(method, workspaceId, item, rest);
+  }
+  if (collection === "docs" && item !== undefined && action === "images") {
+    return routeDocImages(method, workspaceId, item, rest);
+  }
+  if (collection === "docs" && item !== undefined && action === "link-previews") {
+    return routeDocLinkPreviews(method, workspaceId, item, rest);
   }
   if (rest.length > 0) {
     return undefined;

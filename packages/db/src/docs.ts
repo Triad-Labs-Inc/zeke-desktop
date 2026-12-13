@@ -1,6 +1,6 @@
 import { canEditWithDocRole, normalizeDocTitle } from "@zeke/shared/docRules";
 import { canDeleteOthersSharedDoc } from "@zeke/shared/workspacePermissions";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -321,6 +321,30 @@ export const raiseDocFormatVersion = (
           Effect.as({ formatVersion: version, formatVersionUpgraded: true }),
         );
 
+/**
+ * Raises the stored format of the doc `access` names to at least
+ * `version`, for its owner or an editor (as their role reads under the
+ * doc's lock): a version opened as a new doc keeps the format its text
+ * was saved in, so an app that cannot read it opens the copy read-only.
+ * Never lowers it. One transaction: the lock, then at most one statement.
+ */
+export const raiseDocFormat = (
+  access: DocAccess,
+  version: number,
+): Effect.Effect<
+  DocFormatRaised,
+  DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.flatMap(lockDocForEdit(tx, access), (locked) =>
+        raiseDocFormatVersion(tx, locked, version),
+      ),
+    );
+  }).pipe(Effect.withSpan("raiseDocFormat"));
+
 const titleOrFail = (title: string) => {
   const normalized = normalizeDocTitle(title);
   return normalized === null ? Effect.fail(new DocTitleNotValid()) : Effect.succeed(normalized);
@@ -502,7 +526,7 @@ export const deleteDoc = (
             and(
               eq(docImages.workspaceId, member.workspaceId),
               eq(docImages.docId, docId),
-              eq(docImages.status, "ready"),
+              ne(docImages.status, "removing"),
             ),
           )
           .pipe(Effect.mapError(toDatabaseError));

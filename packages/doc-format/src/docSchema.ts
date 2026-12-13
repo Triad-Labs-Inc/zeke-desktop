@@ -20,6 +20,7 @@ import type * as Y from "yjs";
 import { BlockId } from "./blockIds.ts";
 import { CommentMark } from "./commentMark.ts";
 import { isSafeDocLinkUrl } from "./docLinks.ts";
+import { DocImage, DocLinkPreview } from "./docMediaNodes.ts";
 
 export { docFormatVersion };
 
@@ -34,7 +35,8 @@ export const docYjsFragmentName = "default";
 export const docHeadingLevels = [1, 2, 3] as const;
 
 /**
- * The extensions that make the format-version-1 schema, in order. No undo
+ * The extensions that make the doc schema of `docFormatVersion`, in order
+ * (version 2 added `DocImage` and `DocLinkPreview`). No undo
  * history: with Yjs, undo comes from `Collaboration`'s own Yjs undo.
  *
  * Every node or mark added here changes what a stored doc may hold: raise
@@ -54,6 +56,8 @@ export const createDocExtensions = (): AnyExtension[] => [
   Blockquote,
   CodeBlock,
   HorizontalRule,
+  DocImage,
+  DocLinkPreview,
   HardBreak,
   Bold,
   Italic,

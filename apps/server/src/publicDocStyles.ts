@@ -1,11 +1,21 @@
+import { docImageWidthPercents } from "@zeke/shared/docImageRules";
 import { pageFontPath } from "./pageFonts/pageFonts.ts";
+
+/**
+ * One rule per width an image can be drawn at (`docImageWidthClass`): the
+ * page's policy allows no inline style, so a width is a class.
+ */
+const imageWidthRules = docImageWidthPercents
+  .map((percent) => `.doc-body .doc-image-w-${percent} {\n  width: ${percent}%;\n}`)
+  .join("\n\n");
 
 /**
  * The public doc page's stylesheet (`publicDocPage.ts`), served as its own
  * file so the page's Content-Security-Policy can forbid inline styles: the
  * server pages' fonts (`pageFonts/`) and the desktop window's colours (see
  * `pageStyles.ts`), a 44px strip, and one 680px column of text. Only the
- * doc's title is set in Manrope; headings in the text are Geist.
+ * doc's title is set in Manrope; headings in the text are Geist. Images
+ * and link preview cards are read-only: no handle, toolbar or button.
  */
 export const publicDocStyles = `@font-face {
   font-family: "Geist";
@@ -261,6 +271,131 @@ body {
   text-underline-offset: 2px;
 }
 
+.doc-body .doc-image {
+  max-width: 100%;
+  margin: 4px auto 22px;
+}
+
+.doc-body .doc-image-align-left {
+  margin-left: 0;
+  margin-right: auto;
+}
+
+.doc-body .doc-image-align-center {
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.doc-body .doc-image-align-right {
+  margin-left: auto;
+  margin-right: 0;
+}
+
+.doc-body .doc-image img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+}
+
+.doc-body .doc-image-align-center img {
+  margin: 0 auto;
+}
+
+.doc-body .doc-image-align-right img {
+  margin-left: auto;
+}
+
+.doc-body .doc-image[class*="doc-image-w-"] img {
+  width: 100%;
+}
+
+${imageWidthRules}
+
+.doc-body .doc-image-caption {
+  margin-top: 6px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.doc-body .doc-image-align-center .doc-image-caption {
+  text-align: center;
+}
+
+.doc-body .doc-image-align-right .doc-image-caption {
+  text-align: right;
+}
+
+.doc-body a.doc-link-preview {
+  display: flex;
+  gap: 16px;
+  margin: 0 0 22px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--foreground);
+  text-decoration: none;
+  overflow: hidden;
+}
+
+.doc-body a.doc-link-preview:hover {
+  background: var(--code);
+}
+
+.doc-body .doc-link-preview-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.doc-body .doc-link-preview-site {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.doc-body .doc-link-preview-icon {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.doc-body .doc-link-preview-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-body .doc-link-preview-description {
+  display: -webkit-box;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 20px;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.doc-body .doc-link-preview-image {
+  width: 120px;
+  height: 80px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  object-fit: cover;
+}
+
+.doc-body .doc-link-preview-plain {
+  overflow-wrap: anywhere;
+}
+
 .doc-notice {
   color: var(--muted-foreground);
 }
@@ -277,6 +412,10 @@ body {
   .doc-title {
     font-size: 28px;
     line-height: 36px;
+  }
+
+  .doc-body .doc-link-preview-image {
+    display: none;
   }
 }
 `;

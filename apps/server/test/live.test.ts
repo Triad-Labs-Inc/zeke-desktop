@@ -38,6 +38,7 @@ import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { DocRooms } from "../src/DocRooms.ts";
+import { DocMedia } from "../src/DocMedia.ts";
 import { Docs } from "../src/Docs.ts";
 import { Downloads } from "../src/Downloads.ts";
 import { handleRequest } from "../src/handleRequest.ts";
@@ -751,6 +752,7 @@ const fetchWithRooms = (
     handleRequest
       .pipe(
         Effect.provideService(Docs, Docs.unavailable),
+        Effect.provideService(DocMedia, DocMedia.unavailable),
         Effect.provideService(DocRooms, DocRooms.none),
       )
       .pipe(Effect.provideService(AppleAppSiteAssociation, AppleAppSiteAssociation.none))

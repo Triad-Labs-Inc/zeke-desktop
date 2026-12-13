@@ -4,6 +4,7 @@ import {
   docCommentTargetProblem,
   docFormatVersion,
   docMediaFormatVersion,
+  docStartFormatVersion,
   isValidDocBlockId,
   canCommentWithDocRole,
   canEditWithDocRole,
@@ -99,8 +100,9 @@ describe("doc block kinds", () => {
     expect(docBlockKinds).toContain("linkPreview");
   });
 
-  it("need a newer stored format once a doc holds media", () => {
-    expect(docMediaFormatVersion).toBeGreaterThan(docFormatVersion);
+  it("need a newer stored format once a doc holds media, which this code knows", () => {
+    expect(docMediaFormatVersion).toBeGreaterThan(docStartFormatVersion);
+    expect(docMediaFormatVersion).toBeLessThanOrEqual(docFormatVersion);
   });
 });
 

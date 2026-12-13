@@ -5,13 +5,21 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 
 /**
- * The nodes that carry a permanent `blockId`: every text block plus the
- * horizontal rule. Each one is one row of the readable copy
- * (`extractDocBlocks`). Containers (lists, list items, task items,
+ * The nodes that carry a permanent `blockId`: every text block, the
+ * horizontal rule, and the media blocks (an image, a link preview), which a
+ * comment can stand on by their id. Each one is one row of the readable
+ * copy (`extractDocBlocks`). Containers (lists, list items, task items,
  * quotes) carry no id, so a row never holds another row; a paragraph
  * inside a list item takes its kind from that item instead.
  */
-export const blockIdNodeTypes = ["paragraph", "heading", "codeBlock", "horizontalRule"] as const;
+export const blockIdNodeTypes = [
+  "paragraph",
+  "heading",
+  "codeBlock",
+  "horizontalRule",
+  "docImage",
+  "docLinkPreview",
+] as const;
 
 const blockIdNodeTypeSet: ReadonlySet<string> = new Set(blockIdNodeTypes);
 

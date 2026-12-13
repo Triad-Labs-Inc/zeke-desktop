@@ -30,12 +30,41 @@ Worker so channel access checks and limits cannot be bypassed:
   already holds from Settings › Messages: it never asks the server itself, and members and guests
   (whom `GET …/storage` refuses) never subscribe to it.
 
+## Doc images and link previews
+
+- A doc's Yjs text holds only ids and layout: an image block names its `doc_images` row by
+  `imageId`, a link preview block names a page by its `url`. Bytes and page texts are always read
+  through routes that check `DocAccess` (or the public link's token), so copying a doc's text
+  somewhere else never shows what the reader may not see.
+- Image bytes live in the message files bucket under `doc-images/<workspaceId>/<imageId>`, row
+  first: the row is `storing` (counted toward the pool, served to nobody) until the bytes land, then
+  `ready`. Any failure or cut-off request turns it `removing`; a row left `storing` is marked by the
+  sweep after 15 minutes. The sweep deletes a `removing` row's bytes only after a 15-minute grace,
+  because a doc deleted mid-upload marks the row before the store's write lands. Kinds are read
+  from bytes (PNG, JPEG, GIF, WebP only; never SVG or HTML).
+- New docs start at format 1 (`docStartFormatVersion`); the first image or preview raises the doc to
+  `docMediaFormatVersion`. Every upload and resolve then awaits telling the doc's room before it
+  answers, not only the one that raised it (a concurrent upload can answer first), and the room
+  sends connected sessions a fresh `Hello` so apps that cannot draw media turn read-only at once
+  instead of dropping blocks. The room only ever raises its stored format (a connect or check read
+  before a raise is stale).
+- Media blocks are never parsed from HTML (`parseHTML` returns no rules): a paste could otherwise
+  add another doc's image, or an unresolved preview, to a doc still at format 1. Pasted image files
+  and links go through the upload and resolve routes instead.
+- "Open as a new doc" copies the version's images (rows and bytes) under new ids and rewrites them
+  in the copied text; when that fails the new doc is deleted rather than left half made. The copy
+  keeps the version's format, so its room never holds text newer than Postgres says.
+- Doc link previews reuse the message previews' page reads and limits (`LinkPreviews.ts`); the
+  workspace's "Show link previews" switch is checked before any fetch.
+- The public page draws image widths and alignment with classes from its own stylesheet
+  (`docImageWidthClass`): its `style-src 'self'` policy forbids inline styles.
+
 ## Hourly sweep and call budget
 
 The Worker's hourly Cron Trigger (`23 * * * *`) cleans up expired unsent uploads, files of deleted
-messages, retention-expired messages, and expired rows. R2 deletes and retention work share a
-bounded external call budget (`apps/server/src/sweepBudget.ts`) so a single hourly invocation does
-not hit Cloudflare Workers' subrequest cap.
+messages, removed doc images, retention-expired messages, and expired rows. R2 deletes and
+retention work share a bounded external call budget (`apps/server/src/sweepBudget.ts`) so a single
+hourly invocation does not hit Cloudflare Workers' subrequest cap.
 
 ## Video, audio, and PDFs
 

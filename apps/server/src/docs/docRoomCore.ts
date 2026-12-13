@@ -135,6 +135,17 @@ export interface DocSeedRequest {
   readonly update: Uint8Array;
 }
 
+/**
+ * The Worker raised the doc's stored format (its first image or link
+ * preview): connections of an older format take the new one, so an app
+ * that cannot read it turns read-only at once.
+ */
+export interface DocFormatChange {
+  readonly workspaceId: string;
+  readonly docId: string;
+  readonly formatVersion: number;
+}
+
 export interface OpenSocket {
   readonly socket: DocSocket;
   readonly attachment: DocRoomAttachment;
@@ -355,6 +366,26 @@ export const makeDocRoomCore = (input: {
     return newest !== undefined && readAtMicros <= newest.readAtMicros;
   };
 
+  /**
+   * Raises the stored format the room and its connections hold to
+   * `formatVersion`, telling each connection that held an older one with a
+   * fresh `Hello`. Never lowers it: a doc's format only ever rises
+   * (`raiseDocFormatVersion` in `@zeke/db`), so a lower one is a stale read.
+   */
+  const raiseFormat = (formatVersion: number) => {
+    const meta = storage.readMeta();
+    if (meta !== undefined && meta.formatVersion < formatVersion) {
+      storage.writeMeta({ ...meta, formatVersion });
+    }
+    for (const open of openSockets()) {
+      if (open.attachment.formatVersion < formatVersion) {
+        const next: DocRoomAttachment = { ...open.attachment, formatVersion };
+        open.socket.setAttachment(next);
+        send(open.socket, hello(next));
+      }
+    }
+  };
+
   /** Remembers a read of `userId`'s role made at `readAtMicros`, if it is the newest. */
   const heardRead = (userId: string, readAtMicros: number, now: number) => {
     if (!isStale(userId, readAtMicros, now)) {
@@ -385,7 +416,8 @@ export const makeDocRoomCore = (input: {
       if (meta.workspaceId !== request.workspaceId || meta.docId !== request.docId) {
         return { kind: "refused" };
       }
-      if (meta.formatVersion !== request.formatVersion) {
+      // Only ever up: a connect read before a raise the room already heard of is stale.
+      if (meta.formatVersion < request.formatVersion) {
         storage.writeMeta({ ...meta, formatVersion: request.formatVersion });
       }
       return { kind: "admitted" };
@@ -421,7 +453,10 @@ export const makeDocRoomCore = (input: {
         sessionId: request.sessionId,
         sessionExpiresAt: request.sessionExpiresAt,
         role,
-        formatVersion: request.formatVersion,
+        formatVersion: Math.max(
+          request.formatVersion,
+          storage.readMeta()?.formatVersion ?? request.formatVersion,
+        ),
         connectedAt: now,
         checkedAt: now,
         roleReadAtMicros,
@@ -543,7 +578,34 @@ export const makeDocRoomCore = (input: {
           ? { checkedAt: now, sessionExpiresAt: check.sessionExpiresAt }
           : {},
       );
+      if (check.role !== null && check.formatVersion !== undefined && !deleted) {
+        raiseFormat(check.formatVersion);
+      }
       presence.settle();
+    },
+
+    /**
+     * The doc's stored format rose (`DocFormatChange`): the room's copy and
+     * every connection of an older format take the new one, each told with
+     * a fresh `Hello`, so an app that cannot read it turns read-only. `false`,
+     * changing nothing, for a room that holds no doc or another one, or a
+     * deleted doc; a room that holds no doc yet gets the format from its
+     * first connect.
+     */
+    formatVersionChanged: (change: DocFormatChange): boolean => {
+      if (deleted) {
+        return false;
+      }
+      const meta = storage.readMeta();
+      if (
+        meta === undefined ||
+        meta.workspaceId !== change.workspaceId ||
+        meta.docId !== change.docId
+      ) {
+        return false;
+      }
+      raiseFormat(change.formatVersion);
+      return true;
     },
 
     /** A write changed who has the doc: each person's role, read after it. */

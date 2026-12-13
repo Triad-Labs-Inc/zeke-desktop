@@ -36,17 +36,27 @@ export const docTitleMaxLength = 200;
 export const docFolderNameMaxLength = 100;
 
 /**
- * The version of the stored document format a new doc starts with. A
- * client that meets a higher one than it knows opens the doc read-only.
+ * The newest stored document format this code reads and writes. A client
+ * that meets a higher one than it knows opens the doc read-only. Version 2
+ * added the image and link preview blocks (`docImage`, `docLinkPreview` in
+ * `@zeke/doc-format`).
  */
-export const docFormatVersion = 1;
+export const docFormatVersion = 2;
+
+/**
+ * The stored format a new doc starts with (the `docs.format_version`
+ * default): the oldest, so an app that knows only version 1 still edits a
+ * doc until it holds media. A doc rises to {@link docMediaFormatVersion}
+ * only when its first image or link preview is added.
+ */
+export const docStartFormatVersion = 1;
 
 /**
  * The stored format a doc needs once it holds an image or a link preview
  * block: the server raises a doc's `format_version` to at least this when
  * the first one is added (`createDocImage`, `attachDocLinkPreview` in
- * `packages/db`), so an app that knows only {@link docFormatVersion} opens
- * it read-only rather than dropping blocks it cannot draw.
+ * `packages/db`), so an app that knows only {@link docStartFormatVersion}
+ * opens it read-only rather than dropping blocks it cannot draw.
  */
 export const docMediaFormatVersion = 2;
 

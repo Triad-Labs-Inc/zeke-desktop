@@ -58,9 +58,13 @@ off, or turn public links off for the whole workspace.
   remove it. Workspace owners and admins can turn public links off for the whole workspace: that
   deletes every link in the same write, so every address answers 404 at once, and none comes back
   when links are allowed again. The page is served before any session check, shows only the title, the text
-  without comments, and when it was updated (never the owner, workspace, access list, or any id),
-  and every address that shows no doc answers the same 404. Only editors read the token back;
-  everyone else sees only whether a link is on (see `packages/db/src/docReads.ts`).
+  without comments, and when it was updated (never the owner, workspace, access list, or any id
+  but those of its own images and link preview pages, inside their addresses), and every address
+  that shows no doc answers the same 404. Its images and preview pictures are served under
+  `/p/<token>/…`, each looked up through the token so another doc's never answers; preview pictures
+  come from the server's picture cache only, so an anonymous visitor never makes the server fetch
+  another site. Only editors read the token back; everyone else sees only whether a link is on
+  (see `packages/db/src/docReads.ts`).
 - Owner-approved: when a person loses a doc (or it is deleted) while their desktop holds edits the
   room never stored, the desktop keeps those edits so the person can save them as a new Private
   doc or discard them. A cached copy with no unsent edits is deleted as soon as access ends.

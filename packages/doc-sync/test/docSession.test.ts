@@ -1,3 +1,4 @@
+import { docFormatVersion } from "@zeke/shared/docRules";
 import {
   decodeDocSyncFrame,
   type DocSyncFrame,
@@ -249,7 +250,7 @@ describe("docSession", () => {
     const unknownRole = session(null);
     assert.strictEqual(unknownRole.applyLocal(typed(new Y.Doc(), "x")), "refused");
     const newer = session();
-    newer.receive(hello("edit", 2));
+    newer.receive(hello("edit", docFormatVersion + 1));
     assert.isTrue(newer.state().unsupportedFormat);
     assert.strictEqual(newer.applyLocal(typed(new Y.Doc(), "x")), "refused");
     const newerProtocol = session();

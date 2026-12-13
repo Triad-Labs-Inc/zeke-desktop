@@ -13,6 +13,7 @@ import {
   deleteDoc,
   deleteRemovedDocImages,
   deleteWorkspace,
+  type DocAccess,
   DocImageNotFound,
   DocImageNotValid,
   DocRoleNotAllowed,
@@ -20,9 +21,14 @@ import {
   findDocImage,
   findPublicDocImage,
   findWorkspaceMember,
+  docImageRemovalGraceMinutes,
+  docImageStoringMinutes,
   listRemovingDocImages,
+  markDocImageReady,
+  markDocImagesReady,
   markDocImagesRemoving,
   markOrphanDocImagesRemoving,
+  markStaleStoringDocImagesRemoving,
   NoDocAccess,
   setDocPublicLink,
   setWorkspacePublicDocLinks,
@@ -30,6 +36,7 @@ import {
 } from "../src/index.ts";
 import {
   addWorkspaceMemberForTests,
+  ageDocImagesForTests,
   setWorkspaceStorageForTests,
   workspaceStorageForTests,
 } from "../src/testing.ts";
@@ -67,6 +74,16 @@ const makeTeam = (name = "Fernhill") =>
 const png = { mimeType: "image/png", size: 1000, width: 640, height: 480 } as const;
 
 const user = (userId: string) => ({ kind: "user", userId }) as const;
+
+/** An image added and marked ready, as the server does once its bytes are stored. */
+const addReady = (access: DocAccess, input: Parameters<typeof createDocImage>[1]) =>
+  Effect.tap(createDocImage(access, input), (created) =>
+    markDocImageReady(access, created.image.id),
+  );
+
+/** The rows `removing`, past no grace: what the sweep takes once the grace has passed. */
+const removingNow = (workspaceId: string, limit = 10) =>
+  listRemovingDocImages({ limit, onlyWorkspaceIds: [workspaceId], graceMinutes: 0 });
 
 /** The image rows of `workspaceId`, read past every capability. */
 const imageRowsOf = (workspaceId: string) =>
@@ -120,7 +137,7 @@ describe("doc images", () => {
           yield* shareDoc(owner, { target: user(vic), role: "view" });
           const editor = yield* team.docOf(eli, owner.docId);
 
-          const first = yield* createDocImage(owner, png);
+          const first = yield* addReady(owner, png);
           assert.strictEqual(first.formatVersion, docMediaFormatVersion);
           assert.isTrue(first.formatVersionUpgraded);
           assert.strictEqual(first.image.docId, owner.docId);
@@ -132,7 +149,7 @@ describe("doc images", () => {
           assert.strictEqual(yield* formatOf(owner.docId), docMediaFormatVersion);
 
           // The editor's access was read before the format rose: the lock reads it again.
-          const second = yield* createDocImage(editor, { ...png, mimeType: "image/webp" });
+          const second = yield* addReady(editor, { ...png, mimeType: "image/webp" });
           assert.isFalse(second.formatVersionUpgraded);
           assert.strictEqual(second.formatVersion, docMediaFormatVersion);
 
@@ -183,8 +200,8 @@ describe("doc images", () => {
         const doc = yield* team.owned(team.founder);
         const sibling = yield* team.owned(team.founder, "Sibling");
         const foreign = yield* other.owned(other.founder);
-        const { image } = yield* createDocImage(doc, png);
-        const { image: foreignImage } = yield* createDocImage(foreign, png);
+        const { image } = yield* addReady(doc, png);
+        const { image: foreignImage } = yield* addReady(foreign, png);
 
         for (const [access, imageId] of [
           [sibling, image.id],
@@ -208,7 +225,7 @@ describe("doc images", () => {
         const team = yield* makeTeam();
         const doc = yield* team.owned(team.founder);
         yield* setWorkspaceStorageForTests(team.workspace.id, 500);
-        const { image } = yield* createDocImage(doc, png);
+        const { image } = yield* addReady(doc, png);
         assert.strictEqual(yield* workspaceStorageForTests(team.workspace.id), 1500);
 
         yield* setWorkspaceStorageForTests(team.workspace.id, storagePoolMinimumBytes - 999);
@@ -234,9 +251,9 @@ describe("doc images", () => {
           const team = yield* makeTeam();
           const doc = yield* team.owned(team.founder);
           const kept = yield* team.owned(team.founder, "Kept");
-          const { image: one } = yield* createDocImage(doc, png);
-          const { image: two } = yield* createDocImage(doc, { ...png, size: 2000 });
-          const { image: other } = yield* createDocImage(kept, { ...png, size: 30 });
+          const { image: one } = yield* addReady(doc, png);
+          const { image: two } = yield* addReady(doc, { ...png, size: 2000 });
+          const { image: other } = yield* addReady(kept, { ...png, size: 30 });
           assert.strictEqual(yield* workspaceStorageForTests(team.workspace.id), 3030);
 
           yield* deleteDoc(yield* team.memberOf(team.founder), doc.docId);
@@ -250,10 +267,7 @@ describe("doc images", () => {
           assert.strictEqual(byId.get(other.id)?.status, "ready");
           assert.strictEqual(yield* workspaceStorageForTests(team.workspace.id), 30);
 
-          const removing = yield* listRemovingDocImages({
-            limit: 10,
-            onlyWorkspaceIds: [team.workspace.id],
-          });
+          const removing = yield* removingNow(team.workspace.id);
           assert.sameMembers(
             removing.map((row) => row.imageId),
             [one.id, two.id],
@@ -263,11 +277,11 @@ describe("doc images", () => {
             workspaceId: team.workspace.id,
             r2Key: one.r2Key,
           });
+          assert.lengthOf(yield* removingNow(team.workspace.id, 1), 1);
           assert.lengthOf(
-            yield* listRemovingDocImages({ limit: 1, onlyWorkspaceIds: [team.workspace.id] }),
-            1,
+            yield* listRemovingDocImages({ limit: 10, onlyWorkspaceIds: [], graceMinutes: 0 }),
+            0,
           );
-          assert.lengthOf(yield* listRemovingDocImages({ limit: 10, onlyWorkspaceIds: [] }), 0);
           // A ready row is never deleted.
           assert.strictEqual(yield* deleteRemovedDocImages([other.id, one.id, two.id]), 2);
           assert.deepStrictEqual(
@@ -285,7 +299,7 @@ describe("doc images", () => {
       Effect.gen(function* () {
         const team = yield* makeTeam();
         const doc = yield* team.owned(team.founder);
-        const { image } = yield* createDocImage(doc, png);
+        const { image } = yield* addReady(doc, png);
         const drizzle = drizzleOf(yield* Database);
         // A Worker from before images deletes the doc row alone.
         yield* drizzle
@@ -316,17 +330,14 @@ describe("doc images", () => {
       Effect.gen(function* () {
         const team = yield* makeTeam();
         const doc = yield* team.owned(team.founder);
-        const { image } = yield* createDocImage(doc, png);
+        const { image } = yield* addReady(doc, png);
         yield* deleteWorkspace(yield* team.memberOf(team.founder));
         const [row] = yield* imageRowsOf(team.workspace.id);
         assert.strictEqual(row?.id, image.id);
         assert.strictEqual(row?.status, "removing");
         assert.isNull(row?.doc_id ?? null);
         assert.isNull(yield* workspaceStorageForTests(team.workspace.id));
-        const removing = yield* listRemovingDocImages({
-          limit: 10,
-          onlyWorkspaceIds: [team.workspace.id],
-        });
+        const removing = yield* removingNow(team.workspace.id);
         assert.deepStrictEqual(
           removing.map((item) => item.imageId),
           [image.id],
@@ -345,16 +356,16 @@ describe("doc images", () => {
           const maya = yield* team.add("Maya");
           const vic = yield* team.add("Vic");
           const source = yield* team.owned(maya);
-          const { image: one } = yield* createDocImage(source, png);
-          const { image: two } = yield* createDocImage(source, {
+          const { image: one } = yield* addReady(source, png);
+          const { image: two } = yield* addReady(source, {
             ...png,
             mimeType: "image/gif",
             size: 2000,
           });
-          const { image: gone } = yield* createDocImage(source, png);
+          const { image: gone } = yield* addReady(source, png);
           yield* markDocImagesRemoving(source, [gone.id]);
           const elsewhere = yield* team.owned(maya, "Elsewhere");
-          const { image: foreign } = yield* createDocImage(elsewhere, png);
+          const { image: foreign } = yield* addReady(elsewhere, png);
           const target = yield* team.owned(maya, "Copy");
           yield* setWorkspaceStorageForTests(team.workspace.id, 0);
 
@@ -370,6 +381,20 @@ describe("doc images", () => {
           assert.deepStrictEqual(
             cloned.clones.map((clone) => clone.sourceImageId),
             [two.id, one.id],
+          );
+          // Storing until the server copied the bytes: read by nobody yet, counted already.
+          for (const clone of cloned.clones) {
+            assert.instanceOf(
+              yield* failureOf(findDocImage(target, clone.targetImageId)),
+              DocImageNotFound,
+            );
+          }
+          assert.strictEqual(
+            yield* markDocImagesReady(
+              target,
+              cloned.clones.map((clone) => clone.targetImageId),
+            ),
+            2,
           );
           assert.isTrue(cloned.formatVersionUpgraded);
           assert.strictEqual(cloned.formatVersion, docMediaFormatVersion);
@@ -433,7 +458,7 @@ describe("doc images", () => {
       Effect.gen(function* () {
         const team = yield* makeTeam();
         const source = yield* team.owned(team.founder);
-        const { image } = yield* createDocImage(source, png);
+        const { image } = yield* addReady(source, png);
         const target = yield* team.owned(team.founder, "Copy");
         yield* setWorkspaceStorageForTests(team.workspace.id, storagePoolMinimumBytes - 999);
         const failure = yield* failureOf(cloneDocImagesForCopy(source, target, [image.id]));
@@ -450,8 +475,8 @@ describe("doc images", () => {
         const team = yield* makeTeam();
         const doc = yield* team.owned(team.founder);
         const sibling = yield* team.owned(team.founder, "Sibling");
-        const { image } = yield* createDocImage(doc, png);
-        const { image: siblingImage } = yield* createDocImage(sibling, png);
+        const { image } = yield* addReady(doc, png);
+        const { image: siblingImage } = yield* addReady(sibling, png);
         const changed = yield* setDocPublicLink(doc, true);
         const token = changed.doc.publicLink?.token ?? "";
 
@@ -462,6 +487,136 @@ describe("doc images", () => {
 
         yield* setWorkspacePublicDocLinks(yield* team.memberOf(team.founder), false);
         assert.isNull(yield* findPublicDocImage(token, image.id));
+      }),
+    ),
+  );
+
+  it.live(
+    "keeps a new image storing, counted but read by nobody, until its bytes are stored",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam();
+          const doc = yield* team.owned(team.founder);
+          const changed = yield* setDocPublicLink(doc, true);
+          const token = changed.doc.publicLink?.token ?? "";
+          yield* setWorkspaceStorageForTests(team.workspace.id, 0);
+
+          const { image } = yield* createDocImage(doc, png);
+          assert.strictEqual((yield* imageRowsOf(team.workspace.id))[0]?.status, "storing");
+          assert.strictEqual(yield* workspaceStorageForTests(team.workspace.id), 1000);
+          assert.instanceOf(yield* failureOf(findDocImage(doc, image.id)), DocImageNotFound);
+          assert.isNull(yield* findPublicDocImage(token, image.id));
+
+          // Only the uploader's own row of this doc, once.
+          const other = yield* team.add("Other");
+          yield* shareDoc(doc, { target: user(other), role: "edit" });
+          assert.strictEqual(
+            yield* markDocImageReady(yield* team.docOf(other, doc.docId), image.id),
+            0,
+          );
+          const sibling = yield* team.owned(team.founder, "Sibling");
+          assert.strictEqual(yield* markDocImageReady(sibling, image.id), 0);
+
+          assert.strictEqual(yield* markDocImageReady(doc, image.id), 1);
+          assert.strictEqual(yield* markDocImageReady(doc, image.id), 0);
+          assert.strictEqual(yield* workspaceStorageForTests(team.workspace.id), 1000);
+          assert.deepStrictEqual(yield* findDocImage(doc, image.id), image);
+          assert.deepStrictEqual(yield* findPublicDocImage(token, image.id), image);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live("never marks ready an image whose doc was deleted while its bytes were stored", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam();
+        const doc = yield* team.owned(team.founder);
+        const { image } = yield* createDocImage(doc, png);
+        assert.strictEqual(yield* workspaceStorageForTests(team.workspace.id), 1000);
+        yield* deleteDoc(yield* team.memberOf(team.founder), doc.docId);
+        const [row] = yield* imageRowsOf(team.workspace.id);
+        assert.strictEqual(row?.status, "removing");
+        assert.isNull(row?.doc_id ?? null);
+        assert.strictEqual(yield* workspaceStorageForTests(team.workspace.id), 0);
+        assert.strictEqual(yield* markDocImageReady(doc, image.id), 0);
+        assert.strictEqual(yield* markDocImagesRemoving(doc, [image.id]), 0);
+        assert.strictEqual((yield* imageRowsOf(team.workspace.id))[0]?.status, "removing");
+      }),
+    ),
+  );
+
+  it.live("undoes a storing image, and the sweep marks one left storing too long", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam();
+        const doc = yield* team.owned(team.founder);
+        yield* setWorkspaceStorageForTests(team.workspace.id, 0);
+        const { image: undone } = yield* createDocImage(doc, png);
+        const { image: stale } = yield* createDocImage(doc, png);
+        const { image: fresh } = yield* createDocImage(doc, png);
+        assert.strictEqual(yield* workspaceStorageForTests(team.workspace.id), 3000);
+
+        // A store that failed: the server's undo takes a storing row too.
+        assert.strictEqual(yield* markDocImagesRemoving(doc, [undone.id]), 1);
+        assert.strictEqual(yield* workspaceStorageForTests(team.workspace.id), 2000);
+
+        // An undo that failed as well: the row waits for the sweep.
+        yield* ageDocImagesForTests({
+          imageIds: [stale.id],
+          createdMinutesAgo: docImageStoringMinutes + 1,
+        });
+        yield* ageDocImagesForTests({
+          imageIds: [fresh.id],
+          createdMinutesAgo: docImageStoringMinutes - 1,
+        });
+        const only = { limit: 10, onlyWorkspaceIds: [team.workspace.id] };
+        assert.strictEqual(yield* markStaleStoringDocImagesRemoving(only), 1);
+        assert.strictEqual(yield* markStaleStoringDocImagesRemoving(only), 0);
+        const byId = new Map((yield* imageRowsOf(team.workspace.id)).map((row) => [row.id, row]));
+        assert.strictEqual(byId.get(stale.id)?.status, "removing");
+        assert.strictEqual(byId.get(fresh.id)?.status, "storing");
+        assert.strictEqual(yield* workspaceStorageForTests(team.workspace.id), 1000);
+        // A store finishing after the sweep took its row never makes it ready.
+        assert.strictEqual(yield* markDocImageReady(doc, stale.id), 0);
+        assert.strictEqual(
+          yield* markStaleStoringDocImagesRemoving({ ...only, olderThanMinutes: 0 }),
+          1,
+        );
+        assert.strictEqual(yield* workspaceStorageForTests(team.workspace.id), 0);
+      }),
+    ),
+  );
+
+  it.live("lists an image's bytes for deletion only once its removal's grace has passed", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const team = yield* makeTeam();
+        const doc = yield* team.owned(team.founder);
+        const { image: old } = yield* addReady(doc, png);
+        const { image: recent } = yield* addReady(doc, png);
+        assert.strictEqual(yield* markDocImagesRemoving(doc, [old.id, recent.id]), 2);
+        const only = { limit: 10, onlyWorkspaceIds: [team.workspace.id] };
+        // Just marked: a store or a copy for the row may still be running.
+        assert.deepStrictEqual(yield* listRemovingDocImages(only), []);
+
+        yield* ageDocImagesForTests({
+          imageIds: [old.id],
+          removingMinutesAgo: docImageRemovalGraceMinutes + 1,
+        });
+        yield* ageDocImagesForTests({
+          imageIds: [recent.id],
+          removingMinutesAgo: docImageRemovalGraceMinutes - 1,
+        });
+        assert.deepStrictEqual(
+          (yield* listRemovingDocImages(only)).map((row) => row.imageId),
+          [old.id],
+        );
+        assert.sameMembers(
+          (yield* removingNow(team.workspace.id)).map((row) => row.imageId),
+          [old.id, recent.id],
+        );
       }),
     ),
   );

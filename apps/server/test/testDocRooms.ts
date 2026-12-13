@@ -4,6 +4,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import type { DocRoleNow, DocRolesRead } from "@zeke/db";
 import type {
   DocCommentMarkRequest,
+  DocFormatChange,
   DocRoomSnapshot,
   DocSeedRequest,
 } from "../src/docs/docRoomCore.ts";
@@ -27,6 +28,7 @@ export interface RecordedDocRooms {
     readonly changes: DocRolesRead<DocRoleNow>;
   }>;
   readonly deleted: Array<string>;
+  readonly formatChanges: Array<DocFormatChange>;
   readonly commentMarks: Array<DocCommentMarkRequest>;
   readonly seeds: Array<DocSeedRequest>;
   /** How the next seeds are answered: taken (`true`), refused (`false`), or the room unreachable. */
@@ -43,6 +45,7 @@ export const makeRecordingDocRooms = (
   const checks: RecordedDocRooms["checks"] = [];
   const accessChanges: RecordedDocRooms["accessChanges"] = [];
   const deleted: Array<string> = [];
+  const formatChanges: Array<DocFormatChange> = [];
   const commentMarks: Array<DocCommentMarkRequest> = [];
   const seeds: Array<DocSeedRequest> = [];
   const seedAnswer: RecordedDocRooms["seedAnswer"] = { current: true };
@@ -58,6 +61,7 @@ export const makeRecordingDocRooms = (
       accessChanged: (docId, changes) =>
         Effect.sync(() => void accessChanges.push({ docId, changes })),
       docDeleted: (docId) => Effect.sync(() => void deleted.push(docId)),
+      formatVersionChanged: (change) => Effect.sync(() => formatChanges.push(change) > 0),
       addCommentMark: (input) => Effect.sync(() => commentMarks.push(input) > 0),
       seedSnapshot: (input) =>
         Effect.suspend(() => {
@@ -81,6 +85,7 @@ export const makeRecordingDocRooms = (
     checks,
     accessChanges,
     deleted,
+    formatChanges,
     commentMarks,
     seeds,
     seedAnswer,

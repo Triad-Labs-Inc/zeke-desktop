@@ -11,7 +11,9 @@
  * first and takes at most `sweepStoreCalls`, so the retention sweep
  * always keeps at least the difference.
  *
- * The other sweeps (custom emoji, Slack, link previews) are bounded by
+ * The doc images sweep (`DocMedia.sweep`) takes its few store calls from
+ * the same budget, between the two. The other sweeps (custom emoji,
+ * Slack, link previews) are bounded by
  * their own limits (their batches, time budgets and `revokesPerClaim`-like
  * caps) and are not counted here: they make few calls an hour beside these
  * two, and threading a budget through Slack's reads would touch every one

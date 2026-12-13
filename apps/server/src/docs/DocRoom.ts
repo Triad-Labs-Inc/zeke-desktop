@@ -6,6 +6,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { connectDocProjectionWriter } from "./docProjectionQueue.ts";
 import {
   type DocCommentMarkRequest,
+  type DocFormatChange,
   type DocSeedRequest,
   type DocSocket,
   makeDocRoomCore,
@@ -34,8 +35,8 @@ import { type DocSql, makeDocRoomStorage } from "./docRoomStorage.ts";
  * sleeps without one.
  *
  * Only the Worker reaches it: the upgrade it forwards with the checked
- * `DocRoomConnectRequest`, the `check`, `accessChanged`, `addCommentMark`,
- * `seedSnapshot` and `docDeleted` RPC methods, and the projection consumer's read-only `readSnapshot`.
+ * `DocRoomConnectRequest`, the `check`, `accessChanged`, `formatVersionChanged`,
+ * `addCommentMark`, `seedSnapshot` and `docDeleted` RPC methods, and the projection consumer's read-only `readSnapshot`.
  * After edits it sends a job to the doc projection queue
  * (`docProjectionQueue.ts`), whose producer binding it declares here, on
  * a Worker with a database only. It never logs a doc's content or an id.
@@ -214,6 +215,10 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
         /** A write changed these people's roles on the doc. */
         accessChanged: (changes: DocRolesRead<DocRoleNow>) =>
           withSockets((now) => core.accessChanged(changes, now)),
+
+        /** The doc's stored format rose: older connections take it; whether the room holds the doc. */
+        formatVersionChanged: (change: DocFormatChange) =>
+          withSockets(() => core.formatVersionChanged(change)),
 
         /** Marks the text of a comment the Worker just stored; whether it did. */
         addCommentMark: (input: DocCommentMarkRequest) =>

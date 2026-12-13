@@ -41,6 +41,7 @@ import {
 } from "../src/Messages.ts";
 import { DocCommentNotFound } from "../src/DocComments.ts";
 import { DocVersionNotFound } from "../src/DocVersions.ts";
+import { DocImageNotFound, DocLinkPreviewNotFound } from "../src/DocMedia.ts";
 import {
   DocActionNotAllowed,
   DocFolderNotFound,
@@ -160,6 +161,8 @@ describe("refusalStatuses", () => {
       new DocVersionNotFound({ message: "" }),
       new PublicDocLinksDisabled({ message: "" }),
       new PublicDocLinkNotFound({ message: "" }),
+      new DocImageNotFound({ message: "" }),
+      new DocLinkPreviewNotFound({ message: "" }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });

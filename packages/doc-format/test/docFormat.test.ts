@@ -105,6 +105,8 @@ describe("doc format", () => {
         "bulletList",
         "codeBlock",
         "doc",
+        "docImage",
+        "docLinkPreview",
         "hardBreak",
         "heading",
         "horizontalRule",
@@ -124,7 +126,7 @@ describe("doc format", () => {
       "link",
       "strike",
     ]);
-    expect(docFormatVersion).toBe(1);
+    expect(docFormatVersion).toBe(2);
   });
 
   it("keeps comment marks narrow and overlapping", () => {

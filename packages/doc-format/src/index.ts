@@ -22,8 +22,16 @@ export {
   type DocCommentAnchorBytes,
   stripCommentMarksFromYjsUpdate,
 } from "./docCommentMarks.ts";
+export { DocImage, DocLinkPreview } from "./docMediaNodes.ts";
+export {
+  collectDocImageIdsFromYjsUpdate,
+  collectDocLinkPreviewUrlsFromYjsUpdate,
+  rewriteDocImageIdsInYjsUpdate,
+} from "./docMediaYjs.ts";
 export {
   type PublicDocBlock,
+  type PublicDocLinkPreview,
+  type PublicDocMedia,
   renderPublicDocHtml,
   renderPublicDocHtmlFromBlocks,
   renderPublicDocHtmlFromUpdate,

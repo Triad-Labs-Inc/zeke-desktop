@@ -10,7 +10,12 @@ import {
   docConnectionHeader,
   encodeDocConnectRequest,
 } from "./docs/docRoomProtocol.ts";
-import type { DocCommentMarkRequest, DocRoomSnapshot, DocSeedRequest } from "./docs/docRoomCore.ts";
+import type {
+  DocCommentMarkRequest,
+  DocFormatChange,
+  DocRoomSnapshot,
+  DocSeedRequest,
+} from "./docs/docRoomCore.ts";
 import { liveUnavailable } from "./Rooms.ts";
 
 /** How long a doc's room may take to accept a WebSocket. */
@@ -56,6 +61,7 @@ export interface DocRoomTransport {
     changes: DocRolesRead<DocRoleNow>,
   ) => Effect.Effect<void, unknown>;
   readonly docDeleted: (docId: string) => Effect.Effect<void, unknown>;
+  readonly formatVersionChanged: (change: DocFormatChange) => Effect.Effect<boolean, unknown>;
   readonly addCommentMark: (input: DocCommentMarkRequest) => Effect.Effect<boolean, unknown>;
   readonly seedSnapshot: (input: DocSeedRequest) => Effect.Effect<boolean, unknown>;
   readonly readSnapshot: (docId: string) => Effect.Effect<DocRoomSnapshot | null, unknown>;
@@ -150,6 +156,14 @@ export class DocRooms extends Context.Service<
     ) => Effect.Effect<void>;
 
     /**
+     * Tells the room its doc's stored format rose (a first image or link
+     * preview), so connections of an older format turn read-only at once;
+     * never fails (two seconds, then logged and dropped: each app's next
+     * check reads the format again).
+     */
+    readonly formatVersionChanged: (change: DocFormatChange) => Effect.Effect<void>;
+
+    /**
      * Asks the room to mark the text of a comment just stored (only the
      * comment's mark, never another change). Answers whether it did; never
      * fails: a room it cannot reach (two seconds) answers `false`, and the
@@ -205,6 +219,7 @@ export class DocRooms extends Context.Service<
     connect: () => Effect.fail(liveUnavailable),
     check: () => Effect.fail(liveUnavailable),
     accessChanged: () => Effect.void,
+    formatVersionChanged: () => Effect.void,
     docDeleted: () => Effect.void,
     addCommentMark: () => Effect.succeed(false),
     seedSnapshot: () => Effect.fail(liveUnavailable),
@@ -251,6 +266,13 @@ export class DocRooms extends Context.Service<
               tellTimeout,
               "Telling a doc's room about access",
             ),
+
+      formatVersionChanged: (change) =>
+        bounded(
+          transport.formatVersionChanged(change),
+          tellTimeout,
+          "Telling a doc's room about its format",
+        ),
 
       docDeleted: (docId) =>
         reach(
