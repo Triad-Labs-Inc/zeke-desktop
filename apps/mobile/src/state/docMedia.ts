@@ -45,6 +45,8 @@ import type { WorkspaceBinding } from "./workspaceController.ts";
 export interface DocImageFiles {
   /** Writes `bytes` as the file `name` in the doc images' folder; answers its local address. */
   readonly write: (name: string, bytes: Uint8Array) => Promise<string>;
+  /** Whether a file previously returned by `write` is still on disk (iOS may purge cache). */
+  readonly exists: (uri: string) => Promise<boolean>;
   /** Removes every doc image file. */
   readonly wipe: () => Promise<void>;
 }
@@ -52,6 +54,7 @@ export interface DocImageFiles {
 /** A phone (or test) that keeps no doc image files: the large view and Share have none. */
 export const noDocImageFiles: DocImageFiles = {
   write: () => Promise.reject(new Error("No files on this device.")),
+  exists: () => Promise.resolve(false),
   wipe: () => Promise.resolve(),
 };
 
@@ -112,6 +115,7 @@ const createPreviewList = (load: () => Promise<ReadonlyArray<DocLinkPreview> | n
         if (previews === null) return false;
         loaded = true;
         missed.clear();
+        byUrl.clear();
         for (const preview of previews) byUrl.set(preview.url, preview);
         return true;
       })
@@ -274,14 +278,22 @@ export const createDocMedia = (options: DocMediaOptions) => {
     /**
      * A local file of the image, for the large view and Share: written
      * once from the image's bytes, read from the server first when they
-     * are not here. `null` when neither can be done now.
+     * are not here. Verifies a previously written file still exists on disk
+     * (iOS may purge cache files) and recreates it if missing. `null` when
+     * neither can be done now.
      */
-    imageFile: (docId: string, imageId: string): Promise<string | null> => {
+    imageFile: async (docId: string, imageId: string): Promise<string | null> => {
       const bound = options.binding();
-      if (bound === null) return Promise.resolve(null);
+      if (bound === null) return null;
       const key = keyOf(bound, docId, imageId);
       const written = files.get(key);
-      if (written !== undefined) return written;
+      if (written !== undefined) {
+        const uri = await written;
+        if (uri !== null && (await options.files.exists(uri).catch(() => false))) {
+          return uri;
+        }
+        if (files.get(key) === written) files.delete(key);
+      }
       const asked = generation;
       const writing = readImage(docId, imageId).then(async (dataUrl) => {
         const kind = dataUrl === null ? null : dataUrlKindOf(dataUrl);
@@ -298,6 +310,12 @@ export const createDocMedia = (options: DocMediaOptions) => {
         if (uri === null && files.get(key) === writing) files.delete(key);
       });
       return writing;
+    },
+
+    /** Drops cached link previews for `docId` so reopening fetches a fresh list. */
+    invalidateLinkPreviews: (docId: string) => {
+      const bound = options.binding();
+      if (bound !== null) previewLists.delete(keyOf(bound, docId));
     },
 
     /** The preview the doc's list has for `url`; `null` when it lists none. Never reads the page. */

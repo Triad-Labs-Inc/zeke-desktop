@@ -101,11 +101,14 @@ export const fakeDocMediaApi = () => {
 export const fakeDocImageFiles = () => {
   const written = new Map<string, Uint8Array>();
   let wipes = 0;
+  const prefix = "file:///cache/zeke-doc-images/";
   const files: DocImageFiles = {
     write: (name, bytes) => {
       written.set(name, bytes);
-      return Promise.resolve(`file:///cache/zeke-doc-images/${name}`);
+      return Promise.resolve(`${prefix}${name}`);
     },
+    exists: (uri) =>
+      Promise.resolve(uri.startsWith(prefix) && written.has(uri.slice(prefix.length))),
     wipe: () => {
       wipes += 1;
       written.clear();

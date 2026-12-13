@@ -16,7 +16,8 @@ import type { DocMedia } from "./docMedia.ts";
 export type DocMediaLinkServices = Pick<
   DocMedia,
   "imageDataUrl" | "readLinkPreview" | "resolveLinkPreview" | "linkPreviewPicture"
->;
+> &
+  Partial<Pick<DocMedia, "invalidateLinkPreviews">>;
 
 export const createDocMediaLink = (options: {
   readonly docId: string;
@@ -26,6 +27,7 @@ export const createDocMediaLink = (options: {
   readonly canResolve: () => boolean;
 }) => {
   const { docId, media } = options;
+  media.invalidateLinkPreviews?.(docId);
   let active = true;
 
   const answer = <A>(asked: Promise<A>, reply: (value: A | null) => NativeToEditorMessage) => {
@@ -89,6 +91,7 @@ export const createDocMediaLink = (options: {
 
     /** The screen showed again: answers go to the page once more. */
     start: () => {
+      media.invalidateLinkPreviews?.(docId);
       active = true;
     },
   };

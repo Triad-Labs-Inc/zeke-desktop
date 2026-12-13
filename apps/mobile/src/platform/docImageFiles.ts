@@ -33,6 +33,13 @@ export const expoDocImageFiles: DocImageFiles = {
     await file.write(bytes);
     return file.uri;
   },
+  exists: (uri) => {
+    try {
+      return Promise.resolve(new File(uri).exists);
+    } catch {
+      return Promise.resolve(false);
+    }
+  },
   wipe: () => {
     try {
       const root = folder();

@@ -243,17 +243,26 @@ export function LocalImageViewerModal({
   readonly onRetry: () => void;
   readonly onClose: () => void;
 }) {
-  const [shareFailed, setShareFailed] = useState(false);
+  const [shareFailedUri, setShareFailedUri] = useState<string | null>(null);
   const [drawFailed, setDrawFailed] = useState<string | null>(null);
   const [stage, setStage] = useState<{ readonly width: number; readonly height: number } | null>(
     null,
   );
   const failed = uri !== null && drawFailed === uri;
+  const shareFailed = visible && uri !== null && shareFailedUri === uri;
   const canShare = uri !== null && !failed;
+
+  const close = () => {
+    setShareFailedUri(null);
+    setDrawFailed(null);
+    onClose();
+  };
 
   const share = async () => {
     if (uri === null) return;
-    setShareFailed(!(await shareDownloadedFile(uri)));
+    setShareFailedUri(null);
+    const shared = await shareDownloadedFile(uri);
+    if (!shared) setShareFailedUri(uri);
   };
 
   return (
@@ -261,13 +270,13 @@ export function LocalImageViewerModal({
       visible={visible}
       animationType="fade"
       presentationStyle="fullScreen"
-      onRequestClose={onClose}
+      onRequestClose={close}
     >
       {/* oxlint-disable-next-line react/style-prop-object -- expo-status-bar's `style` is a word, not a style. */}
       <StatusBar style="light" />
       <SafeAreaView style={[styles.fill, { backgroundColor: surround }]}>
         <View style={styles.bar}>
-          <Pressable accessibilityRole="button" onPress={onClose} hitSlop={12}>
+          <Pressable accessibilityRole="button" onPress={close} hitSlop={12}>
             <AppText variant="callout" style={{ color: ink }}>
               Close
             </AppText>

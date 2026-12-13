@@ -141,13 +141,17 @@ describe("a doc's images", () => {
     expect(context.api.calls.filter((call) => call[4] === otherImageId)).toHaveLength(2);
   });
 
-  it("writes a file of an image once, for the large view and Share, named by ids only", async () => {
+  it("writes a file of an image once, and recreates it if iOS purges the cached file", async () => {
     const context = setup();
     const uri = await context.media.imageFile(docId, imageId);
     expect(uri).toBe(`file:///cache/zeke-doc-images/${docId}-${imageId}.png`);
     expect(context.files.written.get(`${docId}-${imageId}.png`)).toEqual(pngBytes());
     expect(await context.media.imageFile(docId, imageId)).toBe(uri);
     expect(context.api.calls.filter((call) => call[0] === "image")).toHaveLength(1);
+    // Simulate iOS removing the cached file while the session is open.
+    context.files.written.delete(`${docId}-${imageId}.png`);
+    expect(await context.media.imageFile(docId, imageId)).toBe(uri);
+    expect(context.files.written.get(`${docId}-${imageId}.png`)).toEqual(pngBytes());
   });
 
   it("forgets every image and file, and drops answers still out, when cleared", async () => {
@@ -198,6 +202,12 @@ describe("a doc's link previews", () => {
     expect(await context.media.readLinkPreview(docId, "https://fernhill.example")).toBeNull();
     expect(await context.media.readLinkPreview(docId, "https://fernhill.example")).toBeNull();
     expect(context.api.calls).toHaveLength(2);
+    // Reopening the doc after Show link previews is turned off drops the saved cards.
+    context.media.invalidateLinkPreviews(docId);
+    context.api.answers.previews = () =>
+      Promise.resolve({ ok: true, value: { _tag: "DocLinkPreviewList", previews: [] } });
+    expect(await context.media.readLinkPreview(docId, url)).toBeNull();
+    expect(context.media.cachedLinkPreview(docId, url)).toBeUndefined();
   });
 
   it("asks again for a page still loading, and says loading when the list cannot be read", async () => {
