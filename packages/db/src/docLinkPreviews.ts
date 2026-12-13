@@ -4,7 +4,7 @@ import {
   docMediaFormatVersion,
   isValidDocPublicLinkToken,
 } from "@zeke/shared/docRules";
-import { and, asc, count, eq, inArray, type SQL } from "drizzle-orm";
+import { and, asc, count, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -18,9 +18,10 @@ import {
   type DocFormatRaised,
   DocRoleNotAllowed,
   lockDocForEdit,
-  type NoDocAccess,
+  NoDocAccess,
   raiseDocFormatVersion,
 } from "./docs.ts";
+import { readHasExpired, readIsLost, readIsOut } from "./linkPreviewRows.ts";
 import { docLinkPreviews, docPublicLinks, linkPreviewPages, workspaces } from "./schema.ts";
 import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
 
@@ -65,6 +66,8 @@ export class DocLinkPreviewLimitReached extends Schema.TaggedError<
 /** A page a doc lists, as the workspace's row of it holds it. */
 export interface DocLinkPreviewPage {
   readonly id: string;
+  /** The workspace whose read it is: the server's key for its pictures' cache, never answered. */
+  readonly workspaceId: string;
   readonly url: string;
   /** `loading` while a first read is out, `ready` with something to show, `none` without. */
   readonly state: "loading" | "ready" | "none";
@@ -88,6 +91,7 @@ export interface DocLinkPreviewAttached extends DocFormatRaised {
 
 const pageColumns = {
   id: linkPreviewPages.id,
+  workspaceId: linkPreviewPages.workspaceId,
   url: linkPreviewPages.url,
   state: linkPreviewPages.state,
   siteName: linkPreviewPages.siteName,
@@ -234,6 +238,134 @@ export const attachDocLinkPreview = (
       }),
     );
   }).pipe(Effect.withSpan("attachDocLinkPreview"));
+
+/** What {@link copyDocLinkPreviews} answers: how many pages it listed, and the target's format now. */
+export interface DocLinkPreviewsCopied extends DocFormatRaised {
+  readonly copied: number;
+}
+
+/** `urls` as an SQL `text[]`. */
+const textArray = (urls: ReadonlyArray<string>) =>
+  urls.length === 0
+    ? sql`'{}'::text[]`
+    : sql`array[${sql.join(
+        urls.map((url) => sql`${url}`),
+        sql`, `,
+      )}]::text[]`;
+
+/**
+ * Lists on the doc `target` names the pages of `urls` that the doc
+ * `source` names lists, for opening a version as a new doc: both in one
+ * workspace, the person an editor of both ({@link DocRoleNotAllowed}
+ * otherwise; the target's role is read again under its lock). A page the
+ * source does not list is skipped, so a copy shows only what the original
+ * did; at most `docMaxLinkPreviewsPerDoc` pages in all. Raises the
+ * target's stored format to `docMediaFormatVersion` when it lists one.
+ * One statement after the lock.
+ */
+export const copyDocLinkPreviews = (
+  source: DocAccess,
+  target: DocAccess,
+  urls: ReadonlyArray<string>,
+): Effect.Effect<
+  DocLinkPreviewsCopied,
+  DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (source.workspaceId !== target.workspaceId || source.userId !== target.userId) {
+      return yield* new NoDocAccess();
+    }
+    if (!canEditWithDocRole(source.docRole) || !canEditWithDocRole(target.docRole)) {
+      return yield* new DocRoleNotAllowed();
+    }
+    const wanted = [...new Set(urls)];
+    if (wanted.length === 0) {
+      return { copied: 0, formatVersion: target.formatVersion, formatVersionUpgraded: false };
+    }
+    const drizzle = drizzleOf(yield* Database);
+    return yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        const locked = yield* lockDocForEdit(tx, target);
+        const rows = yield* tx
+          .execute<{ readonly page_id: string }>(
+            sql`insert into ${docLinkPreviews} (workspace_id, doc_id, page_id)
+              select ${locked.workspaceId}::uuid, ${locked.docId}::uuid, listed.page_id
+              from ${docLinkPreviews} as listed
+              join ${linkPreviewPages} as page
+                on page.id = listed.page_id and page.workspace_id = listed.workspace_id
+              where listed.workspace_id = ${source.workspaceId}::uuid
+                and listed.doc_id = ${source.docId}::uuid
+                and page.url = any(${textArray(wanted)})
+              order by page.url
+              limit ${docMaxLinkPreviewsPerDoc}
+              on conflict do nothing
+              returning page_id`,
+            "objects",
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+        if (rows.length === 0) {
+          return {
+            copied: 0,
+            formatVersion: locked.formatVersion,
+            formatVersionUpgraded: false,
+          };
+        }
+        const format = yield* raiseDocFormatVersion(tx, locked, docMediaFormatVersion);
+        return { copied: rows.length, ...format };
+      }),
+    );
+  }).pipe(Effect.withSpan("copyDocLinkPreviews"));
+
+/**
+ * What the server has to do before it lists the page of `url` on a doc
+ * (see {@link findDocLinkPreviewWork}): nothing may be read (`off`, the
+ * workspace's switch is off), the page was read and holds (`fresh`), it
+ * needs a read (`read`: never read, a read lost, or expired with none
+ * out), or its first read is out (`wait`).
+ */
+export type DocLinkPreviewWork = "off" | "fresh" | "read" | "wait";
+
+/**
+ * The work before listing the workspace's page of `url` (already
+ * `linkPreviewUrlOf`'s form) on the doc `access` names, read as a
+ * message's (`findLinkPreviewWork`): the switch first, so a workspace
+ * that shows no previews never has a page read. One statement by primary
+ * keys; it writes nothing and takes no role (the listing does).
+ */
+export const findDocLinkPreviewWork = (
+  access: DocAccess,
+  url: string,
+): Effect.Effect<DocLinkPreviewWork, DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .execute<{
+        readonly previews_on: boolean;
+        readonly state: string | null;
+        readonly reading: boolean | null;
+        readonly lost: boolean | null;
+        readonly expired: boolean | null;
+      }>(
+        sql`select workspace.link_previews as previews_on, page.state,
+            ${readIsOut(sql`page.fetching_since`)} as reading,
+            ${readIsLost(sql`page.fetching_since`)} as lost,
+            ${readHasExpired(sql`page.expires_at`)} as expired
+          from ${workspaces} as workspace
+          left join ${linkPreviewPages} as page
+            on page.workspace_id = workspace.id and page.url = ${url}
+          where workspace.id = ${access.workspaceId}::uuid`,
+        "objects",
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    if (row === undefined || !row.previews_on) {
+      return "off";
+    }
+    if (row.state === null || row.lost === true || (row.expired === true && row.reading !== true)) {
+      return "read";
+    }
+    return row.state === "loading" && row.reading === true ? "wait" : "fresh";
+  }).pipe(Effect.withSpan("findDocLinkPreviewWork"));
 
 /**
  * The page `pageId` the doc `access` names lists, for anyone who may open

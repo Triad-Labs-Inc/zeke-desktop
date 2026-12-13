@@ -168,6 +168,7 @@ export {
   getDoc,
   moveDocToFolder,
   NoDocAccess,
+  raiseDocFormat,
   renameDoc,
   type RenamedDoc,
 } from "./docs.ts";
@@ -230,11 +231,15 @@ export {
 } from "./docImages.ts";
 export {
   attachDocLinkPreview,
+  copyDocLinkPreviews,
   type DocLinkPreviewAttached,
   DocLinkPreviewLimitReached,
   DocLinkPreviewNotFound,
   type DocLinkPreviewPage,
+  type DocLinkPreviewsCopied,
+  type DocLinkPreviewWork,
   findDocLinkPreviewPage,
+  findDocLinkPreviewWork,
   findPublicDocLinkPreviewPage,
   listDocLinkPreviewPagesForUrls,
   listPublicDocLinkPreviewPages,

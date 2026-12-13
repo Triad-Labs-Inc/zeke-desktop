@@ -11,6 +11,7 @@ import {
   type DocCommentRow,
   type DocCommentWritten,
   type DocDetails,
+  type DocFormatRaised,
   type DocFolder,
   type DocList,
   type DocMadePrivate,
@@ -41,6 +42,7 @@ import {
   makeDocPrivate,
   moveDocToFolder,
   postDocCard,
+  raiseDocFormat,
   readDocRolesForUsers,
   readDocRolesOfUser,
   readPublicDocBlocksByToken,
@@ -117,7 +119,7 @@ export const docFolderNotFound = new DocFolderNotFound({
   message: "This folder does not exist.",
 });
 
-const docActionNotAllowed = new DocActionNotAllowed({
+export const docActionNotAllowed = new DocActionNotAllowed({
   message: "Your access to this doc does not allow this.",
 });
 
@@ -247,6 +249,16 @@ export class Docs extends Context.Service<
       RenamedDoc,
       InvalidWorkspaceRequest | DocActionNotAllowed | DocNotFound | Unavailable
     >;
+
+    /**
+     * Raises the doc's stored format to at least `version`; its owner and
+     * editors only. For a version opened as a new doc, whose text keeps
+     * the format it was saved in.
+     */
+    readonly raiseFormat: (
+      access: DocAccess,
+      version: number,
+    ) => Effect.Effect<DocFormatRaised, DocActionNotAllowed | DocNotFound | Unavailable>;
 
     /** Moves the doc into one of its owner's folders, or out with `null`; its owner only. */
     readonly move: (
@@ -477,6 +489,7 @@ export class Docs extends Context.Service<
     create: () => Effect.fail(workspacesUnavailable),
     get: () => Effect.fail(workspacesUnavailable),
     rename: () => Effect.fail(workspacesUnavailable),
+    raiseFormat: () => Effect.fail(workspacesUnavailable),
     move: () => Effect.fail(workspacesUnavailable),
     delete: () => Effect.fail(workspacesUnavailable),
     share: () => Effect.fail(workspacesUnavailable),
@@ -540,6 +553,11 @@ export class Docs extends Context.Service<
             ...roleNotAllowed,
             DocTitleNotValid: () => Effect.fail(invalidTitle),
           }),
+        ),
+
+      raiseFormat: (access, version) =>
+        run(raiseDocFormat(access, version)).pipe(
+          Effect.catchTags({ ...memberFailures, ...noDocAccess, ...roleNotAllowed }),
         ),
 
       move: (access, folderId) =>

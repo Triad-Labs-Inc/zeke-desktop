@@ -32,6 +32,29 @@ export const tellDocAccessChanged = (access: DocAccess, userIds: ReadonlyArray<s
     );
   });
 
+/**
+ * After a write raised the stored format of `access`'s doc (its first image
+ * or link preview): its room tells connections of an older format, so an
+ * app that cannot read the new one turns read-only at once.
+ */
+export const tellDocFormatRaised = (
+  access: DocAccess,
+  raised: { readonly formatVersion: number; readonly formatVersionUpgraded: boolean },
+) =>
+  Effect.gen(function* () {
+    if (!raised.formatVersionUpgraded) {
+      return;
+    }
+    const docRooms = yield* DocRooms;
+    yield* docRooms.inBackground(
+      docRooms.formatVersionChanged({
+        workspaceId: access.workspaceId,
+        docId: access.docId,
+        formatVersion: raised.formatVersion,
+      }),
+    );
+  });
+
 /** After docs were deleted (one, or a workspace's): their rooms close and forget them. */
 export const tellDocsDeleted = (docIds: ReadonlyArray<string>) =>
   Effect.gen(function* () {

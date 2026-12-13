@@ -73,6 +73,8 @@ import {
   DocFolderNotFound,
   DocVersionNotFound,
   DocNotFound,
+  DocImageNotFound,
+  DocLinkPreviewNotFound,
   PublicDocLinkNotFound,
   PublicDocLinksDisabled,
 } from "@zeke/shared";
@@ -302,6 +304,8 @@ const routeFailures = [
   routeFailure(DocVersionNotFound, refusalStatuses.DocVersionNotFound),
   routeFailure(PublicDocLinksDisabled, refusalStatuses.PublicDocLinksDisabled),
   routeFailure(PublicDocLinkNotFound, refusalStatuses.PublicDocLinkNotFound),
+  routeFailure(DocImageNotFound, refusalStatuses.DocImageNotFound),
+  routeFailure(DocLinkPreviewNotFound, refusalStatuses.DocLinkPreviewNotFound),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

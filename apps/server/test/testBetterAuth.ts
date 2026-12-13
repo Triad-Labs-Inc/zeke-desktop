@@ -17,6 +17,7 @@ import { authFromBetterAuth, type BetterAuthServer, makeBetterAuth } from "../sr
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
+import { DocMedia } from "../src/DocMedia.ts";
 import { DocRooms } from "../src/DocRooms.ts";
 import { Docs } from "../src/Docs.ts";
 import { Downloads } from "../src/Downloads.ts";
@@ -88,6 +89,7 @@ export interface TestServices {
   readonly channels?: Channels["Service"];
   readonly conversations?: Conversations["Service"];
   readonly docs?: Docs["Service"];
+  readonly docMedia?: DocMedia["Service"];
   readonly docRooms?: DocRooms["Service"];
   readonly messages?: Messages["Service"];
   readonly messageFiles?: MessageFiles["Service"];
@@ -125,6 +127,7 @@ export const makeTestHandler = (
     withLogs(
       handleRequest.pipe(
         Effect.provideService(Docs, services.docs ?? Docs.unavailable),
+        Effect.provideService(DocMedia, services.docMedia ?? DocMedia.unavailable),
         Effect.provideService(DocRooms, services.docRooms ?? DocRooms.none),
       ),
     ).pipe(
@@ -227,6 +230,7 @@ export const makeSignInServer = Effect.gen(function* () {
     channels: Channels.fromDatabase(database),
     conversations: Conversations.fromDatabase(database),
     docs: Docs.fromDatabase(database, localServerOrigin),
+    docMedia: DocMedia.fromDatabase(database, fileStore.store),
     docRooms: recordedDocRooms.docRooms,
     messages: Messages.fromDatabase(database),
     messageFiles: MessageFiles.fromDatabase(database),

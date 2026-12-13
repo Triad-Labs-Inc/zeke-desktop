@@ -9,6 +9,7 @@ import { Channels } from "./Channels.ts";
 import { Conversations } from "./Conversations.ts";
 import { CustomEmoji } from "./CustomEmoji.ts";
 import { DatabaseHealth } from "./DatabaseHealth.ts";
+import { DocMedia } from "./DocMedia.ts";
 import { DocRooms } from "./DocRooms.ts";
 import { Docs } from "./Docs.ts";
 import { docRoomsFromNamespace } from "./docs/cloudflareDocRooms.ts";
@@ -171,6 +172,7 @@ const makeDatabaseServices = (
       channels: Channels.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
       conversations: Conversations.fromDatabase(database),
       docs: Docs.fromDatabase(database, publicOrigin),
+      docMedia: DocMedia.fromDatabase(database, fileStore),
       messages: Messages.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
       messageFiles: MessageFiles.fromDatabase(database),
       customEmoji: CustomEmoji.fromDatabase(database, fileStore),
@@ -221,6 +223,7 @@ const servicesWithoutDatabase = {
   channels: Channels.unavailable,
   conversations: Conversations.unavailable,
   docs: Docs.unavailable,
+  docMedia: DocMedia.unavailable,
   messages: Messages.unavailable,
   messageFiles: MessageFiles.unavailable,
   customEmoji: CustomEmoji.unavailable,
@@ -341,6 +344,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       channels,
       conversations,
       docs,
+      docMedia,
       messages,
       messageFiles,
       customEmoji,
@@ -422,6 +426,8 @@ export default class Server extends Cloudflare.Worker<Server>()(
           return runSweepsApart([
             sweepFiles(store, messageFiles, undefined, budget),
             customEmoji.sweep,
+            // Doc images: after the files sweep, from what the run has left.
+            docMedia.sweep(budget),
             slack.sweep.pipe(
               Effect.flatMap((changes) =>
                 Effect.forEach(changes, tellSlackChange, { discard: true }).pipe(
@@ -452,7 +458,11 @@ export default class Server extends Cloudflare.Worker<Server>()(
 
     return {
       fetch: handleRequest
-        .pipe(Effect.provideService(Docs, docs), Effect.provideService(DocRooms, docRooms))
+        .pipe(
+          Effect.provideService(Docs, docs),
+          Effect.provideService(DocMedia, docMedia),
+          Effect.provideService(DocRooms, docRooms),
+        )
         .pipe(
           Effect.provideService(DatabaseHealth, databaseHealth),
           Effect.provideService(Auth, auth),

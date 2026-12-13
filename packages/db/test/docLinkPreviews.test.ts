@@ -7,6 +7,7 @@ import { Database, drizzleOf, toDatabaseError } from "../src/Database.ts";
 import {
   attachDocLinkPreview,
   claimLinkPreviewPages,
+  copyDocLinkPreviews,
   createDoc,
   createWorkspace,
   deleteDoc,
@@ -15,6 +16,7 @@ import {
   DocRoleNotAllowed,
   findDocAccess,
   findDocLinkPreviewPage,
+  findDocLinkPreviewWork,
   findPublicDocLinkPreviewPage,
   findWorkspaceMember,
   listDocLinkPreviewPagesForUrls,
@@ -297,5 +299,83 @@ describe("doc link previews", () => {
         );
       }),
     ),
+  );
+
+  it.live(
+    "says what a doc's preview needs before listing: off, a read, a wait, or nothing",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam();
+          const doc = yield* team.owned(team.founder);
+          const url = "https://kestrel.example.com/work";
+          assert.strictEqual(yield* findDocLinkPreviewWork(doc, url), "read");
+          yield* claimLinkPreviewPages(team.workspace.id, [url]);
+          assert.strictEqual(yield* findDocLinkPreviewWork(doc, url), "wait");
+          yield* saveLinkPreviewPage(team.workspace.id, url, { title: "Kestrel" });
+          assert.strictEqual(yield* findDocLinkPreviewWork(doc, url), "fresh");
+          yield* setLinkPreviewPageForTests(team.workspace.id, url, {
+            expiresAt: new Date(Date.now() - 60_000),
+          });
+          assert.strictEqual(yield* findDocLinkPreviewWork(doc, url), "read");
+          yield* setLinkPreviewPageForTests(team.workspace.id, url, {
+            state: "loading",
+            fetchingSince: new Date(Date.now() - 10 * 60_000),
+          });
+          assert.strictEqual(yield* findDocLinkPreviewWork(doc, url), "read");
+
+          yield* setWorkspaceLinkPreviews(yield* team.memberOf(team.founder), false);
+          assert.strictEqual(yield* findDocLinkPreviewWork(doc, url), "off");
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "copies only the pages the source lists to a copy, raising its format, for an editor of both",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam();
+          const maya = yield* team.add("Maya");
+          const vic = yield* team.add("Vic");
+          const source = yield* team.owned(team.founder, "Source");
+          const target = yield* team.owned(team.founder, "Copy");
+          const listed = "https://listed.example.com/";
+          const unlisted = "https://unlisted.example.com/";
+          yield* team.readPage(listed);
+          yield* team.readPage(unlisted);
+          yield* attachDocLinkPreview(source, listed);
+
+          const copied = yield* copyDocLinkPreviews(source, target, [listed, unlisted, listed]);
+          assert.strictEqual(copied.copied, 1);
+          assert.isTrue(copied.formatVersionUpgraded);
+          assert.strictEqual(copied.formatVersion, docMediaFormatVersion);
+          assert.deepStrictEqual(
+            (yield* listDocLinkPreviewPagesForUrls(target, [listed, unlisted])).map(
+              (page) => page.url,
+            ),
+            [listed],
+          );
+          const empty = yield* copyDocLinkPreviews(source, target, []);
+          assert.deepStrictEqual(empty, {
+            copied: 0,
+            formatVersion: target.formatVersion,
+            formatVersionUpgraded: false,
+          });
+
+          yield* shareDoc(source, { target: user(vic), role: "view" });
+          const viewerSource = yield* team.docOf(vic, source.docId);
+          const vicOwn = yield* team.owned(vic, "Vic's");
+          assert.instanceOf(
+            yield* failureOf(copyDocLinkPreviews(viewerSource, vicOwn, [listed])),
+            DocRoleNotAllowed,
+          );
+          const mayaOwn = yield* team.owned(maya, "Maya's");
+          assert.isDefined(yield* failureOf(copyDocLinkPreviews(source, mayaOwn, [listed])));
+          assert.strictEqual(yield* listedCount(mayaOwn.docId), 0);
+        }),
+      ),
+    timeout,
   );
 });

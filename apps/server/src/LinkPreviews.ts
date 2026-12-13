@@ -3,6 +3,8 @@ import {
   type ChannelAccess,
   claimLinkPreviewPages,
   type Database,
+  type DocAccess,
+  findDocLinkPreviewWork,
   findLinkPreviewPicture,
   findLinkPreviewWork,
   finishLinkPreviews,
@@ -113,6 +115,17 @@ import { databaseFailures, runOn } from "./Workspaces.ts";
  * Every address fetched, a page's, a redirect's or a picture's, passes
  * `isPublicAddress`: never Zeke's own zone or the server's own public
  * origin, never a name that resolves to any private address.
+ *
+ * A doc's preview block reads its page the same way, but in the request
+ * ({@link LinkPreviews.readDocPage}): the editor waits for the card. The
+ * switch comes first (`findDocLinkPreviewWork`: nothing is fetched while
+ * it is off), the read is counted against the editor as a message's page
+ * against its author, and a read another request is making is waited for
+ * within {@link waitBudget}. A doc's pictures go through
+ * {@link LinkPreviews.pictureAt} once the doc's list said the page is the
+ * reader's to see, and the public page's through
+ * {@link LinkPreviews.cachedPictureAt}, which only ever reads the cache: an
+ * anonymous visitor never makes the server fetch anything.
  *
  * {@link LinkPreviews.sweep}, from the hourly cron, removes the pages no
  * message links any more (`sweepLinkPreviewPages`) and the person counts
@@ -303,6 +316,42 @@ export class LinkPreviews extends Context.Service<
       rooms: PreviewRooms,
     ) => Effect.Effect<Option.Option<Picture>, ChannelNotFound | WorkspacesUnavailable>;
     /**
+     * Reads the workspace's page of `url` (already `linkPreviewUrlOf`'s
+     * form) for a preview block of the doc `access` names, before it is
+     * listed: `off`, with nothing fetched, while the workspace shows no
+     * previews; else `done` once the page holds a read, or a read was not
+     * let through (the editor's limit) or did not finish in time: the
+     * listing then finds what the row holds, or no row. Fails only when
+     * the database cannot answer.
+     */
+    readonly readDocPage: (
+      access: DocAccess,
+      url: string,
+      rooms: PreviewRooms,
+    ) => Effect.Effect<"off" | "done", WorkspacesUnavailable>;
+    /**
+     * The picture at `address` (the image or icon of a page a doc lists,
+     * which the caller checked the reader may see), from the cache, else
+     * fetched and counted against the reader as a message preview's is;
+     * `None` for anything that cannot be served.
+     */
+    readonly pictureAt: (
+      reader: { readonly workspaceId: string; readonly userId: string },
+      picture: LinkPreviewPicture,
+      address: string,
+      rooms: PreviewRooms,
+    ) => Effect.Effect<Option.Option<Picture>>;
+    /**
+     * The picture at `address` from the cache alone, for the public page:
+     * never a fetch, so `None` whenever no reader of the doc fetched it
+     * within the cache's day.
+     */
+    readonly cachedPictureAt: (
+      workspaceId: string,
+      picture: LinkPreviewPicture,
+      address: string,
+    ) => Effect.Effect<Option.Option<Picture>>;
+    /**
      * The hourly sweep: removes expired pages no message links, a bounded
      * number a run, and the person counts whose window ended. Fails only
      * when the database cannot answer.
@@ -314,6 +363,9 @@ export class LinkPreviews extends Context.Service<
   static readonly none = LinkPreviews.of({
     readPages: () => Effect.void,
     picture: () => Effect.succeedNone,
+    readDocPage: () => Effect.succeed("off"),
+    pictureAt: () => Effect.succeedNone,
+    cachedPictureAt: () => Effect.succeedNone,
     sweep: Effect.succeed({ pagesRemoved: 0, pagesKept: 0, countsRemoved: 0 }),
   });
 
@@ -433,6 +485,70 @@ export class LinkPreviews extends Context.Service<
         Effect.catchCause(() => Effect.logWarning("Reading a message's link previews failed.")),
       );
 
+    /** The cached picture at `address`: `undefined` when the cache has no word of it. */
+    const cachedAt = (workspaceId: string, picture: LinkPreviewPicture, address: string) =>
+      Effect.gen(function* () {
+        const rules = pictureRulesOf(picture, deps);
+        const key = yield* cacheKeyOf(workspaceId, picture, address);
+        const cached = yield* readCachedPicture(cache, key, rules);
+        return {
+          rules,
+          key,
+          found:
+            cached === undefined
+              ? undefined
+              : cached.kind === "picture"
+                ? Option.fromUndefinedOr(drawable(cached.picture))
+                : Option.none<Picture>(),
+        };
+      });
+
+    /** The picture at `address` for `reader`: the cache, else a counted fetch kept in it. */
+    const pictureAt = (
+      reader: { readonly workspaceId: string; readonly userId: string },
+      picture: LinkPreviewPicture,
+      address: string,
+      rooms: PreviewRooms,
+    ) =>
+      Effect.gen(function* () {
+        const { rules, key, found } = yield* cachedAt(reader.workspaceId, picture, address);
+        if (found !== undefined) {
+          return found;
+        }
+        if (!(yield* admit(rooms, reader.workspaceId, reader.userId, "picture"))) {
+          return Option.none<Picture>();
+        }
+        const fetched = drawable(
+          yield* fetchPicture(options.fetch, address, rules).pipe(
+            Effect.orElseSucceed(() => undefined),
+          ),
+        );
+        // Kept after the answer, as the bot posts' icons are.
+        yield* rooms.inBackground(putCachedPicture(cache, key, fetched, pictureLifetimes));
+        return Option.fromUndefinedOr(fetched);
+      });
+
+    const readDocPage = (access: DocAccess, url: string, rooms: PreviewRooms) =>
+      Effect.gen(function* () {
+        const work = yield* run(findDocLinkPreviewWork(access, url));
+        if (work === "off") {
+          return "off" as const;
+        }
+        if (work === "read" && (yield* admit(rooms, access.workspaceId, access.userId, "page"))) {
+          const claimed = yield* run(claimLinkPreviewPages(access.workspaceId, [url]));
+          if (claimed.includes(url)) {
+            const page = yield* readPage(url);
+            yield* run(saveLinkPreviewPage(access.workspaceId, url, page));
+            return "done" as const;
+          }
+          // A read another request took first.
+          yield* waitForReads(access.workspaceId, [url]);
+        } else if (work === "wait") {
+          yield* waitForReads(access.workspaceId, [url]);
+        }
+        return "done" as const;
+      }).pipe(Effect.catchTags(databaseFailures));
+
     return LinkPreviews.of({
       readPages,
       picture: (access, input, rooms) =>
@@ -446,26 +562,14 @@ export class LinkPreviews extends Context.Service<
           if (address === null) {
             return Option.none<Picture>();
           }
-          const rules = pictureRulesOf(input.picture, deps);
-          const key = yield* cacheKeyOf(access.workspaceId, input.picture, address);
-          const cached = yield* readCachedPicture(cache, key, rules);
-          if (cached !== undefined) {
-            return cached.kind === "picture"
-              ? Option.fromUndefinedOr(drawable(cached.picture))
-              : Option.none<Picture>();
-          }
-          if (!(yield* admit(rooms, access.workspaceId, access.userId, "picture"))) {
-            return Option.none<Picture>();
-          }
-          const fetched = drawable(
-            yield* fetchPicture(options.fetch, address, rules).pipe(
-              Effect.orElseSucceed(() => undefined),
-            ),
-          );
-          // Kept after the answer, as the bot posts' icons are.
-          yield* rooms.inBackground(putCachedPicture(cache, key, fetched, pictureLifetimes));
-          return Option.fromUndefinedOr(fetched);
+          return yield* pictureAt(access, input.picture, address, rooms);
         }),
+      readDocPage,
+      pictureAt,
+      cachedPictureAt: (workspaceId, picture, address) =>
+        cachedAt(workspaceId, picture, address).pipe(
+          Effect.map(({ found }) => found ?? Option.none<Picture>()),
+        ),
       sweep: Effect.gen(function* () {
         const pages = yield* run(
           sweepLinkPreviewPages(

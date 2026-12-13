@@ -246,7 +246,7 @@ describe("doc public links, through the routes", () => {
           assert.strictEqual(answer.headers.get("content-type"), "text/html; charset=utf-8");
           assert.strictEqual(
             answer.headers.get("content-security-policy"),
-            "default-src 'none'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
           );
           assert.strictEqual(answer.headers.get("x-content-type-options"), "nosniff");
           assert.strictEqual(answer.headers.get("referrer-policy"), "no-referrer");

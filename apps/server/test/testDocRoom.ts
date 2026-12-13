@@ -88,6 +88,7 @@ export const makeRoom = () => {
       now?: number;
       sessionExpiresAt?: number;
       readAtMicros?: number;
+      formatVersion?: number;
     } = {},
   ) => {
     const now = options.now ?? start;
@@ -99,7 +100,7 @@ export const makeRoom = () => {
       sessionId: options.sessionId ?? `session-${role}`,
       sessionExpiresAt: options.sessionExpiresAt ?? start + 24 * 60 * 60_000,
       role,
-      formatVersion: 1,
+      formatVersion: options.formatVersion ?? 1,
       readAtMicros: options.readAtMicros ?? now,
     };
     expect(core.admit(request, now)).toEqual({ kind: "admitted" });

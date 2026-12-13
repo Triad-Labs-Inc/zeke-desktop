@@ -76,7 +76,8 @@ export const decodeDocRoomAttachment = Schema.decodeUnknownOption(DocRoomAttachm
 /**
  * What the check route hands the room: one person's session, checked
  * again, and their role on the doc now (`null` once they lost it), read
- * at `readAtMicros` (as {@link DocRoomConnectRequest}'s).
+ * at `readAtMicros` (as {@link DocRoomConnectRequest}'s), with the doc's
+ * stored format read with it, which the room only ever raises its own to.
  */
 export interface DocRoomCheck {
   readonly userId: string;
@@ -84,4 +85,5 @@ export interface DocRoomCheck {
   readonly sessionExpiresAt: number;
   readonly role: DocAccessRole | null;
   readonly readAtMicros: number;
+  readonly formatVersion?: number;
 }
