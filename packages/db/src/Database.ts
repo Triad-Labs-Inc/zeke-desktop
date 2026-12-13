@@ -240,3 +240,17 @@ export const uuidArray = (ids: ReadonlyArray<string>) =>
         ids.map((id) => sql`${id}`),
         sql`, `,
       )}]::uuid[]`;
+
+/**
+ * A test's workspaces only, for a sweep (`onlyWorkspaceIds`), as a
+ * condition on `workspace_id`; every workspace when left out.
+ */
+export const onlyWorkspacesOf = (onlyWorkspaceIds: ReadonlyArray<string> | undefined) =>
+  onlyWorkspaceIds === undefined
+    ? sql`true`
+    : onlyWorkspaceIds.length === 0
+      ? sql`false`
+      : sql`workspace_id in (${sql.join(
+          onlyWorkspaceIds.map((id) => sql`${id}::uuid`),
+          sql`, `,
+        )})`;

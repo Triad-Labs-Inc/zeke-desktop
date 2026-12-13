@@ -42,6 +42,15 @@ export const docFolderNameMaxLength = 100;
 export const docFormatVersion = 1;
 
 /**
+ * The stored format a doc needs once it holds an image or a link preview
+ * block: the server raises a doc's `format_version` to at least this when
+ * the first one is added (`createDocImage`, `attachDocLinkPreview` in
+ * `packages/db`), so an app that knows only {@link docFormatVersion} opens
+ * it read-only rather than dropping blocks it cannot draw.
+ */
+export const docMediaFormatVersion = 2;
+
+/**
  * The shortest time between two versions the server keeps of one doc, in
  * milliseconds: a change projected sooner after the newest version replaces
  * it with a new version (a new id, the same number), so it keeps the end
@@ -68,6 +77,8 @@ export const docBlockKinds = [
   "blockquote",
   "codeBlock",
   "horizontalRule",
+  "image",
+  "linkPreview",
 ] as const;
 
 export type DocBlockKind = (typeof docBlockKinds)[number];
@@ -89,7 +100,7 @@ const characterCount = (text: string) => Array.from(text).length;
  * UTF-8 form. The same check as `messageTextProblem` in `messageText.ts`,
  * written out so this file still imports nothing.
  */
-const isStorable = (text: string): boolean => {
+export const isStorableDocText = (text: string): boolean => {
   for (let index = 0; index < text.length; index += 1) {
     const code = text.charCodeAt(index);
     if (code === 0) {
@@ -116,7 +127,7 @@ const isStorable = (text: string): boolean => {
  * or Postgres could not store it (a NUL or a lone surrogate).
  */
 export const normalizeDocTitle = (title: string): string | null => {
-  if (!isStorable(title)) {
+  if (!isStorableDocText(title)) {
     return null;
   }
   const trimmed = title.trim();
@@ -129,7 +140,7 @@ export const normalizeDocTitle = (title: string): string | null => {
  * `null` for any other.
  */
 export const normalizeDocFolderName = (name: string): string | null => {
-  if (!isStorable(name)) {
+  if (!isStorableDocText(name)) {
     return null;
   }
   const trimmed = name.trim();
@@ -169,7 +180,7 @@ export const docMaxCommentsPerDoc = 1000;
  * `null` for any other.
  */
 export const normalizeDocCommentBody = (body: string): string | null => {
-  if (!isStorable(body)) {
+  if (!isStorableDocText(body)) {
     return null;
   }
   const trimmed = body.trim();
@@ -196,11 +207,52 @@ export const truncateDocCommentQuote = (quote: string): string => {
  * `null` for any other.
  */
 export const normalizeDocCommentQuote = (quote: string): string | null => {
-  if (!isStorable(quote)) {
+  if (!isStorableDocText(quote)) {
     return null;
   }
   const trimmed = quote.trim();
   return characterCount(trimmed) <= docCommentQuoteMaxLength ? trimmed : null;
+};
+
+/**
+ * The longest block id a comment may target or a block atom may carry, in
+ * characters. A block's id is its permanent `blockId` from
+ * `@zeke/doc-format` (`crypto.randomUUID()`, 36 characters); the bound
+ * leaves room without letting a request store an essay. (The readable
+ * copy keeps any id up to its own, larger, `docBlockIdMaxLength`.)
+ */
+export const docTargetBlockIdMaxLength = 64;
+
+/**
+ * The shape of a block id a comment may target, or a block atom may
+ * carry: letters, digits, `_` and `-` only. The `unassigned:<position>`
+ * stand-ins of the readable copy (`doc_blocks`) never match, so a comment
+ * never targets a block that has no id of its own. The `doc_comments`
+ * CHECK constraint spells out the same pattern.
+ */
+export const docBlockIdPattern = new RegExp(`^[A-Za-z0-9_-]{1,${docTargetBlockIdMaxLength}}$`);
+
+/** Whether `blockId` has the shape of {@link docBlockIdPattern}. */
+export const isValidDocBlockId = (blockId: string): boolean => docBlockIdPattern.test(blockId);
+
+/**
+ * Why a new comment's target cannot be stored, or `undefined` when it can:
+ * a comment marks text (`anchor`), or a whole block such as an image
+ * (`targetBlockId`, of {@link docBlockIdPattern}'s shape), or neither (the
+ * doc as a whole), never both.
+ */
+export const docCommentTargetProblem = (input: {
+  readonly anchor?: unknown;
+  readonly targetBlockId?: string | null | undefined;
+}): "both" | "block-id" | undefined => {
+  const blockId = input.targetBlockId ?? null;
+  if (blockId === null) {
+    return undefined;
+  }
+  if (input.anchor !== undefined && input.anchor !== null) {
+    return "both";
+  }
+  return isValidDocBlockId(blockId) ? undefined : "block-id";
 };
 
 /**

@@ -1,6 +1,6 @@
 import { canEditWithDocRole, normalizeDocTitle } from "@zeke/shared/docRules";
 import { canDeleteOthersSharedDoc } from "@zeke/shared/workspacePermissions";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
   Database,
@@ -22,7 +22,7 @@ import {
   readDocAccess,
   readSummary,
 } from "./docReads.ts";
-import { docs } from "./schema.ts";
+import { docImages, docs } from "./schema.ts";
 import {
   lockActor,
   lockMemberRows,
@@ -273,6 +273,54 @@ export const lockOwnDoc = (
     return { actor: locked.actor, memberRows: locked.memberRows, access: locked.doc.access };
   });
 
+/**
+ * {@link lockDoc} for a write that needs the actor to edit the doc: its
+ * owner or an editor, as their role reads under the doc's lock.
+ */
+export const lockDocForEdit = (tx: Transaction, access: DocAccess) =>
+  Effect.gen(function* () {
+    const locked = yield* lockDoc(tx, access.workspaceId, access.userId, access.docId);
+    if (locked.doc.kind !== "access") {
+      return yield* new NoDocAccess();
+    }
+    if (!canEditWithDocRole(locked.doc.access.docRole)) {
+      return yield* new DocRoleNotAllowed();
+    }
+    return locked.doc.access;
+  });
+
+/** What {@link raiseDocFormatVersion} answers: the doc's stored format now, and whether it rose. */
+export interface DocFormatRaised {
+  readonly formatVersion: number;
+  readonly formatVersionUpgraded: boolean;
+}
+
+/**
+ * Raises the stored format of the doc `locked` names to at least
+ * `version`, inside the transaction that holds its row locked (`locked`
+ * was read under that lock, so its `formatVersion` is current). Never
+ * lowers it, and leaves `updated_at` alone: the doc's list order moves
+ * with its changes, not its format. One statement, or none when the doc
+ * already is at `version`.
+ */
+export const raiseDocFormatVersion = (
+  tx: Transaction,
+  locked: DocAccess,
+  version: number,
+): Effect.Effect<DocFormatRaised, DatabaseError> =>
+  locked.formatVersion >= version
+    ? Effect.succeed({ formatVersion: locked.formatVersion, formatVersionUpgraded: false })
+    : tx
+        .execute(
+          sql`update ${docs} set format_version = greatest(format_version, ${version}::integer)
+            where ${docs.workspaceId} = ${locked.workspaceId}::uuid
+              and ${docs.id} = ${locked.docId}::uuid`,
+        )
+        .pipe(
+          Effect.mapError(toDatabaseError),
+          Effect.as({ formatVersion: version, formatVersionUpgraded: true }),
+        );
+
 const titleOrFail = (title: string) => {
   const normalized = normalizeDocTitle(title);
   return normalized === null ? Effect.fail(new DocTitleNotValid()) : Effect.succeed(normalized);
@@ -358,13 +406,7 @@ export const renameDoc = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const locked = yield* lockDoc(tx, access.workspaceId, access.userId, access.docId);
-        if (locked.doc.kind !== "access") {
-          return yield* new NoDocAccess();
-        }
-        if (!canEditWithDocRole(locked.doc.access.docRole)) {
-          return yield* new DocRoleNotAllowed();
-        }
+        yield* lockDocForEdit(tx, access);
         yield* tx
           .update(docs)
           .set({ title })
@@ -413,11 +455,13 @@ export const moveDocToFolder = (
   }).pipe(Effect.withSpan("moveDocToFolder"));
 
 /**
- * Deletes a doc for good, with its access list. Its owner may; so may an
- * owner or admin of the workspace (`canDeleteOthersSharedDoc`) when it is
- * Shared, whether or not they are on its list. A Private doc of someone
- * else is {@link NoDocAccess} to everyone, as if it did not exist; someone
- * else who has the doc is refused with {@link WorkspaceRoleNotAllowed}.
+ * Deletes a doc for good, with its access list, comments, versions and
+ * list of link preview pages; its images turn `removing` for the sweep.
+ * Its owner may; so may an owner or admin of the workspace
+ * (`canDeleteOthersSharedDoc`) when it is Shared, whether or not they are
+ * on its list. A Private doc of someone else is {@link NoDocAccess} to
+ * everyone, as if it did not exist; someone else who has the doc is
+ * refused with {@link WorkspaceRoleNotAllowed}.
  */
 export const deleteDoc = (
   member: WorkspaceMember,
@@ -448,6 +492,20 @@ export const deleteDoc = (
         const affectedUserIds = yield* readAudience(tx, member.workspaceId, docId);
         // The foreign key would delete the link too; this reads whose it was.
         const link = yield* deletePublicLinkLocked(tx, member.workspaceId, docId, doc.doc.ownerId);
+        // The doc's images start their removal before the doc goes, so their
+        // rows (whose `doc_id` the foreign key then clears) stay for the
+        // sweep to delete their bytes, and stop counting toward the pool.
+        yield* tx
+          .update(docImages)
+          .set({ status: "removing", removingAt: sql`now()` })
+          .where(
+            and(
+              eq(docImages.workspaceId, member.workspaceId),
+              eq(docImages.docId, docId),
+              eq(docImages.status, "ready"),
+            ),
+          )
+          .pipe(Effect.mapError(toDatabaseError));
         yield* tx
           .delete(docs)
           .where(and(eq(docs.workspaceId, member.workspaceId), eq(docs.id, docId)))

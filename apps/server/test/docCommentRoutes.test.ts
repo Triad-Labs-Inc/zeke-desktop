@@ -306,4 +306,58 @@ describe("doc comment routes", () => {
       ),
     timeout,
   );
+
+  it.live(
+    "stores and returns targetBlockId for block comments without marking text, and refuses invalid targets",
+    () =>
+      withTeam((team) =>
+        Effect.gen(function* () {
+          const docId = yield* sharedDoc(team);
+          const created = yield* expectJson(
+            yield* postComment(team, team.ada, docId, {
+              body: "Tighten this crop",
+              quote: "Release chart",
+              targetBlockId: "img_block-1",
+            }),
+            200,
+            DocComment,
+          );
+          assert.strictEqual(created.targetBlockId, "img_block-1");
+          assert.deepStrictEqual(team.recordedDocRooms.commentMarks, []);
+
+          const listed = yield* listComments(team, team.linus, docId);
+          assert.deepStrictEqual(
+            listed.comments.map((each) => ({
+              id: each.id,
+              targetBlockId: each.targetBlockId,
+            })),
+            [{ id: created.id, targetBlockId: "img_block-1" }],
+          );
+
+          // Combining a text anchor and a block target is refused.
+          yield* expectJson(
+            yield* postComment(team, team.ada, docId, {
+              body: "Both",
+              quote: "",
+              anchor: { start: base64([1]), end: base64([2]) },
+              targetBlockId: "img_block-1",
+            }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+
+          // Malformed block ids are refused.
+          yield* expectJson(
+            yield* postComment(team, team.ada, docId, {
+              body: "Bad id",
+              quote: "",
+              targetBlockId: "not valid!",
+            }),
+            400,
+            InvalidWorkspaceRequest,
+          );
+        }),
+      ),
+    timeout,
+  );
 });

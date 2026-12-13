@@ -10,6 +10,7 @@ import {
   sweepLinkPreviewPages,
 } from "../src/index.ts";
 import {
+  sweepLinkPreviewPagesLockStatement,
   sweepLinkPreviewPagesSettings,
   sweepLinkPreviewPagesStatement,
 } from "../src/linkPreviews.ts";
@@ -24,7 +25,8 @@ import {
 /**
  * The sweep of `link_preview_pages` (`sweepLinkPreviewPages`): whether a
  * message still links a page is read through `messages_link_previews_idx`,
- * never by walking a workspace's messages.
+ * never by walking a workspace's messages, and whether a doc lists it
+ * through `doc_link_previews_page_id_idx`.
  */
 
 describe("the sweep of link preview pages", () => {
@@ -61,15 +63,21 @@ describe("the sweep of link preview pages", () => {
           yield* analyzePlanDatabase;
           const plan = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {
+              const locked = yield* tx.execute<{ readonly id: string }>(
+                sweepLinkPreviewPagesLockStatement(),
+                "objects",
+              );
               // The sweep's own settings, as it runs.
               yield* tx.execute(sweepLinkPreviewPagesSettings);
               const result = yield* tx.execute(
-                sql`explain (format json) ${sweepLinkPreviewPagesStatement()}`,
+                sql`explain (format json) ${sweepLinkPreviewPagesStatement(locked.map((row) => row.id))}`,
               );
               return JSON.stringify(result.rows);
             }).pipe(Effect.mapError(toDatabaseError)),
           );
           assert.include(plan, `"Index Name":"messages_link_previews_idx"`);
+          // Whether a doc lists the page, through its own index.
+          assert.include(plan, `"Index Name":"doc_link_previews_page_id_idx"`);
           // The rows are what the plan reads: the five pages no message links go.
           const swept = yield* sweepLinkPreviewPages({ onlyWorkspaceIds: [workspace.id] });
           assert.deepStrictEqual(swept, { removed: 5, kept: 45 });

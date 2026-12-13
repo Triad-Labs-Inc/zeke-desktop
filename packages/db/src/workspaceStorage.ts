@@ -26,7 +26,11 @@ import { activeMember, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./w
  * is deleted, whichever comes first. So an upload not sent yet counts at
  * the size it declared from the moment it starts, and uploads started at
  * once can never pass the pool together; files in direct messages and
- * notes count like any; a Slack copy counts. Custom emoji, in the same
+ * notes count like any; a Slack copy counts. A doc image (`doc_images`)
+ * counts the same way, through the triggers of the migration
+ * `doc_images_workspace_storage`, from its insert until it turns `removing`
+ * (its doc or workspace was deleted, or storing its bytes failed) or is
+ * deleted. Custom emoji, in the same
  * store, do not: they are bounded on their own (`maxCustomEmoji` images of
  * at most `customEmojiMaxBytes`, 512 MB a workspace at most). Being a
  * trigger, it counts every writer, a Worker from before the pool too.
@@ -49,7 +53,9 @@ import { activeMember, type WorkspaceMember, WorkspaceRoleNotAllowed } from "./w
  * - An upload's start takes the person's upload-limit lock, then the
  *   storage row, then inserts its file (`messageFileUploads.ts`). A Slack
  *   copy's start takes the storage row, then inserts (`slackFiles.ts`).
- *   Neither locks anything after.
+ *   A doc image's insert, or a version copy's, takes the member row and
+ *   the doc's row (`lockDoc`), then the storage row, then inserts
+ *   (`docImages.ts`). None locks anything after.
  * - Every other writer meets the row through the trigger, at the end of a
  *   statement that turned files `removing`, after that statement locked
  *   its file rows: a message's delete (after the member row and the

@@ -95,6 +95,7 @@ export {
 export {
   CreateDocCommentReplyRequest,
   CreateDocCommentRequest,
+  DocBlockId,
   DocComment,
   DocCommentAnchor,
   DocCommentId,
@@ -106,6 +107,23 @@ export {
   docCommentsPath,
   ResolveDocCommentRequest,
 } from "./DocComments.ts";
+export {
+  DocImage,
+  DocImageId,
+  DocImageNotFound,
+  docImagePath,
+  docImagesPath,
+  DocImageUploaded,
+  DocLinkPreview,
+  DocLinkPreviewNotFound,
+  DocLinkPreviewPageId,
+  docLinkPreviewPicturePath,
+  DocLinkPreviewResolved,
+  docLinkPreviewsResolvePath,
+  publicDocImagePath,
+  publicDocLinkPreviewPicturePath,
+  ResolveDocLinkPreviewRequest,
+} from "./DocMedia.ts";
 export {
   DocVersionDetail,
   DocVersionId,

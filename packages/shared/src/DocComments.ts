@@ -1,6 +1,10 @@
 import { Schema } from "effect";
 import { docPath } from "./Docs.ts";
-import { docCommentAnchorMaxBytes } from "./docRules.ts";
+import {
+  docBlockIdPattern,
+  docCommentAnchorMaxBytes,
+  docCommentTargetProblem,
+} from "./docRules.ts";
 
 /**
  * The wire contracts of a doc's comments. A comment's text, author,
@@ -47,6 +51,12 @@ export const DocCommentAnchor = Schema.Struct({ start: AnchorEnd, end: AnchorEnd
 
 export type DocCommentAnchor = typeof DocCommentAnchor.Type;
 
+/**
+ * The block a comment stands on as a whole (an image, a link preview),
+ * by its permanent `blockId`: `docBlockIdPattern`'s shape.
+ */
+export const DocBlockId = Schema.String.check(Schema.isPattern(docBlockIdPattern));
+
 const MentionedUserIds = Schema.Array(Schema.String);
 
 /** One reply to a comment. */
@@ -74,6 +84,12 @@ export const DocComment = Schema.TaggedStruct("DocComment", {
   quote: Schema.String,
   body: Schema.String,
   mentionedUserIds: MentionedUserIds,
+  /**
+   * The block the comment stands on as a whole (an image), or `null` for a
+   * comment on text or on the doc. Missing from a server from before
+   * block comments, which an app reads as `null`.
+   */
+  targetBlockId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   resolvedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   resolvedByUserId: Schema.NullOr(Schema.String),
   resolvedByName: Schema.NullOr(Schema.String),
@@ -92,15 +108,23 @@ export type DocCommentList = typeof DocCommentList.Type;
 
 /**
  * `POST` to {@link docCommentsPath}. With an `anchor`, the doc's room marks
- * that text; without one (or when the room cannot), the comment stands
- * on the doc as a whole.
+ * that text; with a `targetBlockId`, the comment stands on that block (an
+ * image) as a whole; with neither (or when the room cannot mark the text),
+ * on the doc as a whole. Never both (`docCommentTargetProblem`).
  */
 export const CreateDocCommentRequest = Schema.Struct({
   body: Schema.String,
   quote: Schema.String,
   anchor: Schema.optionalKey(Schema.NullOr(DocCommentAnchor)),
+  targetBlockId: Schema.optionalKey(Schema.NullOr(DocBlockId)),
   mentionedUserIds: Schema.optionalKey(MentionedUserIds),
-});
+}).check(
+  Schema.makeFilter((request) =>
+    docCommentTargetProblem(request) === "both"
+      ? "A comment marks text or stands on a block, never both."
+      : undefined,
+  ),
+);
 
 /** `POST` to {@link docCommentRepliesPath}. */
 export const CreateDocCommentReplyRequest = Schema.Struct({

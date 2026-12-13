@@ -1,6 +1,7 @@
 import {
   canCommentWithDocRole,
   docCommentMaxMentions,
+  docCommentTargetProblem,
   docMaxCommentsPerDoc,
   normalizeDocCommentBody,
   normalizeDocCommentQuote,
@@ -60,6 +61,15 @@ export class DocCommentQuoteNotValid extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("DocCommentQuoteNotValid", {}) {}
 
+/**
+ * The comment's block is not a block id (`docBlockIdPattern`), or the
+ * comment both marks text and stands on a block (`docCommentTargetProblem`).
+ */
+export class DocCommentTargetNotValid extends Schema.TaggedError<
+  DocCommentTargetNotValid,
+  { readonly brand: unique symbol }
+>()("DocCommentTargetNotValid", {}) {}
+
 /** The doc already has `docMaxCommentsPerDoc` comments. */
 export class DocCommentLimitReached extends Schema.TaggedError<
   DocCommentLimitReached,
@@ -88,6 +98,8 @@ export interface DocCommentRow {
   readonly quote: string;
   readonly body: string;
   readonly mentionedUserIds: ReadonlyArray<string>;
+  /** The block (an image) the comment stands on as a whole; `null` for text or the doc. */
+  readonly targetBlockId: string | null;
   readonly resolvedAt: Date | null;
   readonly resolvedByUserId: string | null;
   readonly resolvedByName: string | null;
@@ -180,6 +192,7 @@ const readComments = (db: Db, access: DocAccess, commentId?: string) =>
         quote: docComments.quote,
         body: docComments.body,
         mentionedUserIds: docComments.mentionedUserIds,
+        targetBlockId: docComments.targetBlockId,
         resolvedAt: docComments.resolvedAt,
         resolvedByUserId: docComments.resolvedByUserId,
         resolvedByName: resolvers.name,
@@ -360,7 +373,10 @@ export const listDocComments = (
 
 /**
  * Adds a comment to the doc. Mentions keep only active members of the
- * workspace, each once, at most `docCommentMaxMentions`. Refuses with
+ * workspace, each once, at most `docCommentMaxMentions`. With a
+ * `targetBlockId`, the comment stands on that block (an image) as a whole;
+ * {@link DocCommentTargetNotValid} when it is not a block id, or when
+ * `anchored` says the request also marks text. Refuses with
  * {@link DocCommentLimitReached} once the doc has `docMaxCommentsPerDoc`
  * comments, counted under the doc's lock.
  */
@@ -370,14 +386,30 @@ export const createDocComment = (
     readonly body: string;
     readonly quote: string;
     readonly mentionedUserIds?: ReadonlyArray<string>;
+    readonly targetBlockId?: string | null;
+    /** Whether the request also has an anchor, which the doc's room marks. */
+    readonly anchored?: boolean;
   },
 ): Effect.Effect<
   DocCommentCreated,
-  CommentFailure | DocCommentBodyNotValid | DocCommentQuoteNotValid | DocCommentLimitReached,
+  | CommentFailure
+  | DocCommentBodyNotValid
+  | DocCommentQuoteNotValid
+  | DocCommentTargetNotValid
+  | DocCommentLimitReached,
   Database
 > =>
   Effect.gen(function* () {
     yield* refuseViewer(access);
+    const targetBlockId = input.targetBlockId ?? null;
+    if (
+      docCommentTargetProblem({
+        anchor: input.anchored === true ? true : undefined,
+        targetBlockId,
+      }) !== undefined
+    ) {
+      return yield* new DocCommentTargetNotValid();
+    }
     const body = normalizeDocCommentBody(input.body);
     if (body === null) {
       return yield* new DocCommentBodyNotValid();
@@ -410,6 +442,7 @@ export const createDocComment = (
             quote,
             body,
             mentionedUserIds,
+            targetBlockId,
             createdAt: nextDocEventAt(actor),
           })
           .returning({ id: docComments.id })

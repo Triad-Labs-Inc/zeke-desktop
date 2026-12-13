@@ -14,6 +14,7 @@ import {
   inTransaction,
   type Transaction,
   toDatabaseError,
+  uuidArray,
 } from "./Database.ts";
 import {
   type ChannelAccess,
@@ -29,6 +30,7 @@ import {
   toChannelMessage,
 } from "./messageRows.ts";
 import {
+  docLinkPreviews,
   type LinkPreviewContent,
   linkPreviewPages,
   messages,
@@ -569,9 +571,9 @@ export const linkPreviewPagesPerSweep = 500;
 
 /** What {@link sweepLinkPreviewPages} did. */
 export interface LinkPreviewPagesSwept {
-  /** Rows deleted: expired, and linked by no message of their workspace. */
+  /** Rows deleted: expired, linked by no message of their workspace and listed by no doc. */
   readonly removed: number;
-  /** Rows looked at and kept, since a message still links them. */
+  /** Rows looked at and kept, since a message still links them or a doc lists them. */
   readonly kept: number;
 }
 
@@ -586,8 +588,16 @@ export interface LinkPreviewPagesSwept {
  */
 export const sweepLinkPreviewPagesSettings = sql`set local enable_seqscan = off`;
 
-/** The one statement of {@link sweepLinkPreviewPages}: exported for its plan test. */
-export const sweepLinkPreviewPagesStatement = (
+/**
+ * Statement 1 of {@link sweepLinkPreviewPages}: locks up to `limit` expired
+ * candidate pages with `FOR UPDATE SKIP LOCKED` and returns their ids.
+ * Locking in its own statement ensures statement 2 ({@link sweepLinkPreviewPagesStatement})
+ * starts with a fresh READ COMMITTED snapshot taken *after* the locks are
+ * held, so any `attachDocLinkPreview` (which takes `FOR KEY SHARE` before
+ * inserting into `doc_link_previews`) or message write that committed before
+ * the lock was acquired is visible when judging whether each page is linked.
+ */
+export const sweepLinkPreviewPagesLockStatement = (
   options: { readonly limit?: number; readonly onlyWorkspaceIds?: ReadonlyArray<string> } = {},
 ) => {
   const ofWorkspaces =
@@ -596,14 +606,24 @@ export const sweepLinkPreviewPagesStatement = (
       : sql`and page.workspace_id = any(${textArray(
           options.onlyWorkspaceIds.filter((id) => uuidShape.test(id)),
         )}::uuid[])`;
-  return sql`with candidates as materialized (
-            select page.workspace_id, page.url from ${linkPreviewPages} as page
+  return sql`select page.id from ${linkPreviewPages} as page
             where coalesce(page.expires_at, page.fetching_since) < now() - interval '1 day'
               and (page.fetching_since is null or page.fetching_since < now() - interval '1 day')
               ${ofWorkspaces}
             order by page.sweep_checked_at asc nulls first
             limit ${options.limit ?? linkPreviewPagesPerSweep}
-            for update skip locked
+            for update skip locked`;
+};
+
+/**
+ * Statement 2 of {@link sweepLinkPreviewPages}: judges the already-locked
+ * `candidateIds` under a fresh snapshot, deletes unlinked pages and stamps
+ * `sweep_checked_at` on linked ones. Exported for its plan test.
+ */
+export const sweepLinkPreviewPagesStatement = (candidateIds: ReadonlyArray<string>) =>
+  sql`with candidates as materialized (
+            select page.workspace_id, page.url, page.id from ${linkPreviewPages} as page
+            where page.id = any(${uuidArray(candidateIds)})
           ),
           judged as materialized (
             select candidate.workspace_id, candidate.url, exists (
@@ -612,6 +632,10 @@ export const sweepLinkPreviewPagesStatement = (
                   and message.link_previews @> jsonb_build_array(
                     jsonb_build_object('source', 'page', 'url', candidate.url))
                   and message.workspace_id = candidate.workspace_id
+              ) or exists (
+                select 1 from ${docLinkPreviews} as listed
+                where listed.page_id = candidate.id
+                  and listed.workspace_id = candidate.workspace_id
               ) as linked
             from candidates as candidate
           ),
@@ -629,19 +653,19 @@ export const sweepLinkPreviewPagesStatement = (
           )
           select (select count(*)::int from removed) as removed,
             (select count(*)::int from kept) as kept`;
-};
 
 /**
  * The hourly sweep of `link_preview_pages`, acting for nobody on our own
  * rows: of at most `limit` rows that expired over a day ago (or whose
  * first read was lost over a day ago) and have no read out, those looked
- * at longest ago first (`link_preview_pages_sweep_idx`), it deletes the
- * ones no message of their workspace links (`messages_link_previews_idx`,
- * whose condition it repeats) and stamps the others' `sweep_checked_at`,
- * so the next run looks at others. A message that links one later reads
- * the page again, as for a page never read. One statement, in a
- * transaction of its own with {@link sweepLinkPreviewPagesSettings}, rows locked
- * with `skip locked`, so a read being claimed is never waited for.
+ * at longest ago first (`link_preview_pages_sweep_idx`), it locks candidates
+ * with `for update skip locked`, then in a second statement (with a fresh
+ * snapshot while keeping the locks, so an `attachDocLinkPreview` that just
+ * committed cannot be missed) deletes the ones no message of their workspace
+ * links (`messages_link_previews_idx`, whose condition it repeats) and no
+ * doc lists (`doc_link_previews_page_id_idx`), and stamps the others'
+ * `sweep_checked_at`, so the next run looks at others. A message that links
+ * one later reads the page again, as for a page never read.
  * `onlyWorkspaceIds` keeps it to those workspaces' rows: tests share one
  * Postgres, and one test's sweep must not take another's.
  */
@@ -650,16 +674,23 @@ export const sweepLinkPreviewPages = (
 ): Effect.Effect<LinkPreviewPagesSwept, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
-    const [row] = yield* inTransaction(drizzle, (tx) =>
+    return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        yield* tx.execute(sweepLinkPreviewPagesSettings);
-        return yield* tx.execute<{ readonly removed: number; readonly kept: number }>(
-          sweepLinkPreviewPagesStatement(options),
+        const locked = yield* tx.execute<{ readonly id: string }>(
+          sweepLinkPreviewPagesLockStatement(options),
           "objects",
         );
+        if (locked.length === 0) {
+          return { removed: 0, kept: 0 };
+        }
+        yield* tx.execute(sweepLinkPreviewPagesSettings);
+        const [row] = yield* tx.execute<{ readonly removed: number; readonly kept: number }>(
+          sweepLinkPreviewPagesStatement(locked.map((candidate) => candidate.id)),
+          "objects",
+        );
+        return { removed: row?.removed ?? 0, kept: row?.kept ?? 0 };
       }).pipe(Effect.mapError(toDatabaseError)),
     );
-    return { removed: row?.removed ?? 0, kept: row?.kept ?? 0 };
   }).pipe(Effect.withSpan("sweepLinkPreviewPages"));
 
 // ---------------------------------------------------------------------------

@@ -1,0 +1,979 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0d8298f6-b8f3-4d77-8b32-c5d15b3d9353",
+  "prevIds": [
+    "e6d61195-56a8-4141-bd4a-53437784d39e"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_images"
+      ],
+      "writes": [
+        "s|tbl|public.doc_images",
+        "n|tbl|public.doc_images",
+        "e|tbl|public.doc_images",
+        "n|rel|public.doc_images",
+        "n|type|public.doc_images",
+        "n|rel|public.doc_images_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_link_previews"
+      ],
+      "writes": [
+        "s|tbl|public.doc_link_previews",
+        "n|tbl|public.doc_link_previews",
+        "e|tbl|public.doc_link_previews",
+        "n|rel|public.doc_link_previews",
+        "n|type|public.doc_link_previews",
+        "n|rel|public.doc_link_previews_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "doc_comments",
+        "target_block_id"
+      ],
+      "writes": [
+        "s|col|public.doc_comments.target_block_id",
+        "n|col|public.doc_comments.target_block_id",
+        "e|col|public.doc_comments.target_block_id"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comments",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "link_preview_pages",
+        "id"
+      ],
+      "writes": [
+        "s|col|public.link_preview_pages.id",
+        "n|col|public.link_preview_pages.id",
+        "e|col|public.link_preview_pages.id"
+      ],
+      "reads": [
+        "n|tbl|public.link_preview_pages",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_unique",
+      "statementTarget": [
+        "table",
+        "public",
+        "link_preview_pages"
+      ],
+      "writes": [
+        "s|uq|public.link_preview_pages.link_preview_pages_id_workspace_id_key",
+        "n|uq|public.link_preview_pages.link_preview_pages_id_workspace_id_key",
+        "e|uq|public.link_preview_pages.link_preview_pages_id_workspace_id_key",
+        "n|con|public.link_preview_pages.link_preview_pages_id_workspace_id_key",
+        "n|rel|public.link_preview_pages_id_workspace_id_key"
+      ],
+      "reads": [
+        "n|tbl|public.link_preview_pages",
+        "n|sch|public",
+        "n|col|public.link_preview_pages.id",
+        "n|col|public.link_preview_pages.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_images",
+        "doc_images_doc_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_images_doc_id_idx",
+        "n|idx|public.doc_images_doc_id_idx",
+        "e|idx|public.doc_images_doc_id_idx",
+        "n|rel|public.doc_images_doc_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_images",
+        "n|sch|public",
+        "n|col|public.doc_images.doc_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_images",
+        "doc_images_removing_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_images_removing_idx",
+        "n|idx|public.doc_images_removing_idx",
+        "e|idx|public.doc_images_removing_idx",
+        "n|rel|public.doc_images_removing_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_images",
+        "n|sch|public",
+        "n|col|public.doc_images.removing_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_images",
+        "doc_images_orphan_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_images_orphan_idx",
+        "n|idx|public.doc_images_orphan_idx",
+        "e|idx|public.doc_images_orphan_idx",
+        "n|rel|public.doc_images_orphan_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_images",
+        "n|sch|public",
+        "n|col|public.doc_images.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_images",
+        "doc_images_uploader_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_images_uploader_user_id_idx",
+        "n|idx|public.doc_images_uploader_user_id_idx",
+        "e|idx|public.doc_images_uploader_user_id_idx",
+        "n|rel|public.doc_images_uploader_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_images",
+        "n|sch|public",
+        "n|col|public.doc_images.uploader_user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "doc_link_previews",
+        "doc_link_previews_page_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.doc_link_previews_page_id_idx",
+        "n|idx|public.doc_link_previews_page_id_idx",
+        "e|idx|public.doc_link_previews_page_id_idx",
+        "n|rel|public.doc_link_previews_page_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.doc_link_previews",
+        "n|sch|public",
+        "n|col|public.doc_link_previews.page_id",
+        "n|col|public.doc_link_previews.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_images"
+      ],
+      "writes": [
+        "s|fk|public.doc_images.doc_images_doc_id_docs_id_fkey",
+        "n|fk|public.doc_images.doc_images_doc_id_docs_id_fkey",
+        "e|fk|public.doc_images.doc_images_doc_id_docs_id_fkey",
+        "n|con|public.doc_images.doc_images_doc_id_docs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_images",
+        "n|sch|public",
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|col|public.doc_images.doc_id",
+        "n|col|public.docs.id",
+        "e|uniqueness|public.docs.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_images"
+      ],
+      "writes": [
+        "s|fk|public.doc_images.doc_images_uploader_user_id_users_id_fkey",
+        "n|fk|public.doc_images.doc_images_uploader_user_id_users_id_fkey",
+        "e|fk|public.doc_images.doc_images_uploader_user_id_users_id_fkey",
+        "n|con|public.doc_images.doc_images_uploader_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_images",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.doc_images.uploader_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_link_previews"
+      ],
+      "writes": [
+        "s|fk|public.doc_link_previews.doc_link_previews_doc_fkey",
+        "n|fk|public.doc_link_previews.doc_link_previews_doc_fkey",
+        "e|fk|public.doc_link_previews.doc_link_previews_doc_fkey",
+        "n|con|public.doc_link_previews.doc_link_previews_doc_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_link_previews",
+        "n|sch|public",
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|col|public.doc_link_previews.doc_id",
+        "n|col|public.doc_link_previews.workspace_id",
+        "n|col|public.docs.id",
+        "n|col|public.docs.workspace_id",
+        "e|uniqueness|public.docs.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_link_previews"
+      ],
+      "writes": [
+        "s|fk|public.doc_link_previews.doc_link_previews_page_fkey",
+        "n|fk|public.doc_link_previews.doc_link_previews_page_fkey",
+        "e|fk|public.doc_link_previews.doc_link_previews_page_fkey",
+        "n|con|public.doc_link_previews.doc_link_previews_page_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.doc_link_previews",
+        "n|sch|public",
+        "n|tbl|public.link_preview_pages",
+        "n|sch|public",
+        "n|col|public.doc_link_previews.page_id",
+        "n|col|public.doc_link_previews.workspace_id",
+        "n|col|public.link_preview_pages.id",
+        "n|col|public.link_preview_pages.workspace_id",
+        "e|uniqueness|public.link_preview_pages.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_comments"
+      ],
+      "writes": [
+        "s|ck|public.doc_comments.doc_comments_target_block_id_check",
+        "n|ck|public.doc_comments.doc_comments_target_block_id_check",
+        "e|ck|public.doc_comments.doc_comments_target_block_id_check",
+        "n|con|public.doc_comments.doc_comments_target_block_id_check"
+      ],
+      "reads": [
+        "n|tbl|public.doc_comments",
+        "n|sch|public",
+        "n|col|public.doc_comments.target_block_id"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_blocks"
+      ],
+      "writes": [
+        "s|ck|public.doc_blocks.doc_blocks_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.doc_blocks",
+        "n|sch|public",
+        "n|col|public.doc_blocks.kind",
+        "e|col|public.doc_blocks.kind"
+      ],
+      "sqlHash": "961decf658e42262"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "doc_images",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "doc_link_previews",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "target_block_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "doc_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "uploader_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "r2_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "mime_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "size",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "width",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "height",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'ready'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "removing_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_link_previews",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_link_previews",
+        "name": "doc_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_link_previews",
+        "name": "page_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_link_previews",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "link_preview_pages",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "doc_images_doc_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "doc_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"doc_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "doc_images_removing_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "removing_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"status\" = 'removing'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "doc_images_orphan_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"doc_id\" is null and \"status\" <> 'removing'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "doc_images_uploader_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "uploader_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"uploader_user_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_link_previews",
+        "name": "doc_link_previews_page_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "page_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "doc_images_doc_id_docs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "doc_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "docs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "doc_images_uploader_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "uploader_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_link_previews",
+        "name": "doc_link_previews_doc_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "doc_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "docs",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_link_previews",
+        "name": "doc_link_previews_page_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "page_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "link_preview_pages",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_link_previews",
+        "name": "doc_link_previews_pkey",
+        "columns": [
+          "workspace_id",
+          "doc_id",
+          "page_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "doc_images_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "link_preview_pages",
+        "name": "link_preview_pages_id_workspace_id_key",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "workspace_id"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_comments",
+        "name": "doc_comments_target_block_id_check",
+        "value": "\"target_block_id\" is null or \"target_block_id\" ~ '^[A-Za-z0-9_-]{1,64}$'",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "doc_images_r2_key_check",
+        "value": "\"r2_key\" = 'doc-images/' || \"workspace_id\"::text || '/' || \"id\"::text",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "doc_images_mime_type_check",
+        "value": "\"mime_type\" in ('image/png', 'image/jpeg', 'image/gif', 'image/webp')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "doc_images_size_check",
+        "value": "\"size\" between 1 and 26214400",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "doc_images_sides_check",
+        "value": "\"width\" between 1 and 65535 and \"height\" between 1 and 65535 and \"width\"::bigint * \"height\" <= 50000000",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "doc_images_status_check",
+        "value": "\"status\" in ('ready', 'removing')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "doc_images",
+        "name": "doc_images_removing_check",
+        "value": "(\"status\" = 'removing') = (\"removing_at\" is not null)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"doc_blocks\",\"doc_blocks_kind_check\"]",
+      "set": {
+        "value": "\"kind\" in ('paragraph', 'heading1', 'heading2', 'heading3', 'bulletItem', 'orderedItem', 'taskItem', 'blockquote', 'codeBlock', 'horizontalRule', 'image', 'linkPreview')"
+      }
+    }
+  ]
+}

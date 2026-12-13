@@ -64,6 +64,22 @@ const editedAtOf = (docId: string) =>
   });
 
 describe("projecting a doc's readable copy", () => {
+  it.live("stores image and link preview blocks, with their captions and links as text", () =>
+    atLocalDatabase(
+      Effect.gen(function* () {
+        const doc = yield* makeDoc("Fernhill");
+        yield* doc.project([
+          block("img", "A harbour at dawn", "image"),
+          block("lp", "https://kestrel.example.com/", "linkPreview"),
+        ]);
+        assert.deepStrictEqual(yield* listDocBlocks(doc.access), [
+          { blockId: "img", kind: "image", position: 0, text: "A harbour at dawn" },
+          { blockId: "lp", kind: "linkPreview", position: 1, text: "https://kestrel.example.com/" },
+        ]);
+      }),
+    ),
+  );
+
   it.live(
     "stores each block in order, searchable by its words through the GIN index",
     () =>

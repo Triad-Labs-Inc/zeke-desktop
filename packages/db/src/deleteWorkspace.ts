@@ -14,6 +14,7 @@ import {
   customEmoji,
   docs,
   customEmojiNames,
+  docImages,
   messageFiles,
   messages,
   slackEmojiImportItems,
@@ -51,7 +52,7 @@ export interface DeletedWorkspace {
  * Inside one transaction (following canonical lock order across the package:
  * `workspace_invites` in id order -> all `workspace_members` in user_id order
  * -> all `channels` in id order -> `lockSlackOf` -> `lockEmojiOf` ->
- * `workspaces` -> deleted `messages` with files -> `message_files`):
+ * `workspaces` -> deleted `messages` with files -> `doc_images` -> `message_files`):
  * 1. Locks all `workspace_invites`, `workspace_members`, and `channels` up
  *    front so the final `DELETE FROM workspaces` cascade never acquires locks
  *    out of order against concurrent member, invite, or channel writes.
@@ -66,10 +67,13 @@ export interface DeletedWorkspace {
  *    parameter-count ceiling.
  * 4. Locks the `workspaces` row, locks deleted `messages` with `file_count > 0`
  *    (matching `markFilesOfDeletedRemoving`'s `messages -> message_files` lock
- *    order), then detaches and marks every `message_files` row `removing` in
- *    `id` order via a single-parameter CTE, releasing the `ON DELETE RESTRICT`
- *    foreign key to `messages` so the hourly R2 sweep deletes all stored bytes
- *    with zero orphans.
+ *    order), locks non-removing `doc_images` rows in `id` order before touching
+ *    `workspace_storage`, then detaches and marks every `message_files` row
+ *    `removing` in `id` order via a single-parameter CTE (releasing the
+ *    `ON DELETE RESTRICT` foreign key to `messages` so the hourly R2 sweep
+ *    deletes all stored bytes with zero orphans), then marks the locked
+ *    `doc_images` rows `removing` in `id` order (they have no foreign key to
+ *    the workspace).
  * 5. Deletes the `workspaces` row, cascading channels, messages, members,
  *    invites, and Slack metadata rows.
  */
@@ -200,6 +204,20 @@ export const deleteWorkspace = (
           .for("update")
           .pipe(Effect.mapError(toDatabaseError));
 
+        // Lock the workspace's active doc images in id order before the
+        // `message_files` update touches `workspace_storage`, so this never
+        // deadlocks with image cleanup paths (`markDocImagesRemoving`,
+        // `markOrphanDocImagesRemoving`) that lock `doc_images` before firing
+        // the storage trigger (`workspaceStorage.ts`).
+        yield* tx
+          .execute(
+            sql`select id from ${docImages}
+                where workspace_id = ${member.workspaceId}::uuid and status <> 'removing'
+                order by id
+                for update`,
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+
         yield* tx
           .execute(
             sql`with locked as materialized (
@@ -216,6 +234,24 @@ export const deleteWorkspace = (
                     attached_at = null
                 from locked
                 where file.id = locked.id`,
+          )
+          .pipe(Effect.mapError(toDatabaseError));
+
+        // Doc images have no foreign key to the workspace (their bytes must
+        // be swept first): they turn removing in id order, as the files do,
+        // and the docs' cascade then clears their doc_id.
+        yield* tx
+          .execute(
+            sql`with locked as materialized (
+                  select id from ${docImages}
+                  where workspace_id = ${member.workspaceId}::uuid and status <> 'removing'
+                  order by id
+                  for update
+                )
+                update ${docImages} as image
+                set status = 'removing', removing_at = now()
+                from locked
+                where image.id = locked.id`,
           )
           .pipe(Effect.mapError(toDatabaseError));
 
