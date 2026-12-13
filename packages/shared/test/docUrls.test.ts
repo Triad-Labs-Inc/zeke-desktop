@@ -6,6 +6,7 @@ import {
   docImagePath,
   docImagesPath,
   docLinkPreviewPicturePath,
+  docLinkPreviewsPath,
   docLinkPreviewsResolvePath,
   docLiveCheckPath,
   docLiveSocketPath,
@@ -52,6 +53,7 @@ describe("docUrls", () => {
   it("give a doc's images and link previews, each id in its own segment", () => {
     expect(docImagesPath("w 1", "d/2")).toBe("/api/workspaces/w%201/docs/d%2F2/images");
     expect(docImagePath("w", "d", "i/%")).toBe("/api/workspaces/w/docs/d/images/i%2F%25");
+    expect(docLinkPreviewsPath("w", "d/2")).toBe("/api/workspaces/w/docs/d%2F2/link-previews");
     expect(docLinkPreviewsResolvePath("w", "d/2")).toBe(
       "/api/workspaces/w/docs/d%2F2/link-previews/resolve",
     );
@@ -66,6 +68,7 @@ describe("docUrls", () => {
 
   it("are the ones Docs.ts and DocMedia.ts give", () => {
     expect(DocMedia.docImagePath).toBe(docImagePath);
+    expect(DocMedia.docLinkPreviewsPath).toBe(docLinkPreviewsPath);
     expect(DocMedia.publicDocLinkPreviewPicturePath).toBe(publicDocLinkPreviewPicturePath);
     expect(Docs.workspaceDocsPath).toBe(workspaceDocsPath);
     expect(Docs.docLiveSocketUrl).toBe(docLiveSocketUrl);

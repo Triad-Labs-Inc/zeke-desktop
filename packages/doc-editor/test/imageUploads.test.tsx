@@ -397,6 +397,7 @@ describe("the /image command", () => {
     await view.user.keyboard("{Enter}");
     await flush();
     expect(pickImages).toHaveBeenCalledTimes(1);
+    expect(pickImages).toHaveBeenCalledWith({ multiple: true });
     expect(view.body().textContent).not.toContain("/ima");
     expect(placeholder()).toBeTruthy();
     await settle(view.calls[0], { id: uploadedId, width: 64, height: 48 });
@@ -426,6 +427,8 @@ describe("replacing an image", () => {
     await view.user.click(screen.getByRole("menuitem", { name: "Replace image" }));
     await flush();
     expect(screen.getByRole("group", { name: "Replacing image" })).toBeTruthy();
+    // The app's picker is told only one image is wanted.
+    expect(pickImages).toHaveBeenCalledWith({ multiple: false });
     expect(nodesOf(view.editor(), "docImage")[0]?.attrs["imageId"]).toBe(imageId);
 
     await settle(view.calls[0], { id: replacementImageId, width: 320, height: 200 });

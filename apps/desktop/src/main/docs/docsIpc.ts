@@ -1,6 +1,7 @@
 import {
   AccountId,
   Doc,
+  DocBlockId,
   DocComment,
   DocCommentAnchor,
   DocCommentList,
@@ -16,6 +17,7 @@ import {
   WorkspaceId,
   WorkspacePublicDocLinks,
 } from "@zeke/shared";
+import { docCommentTargetProblem } from "@zeke/shared/docRules";
 import { isDocCursorPosition } from "@zeke/shared/docSyncProtocol";
 import { Effect, Option, Schema } from "effect";
 import type {
@@ -106,12 +108,18 @@ const decodeNewComment = Schema.decodeUnknownOption(
   Schema.Struct({
     ...Workspace,
     docId: Uuid,
+    // Text (`anchor`) or a whole block (`targetBlockId`, an image), never both.
     input: Schema.Struct({
       body: CommentText,
       quote: CommentText,
       anchor: Schema.NullOr(DocCommentAnchor),
+      targetBlockId: Schema.optionalKey(Schema.NullOr(DocBlockId)),
       mentionedUserIds: MentionedUserIds,
-    }),
+    }).check(
+      Schema.makeFilter((input) =>
+        docCommentTargetProblem(input) === undefined ? undefined : "Text or a block, never both.",
+      ),
+    ),
   }),
 );
 const decodeNewReply = Schema.decodeUnknownOption(

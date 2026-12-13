@@ -246,6 +246,7 @@ export {
   findDocLinkPreviewPage,
   findDocLinkPreviewWork,
   findPublicDocLinkPreviewPage,
+  listDocLinkPreviewPages,
   listDocLinkPreviewPagesForUrls,
   listPublicDocLinkPreviewPages,
 } from "./docLinkPreviews.ts";

@@ -43,3 +43,18 @@ export const parseZekeFileUrl = (
   }
   return { accountId, parts };
 };
+
+/**
+ * Whether `address` has nothing after its path but, at most, the
+ * `?attempt=<n>` (a whole number from 1) the window adds for Try again: no
+ * other query, no fragment. A doc's pictures (`docImageRules.ts`,
+ * `docLinkPreviewRules.ts`) are read back only with this.
+ */
+export const hasOnlyRetryQuery = (address: string): boolean => {
+  // Read from the text: `URL` gives a bare `?` and `#` as empty.
+  const query = address.indexOf("?");
+  return (
+    !address.includes("#") &&
+    (query === -1 || /^\?attempt=[1-9][0-9]{0,8}$/.test(address.slice(query)))
+  );
+};

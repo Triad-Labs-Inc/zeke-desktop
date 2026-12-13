@@ -473,7 +473,10 @@ export const pickImages = (
   adapter: DocImageAdapter | undefined,
   options?: { readonly multiple?: boolean },
 ): Promise<ReadonlyArray<Source>> =>
-  (adapter?.pickImages?.() ?? pickWithFileInput(options?.multiple ?? true)).catch(() => []);
+  (
+    adapter?.pickImages?.({ multiple: options?.multiple ?? true }) ??
+    pickWithFileInput(options?.multiple ?? true)
+  ).catch(() => []);
 
 const noUploads: UploadsState = { placeholders: [], decorations: DecorationSet.empty };
 

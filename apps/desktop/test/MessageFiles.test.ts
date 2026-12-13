@@ -7,6 +7,8 @@ import {
   type WorkspacesView,
   slackPictureUrl,
 } from "@zeke/shared";
+import { docImageUrl } from "@zeke/shared/docImageRules";
+import { docLinkPreviewPictureUrl } from "@zeke/shared/docLinkPreviewRules";
 import { linkPreviewPictureUrl } from "@zeke/shared/linkPreviewPictures";
 import { mediaSourceMaxSize } from "@zeke/shared/messageFileRules";
 import { workspaceIconPictureUrl } from "@zeke/shared/workspaceIcons";
@@ -42,6 +44,7 @@ import { ServerApi } from "../src/main/ServerApi.ts";
 import { noneLifetimeMillis, SlackPictures } from "../src/main/slackPictures/SlackPictures.ts";
 import { LinkPreviewPictures } from "../src/main/linkPreviewPictures/LinkPreviewPictures.ts";
 import { WorkspaceIconPictures } from "../src/main/workspaceIcons/WorkspaceIconPictures.ts";
+import { DocMediaPictures } from "../src/main/docMediaPictures/DocMediaPictures.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import { IpcChannel } from "../src/ipc.ts";
 import {
@@ -64,6 +67,7 @@ import {
 } from "./attachmentsFakes.ts";
 import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
+import { installDocRoutes } from "./docsFakes.ts";
 import { installMemberRoutes, makeMembersWorld } from "./membersFakes.ts";
 import {
   type FakeMessage,
@@ -241,6 +245,7 @@ const filesLayer = (setup: AdaWorld) => {
     SlackPictures.layer.pipe(Layer.provide(server)),
     LinkPreviewPictures.layer.pipe(Layer.provide(server)),
     WorkspaceIconPictures.layer.pipe(Layer.provide(server)),
+    DocMediaPictures.layer.pipe(Layer.provide(server)),
     noCustomEmoji,
   ).pipe(
     Layer.provideMerge(
@@ -267,6 +272,7 @@ const run = <A, E>(
     | SlackPictures
     | LinkPreviewPictures
     | WorkspaceIconPictures
+    | DocMediaPictures
     | CustomEmoji
     | Messages
     | Accounts
@@ -2116,6 +2122,7 @@ const runWithSlack = <A, E>(
     | SlackPictures
     | LinkPreviewPictures
     | WorkspaceIconPictures
+    | DocMediaPictures
     | CustomEmoji
     | Messages
     | Accounts
@@ -2794,5 +2801,199 @@ describe("A PDF's bytes for the reader", () => {
       assert.strictEqual(answer.status, "unavailable");
       assert.strictEqual(fileRequests(setup, "GET", `/files/${pdf.id}`).length, 0);
     }),
+  );
+});
+
+/** Ada's world with her doc "Bay plan" holding an image, and a listed page with both pictures. */
+const docPictureWorld = () => {
+  const setup = adaWorld();
+  const docs = installDocRoutes(setup.world.server);
+  const doc = docs.addDoc(setup.engine, ada, "Bay plan");
+  const imageId = "40000000-0000-4000-8000-000000000001";
+  const pageId = "60000000-0000-4000-8000-000000000001";
+  const imageBytes = pngBytes(5000, 1600, 1200);
+  docs.images.set(imageId, { docId: doc.id, bytes: imageBytes, type: "image/png" });
+  docs.previews.set(doc.id, [
+    { pageId, url: "https://kestrel.example.com/", state: "ready", hasImage: true, hasIcon: true },
+  ]);
+  docs.previewPictures.set(`${pageId}/image`, {
+    bytes: pngBytes(3000, 1200, 630),
+    type: "image/png",
+  });
+  docs.previewPictures.set(`${pageId}/icon`, { bytes: pngBytes(300, 32, 32), type: "image/png" });
+  const imageAddress = (id = imageId) =>
+    docImageUrl({ accountId: ada.id, workspaceId: setup.engine, docId: doc.id, imageId: id });
+  const pictureAddress = (picture: "image" | "icon", page = pageId) =>
+    docLinkPreviewPictureUrl({
+      accountId: ada.id,
+      workspaceId: setup.engine,
+      docId: doc.id,
+      pageId: page,
+      picture,
+    });
+  const asked = () =>
+    setup.world.server.requests
+      .filter((request) => request.path.includes(`/docs/${doc.id}/`))
+      .map((request) => request.path.replace(/^.*\/docs\/[^/]+\//, ""));
+  return { setup, docs, doc, imageId, pageId, imageBytes, imageAddress, pictureAddress, asked };
+};
+
+describe("Doc pictures through the app's scheme", () => {
+  it.effect(
+    "serves a doc's image and its preview's pictures with the account's token, once each",
+    () =>
+      Effect.gen(function* () {
+        const world = docPictureWorld();
+        const answers = yield* run(world.setup, () =>
+          Effect.all(
+            [
+              askScheme(world.imageAddress()),
+              askScheme(world.imageAddress()),
+              askScheme(world.pictureAddress("image")),
+              askScheme(world.pictureAddress("icon")),
+            ],
+            { concurrency: "unbounded" },
+          ),
+        );
+        for (const answer of answers) {
+          assert.strictEqual(answer.status, 200);
+          assert.strictEqual(answer.headers.get("content-type"), "image/png");
+          assert.strictEqual(answer.headers.get("x-content-type-options"), "nosniff");
+          assert.strictEqual(answer.headers.get("cache-control"), "no-store");
+          assert.strictEqual(
+            answer.headers.get("content-security-policy"),
+            "default-src 'none'; sandbox",
+          );
+        }
+        assert.deepStrictEqual(bytesOf(answers[0]), Array.from(world.imageBytes));
+        assert.strictEqual(
+          answers[0]?.headers.get("content-length"),
+          String(world.imageBytes.length),
+        );
+        assert.deepStrictEqual(world.asked().toSorted(), [
+          `images/${world.imageId}`,
+          `link-previews/${world.pageId}/icon`,
+          `link-previews/${world.pageId}/image`,
+        ]);
+        const authorizations = world.setup.world.server.requests
+          .filter((request) => request.path.includes(`/docs/${world.doc.id}/`))
+          .map((request) => request.headers["authorization"]);
+        assert.isTrue(authorizations.every((value) => value === `Bearer ${world.setup.token}`));
+        // Nothing about the doc's ids, the token or the server reaches a log line.
+        const logs = logged.join("\n");
+        assert.notInclude(logs, world.imageId);
+        assert.notInclude(logs, world.setup.token);
+      }),
+  );
+
+  it.effect(
+    "answers 404 for one the server has not, never kept, so a Try again's ?attempt= asks again",
+    () =>
+      Effect.gen(function* () {
+        const world = docPictureWorld();
+        const missing = "40000000-0000-4000-8000-0000000000ff";
+        const statuses = yield* run(world.setup, () =>
+          Effect.gen(function* () {
+            const found: Array<number> = [];
+            found.push((yield* askScheme(world.imageAddress(missing))).status);
+            found.push((yield* askScheme(`${world.imageAddress(missing)}?attempt=2`)).status);
+            world.docs.images.set(missing, {
+              docId: world.doc.id,
+              bytes: pngBytes(400, 10, 10),
+              type: "image/png",
+            });
+            found.push((yield* askScheme(`${world.imageAddress(missing)}?attempt=3`)).status);
+            // Of another doc: the server's one 404.
+            const other = world.docs.addDoc(world.setup.engine, ada, "Other");
+            found.push(
+              (yield* askScheme(
+                docImageUrl({
+                  accountId: ada.id,
+                  workspaceId: world.setup.engine,
+                  docId: other.id,
+                  imageId: world.imageId,
+                }),
+              )).status,
+            );
+            // Not listed on the doc, or a picture the page has not.
+            found.push(
+              (yield* askScheme(
+                world.pictureAddress("image", "60000000-0000-4000-8000-0000000000ff"),
+              )).status,
+            );
+            world.docs.previewPictures.delete(`${world.pageId}/icon`);
+            found.push((yield* askScheme(world.pictureAddress("icon"))).status);
+            return found;
+          }),
+        );
+        assert.deepStrictEqual(statuses, [404, 404, 200, 404, 404, 404]);
+        assert.strictEqual(
+          world.asked().filter((each) => each === `images/40000000-0000-4000-8000-0000000000ff`)
+            .length,
+          3,
+        );
+      }),
+  );
+
+  it.effect("answers 503 while the server is down, and serves once it is back", () =>
+    Effect.gen(function* () {
+      const world = docPictureWorld();
+      const statuses = yield* run(world.setup, () =>
+        Effect.gen(function* () {
+          world.setup.world.server.mode = "down";
+          const down = (yield* askScheme(world.imageAddress())).status;
+          const pictureDown = (yield* askScheme(world.pictureAddress("icon"))).status;
+          world.setup.world.server.mode = "up";
+          const back = (yield* askScheme(`${world.imageAddress()}?attempt=2`)).status;
+          return [down, pictureDown, back];
+        }),
+      );
+      assert.deepStrictEqual(statuses, [503, 503, 200]);
+    }),
+  );
+
+  it.effect(
+    "refuses bytes not of an image, or past a doc image's size, and any other address, query or method, asking nothing",
+    () =>
+      Effect.gen(function* () {
+        const world = docPictureWorld();
+        world.docs.previewPictures.set(`${world.pageId}/icon`, {
+          bytes: new TextEncoder().encode("<svg/>"),
+          type: "image/png",
+        });
+        world.docs.previewPictures.set(`${world.pageId}/image`, {
+          bytes: pngBytes(3000, 4096, 4096),
+          type: "image/png",
+        });
+        const statuses = yield* run(world.setup, () =>
+          Effect.gen(function* () {
+            const refusedFirst: Array<number> = [];
+            refusedFirst.push((yield* askScheme(world.pictureAddress("icon"))).status);
+            refusedFirst.push((yield* askScheme(world.pictureAddress("image"))).status);
+            const before = world.asked().length;
+            const addresses = [
+              `${world.imageAddress()}?attempt=0`,
+              `${world.imageAddress()}?attempt=2&x=1`,
+              `${world.imageAddress()}?other=1`,
+              `${world.imageAddress()}#x`,
+              `${world.imageAddress()}/extra`,
+              world.imageAddress().replace(world.imageId, "not-a-uuid"),
+              world.imageAddress().replace(ada.id, "not an id"),
+              world.pictureAddress("image").replace("/image", "/poster"),
+              `${world.pictureAddress("icon")}?attempt=x`,
+            ];
+            const quiet: Array<number> = [];
+            for (const address of addresses) {
+              quiet.push((yield* askScheme(address)).status);
+            }
+            quiet.push((yield* askScheme(world.imageAddress(), { method: "POST" })).status);
+            quiet.push((yield* askScheme(world.pictureAddress("icon"), { method: "PUT" })).status);
+            return { refusedFirst, quiet, askedMeanwhile: world.asked().length - before };
+          }),
+        );
+        assert.deepStrictEqual(statuses.refusedFirst, [404, 404]);
+        assert.deepStrictEqual(statuses.quiet, Array(11).fill(404));
+        assert.strictEqual(statuses.askedMeanwhile, 0);
+      }),
   );
 });

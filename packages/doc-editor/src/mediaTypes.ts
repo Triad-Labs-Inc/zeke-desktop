@@ -61,8 +61,13 @@ export interface DocImageAdapter {
     file: DocImageUploadFile,
     options: DocImageUploadOptions,
   ) => Promise<UploadedDocImage>;
-  /** The app's own picker; without it, the editor opens a file input. */
-  readonly pickImages?: () => Promise<ReadonlyArray<DocImageUploadFile>>;
+  /**
+   * The app's own picker; without it, the editor opens a file input.
+   * `multiple` is `false` when only one image is wanted (Replace).
+   */
+  readonly pickImages?: (options?: {
+    readonly multiple?: boolean;
+  }) => Promise<ReadonlyArray<DocImageUploadFile>>;
   readonly onOpenLightbox?: (image: DocImageViewInfo) => void;
   readonly onDownloadImage?: (image: DocImageViewInfo) => void;
   readonly onCopyImage?: (image: DocImageViewInfo) => void;

@@ -1,6 +1,6 @@
 import { isStorableDocText } from "./docRules.ts";
 import { uuidPattern } from "./uuids.ts";
-import { parseZekeFileUrl } from "./zekeFileUrl.ts";
+import { hasOnlyRetryQuery, parseZekeFileUrl } from "./zekeFileUrl.ts";
 import { detectFileKind, type FileKind, fileKinds, maxImageSide } from "./messageFileRules.ts";
 
 /**
@@ -172,7 +172,8 @@ export const normalizeDocImageAlt = (alt: string): string | null =>
  *
  * `zeke-file://doc-image/<accountId>/<workspaceId>/<docId>/<imageId>`
  *
- * Anything after the path (a `?attempt=2` for Try again) is ignored.
+ * Only a `?attempt=<n>` (Try again) may follow the path, and it is
+ * ignored; any other query or a fragment refuses the address.
  */
 export const docImageHost = "doc-image";
 
@@ -193,10 +194,11 @@ export const docImageUrl = (place: DocImagePlace) =>
 /**
  * {@link docImageUrl}'s address read back, or `undefined` for anything
  * else: another scheme or host, a part missing or extra, an account id
- * that is not one, or another id that is not a UUID.
+ * that is not one, another id that is not a UUID, or anything after the
+ * path but `?attempt=<n>`.
  */
 export const readDocImageUrl = (address: string): DocImagePlace | undefined => {
-  const read = parseZekeFileUrl(address, docImageHost, 3);
+  const read = hasOnlyRetryQuery(address) ? parseZekeFileUrl(address, docImageHost, 3) : undefined;
   const [workspaceId = "", docId = "", imageId = ""] = read?.parts ?? [];
   if (read === undefined || ![workspaceId, docId, imageId].every((id) => uuidPattern.test(id))) {
     return undefined;

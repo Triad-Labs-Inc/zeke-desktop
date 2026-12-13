@@ -58,6 +58,12 @@ Worker so channel access checks and limits cannot be bypassed:
   workspace's "Show link previews" switch is checked before any fetch.
 - The public page draws image widths and alignment with classes from its own stylesheet
   (`docImageWidthClass`): its `style-src 'self'` policy forbids inline styles.
+- Viewers and commenters read a doc's previews from its own list (`GET …/link-previews`), never
+  the editor-only `resolve` route, which can make the server fetch a page.
+- The desktop window draws doc images and preview pictures from `zeke-file://doc-image/…` and
+  `zeke-file://doc-link-preview/…`, which main answers with the account's token
+  (`DocMediaPictures`). Only `?attempt=<n>` may follow those paths; Save and Copy fetch the bytes in
+  main too, so the window never holds a token or an address on another site.
 
 ## Hourly sweep and call budget
 

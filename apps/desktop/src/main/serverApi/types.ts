@@ -10,6 +10,8 @@ import type {
   DocActionNotAllowed,
   DocCommentNotFound,
   DocFolderNotFound,
+  DocImageNotFound,
+  DocLinkPreviewNotFound,
   DocNotFound,
   DocVersionNotFound,
   DownloadingTooFast,
@@ -388,6 +390,19 @@ export type DocsCallFailure =
   | PublicDocLinksDisabled
   | PublicDocLinkNotFound
   | RequestNotEncoded;
+
+/**
+ * Every way a call of a doc's images or link previews can fail: a docs
+ * call's failures, a workspace whose file storage cannot take an image
+ * (`StoragePoolFull`, 409), and the one 404 of an image or a page the doc
+ * does not have (`DocImageNotFound`, `DocLinkPreviewNotFound`).
+ */
+export type DocMediaCallFailure =
+  DocsCallFailure | StoragePoolFull | DocImageNotFound | DocLinkPreviewNotFound;
+
+/** Every way reading a doc's image or a link preview's picture can fail. */
+export type DocPictureReadFailure =
+  WorkspaceCallFailure | DocNotFound | DocImageNotFound | DocLinkPreviewNotFound;
 
 /** Every way previewing an invite code can fail. It needs no sign-in. */
 export type InvitePreviewFailure = InviteNotFound | ServerUnreachable;

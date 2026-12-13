@@ -15,6 +15,7 @@ import {
   findDocLinkPreviewPage,
   findPublicDocImage,
   findPublicDocLinkPreviewPage,
+  listDocLinkPreviewPages,
   listPublicDocLinkPreviewPages,
   listRemovingDocImages,
   markDocImageReady,
@@ -207,6 +208,14 @@ export class DocMedia extends Context.Service<
       rawPageId: string,
     ) => Effect.Effect<DocLinkPreviewPage, DocLinkPreviewNotFound | WorkspacesUnavailable>;
 
+    /**
+     * Every page the doc lists, for anyone who may open it (viewers too);
+     * empty while the workspace shows no link previews.
+     */
+    readonly linkPreviewPages: (
+      access: DocAccess,
+    ) => Effect.Effect<ReadonlyArray<DocLinkPreviewPage>, WorkspacesUnavailable>;
+
     /** A page the doc whose public link `token` is lists, or `null` for anything else. */
     readonly publicLinkPreviewPage: (
       token: string,
@@ -238,6 +247,7 @@ export class DocMedia extends Context.Service<
       Effect.succeed({ formatVersion: target.formatVersion, formatVersionUpgraded: false }),
     attachLinkPreview: () => Effect.fail(workspacesUnavailable),
     linkPreviewPage: () => Effect.fail(workspacesUnavailable),
+    linkPreviewPages: () => Effect.fail(workspacesUnavailable),
     publicLinkPreviewPage: () => Effect.fail(workspacesUnavailable),
     publicLinkPreviewPages: () => Effect.fail(workspacesUnavailable),
     sweep: () => Effect.void,
@@ -427,6 +437,9 @@ export class DocMedia extends Context.Service<
             DocLinkPreviewNotFound: () => Effect.fail(docLinkPreviewNotFound),
           }),
         ),
+
+      linkPreviewPages: (access) =>
+        run(listDocLinkPreviewPages(access)).pipe(Effect.catchTags(databaseFailures)),
 
       publicLinkPreviewPage: (token, rawPageId) =>
         run(findPublicDocLinkPreviewPage(token, rawPageId)).pipe(

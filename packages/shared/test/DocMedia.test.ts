@@ -4,6 +4,7 @@ import { CreateDocCommentRequest, DocComment } from "../src/DocComments.ts";
 import { docImageMaxBytes } from "../src/docImageRules.ts";
 import {
   DocImageUploaded,
+  DocLinkPreviewList,
   DocLinkPreviewResolved,
   ResolveDocLinkPreviewRequest,
 } from "../src/DocMedia.ts";
@@ -71,6 +72,36 @@ describe("doc link preview contracts", () => {
       refuses(DocLinkPreviewResolved, {
         ...resolved,
         preview: { ...resolved.preview, state: "lost" },
+      }),
+    ).toBe(true);
+  });
+
+  it("answer a doc's listed pages, none included", () => {
+    const decode = Schema.decodeUnknownSync(DocLinkPreviewList);
+    const listed = {
+      _tag: "DocLinkPreviewList",
+      previews: [
+        {
+          pageId: imageId,
+          url: "https://example.com/",
+          state: "ready",
+          title: "Example",
+          hasImage: true,
+          hasIcon: false,
+          imageWidth: 1200,
+          imageHeight: 630,
+        },
+      ],
+    };
+    expect(decode(listed)).toEqual(listed);
+    expect(decode({ _tag: "DocLinkPreviewList", previews: [] })).toEqual({
+      _tag: "DocLinkPreviewList",
+      previews: [],
+    });
+    expect(
+      refuses(DocLinkPreviewList, {
+        ...listed,
+        previews: [{ ...listed.previews[0], pageId: "not-a-uuid" }],
       }),
     ).toBe(true);
   });

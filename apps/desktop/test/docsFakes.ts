@@ -81,10 +81,38 @@ const CommentBody = Schema.fromJsonString(
     anchor: Schema.optionalKey(
       Schema.NullOr(Schema.Struct({ start: Schema.String, end: Schema.String })),
     ),
+    targetBlockId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     mentionedUserIds: Schema.optionalKey(Schema.Array(Schema.String)),
     resolved: Schema.optionalKey(Schema.Boolean),
   }),
 );
+
+/** A resolve request's body, read loosely. */
+const ResolveBody = Schema.fromJsonString(
+  Schema.Struct({ url: Schema.optionalKey(Schema.String) }),
+);
+
+/** A doc's link preview on the fake server, as the routes answer it. */
+export interface FakeDocLinkPreview {
+  readonly pageId: string;
+  readonly url: string;
+  readonly state: "loading" | "ready" | "none";
+  readonly title?: string;
+  readonly hasImage: boolean;
+  readonly hasIcon: boolean;
+}
+
+/** A picture the fake server answers: its bytes and the type it says. */
+export interface FakePicture {
+  readonly bytes: Uint8Array;
+  readonly type: string;
+}
+
+const pictureResponse = (picture: FakePicture) =>
+  new Response(picture.bytes.slice(), {
+    status: 200,
+    headers: { "content-type": picture.type, "content-length": String(picture.bytes.length) },
+  });
 
 /** A comment on the fake server, as the routes answer it. */
 export interface FakeComment {
@@ -97,6 +125,7 @@ export interface FakeComment {
   readonly quote: string;
   readonly body: string;
   readonly mentionedUserIds: ReadonlyArray<string>;
+  readonly targetBlockId: string | null;
   resolvedAt: string | null;
   resolvedByUserId: string | null;
   resolvedByName: string | null;
@@ -135,6 +164,20 @@ export const installDocRoutes = (server: FakeServer) => {
     versions: [] as Array<FakeVersion>,
     /** The version each copy was made from, by the new doc's id. */
     copiedFrom: new Map<string, string>(),
+    /** Each doc's images, by image id. */
+    images: new Map<string, { readonly docId: string } & FakePicture>(),
+    /** The bytes of every image uploaded, in order. */
+    uploads: [] as Array<Uint8Array>,
+    /** Whether the workspace's storage is full: uploads answer `StoragePoolFull`. */
+    storageFull: false,
+    /** Each doc's listed link previews, by doc id. */
+    previews: new Map<string, Array<FakeDocLinkPreview>>(),
+    /** Whether the workspace shows link previews. */
+    previewsOn: true,
+    /** The page resolving each link lists. */
+    resolvable: new Map<string, FakeDocLinkPreview>(),
+    /** Each listed page's pictures, by `<pageId>/<image|icon>`. */
+    previewPictures: new Map<string, FakePicture>(),
     next: 100,
     /** Adds a doc of `owner`'s in `workspaceId`; returns it. */
     addDoc(workspaceId: string, owner: TestUser, title: string): FakeDoc {
@@ -302,6 +345,7 @@ export const installDocRoutes = (server: FakeServer) => {
     const method = init?.method ?? "GET";
     const headers = Object.fromEntries(new Headers(init?.headers).entries());
     const body = typeof init?.body === "string" ? init.body : undefined;
+    const bytes = init?.body instanceof Uint8Array ? init.body : undefined;
     server.requests.push({ method, path: url.pathname, headers, body });
     if (server.mode === "down") throw new TypeError("fetch failed");
     if (server.mode === "unavailable") {
@@ -408,6 +452,7 @@ export const installDocRoutes = (server: FakeServer) => {
           quote: request.quote ?? "",
           body: request.body ?? "",
           mentionedUserIds: request.mentionedUserIds ?? [],
+          targetBlockId: request.targetBlockId ?? null,
           resolvedAt: null,
           resolvedByUserId: null,
           resolvedByName: null,
@@ -447,6 +492,68 @@ export const installDocRoutes = (server: FakeServer) => {
         return json(200, comment);
       }
       return new Response("Not found", { status: 404 });
+    }
+    if (action === "images" && method === "POST") {
+      if (headers["content-type"] !== "application/octet-stream") {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Send bytes." });
+      }
+      if (role !== "edit") return json(403, { _tag: "DocActionNotAllowed", message: "No." });
+      if (routes.storageFull) {
+        return json(409, { _tag: "StoragePoolFull", message: "Full." });
+      }
+      if (bytes === undefined || bytes.length === 0) {
+        return json(400, { _tag: "InvalidWorkspaceRequest", message: "Send bytes." });
+      }
+      routes.uploads.push(bytes);
+      routes.next += 1;
+      const id = docUuid(routes.next);
+      routes.images.set(id, { docId: doc.id, bytes, type: "image/png" });
+      doc.formatVersion = Math.max(doc.formatVersion, 2);
+      return json(200, {
+        _tag: "DocImageUploaded",
+        image: {
+          _tag: "DocImage",
+          id,
+          docId: doc.id,
+          contentType: "image/png",
+          size: bytes.length,
+          width: 64,
+          height: 48,
+        },
+        formatVersion: doc.formatVersion,
+      });
+    }
+    if (action !== undefined && /^images\/[^/]+$/.test(action) && method === "GET") {
+      const image = routes.images.get(action.slice("images/".length));
+      if (image === undefined || image.docId !== doc.id) return notFound("DocImageNotFound");
+      return pictureResponse(image);
+    }
+    if (action === "link-previews" && method === "GET") {
+      return json(200, {
+        _tag: "DocLinkPreviewList",
+        previews: routes.previewsOn ? (routes.previews.get(doc.id) ?? []) : [],
+      });
+    }
+    if (action === "link-previews/resolve" && method === "POST") {
+      if (role !== "edit") return json(403, { _tag: "DocActionNotAllowed", message: "No." });
+      const asked = Option.getOrUndefined(
+        body === undefined ? Option.none() : Schema.decodeUnknownOption(ResolveBody)(body),
+      )?.url;
+      const page = asked === undefined ? undefined : routes.resolvable.get(asked);
+      if (!routes.previewsOn || page === undefined) return notFound("DocLinkPreviewNotFound");
+      const listed = routes.previews.get(doc.id) ?? [];
+      routes.previews.set(doc.id, [...listed.filter((each) => each.url !== page.url), page]);
+      return json(200, { _tag: "DocLinkPreviewResolved", preview: page, formatVersion: 2 });
+    }
+    const pictureMatch = /^link-previews\/([^/]+)\/(image|icon)$/.exec(action ?? "");
+    if (pictureMatch !== null && method === "GET") {
+      const [, pageId, picture] = pictureMatch;
+      const listed =
+        routes.previewsOn &&
+        (routes.previews.get(doc.id) ?? []).some((each) => each.pageId === pageId);
+      const found = routes.previewPictures.get(`${pageId}/${picture}`);
+      if (!listed || found === undefined) return notFound("DocLinkPreviewNotFound");
+      return pictureResponse(found);
     }
     if (action !== undefined && /^versions(?:\/|$)/.test(action)) {
       // Only an editor may read the versions and copy one.

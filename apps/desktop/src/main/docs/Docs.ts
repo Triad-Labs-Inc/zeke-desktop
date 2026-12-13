@@ -535,7 +535,10 @@ const makeDocs = Effect.gen(function* () {
           server.createDocComment(token, workspaceId, docId, {
             body,
             quote,
-            anchor: request.anchor ?? null,
+            // A block's comment marks no text: the anchor is left out for it.
+            ...(request.targetBlockId === undefined || request.targetBlockId === null
+              ? { anchor: request.anchor ?? null }
+              : { targetBlockId: request.targetBlockId }),
             mentionedUserIds: mentionsOf(request.mentionedUserIds),
           }),
         );
@@ -716,7 +719,7 @@ export class Docs extends Context.Service<
       workspaceId: string,
       docId: string,
     ): Effect.Effect<DocsAnswer<DocCommentList>>;
-    /** A new comment; the doc's room marks the anchored text. */
+    /** A new comment; the doc's room marks the anchored text, or it stands on a block. */
     createComment(
       accountId: string,
       workspaceId: string,

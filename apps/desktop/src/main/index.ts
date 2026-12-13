@@ -33,6 +33,7 @@ import {
   releaseNotesChannels,
   slackChannels,
   customEmojiChannels,
+  docMediaChannels,
   docsChannels,
   workspaceStorageChannels,
   messageRetentionChannels,
@@ -102,7 +103,13 @@ import { Docs } from "./docs/Docs.ts";
 import { DocSocket } from "./docs/DocSocket.ts";
 import { DocSync } from "./docs/DocSync.ts";
 import { type DocsIpcHandlers, makeDocsIpcHandlers } from "./docs/docsIpc.ts";
-import { electronDocsListener, electronDocSyncListener } from "./docs/electronServices.ts";
+import { DocMedia } from "./docs/DocMedia.ts";
+import { type DocMediaIpcHandlers, makeDocMediaIpcHandlers } from "./docs/docMediaIpc.ts";
+import {
+  electronDocMediaShell,
+  electronDocsListener,
+  electronDocSyncListener,
+} from "./docs/electronServices.ts";
 import { openNetWebSocket } from "./docs/netWebSocket.ts";
 import { electronInboxListener } from "./inbox/electronServices.ts";
 import { Inbox } from "./inbox/Inbox.ts";
@@ -129,6 +136,7 @@ import {
 import { MessageFiles } from "./messageFiles/MessageFiles.ts";
 import { SlackPictures } from "./slackPictures/SlackPictures.ts";
 import { LinkPreviewPictures } from "./linkPreviewPictures/LinkPreviewPictures.ts";
+import { DocMediaPictures } from "./docMediaPictures/DocMediaPictures.ts";
 import { WorkspaceIconPictures } from "./workspaceIcons/WorkspaceIconPictures.ts";
 import { CustomEmoji } from "./customEmoji/CustomEmoji.ts";
 import {
@@ -408,6 +416,7 @@ const servicesLayer = (
   );
   const slackPictures = SlackPictures.layer.pipe(Layer.provide(server));
   const linkPreviewPictures = LinkPreviewPictures.layer.pipe(Layer.provide(server));
+  const docMediaPictures = DocMediaPictures.layer.pipe(Layer.provide(server));
   const workspaceIconPictures = WorkspaceIconPictures.layer.pipe(Layer.provide(server));
   const join = Join.layer.pipe(Layer.provide([server, electronJoinListener(appPageUrl())]));
   const unread = Unread.layer.pipe(Layer.provide([server, electronUnreadListener(appPageUrl())]));
@@ -442,7 +451,8 @@ const servicesLayer = (
     Layer.provide([server, electronDocsListener(appPageUrl())]),
     Layer.provideMerge(docSync),
   );
-  return Layer.mergeAll(followedThreads, inbox, search, docs).pipe(
+  const docMedia = DocMedia.layer.pipe(Layer.provide([server, electronDocMediaShell]));
+  return Layer.mergeAll(followedThreads, inbox, search, docs, docMedia).pipe(
     Layer.provideMerge(Layer.mergeAll(live, slackReads, messageLinks)),
     Layer.provideMerge(
       notifications.pipe(
@@ -458,6 +468,7 @@ const servicesLayer = (
               slackPictures,
               linkPreviewPictures,
               workspaceIconPictures,
+              docMediaPictures,
             ).pipe(
               Layer.provideMerge(
                 messages.pipe(Layer.provideMerge(unread), Layer.provideMerge(channels)),
@@ -545,6 +556,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const inboxHandlers = Promise.withResolvers<InboxIpcHandlers>();
     const searchHandlers = Promise.withResolvers<SearchIpcHandlers>();
     const docsHandlers = Promise.withResolvers<DocsIpcHandlers>();
+    const docMediaHandlers = Promise.withResolvers<DocMediaIpcHandlers>();
     // The window's doc edits come by `send`, not `invoke` (typing never
     // waits on main). Until the services are ready no doc is open, so
     // nothing is lost.
@@ -593,6 +605,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(inboxChannels, inboxHandlers.promise);
     answerWindowCalls(searchChannels, searchHandlers.promise);
     answerWindowCalls(docsChannels, docsHandlers.promise);
+    answerWindowCalls(docMediaChannels, docMediaHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
     // Its settings, like the theme below, belong to the computer. The
@@ -707,7 +720,12 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       messageFilesHandlers.resolve(yield* makeMessageFilesIpcHandlers);
       const runPicture = Effect.runPromiseWith(
         yield* Effect.context<
-          MessageFiles | SlackPictures | LinkPreviewPictures | CustomEmoji | WorkspaceIconPictures
+          | MessageFiles
+          | SlackPictures
+          | LinkPreviewPictures
+          | CustomEmoji
+          | WorkspaceIconPictures
+          | DocMediaPictures
         >(),
       );
       answerPicture.resolve((request) =>
@@ -728,6 +746,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       inboxHandlers.resolve(yield* makeInboxIpcHandlers);
       searchHandlers.resolve(yield* makeSearchIpcHandlers);
       docsHandlers.resolve(yield* makeDocsIpcHandlers);
+      docMediaHandlers.resolve(yield* makeDocMediaIpcHandlers);
       // Electron calls these outside this Effect; they run with its services.
       const services = yield* Effect.context<
         Accounts | Join | Unread | SlackReads | Attachments | Slack | DocSync

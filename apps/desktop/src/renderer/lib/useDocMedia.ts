@@ -1,0 +1,252 @@
+import type {
+  DocImageAdapter,
+  DocImageViewInfo,
+  DocLinkPreviewAdapter,
+  DocLinkPreviewData,
+  UploadedDocImage,
+} from "@zeke/doc-editor";
+import { docImageUrl } from "@zeke/shared/docImageRules";
+import { docLinkPreviewPictureUrl } from "@zeke/shared/docLinkPreviewRules";
+import { useCallback, useMemo, useState } from "react";
+import type { DocLinkPreviewEncoded, DocsAnswer } from "../../docsIpc.ts";
+
+/**
+ * What the doc editor needs for one open doc's images and link previews,
+ * answered through the main process: the window holds ids only, never a
+ * token or an address on another site.
+ *
+ * - Images draw from `zeke-file://doc-image/…` (`docImageUrl`); a link
+ *   preview's pictures from `zeke-file://doc-link-preview/…`. Main fetches
+ *   them with the account's token (`DocMediaPictures`).
+ * - Uploading, picking and resolving a pasted link are for an editor
+ *   only (`canEdit`); without them, the editor offers none of it.
+ * - Link previews come from the doc's own list (`listDocLinkPreviews`),
+ *   which anyone who may open the doc may read, loaded once per doc and
+ *   kept in memory: a link the list does not have (a preview someone just
+ *   added) reads it once more, and a page still `loading` reads it again
+ *   each time the editor asks. Concurrent reads share one request.
+ * - The read-only adapters (for a version in History) draw and open
+ *   images and show previews, and change nothing.
+ *
+ * Each adapter is stable for as long as the doc and what the person may
+ * do stay the same, as the editor asks.
+ */
+
+/** What a failed action says when main answered nothing usable. */
+const failedSentence = "That didn't work. Try again in a moment.";
+
+/** An upload the person cancelled: the editor drops its answer. */
+const abortError = () => new DOMException("The upload was cancelled.", "AbortError");
+
+/** The preview as the editor takes it: the wire's fields, as they are. */
+const previewData = (preview: DocLinkPreviewEncoded): DocLinkPreviewData => preview;
+
+/**
+ * One doc's link previews, by link: loaded from `load` once, read again
+ * (one request at a time) for a link it lacks or a page still loading.
+ */
+export const createLinkPreviewCache = (
+  load: () => Promise<DocsAnswer<ReadonlyArray<DocLinkPreviewEncoded>>>,
+) => {
+  const byUrl = new Map<string, DocLinkPreviewData>();
+  // Links already read again once for being missing.
+  const missedOnce = new Set<string>();
+  let loaded = false;
+  let running: Promise<void> | null = null;
+
+  const refresh = (): Promise<void> => {
+    if (running !== null) {
+      return running;
+    }
+    running = load()
+      .then(
+        (answer) => {
+          if (answer.status === "done") {
+            loaded = true;
+            for (const preview of answer.value) {
+              byUrl.set(preview.url, previewData(preview));
+            }
+          }
+        },
+        () => {},
+      )
+      .finally(() => {
+        running = null;
+      });
+    return running;
+  };
+
+  const read = async (url: string): Promise<DocLinkPreviewData | null> => {
+    if (!loaded) {
+      await refresh();
+    }
+    const cached = byUrl.get(url);
+    if (cached !== undefined && cached.state !== "loading") {
+      return cached;
+    }
+    if (cached !== undefined || !missedOnce.has(url)) {
+      missedOnce.add(url);
+      await refresh();
+    }
+    return byUrl.get(url) ?? null;
+  };
+
+  return {
+    read,
+    cached: (url: string) => byUrl.get(url),
+    put: (preview: DocLinkPreviewData) => {
+      byUrl.set(preview.url, preview);
+    },
+  };
+};
+
+export interface DocMediaController {
+  /** For the open doc: uploads and pasted links too when the person may edit. */
+  readonly imageAdapter: DocImageAdapter;
+  readonly linkPreviewAdapter: DocLinkPreviewAdapter;
+  /** For a version in History: draws, opens, saves and copies, never changes anything. */
+  readonly readOnlyImageAdapter: DocImageAdapter;
+  readonly readOnlyLinkPreviewAdapter: DocLinkPreviewAdapter;
+  /** The image opened large, or `null`. */
+  readonly lightbox: DocImageViewInfo | null;
+  readonly closeLightbox: () => void;
+  /** Saves an image where the person chooses; `null`, or why not. */
+  readonly saveImage: (image: DocImageViewInfo) => Promise<string | null>;
+  /** Copies an image to the clipboard; `null`, or why not. */
+  readonly copyImage: (image: DocImageViewInfo) => Promise<string | null>;
+  /** The last thing about images that went wrong outside the editor's own cards, or `null`. */
+  readonly notice: string | null;
+  readonly clearNotice: () => void;
+}
+
+export function useDocMedia({
+  accountId,
+  workspaceId,
+  docId,
+  canEdit,
+}: {
+  accountId: string;
+  workspaceId: string;
+  docId: string;
+  /** The person may edit the doc's body now. */
+  canEdit: boolean;
+}): DocMediaController {
+  const [lightbox, setLightbox] = useState<DocImageViewInfo | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const doc = useMemo(() => ({ accountId, workspaceId, docId }), [accountId, workspaceId, docId]);
+  const previews = useMemo(
+    () => createLinkPreviewCache(() => window.zeke.listDocLinkPreviews(doc)),
+    [doc],
+  );
+
+  const saveImage = useCallback(
+    async (image: DocImageViewInfo): Promise<string | null> => {
+      try {
+        const answer = await window.zeke.saveDocImage({
+          ...doc,
+          imageId: image.imageId,
+          ...(image.caption.trim() === "" ? {} : { suggestedName: image.caption }),
+        });
+        return answer.status === "done" ? null : answer.message;
+      } catch {
+        return failedSentence;
+      }
+    },
+    [doc],
+  );
+  const copyImage = useCallback(
+    async (image: DocImageViewInfo): Promise<string | null> => {
+      try {
+        const answer = await window.zeke.copyDocImage({ ...doc, imageId: image.imageId });
+        return answer.status === "done" ? null : answer.message;
+      } catch {
+        return failedSentence;
+      }
+    },
+    [doc],
+  );
+
+  const readOnlyImageAdapter = useMemo<DocImageAdapter>(
+    () => ({
+      imageSrc: (imageId) => docImageUrl({ ...doc, imageId }),
+      onOpenLightbox: (image) => setLightbox(image),
+      onDownloadImage: (image) => {
+        void saveImage(image).then(setNotice);
+      },
+      onCopyImage: (image) => {
+        void copyImage(image).then(setNotice);
+      },
+    }),
+    [doc, saveImage, copyImage],
+  );
+
+  const imageAdapter = useMemo<DocImageAdapter>(
+    () =>
+      canEdit
+        ? {
+            ...readOnlyImageAdapter,
+            uploadImage: async (file, { signal }): Promise<UploadedDocImage> => {
+              if (signal.aborted) throw abortError();
+              const answer = await window.zeke.uploadDocImage({ ...doc, bytes: file.bytes });
+              // Main cannot take an upload back; a cancelled one's answer is dropped.
+              if (signal.aborted) throw abortError();
+              if (answer.status === "error") throw new Error(answer.message);
+              const { image } = answer.value;
+              return { id: image.id, width: image.width, height: image.height };
+            },
+            pickImages: async (options) => {
+              const answer = await window.zeke.pickDocImages({
+                multiple: options?.multiple !== false,
+              });
+              if (answer.status === "error") {
+                setNotice(answer.message);
+                return [];
+              }
+              return answer.value;
+            },
+          }
+        : readOnlyImageAdapter,
+    [canEdit, doc, readOnlyImageAdapter],
+  );
+
+  const readOnlyLinkPreviewAdapter = useMemo<DocLinkPreviewAdapter>(
+    () => ({
+      readLinkPreview: (url) => previews.read(url),
+      getCachedPreview: (url) => previews.cached(url),
+      pictureSrc: (pageId, picture) => docLinkPreviewPictureUrl({ ...doc, pageId, picture }),
+    }),
+    [doc, previews],
+  );
+
+  const linkPreviewAdapter = useMemo<DocLinkPreviewAdapter>(
+    () =>
+      canEdit
+        ? {
+            ...readOnlyLinkPreviewAdapter,
+            resolveLinkPreview: async (url) => {
+              const answer = await window.zeke.resolveDocLinkPreview({ ...doc, url });
+              if (answer.status === "error" || answer.value === null) {
+                return null;
+              }
+              const preview = previewData(answer.value.preview);
+              previews.put(preview);
+              return preview;
+            },
+          }
+        : readOnlyLinkPreviewAdapter,
+    [canEdit, doc, previews, readOnlyLinkPreviewAdapter],
+  );
+
+  return {
+    imageAdapter,
+    linkPreviewAdapter,
+    readOnlyImageAdapter,
+    readOnlyLinkPreviewAdapter,
+    lightbox,
+    closeLightbox: useCallback(() => setLightbox(null), []),
+    saveImage,
+    copyImage,
+    notice,
+    clearNotice: useCallback(() => setNotice(null), []),
+  };
+}

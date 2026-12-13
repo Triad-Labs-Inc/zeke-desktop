@@ -5,6 +5,7 @@ import {
   docImagePath,
   docImagesPath,
   docLinkPreviewPicturePath,
+  docLinkPreviewsPath,
   docLinkPreviewsResolvePath,
   publicDocImagePath,
   publicDocLinkPreviewPicturePath,
@@ -29,6 +30,7 @@ export {
   docImagePath,
   docImagesPath,
   docLinkPreviewPicturePath,
+  docLinkPreviewsPath,
   docLinkPreviewsResolvePath,
   publicDocImagePath,
   publicDocLinkPreviewPicturePath,
@@ -123,6 +125,17 @@ export const DocLinkPreview = Schema.Struct({
 });
 
 export type DocLinkPreview = typeof DocLinkPreview.Type;
+
+/**
+ * `GET` {@link docLinkPreviewsPath}: every page the doc lists, for anyone
+ * who may open it (viewers too); empty while the workspace shows no link
+ * previews.
+ */
+export const DocLinkPreviewList = Schema.TaggedStruct("DocLinkPreviewList", {
+  previews: Schema.Array(DocLinkPreview),
+});
+
+export type DocLinkPreviewList = typeof DocLinkPreviewList.Type;
 
 /** `POST` {@link docLinkPreviewsResolvePath}: the page, now listed on the doc, and its stored format. */
 export const DocLinkPreviewResolved = Schema.TaggedStruct("DocLinkPreviewResolved", {

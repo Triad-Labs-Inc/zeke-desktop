@@ -46,7 +46,12 @@ import { InboxIpcChannel, type InboxZekeApi } from "./inboxIpc.ts";
 import { SearchIpcChannel, type SearchZekeApi } from "./searchIpc.ts";
 import { ThreadsIpcChannel, type ThreadsZekeApi } from "./threadsIpc.ts";
 
-export { docsChannels, type DocsChannel } from "./docsIpc.ts";
+export {
+  docMediaChannels,
+  type DocMediaChannel,
+  docsChannels,
+  type DocsChannel,
+} from "./docsIpc.ts";
 export { inboxChannels, type InboxChannel } from "./inboxIpc.ts";
 export { searchChannels, type SearchChannel } from "./searchIpc.ts";
 export { threadsChannels, type ThreadsChannel } from "./threadsIpc.ts";

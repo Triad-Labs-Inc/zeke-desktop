@@ -149,16 +149,15 @@ export function ImageViewer({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if ((event.metaKey || event.ctrlKey) && !event.altKey) {
-      if (event.key === "-" || event.key === "_") {
+    const shortcut = zoomShortcutOf(event);
+    if (shortcut !== undefined) {
+      if (shortcut !== null) {
         event.preventDefault();
-        zoomBy(-1);
-      } else if (event.key === "=" || event.key === "+") {
-        event.preventDefault();
-        zoomBy(1);
-      } else if (event.key === "0") {
-        event.preventDefault();
-        setZoomed(null);
+        if (shortcut === 0) {
+          setZoomed(null);
+        } else {
+          zoomBy(shortcut);
+        }
       }
       return;
     }
@@ -229,33 +228,7 @@ export function ImageViewer({
               </DialogDescription>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Zoom">
-            <Button
-              variant="ghost"
-              size="icon-md"
-              aria-label="Zoom out"
-              aria-keyshortcuts="Meta+-"
-              focusableWhenDisabled
-              disabled={image === null || zoom <= minPdfZoom}
-              onClick={() => zoomBy(-1)}
-            >
-              <MinusIcon aria-hidden="true" />
-            </Button>
-            <span className="w-[46px] text-center text-[13px]/[18px] tabular-nums">
-              {pdfZoomWords(zoom)}
-            </span>
-            <Button
-              variant="ghost"
-              size="icon-md"
-              aria-label="Zoom in"
-              aria-keyshortcuts="Meta+="
-              focusableWhenDisabled
-              disabled={image === null || zoom >= maxPdfZoom}
-              onClick={() => zoomBy(1)}
-            >
-              <PlusIcon aria-hidden="true" />
-            </Button>
-          </div>
+          <ZoomGroup zoom={zoom} ready={image !== null} onZoom={zoomBy} />
           <div className="flex min-w-0 flex-1 basis-0 items-center justify-end gap-1">
             {/* Keyed by the file, so what a copy said goes with its picture. */}
             <CopyImageButton key={file.id} image={image} />
@@ -330,6 +303,62 @@ export function ImageViewer({
         ) : null}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * The zoom a key asks for in a large view: −1 or +1 for ⌘− and ⌘+ (taken
+ * before the app's menu, which would zoom the whole window), 0 for ⌘0
+ * (fitted again), `null` for another key with ⌘, `undefined` without it.
+ */
+const zoomShortcutOf = (event: KeyboardEvent<HTMLElement>): -1 | 0 | 1 | null | undefined => {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey) {
+    return undefined;
+  }
+  if (event.key === "-" || event.key === "_") return -1;
+  if (event.key === "=" || event.key === "+") return 1;
+  if (event.key === "0") return 0;
+  return null;
+};
+
+/** A large view's −, the zoom and +, which wait for the whole picture (`ready`). */
+function ZoomGroup({
+  zoom,
+  ready,
+  onZoom,
+}: {
+  zoom: number;
+  ready: boolean;
+  onZoom: (direction: 1 | -1) => void;
+}) {
+  return (
+    <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Zoom">
+      <Button
+        variant="ghost"
+        size="icon-md"
+        aria-label="Zoom out"
+        aria-keyshortcuts="Meta+-"
+        focusableWhenDisabled
+        disabled={!ready || zoom <= minPdfZoom}
+        onClick={() => onZoom(-1)}
+      >
+        <MinusIcon aria-hidden="true" />
+      </Button>
+      <span className="w-[46px] text-center text-[13px]/[18px] tabular-nums">
+        {pdfZoomWords(zoom)}
+      </span>
+      <Button
+        variant="ghost"
+        size="icon-md"
+        aria-label="Zoom in"
+        aria-keyshortcuts="Meta+="
+        focusableWhenDisabled
+        disabled={!ready || zoom >= maxPdfZoom}
+        onClick={() => onZoom(1)}
+      >
+        <PlusIcon aria-hidden="true" />
+      </Button>
+    </div>
   );
 }
 
@@ -672,5 +701,283 @@ function LargePicture({
         }
       />
     </div>
+  );
+}
+
+/** What a doc image's large view shows of it: the editor's `DocImageViewInfo`, as far as it needs. */
+export interface DocImageShown {
+  readonly imageId: string;
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly caption: string;
+  readonly alt: string;
+}
+
+/** The address of a picture tried again: `?attempt=<n>` past the first try. */
+const triedAddress = (address: string, attempt: number) =>
+  attempt === 0 ? address : `${address}?attempt=${attempt + 1}`;
+
+/**
+ * A doc's image opened large: the same charcoal theater as a message's
+ * picture (`ImageViewer`), with its top bar (the caption, or "Image", and
+ * the image's size under it), the zoom group and its shortcuts, Copy
+ * image, Save and close; then the image fitted to the stage, and its
+ * caption under it. Escape, the close button or a press anywhere but the
+ * image and the bars closes it, and the focus goes back where it was.
+ *
+ * Copy image and Save go through the main process (`onCopy`, `onSave`:
+ * the main process fetches the bytes, the window never holds them); each
+ * says how it went beside its button. A failed load says so with Try
+ * again, which asks again with a new `?attempt=`.
+ */
+export function DocImageViewer({
+  image,
+  src,
+  onSave,
+  onCopy,
+  onClose,
+}: {
+  image: DocImageShown;
+  /** The image's `zeke-file:` address. */
+  src: string;
+  /** Saves the image; `null`, or why not. */
+  onSave: () => Promise<string | null>;
+  /** Copies the image; `null`, or why not. */
+  onCopy: () => Promise<string | null>;
+  /** Once it has closed. */
+  onClose: () => void;
+}) {
+  const [closing, setClosing] = useState(false);
+  const [opener] = useState(() =>
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null,
+  );
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState<
+    | { readonly kind: "copied" | "saved" }
+    | { readonly kind: "failed"; readonly text: string }
+    | null
+  >(null);
+  const holder = useRef<HTMLDivElement>(null);
+  const [stage, setStage] = useState({ width: 0, height: 0 });
+  const zoomed = natural !== null && zoom !== 1;
+  const title = image.caption.trim() !== "" ? image.caption : "Image";
+  const width = natural?.width ?? image.width;
+  const height = natural?.height ?? image.height;
+
+  useLayoutEffect(() => {
+    const element = holder.current;
+    if (!zoomed || element === null) {
+      return undefined;
+    }
+    const measure = () => setStage({ width: element.clientWidth, height: element.clientHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [zoomed]);
+
+  const close = () => setClosing(true);
+  const zoomBy = (direction: 1 | -1) => {
+    if (natural !== null) {
+      setZoom((current) => steppedPdfZoom(current, direction));
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    const shortcut = zoomShortcutOf(event);
+    if (shortcut === undefined || shortcut === null) {
+      return;
+    }
+    event.preventDefault();
+    if (shortcut === 0) {
+      setZoom(1);
+    } else {
+      zoomBy(shortcut);
+    }
+  };
+  const onClick = (event: MouseEvent<HTMLElement>) => {
+    if (
+      event.target instanceof Element &&
+      event.target.closest("img, button, [data-lightbox-chrome]") === null
+    ) {
+      close();
+    }
+  };
+  const copy = () => {
+    setStatus(null);
+    void onCopy().then((error) =>
+      setStatus(error === null ? { kind: "copied" } : { kind: "failed", text: error }),
+    );
+  };
+  const save = () => {
+    setSaving(true);
+    setStatus(null);
+    void onSave().then((error) => {
+      setSaving(false);
+      setStatus(error === null ? { kind: "saved" } : { kind: "failed", text: error });
+    });
+  };
+  const fit =
+    natural !== null && stage.width > 0 && stage.height > 0
+      ? Math.min(1, stage.width / natural.width, stage.height / natural.height)
+      : 1;
+  const size =
+    zoomed && natural !== null
+      ? { width: natural.width * fit * zoom, height: natural.height * fit * zoom }
+      : undefined;
+
+  return (
+    <Dialog
+      open={!closing}
+      onOpenChange={(next) => {
+        if (!next) {
+          close();
+        }
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next) {
+          onClose();
+        }
+      }}
+    >
+      <DialogContent
+        layout="window"
+        initialFocus="content"
+        finalFocus={() => (opener !== null && opener.isConnected ? opener : null)}
+        className="dark bg-reader-stage inset-title-bar:pt-(--title-bar-height) outline-none"
+        onKeyDown={onKeyDown}
+        onClick={onClick}
+      >
+        <header
+          data-lightbox-chrome=""
+          className="flex h-[52px] shrink-0 items-center justify-between gap-4 border-b pr-4 pl-5"
+        >
+          <div className="flex min-w-0 flex-1 basis-0 flex-col">
+            <DialogTitle
+              title={title}
+              className="truncate font-sans text-[13px]/[18px] font-semibold"
+            >
+              {title}
+            </DialogTitle>
+            <DialogDescription className="truncate text-xs/4">
+              {width !== null && height !== null ? `${width} × ${height}` : "Image in this doc"}
+            </DialogDescription>
+          </div>
+          <ZoomGroup zoom={zoom} ready={natural !== null} onZoom={zoomBy} />
+          <div className="flex min-w-0 flex-1 basis-0 items-center justify-end gap-1">
+            <span
+              role="status"
+              className={status?.kind === "failed" ? "pr-1 text-xs/4 text-destructive" : "sr-only"}
+            >
+              {status === null
+                ? ""
+                : status.kind === "failed"
+                  ? status.text
+                  : status.kind === "copied"
+                    ? "Image copied."
+                    : "Image saved."}
+            </span>
+            <Button variant="secondary" size="md" onClick={copy}>
+              {status?.kind === "copied" ? (
+                <CheckIcon aria-hidden="true" />
+              ) : (
+                <CopyIcon aria-hidden="true" />
+              )}
+              {status?.kind === "copied" ? "Copied" : "Copy image"}
+            </Button>
+            <Button variant="secondary" size="md" disabled={saving} onClick={save}>
+              {saving ? (
+                <LoaderCircleIcon aria-hidden="true" className="animate-spin" />
+              ) : (
+                <DownloadIcon aria-hidden="true" />
+              )}
+              {saving ? "Saving…" : "Save"}
+            </Button>
+            <Button variant="ghost" size="icon-md" aria-label="Close" onClick={close}>
+              <XIcon aria-hidden="true" />
+            </Button>
+          </div>
+        </header>
+        <div
+          data-lightbox-stage=""
+          className="flex min-h-0 flex-1 items-center justify-center gap-4 px-5 py-5"
+        >
+          {failed ? (
+            <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3">
+              <p role="alert" className="text-muted-foreground">
+                {pictureNotLoadedSentence}
+              </p>
+              <Button
+                variant="secondary"
+                size="md"
+                onClick={() => {
+                  setFailed(false);
+                  setAttempt((current) => current + 1);
+                }}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : (
+            <div
+              ref={holder}
+              className={cn(
+                "relative flex size-full min-h-0 min-w-0 flex-1 items-center justify-center",
+                zoomed && "overflow-auto overscroll-contain",
+              )}
+            >
+              {natural === null ? (
+                <LoaderCircleIcon
+                  role="status"
+                  aria-label="Loading the picture"
+                  className="absolute size-6 animate-spin text-muted-foreground"
+                />
+              ) : null}
+              <img
+                key={attempt}
+                src={triedAddress(src, attempt)}
+                alt={image.alt.trim() !== "" ? image.alt : image.caption}
+                decoding="async"
+                draggable={false}
+                onLoad={(event) => {
+                  const loaded = event.currentTarget;
+                  setNatural({
+                    width: loaded.naturalWidth || image.width || 1,
+                    height: loaded.naturalHeight || image.height || 1,
+                  });
+                }}
+                onError={() => {
+                  setNatural(null);
+                  setFailed(true);
+                }}
+                style={size}
+                className={
+                  natural === null
+                    ? "absolute max-h-full max-w-full opacity-0"
+                    : size === undefined
+                      ? "max-h-full max-w-full rounded-md object-contain"
+                      : "m-auto max-h-none max-w-none shrink-0 rounded-md"
+                }
+              />
+            </div>
+          )}
+        </div>
+        {image.caption.trim() === "" ? null : (
+          <footer
+            data-lightbox-chrome=""
+            className="flex shrink-0 justify-center border-t px-5 pt-3 pb-4"
+          >
+            <p className="max-w-[680px] text-center text-[13px]/5 whitespace-pre-wrap text-muted-foreground">
+              {image.caption}
+            </p>
+          </footer>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }

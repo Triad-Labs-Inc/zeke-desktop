@@ -273,6 +273,7 @@ describe("@zeke/db exports", () => {
       "listDocComments",
       "listDocIdsForWorkspaceMember",
       "listDocIdsSharedWithChannel",
+      "listDocLinkPreviewPages",
       "listDocLinkPreviewPagesForUrls",
       "listDocVersions",
       "listDocs",

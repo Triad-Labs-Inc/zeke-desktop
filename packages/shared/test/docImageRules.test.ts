@@ -131,7 +131,7 @@ const place = {
 } as const;
 
 describe("doc image addresses", () => {
-  it("are ids only, and read back exactly, a query ignored", () => {
+  it("are ids only, and read back exactly, a Try again query ignored", () => {
     const address = docImageUrl(place);
     expect(address).toBe(
       "zeke-file://doc-image/account_1/00000000-0000-4000-8000-000000000001/20000000-0000-4000-8000-000000000001/30000000-0000-4000-8000-000000000001",
@@ -150,6 +150,12 @@ describe("doc image addresses", () => {
       address.replace(`/${place.imageId}`, ""),
       address.replace(place.docId, "not-a-uuid"),
       address.replace("account_1", "account%201"),
+      `${address}?attempt=0`,
+      `${address}?attempt=2&x=1`,
+      `${address}?other=1`,
+      `${address}?`,
+      `${address}#attempt=2`,
+      `${address}?attempt=2#x`,
       address.replace("zeke-file://doc-image", "zeke-file://user@doc-image"),
     ]) {
       expect(readDocImageUrl(other)).toBeUndefined();

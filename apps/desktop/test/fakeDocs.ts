@@ -6,6 +6,7 @@ import type {
   DocDetailsEncoded,
   DocEncoded,
   DocFolderEncoded,
+  DocLinkPreviewEncoded,
   DocOpenAnswer,
   DocSessionEvent,
   DocSessionState,
@@ -13,6 +14,7 @@ import type {
   DocsAnswer,
   DocsZekeApi,
   DocVersionDetailEncoded,
+  PickedDocImage,
   WorkspacePublicDocLinksEncoded,
 } from "../src/docsIpc.ts";
 
@@ -35,7 +37,11 @@ import type {
  * The workspace's public links (Settings › Docs) live in `publicLinks`
  * (on, with none, by default): turning them off empties the list and
  * makes turning a doc's link on refuse as the server does, and
- * `failPublicLinks` makes every Settings call refuse.
+ * `failPublicLinks` makes every Settings call refuse. A doc's images and
+ * link previews: uploads answer a new image id each (`uploadImageId`),
+ * the picker answers `pickedImages`, saving and copying answer done, the
+ * doc's previews are `linkPreviews` (`setLinkPreviews` changes them), and
+ * resolving answers the page `resolvable` has for the link, or `null`.
  */
 
 export type DocsCall = Exclude<
@@ -67,7 +73,36 @@ export interface FakeDocsOptions {
   readonly versions?: ReadonlyArray<DocVersionDetailEncoded>;
   /** The workspace's public links switch and its docs with a link on, for Settings › Docs. */
   readonly publicLinks?: WorkspacePublicDocLinksEncoded;
+  /** The images the system's picker hands back. */
+  readonly pickedImages?: ReadonlyArray<PickedDocImage>;
+  /** Every doc's listed link previews, by doc id. */
+  readonly linkPreviews?: Readonly<Record<string, ReadonlyArray<DocLinkPreviewEncoded>>>;
+  /** The page resolving each link answers; a link not here answers `null`. */
+  readonly resolvable?: Readonly<Record<string, DocLinkPreviewEncoded>>;
 }
+
+/** A UUID for an image the fake server stored, from a small number. */
+export const uploadImageId = (n: number) =>
+  `50000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+/** A ready preview of `url`, with an image and an icon, as the server lists one. */
+export const fakeLinkPreview = (
+  pageId: string,
+  url: string,
+  extra: Partial<DocLinkPreviewEncoded> = {},
+): DocLinkPreviewEncoded => ({
+  pageId,
+  url,
+  state: "ready",
+  siteName: "Kestrel",
+  title: "Kestrel Freight",
+  description: "Freight across the bay.",
+  hasImage: true,
+  hasIcon: true,
+  imageWidth: 1200,
+  imageHeight: 630,
+  ...extra,
+});
 
 /** A doc with its public link on, as Settings › Docs lists it. */
 export const fakePublicLink = (
@@ -225,6 +260,9 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     links: [],
   };
   let publicLinksFailure: string | null = null;
+  let linkPreviews: Readonly<Record<string, ReadonlyArray<DocLinkPreviewEncoded>>> =
+    options.linkPreviews ?? {};
+  let uploads = 0;
   let created = 0;
   let sessions = 0;
   const refused = { status: "error", message: "Not in this test." } as const;
@@ -466,6 +504,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
         quote: input.quote,
         body: input.body,
         mentionedUserIds: [...input.mentionedUserIds],
+        targetBlockId: input.targetBlockId ?? null,
       });
       comments = [...comments, comment];
       return Promise.resolve({ status: "done", value: comment });
@@ -576,6 +615,54 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       };
       return Promise.resolve(publicLinksAnswer());
     },
+    uploadDocImage: (request) => {
+      record("uploadDocImage", [request]);
+      uploads += 1;
+      return Promise.resolve({
+        status: "done",
+        value: {
+          _tag: "DocImageUploaded",
+          image: {
+            _tag: "DocImage",
+            id: uploadImageId(uploads),
+            docId: request.docId,
+            contentType: "image/png",
+            size: request.bytes.length,
+            width: 64,
+            height: 48,
+          },
+          formatVersion: 2,
+        },
+      });
+    },
+    pickDocImages: (request) => {
+      record("pickDocImages", [request]);
+      return Promise.resolve({ status: "done", value: options.pickedImages ?? [] });
+    },
+    saveDocImage: (request) => {
+      record("saveDocImage", [request]);
+      return Promise.resolve({ status: "done", value: "saved" });
+    },
+    copyDocImage: (request) => {
+      record("copyDocImage", [request]);
+      return Promise.resolve({ status: "done", value: null });
+    },
+    listDocLinkPreviews: (request) => {
+      record("listDocLinkPreviews", [request]);
+      return Promise.resolve({ status: "done", value: linkPreviews[request.docId] ?? [] });
+    },
+    resolveDocLinkPreview: (request) => {
+      record("resolveDocLinkPreview", [request]);
+      if (isViewer(request.docId)) return Promise.resolve(viewerRefusal);
+      const preview = options.resolvable?.[request.url];
+      return Promise.resolve({
+        status: "done",
+        value:
+          preview === undefined
+            ? null
+            : { _tag: "DocLinkPreviewResolved", preview, formatVersion: 2 },
+      });
+    },
     onDocCommentsChanged: (listener) => {
       commentListeners.add(listener);
       return () => {
@@ -622,6 +709,10 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
   const setPublicLinks = (next: WorkspacePublicDocLinksEncoded) => {
     workspaceLinks = next;
   };
+  /** Replaces a doc's listed link previews on the server, without telling the window. */
+  const setLinkPreviews = (docId: string, next: ReadonlyArray<DocLinkPreviewEncoded>) => {
+    linkPreviews = { ...linkPreviews, [docId]: next };
+  };
   /** Holds each version read from now on until the test releases it (`heldVersionReads`). */
   const holdVersionReads = () => {
     holdingVersionReads = true;
@@ -635,6 +726,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     holdVersionReads,
     heldVersionReads,
     setComments,
+    setLinkPreviews,
     pushDocCommentsChanged,
     docUpdates,
     docCursors,

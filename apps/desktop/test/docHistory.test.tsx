@@ -2,7 +2,8 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { commentMarkAttrKey, docYjsFragmentName } from "@zeke/doc-format";
-import { docFormatVersion } from "@zeke/shared/docRules";
+import { docImageUrl } from "@zeke/shared/docImageRules";
+import { docMediaFormatVersion, docFormatVersion } from "@zeke/shared/docRules";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { DocEncoded, DocSessionState } from "../src/docsIpc.ts";
@@ -16,7 +17,7 @@ import {
   openDocsPlace,
   workspacesAs,
 } from "./docsFixtures.tsx";
-import { commentUuid, fakeComment, fakeDoc, fakeVersion } from "./fakeDocs.ts";
+import { commentUuid, fakeComment, fakeDoc, fakeLinkPreview, fakeVersion } from "./fakeDocs.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
 installDialogShims();
@@ -397,5 +398,62 @@ describe("Version history", () => {
     expect(await screen.findByRole("complementary", { name: "Comments" })).toBeTruthy();
     expect(screen.queryByRole("complementary", { name: "History" })).toBeNull();
     expect(within(page).queryByRole("region", { name: "Older version" })).toBeNull();
+  });
+
+  it("shows a version's images and link previews read-only, and opens an image large", async () => {
+    const imageId = "5f0c6a7e-8a3b-4c51-9b7e-2d4f1e6a9c10";
+    const url = "https://kestrel.example.com/freight";
+    const ydoc = new Y.Doc();
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText("Bays then")]);
+    const image = new Y.XmlElement("docImage");
+    const preview = new Y.XmlElement("docLinkPreview");
+    ydoc.getXmlFragment(docYjsFragmentName).insert(0, [paragraph, image, preview]);
+    image.setAttribute("blockId", "img-1");
+    image.setAttribute("imageId", imageId);
+    image.setAttribute("caption", "Bay 4 then");
+    preview.setAttribute("blockId", "lp-1");
+    preview.setAttribute("url", url);
+    const withMedia = fakeVersion(versionId(3), docId, 3, base64Of(Y.encodeStateAsUpdate(ydoc)), {
+      title: "Board update",
+      formatVersion: docMediaFormatVersion,
+    });
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(),
+      docs: engineDocs([board("edit")]),
+      versions: [withMedia],
+      linkPreviews: { [docId]: [fakeLinkPreview(crypto.randomUUID(), url)] },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const { page, body } = await openBoard(zeke, user);
+    const panel = await openHistory(page, user);
+    await waitFor(() => expect(versionButtons(panel)).toHaveLength(1));
+    await user.click(versionButtons(panel)[0]!);
+    const shown = await waitFor(() => {
+      const element = [...page.querySelectorAll<HTMLElement>(".ProseMirror")].find(
+        (each) => each !== body,
+      );
+      if (element?.querySelector(".zeke-doc-image__img") == null) {
+        throw new Error("The version's image did not render.");
+      }
+      return element;
+    });
+    expect(shown.querySelector(".zeke-doc-image__img")?.getAttribute("src")).toBe(
+      docImageUrl({ accountId: adaAccount.id, workspaceId: engineId, docId, imageId }),
+    );
+    await waitFor(() => expect(shown.textContent).toContain("Kestrel Freight"));
+    const block = shown.querySelector<HTMLElement>("[data-block-id='img-1']");
+    if (block === null) throw new Error("No image block.");
+    // Nothing to change, upload, resolve or comment on.
+    expect(within(block).queryByRole("button", { name: "Align left" })).toBeNull();
+    expect(within(block).queryByRole("button", { name: "Comment" })).toBeNull();
+    expect(within(shown).queryByRole("button", { name: "Remove preview" })).toBeNull();
+    expect(callsOf(zeke, "resolveDocLinkPreview")).toEqual([]);
+
+    await user.click(within(block).getByRole("button", { name: "Full screen" }));
+    expect(await screen.findByRole("dialog", { name: "Bay 4 then" })).toBeTruthy();
   });
 });

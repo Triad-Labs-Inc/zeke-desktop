@@ -1,7 +1,7 @@
 import { linkPreviewPictures } from "./linkPreviewPictures.ts";
 import type { LinkPreviewPicture } from "./linkPreviewRules.ts";
 import { uuidPattern } from "./uuids.ts";
-import { parseZekeFileUrl } from "./zekeFileUrl.ts";
+import { hasOnlyRetryQuery, parseZekeFileUrl } from "./zekeFileUrl.ts";
 
 /**
  * Link previews in docs, in a file with no Effect import. A doc's preview
@@ -28,7 +28,8 @@ export const docMaxLinkPreviewsPerDoc = 1000;
  *
  * `zeke-file://doc-link-preview/<accountId>/<workspaceId>/<docId>/<pageId>/<image|icon>`
  *
- * Anything after the path (a `?attempt=2` for Try again) is ignored.
+ * Only a `?attempt=<n>` (Try again) may follow the path, and it is
+ * ignored; any other query or a fragment refuses the address.
  */
 export const docLinkPreviewPictureHost = "doc-link-preview";
 
@@ -55,13 +56,16 @@ export const docLinkPreviewPictureUrl = (place: DocLinkPreviewPicturePlace) =>
 /**
  * {@link docLinkPreviewPictureUrl}'s address read back, or `undefined` for
  * anything else: another scheme or host, a part missing or extra, an
- * account id that is not one, another id that is not a UUID, or a picture
- * that is neither `image` nor `icon`.
+ * account id that is not one, another id that is not a UUID, a picture
+ * that is neither `image` nor `icon`, or anything after the path but
+ * `?attempt=<n>`.
  */
 export const readDocLinkPreviewPictureUrl = (
   address: string,
 ): DocLinkPreviewPicturePlace | undefined => {
-  const read = parseZekeFileUrl(address, docLinkPreviewPictureHost, 4);
+  const read = hasOnlyRetryQuery(address)
+    ? parseZekeFileUrl(address, docLinkPreviewPictureHost, 4)
+    : undefined;
   const [workspaceId = "", docId = "", pageId = "", name = ""] = read?.parts ?? [];
   const picture = linkPreviewPictures.find((candidate) => candidate === name);
   if (

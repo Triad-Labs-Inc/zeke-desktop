@@ -651,6 +651,13 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.setWorkspacePublicDocLinks, { accountId, workspaceId, enabled }),
   revokeWorkspacePublicDocLink: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.revokeWorkspacePublicDocLink, { accountId, workspaceId, docId }),
+  // An image's bytes cross as a `Uint8Array` (structured clone), never as text.
+  uploadDocImage: (request) => ipcRenderer.invoke(IpcChannel.uploadDocImage, request),
+  pickDocImages: (request) => ipcRenderer.invoke(IpcChannel.pickDocImages, request),
+  saveDocImage: (request) => ipcRenderer.invoke(IpcChannel.saveDocImage, request),
+  copyDocImage: (request) => ipcRenderer.invoke(IpcChannel.copyDocImage, request),
+  listDocLinkPreviews: (request) => ipcRenderer.invoke(IpcChannel.listDocLinkPreviews, request),
+  resolveDocLinkPreview: (request) => ipcRenderer.invoke(IpcChannel.resolveDocLinkPreview, request),
   onDocCommentsChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, event: DocCommentsChangedEvent) => listener(event);
     ipcRenderer.on(IpcChannel.docCommentsChanged, handler);
