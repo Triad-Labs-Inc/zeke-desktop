@@ -7,6 +7,7 @@ import {
   normalizeDocImageAlignment,
   normalizeDocImageAlt,
   normalizeDocImageCaption,
+  type DocImageAlignment,
 } from "@zeke/shared/docImageRules";
 import type { DocImageEditableAttrs, DocImageViewInfo } from "./mediaTypes.ts";
 
@@ -36,14 +37,39 @@ export const findBlock = (state: EditorState, blockId: string): FoundBlock | nul
   return found;
 };
 
-const textAttr = (node: ProseMirrorNode, name: string): string => {
-  const value: unknown = node.attrs[name];
-  return typeof value === "string" ? value : "";
-};
+/** An image block's attributes as drawn, read one way for the node view and the app alike. */
+export interface DocImageAttrs {
+  readonly blockId: string | null;
+  /** `""` when the block has none. */
+  readonly imageId: string;
+  readonly width: number | null;
+  readonly height: number | null;
+  /** Clamped to the doc's range, or `null` for the natural width. */
+  readonly widthPercent: number | null;
+  readonly align: DocImageAlignment;
+  readonly caption: string;
+  readonly alt: string;
+}
 
-const numberAttr = (node: ProseMirrorNode, name: string): number | null => {
-  const value: unknown = node.attrs[name];
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+const textAttr = (value: unknown): string => (typeof value === "string" ? value : "");
+
+// Zero, negative or non-finite sizes are treated as absent.
+const sizeAttr = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+
+/** The attributes of the image block `node`, each checked by the doc's rules. */
+export const readDocImage = (node: ProseMirrorNode): DocImageAttrs => {
+  const widthPercent = sizeAttr(node.attrs["widthPercent"]);
+  return {
+    blockId: blockIdOf(node),
+    imageId: textAttr(node.attrs["imageId"]),
+    width: sizeAttr(node.attrs["width"]),
+    height: sizeAttr(node.attrs["height"]),
+    widthPercent: widthPercent === null ? null : clampDocImageWidthPercent(widthPercent),
+    align: normalizeDocImageAlignment(node.attrs["align"]),
+    caption: textAttr(node.attrs["caption"]),
+    alt: textAttr(node.attrs["alt"]),
+  };
 };
 
 /** How an image block is drawn now; `null` for a block that is not an image with an id. */
@@ -51,21 +77,10 @@ export const imageInfoOf = (
   node: ProseMirrorNode,
   openCommentCount: number,
 ): DocImageViewInfo | null => {
-  const blockId = blockIdOf(node);
-  const imageId = textAttr(node, "imageId");
-  if (node.type.name !== "docImage" || blockId === null || imageId === "") return null;
-  const widthPercent = numberAttr(node, "widthPercent");
-  return {
-    blockId,
-    imageId,
-    width: numberAttr(node, "width"),
-    height: numberAttr(node, "height"),
-    widthPercent: widthPercent === null ? null : clampDocImageWidthPercent(widthPercent),
-    align: normalizeDocImageAlignment(node.attrs["align"]),
-    caption: textAttr(node, "caption"),
-    alt: textAttr(node, "alt"),
-    openCommentCount,
-  };
+  if (node.type.name !== "docImage") return null;
+  const { blockId, ...image } = readDocImage(node);
+  if (blockId === null || image.imageId === "") return null;
+  return { blockId, ...image, openCommentCount };
 };
 
 /**

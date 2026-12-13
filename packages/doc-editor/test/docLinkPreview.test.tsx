@@ -22,19 +22,21 @@ const ready = (overrides: Partial<DocLinkPreviewData> = {}): DocLinkPreviewData 
   ...overrides,
 });
 
-type Resolve = DocLinkPreviewAdapter["resolveLinkPreview"];
+type Ask = DocLinkPreviewAdapter["readLinkPreview"];
 
-const resolving = (answer: Resolve) => vi.fn<Resolve>(answer);
+const answering = (answer: Ask) => vi.fn<Ask>(answer);
 
 const adapterWith = (
-  overrides: Omit<Partial<DocLinkPreviewAdapter>, "resolveLinkPreview"> & {
-    readonly resolveLinkPreview?: Mock<Resolve>;
+  overrides: Omit<Partial<DocLinkPreviewAdapter>, "readLinkPreview" | "resolveLinkPreview"> & {
+    readonly readLinkPreview?: Mock<Ask>;
+    readonly resolveLinkPreview?: Mock<Ask>;
   } = {},
 ) => ({
   pictureSrc: (id: string, picture: string) =>
     `zeke-file://doc-link-preview/acct/ws/doc/${id}/${picture}`,
   ...overrides,
-  resolveLinkPreview: overrides.resolveLinkPreview ?? resolving(async () => ready()),
+  readLinkPreview: overrides.readLinkPreview ?? answering(async () => ready()),
+  resolveLinkPreview: overrides.resolveLinkPreview ?? answering(async () => ready()),
 });
 
 const previewDoc = (urls: ReadonlyArray<string> = [url]) =>
@@ -60,7 +62,9 @@ describe("a link preview card", () => {
     const onOpenLink = vi.fn<(href: string) => void>();
     const linkPreviewAdapter = adapterWith();
     const view = await setup({ mode: "edit", linkPreviewAdapter, onOpenLink });
-    expect(linkPreviewAdapter.resolveLinkPreview).toHaveBeenCalledWith(url);
+    expect(linkPreviewAdapter.readLinkPreview).toHaveBeenCalledWith(url);
+    // Showing a card never makes the server read the page, even for an editor.
+    expect(linkPreviewAdapter.resolveLinkPreview).not.toHaveBeenCalled();
     const block = view.container.querySelector(".zeke-doc-link-preview");
     expect(block?.getAttribute("data-block-id")).toBe("lp-0");
     expect(screen.getByText("Fernhill")).toBeTruthy();
@@ -84,7 +88,7 @@ describe("a link preview card", () => {
     const answer = deferred<DocLinkPreviewData | null>();
     const view = await setup({
       mode: "view",
-      linkPreviewAdapter: adapterWith({ resolveLinkPreview: resolving(() => answer.promise) }),
+      linkPreviewAdapter: adapterWith({ readLinkPreview: answering(() => answer.promise) }),
     });
     expect(screen.getByLabelText("Loading link preview")).toBeTruthy();
     answer.resolve(ready());
@@ -97,13 +101,13 @@ describe("a link preview card", () => {
     const cached = adapterWith({ getCachedPreview: () => ready({ title: "From the cache" }) });
     await setup({ mode: "view", linkPreviewAdapter: cached });
     expect(screen.getByText("From the cache")).toBeTruthy();
-    expect(cached.resolveLinkPreview).not.toHaveBeenCalled();
+    expect(cached.readLinkPreview).not.toHaveBeenCalled();
   });
 
   it("asks once for a link shown twice", async () => {
     const linkPreviewAdapter = adapterWith();
     await setup({ mode: "view", linkPreviewAdapter }, previewDoc([url, url]));
-    expect(linkPreviewAdapter.resolveLinkPreview).toHaveBeenCalledTimes(1);
+    expect(linkPreviewAdapter.readLinkPreview).toHaveBeenCalledTimes(1);
     expect(screen.getAllByText("Weekly notes")).toHaveLength(2);
   });
 
@@ -112,7 +116,7 @@ describe("a link preview card", () => {
     const view = await setup({
       mode: "edit",
       onOpenLink,
-      linkPreviewAdapter: adapterWith({ resolveLinkPreview: resolving(async () => null) }),
+      linkPreviewAdapter: adapterWith({ readLinkPreview: answering(async () => null) }),
     });
     const row = view.container.querySelector(".zeke-doc-link-preview__row");
     expect(row?.textContent).toBe(url);
@@ -125,6 +129,28 @@ describe("a link preview card", () => {
   it("shows the plain row when previews are not offered at all", async () => {
     const view = await setup({ mode: "view" });
     expect(view.container.querySelector(".zeke-doc-link-preview__row")?.textContent).toBe(url);
+  });
+
+  it.each(["view", "comment"] as const)(
+    "only reads the preview for someone in %s mode, never resolving it",
+    async (mode) => {
+      const linkPreviewAdapter = adapterWith();
+      await setup({ mode, linkPreviewAdapter });
+      expect(linkPreviewAdapter.readLinkPreview).toHaveBeenCalledWith(url);
+      expect(linkPreviewAdapter.resolveLinkPreview).not.toHaveBeenCalled();
+      expect(screen.getByText("Weekly notes")).toBeTruthy();
+    },
+  );
+
+  it("loads the card once an adapter that arrived late is given", async () => {
+    const view = await setup({ mode: "view" });
+    expect(view.container.querySelector(".zeke-doc-link-preview__row")).not.toBeNull();
+    const linkPreviewAdapter = adapterWith();
+    act(() => view.rerender({ mode: "view", linkPreviewAdapter }));
+    await flush();
+    expect(linkPreviewAdapter.readLinkPreview).toHaveBeenCalledWith(url);
+    expect(card(view.container)).not.toBeNull();
+    expect(screen.getByText("Weekly notes")).toBeTruthy();
   });
 });
 
@@ -173,6 +199,7 @@ describe("pasting a link", () => {
     await pasteLink(view, "http://fernhill.example.com/notes");
 
     expect(linkPreviewAdapter.resolveLinkPreview).toHaveBeenCalledWith(url);
+    expect(linkPreviewAdapter.resolveLinkPreview).toHaveBeenCalledTimes(1);
     const blocks = docOf(ydoc).content ?? [];
     expect(blocks.map((node) => node.type)).toEqual(["paragraph", "docLinkPreview"]);
     expect(blocks[0]?.content?.map((node) => node.text).join("")).toBe(
@@ -192,7 +219,7 @@ describe("pasting a link", () => {
 
   it("adds no card when the link is not alone, the page has no preview, or it is already there", async () => {
     const none = adapterWith({
-      resolveLinkPreview: resolving(async () => ready({ state: "none" })),
+      resolveLinkPreview: answering(async () => ready({ state: "none" })),
     });
     const ydoc = new Y.Doc();
     const view = await setup({ mode: "edit", linkPreviewAdapter: none }, ydoc);
@@ -219,7 +246,7 @@ describe("pasting a link", () => {
 
   it("adds no card when the body stopped editing before the preview came", async () => {
     const answer = deferred<DocLinkPreviewData | null>();
-    const linkPreviewAdapter = adapterWith({ resolveLinkPreview: resolving(() => answer.promise) });
+    const linkPreviewAdapter = adapterWith({ resolveLinkPreview: answering(() => answer.promise) });
     const ydoc = new Y.Doc();
     const view = await setup({ mode: "edit", linkPreviewAdapter }, ydoc);
     await pasteLink(view, url);
@@ -227,6 +254,32 @@ describe("pasting a link", () => {
     answer.resolve(ready());
     await flush();
     expect(nodesOf(view.editor(), "docLinkPreview")).toHaveLength(0);
+  });
+
+  it("an undo right after takes the card alone and leaves the pasted link", async () => {
+    const linkPreviewAdapter = adapterWith();
+    const ydoc = seededDoc([paragraph(text("Notes: "))]);
+    const view = await setup({ mode: "edit", linkPreviewAdapter }, ydoc);
+    await pasteLink(view, url);
+    expect(docOf(ydoc).content?.map((node) => node.type)).toEqual(["paragraph", "docLinkPreview"]);
+
+    act(() => {
+      view.editor().commands.undo();
+    });
+    expect(docOf(ydoc).content?.map((node) => node.type)).toEqual(["paragraph"]);
+    expect(view.body().textContent).toBe(`Notes: ${url}`);
+  });
+
+  it("adds no card when the adapter cannot resolve previews", async () => {
+    const readOnly = {
+      readLinkPreview: answering(async () => ready()),
+      pictureSrc: () => null,
+    } satisfies DocLinkPreviewAdapter;
+    const ydoc = new Y.Doc();
+    const view = await setup({ mode: "edit", linkPreviewAdapter: readOnly }, ydoc);
+    await pasteLink(view, url);
+    expect(nodesOf(view.editor(), "docLinkPreview")).toHaveLength(0);
+    expect(readOnly.readLinkPreview).not.toHaveBeenCalled();
   });
 
   it("asks nothing without an adapter", async () => {

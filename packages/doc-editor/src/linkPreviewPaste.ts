@@ -1,9 +1,10 @@
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
+import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { blockIdOf } from "@zeke/doc-format";
 import { linkPreviewUrlOf } from "@zeke/shared/linkPreviewRules";
-import { resolvePreviewOnce } from "./DocLinkPreviewView.tsx";
+import { resolvePreviewOnce } from "./linkPreviews.ts";
 import { findBlock } from "./mediaCommands.ts";
 import type { DocLinkPreviewAdapter } from "./mediaTypes.ts";
 
@@ -42,11 +43,17 @@ const unfurl = async (
   const $after = state.doc.resolve(after);
   if ($after.nodeAfter?.type === type && $after.nodeAfter.attrs["url"] === stored) return;
   if (!$after.parent.canReplaceWith($after.index(), $after.index(), type)) return;
+  // Yjs merges local changes made within half a second into one undo
+  // step; the card gets its own, so an undo takes it and leaves the link.
+  yUndoPluginKey.getState(state)?.undoManager.stopCapturing();
   view.dispatch(state.tr.insert(after, type.create({ url: stored })));
 };
 
 export interface LinkPreviewPasteOptions {
-  /** Read at paste time: the adapter, or `undefined` when previews are not offered. */
+  /**
+   * Read at paste time: the adapter, or `undefined` when previews are not
+   * offered. Only its `resolveLinkPreview` is used, and only an editor pastes.
+   */
   readonly adapter: () => DocLinkPreviewAdapter | undefined;
 }
 
@@ -61,7 +68,7 @@ export const LinkPreviewPaste = Extension.create<LinkPreviewPasteOptions>({
         props: {
           handlePaste: (view, event) => {
             const adapter = readAdapter();
-            if (adapter === undefined || !view.editable) return false;
+            if (adapter?.resolveLinkPreview === undefined || !view.editable) return false;
             const url = pastedPreviewUrlOf(event.clipboardData?.getData("text/plain") ?? "");
             if (url === undefined || view.state.selection.$from.parent.type.spec.code === true) {
               return false;

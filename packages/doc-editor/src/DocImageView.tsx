@@ -1,12 +1,11 @@
 import { NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from "@tiptap/react";
-import { blockIdOf, DocImage } from "@zeke/doc-format";
+import { DocImage } from "@zeke/doc-format";
 import {
   clampDocImageWidthPercent,
   docImageAltMaxLength,
   docImageCaptionMaxLength,
   docImageWidthPercentMax,
   docImageWidthPercentMin,
-  normalizeDocImageAlignment,
   normalizeDocImageAlt,
   normalizeDocImageCaption,
   type DocImageAlignment,
@@ -39,10 +38,12 @@ import {
   duplicateNodeAt,
   imageInfoOf,
   normalizeImagePatch,
+  readDocImage,
   setNodeAttrsAt,
 } from "./mediaCommands.ts";
 import { useDocMedia, useImageSrc } from "./mediaContext.ts";
 import type { DocImageEditableAttrs } from "./mediaTypes.ts";
+import { mediaControlAttr as controlAttr, stopNodeViewEvent } from "./nodeViewEvents.ts";
 import { UploadProgress } from "./UploadCards.tsx";
 
 /**
@@ -51,12 +52,8 @@ import { UploadProgress } from "./UploadCards.tsx";
  * act on it, a dark floating toolbar and pill handles to resize it. A
  * viewer gets only what changes nothing (full screen, download, copy).
  *
- * Its controls carry `data-media-control`, so ProseMirror leaves their
- * events alone (`stopEvent`): Backspace in the caption never deletes the
- * block, and a click on a button never selects it.
+ * Its controls carry `data-media-control` (see `stopNodeViewEvent`).
  */
-
-const controlAttr = { "data-media-control": "" };
 
 const alignments: ReadonlyArray<{
   readonly align: DocImageAlignment;
@@ -68,9 +65,13 @@ const alignments: ReadonlyArray<{
   { align: "right", label: "Align right", icon: <AlignRightIcon /> },
 ];
 
-const textAttr = (value: unknown) => (typeof value === "string" ? value : "");
-const numberAttr = (value: unknown) =>
-  typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+interface MenuItem {
+  readonly label: string;
+  readonly run: () => void;
+  /** The menu stays open: the item opens a panel in its place. */
+  readonly keepsOpen?: boolean;
+  readonly danger?: boolean;
+}
 
 /** `src` with a fresh query for Retry, so a cached failure is not served again. */
 const retrySrc = (src: string, attempt: number) =>
@@ -85,15 +86,7 @@ type Panel = "none" | "menu" | "alt";
 
 export function DocImageView({ node, editor, getPos, selected }: ReactNodeViewProps) {
   const media = useDocMedia();
-  const blockId = blockIdOf(node);
-  const imageId = textAttr(node.attrs["imageId"]);
-  const width = numberAttr(node.attrs["width"]);
-  const height = numberAttr(node.attrs["height"]);
-  const storedPercent = numberAttr(node.attrs["widthPercent"]);
-  const widthPercent = storedPercent === null ? null : clampDocImageWidthPercent(storedPercent);
-  const align = normalizeDocImageAlignment(node.attrs["align"]);
-  const caption = textAttr(node.attrs["caption"]);
-  const alt = textAttr(node.attrs["alt"]);
+  const { blockId, imageId, width, height, widthPercent, align, caption, alt } = readDocImage(node);
 
   const editing = media.mode === "edit";
   const toolbar = media.showImageToolbar;
@@ -180,6 +173,10 @@ export function DocImageView({ node, editor, getPos, selected }: ReactNodeViewPr
     if (available <= 0) return;
     event.preventDefault();
     endDrag.current?.();
+    // Captured, so releasing outside the window still ends the drag. jsdom has no capture.
+    const handle = event.currentTarget;
+    const pointerId = event.pointerId;
+    handle.setPointerCapture?.(pointerId);
     const startX = event.clientX;
     // A centred image grows on both sides, so it widens by twice the pointer's move.
     const factor = (side === "right" ? 1 : -1) * (align === "center" ? 2 : 1);
@@ -189,10 +186,15 @@ export function DocImageView({ node, editor, getPos, selected }: ReactNodeViewPr
       latest = Math.min(docImageWidthPercentMax, Math.max(docImageWidthPercentMin, percent));
       setDragPercent(latest);
     };
+    let done = false;
     const finish = (commit: boolean) => {
+      if (done) return;
+      done = true;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
+      handle.removeEventListener("lostpointercapture", onUp);
+      if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
       endDrag.current = null;
       setDragPercent(null);
       if (commit && latest !== null) setAttrs({ widthPercent: clampDocImageWidthPercent(latest) });
@@ -202,6 +204,7 @@ export function DocImageView({ node, editor, getPos, selected }: ReactNodeViewPr
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
+    handle.addEventListener("lostpointercapture", onUp);
     endDrag.current = () => finish(false);
   };
 
@@ -221,19 +224,19 @@ export function DocImageView({ node, editor, getPos, selected }: ReactNodeViewPr
     media.showComments && media.onRequestBlockComment !== undefined && blockId !== null
       ? media.onRequestBlockComment
       : undefined;
-  const menuItems: ReadonlyArray<{ readonly label: string; readonly run: () => void }> = [
+  const menuItems: ReadonlyArray<MenuItem> = [
     ...(info !== null && adapter?.onCopyImage !== undefined
       ? [{ label: "Copy image", run: () => adapter.onCopyImage?.(info) }]
       : []),
     ...(canUpload && blockId !== null
       ? [{ label: "Replace image", run: () => void replaceImage() }]
       : []),
-    ...(editing ? [{ label: "Alt text", run: () => setPanel("alt") }] : []),
+    ...(editing ? [{ label: "Alt text", run: () => setPanel("alt"), keepsOpen: true }] : []),
     ...(editing && widthPercent !== null
       ? [{ label: "Reset size", run: () => setAttrs({ widthPercent: null }) }]
       : []),
     ...(editing ? [{ label: "Duplicate", run: duplicateImage }] : []),
-    ...(editing ? [{ label: "Delete", run: removeImage }] : []),
+    ...(editing ? [{ label: "Delete", run: removeImage, danger: true }] : []),
   ];
   const hasToolbar =
     toolbar &&
@@ -387,9 +390,9 @@ export function DocImageView({ node, editor, getPos, selected }: ReactNodeViewPr
                             type="button"
                             role="menuitem"
                             className="zeke-doc-menu__item"
-                            data-danger={item.label === "Delete" ? "" : undefined}
+                            data-danger={item.danger === true ? "" : undefined}
                             onClick={() => {
-                              if (item.label !== "Alt text") setPanel("none");
+                              if (item.keepsOpen !== true) setPanel("none");
                               item.run();
                             }}
                           >
@@ -599,9 +602,6 @@ function AltTextForm({
 /** `DocImage` drawn by {@link DocImageView}; the schema stays `@zeke/doc-format`'s. */
 export const DocImageWithView = DocImage.extend({
   addNodeView() {
-    return ReactNodeViewRenderer(DocImageView, {
-      stopEvent: ({ event }) =>
-        event.target instanceof Element && event.target.closest("[data-media-control]") !== null,
-    });
+    return ReactNodeViewRenderer(DocImageView, { stopEvent: stopNodeViewEvent });
   },
 });

@@ -91,8 +91,17 @@ export interface DocLinkPreviewData {
 export type DocLinkPreviewPicture = "image" | "icon";
 
 export interface DocLinkPreviewAdapter {
-  /** The preview of `url`, or `null` when previews are off or none can be read. */
-  readonly resolveLinkPreview: (url: string) => Promise<DocLinkPreviewData | null>;
+  /**
+   * The preview the server already has for `url`, for anyone who may open
+   * the doc; it never makes the server read the page. `null` when previews
+   * are off or there is none.
+   */
+  readonly readLinkPreview: (url: string) => Promise<DocLinkPreviewData | null>;
+  /**
+   * Has the server read `url` now and keep its preview with the doc: only
+   * for an editor's own pasted link. Without it, a pasted link gets no card.
+   */
+  readonly resolveLinkPreview?: (url: string) => Promise<DocLinkPreviewData | null>;
   /** A preview already at hand, read before anything is asked. */
   readonly getCachedPreview?: (url: string) => DocLinkPreviewData | undefined;
   /** The address to draw one of a page's pictures from, or `null` while it is not known. */
@@ -109,10 +118,3 @@ export interface DocBlockCommentTarget {
   readonly blockId: string;
   readonly quote: string;
 }
-
-/** A browser `File` (picked, pasted or dropped) read into a {@link DocImageUploadFile}. */
-export const docImageUploadFileOf = async (file: File): Promise<DocImageUploadFile> => ({
-  bytes: new Uint8Array(await file.arrayBuffer()),
-  ...(file.name === "" ? {} : { name: file.name }),
-  ...(file.type === "" ? {} : { contentType: file.type }),
-});

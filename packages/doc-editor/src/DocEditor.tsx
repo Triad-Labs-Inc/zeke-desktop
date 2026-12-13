@@ -255,6 +255,20 @@ export function DocEditor({
     linkPreviews.set(linkPreviewAdapter);
   }, [images, imageAdapter, linkPreviews, linkPreviewAdapter]);
   const [uploads] = useState(() => createImageUploadController(images.get));
+  // The node views call these through stable functions, so a parent's
+  // inline callback renders no image or preview; only whether each is
+  // given does.
+  const [blockComment] = useState(() => createBox(onRequestBlockComment));
+  const [openLink] = useState(() => createBox(onOpenLink));
+  useLayoutEffect(() => {
+    blockComment.set(onRequestBlockComment);
+    openLink.set(onOpenLink);
+  }, [blockComment, onRequestBlockComment, openLink, onOpenLink]);
+  const [mediaCallbacks] = useState(() => ({
+    selectComment: (commentId: string) => selectComment.get()?.(commentId),
+    requestBlockComment: (target: DocBlockCommentTarget) => blockComment.get()?.(target),
+    openLink: (href: string) => openLink.get()?.(href),
+  }));
 
   const extensions = useMemo(
     () => [
@@ -309,12 +323,14 @@ export function DocEditor({
     if (editor.isEditable !== (mode === "edit")) {
       editor.setEditable(mode === "edit", false);
     }
+    // Someone who may no longer edit sees no upload, Retry or Cancel.
+    if (mode !== "edit") uploads.clear();
     if (cursorMode.get() !== mode) {
       cursorMode.set(mode);
       // Lets the cursor plugin see the new mode (a viewer shares no caret).
       editor.view.dispatch(editor.state.tr.setMeta(remoteCursorsKey, false));
     }
-  }, [editor, mode, cursorMode]);
+  }, [editor, mode, cursorMode, uploads]);
 
   useLayoutEffect(() => {
     const current = comments.get();
@@ -381,6 +397,9 @@ export function DocEditor({
   );
 
   const showMediaComments = commentMode !== "view";
+  const hasSelectComment = onSelectComment !== undefined;
+  const hasBlockComment = onRequestBlockComment !== undefined;
+  const hasOpenLink = onOpenLink !== undefined;
   const media = useMemo<DocMediaEnvironment>(
     () => ({
       mode,
@@ -391,9 +410,9 @@ export function DocEditor({
       openBlockComments,
       activeCommentId,
       draftCommentBlockId,
-      onSelectComment,
-      onRequestBlockComment,
-      onOpenLink,
+      onSelectComment: hasSelectComment ? mediaCallbacks.selectComment : undefined,
+      onRequestBlockComment: hasBlockComment ? mediaCallbacks.requestBlockComment : undefined,
+      onOpenLink: hasOpenLink ? mediaCallbacks.openLink : undefined,
       uploads,
     }),
     [
@@ -405,9 +424,10 @@ export function DocEditor({
       openBlockComments,
       activeCommentId,
       draftCommentBlockId,
-      onSelectComment,
-      onRequestBlockComment,
-      onOpenLink,
+      hasSelectComment,
+      hasBlockComment,
+      hasOpenLink,
+      mediaCallbacks,
       uploads,
     ],
   );

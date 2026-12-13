@@ -1,6 +1,7 @@
 import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { docYjsFragmentName } from "@zeke/doc-format";
 import * as Y from "yjs";
 import type {
   DocImageAdapter,
@@ -164,6 +165,45 @@ describe("pasting an image", () => {
   });
 });
 
+describe("refusing a file before reading it", () => {
+  it("refuses a file over 25 MB without reading its bytes", async () => {
+    const view = await setup(textDoc());
+    const huge = pngFile("huge.png");
+    Object.defineProperty(huge, "size", { value: 25 * 1024 * 1024 + 1 });
+    const read = vi.spyOn(huge, "arrayBuffer");
+    paste(view.body(), { files: [huge] });
+    await flush();
+    const failed = screen.getByRole("group", { name: "Image didn’t upload" });
+    expect(within(failed).getByText("This image is over 25 MB.")).toBeTruthy();
+    expect(read).not.toHaveBeenCalled();
+    expect(view.uploadImage).not.toHaveBeenCalled();
+  });
+
+  it("refuses a file whose type is not an image without reading its bytes", async () => {
+    const view = await setup(textDoc());
+    const video = new File(["not a picture"], "kestrel.mp4", { type: "video/mp4" });
+    const read = vi.spyOn(video, "arrayBuffer");
+    drop(view.body(), [video]);
+    await flush();
+    const failed = screen.getByRole("group", { name: "Image didn’t upload" });
+    expect(
+      within(failed).getByText("Only PNG, JPEG, GIF and WebP images can go in a doc."),
+    ).toBeTruthy();
+    expect(read).not.toHaveBeenCalled();
+    expect(view.uploadImage).not.toHaveBeenCalled();
+  });
+
+  it("reads a file with no type or a generic one, and judges it by its bytes", async () => {
+    const view = await setup(textDoc());
+    const untyped = new File([new Uint8Array(pngBytes())], "bay", {
+      type: "application/octet-stream",
+    });
+    paste(view.body(), { files: [untyped] });
+    await flush();
+    expect(view.uploadImage).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("dropping an image", () => {
   it("uploads it where it was dropped", async () => {
     const ydoc = seededDoc([paragraph(text("First")), paragraph(text("Second"))]);
@@ -184,6 +224,58 @@ describe("dropping an image", () => {
       "paragraph",
       "docImage",
     ]);
+  });
+});
+
+describe("while others edit", () => {
+  it("keeps the placeholder when a collaborator edits the next block, and inserts cleanly", async () => {
+    const ydoc = seededDoc([paragraph(text("First")), paragraph(text("Second"))]);
+    const view = await setup(ydoc);
+    act(() => {
+      // The end of "First": the placeholder stands between the two blocks.
+      view.editor().commands.focus(6);
+    });
+    act(() => view.handle.current?.uploadImages([{ bytes: pngBytes() }]));
+    await flush();
+    expect(placeholder()).toBeTruthy();
+
+    // Another window's edit to "Second": y-tiptap replaces that whole block.
+    act(() => {
+      ydoc.transact(() => {
+        const second = ydoc.getXmlFragment(docYjsFragmentName).get(1);
+        const words = second instanceof Y.XmlElement ? second.get(0) : null;
+        if (!(words instanceof Y.XmlText)) throw new Error("No text in the second block.");
+        words.insert(0, "Remote ");
+      }, "another window");
+    });
+    await flush();
+    expect(view.body().textContent).toContain("Remote Second");
+    expect(placeholder()).toBeTruthy();
+    expect(view.body().querySelector(".zeke-doc-upload")).not.toBeNull();
+
+    await settle(view.calls[0], { id: uploadedId, width: 64, height: 48 });
+    expect(placeholder()).toBeNull();
+    const blocks = docOf(ydoc).content ?? [];
+    expect(blocks.map((node) => node.type)).toEqual(["paragraph", "docImage", "paragraph"]);
+    expect(blocks[0]).toEqual(paragraph(text("First")));
+    expect(blocks[1]?.attrs).toMatchObject({ imageId: uploadedId });
+    expect(blocks[2]).toEqual(paragraph(text("Remote Second")));
+  });
+
+  it("keeps images in the order they were added, whichever finishes first", async () => {
+    const ydoc = seededDoc([paragraph(text("First"))]);
+    const view = await setup(ydoc);
+    act(() => {
+      view.editor().commands.focus("end");
+    });
+    act(() => view.handle.current?.uploadImages([{ bytes: pngBytes() }, { bytes: pngBytes() }]));
+    await flush();
+    await settle(view.calls[1], { id: imageId, width: 64, height: 48 });
+    expect(screen.getAllByRole("group", { name: "Uploading image" })).toHaveLength(1);
+    await settle(view.calls[0], { id: uploadedId, width: 64, height: 48 });
+    expect(
+      nodesOf(view.editor(), "docImage").map((node): unknown => node.attrs["imageId"]),
+    ).toEqual([uploadedId, imageId]);
   });
 });
 
@@ -240,6 +332,41 @@ describe("cancelling and failing", () => {
     expect(placeholder()).toBeTruthy();
     await settle(view.calls[1], { id: uploadedId, width: 64, height: 48 });
     expect(nodesOf(view.editor(), "docImage")).toHaveLength(1);
+  });
+
+  it("ends uploads and failures when the body stops editing, revoking their previews", async () => {
+    const created: string[] = [];
+    const revoked: string[] = [];
+    vi.spyOn(URL, "createObjectURL").mockImplementation(() => {
+      const address = `blob:preview-${created.length}`;
+      created.push(address);
+      return address;
+    });
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation((address) => {
+      revoked.push(address);
+    });
+    const ydoc = textDoc();
+    const view = await setup(ydoc);
+    paste(view.body(), { files: [pngFile()] });
+    paste(view.body(), { files: [pngFile("bay.png")] });
+    await flush();
+    view.calls[1]?.answer.reject(new Error("No room left."));
+    await flush();
+    expect(placeholder()).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Image didn’t upload" })).toBeTruthy();
+
+    act(() => view.rerender({ mode: "comment", imageAdapter: view.imageAdapter }));
+    await flush();
+    expect(view.calls[0]?.options.signal.aborted).toBe(true);
+    expect(placeholder()).toBeNull();
+    expect(screen.queryByRole("group", { name: "Image didn’t upload" })).toBeNull();
+    expect(view.container.querySelector(".zeke-doc-upload")).toBeNull();
+    expect(created).toHaveLength(2);
+    expect(revoked.toSorted()).toEqual(created.toSorted());
+
+    // An answer after that adds nothing.
+    await settle(view.calls[0], { id: uploadedId, width: 64, height: 48 });
+    expect(nodesOf(view.editor(), "docImage")).toHaveLength(0);
   });
 
   it("aborts uploads still going when the editor goes", async () => {

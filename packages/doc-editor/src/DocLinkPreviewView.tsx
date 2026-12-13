@@ -2,9 +2,11 @@ import { NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from 
 import { blockIdOf, DocLinkPreview, isSafeDocLinkUrl } from "@zeke/doc-format";
 import { useEffect, useState, type MouseEvent } from "react";
 import { CloseIcon, LinkIcon } from "./icons.tsx";
+import { readPreviewOnce } from "./linkPreviews.ts";
 import { deleteNodeAt } from "./mediaCommands.ts";
 import { useDocMedia, usePictureSrc } from "./mediaContext.ts";
 import type { DocLinkPreviewAdapter, DocLinkPreviewData } from "./mediaTypes.ts";
+import { stopNodeViewEvent } from "./nodeViewEvents.ts";
 
 /**
  * A link's preview card in the body, from boards b20IB and b20QJ: the
@@ -14,58 +16,40 @@ import type { DocLinkPreviewAdapter, DocLinkPreviewData } from "./mediaTypes.ts"
  */
 
 type PreviewState =
-  | { readonly url: string; readonly status: "loading" }
-  | { readonly url: string; readonly status: "ready"; readonly data: DocLinkPreviewData }
-  | { readonly url: string; readonly status: "unavailable" };
+  | { readonly status: "loading" }
+  | { readonly status: "ready"; readonly data: DocLinkPreviewData }
+  | { readonly status: "unavailable" };
 
 const stateOf = (
   url: string,
   data: DocLinkPreviewData | null | undefined,
   adapter: DocLinkPreviewAdapter | undefined,
 ): PreviewState => {
-  if (adapter === undefined || url === "" || data === null) return { url, status: "unavailable" };
-  if (data === undefined || data.state === "loading") return { url, status: "loading" };
-  return data.state === "ready" ? { url, status: "ready", data } : { url, status: "unavailable" };
-};
-
-// One request per link and adapter at a time, however many cards show it.
-const inFlight = new WeakMap<
-  DocLinkPreviewAdapter,
-  Map<string, Promise<DocLinkPreviewData | null>>
->();
-
-export const resolvePreviewOnce = (
-  adapter: DocLinkPreviewAdapter,
-  url: string,
-): Promise<DocLinkPreviewData | null> => {
-  let pending = inFlight.get(adapter);
-  if (pending === undefined) {
-    pending = new Map();
-    inFlight.set(adapter, pending);
-  }
-  const running = pending.get(url);
-  if (running !== undefined) return running;
-  const map = pending;
-  const request = adapter
-    .resolveLinkPreview(url)
-    .catch(() => null)
-    .finally(() => {
-      map.delete(url);
-    });
-  map.set(url, request);
-  return request;
+  if (adapter === undefined || url === "" || data === null) return { status: "unavailable" };
+  if (data === undefined || data.state === "loading") return { status: "loading" };
+  return data.state === "ready" ? { status: "ready", data } : { status: "unavailable" };
 };
 
 /** While the server still reads a page, it is asked again this often, this many times. */
 const loadingRetryMs = 1500;
 const loadingRetries = 4;
 
+interface KeyedState {
+  readonly url: string;
+  readonly adapter: DocLinkPreviewAdapter | undefined;
+  readonly state: PreviewState;
+}
+
 const useLinkPreview = (adapter: DocLinkPreviewAdapter | undefined, url: string) => {
-  const [state, setState] = useState<PreviewState>(() =>
-    stateOf(url, adapter?.getCachedPreview?.(url), adapter),
-  );
-  const current =
-    state.url === url ? state : stateOf(url, adapter?.getCachedPreview?.(url), adapter);
+  const initial = (): KeyedState => ({
+    url,
+    adapter,
+    state: stateOf(url, adapter?.getCachedPreview?.(url), adapter),
+  });
+  const [keyed, setKeyed] = useState<KeyedState>(initial);
+  // Keyed on the adapter too: one that arrives late loads the card rather
+  // than leaving it as it was drawn without one.
+  const current = keyed.url === url && keyed.adapter === adapter ? keyed.state : initial().state;
   const needsRequest = current.status === "loading";
 
   useEffect(() => {
@@ -73,14 +57,18 @@ const useLinkPreview = (adapter: DocLinkPreviewAdapter | undefined, url: string)
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ask = (tries: number) => {
-      void resolvePreviewOnce(adapter, url).then((data) => {
+      void readPreviewOnce(adapter, url).then((data) => {
         if (!live) return;
         const next = stateOf(url, data, adapter);
         if (next.status === "loading" && tries < loadingRetries) {
           timer = setTimeout(() => ask(tries + 1), loadingRetryMs * (tries + 1));
           return;
         }
-        setState(next.status === "loading" ? { url, status: "unavailable" } : next);
+        setKeyed({
+          url,
+          adapter,
+          state: next.status === "loading" ? { status: "unavailable" } : next,
+        });
       });
     };
     ask(0);
@@ -219,9 +207,6 @@ export function DocLinkPreviewView({ node, editor, getPos }: ReactNodeViewProps)
 /** `DocLinkPreview` drawn by {@link DocLinkPreviewView}; the schema stays `@zeke/doc-format`'s. */
 export const DocLinkPreviewWithView = DocLinkPreview.extend({
   addNodeView() {
-    return ReactNodeViewRenderer(DocLinkPreviewView, {
-      stopEvent: ({ event }) =>
-        event.target instanceof Element && event.target.closest("[data-media-control]") !== null,
-    });
+    return ReactNodeViewRenderer(DocLinkPreviewView, { stopEvent: stopNodeViewEvent });
   },
 });

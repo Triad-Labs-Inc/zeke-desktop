@@ -1,10 +1,12 @@
 import { Extension } from "@tiptap/core";
 import { Fragment, Slice } from "@tiptap/pm/model";
-import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
+import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { dropPoint, insertPoint } from "@tiptap/pm/transform";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import {
   docImageContentTypeOf,
+  docImageContentTypes,
   docImageKindOf,
   docImageMaxBytes,
   docImageMaxPixels,
@@ -12,12 +14,7 @@ import {
 } from "@zeke/shared/docImageRules";
 import { imageSizeOf } from "@zeke/shared/imageSizes";
 import { findBlock } from "./mediaCommands.ts";
-import {
-  docImageUploadFileOf,
-  type DocImageAdapter,
-  type DocImageUploadFile,
-  type UploadedDocImage,
-} from "./mediaTypes.ts";
+import type { DocImageAdapter, DocImageUploadFile, UploadedDocImage } from "./mediaTypes.ts";
 
 /**
  * Images on their way into a doc. Nothing reaches the `Y.Doc` until the
@@ -26,6 +23,12 @@ import {
  * progress bar, Cancel, or Retry), so the others never see a block whose
  * image does not exist. Only `uploadImage`'s answer becomes a `docImage`,
  * inserted where the placeholder has moved to by then.
+ *
+ * Each placeholder's position lives in the plugin's state and is mapped
+ * with `tr.mapping.map`, which never drops a position, and the widgets
+ * are drawn again from it on every transaction. A widget kept only in a
+ * `DecorationSet` is deleted when y-tiptap replaces the block next to it
+ * (a collaborator's edit, an undo), and its upload would go on unseen.
  *
  * The entries live in a small store outside React and ProseMirror: the
  * plugin draws one empty host element per placeholder, and DocEditor
@@ -44,6 +47,35 @@ export const uploadMessages = {
   tooManyPixels: "This image is too large to add (over 50 megapixels).",
   failed: "The image didn’t upload.",
 } as const;
+
+/** Refused before its bytes are read: a huge video or archive must never be loaded whole. */
+export class DocImageFileRefused extends Error {}
+
+// An empty or generic type says nothing: the bytes decide, once read.
+const unknownFileTypes: ReadonlySet<string> = new Set(["", "application/octet-stream"]);
+const imageFileTypes: ReadonlySet<string> = new Set([...docImageContentTypes, ...unknownFileTypes]);
+
+/** Why a browser `File` cannot go in a doc, read from its size and type alone, or `null`. */
+export const imageFileProblem = (file: Pick<File, "size" | "type">): string | null => {
+  if (file.size > docImageMaxBytes) return uploadMessages.tooBig;
+  if (!imageFileTypes.has(file.type.toLowerCase())) return uploadMessages.unsupported;
+  return null;
+};
+
+/**
+ * A browser `File` (picked, pasted or dropped) read into a
+ * {@link DocImageUploadFile}. An oversized or non-image file is refused
+ * with {@link DocImageFileRefused} before anything is read.
+ */
+export const docImageUploadFileOf = async (file: File): Promise<DocImageUploadFile> => {
+  const problem = imageFileProblem(file);
+  if (problem !== null) throw new DocImageFileRefused(problem);
+  return {
+    bytes: new Uint8Array(await file.arrayBuffer()),
+    ...(file.name === "" ? {} : { name: file.name }),
+    ...(file.type === "" ? {} : { contentType: file.type }),
+  };
+};
 
 /**
  * Why `file` cannot go in a doc, in plain words, or `null` when it can:
@@ -84,7 +116,7 @@ export interface UploadEntry {
   readonly host: HTMLElement | null;
 }
 
-type Source = DocImageUploadFile | Promise<DocImageUploadFile>;
+export type Source = DocImageUploadFile | Promise<DocImageUploadFile>;
 
 interface UploadRecord {
   entry: UploadEntry;
@@ -93,14 +125,30 @@ interface UploadRecord {
   abort: AbortController | null;
 }
 
+interface Placeholder {
+  readonly id: string;
+  /** A top-level block boundary, mapped through every change since it was added. */
+  readonly pos: number;
+}
+
+interface UploadsState {
+  /** In the order they were added: placeholders at one position draw in this order. */
+  readonly placeholders: ReadonlyArray<Placeholder>;
+  readonly decorations: DecorationSet;
+}
+
 type UploadMeta =
-  | { readonly add: ReadonlyArray<{ readonly id: string; readonly pos: number }> }
-  | { readonly remove: ReadonlyArray<string> };
+  | { readonly add: ReadonlyArray<Placeholder> }
+  | { readonly remove: ReadonlyArray<string> }
+  /** `id`'s image went in at its placeholder: the ones added before it, there too, stay before it. */
+  | { readonly finished: string };
 
 const isUploadMeta = (value: unknown): value is UploadMeta =>
-  typeof value === "object" && value !== null && ("add" in value || "remove" in value);
+  typeof value === "object" &&
+  value !== null &&
+  ("add" in value || "remove" in value || "finished" in value);
 
-export const imageUploadsKey = new PluginKey<DecorationSet>("zekeDocImageUploads");
+export const imageUploadsKey = new PluginKey<UploadsState>("zekeDocImageUploads");
 
 export interface ImageUploadController {
   readonly getEntries: () => ReadonlyArray<UploadEntry>;
@@ -112,19 +160,14 @@ export interface ImageUploadController {
   readonly retry: (id: string) => void;
   /** Cancels an upload, or dismisses a failed one: the entry and its placeholder go. */
   readonly remove: (id: string) => void;
+  /** Cancels every upload and dismisses every failure: the body stopped editing. */
+  readonly clear: () => void;
   /** Whether new images may be added now: the body edits and an uploader is given. */
   readonly canUpload: () => boolean;
   readonly attach: (view: EditorView) => void;
   /** Ends every upload: the view went (the editor was destroyed). */
   readonly detach: (view: EditorView) => void;
 }
-
-// A widget's spec, typed: ProseMirror hands it over as `any`.
-const uploadSpecIs =
-  (test: (uploadId: string) => boolean) => (spec: Readonly<Record<string, unknown>>) => {
-    const uploadId = spec["uploadId"];
-    return typeof uploadId === "string" && test(uploadId);
-  };
 
 const imageNodeOf = (state: EditorState) => state.schema.nodes["docImage"];
 
@@ -157,13 +200,24 @@ const revoke = (url: string | null) => {
 const errorMessageOf = (error: unknown): string =>
   error instanceof Error && error.message.trim() !== "" ? error.message : uploadMessages.failed;
 
-/** Where the placeholder `id` stands now, mapped through every change since it was added. */
+/**
+ * The top-level block boundary nearest `pos`: where a placeholder draws
+ * and its image goes, so a position a change moved inside a block still
+ * lands between blocks.
+ */
+export const blockBoundaryOf = (doc: ProseMirrorNode, pos: number): number => {
+  const at = Math.max(0, Math.min(pos, doc.content.size));
+  const $at = doc.resolve(at);
+  if ($at.depth === 0) return at;
+  const before = $at.before(1);
+  const after = $at.after(1);
+  return at - before <= after - at ? before : after;
+};
+
+/** Where the placeholder `id` stands now, or `null` when it has none. */
 const placeholderPos = (state: EditorState, id: string): number | null =>
-  imageUploadsKey.getState(state)?.find(
-    undefined,
-    undefined,
-    uploadSpecIs((uploadId) => uploadId === id),
-  )[0]?.from ?? null;
+  imageUploadsKey.getState(state)?.placeholders.find((placeholder) => placeholder.id === id)?.pos ??
+  null;
 
 export const createImageUploadController = (
   getAdapter: () => DocImageAdapter | undefined,
@@ -222,11 +276,12 @@ export const createImageUploadController = (
       );
       return;
     }
-    const at = placeholderPos(state, id);
+    // A placeholder is never dropped by a change; the end of the doc is only a last resort.
+    const at = blockBoundaryOf(state.doc, placeholderPos(state, id) ?? state.doc.content.size);
     drop(id);
     const type = imageNodeOf(state);
-    const transaction = state.tr.setMeta(imageUploadsKey, { remove: [id] } satisfies UploadMeta);
-    if (at !== null && type !== undefined && current.editable) {
+    const transaction = state.tr.setMeta(imageUploadsKey, { finished: id } satisfies UploadMeta);
+    if (type !== undefined && current.editable) {
       const pos = insertPoint(state.doc, at, type) ?? state.doc.content.size;
       transaction.insert(pos, type.create(imageAttrs));
     }
@@ -248,8 +303,11 @@ export const createImageUploadController = (
     if (file === null) {
       try {
         file = await record.source;
-      } catch {
-        fail(uploadMessages.unreadable, false);
+      } catch (error) {
+        fail(
+          error instanceof DocImageFileRefused ? error.message : uploadMessages.unreadable,
+          false,
+        );
         return;
       }
       if (abort.signal.aborted) return;
@@ -344,6 +402,14 @@ export const createImageUploadController = (
       const record = drop(id);
       if (record?.entry.target.kind === "insert") dispatchMeta({ remove: [id] });
     },
+    clear: () => {
+      if (records.size === 0) return;
+      const inserts = [...records.values()].flatMap((record) =>
+        record.entry.target.kind === "insert" ? [record.entry.id] : [],
+      );
+      for (const id of records.keys()) drop(id);
+      if (inserts.length > 0) dispatchMeta({ remove: inserts });
+    },
     canUpload: () => view !== null && view.editable && getAdapter()?.uploadImage !== undefined,
     attach: (next) => {
       view = next;
@@ -367,8 +433,12 @@ export const filesOf = (data: DataTransfer | null): ReadonlyArray<File> => {
   });
 };
 
-/** Opens a file input for images; resolves with nothing when it is closed. */
-export const pickWithFileInput = (): Promise<ReadonlyArray<DocImageUploadFile>> =>
+/**
+ * Opens a file input for images; resolves with nothing when it is closed.
+ * Each file is read only once its placeholder starts, so a refused one
+ * shows why there rather than holding the others back.
+ */
+export const pickWithFileInput = (): Promise<ReadonlyArray<Source>> =>
   new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
@@ -377,7 +447,7 @@ export const pickWithFileInput = (): Promise<ReadonlyArray<DocImageUploadFile>> 
     input.addEventListener(
       "change",
       () => {
-        resolve(Promise.all(Array.from(input.files ?? []).map(docImageUploadFileOf)));
+        resolve(Array.from(input.files ?? []).map(docImageUploadFileOf));
       },
       { once: true },
     );
@@ -386,51 +456,78 @@ export const pickWithFileInput = (): Promise<ReadonlyArray<DocImageUploadFile>> 
   });
 
 /** The app's picker when it has one, else a file input. */
-export const pickImages = (
-  adapter: DocImageAdapter | undefined,
-): Promise<ReadonlyArray<DocImageUploadFile>> =>
+export const pickImages = (adapter: DocImageAdapter | undefined): Promise<ReadonlyArray<Source>> =>
   (adapter?.pickImages?.() ?? pickWithFileInput()).catch(() => []);
 
+const noUploads: UploadsState = { placeholders: [], decorations: DecorationSet.empty };
+
+/** Maps each placeholder through `transaction`, then applies its meta. */
+const nextPlaceholders = (
+  previous: ReadonlyArray<Placeholder>,
+  transaction: Transaction,
+  meta: UploadMeta | null,
+): ReadonlyArray<Placeholder> => {
+  const { doc, mapping } = transaction;
+  // An image put at a placeholder pushes the later ones after it (`assoc`
+  // 1); the earlier ones at the same position stay before it, so images
+  // keep their order whichever finishes first.
+  const finishedIndex =
+    meta !== null && "finished" in meta
+      ? previous.findIndex((placeholder) => placeholder.id === meta.finished)
+      : -1;
+  const finishedAt = previous[finishedIndex]?.pos;
+  const mapped = previous.flatMap((placeholder, index) => {
+    if (meta !== null && "finished" in meta && placeholder.id === meta.finished) return [];
+    if (meta !== null && "remove" in meta && meta.remove.includes(placeholder.id)) return [];
+    const assoc = index < finishedIndex && placeholder.pos === finishedAt ? -1 : 1;
+    return [{ id: placeholder.id, pos: blockBoundaryOf(doc, mapping.map(placeholder.pos, assoc)) }];
+  });
+  if (meta === null || !("add" in meta)) return mapped;
+  return [...mapped, ...meta.add.map(({ id, pos }) => ({ id, pos: blockBoundaryOf(doc, pos) }))];
+};
+
+const decorationsOf = (
+  doc: ProseMirrorNode,
+  placeholders: ReadonlyArray<Placeholder>,
+  controller: ImageUploadController,
+): DecorationSet => {
+  if (placeholders.length === 0) return DecorationSet.empty;
+  const hosts = new Map(
+    controller
+      .getEntries()
+      .flatMap((entry) => (entry.host === null ? [] : [[entry.id, entry.host] as const])),
+  );
+  return DecorationSet.create(
+    doc,
+    placeholders.flatMap(({ id, pos }) => {
+      const host = hosts.get(id);
+      if (host === undefined) return [];
+      // The same `key` and host each time, so redrawing keeps the card's DOM.
+      return [
+        Decoration.widget(pos, () => host, {
+          key: id,
+          side: 1,
+          ignoreSelection: true,
+          stopEvent: () => true,
+        }),
+      ];
+    }),
+  );
+};
+
 const uploadsPlugin = (controller: ImageUploadController) =>
-  new Plugin<DecorationSet>({
+  new Plugin<UploadsState>({
     key: imageUploadsKey,
     state: {
-      init: () => DecorationSet.empty,
+      init: () => noUploads,
       apply: (transaction, previous, _old, state) => {
-        let set = previous.map(transaction.mapping, transaction.doc);
-        const meta: unknown = transaction.getMeta(imageUploadsKey);
-        if (!isUploadMeta(meta)) return set;
-        if ("remove" in meta) {
-          const gone = new Set(meta.remove);
-          return set.remove(
-            set.find(
-              undefined,
-              undefined,
-              uploadSpecIs((uploadId) => gone.has(uploadId)),
-            ),
-          );
-        }
-        const hosts = new Map(
-          controller
-            .getEntries()
-            .flatMap((entry) => (entry.host === null ? [] : [[entry.id, entry.host] as const])),
-        );
-        const widgets = meta.add.flatMap(({ id, pos }) => {
-          const host = hosts.get(id);
-          if (host === undefined) return [];
-          // `side: 1` keeps later placeholders after an image put where they stood.
-          return [
-            Decoration.widget(Math.min(pos, state.doc.content.size), () => host, {
-              key: id,
-              uploadId: id,
-              side: 1,
-              ignoreSelection: true,
-              stopEvent: () => true,
-            }),
-          ];
-        });
-        set = set.add(state.doc, widgets);
-        return set;
+        const raw: unknown = transaction.getMeta(imageUploadsKey);
+        const meta = isUploadMeta(raw) ? raw : null;
+        if (meta === null && previous.placeholders.length === 0) return previous;
+        if (meta === null && !transaction.docChanged) return previous;
+        const placeholders = nextPlaceholders(previous.placeholders, transaction, meta);
+        if (placeholders.length === 0) return noUploads;
+        return { placeholders, decorations: decorationsOf(state.doc, placeholders, controller) };
       },
     },
     view: (editorView) => {
@@ -442,7 +539,7 @@ const uploadsPlugin = (controller: ImageUploadController) =>
       };
     },
     props: {
-      decorations: (state) => imageUploadsKey.getState(state),
+      decorations: (state) => imageUploadsKey.getState(state)?.decorations,
       handlePaste: (view, event) => {
         if (!controller.canUpload()) return false;
         const data = event.clipboardData;
