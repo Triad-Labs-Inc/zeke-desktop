@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { commentMarkAttrKey, docYjsFragmentName } from "@zeke/doc-format";
+import { docFormatVersion } from "@zeke/shared/docRules";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { DocEncoded, DocSessionState } from "../src/docsIpc.ts";
@@ -359,7 +360,7 @@ describe("Version history", () => {
     });
     const tooNew = fakeVersion(versionId(4), docId, 4, base64Of(stateOf("Later")), {
       title: "Board update",
-      formatVersion: 2,
+      formatVersion: docFormatVersion + 1,
     });
     const empty = setUp("edit", []);
     render(<App />);

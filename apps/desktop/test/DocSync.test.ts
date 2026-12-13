@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { docMaxUpdateBytes, docSendDelayMillis } from "@zeke/doc-sync";
 import { docLiveCheckPath } from "@zeke/shared";
+import { docFormatVersion } from "@zeke/shared/docRules";
 import { docSyncCloseCodes } from "@zeke/shared/docSyncProtocol";
 import { DateTime, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
@@ -401,7 +402,7 @@ describe("DocSync", () => {
   it.effect("opens a doc of a newer format read-only", () =>
     Effect.gen(function* () {
       const setup = adaWorld();
-      setup.notes.formatVersion = 2;
+      setup.notes.formatVersion = docFormatVersion + 1;
       yield* run(setup, (events) =>
         Effect.gen(function* () {
           yield* openAsAda(setup, setup.notes);

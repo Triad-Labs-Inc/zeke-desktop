@@ -62,7 +62,7 @@ import {
   docCommentMaxMentions,
   docCommentQuoteMaxLength,
   docFolderNameMaxLength,
-  docFormatVersion,
+  docStartFormatVersion,
   docTitleMaxLength,
 } from "@zeke/shared/docRules";
 import { retentionChoices } from "@zeke/shared/messageRetention";
@@ -4467,7 +4467,7 @@ export const docs = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     folderId: uuid("folder_id"),
     title: text("title").default("").notNull(),
-    formatVersion: integer("format_version").default(docFormatVersion).notNull(),
+    formatVersion: integer("format_version").default(docStartFormatVersion).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .defaultNow()
