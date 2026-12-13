@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type {
   ChannelsViewEncoded,
@@ -614,6 +614,31 @@ describe("Settings › Emoji", () => {
       emojiName: "ship-it",
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("lets a dropped image into the Add emoji drop box keep dropEffect copy", async () => {
+    const zeke = renderApp();
+    await openEmoji(zeke);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Add emoji" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add emoji" });
+    const dropBox = dialog.querySelector<HTMLElement>("[data-emoji-drop]");
+    if (dropBox === null) throw new Error("No emoji drop box.");
+
+    const over = {
+      dataTransfer: { types: ["Files"], files: [] as ReadonlyArray<File>, dropEffect: "none" },
+    };
+    expect(fireEvent.dragOver(dropBox, over)).toBe(false);
+    expect(over.dataTransfer.dropEffect).toBe("copy");
+
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:dropped-preview");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const file = new File([pngOf(32, 32).slice()], "Parrot Drop.png", { type: "image/png" });
+    fireEvent.drop(dropBox, {
+      dataTransfer: { types: ["Files"], files: [file], dropEffect: "copy" },
+    });
+    const name = within(dialog).getByRole<HTMLInputElement>("textbox", { name: "Name" });
+    await waitFor(() => expect(name.value).toBe("parrot-drop"));
   });
 
   it("shows the server's refusal in the dialog and stays open", async () => {

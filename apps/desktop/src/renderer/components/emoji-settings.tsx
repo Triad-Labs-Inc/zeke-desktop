@@ -5,7 +5,7 @@ import {
   customEmojiNameProblem,
 } from "@zeke/shared/customEmojiNames";
 import { ImagePlusIcon, PlusIcon } from "lucide-react";
-import { type ChangeEvent, type DragEvent, useEffect, useId, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useId, useRef, useState } from "react";
 import { customEmojiSetOf, type ShownCustomEmoji } from "../lib/customEmoji.ts";
 import {
   addedByWords,
@@ -23,6 +23,7 @@ import {
 import type { CustomEmojiController, CustomEmojiItem } from "../lib/useCustomEmoji.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
 import { CustomEmojiImage } from "./custom-emoji.tsx";
+import { outsideFileDropProps } from "./file-drop.tsx";
 import { Notice } from "./notice.tsx";
 import {
   SlackCard,
@@ -522,11 +523,9 @@ function AddEmojiDialog({
         >
           <div
             data-emoji-drop=""
-            onDragOver={(event: DragEvent) => event.preventDefault()}
-            onDrop={(event: DragEvent) => {
-              event.preventDefault();
-              void take(event.dataTransfer.files[0]);
-            }}
+            {...outsideFileDropProps((files) => {
+              void take(files[0]);
+            })}
             className="flex items-center gap-3 rounded-md border border-dashed p-3"
           >
             <span className="flex size-12 shrink-0 items-center justify-center rounded-md bg-muted">

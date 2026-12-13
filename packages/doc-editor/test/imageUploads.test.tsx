@@ -13,6 +13,8 @@ import { docImageUploadProblem } from "../src/index.ts";
 import { docOf, paragraph, renderDocEditor, seededDoc, text } from "./helpers.tsx";
 import {
   deferred,
+  dragEvent,
+  dragOver,
   drop,
   flush,
   imageBlock,
@@ -205,6 +207,46 @@ describe("refusing a file before reading it", () => {
 });
 
 describe("dropping an image", () => {
+  it("accepts a file dragover with dropEffect copy only when uploading is allowed", async () => {
+    const view = await setup(textDoc());
+
+    const fileOver = dragOver(view.body(), ["Files"]);
+    expect(fileOver.event.defaultPrevented).toBe(true);
+    expect(fileOver.dataTransfer.dropEffect).toBe("copy");
+
+    // Text drags are left to ProseMirror's own dragover handler without touching dropEffect.
+    const textOver = dragOver(view.body(), ["text/plain"]);
+    expect(textOver.dataTransfer.dropEffect).toBe("none");
+
+    // An internal ProseMirror drag (even with "Files" in types) is not hijacked.
+    const pmView = view.editor().view;
+    pmView.dragging = { slice: pmView.state.doc.slice(0, 0), move: true };
+    const internalOver = dragOver(view.body(), ["Files"]);
+    expect(internalOver.dataTransfer.dropEffect).toBe("none");
+    drop(view.body(), [pngFile()]);
+    await flush();
+    expect(view.uploadImage).not.toHaveBeenCalled();
+    pmView.dragging = null;
+
+    act(() => view.rerender({ mode: "comment", imageAdapter: view.imageAdapter }));
+    const commentOver = dragOver(view.body(), ["Files"]);
+    expect(commentOver.event.defaultPrevented).toBe(false);
+    expect(commentOver.dataTransfer.dropEffect).toBe("none");
+
+    // Calling uploadImages with a refused File while non-editable stays quiet (no rejection).
+    const refused = new File(["nope"], "doc.pdf", { type: "application/pdf" });
+    act(() => view.handle.current?.uploadImages([refused]));
+    await flush();
+    expect(view.uploadImage).not.toHaveBeenCalled();
+
+    act(() => view.rerender({ mode: "edit", imageAdapter: adapterWith() }));
+    const noUploaderEnter = dragEvent("dragenter", view.body(), ["Files"]);
+    expect(noUploaderEnter.event.defaultPrevented).toBe(false);
+    const noUploaderOver = dragOver(view.body(), ["Files"]);
+    expect(noUploaderOver.event.defaultPrevented).toBe(false);
+    expect(noUploaderOver.dataTransfer.dropEffect).toBe("none");
+  });
+
   it("uploads it where it was dropped", async () => {
     const ydoc = seededDoc([paragraph(text("First")), paragraph(text("Second"))]);
     const view = await setup(ydoc);
@@ -268,7 +310,7 @@ describe("while others edit", () => {
     act(() => {
       view.editor().commands.focus("end");
     });
-    act(() => view.handle.current?.uploadImages([{ bytes: pngBytes() }, { bytes: pngBytes() }]));
+    act(() => view.handle.current?.uploadImages([{ bytes: pngBytes() }, pngFile()]));
     await flush();
     await settle(view.calls[1], { id: imageId, width: 64, height: 48 });
     expect(screen.getAllByRole("group", { name: "Uploading image" })).toHaveLength(1);
@@ -455,7 +497,7 @@ describe("replacing an image", () => {
     act(() => {
       view.editor().commands.focus("start");
     });
-    act(() => view.handle.current?.uploadImages([{ bytes: pngBytes() }, { bytes: pngBytes() }]));
+    act(() => view.handle.current?.uploadImages([{ bytes: pngBytes() }, pngFile()]));
     await flush();
     expect(screen.getAllByRole("group", { name: "Uploading image" })).toHaveLength(2);
     await settle(view.calls[1], { id: uploadedId, width: 64, height: 48 });

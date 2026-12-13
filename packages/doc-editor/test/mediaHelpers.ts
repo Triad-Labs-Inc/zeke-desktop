@@ -82,3 +82,39 @@ export const drop = (target: Element, files: ReadonlyArray<File>) => {
   });
   return event;
 };
+
+/**
+ * A `dragover` (or `dragenter`) on `target`, as Chromium sends it: `files`
+ * stays empty until drop, so only `types` (and `dropEffect`) are present.
+ */
+export const dragEvent = (
+  kind: "dragenter" | "dragover",
+  target: Element,
+  types: ReadonlyArray<string> = ["Files"],
+  initialDropEffect = "none",
+) => {
+  const event = new MouseEvent(kind, {
+    bubbles: true,
+    cancelable: true,
+    clientX: 4,
+    clientY: 4,
+  });
+  const dataTransfer = {
+    getData: () => "",
+    files: [] as ReadonlyArray<File>,
+    items: [],
+    types,
+    dropEffect: initialDropEffect,
+  };
+  Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+  act(() => {
+    target.dispatchEvent(event);
+  });
+  return { event, dataTransfer };
+};
+
+export const dragOver = (
+  target: Element,
+  types: ReadonlyArray<string> = ["Files"],
+  initialDropEffect = "none",
+) => dragEvent("dragover", target, types, initialDropEffect);

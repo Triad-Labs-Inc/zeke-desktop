@@ -25,6 +25,7 @@ import { DocLinkPreviewWithView } from "./DocLinkPreviewView.tsx";
 import {
   createImageUploadController,
   discardSources,
+  docImageUploadFileOf,
   DocImageUploads,
   imageInsertPosOf,
   insertUploadedImage,
@@ -69,8 +70,8 @@ export type DocEditorHandle = {
   readonly scrollToComment: (commentId: string) => void;
   /** Scrolls the block `blockId` into view. */
   readonly scrollToBlock: (blockId: string) => void;
-  /** Uploads images and adds them at the caret (the iPhone keyboard bar's Image button). */
-  readonly uploadImages: (files: ReadonlyArray<DocImageUploadFile>) => void;
+  /** Uploads images and adds them at the caret (from a drop on the page or the iPhone bar). */
+  readonly uploadImages: (files: ReadonlyArray<DocImageUploadFile | File>) => void;
   /** Uploads `file` as the new image of the image block `blockId`, keeping everything else. */
   readonly replaceImage: (blockId: string, file: DocImageUploadFile) => void;
   /** Changes how the image block `blockId` is drawn; values the doc's rules refuse are ignored. */
@@ -392,7 +393,11 @@ export function DocEditor({
         scrollIntoView(blockElementOf(editor.view.dom, blockId));
       },
       uploadImages: (files) => {
-        if (uploads.canUpload()) uploads.insert(editor.state.selection.from, files);
+        if (!uploads.canUpload()) return;
+        uploads.insert(
+          editor.state.selection.from,
+          files.map((file) => (file instanceof File ? docImageUploadFileOf(file) : file)),
+        );
       },
       replaceImage: (blockId, file) => {
         if (
