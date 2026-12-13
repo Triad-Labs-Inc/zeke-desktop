@@ -7,6 +7,13 @@
  * the next one. Values the boards do not show are marked derived.
  */
 
+/*
+ * Images, uploads and link previews (media.css). An @import must come
+ * before every rule; its selectors outrank the shared menu and link rules
+ * here, so loading it first changes nothing.
+ */
+@import "./media.css";
+
 .zeke-doc-editor {
   --doc-text: var(--foreground, #37352f);
   --doc-muted-text: var(--muted-foreground, #72716e);
