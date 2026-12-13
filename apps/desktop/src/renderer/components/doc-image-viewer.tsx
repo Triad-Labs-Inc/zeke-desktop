@@ -1,6 +1,7 @@
 import { DownloadIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import { type KeyboardEvent, type MouseEvent, useRef, useState } from "react";
 import { steppedPdfZoom } from "../lib/pdfReader.ts";
+import type { DocImageSaveOutcome } from "../lib/useDocMedia.ts";
 import { usePictureTries } from "../lib/useMessageFiles.ts";
 import {
   CopyImageButton,
@@ -49,8 +50,8 @@ export function DocImageViewer({
   src: string;
   /** Copies the picture under a point of the window (`window.zeke.copyImageAt`). */
   copyImageAt: (x: number, y: number) => Promise<boolean>;
-  /** Saves the image; `null`, or why not. */
-  onSave: () => Promise<string | null>;
+  /** Saves the image; reports saved, canceled, or failed with a reason. */
+  onSave: () => Promise<DocImageSaveOutcome>;
   /** Once it has closed. */
   onClose: () => void;
 }) {
@@ -104,10 +105,16 @@ export function DocImageViewer({
     savingNow.current = true;
     setSaving(true);
     setSaveStatus(null);
-    void onSave().then((error) => {
+    void onSave().then((outcome) => {
       savingNow.current = false;
       setSaving(false);
-      setSaveStatus(error === null ? { kind: "saved" } : { kind: "failed", text: error });
+      setSaveStatus(
+        outcome.kind === "saved"
+          ? { kind: "saved" }
+          : outcome.kind === "failed"
+            ? { kind: "failed", text: outcome.message }
+            : null,
+      );
     });
   };
 

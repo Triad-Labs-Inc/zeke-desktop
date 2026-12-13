@@ -126,6 +126,11 @@ export const createLinkPreviewCache = (
   };
 };
 
+export type DocImageSaveOutcome =
+  | { readonly kind: "saved" }
+  | { readonly kind: "canceled" }
+  | { readonly kind: "failed"; readonly message: string };
+
 export interface DocMediaController {
   /** For the open doc: uploads and pasted links too when the person may edit. */
   readonly imageAdapter: DocImageAdapter;
@@ -136,8 +141,8 @@ export interface DocMediaController {
   /** The image opened large, or `null`. */
   readonly lightbox: DocImageViewInfo | null;
   readonly closeLightbox: () => void;
-  /** Saves an image where the person chooses; `null`, or why not (nothing while it is saving). */
-  readonly saveImage: (image: DocImageViewInfo) => Promise<string | null>;
+  /** Saves an image where the person chooses; canceled when dismissed or already saving. */
+  readonly saveImage: (image: DocImageViewInfo) => Promise<DocImageSaveOutcome>;
   /** The last thing about images that went wrong outside the editor's own cards, or `null`. */
   readonly notice: string | null;
   readonly clearNotice: () => void;
@@ -166,9 +171,9 @@ export function useDocMedia({
   // Images on their way to a Save dialog: a second press opens no second dialog.
   const saving = useRef(new Set<string>());
   const saveImage = useCallback(
-    async (image: DocImageViewInfo): Promise<string | null> => {
+    async (image: DocImageViewInfo): Promise<DocImageSaveOutcome> => {
       if (saving.current.has(image.imageId)) {
-        return null;
+        return { kind: "canceled" };
       }
       saving.current.add(image.imageId);
       try {
@@ -177,9 +182,12 @@ export function useDocMedia({
           imageId: image.imageId,
           ...(image.caption.trim() === "" ? {} : { suggestedName: image.caption }),
         });
-        return answer.status === "done" ? null : answer.message;
+        if (answer.status === "error") {
+          return { kind: "failed", message: answer.message };
+        }
+        return answer.value === "saved" ? { kind: "saved" } : { kind: "canceled" };
       } catch {
-        return failedSentence;
+        return { kind: "failed", message: failedSentence };
       } finally {
         saving.current.delete(image.imageId);
       }
@@ -206,7 +214,9 @@ export function useDocMedia({
       imageSrc: (imageId) => docImageUrl({ ...doc, imageId }),
       onOpenLightbox: (image) => setLightbox(image),
       onDownloadImage: (image) => {
-        void saveImage(image).then(setNotice);
+        void saveImage(image).then((outcome) => {
+          setNotice(outcome.kind === "failed" ? outcome.message : null);
+        });
       },
       onCopyImage: (image) => {
         void copyImage(image).then(setNotice);

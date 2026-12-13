@@ -340,7 +340,9 @@ function OpenDocPage({
           })}
           copyImageAt={(x, y) => window.zeke.copyImageAt(x, y)}
           onSave={() =>
-            media.lightbox === null ? Promise.resolve(null) : media.saveImage(media.lightbox)
+            media.lightbox === null
+              ? Promise.resolve({ kind: "canceled" as const })
+              : media.saveImage(media.lightbox)
           }
           onClose={media.closeLightbox}
         />
