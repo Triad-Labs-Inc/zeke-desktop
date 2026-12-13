@@ -25,10 +25,12 @@ export type SlashMenuProps = {
   readonly editor: Editor;
   readonly container: RefObject<HTMLDivElement | null>;
   readonly keyRouter: KeyRouter;
+  /** Offers `/image`, which calls this to pick images to upload. */
+  readonly onPickImages?: () => void;
 };
 
 /** The block menu that a `/` opens, in edit mode. */
-export function SlashMenu({ editor, container, keyRouter }: SlashMenuProps) {
+export function SlashMenu({ editor, container, keyRouter, onPickImages }: SlashMenuProps) {
   // The `/` that Escape closed the menu for; it stays closed until that `/` goes.
   const dismissedAt = useRef<number | null>(null);
   const [highlight, setHighlight] = useState({ query: "", index: 0 });
@@ -44,7 +46,8 @@ export function SlashMenu({ editor, container, keyRouter }: SlashMenuProps) {
   });
 
   const query = snapshot.open ? snapshot.query : "";
-  const commands = useMemo(() => filterSlashCommands(query), [query]);
+  const withImage = onPickImages !== undefined;
+  const commands = useMemo(() => filterSlashCommands(query, withImage), [query, withImage]);
   const index =
     highlight.query === query ? Math.min(highlight.index, Math.max(0, commands.length - 1)) : 0;
 
@@ -74,14 +77,14 @@ export function SlashMenu({ editor, container, keyRouter }: SlashMenuProps) {
         case "Tab": {
           const command = commands[index];
           if (command === undefined) return false;
-          runSlashCommand(editor, command, { from, to });
+          runSlashCommand(editor, command, { from, to }, onPickImages);
           return true;
         }
         default:
           return false;
       }
     });
-  }, [commands, editor, index, keyRouter, refresh, snapshot]);
+  }, [commands, editor, index, keyRouter, onPickImages, refresh, snapshot]);
 
   const root = usePlacement<HTMLDivElement>(
     container,
@@ -107,7 +110,12 @@ export function SlashMenu({ editor, container, keyRouter }: SlashMenuProps) {
             onMouseDown={keepSelection}
             onMouseEnter={() => setHighlight({ query, index: position })}
             onClick={() =>
-              runSlashCommand(editor, command, { from: snapshot.from, to: snapshot.to })
+              runSlashCommand(
+                editor,
+                command,
+                { from: snapshot.from, to: snapshot.to },
+                onPickImages,
+              )
             }
           >
             <span className="zeke-doc-menu__label">{command.label}</span>

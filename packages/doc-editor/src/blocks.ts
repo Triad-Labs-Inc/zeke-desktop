@@ -128,7 +128,7 @@ export const setBlockKind = (editor: Editor, kind: BlockKind): void => {
 };
 
 export type SlashCommand = {
-  readonly id: BlockKind | "divider";
+  readonly id: BlockKind | "divider" | "image";
   readonly label: string;
   readonly hint: string;
   readonly keywords: readonly string[];
@@ -147,11 +147,23 @@ export const slashCommands: readonly SlashCommand[] = [
   },
 ];
 
-/** The slash commands whose label or keywords have a word starting with `query`. */
-export const filterSlashCommands = (query: string): readonly SlashCommand[] => {
+/** `/image`, offered only when the app can upload images (board b212F). */
+export const imageSlashCommand: SlashCommand = {
+  id: "image",
+  label: "Image",
+  hint: "Or paste or drag an image in",
+  keywords: ["image", "picture", "photo", "upload", "img"],
+};
+
+/**
+ * The slash commands whose label or keywords have a word starting with
+ * `query`; `/image` among them only `withImage`.
+ */
+export const filterSlashCommands = (query: string, withImage = false): readonly SlashCommand[] => {
+  const commands = withImage ? [...slashCommands, imageSlashCommand] : slashCommands;
   const needle = query.trim().toLowerCase();
-  if (needle === "") return slashCommands;
-  return slashCommands.filter((command) =>
+  if (needle === "") return commands;
+  return commands.filter((command) =>
     [
       ...command.label.toLowerCase().split(/[\s-]+/),
       command.label.toLowerCase(),
@@ -160,13 +172,23 @@ export const filterSlashCommands = (query: string): readonly SlashCommand[] => {
   );
 };
 
-/** Removes the typed `/query` and applies `command`, in one transaction. */
+/**
+ * Removes the typed `/query` and applies `command`, in one transaction.
+ * `/image` removes the query and calls `onPickImages`, which adds the
+ * images once picked and uploaded.
+ */
 export const runSlashCommand = (
   editor: Editor,
   command: SlashCommand,
   range: { readonly from: number; readonly to: number },
+  onPickImages?: () => void,
 ): void => {
   const chain = editor.chain().focus().deleteRange(range);
+  if (command.id === "image") {
+    chain.run();
+    onPickImages?.();
+    return;
+  }
   if (command.id === "divider") {
     chain.setHorizontalRule().run();
     return;

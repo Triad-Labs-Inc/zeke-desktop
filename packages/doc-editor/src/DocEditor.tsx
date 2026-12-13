@@ -20,7 +20,20 @@ import {
   type CommentHighlightsInput,
 } from "./commentHighlights.ts";
 import type { CommentSelection } from "./commentSelection.ts";
+import { DocImageWithView } from "./DocImageView.tsx";
+import { DocLinkPreviewWithView } from "./DocLinkPreviewView.tsx";
+import { createImageUploadController, DocImageUploads, pickImages } from "./imageUploads.ts";
 import { createKeyRouter, DocEditorKeys } from "./keyRouter.ts";
+import { LinkPreviewPaste } from "./linkPreviewPaste.ts";
+import { deleteBlock, findBlock, updateImageAttrs } from "./mediaCommands.ts";
+import { DocMediaContext, noOpenBlockComments, type DocMediaEnvironment } from "./mediaContext.ts";
+import type {
+  DocBlockCommentTarget,
+  DocImageAdapter,
+  DocImageEditableAttrs,
+  DocImageUploadFile,
+  DocLinkPreviewAdapter,
+} from "./mediaTypes.ts";
 import { ReadOnlyGuard } from "./readOnlyGuard.ts";
 import {
   type LocalCursor,
@@ -30,6 +43,7 @@ import {
 } from "./remoteCursors.ts";
 import { SelectionToolbar } from "./SelectionToolbar.tsx";
 import { SlashMenu } from "./SlashMenu.tsx";
+import { UploadPlaceholders } from "./UploadCards.tsx";
 
 /** What the person may do in the body: the doc role they hold. */
 export type DocEditorMode = DocAccessRole;
@@ -39,8 +53,21 @@ export type DocEditorHandle = {
   readonly focus: (position?: "start" | "end") => void;
   /** The Tiptap editor, for callers that need a command the props lack. */
   readonly getEditor: () => Editor;
-  /** Scrolls the first text of the comment into view; nothing for a viewer. */
+  /**
+   * Scrolls the first text of the comment into view, or the block it stands
+   * on (an image) when `openBlockComments` lists it; nothing for a viewer.
+   */
   readonly scrollToComment: (commentId: string) => void;
+  /** Scrolls the block `blockId` into view. */
+  readonly scrollToBlock: (blockId: string) => void;
+  /** Uploads images and adds them at the caret (the iPhone keyboard bar's Image button). */
+  readonly uploadImages: (files: ReadonlyArray<DocImageUploadFile>) => void;
+  /** Uploads `file` as the new image of the image block `blockId`, keeping everything else. */
+  readonly replaceImage: (blockId: string, file: DocImageUploadFile) => void;
+  /** Changes how the image block `blockId` is drawn; values the doc's rules refuse are ignored. */
+  readonly updateImageAttrs: (blockId: string, patch: Partial<DocImageEditableAttrs>) => void;
+  /** Removes the block `blockId`; undoable. */
+  readonly deleteBlock: (blockId: string) => void;
 };
 
 export type DocEditorProps = {
@@ -101,11 +128,47 @@ export type DocEditorProps = {
    * narrow page clips a flag at the end of a line.
    */
   readonly fitCursorFlags?: boolean;
+  /**
+   * How images are drawn and uploaded. Without `uploadImage`, nothing
+   * offers to add an image; keep the object stable across renders.
+   */
+  readonly imageAdapter?: DocImageAdapter;
+  /** How link previews are read; without it, a pasted link gets no card. Keep it stable. */
+  readonly linkPreviewAdapter?: DocLinkPreviewAdapter;
+  /**
+   * Whether an image shows its floating toolbar and resize handles
+   * (default `true`). The iPhone turns it off: a tap calls
+   * `imageAdapter.onTapImage` for its own sheet instead.
+   */
+  readonly showImageToolbar?: boolean;
+  /**
+   * The open comments standing on whole blocks (images), by block id: the
+   * block shows a count and a warm ring when one is selected. A viewer
+   * sees none of it, whatever this holds.
+   */
+  readonly openBlockComments?: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** The block a new comment is being written about, ringed while the composer is open. */
+  readonly draftCommentBlockId?: string | null;
+  /** Called when someone who may comment asks to comment on a whole block (an image). */
+  readonly onRequestBlockComment?: (target: DocBlockCommentTarget) => void;
 };
 
 export const defaultDocPlaceholder = "Start writing, or type / for blocks…";
 
 const noOpenComments: ReadonlySet<string> = new Set();
+
+/** The element of the block `blockId`, matched by attribute value so no id goes into a selector. */
+const blockElementOf = (root: HTMLElement, blockId: string): Element | undefined =>
+  [...root.querySelectorAll("[data-block-id]")].find(
+    (element) => element.getAttribute("data-block-id") === blockId,
+  );
+
+const scrollIntoView = (target: Element | undefined) => {
+  // jsdom has no `scrollIntoView`.
+  if (target !== undefined && "scrollIntoView" in target) {
+    target.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+};
 
 // A mutable value the editor reads at draw time. Not a ref: the extensions
 // are built during render, where `react(refs)` forbids handing over a ref's
@@ -148,6 +211,12 @@ export function DocEditor({
   showComments = mode !== "view",
   showSelectionToolbar = true,
   showSlashMenu = true,
+  imageAdapter,
+  linkPreviewAdapter,
+  showImageToolbar = true,
+  openBlockComments = noOpenBlockComments,
+  draftCommentBlockId = null,
+  onRequestBlockComment,
 }: DocEditorProps) {
   const container = useRef<HTMLDivElement>(null);
   // The editor reads the placeholder when it draws an empty line, so a new
@@ -178,10 +247,25 @@ export function DocEditor({
   useLayoutEffect(() => {
     selectComment.set(onSelectComment);
   }, [selectComment, onSelectComment]);
+  // Read when an upload starts or a link is pasted, so new adapters need no new editor.
+  const [images] = useState(() => createBox(imageAdapter));
+  const [linkPreviews] = useState(() => createBox(linkPreviewAdapter));
+  useLayoutEffect(() => {
+    images.set(imageAdapter);
+    linkPreviews.set(linkPreviewAdapter);
+  }, [images, imageAdapter, linkPreviews, linkPreviewAdapter]);
+  const [uploads] = useState(() => createImageUploadController(images.get));
 
   const extensions = useMemo(
     () => [
-      ...createCollaborativeDocExtensions(ydoc),
+      // The media blocks keep `@zeke/doc-format`'s schema and draw with the app's node views.
+      ...createCollaborativeDocExtensions(ydoc).map((extension) =>
+        extension.name === DocImageWithView.name
+          ? DocImageWithView
+          : extension.name === DocLinkPreviewWithView.name
+            ? DocLinkPreviewWithView
+            : extension,
+      ),
       Placeholder.configure({ placeholder: placeholderText.get }),
       DocEditorKeys.configure({ router: keyRouter }),
       ReadOnlyGuard,
@@ -192,6 +276,8 @@ export function DocEditor({
         fitFlags: fitCursorFlags,
       }),
       CommentHighlights.configure({ read: comments.get, onSelectComment: selectComment.get }),
+      DocImageUploads.configure({ controller: uploads }),
+      LinkPreviewPaste.configure({ adapter: linkPreviews.get }),
     ],
     [
       ydoc,
@@ -203,6 +289,8 @@ export function DocEditor({
       cursorCallback,
       comments,
       selectComment,
+      uploads,
+      linkPreviews,
     ],
   );
 
@@ -257,16 +345,86 @@ export function DocEditor({
       scrollToComment: (commentId) => {
         if (comments.get().mode === "view") return;
         // Matched by attribute value, so no id ever goes into a selector.
-        const target = [...editor.view.dom.querySelectorAll("[data-comment-id]")].find(
+        const inText = [...editor.view.dom.querySelectorAll("[data-comment-id]")].find(
           (element) => element.getAttribute("data-comment-id") === commentId,
         );
-        // jsdom has no `scrollIntoView`.
-        if (target !== undefined && "scrollIntoView" in target) {
-          target.scrollIntoView({ block: "center", behavior: "smooth" });
+        const blockId =
+          inText === undefined
+            ? [...openBlockComments].find(([, ids]) => ids.includes(commentId))?.[0]
+            : undefined;
+        scrollIntoView(
+          inText ?? (blockId === undefined ? undefined : blockElementOf(editor.view.dom, blockId)),
+        );
+      },
+      scrollToBlock: (blockId) => {
+        scrollIntoView(blockElementOf(editor.view.dom, blockId));
+      },
+      uploadImages: (files) => {
+        if (uploads.canUpload()) uploads.insert(editor.state.selection.from, files);
+      },
+      replaceImage: (blockId, file) => {
+        if (
+          uploads.canUpload() &&
+          findBlock(editor.state, blockId)?.node.type.name === "docImage"
+        ) {
+          uploads.replace(blockId, file);
         }
       },
+      updateImageAttrs: (blockId, patch) => {
+        if (editor.isEditable) updateImageAttrs(editor, blockId, patch);
+      },
+      deleteBlock: (blockId) => {
+        if (editor.isEditable) deleteBlock(editor, blockId);
+      },
     }),
-    [editor, comments],
+    [editor, comments, openBlockComments, uploads],
+  );
+
+  const showMediaComments = commentMode !== "view";
+  const media = useMemo<DocMediaEnvironment>(
+    () => ({
+      mode,
+      showComments: showMediaComments,
+      showImageToolbar,
+      imageAdapter,
+      linkPreviewAdapter,
+      openBlockComments,
+      activeCommentId,
+      draftCommentBlockId,
+      onSelectComment,
+      onRequestBlockComment,
+      onOpenLink,
+      uploads,
+    }),
+    [
+      mode,
+      showMediaComments,
+      showImageToolbar,
+      imageAdapter,
+      linkPreviewAdapter,
+      openBlockComments,
+      activeCommentId,
+      draftCommentBlockId,
+      onSelectComment,
+      onRequestBlockComment,
+      onOpenLink,
+      uploads,
+    ],
+  );
+
+  const canUploadImages = mode === "edit" && imageAdapter?.uploadImage !== undefined;
+  const onPickImages = useMemo(
+    () =>
+      canUploadImages
+        ? () => {
+            void pickImages(images.get()).then((files) => {
+              if (files.length > 0 && uploads.canUpload()) {
+                uploads.insert(editor.state.selection.from, files);
+              }
+            });
+          }
+        : undefined,
+    [canUploadImages, editor, images, uploads],
   );
 
   // Links never navigate the window. A click opens one through `onOpenLink`
@@ -291,7 +449,10 @@ export function DocEditor({
       onClick={handleLinkClick}
       onAuxClick={handleLinkClick}
     >
-      <EditorContent editor={editor} className="zeke-doc-editor__body" />
+      <DocMediaContext.Provider value={media}>
+        <EditorContent editor={editor} className="zeke-doc-editor__body" />
+        <UploadPlaceholders uploads={uploads} />
+      </DocMediaContext.Provider>
       {mode === "edit" && showSelectionToolbar ? (
         <SelectionToolbar
           editor={editor}
@@ -301,7 +462,12 @@ export function DocEditor({
         />
       ) : null}
       {mode === "edit" && showSlashMenu ? (
-        <SlashMenu editor={editor} container={container} keyRouter={keyRouter} />
+        <SlashMenu
+          editor={editor}
+          container={container}
+          keyRouter={keyRouter}
+          {...(onPickImages === undefined ? {} : { onPickImages })}
+        />
       ) : null}
       {mode !== "edit" && showComments && onRequestComment !== undefined ? (
         <CommentButton editor={editor} container={container} onRequestComment={onRequestComment} />
