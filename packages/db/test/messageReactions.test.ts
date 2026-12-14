@@ -134,6 +134,12 @@ const nodesOf = (value: unknown): Array<Record<string, unknown>> => {
   return [...("Node Type" in record ? [record] : []), ...Object.values(record).flatMap(nodesOf)];
 };
 
+/** Total `Actual Loops` across all plan nodes scanning `relation`. */
+const loopsOf = (nodes: ReadonlyArray<Record<string, unknown>>, relation: string) =>
+  nodes
+    .filter((node) => node["Relation Name"] === relation)
+    .reduce((sum, node) => sum + Number(node["Actual Loops"] ?? 0), 0);
+
 /** The reaction rows stored for `messageId`. */
 const storedReactions = (messageId: string) =>
   Effect.gen(function* () {
@@ -768,7 +774,12 @@ describe("the pages that read reactions", () => {
             count: 2_000,
           });
           const drizzle = drizzleOf(yield* Database);
-          // Reactions on many of them, from a few people.
+          // Reactions on many of them, from a few people. Real reaction writes
+          // always stamp `messages.change`, which `selectMessages` gates on.
+          yield* drizzle.execute(
+            sql`update messages set change = sequence
+              where channel_id = ${team.generalId}::uuid and sequence % 3 = 0`,
+          );
           for (const userId of [team.ada, team.linus, team.owner]) {
             yield* drizzle.execute(
               sql`insert into message_reactions (workspace_id, channel_id, message_id, emoji, user_id)
@@ -902,6 +913,91 @@ describe("the pages that read reactions", () => {
             reaction?.people.map((person) => person.name),
             Array.from({ length: 10 }, (_, index) => `Person ${index + 1}`),
           );
+        }),
+      ),
+    planTestTimeout,
+  );
+
+  it.live(
+    "skip reaction subqueries on untouched messages and slack_reactions on unlinked channels",
+    () =>
+      atPlanDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          yield* insertMessagesForTests({
+            workspaceId: team.workspaceId,
+            channelId: team.generalId,
+            authorUserId: team.ada,
+            count: 100,
+          });
+          const drizzle = drizzleOf(yield* Database);
+          const access = yield* team.accessOf(team.linus, team.generalId);
+
+          // Page with zero changed/reacted messages: neither reaction table is probed.
+          yield* analyzePlanDatabase;
+          const emptyExplain = yield* drizzle.execute(
+            sql`explain (analyze, format json) ${pageQuery(drizzle, access, {
+              filter: mainListPageFilter({ before: undefined, latestSequence: 100 }),
+              order: "descending",
+              limit: 50,
+            }).getSQL()}`,
+          );
+          const emptyNodes = nodesOf(emptyExplain.rows);
+          assert.strictEqual(loopsOf(emptyNodes, "message_reactions"), 0);
+          assert.strictEqual(loopsOf(emptyNodes, "slack_reactions"), 0);
+
+          // React to one message on the page: only that one row probes
+          // `message_reactions` (grouped + people = 2 loops), and an unlinked
+          // channel still probes `slack_reactions` zero times.
+          const latestPage = yield* listMessagesBefore(access, { before: undefined, limit: 1 });
+          const target = latestPage.messages[0];
+          assert.isDefined(target);
+          yield* team.react(team.ada, team.generalId, target.id, "👍");
+          const oneExplain = yield* drizzle.execute(
+            sql`explain (analyze, format json) ${pageQuery(drizzle, access, {
+              filter: mainListPageFilter({ before: undefined, latestSequence: 100 }),
+              order: "descending",
+              limit: 50,
+            }).getSQL()}`,
+          );
+          const oneNodes = nodesOf(oneExplain.rows);
+          assert.strictEqual(loopsOf(oneNodes, "message_reactions"), 2);
+          assert.strictEqual(loopsOf(oneNodes, "slack_reactions"), 0);
+          const pageWithOne = yield* listMessagesBefore(access, {
+            before: undefined,
+            limit: 50,
+          });
+          assert.deepStrictEqual(
+            pageWithOne.messages.find((message) => message.id === target.id)?.reactions,
+            [
+              {
+                emoji: "👍",
+                count: 1,
+                reacted: false,
+                people: [{ userId: team.ada, name: "Ada" }],
+              },
+            ],
+          );
+
+          // Deleting the reacted message leaves a tombstone with `change` set
+          // and `deleted_at` set: its row still skips reaction probes.
+          yield* team.send(team.ada, team.generalId, "reply", {
+            parentMessageId: target.id,
+            alsoInChannel: false,
+          });
+          yield* deleteMessage(yield* team.accessOf(team.ada, team.generalId), {
+            messageId: target.id,
+          });
+          const deletedExplain = yield* drizzle.execute(
+            sql`explain (analyze, format json) ${pageQuery(drizzle, access, {
+              filter: mainListPageFilter({ before: undefined, latestSequence: 101 }),
+              order: "descending",
+              limit: 50,
+            }).getSQL()}`,
+          );
+          const deletedNodes = nodesOf(deletedExplain.rows);
+          assert.strictEqual(loopsOf(deletedNodes, "message_reactions"), 0);
+          assert.strictEqual(loopsOf(deletedNodes, "slack_reactions"), 0);
         }),
       ),
     planTestTimeout,
