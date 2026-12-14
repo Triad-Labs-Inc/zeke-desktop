@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { defineConfig } from "vitest/config";
 
@@ -7,21 +8,43 @@ import { defineConfig } from "vitest/config";
 // the doc editor page's test, in its own jsdom environment, sets globals
 // (the WebView's bridge).
 //
-// `virtual:doc-editor-html` is the page Metro serves (`metro.config.js`):
-// `test/buildEditorHtml.ts` builds it before the tests, as Metro does, and
-// the page's test runs that very bundle.
-// Required, not imported: Vite's config loader would bundle esbuild into it.
-const build: unknown = createRequire(import.meta.url)("./editor-web/build.js");
-const editorHtmlPath: unknown = Reflect.get(Object(build), "editorHtmlPath");
-if (typeof editorHtmlPath !== "string") {
-  throw new Error("editor-web/build.js names no editorHtmlPath.");
-}
+// `virtual:doc-editor-html` is the page Metro serves (`metro.config.js`).
+// Built lazily on first import so non-editor test runs skip esbuild.
+const virtualEditorHtmlId = "virtual:doc-editor-html";
+const resolvedEditorHtmlId = `\0${virtualEditorHtmlId}`;
+
+const loadEditorHtml = (): string => {
+  // Required, not imported: Vite's config loader would bundle esbuild into it.
+  const build: unknown = createRequire(import.meta.url)("./editor-web/build.js");
+  const buildEditorHtml: unknown = Reflect.get(Object(build), "buildEditorHtml");
+  if (typeof buildEditorHtml !== "function") {
+    throw new Error("editor-web/build.js exports no buildEditorHtml.");
+  }
+  const editorHtmlPath: unknown = Reflect.apply(buildEditorHtml, undefined, []);
+  if (typeof editorHtmlPath !== "string") {
+    throw new Error("buildEditorHtml returned no path.");
+  }
+  return readFileSync(editorHtmlPath, "utf8");
+};
+
+let cachedEditorHtml: string | undefined;
 
 export default defineConfig({
-  resolve: { alias: { "virtual:doc-editor-html": editorHtmlPath } },
+  plugins: [
+    {
+      name: "zeke-doc-editor-html",
+      resolveId(id) {
+        return id === virtualEditorHtmlId ? resolvedEditorHtmlId : undefined;
+      },
+      load(id) {
+        if (id !== resolvedEditorHtmlId) return undefined;
+        cachedEditorHtml ??= loadEditorHtml();
+        return cachedEditorHtml;
+      },
+    },
+  ],
   test: {
     isolate: false,
     include: ["test/**/*.test.ts"],
-    globalSetup: ["test/buildEditorHtml.ts"],
   },
 });

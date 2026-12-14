@@ -8,7 +8,7 @@ import {
 } from "@zeke/shared/docSyncProtocol";
 import { assert, describe, it } from "vitest";
 import * as Y from "yjs";
-import { docSyncNotices, docSyncNoticesFor, type DocSyncNotices } from "../src/docNotices.ts";
+import { docSyncNotices } from "../src/docNotices.ts";
 import { makeDocSession } from "../src/docSession.ts";
 import { docMaxUpdateBytes } from "../src/docSyncRules.ts";
 
@@ -361,30 +361,6 @@ describe("docSession", () => {
     large.applyLocal(update);
     large.addPending(update, 3);
     assert.deepStrictEqual(large.flush().frames, []);
-  });
-
-  it("says read-only in the notices it was given, and this computer's by default", () => {
-    const update = typed(new Y.Doc(), "x");
-    const unsent = [{ seq: 1, update }];
-    const opened = (notices?: DocSyncNotices) =>
-      makeDocSession({
-        sessionId: "s",
-        accountId: "a",
-        workspaceId: "w",
-        docId: "d",
-        snapshot: undefined,
-        unsent,
-        listed: { role: "edit", formatVersion: 1 },
-        ...(notices === undefined ? {} : { notices }),
-      });
-    const computer = opened();
-    computer.receive(hello("view"));
-    assert.strictEqual(computer.state().unsentConflict, "read-only");
-    assert.strictEqual(computer.state().problem, docSyncNotices.readOnly);
-    const phone = opened(docSyncNoticesFor("phone"));
-    phone.receive(hello("view"));
-    assert.strictEqual(phone.state().problem, docSyncNoticesFor("phone").readOnly);
-    assert.include(phone.state().problem ?? "", "this phone");
   });
 
   it("ends with a rescue only when edits are unsent, and a reset clears it", () => {

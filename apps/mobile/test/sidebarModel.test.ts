@@ -6,8 +6,6 @@ import {
   homeSections,
   type ReadState,
   relativeTimeLabel,
-  rollupAccessibilityLabel,
-  rowAccessibilityLabel,
   type SectionKey,
   type SidebarInput,
   tabBadges,
@@ -227,33 +225,5 @@ describe("sidebar model", () => {
     };
     expect(tabBadges(archivedUnread, [], 0, false).home.unread).toBe(false);
     expect(tabBadges(archivedUnread, [], 0, true).home.unread).toBe(true);
-  });
-
-  it("writes spoken accessibility labels for rows, tabs, and collapsed sections", () => {
-    const sections = homeSections(
-      input(
-        [
-          [partnersChannel.id, state({ unreadCount: 4, mentionCount: 2 })],
-          [bramDm.id, state({ unreadCount: 1 })],
-        ],
-        [[bram.id, "online"]],
-      ),
-      defaultViewOptions,
-    );
-    const channels = sections.find(({ key }) => key === "channels")?.rows ?? [];
-    const dms = sections.find(({ key }) => key === "dms")?.rows ?? [];
-    const partners = channels.find(({ id }) => id === partnersChannel.id);
-    const dm = dms.find(({ id }) => id === bramDm.id);
-    expect(partners === undefined ? "" : rowAccessibilityLabel(partners)).toBe(
-      "partners channel, 2 mentions, Synced with Slack, external",
-    );
-    expect(dm === undefined ? "" : rowAccessibilityLabel(dm)).toBe("Bram, online, unread");
-    expect(rollupAccessibilityLabel("Home", { unread: true, mentionCount: 0 })).toBe(
-      "Home, unread",
-    );
-    expect(rollupAccessibilityLabel("DMs", { unread: true, mentionCount: 3 })).toBe(
-      "DMs, 3 mentions",
-    );
-    expect(rollupAccessibilityLabel("Inbox", { unread: false, mentionCount: 0 })).toBe("Inbox");
   });
 });

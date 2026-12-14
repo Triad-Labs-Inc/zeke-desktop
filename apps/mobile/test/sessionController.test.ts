@@ -938,15 +938,15 @@ describe("session controller", () => {
 
     const backing = memoryStorage();
     let holdKey: string | null = null;
-    let releaseSave: (() => void) | undefined;
+    const saveHeld = Promise.withResolvers<void>();
+    const releaseSave = Promise.withResolvers<void>();
     const controlled = {
       ...backing,
       setItem: async (key: string, value: string) => {
         if (key === holdKey) {
           holdKey = null;
-          await new Promise<void>((resolve) => {
-            releaseSave = resolve;
-          });
+          saveHeld.resolve();
+          await releaseSave.promise;
         }
         await backing.setItem(key, value);
       },
@@ -965,9 +965,9 @@ describe("session controller", () => {
     holdKey = sessionKeyOf(bram.id);
     server.signInAs(bram);
     const addingBram = run.controller.signInWithGoogle();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await saveHeld.promise;
     const switching = run.controller.switchAccount(cora.id);
-    releaseSave?.();
+    releaseSave.resolve();
     await Promise.all([addingBram, switching]);
 
     expect(run.controller.getSnapshot().account?.id).toBe(cora.id);
@@ -984,7 +984,8 @@ describe("session controller", () => {
   it("refetches when an older refreshWorkspaces response lands after a create, keeping both new and existing workspaces", async () => {
     const server = fakeServer();
     server.workspacesOf.set(ada.id, [acmeWorkspace, designWorkspace]);
-    let releaseFirstList: ((response: Response) => void) | undefined;
+    const firstListHeld = Promise.withResolvers<void>();
+    const releaseFirstList = Promise.withResolvers<Response>();
     let holdFirstList = true;
     const baseRoute = server.route;
     const heldFetch: typeof fetch = async (input, init) => {
@@ -992,9 +993,8 @@ describe("session controller", () => {
       const method = init?.method ?? "GET";
       if (holdFirstList && method === "GET" && url.endsWith("/api/workspaces")) {
         holdFirstList = false;
-        return await new Promise<Response>((resolve) => {
-          releaseFirstList = resolve;
-        });
+        firstListHeld.resolve();
+        return await releaseFirstList.promise;
       }
       return baseRoute({
         url,
@@ -1031,12 +1031,12 @@ describe("session controller", () => {
 
     // Fresh sign-in with empty cache: initial listWorkspaces is held while user creates a workspace.
     const signIn = controller.signInWithGoogle();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await firstListHeld.promise;
     const created = await controller.createWorkspace("New Team");
     expect(created.ok).toBe(true);
 
     // Releasing the stale initial list triggers a fresh fetch containing all three workspaces.
-    releaseFirstList?.(
+    releaseFirstList.resolve(
       json(200, { _tag: "WorkspaceList", workspaces: [acmeWorkspace, designWorkspace] }),
     );
     await signIn;

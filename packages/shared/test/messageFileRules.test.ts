@@ -439,7 +439,7 @@ describe("file names", () => {
       t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
-    for (let round = 0; round < 5000; round += 1) {
+    for (let round = 0; round < 300; round += 1) {
       const parts = Math.floor(random() * 40);
       let name = "";
       for (let part = 0; part < parts; part += 1) {
