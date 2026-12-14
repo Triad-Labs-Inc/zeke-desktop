@@ -1009,15 +1009,16 @@ describe("findChannelAccessForUser", () => {
           const stranger = yield* insertUser("Stranger");
           const secretId = yield* team.channel(team.owner, "secret", "private");
 
-          // Valid member + visible channel returns both WorkspaceMember and ChannelAccess.
+          // Valid member + visible channel returns canonical stored UUIDs even when requested in uppercase.
           const found = yield* findChannelAccessForUser({
-            workspaceId: team.workspaceId,
+            workspaceId: team.workspaceId.toUpperCase(),
             userId: team.owner,
-            channelId: secretId,
+            channelId: secretId.toUpperCase(),
           });
           assert.strictEqual(found.member.workspaceId, team.workspaceId);
           assert.strictEqual(found.member.userId, team.owner);
           assert.strictEqual(found.member.role, "owner");
+          assert.strictEqual(found.access.workspaceId, team.workspaceId);
           assert.strictEqual(found.access.channelId, secretId);
           assert.isTrue(found.access.isInChannel);
 

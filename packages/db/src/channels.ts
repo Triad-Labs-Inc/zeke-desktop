@@ -253,6 +253,8 @@ export const findChannelAccessForUser = (input: {
     const drizzle = drizzleOf(yield* Database);
     const [row] = yield* drizzle
       .select({
+        workspaceId: workspaceMembers.workspaceId,
+        userId: workspaceMembers.userId,
         role: workspaceMembers.role,
         channelId: channels.id,
         kind: channels.kind,
@@ -294,8 +296,8 @@ export const findChannelAccessForUser = (input: {
       return yield* new NotAWorkspaceMember();
     }
     const member = makeWorkspaceMember({
-      workspaceId: input.workspaceId,
-      userId: input.userId,
+      workspaceId: row.workspaceId,
+      userId: row.userId,
       role: row.role,
     });
     if (
@@ -314,14 +316,14 @@ export const findChannelAccessForUser = (input: {
     return {
       member,
       access: new ChannelAccess({
-        workspaceId: input.workspaceId,
+        workspaceId: row.workspaceId,
         channelId: row.channelId,
-        userId: input.userId,
+        userId: row.userId,
         role: row.role,
         kind: row.kind,
         visibility: row.visibility,
         isGeneral: row.isGeneral,
-        isCreator: row.createdBy === input.userId,
+        isCreator: row.createdBy === row.userId,
         isInChannel,
         isArchived: row.archivedAt !== null,
       }),

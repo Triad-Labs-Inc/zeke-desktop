@@ -208,8 +208,8 @@ export const findDocAccessForUser = (input: {
     }
     return {
       member: makeWorkspaceMember({
-        workspaceId: input.workspaceId,
-        userId: input.userId,
+        workspaceId: read.access.workspaceId,
+        userId: read.access.userId,
         role: read.access.workspaceRole,
       }),
       access: new DocAccess(read.access),

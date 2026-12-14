@@ -1208,14 +1208,16 @@ describe("findDocAccessForUser", () => {
           const ownerMember = yield* team.memberOf(team.owner);
           const created = yield* createDoc(ownerMember, { title: "Private notes" });
 
+          // Canonical stored UUIDs are returned even when requested in uppercase.
           const found = yield* findDocAccessForUser({
-            workspaceId: team.workspaceId,
+            workspaceId: team.workspaceId.toUpperCase(),
             userId: team.owner,
-            docId: created.id,
+            docId: created.id.toUpperCase(),
           });
           assert.strictEqual(found.member.workspaceId, team.workspaceId);
           assert.strictEqual(found.member.userId, team.owner);
           assert.strictEqual(found.member.role, "owner");
+          assert.strictEqual(found.access.workspaceId, team.workspaceId);
           assert.strictEqual(found.access.docId, created.id);
           assert.strictEqual(found.access.docRole, "edit");
 
