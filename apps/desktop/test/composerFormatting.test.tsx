@@ -426,9 +426,9 @@ describe("The emoji picker", () => {
     await waitFor(() => expect(document.activeElement).toBe(search));
     // A press inside the picker keeps it open.
     await userEvent.type(search, "grinning");
-    // The footer names the emoji Enter will pick.
+    // The footer names the emoji Enter will pick once frimousse settles on "grinning".
     const footer = dialog.querySelector("[data-slot=emoji-picker-footer]");
-    await waitFor(() => expect(footer?.textContent).toMatch(/Grinning/));
+    await waitFor(() => expect(footer?.textContent).toMatch(/Grinning face/));
     const picked = footer?.firstElementChild?.textContent ?? "";
     expect(picked).not.toBe("");
     await userEvent.keyboard("{Enter}");

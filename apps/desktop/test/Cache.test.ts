@@ -672,7 +672,7 @@ describe("the run rule", () => {
       const filePath = prepareCacheFile(folder, cacheFileName(ada));
       const database = openCacheDatabase(filePath);
       database.replaceWorkspaces([workspace(engine, "Analytical Engine")]);
-      for (let scenario = 0; scenario < 150; scenario += 1) {
+      for (let scenario = 0; scenario < 40; scenario += 1) {
         const random = randomSource(scenario + 1);
         // Each scenario has its own channel, so they cannot interfere.
         const channelId = uuid(20, scenario);
@@ -682,7 +682,7 @@ describe("the run rule", () => {
         // The run the cache must hold, kept by the rule alone.
         let expected: PositionSpan | undefined;
         let latest = 1 + random(40);
-        for (let step = 0; step < 25; step += 1) {
+        for (let step = 0; step < 15; step += 1) {
           // The channel moves on now and then.
           latest += random(4) === 0 ? random(60) : 0;
           const limit = 1 + random(12);

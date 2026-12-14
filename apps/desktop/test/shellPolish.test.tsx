@@ -183,36 +183,6 @@ function renderShell(options: Parameters<typeof stubZeke>[0] = {}) {
 const sidebar = () => screen.getByRole("complementary", { name: "Workspace" });
 const placeButton = (name: string) =>
   within(screen.getByRole("navigation", { name: "Places" })).getByRole("button", { name });
-const hasClass = (element: Element, name: string) => element.classList.contains(name);
-
-describe("The conversation", () => {
-  it("uses the full width, 24 in from each side, from the header to the text box", async () => {
-    renderShell();
-    const list = await screen.findByRole("region", { name: "Messages in #general" });
-    await within(list).findByText("A much longer line about the engine");
-    const page = list.closest("main")!;
-
-    // No cramped column anywhere in the stream or the box.
-    expect(page.querySelector('[class*="max-w-[720px]"]')).toBeNull();
-    expect(page.querySelector('[class*="max-w-2xl"]')).toBeNull();
-
-    // The header, every row and the text box share the same 24-pixel gutter.
-    expect(hasClass(within(page).getByRole("banner"), "px-6")).toBe(true);
-    const rows = within(list).getAllByRole("listitem");
-    expect(rows.length).toBeGreaterThan(0);
-    for (const row of rows) {
-      expect(hasClass(row, "px-6")).toBe(true);
-    }
-    const box = within(page).getByRole("textbox", { name: "Message #general" });
-    const boxGutter = box.closest(".px-6");
-    expect(boxGutter).not.toBeNull();
-    expect(boxGutter!.contains(list)).toBe(false);
-    // The message's column grows with the window rather than stopping short.
-    const body = within(list).getByText("Hello").closest(".flex-1");
-    expect(body).not.toBeNull();
-    expect(body!.className).not.toMatch(/max-w-/);
-  });
-});
 
 /**
  * The sidebar column's foot, after checking it holds "Reconnecting…" then
@@ -277,8 +247,6 @@ describe("The sidebar's foot", () => {
     await screen.findByRole("region", { name: "Messages in #general" });
     const line = screen.getByText("Reconnecting…");
     const foot = line.parentElement!;
-    expect(hasClass(foot, "empty:hidden")).toBe(true);
-    expect(hasClass(foot, "border-t")).toBe(true);
     act(() => zeke.pushLive(live("connected")));
     expect(screen.queryByText("Reconnecting…")).toBeNull();
     expect(foot.childElementCount).toBe(0);

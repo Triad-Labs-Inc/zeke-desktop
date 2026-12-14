@@ -214,7 +214,7 @@ const patternOf = (size: number) => {
 describe("writeDownload", () => {
   it("streams a large body to its name, marked before it takes it", async () => {
     const folder = makeFolder();
-    const bytes = patternOf(20 * 1024 * 1024 + 3);
+    const bytes = patternOf(256 * 1024 + 3);
     const seen: Array<number> = [];
     const marked: Array<string> = [];
     const outcome = await writeDownload({

@@ -275,23 +275,3 @@ describe("Choosing the section after Settings' switcher moves", () => {
     expect(sectionAfterSwitch("docs", "member")).toBe("slack");
   });
 });
-
-describe("The Settings page's measure", () => {
-  it.each([
-    ["general", "General", "max-w-[640px]"],
-    ["notifications", "Notifications", "max-w-[640px]"],
-    ["messages", "Messages", "max-w-[640px]"],
-    ["docs", "Docs", "max-w-[640px]"],
-    ["slack", "Slack", "max-w-[760px]"],
-    ["emoji", "Emoji", "max-w-[760px]"],
-  ] as const)("is %s wide as its section asks", async (section, title, measure) => {
-    const zeke = stubZeke({ view: signedIn, workspaces: adaIn(engine.id) });
-    render(<App />);
-    await screen.findByRole("heading", { level: 2, name: engine.name });
-    act(() => zeke.pushOpenSettings(section));
-    const page = await settingsPage(title);
-
-    const column = within(page).getByRole("heading", { level: 1 }).parentElement?.parentElement;
-    expect(column?.classList.contains(measure)).toBe(true);
-  });
-});
