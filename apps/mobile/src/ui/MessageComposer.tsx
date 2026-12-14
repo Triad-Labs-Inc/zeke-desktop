@@ -73,6 +73,7 @@ const slackSearchDelayMillis = 250;
 export function MessageComposer({
   draft,
   prefill = null,
+  onPrefillApplied,
   placeholder,
   candidates,
   inChannel,
@@ -91,6 +92,8 @@ export function MessageComposer({
   readonly draft: string | null;
   /** External text to replace the composer's value once per `key` (e.g. a share handoff). */
   readonly prefill?: ComposerPrefill | null;
+  /** Called once `prefill` has been applied so the parent can clear it across remounts. */
+  readonly onPrefillApplied?: (key: number) => void;
   readonly placeholder: string;
   readonly candidates: ReadonlyArray<MentionCandidate>;
   /** A channel, not a conversation: `@channel` and `@here` count. */
@@ -157,6 +160,14 @@ export function MessageComposer({
     setForcedCaret(prefill.text.length);
     setProblem(null);
   }
+
+  // Clear the parent's prefill once applied so remounting the composer (e.g.
+  // returning from a conversation's Docs tab) never replays an older share.
+  useEffect(() => {
+    if (prefill !== null && prefillKey === prefill.key) {
+      onPrefillApplied?.(prefill.key);
+    }
+  }, [prefill, prefillKey, onPrefillApplied]);
 
   // Derive restored-draft mentions from the latest candidates so names loaded
   // asynchronously (channel members, Slack people) still become mention tokens on send.

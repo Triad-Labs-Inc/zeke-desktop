@@ -201,6 +201,10 @@ function ChannelChat({
     [actions],
   );
 
+  const clearAppliedPrefill = useCallback((key: number) => {
+    setSharePrefill((current) => (current?.key === key ? null : current));
+  }, []);
+
   const report = (result: Promise<ActionResult>) => {
     void result.then((done) => setProblem(done.ok ? null : done.problem));
   };
@@ -528,6 +532,7 @@ function ChannelChat({
               <MessageComposer
                 draft={chat.draft}
                 prefill={sharePrefill}
+                onPrefillApplied={clearAppliedPrefill}
                 placeholder={
                   row === undefined
                     ? "Message"

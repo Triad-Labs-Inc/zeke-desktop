@@ -29,6 +29,16 @@ import type { PreparedShareFiles, SharePlatform } from "../state/shareController
 
 export const shareIntentCacheFolder = "ShareIntent";
 
+/**
+ * Local copies currently held by `shareController` (waiting across sign-in or
+ * a workspace switch on `/share`). `fileTransfer.wipe()` preserves these while
+ * sweeping any stale copies left behind by earlier sessions.
+ */
+const protectedUris = new Set<string>();
+
+/** A snapshot of shared file URIs still waiting to be delivered to a channel. */
+export const protectedShareFileUris = (): ReadonlySet<string> => new Set(protectedUris);
+
 const shareIntentRoot = () => new Directory(Paths.cache, shareIntentCacheFolder);
 
 const isInsideShareCache = (uri: string): boolean => {
@@ -94,7 +104,21 @@ const maybeConvertHeic = async (
       const jpegName = replaceExtension(displayName, "jpg");
       const target = new File(batchDir, `${slotPrefix}-${safeFileName(jpegName)}`);
       const temp = new File(saved.uri);
-      await temp.move(target, { overwrite: true });
+      protectedUris.add(target.uri);
+      try {
+        await temp.move(target, { overwrite: true });
+      } catch (error) {
+        protectedUris.delete(target.uri);
+        try {
+          if (temp.exists) {
+            temp.delete();
+          }
+        } catch {
+          // Ignore temp cleanup failure.
+        }
+        throw error;
+      }
+      protectedUris.delete(copied.uri);
       try {
         if (copied.exists) {
           copied.delete();
@@ -179,14 +203,19 @@ const prepareSharedFiles = async (
       continue;
     }
 
+    let target: File | null = null;
     try {
       ensureFolder();
       const slotPrefix = String(index + 1).padStart(2, "0");
-      const target = new File(folder, `${slotPrefix}-${safeFileName(rawName)}`);
+      target = new File(folder, `${slotPrefix}-${safeFileName(rawName)}`);
+      // Protect before copying so a concurrent sign-in/workspace-switch wipe
+      // never removes a file still being prepared.
+      protectedUris.add(target.uri);
       await new File(sourceUri).copy(target, { overwrite: true });
 
       const actualSize = readSize(target.uri, initialSize);
       if (actualSize <= 0 || actualSize > maxFileSize) {
+        protectedUris.delete(target.uri);
         try {
           if (target.exists) {
             target.delete();
@@ -226,6 +255,16 @@ const prepareSharedFiles = async (
         isImage,
       });
     } catch {
+      if (target !== null) {
+        protectedUris.delete(target.uri);
+        try {
+          if (target.exists) {
+            target.delete();
+          }
+        } catch {
+          // Best-effort cleanup of partial copy.
+        }
+      }
       // Unreadable file: report as size 0 so the UI tells the person calmly.
       files.push({
         uri: sourceUri,
@@ -242,7 +281,14 @@ const prepareSharedFiles = async (
   return { files, copiedUris };
 };
 
+const releaseShareProtection = (uris: ReadonlyArray<string>): void => {
+  for (const uri of uris) {
+    protectedUris.delete(uri);
+  }
+};
+
 const cleanupSharedFiles = (uris: ReadonlyArray<string>, batchId?: string): void => {
+  releaseShareProtection(uris);
   for (const uri of uris) {
     try {
       if (!isInsideShareCache(uri)) {
@@ -273,6 +319,7 @@ let batchCounter = 0;
 export const expoSharePlatform: SharePlatform = {
   prepareFiles: prepareSharedFiles,
   cleanupFiles: cleanupSharedFiles,
+  releaseProtection: releaseShareProtection,
   newBatchId: () => {
     batchCounter += 1;
     return `${String(Date.now())}-${String(batchCounter)}`;

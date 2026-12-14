@@ -334,3 +334,12 @@ export const shareNavigationAction = (
   }
   return { kind: "open-share" };
 };
+
+/**
+ * Whether a React Navigation `beforeRemove` action type represents the person
+ * leaving `/share` via Back or a swipe gesture (rather than a programmatic
+ * `REPLACE` redirect from `RouteGuard` to `/sign-in` or `/workspace-picker`,
+ * or `deliverToChannel`'s `router.replace`).
+ */
+export const isShareDismissAction = (actionType: string): boolean =>
+  actionType === "GO_BACK" || actionType === "POP" || actionType === "POP_TO_TOP";

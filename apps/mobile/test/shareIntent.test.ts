@@ -5,6 +5,7 @@ import {
   fallbackShareFileName,
   isHeicImage,
   isImageShareFile,
+  isShareDismissAction,
   isShareIntentLink,
   mergeSharedDraft,
   normalizeLocalFileUri,
@@ -229,6 +230,13 @@ describe("shareModel", () => {
       expect(shareNavigationAction(screen, "/sign-in", true)).toBeNull();
     }
   });
+  it("treats Back/Pop navigation actions as dismissing /share while preserving Replace redirects", () => {
+    expect(isShareDismissAction("GO_BACK")).toBe(true);
+    expect(isShareDismissAction("POP")).toBe(true);
+    expect(isShareDismissAction("POP_TO_TOP")).toBe(true);
+    expect(isShareDismissAction("REPLACE")).toBe(false);
+    expect(isShareDismissAction("NAVIGATE")).toBe(false);
+  });
 });
 
 const makePlatform = (
@@ -236,17 +244,21 @@ const makePlatform = (
 ) => {
   let counter = 0;
   const cleaned: Array<{ readonly uris: ReadonlyArray<string>; readonly batchId?: string }> = [];
+  const released: Array<ReadonlyArray<string>> = [];
   const platform: SharePlatform = {
     prepareFiles,
     cleanupFiles: (uris, batchId) => {
       cleaned.push(batchId === undefined ? { uris } : { uris, batchId });
+    },
+    releaseProtection: (uris) => {
+      released.push(uris);
     },
     newBatchId: () => {
       counter += 1;
       return `batch-${String(counter)}`;
     },
   };
-  return { platform, cleaned };
+  return { platform, cleaned, released };
 };
 
 describe("createShareController", () => {
@@ -443,5 +455,50 @@ describe("createShareController", () => {
     ).toBe(true);
     expect(controller.getSnapshot().handoff).toBeNull();
     expect(cleaned.some((entry) => entry.uris.includes(file.uri))).toBe(true);
+  });
+
+  it("keeps file protection across workspace switches until the target channel consumes the handoff", async () => {
+    const file = sampleFile();
+    const { platform, released } = makePlatform(async () => ({
+      files: [file],
+      copiedUris: [file.uri],
+    }));
+    const controller = createShareController(platform);
+
+    controller.syncContext("acc-1", "ws-1");
+    await controller.receive(
+      {
+        text: null,
+        webUrl: null,
+        title: null,
+        files: [
+          {
+            path: file.uri,
+            fileName: file.name,
+            mimeType: file.mimeType,
+            size: file.size,
+            width: file.width,
+            height: file.height,
+          },
+        ],
+      },
+      () => undefined,
+    );
+
+    // Switching workspace on `/share` does not release or delete the pending files.
+    controller.syncContext("acc-1", "ws-2");
+    expect(released).toHaveLength(0);
+    expect(controller.getSnapshot().incoming?.files).toEqual([file]);
+
+    // Once delivered and consumed by the target channel, protection transfers to the uploader.
+    controller.deliverToChannel({ accountId: "acc-1", workspaceId: "ws-2", channelId: "ch-9" });
+    expect(released).toHaveLength(0);
+    const consumed = controller.consumeForChannel({
+      accountId: "acc-1",
+      workspaceId: "ws-2",
+      channelId: "ch-9",
+    });
+    expect(consumed?.files).toEqual([file]);
+    expect(released).toEqual([[file.uri]]);
   });
 });

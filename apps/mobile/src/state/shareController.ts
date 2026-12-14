@@ -29,6 +29,11 @@ export interface SharePlatform {
     batchId: string,
   ) => Promise<PreparedShareFiles>;
   readonly cleanupFiles: (uris: ReadonlyArray<string>, batchId?: string) => void;
+  /**
+   * Stops protecting `uris` from workspace-switch cache wipes once ownership
+   * has transferred to the channel's upload controller.
+   */
+  readonly releaseProtection?: (uris: ReadonlyArray<string>) => void;
   readonly newBatchId: () => string;
 }
 
@@ -308,6 +313,7 @@ export const createShareController = (platform: SharePlatform): ShareController 
       ) {
         return null;
       }
+      platform.releaseProtection?.(current.copiedUris);
       emit({ ...snapshot, handoff: null });
       return {
         id: current.id,

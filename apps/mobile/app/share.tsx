@@ -1,4 +1,4 @@
-import { useRouter } from "expo-router";
+import { useNavigation, useRouter } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
@@ -12,7 +12,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { checkPickedFiles, extensionBadge, fileSizeLabel } from "../src/lib/fileModel.ts";
-import { shareDestinationSections } from "../src/lib/shareModel.ts";
+import { isShareDismissAction, shareDestinationSections } from "../src/lib/shareModel.ts";
 import type { SidebarRow } from "../src/lib/sidebarModel.ts";
 import { WorkspaceSwitcherSheet } from "../src/screens/WorkspaceSwitcherSheet.tsx";
 import {
@@ -38,6 +38,12 @@ import { RowAvatar } from "../src/ui/RowAvatar.tsx";
  */
 export default function ShareScreen() {
   const router = useRouter();
+  const navigation = useNavigation<{
+    readonly addListener: (
+      type: "beforeRemove",
+      callback: (event: { readonly data: { readonly action: { readonly type: string } } }) => void,
+    ) => () => void;
+  }>();
   const { colors, radii, spacing, typography } = useTheme();
   const { session } = useAppSession();
   const { workspace } = useWorkspace();
@@ -52,6 +58,20 @@ export default function ShareScreen() {
   const workspaceCount =
     session.workspaces.status === "loaded" ? session.workspaces.workspaces.length : 0;
   const canSwitchWorkspace = workspaceCount > 1 || session.accounts.length > 1;
+
+  // Treat Android Back and iOS swipe-back as cancellation so `ShareRouter` does
+  // not immediately push `/share` again. Programmatic `REPLACE` redirects (such
+  // as `RouteGuard` sending a signed-out user to `/sign-in`) keep the share.
+  useEffect(() => {
+    return navigation.addListener("beforeRemove", (event) => {
+      if (
+        isShareDismissAction(event.data.action.type) &&
+        shareActions.getSnapshot().incoming !== null
+      ) {
+        shareActions.cancel();
+      }
+    });
+  }, [navigation, shareActions]);
 
   // Leave calmly if nothing is waiting to be shared (e.g. cold route or after cancel).
   useEffect(() => {
