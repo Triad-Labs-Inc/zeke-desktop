@@ -47,6 +47,7 @@ import {
   followAccounts,
   isListed,
   listsForView,
+  membershipStatusOf,
   noLists,
   type PutResult,
   refuseSession,
@@ -56,6 +57,7 @@ import {
   type StartedLoad,
   startLoads,
   type WorkspaceLists,
+  type WorkspaceMembershipStatus,
 } from "./workspaceLists.ts";
 
 /**
@@ -791,12 +793,21 @@ const makeWorkspaces = Effect.gen(function* () {
       }
     });
 
+  const membershipOf = (
+    accountId: string,
+    workspaceId: string,
+  ): Effect.Effect<WorkspaceMembershipStatus> =>
+    Ref.get(lists).pipe(
+      Effect.map((current) => membershipStatusOf(current, accountId, workspaceId)),
+    );
+
   // Follow every accounts change from now on, starting with the current accounts.
   yield* accounts.follow(accountsChanged);
   yield* accountsChanged;
 
   return Workspaces.of({
     view,
+    membershipOf,
     refresh,
     reload,
     create,
@@ -817,10 +828,18 @@ const makeWorkspaces = Effect.gen(function* () {
   });
 });
 
+export type { WorkspaceMembershipStatus } from "./workspaceLists.ts";
+
 export class Workspaces extends Context.Service<
   Workspaces,
   {
     readonly view: Effect.Effect<WorkspacesView>;
+    /**
+     * Main-only membership lookup across ALL signed-in accounts (not just the
+     * active UI account) so switching accounts never cancels authorized
+     * background Studio runs.
+     */
+    membershipOf(accountId: string, workspaceId: string): Effect.Effect<WorkspaceMembershipStatus>;
     /**
      * The window's "Try again": checks again any account the server has not
      * confirmed, then loads every signed-in account's list again.

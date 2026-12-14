@@ -1,0 +1,402 @@
+import { Effect, Schema } from "effect";
+import { type ChildProcess, spawn, type StdioOptions } from "node:child_process";
+import { buildSanitizedChildEnv } from "./pathResolver.ts";
+
+/**
+ * Supervises detached OS child processes spawned by Studio harness adapters.
+ *
+ * Security & crash-safety invariants:
+ * - Always spawns with `shell: false` and `detached: true` (POSIX) so every
+ *   child is its own process-group leader (`pgid === pid`).
+ * - Strictly refuses `pgid <= 1` and `pgid === process.pid` so `process.kill(-1, ...)`
+ *   can NEVER signal the user's session or the runner's own group.
+ * - Attaches `exit` and persistent `error` listeners immediately upon `spawn()`
+ *   so fast-exiting children never leak PGIDs or crash on unhandled errors.
+ * - Emits `ChildRegistered(pgid)` to Main and awaits `ChildRegisteredAck`
+ *   BEFORE returning the handle (and before submitting any prompt).
+ * - Escalates termination cleanly: native interrupt -> `SIGTERM -pgid` ->
+ *   bounded grace -> `SIGKILL -pgid`.
+ */
+
+export class ProcessSpawnError extends Schema.TaggedError<
+  ProcessSpawnError,
+  { readonly brand: unique symbol }
+>()("ProcessSpawnError", {
+  command: Schema.String,
+  reason: Schema.String,
+}) {}
+
+export interface ChildRegistrationInfo {
+  readonly runId: string;
+  readonly pid: number;
+  readonly pgid: number;
+  readonly binary: string;
+}
+
+export interface ChildExitInfo {
+  readonly runId: string;
+  readonly pid: number;
+  readonly pgid: number;
+  readonly exitCode: number | null;
+  readonly signal: string | null;
+}
+
+export interface SpawnTrackedOptions {
+  readonly runId: string;
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly cwd: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly stdio?: StdioOptions;
+  readonly onExit?: (info: ChildExitInfo) => void;
+}
+
+export interface TrackedChildHandle {
+  readonly child: ChildProcess;
+  readonly pid: number;
+  readonly pgid: number;
+}
+
+export interface ProcessHostCallbacks {
+  readonly registerAndAwaitAck: (info: ChildRegistrationInfo) => Promise<void>;
+  readonly notifyExited: (info: ChildExitInfo) => void;
+}
+
+export interface ProcessHostService {
+  readonly spawnTracked: (
+    options: SpawnTrackedOptions,
+  ) => Effect.Effect<TrackedChildHandle, ProcessSpawnError>;
+  readonly registerNativeInterrupt: (
+    runId: string,
+    interrupt: (reason: string) => Promise<void> | void,
+  ) => void;
+  readonly unregisterNativeInterrupt: (runId: string) => void;
+  readonly terminateRun: (
+    runId: string,
+    graceMillis?: number,
+    reason?: string,
+  ) => Effect.Effect<void>;
+  readonly terminateAll: (graceMillis?: number) => Effect.Effect<void>;
+  readonly hasTrackedChildren: (runId: string) => boolean;
+  readonly hadAbnormalChildExit: (runId: string) => boolean;
+  readonly forgetRun: (runId: string) => void;
+  readonly isRunAlive: (runId: string) => boolean;
+  readonly activePgids: () => ReadonlyArray<number>;
+}
+
+interface TrackedEntry {
+  readonly runId: string;
+  readonly child: ChildProcess;
+  readonly pid: number;
+  readonly pgid: number;
+  exited: boolean;
+}
+
+export const defaultKillGraceMillis = 1_500;
+
+/**
+ * Validates that `pgid` is a safe target (`>= 2` and not our own PID).
+ * Prevents catastrophic `process.kill(-1, ...)` signaling the user's entire session.
+ */
+export const isSafeTargetPgid = (pgid: number): boolean =>
+  Number.isInteger(pgid) && pgid > 1 && pgid !== process.pid;
+
+/** Sends `signal` to a POSIX process group (`-pgid`), falling back to `pid` on Windows. */
+export const killProcessGroup = (pgid: number, signal: NodeJS.Signals): boolean => {
+  if (!isSafeTargetPgid(pgid)) {
+    return false;
+  }
+  try {
+    process.kill(process.platform === "win32" ? pgid : -pgid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const isProcessGroupAlive = (pgid: number): boolean => {
+  if (!isSafeTargetPgid(pgid)) {
+    return false;
+  }
+  try {
+    process.kill(process.platform === "win32" ? pgid : -pgid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means the group exists even if we cannot signal it; ESRCH means gone.
+    return typeof error === "object" && error !== null && "code" in error && error.code === "EPERM";
+  }
+};
+
+const sleepMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export const escalateKillProcessGroup = async (
+  pgid: number,
+  graceMillis = defaultKillGraceMillis,
+): Promise<void> => {
+  if (!isProcessGroupAlive(pgid)) {
+    return;
+  }
+  killProcessGroup(pgid, "SIGTERM");
+  const deadline = Date.now() + Math.max(0, graceMillis);
+  while (Date.now() < deadline) {
+    if (!isProcessGroupAlive(pgid)) {
+      return;
+    }
+    await sleepMs(Math.min(50, Math.max(10, deadline - Date.now())));
+  }
+  if (isProcessGroupAlive(pgid)) {
+    killProcessGroup(pgid, "SIGKILL");
+  }
+};
+
+const sanitizeErrorReason = (error: unknown): string => {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string"
+  ) {
+    return error.code;
+  }
+  if (error instanceof Error && error.message.length > 0 && error.message.length <= 128) {
+    return error.message;
+  }
+  return "spawn_failed";
+};
+
+export const makeProcessHost = (callbacks: ProcessHostCallbacks): ProcessHostService => {
+  const byRun = new Map<string, Set<TrackedEntry>>();
+  const abnormalExitRuns = new Set<string>();
+  const nativeInterrupts = new Map<string, (reason: string) => Promise<void> | void>();
+
+  const trackEntry = (entry: TrackedEntry) => {
+    abnormalExitRuns.delete(entry.runId);
+    let set = byRun.get(entry.runId);
+    if (set === undefined) {
+      set = new Set();
+      byRun.set(entry.runId, set);
+    }
+    set.add(entry);
+  };
+
+  const untrackEntry = (entry: TrackedEntry) => {
+    const set = byRun.get(entry.runId);
+    if (set === undefined) {
+      return;
+    }
+    set.delete(entry);
+    if (set.size === 0) {
+      byRun.delete(entry.runId);
+    }
+  };
+
+  const terminateRunPromise = async (
+    runId: string,
+    graceMillis = defaultKillGraceMillis,
+    reason = "interrupted",
+  ) => {
+    const interrupt = nativeInterrupts.get(runId);
+    if (interrupt !== undefined) {
+      try {
+        await interrupt(reason);
+      } catch {
+        // Proceed to OS process-group escalation if native interrupt fails.
+      }
+    }
+    const entries = byRun.get(runId);
+    if (entries === undefined || entries.size === 0) {
+      return;
+    }
+    const pgids = Array.from(entries, (entry) => entry.pgid);
+    await Promise.all(pgids.map((pgid) => escalateKillProcessGroup(pgid, graceMillis)));
+  };
+
+  return {
+    spawnTracked: (options) =>
+      Effect.tryPromise({
+        try: async () => {
+          const child = spawn(options.command, [...options.args], {
+            cwd: options.cwd,
+            env: buildSanitizedChildEnv(
+              options.env === undefined ? undefined : { extraEnv: options.env },
+            ),
+            detached: process.platform !== "win32",
+            shell: false,
+            stdio: options.stdio ?? ["pipe", "pipe", "pipe"],
+          });
+
+          // Persistent error listener prevents unhandled EventEmitter crashes post-spawn.
+          let spawnError: Error | undefined;
+          let exitState:
+            { readonly exitCode: number | null; readonly signal: string | null } | undefined;
+          let trackedEntry: TrackedEntry | undefined;
+          let registeredWithMain = false;
+          let exitNotified = false;
+
+          const deliverExit = (exitCode: number | null, signal: string | null) => {
+            exitState = { exitCode, signal };
+            if (trackedEntry === undefined) {
+              return;
+            }
+            if (!trackedEntry.exited) {
+              trackedEntry.exited = true;
+              untrackEntry(trackedEntry);
+              if (signal !== null || (exitCode !== null && exitCode !== 0)) {
+                abnormalExitRuns.add(options.runId);
+              }
+            }
+            if (registeredWithMain && !exitNotified) {
+              exitNotified = true;
+              const info: ChildExitInfo = {
+                runId: options.runId,
+                pid: trackedEntry.pid,
+                pgid: trackedEntry.pgid,
+                exitCode,
+                signal,
+              };
+              callbacks.notifyExited(info);
+              options.onExit?.(info);
+            }
+          };
+
+          // Attach `exit` immediately upon `spawn()` so fast-exiting children cannot leak PGIDs.
+          child.once("exit", (code, signal) => {
+            deliverExit(code, signal);
+          });
+          child.on("error", (err) => {
+            spawnError = err;
+          });
+
+          const pid = await new Promise<number>((resolve, reject) => {
+            if (spawnError !== undefined) {
+              reject(spawnError);
+              return;
+            }
+            if (typeof child.pid === "number" && isSafeTargetPgid(child.pid)) {
+              resolve(child.pid);
+              return;
+            }
+            const onSpawn = () => {
+              child.off("error", onFirstError);
+              if (typeof child.pid === "number" && isSafeTargetPgid(child.pid)) {
+                resolve(child.pid);
+              } else {
+                reject(new Error("spawn_invalid_pid"));
+              }
+            };
+            const onFirstError = (err: Error) => {
+              child.off("spawn", onSpawn);
+              reject(err);
+            };
+            child.once("spawn", onSpawn);
+            child.once("error", onFirstError);
+          });
+
+          const pgid = pid;
+          const entry: TrackedEntry = {
+            runId: options.runId,
+            child,
+            pid,
+            pgid,
+            exited: false,
+          };
+          trackedEntry = entry;
+          trackEntry(entry);
+
+          try {
+            // Wait for Main to record the PGID BEFORE releasing the child to the adapter.
+            await callbacks.registerAndAwaitAck({
+              runId: options.runId,
+              pid,
+              pgid,
+              binary: options.command,
+            });
+            registeredWithMain = true;
+          } catch (error) {
+            entry.exited = true;
+            untrackEntry(entry);
+            await escalateKillProcessGroup(pgid, 500);
+            if (!exitNotified) {
+              exitNotified = true;
+              callbacks.notifyExited({
+                runId: options.runId,
+                pid,
+                pgid,
+                exitCode: exitState?.exitCode ?? child.exitCode,
+                signal: exitState?.signal ?? child.signalCode,
+              });
+            }
+            throw error;
+          }
+
+          // Reconcile if the child already exited while awaiting ChildRegisteredAck.
+          if (exitState !== undefined || child.exitCode !== null || child.signalCode !== null) {
+            const finalCode = exitState?.exitCode ?? child.exitCode;
+            const finalSignal = exitState?.signal ?? child.signalCode;
+            deliverExit(finalCode, finalSignal);
+          }
+
+          return { child, pid, pgid };
+        },
+        catch: (error) =>
+          new ProcessSpawnError({
+            command: options.command,
+            reason: sanitizeErrorReason(error),
+          }),
+      }),
+
+    registerNativeInterrupt: (runId, interrupt) => {
+      nativeInterrupts.set(runId, interrupt);
+    },
+
+    unregisterNativeInterrupt: (runId) => {
+      nativeInterrupts.delete(runId);
+    },
+
+    terminateRun: (runId, graceMillis, reason) =>
+      Effect.promise(() => terminateRunPromise(runId, graceMillis, reason)),
+
+    terminateAll: (graceMillis = defaultKillGraceMillis) =>
+      Effect.promise(async () => {
+        const runIds = Array.from(new Set([...byRun.keys(), ...nativeInterrupts.keys()]));
+        await Promise.all(runIds.map((runId) => terminateRunPromise(runId, graceMillis)));
+      }),
+
+    hasTrackedChildren: (runId) => {
+      const entries = byRun.get(runId);
+      return entries !== undefined && entries.size > 0;
+    },
+
+    hadAbnormalChildExit: (runId) => abnormalExitRuns.has(runId),
+
+    forgetRun: (runId) => {
+      abnormalExitRuns.delete(runId);
+      nativeInterrupts.delete(runId);
+    },
+
+    isRunAlive: (runId) => {
+      const entries = byRun.get(runId);
+      if (entries === undefined || entries.size === 0) {
+        return false;
+      }
+      for (const entry of entries) {
+        if (!entry.exited && isProcessGroupAlive(entry.pgid)) {
+          return true;
+        }
+      }
+      return false;
+    },
+
+    activePgids: () => {
+      const pgids: Array<number> = [];
+      for (const set of byRun.values()) {
+        for (const entry of set) {
+          if (!entry.exited) {
+            pgids.push(entry.pgid);
+          }
+        }
+      }
+      return pgids;
+    },
+  };
+};

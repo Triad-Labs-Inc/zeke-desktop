@@ -32,6 +32,8 @@ import {
 export const studioRunnerProtocolVersion = 1 as const;
 
 const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+/** Safe POSIX process-group target (`>= 2` so `-1` can never signal the user session). */
+const SafePgid = Schema.Int.check(Schema.isGreaterThanOrEqualTo(2));
 
 export const RunnerLimits = Schema.Struct({
   maxInFlightBytesPerRun: PositiveInt,
@@ -66,7 +68,7 @@ export const AckCommand = Schema.TaggedStruct("Ack", {
 
 export const ChildRegisteredAckCommand = Schema.TaggedStruct("ChildRegisteredAck", {
   runId: StudioRunId,
-  pgid: PositiveInt,
+  pgid: SafePgid,
 });
 
 export const StartRunCommand = Schema.TaggedStruct("StartRun", {
@@ -147,15 +149,15 @@ export const ReadyEvent = Schema.TaggedStruct("Ready", {});
 
 export const ChildRegisteredEvent = Schema.TaggedStruct("ChildRegistered", {
   runId: StudioRunId,
-  pid: PositiveInt,
-  pgid: PositiveInt,
+  pid: SafePgid,
+  pgid: SafePgid,
   binary: Schema.String.check(Schema.isMinLength(1)),
 });
 
 export const ChildExitedEvent = Schema.TaggedStruct("ChildExited", {
   runId: StudioRunId,
-  pid: PositiveInt,
-  pgid: PositiveInt,
+  pid: SafePgid,
+  pgid: SafePgid,
   exitCode: Schema.NullOr(Schema.Int),
   signal: Schema.NullOr(Schema.String),
 });

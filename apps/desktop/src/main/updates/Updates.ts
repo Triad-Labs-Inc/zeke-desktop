@@ -321,12 +321,26 @@ interface Start {
   readonly flow: Effect.Effect<unknown> | undefined;
 }
 
-const makeUpdates = (build: ThisBuild) =>
+export interface UpdatesOptions {
+  /**
+   * Optional pre-install confirmation and shutdown barrier (e.g. Studio active-run
+   * confirmation + DocSync save + Runner shutdown + Studio WAL flush).
+   * Returning `"cancelled"` keeps the downloaded update `ready` without discarding it.
+   */
+  readonly beforeInstall?: Effect.Effect<"proceed" | "cancelled">;
+  /** Called if `updater.install` fails and the app stays open so shutdown state resets cleanly. */
+  readonly onInstallFailed?: Effect.Effect<void>;
+}
+
+const makeUpdates = (build: ThisBuild, updatesOptions?: UpdatesOptions) =>
   Effect.gen(function* () {
     const updater = yield* Updater;
     const listener = yield* UpdatesListener;
     const settings = yield* UpdatesSettings;
     const scope = yield* Effect.scope;
+    const beforeInstall =
+      updatesOptions?.beforeInstall ?? Effect.succeed<"proceed" | "cancelled">("proceed");
+    const onInstallFailed = updatesOptions?.onInstallFailed ?? Effect.void;
 
     const state = yield* Ref.make<UpdatesState>({
       progress: { status: "idle" },
@@ -656,8 +670,15 @@ const makeUpdates = (build: ThisBuild) =>
         const found = yield* reconfirm(inHand);
         switch (found.kind) {
           case "confirmed": {
+            const decision = yield* beforeInstall.pipe(
+              Effect.catchDefect(() => Effect.succeed("cancelled" as const)),
+            );
+            if (decision === "cancelled") {
+              return yield* setProgress({ status: "ready", ...inHand });
+            }
             // A failure, however late, returns here (see the top of this file).
             yield* Effect.exit(updater.install);
+            yield* onInstallFailed.pipe(Effect.catchDefect(() => Effect.void));
             yield* Effect.logWarning("Installing an update failed.");
             yield* updater.discard(inHand.file);
             return yield* setProgress({ status: "stopped" }, notices.installFailed);
@@ -865,7 +886,8 @@ export class Updates extends Context.Service<
     setAutomaticDownloads(on: boolean): Effect.Effect<void>;
   }
 >()("@zeke/desktop/Updates") {
-  static readonly layer = (build: ThisBuild) => Layer.effect(Updates, makeUpdates(build));
+  static readonly layer = (build: ThisBuild, options?: UpdatesOptions) =>
+    Layer.effect(Updates, makeUpdates(build, options));
 
   /** For a run that never updates itself: it checks nothing and says so. */
   static readonly inert = (runningVersion: string, build: ThisBuild) =>

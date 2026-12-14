@@ -543,3 +543,41 @@ export const selectedWorkspace = (
   const first = activeList.workspaces[0];
   return first === undefined ? null : { accountId: activeId, workspaceId: first.id };
 };
+
+/**
+ * Main-process membership status for a specific `(accountId, workspaceId)` pair,
+ * independent of which account is currently selected in the window.
+ *
+ * - `"confirmed"`: the account is signed in (or cached) and the workspace is listed.
+ * - `"revoked"`: the account signed out/was removed, OR a server load completed
+ *   this run without the workspace.
+ * - `"unknown"`: the account's workspace list has not yet finished a server load
+ *   (e.g., offline, checking, or still loading) so membership cannot be ruled out.
+ */
+export type WorkspaceMembershipStatus = "confirmed" | "unknown" | "revoked";
+
+export const membershipStatusOf = (
+  lists: WorkspaceLists,
+  accountId: string,
+  workspaceId: string,
+): WorkspaceMembershipStatus => {
+  const entry = lists.byAccount.get(accountId);
+  if (entry === undefined) {
+    return "revoked";
+  }
+  // A 401-refused token cannot authorize a workspace until re-verified.
+  if (
+    entry.refusedToken !== undefined &&
+    (entry.session === undefined || entry.refusedToken === entry.session)
+  ) {
+    return "unknown";
+  }
+  if (entry.workspaces.some((workspace) => workspace.id === workspaceId)) {
+    return "confirmed";
+  }
+  // Once a server load succeeded this run, absent workspaces stay revoked even across network blips.
+  if (entry.everLoaded) {
+    return "revoked";
+  }
+  return "unknown";
+};
