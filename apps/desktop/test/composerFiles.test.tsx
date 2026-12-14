@@ -929,7 +929,7 @@ describe("Sending with files", () => {
     });
     const box = await textBox();
     const send = screen.getByRole("button", { name: "Send" });
-    expect(send.hasAttribute("data-disabled")).toBe(false);
+    await waitFor(() => expect(send.hasAttribute("data-disabled")).toBe(false));
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(callsOf(zeke, "sendWithAttachments")).toHaveLength(1));
     expect(callsOf(zeke, "sendWithAttachments")[0]).toEqual({

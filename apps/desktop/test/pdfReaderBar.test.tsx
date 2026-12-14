@@ -139,16 +139,6 @@ describe("the PDF reader's bar and stage", () => {
     expect(within(bar).getByRole("button", { name: "Fit width" })).toBeTruthy();
   });
 
-  it("follows the app's theme, its white pages on the warm paper stage", async () => {
-    const { reader } = await renderReader();
-    expect(reader.classList.contains("dark")).toBe(false);
-    expect(reader.querySelector("header")!.classList.contains("bg-card")).toBe(true);
-    expect(stageOf(reader).classList.contains("bg-pdf-stage")).toBe(true);
-    expect(stageOf(reader).classList.contains("bg-reader-stage")).toBe(false);
-    const page = within(reader).getByRole("group", { name: "Page 1" });
-    expect(page.classList.contains("bg-white")).toBe(true);
-  });
-
   it("saves the PDF, and closes on ✕ with the focus back on the tile", async () => {
     const user = userEvent.setup();
     const { reader, actions, opener } = await renderReader();

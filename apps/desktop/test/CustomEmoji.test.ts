@@ -389,6 +389,7 @@ describe("Serving many images at once", () => {
       // Image answers wait until let go, counting how many are out at once.
       let out = 0;
       let mostOut = 0;
+      const allIn = Promise.withResolvers<void>();
       const gate = Promise.withResolvers<void>();
       const answering = world.server.answer;
       world.server.answer = async (input, init) => {
@@ -397,6 +398,9 @@ describe("Serving many images at once", () => {
         }
         out += 1;
         mostOut = Math.max(mostOut, out);
+        if (out === 6) {
+          allIn.resolve();
+        }
         await gate.promise;
         out -= 1;
         return answering(input, init);
@@ -407,7 +411,7 @@ describe("Serving many images at once", () => {
             customEmoji.serve({ accountId: ada.id, workspaceId: engine, emojiId }),
           );
           const fiber = yield* Effect.forkChild(Effect.all(asks, { concurrency: "unbounded" }));
-          yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)));
+          yield* Effect.promise(() => allIn.promise);
           gate.resolve();
           return yield* Fiber.join(fiber);
         }),
@@ -437,6 +441,8 @@ describe("A read that stalls", () => {
         );
         // The first six answer their headers, then send a few bytes and stall.
         const stalled = new Set(ids.slice(0, 6));
+        const allStalled = Promise.withResolvers<void>();
+        let stalledStarted = 0;
         let cancelled = 0;
         const answering = world.server.answer;
         world.server.answer = async (input, init) => {
@@ -446,6 +452,10 @@ describe("A read that stalls", () => {
             return answering(input, init);
           }
           routes.imageReads.push(id);
+          stalledStarted += 1;
+          if (stalledStarted === 6) {
+            allStalled.resolve();
+          }
           return new Response(
             new ReadableStream<Uint8Array>({
               start: (controller) => controller.enqueue(new Uint8Array([0x89, 0x50])),
@@ -464,7 +474,8 @@ describe("A read that stalls", () => {
               Effect.all(ids.slice(0, 6).map(ask), { concurrency: "unbounded" }),
             );
             const seventh = yield* Effect.forkChild(ask(ids[6] ?? ""));
-            yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)));
+            yield* Effect.promise(() => allStalled.promise);
+            yield* Effect.yieldNow;
             // Every slot is held: the seventh has not been read yet.
             const readBefore = routes.imageReads.includes(ids[6] ?? "");
             yield* TestClock.adjust(defaultReadTimeoutMillis + 1);

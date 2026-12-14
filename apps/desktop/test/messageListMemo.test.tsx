@@ -570,8 +570,10 @@ describe("Adding a message to the list", () => {
   it("renders no row when an upload in the message box moves on", async () => {
     const zeke = renderList(manyMessages(loaded));
     await screen.findByRole("region", { name: "Messages in #general" });
-    act(() => zeke.pushAttachments(progress(100)));
-    expect(screen.getByRole("progressbar", { name: "Uploading report.pdf" })).toBeTruthy();
+    await vi.waitFor(() => {
+      act(() => zeke.pushAttachments(progress(100)));
+      expect(screen.getByRole("progressbar", { name: "Uploading report.pdf" })).toBeTruthy();
+    });
     const renders = vi.mocked(formatTime);
     renders.mockClear();
     act(() => zeke.pushAttachments(progress(400)));
@@ -588,7 +590,10 @@ describe("Adding a message to the list", () => {
   it("renders no open edit box when an upload in the message box moves on", async () => {
     const zeke = renderList(manyMessages(loaded));
     await screen.findByRole("region", { name: "Messages in #general" });
-    act(() => zeke.pushAttachments(progress(100)));
+    await vi.waitFor(() => {
+      act(() => zeke.pushAttachments(progress(100)));
+      expect(screen.getByRole("progressbar", { name: "Uploading report.pdf" })).toBeTruthy();
+    });
     const box = screen.getByRole("textbox", { name: "Message #general" });
     act(() => {
       fireEvent.keyDown(box, { key: "ArrowUp" });

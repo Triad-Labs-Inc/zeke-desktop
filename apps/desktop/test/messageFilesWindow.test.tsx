@@ -8,7 +8,12 @@ import { App } from "../src/renderer/App.tsx";
 import { pdfTileHeight } from "../src/renderer/lib/messageFileLayout.ts";
 import { maxColumnHeight } from "../src/renderer/lib/pdfReader.ts";
 import { formatTime } from "../src/renderer/lib/messageGroups.ts";
-import { forgetPlaybackForTests } from "../src/renderer/lib/mediaPlayback.ts";
+import {
+  forgetPlaybackForTests,
+  nextPlaybackSpeed,
+  playbackSpeeds,
+  playbackSpeedWord,
+} from "../src/renderer/lib/mediaPlayback.ts";
 import {
   type PdfDocument,
   PdfNotOpened,
@@ -2168,5 +2173,93 @@ describe("PDFs in a saved message", () => {
     // A border-box of 1 above and 1 below, filled by its top and its footer.
     expect(Number.parseFloat(tile.style.height)).toBe(2 + top! + footer!);
     expect(Number.parseFloat(tile.style.height)).toBe(pdfTileHeight);
+  });
+});
+
+describe("a sound's speed", () => {
+  it("steps 1×, 1.5×, 2×, then 1× again", () => {
+    expect(playbackSpeeds).toEqual([1, 1.5, 2]);
+    expect(nextPlaybackSpeed(1)).toBe(1.5);
+    expect(nextPlaybackSpeed(1.5)).toBe(2);
+    expect(nextPlaybackSpeed(2)).toBe(1);
+    expect(playbackSpeeds.map(playbackSpeedWord)).toEqual(["1×", "1.5×", "2×"]);
+  });
+
+  it("starts at a speed chosen before play, changes a playing sound at once, and keeps it across pause", async () => {
+    forgetPlaybackForTests();
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "", { files: [sound("f-1", "memo.mp3")] })]);
+    const list = await mainList();
+    const row = within(list).getByRole("group", { name: "memo.mp3" });
+    const speed = within(row).getByRole("button", { name: "Playback speed 1×" });
+    expect(speed.getAttribute("title")).toBe("Change playback speed");
+    expect(speed.textContent).toBe("1×");
+    await user.click(speed);
+    expect(speed.getAttribute("aria-label")).toBe("Playback speed 1.5×");
+    expect(row.querySelector("audio")).toBeNull();
+
+    await user.click(within(row).getByRole("button", { name: "Play memo.mp3" }));
+    const audio = row.querySelector("audio")!;
+    expect(audio.getAttribute("src")).toBe(messageMediaUrl(placeOf("m-1", "f-1")));
+    expect(audio.playbackRate).toBe(1.5);
+    expect(audio.defaultPlaybackRate).toBe(1.5);
+    act(() => {
+      fireEvent.play(audio);
+    });
+
+    await user.click(speed);
+    expect(speed.textContent).toBe("2×");
+    expect(audio.playbackRate).toBe(2);
+
+    act(() => {
+      fireEvent.pause(audio);
+      fireEvent.play(audio);
+    });
+    expect(audio.playbackRate).toBe(2);
+    expect(audio.defaultPlaybackRate).toBe(2);
+
+    await user.click(speed);
+    expect(speed.textContent).toBe("1×");
+    expect(audio.playbackRate).toBe(1);
+  });
+
+  it("still skips five seconds on the arrow keys while the speed button has the focus", async () => {
+    forgetPlaybackForTests();
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const user = userEvent.setup();
+    renderFiles([message("m-1", "", { files: [sound("f-1", "memo.mp3")] })]);
+    const list = await mainList();
+    const row = within(list).getByRole("group", { name: "memo.mp3" });
+    await user.click(within(row).getByRole("button", { name: "Play memo.mp3" }));
+    const speed = within(row).getByRole("button", { name: "Playback speed 1×" });
+    fireEvent.keyDown(speed, { key: "ArrowRight" });
+    fireEvent.keyDown(speed, { key: "ArrowRight" });
+    expect(row.querySelector("audio")!.currentTime).toBe(10);
+    fireEvent.keyDown(speed, { key: "ArrowLeft" });
+    expect(row.querySelector("audio")!.currentTime).toBe(5);
+  });
+
+  it("plays one sound at a time across rows, each at its own speed", async () => {
+    forgetPlaybackForTests();
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    const paused = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "paused", "get").mockReturnValue(false);
+    const user = userEvent.setup();
+    renderFiles([
+      message("m-1", "", { files: [sound("f-1", "one.mp3")] }),
+      message("m-2", "", { files: [sound("f-2", "two.mp3")] }),
+    ]);
+    const list = await mainList();
+    const one = within(list).getByRole("group", { name: "one.mp3" });
+    const two = within(list).getByRole("group", { name: "two.mp3" });
+    await user.click(within(two).getByRole("button", { name: "Playback speed 1×" }));
+    await user.click(within(one).getByRole("button", { name: "Play one.mp3" }));
+    expect(paused).not.toHaveBeenCalled();
+    await user.click(within(two).getByRole("button", { name: "Play two.mp3" }));
+    expect(paused).toHaveBeenCalledTimes(1);
+    expect(paused.mock.contexts[0]).toBe(one.querySelector("audio"));
+    expect(one.querySelector("audio")!.playbackRate).toBe(1);
+    expect(two.querySelector("audio")!.playbackRate).toBe(1.5);
   });
 });

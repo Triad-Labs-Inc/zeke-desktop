@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type {
   MembersViewEncoded,
@@ -897,9 +897,10 @@ describe("Settings › Slack › Members invites", () => {
 
     const checkboxes = await screen.findAllByRole("checkbox");
     expect(checkboxes).toHaveLength(51);
-    for (let index = 0; index < 50; index += 1) {
-      await user.click(checkboxes[index]!);
+    for (let index = 0; index < 49; index += 1) {
+      fireEvent.click(checkboxes[index]!);
     }
+    await user.click(checkboxes[49]!);
     expect(screen.getByText("50 Slack members selected (max 50)")).toBeTruthy();
     expect(checkboxes[50]!.getAttribute("aria-disabled")).toBe("true");
   });
