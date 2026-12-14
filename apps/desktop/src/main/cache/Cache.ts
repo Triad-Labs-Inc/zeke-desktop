@@ -287,6 +287,8 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
     });
     /** The accounts whose previews folder was swept of runs no channel names, this run. */
     const previewsSwept = new Set<string>();
+    /** The accounts whose background previews walk + sweep has been started this run. */
+    const previewsStarted = new Set<string>();
     /**
      * The messages read deleted this run, per account: `savePreview` keeps
      * none of their previews, even when the write of the delete was
@@ -730,6 +732,19 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         if (!previewsSwept.has(accountId)) {
           yield* sweepPreviews(accountId);
         }
+      });
+
+    /**
+     * Kicks off the background preview folder walk + initial sweep once per
+     * account without blocking image reads or writes on cold start.
+     */
+    const startPreviewsInBackground = (accountId: string) =>
+      Effect.gen(function* () {
+        if (previewsStarted.has(accountId)) {
+          return;
+        }
+        previewsStarted.add(accountId);
+        yield* Effect.forkIn(previewsReady(accountId).pipe(Effect.ignoreCause), scope);
       });
 
     /**
@@ -1223,11 +1238,18 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         });
       });
 
+    /** Marks the WAL checkpoint due and schedules a debounced truncation (flushed at quit). */
+    const scheduleCheckpoint = (accountId: string) =>
+      Effect.sync(() => {
+        pending.markCheckpointDue(accountId);
+      }).pipe(Effect.andThen(truncateSoon(accountId)));
+
     return Cache.of({
       // The doc list, snapshots and unsent doc edits (`docCache.ts`).
       ...makeDocCache({
         withFile,
         write,
+        scheduleCheckpoint,
         isHidden: (accountId, workspaceId) => pending.isHidden(accountId, workspaceId),
       }),
       workspaces: (accountId) =>
@@ -1389,15 +1411,18 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
             key.accountId,
             { ...read, fallback: undefined },
             (database) =>
-              pending.isHidden(key.accountId, key.workspaceId, key.channelId)
+              pending.isHidden(key.accountId, key.workspaceId, key.channelId) ||
+              deletedMessages.get(key.accountId)?.has(message.id) === true
                 ? undefined
                 : database.previewRunOf(key.workspaceId, key.channelId, message, fileId),
           );
           if (runId === undefined) {
             return undefined;
           }
-          yield* previewsReady(key.accountId);
-          const found = previews.lookup(key.accountId, runId, message.id, fileId);
+          yield* startPreviewsInBackground(key.accountId);
+          const found = yield* Effect.promise(() =>
+            previews.lookupDirect(key.accountId, runId, message.id, fileId),
+          );
           if (found === undefined) {
             return undefined;
           }
@@ -1407,7 +1432,12 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
               () => undefined,
             ),
           );
-          if (bytes === undefined || bytes.length === 0 || bytes.length > filePreviewMaxSize) {
+          if (
+            bytes === undefined ||
+            bytes.length === 0 ||
+            bytes.length > filePreviewMaxSize ||
+            deletedMessages.get(key.accountId)?.has(message.id) === true
+          ) {
             previews.forgetMissing(key.accountId, runId, message.id, fileId);
             return undefined;
           }
@@ -1436,7 +1466,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           if (temporary === undefined) {
             return;
           }
-          yield* previewsReady(key.accountId);
+          yield* startPreviewsInBackground(key.accountId);
           const written = yield* Effect.promise(() => previews.writeTemporary(temporary, bytes));
           // Renamed into place in one synchronous step with the check, so
           // nothing (a sign-out, a dropped run, the delete of the message)
@@ -1680,6 +1710,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           pending.delete(accountId);
           previews.forget(accountId);
           previewsSwept.delete(accountId);
+          previewsStarted.delete(accountId);
           deletedMessages.delete(accountId);
           const before = forgotten.get(accountId);
           if (keepUnsent && before !== undefined && !before.cleared && before.clear === "delete") {

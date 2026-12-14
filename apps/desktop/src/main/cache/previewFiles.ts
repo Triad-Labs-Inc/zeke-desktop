@@ -57,6 +57,9 @@ const idPattern = /^[0-9A-Fa-f-]{1,64}$/;
 /** A preview's file name: its file's id and its kind. */
 const previewNamePattern = /^([0-9A-Fa-f-]{1,64})\.(png|jpeg|webp)$/;
 
+/** Max concurrent directory/stat operations during the background preview folder walk. */
+const walkConcurrency = 16;
+
 interface Entry {
   readonly kind: PreviewKind;
   readonly size: number;
@@ -69,6 +72,8 @@ interface Entry {
 interface AccountPreviews {
   /** Settles once the folder has been walked; never rejects. */
   readonly ready: Promise<void>;
+  /** Whether the initial folder walk has finished. */
+  walked: boolean;
   /** By `runId/messageId/fileId`. */
   readonly entries: Map<string, Entry>;
   total: number;
@@ -96,6 +101,25 @@ const fileOf = (root: string, key: string, kind: PreviewKind) => {
   return path.join(root, runId, messageId, `${fileId}.${kind}`);
 };
 
+/** Runs `work` over `items` with at most `walkConcurrency` in flight at once. */
+const runConcurrent = async <T>(
+  items: ReadonlyArray<T>,
+  work: (item: T) => Promise<void>,
+): Promise<void> => {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const current = items[next];
+      next += 1;
+      if (current !== undefined) {
+        await work(current);
+      }
+    }
+  };
+  const count = Math.min(walkConcurrency, items.length);
+  await Promise.all(Array.from({ length: count }, worker));
+};
+
 export const makePreviewStore = (options: {
   /** The cache folder. */
   readonly folder: string;
@@ -115,28 +139,40 @@ export const makePreviewStore = (options: {
   const rootOf = (accountId: string) =>
     path.join(options.folder, previewsFolderName(cacheFileName(accountId)));
 
-  /** Walks the account's folder into a new index; anything it cannot read is left out. */
-  const walk = async (root: string, previews: AccountPreviews) => {
-    for (const runId of await namesIn(root)) {
-      if (runId.startsWith(writingPrefix)) {
-        // A write a run that stopped left halfway.
-        await rm(path.join(root, runId), { force: true }).catch(ignore);
-        continue;
-      }
-      if (!idPattern.test(runId)) {
-        continue;
-      }
-      for (const messageId of await namesIn(path.join(root, runId))) {
-        if (!idPattern.test(messageId)) {
+  /** Walks the account's folder into its index; anything it cannot read is left out. */
+  const walk = async (accountId: string, root: string, previews: AccountPreviews) => {
+    try {
+      const messageFolders: Array<{ readonly runId: string; readonly messageId: string }> = [];
+      for (const runId of await namesIn(root)) {
+        if (runId.startsWith(writingPrefix)) {
+          // A write a run that stopped left halfway; skip ones active in this run.
+          const full = path.join(root, runId);
+          if (!previews.writing.has(full)) {
+            await rm(full, { force: true }).catch(ignore);
+          }
           continue;
         }
-        for (const name of await namesIn(path.join(root, runId, messageId))) {
+        if (!idPattern.test(runId)) {
+          continue;
+        }
+        for (const messageId of await namesIn(path.join(root, runId))) {
+          if (idPattern.test(messageId)) {
+            messageFolders.push({ runId, messageId });
+          }
+        }
+      }
+      await runConcurrent(messageFolders, async ({ runId, messageId }) => {
+        if (accounts.get(accountId) !== previews) {
+          return;
+        }
+        const folder = path.join(root, runId, messageId);
+        for (const name of await namesIn(folder)) {
           const match = previewNamePattern.exec(name);
           const kind = previewKinds.find((candidate) => candidate === match?.[2]);
           if (match === null || kind === undefined) {
             continue;
           }
-          const found = await stat(path.join(root, runId, messageId, name)).catch(() => undefined);
+          const found = await stat(path.join(folder, name)).catch(() => undefined);
           if (found === undefined || !found.isFile()) {
             continue;
           }
@@ -152,6 +188,11 @@ export const makePreviewStore = (options: {
           });
           previews.total += found.size;
         }
+      });
+    } finally {
+      previews.walked = true;
+      if (accounts.get(accountId) === previews) {
+        evict(accountId, previews);
       }
     }
   };
@@ -163,10 +204,13 @@ export const makePreviewStore = (options: {
     }
     const entries = new Map<string, Entry>();
     const previews: AccountPreviews = {
+      walked: false,
       entries,
       total: 0,
       writing: new Set(),
-      ready: Promise.resolve().then(() => walk(rootOf(accountId), previews).catch(ignore)),
+      ready: Promise.resolve().then(() =>
+        walk(accountId, rootOf(accountId), previews).catch(ignore),
+      ),
     };
     accounts.set(accountId, previews);
     return previews;
@@ -205,6 +249,19 @@ export const makePreviewStore = (options: {
     }
   };
 
+  /** Marks `entry` used now and lazily refreshes its file mtime. */
+  const touchEntry = (accountId: string, key: string, entry: Entry): StoredPreview => {
+    const usedAt = now();
+    entry.usedAt = usedAt;
+    const filePath = fileOf(rootOf(accountId), key, entry.kind);
+    if (usedAt - entry.touchedAt >= touchInterval) {
+      entry.touchedAt = usedAt;
+      const time = new Date(usedAt);
+      void utimes(filePath, time, time).catch(ignore);
+    }
+    return { path: filePath, kind: entry.kind };
+  };
+
   return {
     /** Settles once the account's folder has been read (at its first use this run). */
     ready: (accountId: string) => previewsOf(accountId).ready,
@@ -222,18 +279,68 @@ export const makePreviewStore = (options: {
       const previews = previewsOf(accountId);
       const key = keyOf(runId, messageId, fileId);
       const entry = previews.entries.get(key);
-      if (entry === undefined) {
+      return entry === undefined ? undefined : touchEntry(accountId, key, entry);
+    },
+
+    /**
+     * Looks up a preview without waiting for the cold-start folder walk:
+     * returns immediately from the in-memory index once walked (or if already
+     * indexed), and before the walk finishes probes just this message's folder
+     * directly on disk.
+     */
+    lookupDirect: async (
+      accountId: string,
+      runId: string,
+      messageId: string,
+      fileId: string,
+    ): Promise<StoredPreview | undefined> => {
+      const previews = previewsOf(accountId);
+      const key = keyOf(runId, messageId, fileId);
+      const indexed = previews.entries.get(key);
+      if (indexed !== undefined) {
+        return touchEntry(accountId, key, indexed);
+      }
+      if (previews.walked || ![runId, messageId, fileId].every((id) => idPattern.test(id))) {
         return undefined;
       }
-      const usedAt = now();
-      entry.usedAt = usedAt;
-      const filePath = fileOf(rootOf(accountId), key, entry.kind);
-      if (usedAt - entry.touchedAt >= touchInterval) {
-        entry.touchedAt = usedAt;
-        const time = new Date(usedAt);
-        void utimes(filePath, time, time).catch(ignore);
+      const root = rootOf(accountId);
+      const folder = path.join(root, runId, messageId);
+      for (const name of await namesIn(folder)) {
+        const match = previewNamePattern.exec(name);
+        if (match === null || match[1] !== fileId) {
+          continue;
+        }
+        const kind = previewKinds.find((candidate) => candidate === match[2]);
+        if (kind === undefined) {
+          continue;
+        }
+        const found = await stat(path.join(folder, name)).catch(() => undefined);
+        if (found === undefined || !found.isFile()) {
+          return undefined;
+        }
+        if (accounts.get(accountId) !== previews) {
+          return undefined;
+        }
+        const held = previews.entries.get(key);
+        if (held !== undefined) {
+          return touchEntry(accountId, key, held);
+        }
+        // If `walk()` finished while `stat` was in flight, the in-memory map is
+        // now authoritative (a concurrent removal/sweep may have dropped this key).
+        if (previews.walked) {
+          return undefined;
+        }
+        const entry: Entry = {
+          kind,
+          size: found.size,
+          usedAt: found.mtimeMs,
+          touchedAt: found.mtimeMs,
+        };
+        previews.entries.set(key, entry);
+        previews.total += found.size;
+        return touchEntry(accountId, key, entry);
       }
-      return { path: filePath, kind: entry.kind };
+      return undefined;
     },
 
     /** Forgets a preview whose file could not be read: it is asked of the server again. */

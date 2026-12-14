@@ -98,10 +98,45 @@ const firstVisibleAnchor = (
       };
 };
 
+/** Cached `[data-message-id]` nodes inside `content` so `onScroll` avoids full-DOM scans. */
+interface CachedRows {
+  readonly content: HTMLElement | null;
+  readonly all: ReadonlyArray<HTMLElement>;
+  readonly allowed: ReadonlyArray<HTMLElement> | null;
+}
+
+const emptyCachedRows: CachedRows = { content: null, all: [], allowed: null };
+
+const liveRowsOf = (
+  content: HTMLElement,
+  cache: { current: CachedRows },
+  allowedIds: ReadonlySet<string>,
+): { readonly all: ReadonlyArray<HTMLElement>; readonly allowed: ReadonlyArray<HTMLElement> } => {
+  const held = cache.current;
+  const valid =
+    held.content === content &&
+    held.all.length > 0 &&
+    held.all[0]?.isConnected === true &&
+    held.all.at(-1)?.isConnected === true;
+  if (valid) {
+    return {
+      all: held.all,
+      allowed:
+        held.allowed ?? held.all.filter((row) => allowedIds.has(row.dataset["messageId"] ?? "")),
+    };
+  }
+  const all = [...content.querySelectorAll<HTMLElement>("[data-message-id]")];
+  const allowed =
+    allowedIds.size > 0 ? all.filter((row) => allowedIds.has(row.dataset["messageId"] ?? "")) : all;
+  cache.current = { content, all, allowed };
+  return { all, allowed };
+};
+
 const measure = (
   scroller: HTMLElement,
   content: HTMLElement | null,
   allowedIds: ReadonlySet<string>,
+  rowCache?: { current: CachedRows },
 ): ScrollSnapshot => {
   const atBottom =
     scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= nearBottomPx;
@@ -113,13 +148,19 @@ const measure = (
       anchor: undefined,
     };
   }
-  const allRows = content.querySelectorAll<HTMLElement>("[data-message-id]");
-  const anchor = firstVisibleAnchor(scroller, allRows);
+  const rows =
+    rowCache === undefined
+      ? {
+          all: [...content.querySelectorAll<HTMLElement>("[data-message-id]")],
+          allowed: null as ReadonlyArray<HTMLElement> | null,
+        }
+      : liveRowsOf(content, rowCache, allowedIds);
+  const anchor = firstVisibleAnchor(scroller, rows.all);
   const prependAnchor =
     anchor !== undefined && allowedIds.size > 0 && !allowedIds.has(anchor.id)
       ? firstVisibleAnchor(
           scroller,
-          [...allRows].filter((row) => allowedIds.has(row.dataset["messageId"] ?? "")),
+          rows.allowed ?? rows.all.filter((row) => allowedIds.has(row.dataset["messageId"] ?? "")),
         )
       : undefined;
   return {
@@ -338,10 +379,16 @@ export const scrollAfterRemoval = (removal: {
 const topInContent = (scroller: HTMLElement, row: HTMLElement) =>
   row.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
 
+/** Safe CSS attribute value characters (UUIDs and test IDs) for fast direct selector lookup. */
+const safeAttrId = /^[A-Za-z0-9_:-]+$/;
+
 /** The row of message `messageId` inside `content`, if it is drawn. */
 const rowOf = (content: HTMLElement | null, messageId: string) => {
   if (content === null) {
     return undefined;
+  }
+  if (safeAttrId.test(messageId)) {
+    return content.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`) ?? undefined;
   }
   for (const row of content.querySelectorAll<HTMLElement>("[data-message-id]")) {
     if (row.dataset["messageId"] === messageId) {
@@ -460,6 +507,7 @@ export function useListScroll({
 }) {
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const rowCache = useRef<CachedRows>(emptyCachedRows);
   const snapshot = useRef<ScrollSnapshot>({ scrollTop: 0, scrollHeight: 0, atBottom: true });
   // The messages, and the first and last message ids, the scroll
   // position was last set for.
@@ -512,6 +560,8 @@ export function useListScroll({
     toReveal.current = { reveal, onRevealed };
     const afterIdSet = new Set(afterIds);
     shown.current = { messages, ids: afterIdSet, firstId, lastId };
+    // Invalidate the cached `[data-message-id]` list whenever the rendered message set changes.
+    rowCache.current = emptyCachedRows;
     // With a move still owed from while the list was hidden, both count
     // (the snapshot is still from before it was hidden).
     const due = owed.current === "bottom" || move === "bottom" ? "bottom" : (move ?? owed.current);
@@ -557,11 +607,13 @@ export function useListScroll({
     }
     // Rows that grew in this render (a thread's line appeared) moved the
     // end down: someone at the bottom stays there.
-    const now = measure(element, content.current, afterIdSet);
+    const now = measure(element, content.current, afterIdSet, rowCache);
     if (!revealedNow && !now.atBottom && followsBottom(was, now)) {
       scrollToBottom(element);
+      snapshot.current = measure(element, content.current, afterIdSet, rowCache);
+    } else {
+      snapshot.current = now;
     }
-    snapshot.current = measure(element, content.current, afterIdSet);
   }, [messages, firstId, lastId, lastIsOwn, reveal, onRevealed]);
 
   useEffect(() => {
@@ -589,7 +641,8 @@ export function useListScroll({
         );
       }
       revealIfDue(content.current, toReveal.current, revealed);
-      snapshot.current = measure(element, content.current, shown.current.ids);
+      rowCache.current = emptyCachedRows;
+      snapshot.current = measure(element, content.current, shown.current.ids, rowCache);
     });
     observer.observe(inner);
     observer.observe(element);
@@ -603,7 +656,7 @@ export function useListScroll({
     if (element === null || owed.current !== undefined) {
       return;
     }
-    const now = measure(element, content.current, shown.current.ids);
+    const now = measure(element, content.current, shown.current.ids, rowCache);
     // A scroll event can come after the content grew below (late image,
     // link preview, or thread line). Read as "not at the bottom", the resize
     // that follows would leave the newest row clipped (`followsBottom`).

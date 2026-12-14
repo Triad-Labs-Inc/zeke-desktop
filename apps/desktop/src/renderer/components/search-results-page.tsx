@@ -13,7 +13,16 @@ import {
   searchTextParts,
 } from "@zeke/shared/searchQuery";
 import { PlusIcon, SearchIcon, XIcon } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { canSearchWorkspace, rowNameOf } from "../lib/quickSwitcher.ts";
 import { recordRecentSearch } from "../lib/quickSwitcherRecents.ts";
 import {
@@ -110,14 +119,13 @@ export function SearchResultsPage({
   const { accountId } = entry;
   const workspaceId = entry.workspace.id;
   const [query, setQuery] = useState<ParsedSearchQuery>(() => parseSearchQuery(initialQuery));
-  const [draft, setDraft] = useState(query.text);
+  const [queryRevision, setQueryRevision] = useState(0);
   const [controls, setControls] = useState<SearchControls>({
     tab: "messages",
     sort: "newest",
     fileType: "all",
   });
   const [pinnedAuthor, setPinnedAuthor] = useState<PinnedAuthor | null>(null);
-  const input = useRef<HTMLInputElement>(null);
   const now = useNow(60_000);
 
   const shown = channelsOf(channels, entry);
@@ -188,62 +196,73 @@ export function SearchResultsPage({
     workspaceMembers?.status === "loading" ||
     candidates?.status === "loading" ||
     (workspaceMembers === undefined && candidates === null);
-  const channel = resolveChannel(query.inChannel, namedChannels, publicChannels.load);
-  const person = resolvePerson(query.fromPerson, people, accountId, peopleLoading, pinnedAuthor);
-  const plan = searchPlanOf(query, controls, channel, person);
-  const search = useWorkspaceSearch(
-    accountId,
-    workspaceId,
-    plan.kind === "search" ? { key: plan.key, options: plan.options } : null,
+  const channel = useMemo(
+    () => resolveChannel(query.inChannel, namedChannels, publicChannels.load),
+    [query.inChannel, namedChannels, publicChannels.load],
   );
+  const person = useMemo(
+    () => resolvePerson(query.fromPerson, people, accountId, peopleLoading, pinnedAuthor),
+    [query.fromPerson, people, accountId, peopleLoading, pinnedAuthor],
+  );
+  const plan = useMemo(
+    () => searchPlanOf(query, controls, channel, person),
+    [query, controls, channel, person],
+  );
+  const searchTarget = useMemo(
+    () => (plan.kind === "search" ? { key: plan.key, options: plan.options } : null),
+    [plan],
+  );
+  const search = useWorkspaceSearch(accountId, workspaceId, searchTarget);
 
   /** Shows `next` at once, its free text in the box; a `from:` naming someone else drops the pin. */
-  const runQuery = (next: ParsedSearchQuery, remember: boolean) => {
-    setQuery(next);
-    setDraft(next.text);
-    const fromPerson = next.fromPerson;
-    setPinnedAuthor((pinned) =>
-      pinned !== null && fromPerson !== null && sameName(pinned.name, fromPerson) ? pinned : null,
-    );
-    const written = formatSearchQuery(next);
-    if (remember && canSearchWorkspace(written)) {
-      recordRecentSearch(accountId, workspaceId, written);
-    }
-  };
-  const removeFilter = (key: SearchFilterKey) => runQuery(withoutFilter(query, key), false);
+  const runQuery = useCallback(
+    (next: ParsedSearchQuery, remember: boolean) => {
+      setQuery(next);
+      setQueryRevision((revision) => revision + 1);
+      const fromPerson = next.fromPerson;
+      setPinnedAuthor((pinned) =>
+        pinned !== null && fromPerson !== null && sameName(pinned.name, fromPerson) ? pinned : null,
+      );
+      const written = formatSearchQuery(next);
+      if (remember && canSearchWorkspace(written)) {
+        recordRecentSearch(accountId, workspaceId, written);
+      }
+    },
+    [accountId, workspaceId],
+  );
+  const removeFilter = useCallback(
+    (key: SearchFilterKey) => runQuery(withoutFilter(query, key), false),
+    [query, runQuery],
+  );
   /** Searches messages from `picked`, by id. */
-  const pickAuthor = (picked: SearchPersonName) => {
-    runQuery({ ...query, fromPerson: picked.name }, false);
-    setPinnedAuthor({ name: picked.name, userId: picked.userId });
-  };
-  const submit = () => {
-    const next = queryWithDraft(query, draft);
-    if (fitsSearch(next)) {
-      runQuery(next, true);
-    }
-  };
-  const tokens = filterTokensOf(query);
-
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) {
-      return;
-    }
-    if (event.key === "Enter") {
-      event.preventDefault();
-      submit();
-      return;
-    }
-    const last = tokens.at(-1);
-    if (
-      event.key === "Backspace" &&
-      last !== undefined &&
-      event.currentTarget.selectionStart === 0 &&
-      event.currentTarget.selectionEnd === 0
-    ) {
-      event.preventDefault();
-      removeFilter(last.key);
-    }
-  };
+  const pickAuthor = useCallback(
+    (picked: SearchPersonName) => {
+      runQuery({ ...query, fromPerson: picked.name }, false);
+      setPinnedAuthor({ name: picked.name, userId: picked.userId });
+    },
+    [query, runQuery],
+  );
+  const submitDraft = useCallback(
+    (draftText: string) => {
+      const next = queryWithDraft(query, draftText);
+      if (fitsSearch(next)) {
+        runQuery(next, true);
+      }
+    },
+    [query, runQuery],
+  );
+  const tokens = useMemo(() => filterTokensOf(query), [query]);
+  const queryParts = useMemo(() => searchTextParts(query.text), [query.text]);
+  const searchContext = useMemo(
+    () => ({
+      viewerId: accountId,
+      parts: queryParts,
+      now,
+      people,
+    }),
+    [accountId, queryParts, now, people],
+  );
+  const onQuickChange = useCallback((next: ParsedSearchQuery) => runQuery(next, false), [runQuery]);
 
   /**
    * Escape anywhere on the page goes back to what the results covered,
@@ -272,66 +291,22 @@ export function SearchResultsPage({
       className="flex min-w-0 flex-1 flex-col bg-background"
     >
       <header className="flex shrink-0 flex-col gap-2 border-b px-6 pt-3 pb-2.5">
-        <div className="flex items-center gap-2">
-          <div
-            // A click on the bar's empty part types into the box.
-            onPointerDown={(event) => {
-              if (event.target === event.currentTarget) {
-                event.preventDefault();
-                input.current?.focus();
-              }
-            }}
-            className="flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-2.5 py-1 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50"
-          >
-            <SearchIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-            {tokens.map((token) => (
-              <span
-                key={token.key}
-                data-search-token={token.key}
-                className="flex h-6 max-w-60 items-center gap-1 rounded-[5px] border border-border bg-muted pr-0.5 pl-2 font-mono text-[11px]/[14px] text-foreground"
-              >
-                <span className="truncate">{token.label}</span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${token.label}`}
-                  onClick={() => removeFilter(token.key)}
-                  className="flex size-5 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                >
-                  <XIcon aria-hidden="true" className="size-3" />
-                </button>
-              </span>
-            ))}
-            <input
-              ref={input}
-              type="search"
-              aria-label="Search messages and files"
-              placeholder={tokens.length === 0 ? `Search ${entry.workspace.name}` : "Add words"}
-              value={draft}
-              maxLength={searchMaxQueryLength}
-              // Typing starts at once.
-              autoFocus
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={onKeyDown}
-              className="h-7 min-w-24 flex-1 bg-transparent text-sm/5 outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
-            />
-          </div>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Close search"
-            onClick={pages.closeSearch}
-            className="text-muted-foreground"
-          >
-            <XIcon aria-hidden="true" />
-          </Button>
-        </div>
+        <SearchQueryBar
+          workspaceName={entry.workspace.name}
+          queryText={query.text}
+          queryRevision={queryRevision}
+          tokens={tokens}
+          onSubmit={submitDraft}
+          onRemoveFilter={removeFilter}
+          onClose={pages.closeSearch}
+        />
         <QuickFilters
           query={query}
           channelNames={namedChannels}
           channelsLoading={publicChannels.menuLoading}
           people={people}
           viewerId={accountId}
-          onChange={(next) => runQuery(next, false)}
+          onChange={onQuickChange}
           onPickAuthor={pickAuthor}
           onOpenChannels={publicChannels.loadForMenu}
           takesHas={tabTakesHas(controls.tab)}
@@ -389,12 +364,7 @@ export function SearchResultsPage({
                 plan={plan}
                 search={search}
                 onOpenDoc={onOpenDoc}
-                context={{
-                  viewerId: accountId,
-                  parts: searchTextParts(query.text),
-                  now,
-                  people,
-                }}
+                context={searchContext}
                 onRemoveFilter={removeFilter}
                 onRetryChannels={publicChannels.retry}
                 onPickAuthor={pickAuthor}
@@ -452,10 +422,115 @@ const quickClass =
   "h-6 gap-1 rounded-[5px] border border-dashed border-border bg-background px-2 font-mono text-[11px]/[14px] text-muted-foreground hover:bg-accent hover:text-foreground [&_svg]:size-3";
 
 /**
+ * The search input and removable filter tokens, owning the uncommitted `draft`
+ * state locally so typing never re-renders the results list or filter menus.
+ */
+function SearchQueryBar({
+  workspaceName,
+  queryText,
+  queryRevision,
+  tokens,
+  onSubmit,
+  onRemoveFilter,
+  onClose,
+}: {
+  workspaceName: string;
+  queryText: string;
+  queryRevision: number;
+  tokens: ReadonlyArray<{ readonly key: SearchFilterKey; readonly label: string }>;
+  onSubmit: (draft: string) => void;
+  onRemoveFilter: (key: SearchFilterKey) => void;
+  onClose: () => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState(queryText);
+  const [syncedRevision, setSyncedRevision] = useState(queryRevision);
+  if (syncedRevision !== queryRevision) {
+    setSyncedRevision(queryRevision);
+    setDraft(queryText);
+  }
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) {
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      onSubmit(draft);
+      return;
+    }
+    const last = tokens.at(-1);
+    if (
+      event.key === "Backspace" &&
+      last !== undefined &&
+      event.currentTarget.selectionStart === 0 &&
+      event.currentTarget.selectionEnd === 0
+    ) {
+      event.preventDefault();
+      onRemoveFilter(last.key);
+    }
+  };
+  return (
+    <div className="flex items-center gap-2">
+      <div
+        // A click on the bar's empty part types into the box.
+        onPointerDown={(event) => {
+          if (event.target === event.currentTarget) {
+            event.preventDefault();
+            input.current?.focus();
+          }
+        }}
+        className="flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-2.5 py-1 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50"
+      >
+        <SearchIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+        {tokens.map((token) => (
+          <span
+            key={token.key}
+            data-search-token={token.key}
+            className="flex h-6 max-w-60 items-center gap-1 rounded-[5px] border border-border bg-muted pr-0.5 pl-2 font-mono text-[11px]/[14px] text-foreground"
+          >
+            <span className="truncate">{token.label}</span>
+            <button
+              type="button"
+              aria-label={`Remove ${token.label}`}
+              onClick={() => onRemoveFilter(token.key)}
+              className="flex size-5 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <XIcon aria-hidden="true" className="size-3" />
+            </button>
+          </span>
+        ))}
+        <input
+          ref={input}
+          type="search"
+          aria-label="Search messages and files"
+          placeholder={tokens.length === 0 ? `Search ${workspaceName}` : "Add words"}
+          value={draft}
+          maxLength={searchMaxQueryLength}
+          // Typing starts at once.
+          autoFocus
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={onKeyDown}
+          className="h-7 min-w-24 flex-1 bg-transparent text-sm/5 outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+        />
+      </div>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Close search"
+        onClick={onClose}
+        className="text-muted-foreground"
+      >
+        <XIcon aria-hidden="true" />
+      </Button>
+    </div>
+  );
+}
+
+/**
  * `+ in:`, `+ from:`, `+ has:file`, `+ has:link` (the last two only on a
  * tab that takes them): each adds its filter, or picks its name.
  */
-function QuickFilters({
+const QuickFilters = memo(function QuickFilters({
   query,
   channelNames,
   channelsLoading,
@@ -480,9 +555,13 @@ function QuickFilters({
   /** Whether the tab shown takes `has:file` and `has:link` (not Docs). */
   takesHas: boolean;
 }) {
-  const others = people
-    .filter((person) => person.userId !== viewerId)
-    .toSorted((a, b) => a.name.localeCompare(b.name));
+  const others = useMemo(
+    () =>
+      people
+        .filter((person) => person.userId !== viewerId)
+        .toSorted((a, b) => a.name.localeCompare(b.name)),
+    [people, viewerId],
+  );
   return (
     <div role="group" aria-label="Add a filter" className="flex flex-wrap items-center gap-1.5">
       <DropdownMenu
@@ -580,7 +659,7 @@ function QuickFilters({
       ) : null}
     </div>
   );
-}
+});
 
 function ToggleFilter({
   label,

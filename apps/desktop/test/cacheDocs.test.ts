@@ -270,7 +270,7 @@ describe("the doc tables", () => {
     database.close();
   });
 
-  it("write unsent edits durably, and server copies not", () => {
+  it("write removals and carries durably, and keep hot edit appends/acks off per-call fullfsync", () => {
     const { filePath, database } = openFresh();
     database.close();
     const raw = new DatabaseSync(filePath);
@@ -279,14 +279,16 @@ describe("the doc tables", () => {
       durable.push("durably");
       return work();
     });
-    const seq = rows.appendUnsent(engine, notesId, bytes(1), 1);
-    rows.deleteUnsent(engine, notesId, [seq]);
     rows.forgetDoc(engine, notesId);
     rows.replaceCarried(noCarriedDocs);
-    assert.strictEqual(durable.length, 4);
+    assert.strictEqual(durable.length, 2);
+    // High-frequency keystroke appends and idempotent Acks write at NORMAL;
+    // `Cache.ts` coalesces their disk sync via `truncateSoon` (`checkpoint_fullfsync`).
+    const seq = rows.appendUnsent(engine, notesId, bytes(1), 1);
+    rows.deleteUnsent(engine, notesId, [seq]);
     rows.saveSnapshot(engine, notesId, bytes(2), 2);
     rows.saveDocList(engine, { docs: [], folders: [] }, 3);
-    assert.strictEqual(durable.length, 4);
+    assert.strictEqual(durable.length, 2);
     raw.close();
   });
 
