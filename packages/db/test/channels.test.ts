@@ -14,6 +14,7 @@ import {
   createWorkspaceInvite,
   Database,
   findChannelAccess,
+  findChannelAccessForUser,
   findWorkspaceMember,
   joinChannel,
   leaveChannel,
@@ -995,5 +996,71 @@ describe("removeWorkspaceMember and addChannelMember at the same moment", () => 
       ),
     // A deadlock costs Postgres' `deadlock_timeout` (one second) per round.
     rounds * 2_000,
+  );
+});
+
+describe("findChannelAccessForUser", () => {
+  it.live(
+    "verifies workspace membership and channel access in one query with NotAWorkspaceMember before NoChannelAccess",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const stranger = yield* insertUser("Stranger");
+          const secretId = yield* team.channel(team.owner, "secret", "private");
+
+          // Valid member + visible channel returns canonical stored UUIDs even when requested in uppercase.
+          const found = yield* findChannelAccessForUser({
+            workspaceId: team.workspaceId.toUpperCase(),
+            userId: team.owner,
+            channelId: secretId.toUpperCase(),
+          });
+          assert.strictEqual(found.member.workspaceId, team.workspaceId);
+          assert.strictEqual(found.member.userId, team.owner);
+          assert.strictEqual(found.member.role, "owner");
+          assert.strictEqual(found.access.workspaceId, team.workspaceId);
+          assert.strictEqual(found.access.channelId, secretId);
+          assert.isTrue(found.access.isInChannel);
+
+          // Invalid workspace id or non-member fails with NotAWorkspaceMember even when channelId is not a uuid.
+          const badWorkspace = yield* Effect.flip(
+            findChannelAccessForUser({
+              workspaceId: "not-a-uuid",
+              userId: team.owner,
+              channelId: "not-a-uuid",
+            }),
+          );
+          assert.instanceOf(badWorkspace, NotAWorkspaceMember);
+
+          const nonMember = yield* Effect.flip(
+            findChannelAccessForUser({
+              workspaceId: team.workspaceId,
+              userId: stranger,
+              channelId: "not-a-uuid",
+            }),
+          );
+          assert.instanceOf(nonMember, NotAWorkspaceMember);
+
+          // Active member with invalid channelId or private channel they are not in fails with NoChannelAccess.
+          const badChannel = yield* Effect.flip(
+            findChannelAccessForUser({
+              workspaceId: team.workspaceId,
+              userId: team.member,
+              channelId: "not-a-uuid",
+            }),
+          );
+          assert.instanceOf(badChannel, NoChannelAccess);
+
+          const hiddenPrivate = yield* Effect.flip(
+            findChannelAccessForUser({
+              workspaceId: team.workspaceId,
+              userId: team.member,
+              channelId: secretId,
+            }),
+          );
+          assert.instanceOf(hiddenPrivate, NoChannelAccess);
+        }),
+      ),
+    timeout,
   );
 });

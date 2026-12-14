@@ -31,7 +31,6 @@ import { maxReactionEmojiLength, reactionOf } from "@zeke/shared/reactionEmoji";
 import { ByteSize, Effect } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { Channels } from "./Channels.ts";
 import { Conversations } from "./Conversations.ts";
 import { removeFilesInBackground } from "./files/fileRemoval.ts";
 import { readLinkPreviewsLater, routeLinkPreviews } from "./linkPreviewRoutes.ts";
@@ -46,7 +45,7 @@ import { Messages, moderatorDeleteRefusals } from "./Messages.ts";
 import { readAnswerByPosition, readQueryNames, toMessage } from "./messageWire.ts";
 import { Push } from "./Push.ts";
 import { Rooms } from "./Rooms.ts";
-import { signedInAccess, signedInMember } from "./signedInRequests.ts";
+import { signedInAccess, signedInMember, signedInMemberAndChannel } from "./signedInRequests.ts";
 import {
   tellChannelRead,
   tellChannelUnread,
@@ -558,8 +557,7 @@ const removeMessage = (member: WorkspaceMember, access: ChannelAccess, messageId
  */
 const deleteMessage = (rawWorkspaceId: string, rawChannelId: string, rawMessageId: string) =>
   Effect.gen(function* () {
-    const member = yield* signedInMember(rawWorkspaceId);
-    const access = yield* (yield* Channels).accessTo(member, rawChannelId);
+    const { member, access } = yield* signedInMemberAndChannel(rawWorkspaceId, rawChannelId);
     const byPosition = yield* readAnswerByPosition;
     yield* requireJsonContentType;
     const deleted = yield* removeMessage(member, access, rawMessageId);

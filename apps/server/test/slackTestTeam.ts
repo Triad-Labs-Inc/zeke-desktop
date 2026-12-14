@@ -13,7 +13,6 @@ import * as HttpEffect from "effect/http/HttpEffect";
 import { AndroidAssetLinks } from "../src/androidAssetLinks.ts";
 import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth } from "../src/Auth.ts";
-import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
@@ -264,7 +263,7 @@ export const withSlackTeam = <A, E>(
             )
             .pipe(
               Effect.provideService(DatabaseHealth, DatabaseHealth.none),
-              Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
+              Effect.provideService(Auth, team.auth),
               Effect.provideService(
                 Workspaces,
                 Workspaces.fromDatabase(team.database, files.store),

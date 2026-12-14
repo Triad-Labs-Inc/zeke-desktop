@@ -295,6 +295,8 @@ export const readAtMicrosNow = sql<string>`(extract(epoch from statement_timesta
 export const docAccessQuery = (db: Db, workspaceId: string, userId: string, docId: string) =>
   db
     .select({
+      workspaceId: workspaceMembers.workspaceId,
+      userId: workspaceMembers.userId,
       workspaceRole: workspaceMembers.role,
       docId: docs.id,
       ownerId: docs.ownerId,
@@ -331,7 +333,7 @@ export const readDocAccess = (
       return { kind: "not-found" };
     }
     const doc = { id: row.docId, ownerId: row.ownerId };
-    const docRole = roleFor(row.ownerId, userId, row.grantedRank);
+    const docRole = roleFor(row.ownerId, row.userId, row.grantedRank);
     if (docRole === null) {
       return { kind: "no-access", doc, isShared: row.isShared };
     }
@@ -340,12 +342,12 @@ export const readDocAccess = (
       doc,
       isShared: row.isShared,
       access: {
-        workspaceId,
+        workspaceId: row.workspaceId,
         docId: row.docId,
-        userId,
+        userId: row.userId,
         workspaceRole: row.workspaceRole,
         docRole,
-        isOwner: row.ownerId === userId,
+        isOwner: row.ownerId === row.userId,
         isShared: row.isShared,
         formatVersion: row.formatVersion,
         readAtMicros: Number(row.readAtMicros),

@@ -16,12 +16,12 @@ import {
   pictureAddressOf,
   toDocLinkPreview,
 } from "./DocMedia.ts";
-import { docActionNotAllowed, Docs } from "./Docs.ts";
+import { docActionNotAllowed } from "./Docs.ts";
 import { downloadHeaders } from "./files/fileBodies.ts";
 import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "./jsonRoutes.ts";
 import { LinkPreviews } from "./LinkPreviews.ts";
 import { Rooms } from "./Rooms.ts";
-import { signedInMember } from "./signedInRequests.ts";
+import { signedInDocAccess } from "./signedInRequests.ts";
 import { tellDocFormatRaised } from "./tellDocRooms.ts";
 
 /**
@@ -67,13 +67,6 @@ const invalidResolveRequest = new InvalidWorkspaceRequest({
 const noPreviewForLink = new InvalidWorkspaceRequest({
   message: "This link can't have a preview.",
 });
-
-/** Sign-in, membership, then the doc check for the doc the path names. */
-const signedInDocAccess = (rawWorkspaceId: string, rawDocId: string) =>
-  Effect.gen(function* () {
-    const member = yield* signedInMember(rawWorkspaceId);
-    return yield* (yield* Docs).accessOf(member, rawDocId);
-  });
 
 /** `GET /api/workspaces/<id>/docs/<docId>/link-previews`. */
 const listPreviews = (rawWorkspaceId: string, rawDocId: string) =>

@@ -4,13 +4,14 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Auth } from "./Auth.ts";
 import { Channels } from "./Channels.ts";
+import { Docs } from "./Docs.ts";
 import { privateResponse } from "./jsonRoutes.ts";
 import { Workspaces } from "./Workspaces.ts";
 
 /**
- * The checks every channel and message route starts with, in their order.
- * They live here, not in a route file, so `channelRoutes.ts` and
- * `messageRoutes.ts` share them without importing each other.
+ * The checks every channel, doc, and message route starts with, in their order.
+ * They live here, not in a route file, so `channelRoutes.ts`, `messageRoutes.ts`,
+ * and doc route files share them without importing each other.
  */
 
 /**
@@ -40,6 +41,14 @@ export const bearerMemberWithSession = (rawWorkspaceId: string) =>
     return { session, member };
   }).pipe(withoutCookies);
 
+/** Sign-in with a bearer token only, then membership and doc access in one query. */
+export const bearerDocAccessWithSession = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const session = yield* (yield* Auth).currentSession;
+    const { access } = yield* (yield* Docs).accessForUser(session.user, rawWorkspaceId, rawDocId);
+    return { session, access };
+  }).pipe(withoutCookies);
+
 /**
  * `undefined` when the request is a WebSocket upgrade; else the 426 answer
  * a live route returns instead.
@@ -62,9 +71,24 @@ export const signedInMember = (rawWorkspaceId: string) =>
     return yield* (yield* Workspaces).memberOf(user, rawWorkspaceId);
   });
 
-/** Sign-in, membership, then the channel check for the channel the path names. */
-export const signedInAccess = (rawWorkspaceId: string, rawChannelId: string) =>
+/** Sign-in, then membership and channel access in one query, keeping both capabilities. */
+export const signedInMemberAndChannel = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
-    const member = yield* signedInMember(rawWorkspaceId);
-    return yield* (yield* Channels).accessTo(member, rawChannelId);
+    const user = yield* (yield* Auth).currentUser;
+    return yield* (yield* Channels).accessForUser(user, rawWorkspaceId, rawChannelId);
   });
+
+/** Sign-in, then membership and channel access in one query. */
+export const signedInAccess = (rawWorkspaceId: string, rawChannelId: string) =>
+  Effect.map(signedInMemberAndChannel(rawWorkspaceId, rawChannelId), ({ access }) => access);
+
+/** Sign-in, then membership and doc access in one query, keeping both capabilities. */
+export const signedInMemberAndDoc = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const user = yield* (yield* Auth).currentUser;
+    return yield* (yield* Docs).accessForUser(user, rawWorkspaceId, rawDocId);
+  });
+
+/** Sign-in, then membership and doc access in one query. */
+export const signedInDocAccess = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.map(signedInMemberAndDoc(rawWorkspaceId, rawDocId), ({ access }) => access);

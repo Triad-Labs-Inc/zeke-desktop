@@ -20,7 +20,6 @@ import {
 import { docMediaFormatVersion } from "@zeke/shared/docRules";
 import { Effect } from "effect";
 import * as Y from "yjs";
-import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { LinkPreviews } from "../src/LinkPreviews.ts";
 import { linkPreviewPageLimit } from "../src/live/windowLimits.ts";
 import type { PictureCache } from "../src/pictureCache.ts";
@@ -110,7 +109,7 @@ const makeCache = () => {
 
 /** The team's routes with a `LinkPreviews` over `site`. */
 const previewsFetch = (team: Team, site: FakeSite, cache: PictureCache) =>
-  makeTestFetch(authFromBetterAuth(team.betterAuth), {
+  makeTestFetch(team.auth, {
     workspaces: team.workspaces,
     members: team.members,
     docs: team.docs,

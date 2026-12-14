@@ -8,6 +8,7 @@ import {
   localServerOrigin,
   mobileLinkScheme,
 } from "@zeke/shared";
+import { makeSignature } from "better-auth/crypto";
 import { Effect, Logger, Redacted, Schema } from "effect";
 import { createHash, randomBytes } from "node:crypto";
 import { afterEach, vi } from "vitest";
@@ -18,6 +19,7 @@ import {
   deleteUser,
   makeSignInServer,
   makeTestBetterAuth,
+  makeTestDatabase,
   makeTestFetch,
   testSecrets,
   withAuthContext,
@@ -145,6 +147,111 @@ describe("GET /api/me", () => {
 
         yield* deleteUser(betterAuth, ada.user.id);
         yield* deleteUser(betterAuth, grace.user.id);
+      }),
+    timeout,
+  );
+
+  it.live(
+    "verifies bearer tokens and signed cookies directly on the shared pool without calling Better Auth, handles signed bearer tokens, HTTPS cookie names, and sliding refresh",
+    () =>
+      Effect.gen(function* () {
+        const { betterAuth, database } = yield* makeSignInServer;
+        const ada = yield* createSignedInUser(betterAuth, "Ada");
+        const secret = Redacted.value(testSecrets.betterAuthSecret);
+
+        // A Better Auth stand-in that dies if non-/api/auth/* routes ever touch it.
+        const untouchedBetterAuth: BetterAuthServer = {
+          ...betterAuth,
+          auth: Effect.die("non-auth route must not instantiate Better Auth"),
+          getSession: () => Effect.die("non-auth route must not call betterAuth.getSession"),
+        };
+
+        const httpFetch = makeTestFetch(
+          authFromBetterAuth(untouchedBetterAuth, {
+            database,
+            secret: testSecrets.betterAuthSecret,
+            publicOrigin: localServerOrigin,
+          }),
+        );
+
+        // Raw bearer, signed bearer, URL-encoded signed bearer, and cookie all work on the shared pool.
+        const signature = yield* Effect.promise(() => makeSignature(ada.token, secret));
+        const signedBearer = `${ada.token}.${signature}`;
+        for (const headers of [
+          bearer(ada.token),
+          bearer(signedBearer),
+          bearer(encodeURIComponent(signedBearer)),
+          { cookie: ada.cookie },
+        ]) {
+          const response = yield* httpFetch("/api/me", { headers });
+          assert.strictEqual(response.status, 200);
+          const user = yield* Schema.decodeUnknownEffect(CurrentUser)(yield* readJson(response));
+          assert.strictEqual(user.id, ada.user.id);
+        }
+
+        // Percent-encoded NUL bytes in signed bearer/cookie values are refused cleanly as 401 (never 503).
+        const nulSignedToken = `${ada.token}\u0000.${yield* Effect.promise(() =>
+          makeSignature(`${ada.token}\u0000`, secret),
+        )}`;
+        const nulResponse = yield* httpFetch("/api/me", {
+          headers: bearer(encodeURIComponent(nulSignedToken)),
+        });
+        assert.strictEqual(nulResponse.status, 401);
+
+        // HTTPS origin requires `__Secure-better-auth.session_token` and rejects unprefixed cookies.
+        const httpsFetch = makeTestFetch(
+          authFromBetterAuth(untouchedBetterAuth, {
+            database,
+            secret: testSecrets.betterAuthSecret,
+            publicOrigin: "https://work.zeke.so",
+          }),
+        );
+        const plainCookieOnHttps = yield* httpsFetch("/api/me", {
+          headers: { cookie: ada.cookie },
+        });
+        assert.strictEqual(plainCookieOnHttps.status, 401);
+        const secureCookieOnHttps = yield* httpsFetch("/api/me", {
+          headers: {
+            cookie: `__Secure-better-auth.session_token=${encodeURIComponent(signedBearer)}`,
+          },
+        });
+        assert.strictEqual(secureCookieOnHttps.status, 200);
+
+        // Sliding refresh: a session past updateAge (e.g. 3 days left) is NOT refreshed when
+        // a valid `dont_remember` cookie is sent, and IS refreshed back to ~7 days otherwise.
+        const threeDaysFromNow = new Date(Date.now() + 3 * 24 * 60 * 60_000);
+        yield* withAuthContext(betterAuth, (context) =>
+          context.internalAdapter.updateSession(ada.token, { expiresAt: threeDaysFromNow }),
+        );
+        const dontRememberSig = yield* Effect.promise(() => makeSignature("true", secret));
+        const dontRememberCookie = `better-auth.dont_remember=${encodeURIComponent(`true.${dontRememberSig}`)}`;
+        const noRefresh = yield* httpFetch("/api/me", {
+          headers: { cookie: `${ada.cookie}; ${dontRememberCookie}` },
+        });
+        assert.strictEqual(noRefresh.status, 200);
+        const afterDontRemember = yield* withAuthContext(betterAuth, (context) =>
+          context.internalAdapter.findSession(ada.token),
+        );
+        assert.isNotNull(afterDontRemember);
+        assert.isBelow(
+          Math.abs(
+            (afterDontRemember?.session.expiresAt.getTime() ?? 0) - threeDaysFromNow.getTime(),
+          ),
+          5_000,
+        );
+
+        const refreshed = yield* httpFetch("/api/me", { headers: bearer(ada.token) });
+        assert.strictEqual(refreshed.status, 200);
+        const afterRefresh = yield* withAuthContext(betterAuth, (context) =>
+          context.internalAdapter.findSession(ada.token),
+        );
+        assert.isNotNull(afterRefresh);
+        assert.isAbove(
+          afterRefresh?.session.expiresAt.getTime() ?? 0,
+          Date.now() + 6.5 * 24 * 60 * 60_000,
+        );
+
+        yield* deleteUser(betterAuth, ada.user.id);
       }),
     timeout,
   );
@@ -554,7 +661,12 @@ describe("A database failure while checking sign-in", () => {
         // Port 1 on this machine refuses connections.
         const closedPortUrl = testDatabaseUrl.replace(`:${testDatabase.port}/`, ":1/");
         const betterAuth = yield* makeTestBetterAuth(closedPortUrl);
-        const auth = authFromBetterAuth(betterAuth);
+        const database = yield* makeTestDatabase(closedPortUrl);
+        const auth = authFromBetterAuth(betterAuth, {
+          database,
+          secret: testSecrets.betterAuthSecret,
+          publicOrigin: localServerOrigin,
+        });
         const fetch = makeTestFetch({
           ...auth,
           currentUser: auth.currentUser.pipe(Effect.provide(Logger.layer([collectLogs]))),

@@ -27,7 +27,7 @@ import {
   requireJsonContentType,
 } from "./jsonRoutes.ts";
 import { liveUnavailable } from "./Rooms.ts";
-import { signedInMember } from "./signedInRequests.ts";
+import { signedInMemberAndDoc } from "./signedInRequests.ts";
 import { tellDocsChanged } from "./tellRooms.ts";
 
 /**
@@ -99,18 +99,10 @@ const toSummary = (version: DocVersionSummaryRow): DocVersionSummary => ({
   ...summaryFields(version),
 });
 
-/** Sign-in, membership, then the doc check for the doc the path names. */
-const signedInDocAccess = (rawWorkspaceId: string, rawDocId: string) =>
-  Effect.gen(function* () {
-    const member = yield* signedInMember(rawWorkspaceId);
-    const access = yield* (yield* Docs).accessOf(member, rawDocId);
-    return { member, access };
-  });
-
 /** `GET /api/workspaces/<id>/docs/<docId>/versions`. */
 const listVersions = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
-    const { access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const { access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
     const versions = yield* (yield* Docs).listVersions(access);
     return yield* encodeDocVersionList(
       { _tag: "DocVersionList", versions: versions.map(toSummary) },
@@ -121,7 +113,7 @@ const listVersions = (rawWorkspaceId: string, rawDocId: string) =>
 /** `GET /api/workspaces/<id>/docs/<docId>/versions/<versionId>`. */
 const readVersion = (rawWorkspaceId: string, rawDocId: string, rawVersionId: string) =>
   Effect.gen(function* () {
-    const { access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const { access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
     const version = yield* (yield* Docs).getVersion(access, rawVersionId);
     return yield* encodeDocVersionDetail(
       {
@@ -213,7 +205,7 @@ const copyMedia = (
 /** `POST /api/workspaces/<id>/docs/<docId>/versions/<versionId>/copy`. */
 const copyVersion = (rawWorkspaceId: string, rawDocId: string, rawVersionId: string) =>
   Effect.gen(function* () {
-    const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const { member, access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
     yield* requireJsonContentType;
     const docs = yield* Docs;
     const version = yield* docs.getVersion(access, rawVersionId);

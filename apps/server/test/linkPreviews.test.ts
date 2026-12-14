@@ -32,7 +32,6 @@ import {
   workspacesPath,
 } from "@zeke/shared";
 import { Effect, Logger } from "effect";
-import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { LinkPreviews } from "../src/LinkPreviews.ts";
 import { linkPreviewPageLimit, linkPreviewPictureLimit } from "../src/live/windowLimits.ts";
 import { type PictureCache, pictureCacheOrigin } from "../src/pictureCache.ts";
@@ -130,7 +129,7 @@ const previewsFetch = (
   rooms: Rooms["Service"] = team.recordedRooms.rooms,
   cache?: PictureCache,
 ) =>
-  makeTestFetch(authFromBetterAuth(team.betterAuth), {
+  makeTestFetch(team.auth, {
     workspaces: team.workspaces,
     members: team.members,
     channels: team.channels,

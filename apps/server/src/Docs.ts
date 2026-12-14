@@ -31,6 +31,7 @@ import {
   deleteDoc,
   deleteDocFolder,
   findDocAccess,
+  findDocAccessForUser,
   getDoc,
   getDocVersion,
   listDocIdsForWorkspaceMember,
@@ -86,6 +87,7 @@ import {
   publicDocPath,
 } from "@zeke/shared/docRules";
 import { Context, Data, Effect } from "effect";
+import type { SignedInUser } from "./Auth.ts";
 import {
   databaseFailures,
   memberFailures,
@@ -219,6 +221,21 @@ export const docRoomsToldPerPerson = 200;
 export class Docs extends Context.Service<
   Docs,
   {
+    /**
+     * Checks that the signed-in person is an active member of `rawWorkspaceId`
+     * and may open `rawDocId`, in a single database query. Fails with
+     * `WorkspaceNotFound` before `DocNotFound`, matching `Workspaces.memberOf`
+     * followed by `Docs.accessOf`.
+     */
+    readonly accessForUser: (
+      user: SignedInUser,
+      rawWorkspaceId: string,
+      rawDocId: string,
+    ) => Effect.Effect<
+      { readonly member: WorkspaceMember; readonly access: DocAccess },
+      DocNotFound | Unavailable
+    >;
+
     /**
      * Checks that the member may open the doc `rawDocId` names, the id
      * exactly as the request path gave it. Fails with `DocNotFound` for
@@ -484,6 +501,7 @@ export class Docs extends Context.Service<
    * which already answers that on such a server.
    */
   static readonly unavailable = Docs.of({
+    accessForUser: () => Effect.fail(workspacesUnavailable),
     accessOf: () => Effect.fail(workspacesUnavailable),
     list: () => Effect.fail(workspacesUnavailable),
     create: () => Effect.fail(workspacesUnavailable),
@@ -526,6 +544,15 @@ export class Docs extends Context.Service<
     const run = runOn(database);
 
     return Docs.of({
+      accessForUser: (user, rawWorkspaceId, rawDocId) =>
+        run(
+          findDocAccessForUser({
+            workspaceId: rawWorkspaceId,
+            userId: user.id,
+            docId: rawDocId,
+          }),
+        ).pipe(Effect.catchTags({ ...memberFailures, ...noDocAccess })),
+
       accessOf: (member, rawDocId) =>
         run(findDocAccess(member, rawDocId)).pipe(
           Effect.catchTags({ ...memberFailures, ...noDocAccess }),

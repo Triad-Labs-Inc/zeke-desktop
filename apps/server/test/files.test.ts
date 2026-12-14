@@ -62,7 +62,6 @@ import * as HttpEffect from "effect/http/HttpEffect";
 import { AndroidAssetLinks } from "../src/androidAssetLinks.ts";
 import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth } from "../src/Auth.ts";
-import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
@@ -1419,7 +1418,7 @@ describe("nothing is orphaned", () => {
 
 /** A `fetch` to the Worker of `team` with its message files service replaced by `messageFiles`. */
 const fetchWithFiles = (team: Team, messageFiles: MessageFiles["Service"]) =>
-  makeTestFetch(authFromBetterAuth(team.betterAuth), {
+  makeTestFetch(team.auth, {
     workspaces: team.workspaces,
     channels: team.channels,
     conversations: team.conversations,
@@ -2339,7 +2338,7 @@ describe("the logs", () => {
               )
               .pipe(
                 Effect.provideService(DatabaseHealth, DatabaseHealth.none),
-                Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
+                Effect.provideService(Auth, team.auth),
                 Effect.provideService(Workspaces, team.workspaces),
                 Effect.provideService(Members, Members.unavailable),
                 Effect.provideService(Invites, Invites.unavailable),

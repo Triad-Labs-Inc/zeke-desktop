@@ -19,7 +19,6 @@ import {
   workspaceSlackPeoplePath,
 } from "@zeke/shared";
 import { Deferred, Effect, Fiber } from "effect";
-import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Email, EmailSendError } from "../src/email/Email.ts";
 import { Invites } from "../src/Invites.ts";
 import { connectWorkspace, slackChangedFor, withSlackTeam } from "./slackTestTeam.ts";
@@ -355,7 +354,7 @@ describe("Slack email invite routes", () => {
           );
 
           // Email.disabled -> 409 EmailInvitesDisabled.
-          const disabledFetch = makeTestFetch(authFromBetterAuth(team.betterAuth), {
+          const disabledFetch = makeTestFetch(team.auth, {
             workspaces: team.workspaces,
             invites: Invites.fromDatabase(team.database, localServerOrigin, Email.disabled),
             rooms: team.rooms,

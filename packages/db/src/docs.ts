@@ -24,8 +24,10 @@ import {
 } from "./docReads.ts";
 import { docImages, docs } from "./schema.ts";
 import {
+  findWorkspaceMember,
   lockActor,
   lockMemberRows,
+  makeWorkspaceMember,
   NotAWorkspaceMember,
   uuidShape,
   type WorkspaceMember,
@@ -171,6 +173,50 @@ export interface DeletedDoc {
 }
 
 /**
+ * Combined workspace membership and doc access check in a single query.
+ *
+ * Keeps the exact error precedence of `findWorkspaceMember` followed by
+ * `findDocAccess`: an invalid workspace id or inactive/missing membership
+ * fails with {@link NotAWorkspaceMember} even when `docId` is invalid, and
+ * an active member who cannot see `docId` fails with {@link NoDocAccess}.
+ * Returns both the verified {@link WorkspaceMember} and {@link DocAccess}.
+ */
+export const findDocAccessForUser = (input: {
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly docId: string;
+}): Effect.Effect<
+  { readonly member: WorkspaceMember; readonly access: DocAccess },
+  NotAWorkspaceMember | NoDocAccess | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(input.workspaceId) || input.userId.includes("\u0000")) {
+      return yield* new NotAWorkspaceMember();
+    }
+    if (!uuidShape.test(input.docId)) {
+      yield* findWorkspaceMember({ workspaceId: input.workspaceId, userId: input.userId });
+      return yield* new NoDocAccess();
+    }
+    const drizzle = drizzleOf(yield* Database);
+    const read = yield* readDocAccess(drizzle, input.workspaceId, input.userId, input.docId);
+    if (read.kind === "not-member") {
+      return yield* new NotAWorkspaceMember();
+    }
+    if (read.kind !== "access") {
+      return yield* new NoDocAccess();
+    }
+    return {
+      member: makeWorkspaceMember({
+        workspaceId: read.access.workspaceId,
+        userId: read.access.userId,
+        role: read.access.workspaceRole,
+      }),
+      access: new DocAccess(read.access),
+    };
+  }).pipe(Effect.withSpan("findDocAccessForUser"));
+
+/**
  * The doc check: reads, in one query scoped by `member.workspaceId`, the
  * person's `workspace_members` row again, the doc `docId` names, and the
  * role its entries give them.
@@ -188,15 +234,12 @@ export const findDocAccess = (
     if (!uuidShape.test(docId)) {
       return yield* new NoDocAccess();
     }
-    const drizzle = drizzleOf(yield* Database);
-    const read = yield* readDocAccess(drizzle, member.workspaceId, member.userId, docId);
-    if (read.kind === "not-member") {
-      return yield* new NotAWorkspaceMember();
-    }
-    if (read.kind !== "access") {
-      return yield* new NoDocAccess();
-    }
-    return new DocAccess(read.access);
+    const { access } = yield* findDocAccessForUser({
+      workspaceId: member.workspaceId,
+      userId: member.userId,
+      docId,
+    });
+    return access;
   }).pipe(Effect.withSpan("findDocAccess"));
 
 /** The doc a write locked, and what the actor may do with it under those locks. */

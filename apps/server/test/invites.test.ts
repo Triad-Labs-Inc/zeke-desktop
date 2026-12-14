@@ -32,7 +32,6 @@ import {
 } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import { Auth } from "../src/Auth.ts";
-import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Email, EmailSendError } from "../src/email/Email.ts";
 import { Invites, inviteNotFound } from "../src/Invites.ts";
 import { fakeSignedInAuth, makeTestFetch } from "./testBetterAuth.ts";
@@ -145,7 +144,7 @@ describe("creating and listing invite links", () => {
       withTeam((team) =>
         Effect.gen(function* () {
           const publicOrigin = "https://zeke-test.trycloudflare.com";
-          const fetch = makeTestFetch(authFromBetterAuth(team.betterAuth), {
+          const fetch = makeTestFetch(team.auth, {
             workspaces: team.workspaces,
             invites: Invites.fromDatabase(team.database, publicOrigin),
           });
@@ -860,7 +859,7 @@ describe("email invites and manual resend", () => {
           assert.strictEqual(team.fakeEmail.sent.length, 0);
 
           // Server with Email.disabled reports emailEnabled: false and refuses email sends with 409.
-          const disabledFetch = makeTestFetch(authFromBetterAuth(team.betterAuth), {
+          const disabledFetch = makeTestFetch(team.auth, {
             workspaces: team.workspaces,
             invites: Invites.fromDatabase(team.database, localServerOrigin, Email.disabled),
             rooms: team.rooms,

@@ -20,6 +20,7 @@ import {
   DocTitleNotValid,
   findChannelAccess,
   findDocAccess,
+  findDocAccessForUser,
   findWorkspaceMember,
   getDoc,
   leaveChannel,
@@ -1192,5 +1193,64 @@ describe("the doc queries", () => {
         }),
       ),
     planTestTimeout,
+  );
+});
+
+describe("findDocAccessForUser", () => {
+  it.live(
+    "verifies workspace membership and doc access in one query with NotAWorkspaceMember before NoDocAccess",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam("Access");
+          const member = yield* team.add("Member");
+          const stranger = yield* insertUser("Stranger");
+          const ownerMember = yield* team.memberOf(team.owner);
+          const created = yield* createDoc(ownerMember, { title: "Private notes" });
+
+          // Canonical stored UUIDs are returned even when requested in uppercase.
+          const found = yield* findDocAccessForUser({
+            workspaceId: team.workspaceId.toUpperCase(),
+            userId: team.owner,
+            docId: created.id.toUpperCase(),
+          });
+          assert.strictEqual(found.member.workspaceId, team.workspaceId);
+          assert.strictEqual(found.member.userId, team.owner);
+          assert.strictEqual(found.member.role, "owner");
+          assert.strictEqual(found.access.workspaceId, team.workspaceId);
+          assert.strictEqual(found.access.docId, created.id);
+          assert.strictEqual(found.access.docRole, "edit");
+
+          // Non-member fails with NotAWorkspaceMember even when docId is not a uuid.
+          const nonMember = yield* Effect.flip(
+            findDocAccessForUser({
+              workspaceId: team.workspaceId,
+              userId: stranger,
+              docId: "not-a-uuid",
+            }),
+          );
+          assert.instanceOf(nonMember, NotAWorkspaceMember);
+
+          // Active member with invalid docId or another's Private doc fails with NoDocAccess.
+          const badDoc = yield* Effect.flip(
+            findDocAccessForUser({
+              workspaceId: team.workspaceId,
+              userId: member,
+              docId: "not-a-uuid",
+            }),
+          );
+          assert.instanceOf(badDoc, NoDocAccess);
+
+          const otherPrivate = yield* Effect.flip(
+            findDocAccessForUser({
+              workspaceId: team.workspaceId,
+              userId: member,
+              docId: created.id,
+            }),
+          );
+          assert.instanceOf(otherPrivate, NoDocAccess);
+        }),
+      ),
+    timeout,
   );
 });
