@@ -5,8 +5,10 @@ import { StyleSheet, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { sameDocCommentOf } from "../src/lib/pushNotifications.ts";
+import { shareNavigationAction } from "../src/lib/shareModel.ts";
 import { createAppServices } from "../src/platform/services.ts";
 import { AppSessionProvider, useAppSession } from "../src/state/AppSessionProvider.tsx";
+import { ShareIntentProvider, useShareState } from "../src/state/ShareIntentProvider.tsx";
 import {
   guardRedirect,
   pushNavigationAction,
@@ -89,6 +91,34 @@ function PushRouter() {
   return null;
 }
 
+/**
+ * Opens `/share` once an incoming share arrives from iOS or Android and the
+ * person is signed in inside a workspace (`shareNavigationAction`). Anywhere
+ * else (splash, sign-in, invite, workspace picker) the share waits until they
+ * reach a workspace.
+ */
+function ShareRouter() {
+  const { session, actions } = useAppSession();
+  const { share } = useShareState();
+  const segments = useSegments();
+  const pathname = usePathname();
+  const router = useRouter();
+  const navigationReady = useRootNavigationState()?.key !== undefined;
+  const screen = screenOfSegments(segments);
+  const hasPendingShare = share.incoming !== null;
+
+  useEffect(() => {
+    if (!navigationReady || actions.getSnapshot() !== session) {
+      return;
+    }
+    const action = shareNavigationAction(screen, pathname, hasPendingShare);
+    if (action?.kind === "open-share") {
+      router.push("/share");
+    }
+  }, [navigationReady, screen, pathname, hasPendingShare, session, actions, router]);
+  return null;
+}
+
 function ThemedStatusBar() {
   const { scheme } = useTheme();
   return <StatusBar style={scheme === "dark" ? "light" : "dark"} />;
@@ -125,9 +155,11 @@ function ThemedStack() {
         <Stack.Screen name="slack-settings" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="threads" options={{ animation: "slide_from_right" }} />
         <Stack.Screen name="search" options={{ animation: "fade" }} />
+        <Stack.Screen name="share" options={{ animation: "slide_from_bottom" }} />
       </Stack>
       <RouteGuard />
       <PushRouter />
+      <ShareRouter />
     </>
   );
 }
@@ -207,7 +239,9 @@ export default function RootLayout() {
     <GestureHandlerRootView style={styles.fill}>
       <SafeAreaProvider>
         <AppSessionProvider services={services}>
-          <ThemedApp />
+          <ShareIntentProvider>
+            <ThemedApp />
+          </ShareIntentProvider>
         </AppSessionProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>

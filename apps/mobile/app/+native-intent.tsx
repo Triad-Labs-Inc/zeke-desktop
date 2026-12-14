@@ -1,5 +1,6 @@
 import { invitePagePath } from "@zeke/shared/desktopInvites";
 import { readAppLink } from "../src/lib/deepLinks.ts";
+import { isShareIntentLink } from "../src/lib/shareModel.ts";
 import { appConfig } from "../src/platform/appConfig.ts";
 
 /**
@@ -9,6 +10,9 @@ import { appConfig } from "../src/platform/appConfig.ts";
  */
 export function redirectSystemPath({ path }: { readonly path: string; readonly initial: boolean }) {
   try {
+    if (isShareIntentLink(path, appConfig.scheme)) {
+      return "/share";
+    }
     const link = readAppLink(path, appConfig);
     if (link !== undefined) {
       // The session takes the code from the link; the route never carries it.

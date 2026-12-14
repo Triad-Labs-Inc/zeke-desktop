@@ -32,6 +32,12 @@ export interface ComposerEdit {
   readonly savedText: string;
 }
 
+/** Text handed into the composer from outside (such as an incoming share from another app). */
+export interface ComposerPrefill {
+  readonly key: number;
+  readonly text: string;
+}
+
 /** Where a file is attached from. */
 export type AttachSource = "library" | "camera" | "files";
 
@@ -66,6 +72,7 @@ const slackSearchDelayMillis = 250;
  */
 export function MessageComposer({
   draft,
+  prefill = null,
   placeholder,
   candidates,
   inChannel,
@@ -82,6 +89,8 @@ export function MessageComposer({
 }: {
   /** The saved draft, or `null` until it was read. */
   readonly draft: string | null;
+  /** External text to replace the composer's value once per `key` (e.g. a share handoff). */
+  readonly prefill?: ComposerPrefill | null;
   readonly placeholder: string;
   readonly candidates: ReadonlyArray<MentionCandidate>;
   /** A channel, not a conversation: `@channel` and `@here` count. */
@@ -110,6 +119,7 @@ export function MessageComposer({
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [prefillKey, setPrefillKey] = useState<number | null>(null);
   const latestText = useRef(text);
   const sending = useRef(false);
 
@@ -134,6 +144,18 @@ export function MessageComposer({
       setRestoredDraft(draft ?? "");
       setPicked(picksWritten(draft ?? "", candidates));
     }
+  }
+
+  // External prefill (such as a share handed off to this channel) applies once per key.
+  if (editing === null && prefill !== null && prefill.key !== prefillKey) {
+    setPrefillKey(prefill.key);
+    setRestored(true);
+    setText(prefill.text);
+    setRestoredDraft(prefill.text);
+    setPicked(picksWritten(prefill.text, candidates));
+    setCaret(prefill.text.length);
+    setForcedCaret(prefill.text.length);
+    setProblem(null);
   }
 
   // Derive restored-draft mentions from the latest candidates so names loaded

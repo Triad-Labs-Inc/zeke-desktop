@@ -7,6 +7,7 @@ import { conversationDocsOf, docsTabPlaceOf } from "../../src/lib/docsListModel.
 import { toTypedText } from "../../src/lib/mentionPicker.ts";
 import { copiedText, messageMenu, streamRows, targetNotice } from "../../src/lib/messageModel.ts";
 import { messageTargetOf } from "../../src/lib/searchModel.ts";
+import { mergeSharedDraft } from "../../src/lib/shareModel.ts";
 import {
   channelAccessibilityName,
   dmSlackSyncCaption,
@@ -25,7 +26,13 @@ import { MessageActionSheet } from "../../src/screens/MessageActionSheet.tsx";
 import { useAttachments } from "../../src/screens/useAttachments.ts";
 import { useChatPlace } from "../../src/screens/useChatPlace.ts";
 import { usePushFocus } from "../../src/screens/usePushFocus.ts";
-import { useDocsList, useSlackActions, useWorkspace } from "../../src/state/AppSessionProvider.tsx";
+import {
+  useAppSession,
+  useDocsList,
+  useSlackActions,
+  useWorkspace,
+} from "../../src/state/AppSessionProvider.tsx";
+import { useShareState } from "../../src/state/ShareIntentProvider.tsx";
 import { useChannelChat } from "../../src/state/useChat.ts";
 import type { ActionResult } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
@@ -37,7 +44,11 @@ import { Button } from "../../src/ui/Button.tsx";
 import { IconButton } from "../../src/ui/IconButton.tsx";
 import { Bell, BellOff, Star } from "../../src/ui/icons.ts";
 import { QuietLabel } from "../../src/ui/Marks.tsx";
-import { type ComposerEdit, MessageComposer } from "../../src/ui/MessageComposer.tsx";
+import {
+  type ComposerEdit,
+  type ComposerPrefill,
+  MessageComposer,
+} from "../../src/ui/MessageComposer.tsx";
 import { RowAvatar } from "../../src/ui/RowAvatar.tsx";
 import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
 
@@ -71,13 +82,16 @@ function ChannelChat({
   const { colors, spacing } = useTheme();
   const { chat, actions } = useChannelChat(channelId, targetMessageId);
   const place = useChatPlace(channelId, chat);
+  const { session } = useAppSession();
   const { workspace, actions: workspaceActions } = useWorkspace();
+  const { share, actions: shareActions } = useShareState();
   const slackActions = useSlackActions();
   const [choosingNotify, setChoosingNotify] = useState(false);
-  const { attachments, sendWith } = useAttachments(channelId, null);
+  const { attachments, sendWith, attachPicked } = useAttachments(channelId, null);
   const notify = workspace.notify.get(channelId) ?? "usual";
   const [selected, setSelected] = useState<Message | null>(null);
   const [editing, setEditing] = useState<ComposerEdit | null>(null);
+  const [sharePrefill, setSharePrefill] = useState<ComposerPrefill | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [targetDismissed, setTargetDismissed] = useState(false);
   const { row, isChannel, isMember, canPost, viewerId } = place;
@@ -116,6 +130,69 @@ function ChannelChat({
       router.back();
     }
   }, [chat.status, router]);
+
+  // Apply an incoming share handed off from `/share` once the channel's draft
+  // and place metadata are ready so existing drafts are preserved and uploads
+  // begin immediately inside the open composer.
+  const accountId = session.account?.id ?? null;
+  const workspaceId = workspace.workspaceId;
+  const placeKnown =
+    place.channel !== undefined || place.conversation !== undefined || chat.status === "gone";
+  useEffect(() => {
+    const handoff = share.handoff;
+    if (
+      handoff === null ||
+      accountId === null ||
+      workspaceId === null ||
+      handoff.accountId !== accountId ||
+      handoff.workspaceId !== workspaceId ||
+      handoff.channelId !== channelId ||
+      !placeKnown
+    ) {
+      return;
+    }
+    const target = { accountId, workspaceId, channelId };
+    if (chat.status === "gone" || !canPost) {
+      if (shareActions.discardForChannel(target)) {
+        void Promise.resolve().then(() => setProblem("You can't post in this conversation."));
+      }
+      return;
+    }
+    if (chat.draft === null) {
+      return;
+    }
+    const consumed = shareActions.consumeForChannel(target);
+    if (consumed === null) {
+      return;
+    }
+    const merged = consumed.text === "" ? null : mergeSharedDraft(chat.draft, consumed.text);
+    const apply = async () => {
+      const uploadTask =
+        consumed.files.length > 0 ? attachPicked(consumed.files) : Promise.resolve();
+      if (merged !== null) {
+        await actions.saveDraft(merged);
+      }
+      setPickedTab("messages");
+      setEditing(null);
+      if (merged !== null) {
+        setSharePrefill({ key: consumed.id, text: merged });
+      }
+      await uploadTask;
+    };
+    void apply();
+  }, [
+    share.handoff,
+    accountId,
+    workspaceId,
+    channelId,
+    placeKnown,
+    chat.status,
+    chat.draft,
+    canPost,
+    shareActions,
+    actions,
+    attachPicked,
+  ]);
 
   const searchSlack = useCallback(
     (query: string) => {
@@ -450,6 +527,7 @@ function ChannelChat({
               )}
               <MessageComposer
                 draft={chat.draft}
+                prefill={sharePrefill}
                 placeholder={
                   row === undefined
                     ? "Message"

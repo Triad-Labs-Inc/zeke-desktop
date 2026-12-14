@@ -4,6 +4,7 @@ import * as Sharing from "expo-sharing";
 import { filePreviewMaxSize } from "@zeke/shared/messageFileRules";
 import { downloadsFolder, opensInShareSheet, previewLongestSide } from "../lib/fileModel.ts";
 import type { FilePlatform } from "../state/sessionController.ts";
+import { shareIntentCacheFolder } from "./shareIntentFiles.ts";
 
 /**
  * The phone's files through `expo-file-system`: a picked file read a piece
@@ -27,7 +28,7 @@ const downloadsRoot = () => new Directory(Paths.cache, downloadsFolder);
  * may also copy straight into the cache itself; those copies go one by one
  * (`discardPicked`) when their file is removed or sent, or the session ends.
  */
-const pickerFolders = ["ImagePicker", "DocumentPicker"] as const;
+const pickerFolders = ["ImagePicker", "DocumentPicker", shareIntentCacheFolder] as const;
 
 /** Whether `uri` sits inside the folder `root`, with no part climbing out of it. */
 const isInside = (root: Directory, uri: string) => {
