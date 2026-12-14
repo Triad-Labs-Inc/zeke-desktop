@@ -1,7 +1,7 @@
 import { archivedChannelRefusal } from "@zeke/shared/workspacePermissions";
 import * as Clipboard from "expo-clipboard";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { toTypedText } from "../../../../src/lib/mentionPicker.ts";
@@ -73,7 +73,7 @@ function ThreadChat({
   const [editing, setEditing] = useState<ComposerEdit | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [targetDismissed, setTargetDismissed] = useState(false);
-  const { row, isChannel, isMember, canPost, viewerId } = place;
+  const { row, isChannel, isMember, canPost, viewerId, namesOf, showLinkPreviews } = place;
   const notFound = targetDismissed ? null : targetNotice(thread.target);
   const { parent } = thread;
 
@@ -90,9 +90,37 @@ function ThreadChat({
     [actions],
   );
 
-  const report = (result: Promise<ActionResult>) => {
+  const report = useCallback((result: Promise<ActionResult>) => {
     void result.then((done) => setProblem(done.ok ? null : done.problem));
-  };
+  }, []);
+
+  const onLoadOlder = useCallback(() => {
+    void actions.loadOlder();
+  }, [actions]);
+
+  const onToggleReaction = useCallback(
+    (message: Message, emoji: string) => report(actions.toggleReaction(message.id, emoji)),
+    [actions, report],
+  );
+
+  const onRetrySlack = useCallback(
+    (message: Message) => report(actions.retrySlack(message.id)),
+    [actions, report],
+  );
+
+  const onRetryUnsent = useCallback(
+    (id: string) => {
+      void actions.retryUnsent(id);
+    },
+    [actions],
+  );
+
+  const onDiscardUnsent = useCallback(
+    (id: string) => {
+      void actions.discardUnsent(id);
+    },
+    [actions],
+  );
 
   const startEdit = (message: Message) => {
     const typed = toTypedText(message.text, place.namesOf(message), isChannel);
@@ -105,11 +133,15 @@ function ThreadChat({
   };
 
   const now = useMinuteClock();
-  const rows = streamRows(thread.replies, thread.unsent, {
-    viewerId,
-    unreadAfterSequence: null,
-    now,
-  });
+  const rows = useMemo(
+    () =>
+      streamRows(thread.replies, thread.unsent, {
+        viewerId,
+        unreadAfterSequence: null,
+        now,
+      }),
+    [thread.replies, thread.unsent, viewerId, now],
+  );
   const menu =
     selected === null
       ? null
@@ -122,43 +154,59 @@ function ThreadChat({
           inMainList: false,
         });
   const placeName = row === undefined ? "" : row.kind === "channel" ? `#${row.title}` : row.title;
-  const parentHeader =
-    parent === null ? null : (
-      <View style={{ paddingBottom: spacing.sm }}>
-        {isDeleted(parent) ? (
-          <View style={{ paddingHorizontal: spacing.lg, paddingVertical: spacing.md }}>
-            <AppText color="secondary" style={styles.italic}>
-              The message that started this thread was deleted. Its replies are still here.
+  const parentHeader = useMemo(
+    () =>
+      parent === null ? null : (
+        <View style={{ paddingBottom: spacing.sm }}>
+          {isDeleted(parent) ? (
+            <View style={{ paddingHorizontal: spacing.lg, paddingVertical: spacing.md }}>
+              <AppText color="secondary" style={styles.italic}>
+                The message that started this thread was deleted. Its replies are still here.
+              </AppText>
+            </View>
+          ) : (
+            <MessageRow
+              message={parent}
+              grouped={false}
+              names={namesOf(parent)}
+              now={now}
+              canReact={canPost}
+              showLinkPreviews={showLinkPreviews}
+              onLongPress={setSelected}
+              onToggleReaction={onToggleReaction}
+              onRetrySlack={onRetrySlack}
+            />
+          )}
+          <View
+            style={[
+              styles.count,
+              { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, gap: spacing.sm },
+            ]}
+          >
+            <AppText variant="caption" color="secondary">
+              {parent.thread === null
+                ? "No replies yet"
+                : replyCountLabel(parent.thread.replyCount)}
             </AppText>
-          </View>
-        ) : (
-          <MessageRow
-            message={parent}
-            grouped={false}
-            names={place.namesOf(parent)}
-            now={now}
-            canReact={canPost}
-            showLinkPreviews={place.showLinkPreviews}
-            onLongPress={setSelected}
-            onToggleReaction={(message, emoji) => report(actions.toggleReaction(message.id, emoji))}
-            onRetrySlack={(message) => report(actions.retrySlack(message.id))}
-          />
-        )}
-        <View
-          style={[
-            styles.count,
-            { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, gap: spacing.sm },
-          ]}
-        >
-          <AppText variant="caption" color="secondary">
-            {parent.thread === null ? "No replies yet" : replyCountLabel(parent.thread.replyCount)}
-          </AppText>
-          <View style={styles.fill}>
-            <Divider />
+            <View style={styles.fill}>
+              <Divider />
+            </View>
           </View>
         </View>
-      </View>
-    );
+      ),
+    [
+      parent,
+      spacing.sm,
+      spacing.lg,
+      spacing.md,
+      namesOf,
+      now,
+      canPost,
+      showLinkPreviews,
+      onToggleReaction,
+      onRetrySlack,
+    ],
+  );
 
   return (
     <SafeAreaView style={[styles.fill, { backgroundColor: colors.surfacePaper }]}>
@@ -294,18 +342,12 @@ function ThreadChat({
             now={now}
             canReact={canPost}
             showLinkPreviews={place.showLinkPreviews}
-            onLoadOlder={() => {
-              void actions.loadOlder();
-            }}
+            onLoadOlder={onLoadOlder}
             onLongPress={setSelected}
-            onToggleReaction={(message, emoji) => report(actions.toggleReaction(message.id, emoji))}
-            onRetrySlack={(message) => report(actions.retrySlack(message.id))}
-            onRetryUnsent={(id) => {
-              void actions.retryUnsent(id);
-            }}
-            onDiscardUnsent={(id) => {
-              void actions.discardUnsent(id);
-            }}
+            onToggleReaction={onToggleReaction}
+            onRetrySlack={onRetrySlack}
+            onRetryUnsent={onRetryUnsent}
+            onDiscardUnsent={onDiscardUnsent}
             focusKey={thread.target?.status === "found" ? thread.target.messageId : null}
           />
         )}

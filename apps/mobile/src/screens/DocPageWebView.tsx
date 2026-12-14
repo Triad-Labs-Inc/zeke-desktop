@@ -1,3 +1,4 @@
+import { memo, useCallback, useMemo } from "react";
 import { StyleSheet } from "react-native";
 import { WebView, type WebViewMessageEvent, type WebViewNavigation } from "react-native-webview";
 import editorHtml from "virtual:doc-editor-html";
@@ -25,6 +26,13 @@ export type DocPageView = InstanceType<typeof PageWebView>;
 const pageUrl = "https://doc-editor.zeke.invalid/";
 
 /**
+ * Hoisted source object so `react-native-webview` keeps the same `source`
+ * identity across renders instead of re-serializing ~885 KB of inline HTML
+ * across the native bridge.
+ */
+const pageSource = { html: editorHtml, baseUrl: pageUrl };
+
+/**
  * Every navigation reaches `isPageLoad`: `react-native-webview` hands one
  * outside `originWhitelist` to iOS to open, unasked. Only the page itself
  * loads; nothing else is loaded or opened.
@@ -33,7 +41,7 @@ const everyOrigin = ["*"];
 
 const isPageLoad = (request: WebViewNavigation) => request.url === pageUrl;
 
-export function DocPageWebView({
+export const DocPageWebView = memo(function DocPageWebView({
   viewRef,
   onMessage,
   onEnded,
@@ -46,17 +54,23 @@ export function DocPageWebView({
   readonly onEnded: () => void;
   readonly backgroundColor: string;
 }) {
+  const handleMessage = useCallback(
+    (event: WebViewMessageEvent) => onMessage(event.nativeEvent.data),
+    [onMessage],
+  );
+  const webViewStyle = useMemo(() => [styles.fill, { backgroundColor }], [backgroundColor]);
+  const containerStyle = useMemo(() => ({ backgroundColor }), [backgroundColor]);
   return (
     <PageWebView
       ref={viewRef}
-      source={{ html: editorHtml, baseUrl: pageUrl }}
+      source={pageSource}
       originWhitelist={everyOrigin}
       onShouldStartLoadWithRequest={isPageLoad}
-      onMessage={(event: WebViewMessageEvent) => onMessage(event.nativeEvent.data)}
+      onMessage={handleMessage}
       onContentProcessDidTerminate={onEnded}
       onRenderProcessGone={onEnded}
-      style={[styles.fill, { backgroundColor }]}
-      containerStyle={{ backgroundColor }}
+      style={webViewStyle}
+      containerStyle={containerStyle}
       // The page keeps nothing on the phone: no cookies, storage or cache.
       incognito
       cacheEnabled={false}
@@ -73,6 +87,6 @@ export function DocPageWebView({
       webviewDebuggingEnabled={__DEV__}
     />
   );
-}
+});
 
 const styles = StyleSheet.create({ fill: { flex: 1 } });

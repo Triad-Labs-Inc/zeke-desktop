@@ -21,7 +21,7 @@ import type {
   NotificationSettingsController,
   NotificationSettingsSnapshot,
 } from "./notificationSettingsController.ts";
-import type { Workspace, WorkspaceRole } from "../lib/wire.ts";
+import type { Member, Workspace, WorkspaceRole } from "../lib/wire.ts";
 import type { PushController, PushSnapshot } from "./pushController.ts";
 import type { SlackController, SlackSnapshot } from "./slackController.ts";
 import type { ThreadsController, ThreadsSnapshot } from "./threadsController.ts";
@@ -81,14 +81,28 @@ export const useWorkspace = (): {
 };
 
 /**
+ * The workspace's member list alone: re-renders only when the member list
+ * changes, never on typing, presence, or unread ticks.
+ */
+export const useWorkspaceMembers = (): ReadonlyArray<Member> => {
+  const { workspace } = useController();
+  return useSyncExternalStore(workspace.subscribe, () => workspace.getSnapshot().members);
+};
+
+/**
  * The session's entry for the workspace the person is in (its name and
- * their role), or `undefined` while the list loads.
+ * their role), or `undefined` while the list loads. Subscribes only to the
+ * selected `workspaceId`, never to typing, presence, or unread changes.
  */
 export const useCurrentWorkspace = (): Workspace | undefined => {
-  const { session } = useAppSession();
-  const { workspace } = useWorkspace();
+  const controller = useController();
+  const session = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  const workspaceId = useSyncExternalStore(
+    controller.workspace.subscribe,
+    () => controller.workspace.getSnapshot().workspaceId,
+  );
   return session.workspaces.status === "loaded"
-    ? session.workspaces.workspaces.find(({ id }) => id === workspace.workspaceId)
+    ? session.workspaces.workspaces.find(({ id }) => id === workspaceId)
     : undefined;
 };
 

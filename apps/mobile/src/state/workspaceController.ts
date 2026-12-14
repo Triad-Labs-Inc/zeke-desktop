@@ -405,7 +405,28 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     }
     update({ readState, notify, problem: null });
     if (snapshot.status === "ready") {
-      await scheduleSaveLists();
+      const cache = services.cache();
+      if (cache !== null) {
+        const ids = new Set<string>();
+        for (const channel of snapshot.channels) ids.add(channel.id);
+        for (const conversation of snapshot.conversations) ids.add(conversation.id);
+        for (const conversation of snapshot.hiddenConversations) ids.add(conversation.id);
+        for (const channelId of readState.keys()) ids.add(channelId);
+        const entries = [...ids].map((channelId) => {
+          const state = readState.get(channelId);
+          return {
+            channelId,
+            latestSequence: state?.latestSequence ?? 0,
+            lastReadSequence: state?.lastReadSequence ?? null,
+            unreadCount: state?.unreadCount ?? 0,
+            mentionCount: state?.mentionCount ?? 0,
+            notify: notify.get(channelId) ?? null,
+          };
+        });
+        await cache
+          .updateChannelReadStates(bound.accountId, bound.workspaceId, entries)
+          .catch(() => undefined);
+      }
     }
   };
 
@@ -487,11 +508,16 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
       mentionCount: 0,
       activityAt: null,
     };
+    const next = change(known);
     const readState = new Map(snapshot.readState);
-    readState.set(channelId, change(known));
+    readState.set(channelId, next);
     update({ readState });
-    if (snapshot.status === "ready") {
-      void scheduleSaveLists();
+    const bound = binding;
+    if (snapshot.status === "ready" && bound !== null) {
+      void services
+        .cache()
+        ?.updateChannelReadState(bound.accountId, bound.workspaceId, channelId, next)
+        .catch(() => undefined);
     }
   };
 
@@ -501,8 +527,12 @@ export const createWorkspaceController = (services: WorkspaceServices) => {
     const notify = new Map(snapshot.notify);
     notify.set(channelId, setting);
     update({ notify });
-    if (snapshot.status === "ready") {
-      void scheduleSaveLists();
+    const bound = binding;
+    if (snapshot.status === "ready" && bound !== null) {
+      void services
+        .cache()
+        ?.updateChannelNotify(bound.accountId, bound.workspaceId, channelId, setting)
+        .catch(() => undefined);
     }
   };
 

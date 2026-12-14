@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert, Pressable, StyleSheet, TextInput, View } from "react-native";
 import {
   activeMention,
@@ -60,6 +60,9 @@ const attachChoices: ReadonlyArray<{ readonly label: string; readonly source: At
 
 /** How long the picker waits after a key before it searches Slack's people. */
 const slackSearchDelayMillis = 250;
+
+/** How long rapid typing waits before persisting the draft to SQLite. */
+const draftSaveDelayMillis = 250;
 
 /**
  * The message box: a growing text field that keeps its draft, the `@`
@@ -125,6 +128,45 @@ export function MessageComposer({
   const [prefillKey, setPrefillKey] = useState<number | null>(null);
   const latestText = useRef(text);
   const sending = useRef(false);
+  const onChangeDraftRef = useRef(onChangeDraft);
+  useLayoutEffect(() => {
+    onChangeDraftRef.current = onChangeDraft;
+  });
+  const pendingDraftRef = useRef<string | null>(null);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingNotifiedRef = useRef(false);
+
+  const flushPendingDraft = useCallback(() => {
+    if (draftTimerRef.current !== null) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    const pending = pendingDraftRef.current;
+    if (pending !== null) {
+      pendingDraftRef.current = null;
+      onChangeDraftRef.current(pending);
+    }
+  }, []);
+
+  const cancelPendingDraft = useCallback(() => {
+    if (draftTimerRef.current !== null) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    pendingDraftRef.current = null;
+    typingNotifiedRef.current = false;
+  }, []);
+
+  // Flush in `useLayoutEffect` so unmount runs strictly before parent `useEffect`
+  // cleanups (`controller.stop()` sets `binding = null`), keeping final keystrokes
+  // persisted and avoiding a dangling `Typing: true` after `stopTyping()`.
+  useLayoutEffect(() => flushPendingDraft, [flushPendingDraft]);
+
+  useLayoutEffect(() => {
+    if (editing !== null) {
+      flushPendingDraft();
+    }
+  }, [editing, flushPendingDraft]);
 
   // The draft read from the cache fills the box once.
   if (!restored && draft !== null) {
@@ -160,6 +202,14 @@ export function MessageComposer({
     setForcedCaret(prefill.text.length);
     setProblem(null);
   }
+
+  // Cancel any pending debounced draft synchronously at commit so an older timer
+  // cannot fire and overwrite the newly applied share prefill.
+  useLayoutEffect(() => {
+    if (prefill !== null && prefillKey === prefill.key) {
+      cancelPendingDraft();
+    }
+  }, [prefill, prefillKey, cancelPendingDraft]);
 
   // Clear the parent's prefill once applied so remounting the composer (e.g.
   // returning from a conversation's Docs tab) never replays an older share.
@@ -199,7 +249,22 @@ export function MessageComposer({
     }
     setPicked((current) => picksWritten(next, current));
     if (editing === null) {
-      onChangeDraft(next);
+      if (next.trim() === "") {
+        cancelPendingDraft();
+        onChangeDraftRef.current(next);
+      } else if (!typingNotifiedRef.current) {
+        // Persist immediately on the first non-empty keystroke so typing notices
+        // start without delay, then debounce subsequent characters in the burst.
+        cancelPendingDraft();
+        typingNotifiedRef.current = true;
+        onChangeDraftRef.current(next);
+      } else {
+        pendingDraftRef.current = next;
+        if (draftTimerRef.current !== null) {
+          clearTimeout(draftTimerRef.current);
+        }
+        draftTimerRef.current = setTimeout(flushPendingDraft, draftSaveDelayMillis);
+      }
     }
   };
 
@@ -217,7 +282,11 @@ export function MessageComposer({
     setForcedCaret(inserted.caret);
   };
 
-  const finish = async (work: () => Promise<ActionResult>, submittedText: string) => {
+  const finish = async (
+    work: () => Promise<ActionResult>,
+    submittedText: string,
+    droppedDraft: string | null,
+  ) => {
     // `busy` lands on the next render: two taps in one frame must not send twice.
     if (sending.current) {
       return;
@@ -230,6 +299,15 @@ export function MessageComposer({
     setBusy(false);
     if (!result.ok) {
       setProblem(result.problem);
+      if (
+        editing === null &&
+        droppedDraft !== null &&
+        pendingDraftRef.current === null &&
+        latestText.current === submittedText
+      ) {
+        // Re-persist the pending draft skipped right before the failed send.
+        onChangeDraftRef.current(droppedDraft);
+      }
       return;
     }
     setProblem(null);
@@ -255,10 +333,16 @@ export function MessageComposer({
     const sentText = toSentText(text, effectivePicked, inChannel);
     const isPlainReply = alsoSendLabel !== undefined && !alsoSend;
     const go = () => {
+      const droppedDraft = editing === null ? pendingDraftRef.current : null;
+      if (editing === null) {
+        // Drop any debounced draft save so it cannot race with `onSend` clearing the draft.
+        cancelPendingDraft();
+      }
       void finish(
         () =>
           editing === null ? onSend(sentText, alsoSend) : onSaveEdit(editing.messageId, sentText),
         submittedText,
+        droppedDraft,
       );
     };
     const broadcast = broadcastToAsk({

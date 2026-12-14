@@ -225,8 +225,10 @@ export const conversationRow = (
   };
 };
 
+const titleCollator = new Intl.Collator(undefined, { sensitivity: "base" });
+
 const byTitle = (a: SidebarRow, b: SidebarRow) =>
-  a.title.localeCompare(b.title, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id);
+  titleCollator.compare(a.title, b.title) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 const byRecent = (a: SidebarRow, b: SidebarRow) => {
   if (a.activityAt !== b.activityAt) {
@@ -327,20 +329,43 @@ export interface TabBadges {
   readonly inbox: Rollup;
 }
 
+const rollupIds = (
+  ids: ReadonlyArray<{ readonly id: string }>,
+  input: Pick<SidebarInput, "readState" | "notify">,
+): Rollup => {
+  let unread = false;
+  let mentionCount = 0;
+  for (const { id } of ids) {
+    const state = input.readState.get(id);
+    if (state === undefined) {
+      continue;
+    }
+    mentionCount += state.mentionCount;
+    if (!unread && state.unreadCount > 0 && !isMutedIn(input, id)) {
+      unread = true;
+    }
+  }
+  return { unread, mentionCount };
+};
+
 export const tabBadges = (
   input: SidebarInput,
   hiddenConversations: ReadonlyArray<Conversation>,
   inboxUnreadCount = 0,
   includeArchived = false,
-): TabBadges => ({
-  home: rollupOf(
-    (includeArchived ? input.channels : activeChannels(input.channels)).map((channel) =>
-      channelRow(channel, input),
-    ),
-  ),
-  dms: rollupOf(dmRows(input, [...input.conversations, ...hiddenConversations])),
-  inbox: { unread: inboxUnreadCount > 0, mentionCount: inboxUnreadCount },
-});
+): TabBadges => {
+  const home = rollupIds(includeArchived ? input.channels : activeChannels(input.channels), input);
+  const listedDms = rollupIds(input.conversations, input);
+  const hiddenDms = rollupIds(hiddenConversations, input);
+  return {
+    home,
+    dms: {
+      unread: listedDms.unread || hiddenDms.unread,
+      mentionCount: listedDms.mentionCount + hiddenDms.mentionCount,
+    },
+    inbox: { unread: inboxUnreadCount > 0, mentionCount: inboxUnreadCount },
+  };
+};
 
 const monthNames = [
   "Jan",

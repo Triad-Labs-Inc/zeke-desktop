@@ -1,6 +1,6 @@
 import { canBrowseChannels, canCreateChannels } from "@zeke/shared/workspacePermissions";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -25,7 +25,6 @@ import {
   useThreadsList,
   useWorkspace,
 } from "../../src/state/AppSessionProvider.tsx";
-import { sidebarInputOf } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { iconStroke } from "../../src/theme/tokens.ts";
 import { AppText } from "../../src/ui/AppText.tsx";
@@ -64,7 +63,31 @@ export default function Home() {
   const mayCreate = current !== undefined && canCreateChannels(current.role);
   // Guests cannot open Browse channels, so their archived channels stay listed on Home.
   const includeArchived = current !== undefined && !mayBrowse;
-  const sections = homeSections(sidebarInputOf(workspace), view, includeArchived);
+  const sections = useMemo(
+    () =>
+      homeSections(
+        {
+          viewerId: workspace.accountId ?? "",
+          channels: workspace.channels,
+          conversations: workspace.conversations,
+          readState: workspace.readState,
+          presence: workspace.live.presence,
+          notify: workspace.notify,
+        },
+        view,
+        includeArchived,
+      ),
+    [
+      workspace.accountId,
+      workspace.channels,
+      workspace.conversations,
+      workspace.readState,
+      workspace.live.presence,
+      workspace.notify,
+      view,
+      includeArchived,
+    ],
+  );
 
   const toggleSection = (key: SectionKey) => {
     const collapsed = new Set(view.collapsed);

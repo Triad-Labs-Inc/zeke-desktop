@@ -1,6 +1,6 @@
 import { canBrowseChannels } from "@zeke/shared/workspacePermissions";
 import { Tabs } from "expo-router";
-import { createContext, useContext } from "react";
+import { createContext, useContext, useMemo } from "react";
 import { type ColorValue, StyleSheet, View } from "react-native";
 import { inboxTabAccessibilityLabel } from "../../src/lib/inboxModel.ts";
 import { rollupAccessibilityLabel, tabBadges, type TabBadges } from "../../src/lib/sidebarModel.ts";
@@ -10,7 +10,6 @@ import {
   useInbox,
   useWorkspace,
 } from "../../src/state/AppSessionProvider.tsx";
-import { sidebarInputOf } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { iconStroke } from "../../src/theme/tokens.ts";
 import { Avatar } from "../../src/ui/Avatar.tsx";
@@ -18,6 +17,7 @@ import { FileText, House, type Icon, Inbox, MessageCircle } from "../../src/ui/i
 import { type CountNoun, UnreadMarks } from "../../src/ui/Marks.tsx";
 
 const emptyRollup = { unread: false, mentionCount: 0 } as const;
+const emptyPresence = new Map<string, never>();
 /** The Inbox counts unread items, not mentions. */
 const inboxNoun: CountNoun = ["unread", "unread"];
 const TabBadgesContext = createContext<TabBadges>({
@@ -111,11 +111,30 @@ export default function WorkspaceTabs() {
   const { inbox } = useInbox();
   const current = useCurrentWorkspace();
   const includeArchived = current !== undefined && !canBrowseChannels(current.role);
-  const badges = tabBadges(
-    sidebarInputOf(workspace),
-    workspace.hiddenConversations,
-    inbox.unreadCount,
-    includeArchived,
+  const badges = useMemo(
+    () =>
+      tabBadges(
+        {
+          viewerId: "",
+          channels: workspace.channels,
+          conversations: workspace.conversations,
+          readState: workspace.readState,
+          presence: emptyPresence,
+          notify: workspace.notify,
+        },
+        workspace.hiddenConversations,
+        inbox.unreadCount,
+        includeArchived,
+      ),
+    [
+      workspace.channels,
+      workspace.conversations,
+      workspace.hiddenConversations,
+      workspace.readState,
+      workspace.notify,
+      inbox.unreadCount,
+      includeArchived,
+    ],
   );
 
   return (
