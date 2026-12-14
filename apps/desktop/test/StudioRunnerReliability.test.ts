@@ -369,6 +369,181 @@ describe("Studio Runner Reliability & Durability Invariants", () => {
       }),
   );
 
+  it.effect(
+    "revisits a dead run deferred during wake once its pending TextDelta retries succeed",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempDir();
+        const workDir = makeTempDir();
+        let blockChunks = true;
+        const mainListeners = new Set<(raw: unknown) => void>();
+        let sendToMain: ((msg: RunnerToMainEnvelope) => void) | undefined;
+        let currentEpoch = 0;
+        let nextSeq = 0;
+        const allocSeq = () => {
+          nextSeq += 1;
+          return nextSeq;
+        };
+        const decodeMainEnvelope = Schema.decodeUnknownSync(MainToRunnerEnvelope);
+
+        const faultStoreLayer = Layer.effect(
+          StudioStore,
+          Effect.gen(function* () {
+            const real = yield* StudioStore;
+            const wrapped: StudioStoreService = {
+              ...real,
+              appendMessageChunk: (s, input) => {
+                if (blockChunks) {
+                  return Effect.fail(
+                    new StudioStoreIOError({
+                      dbPath: root,
+                      operation: "appendMessageChunk",
+                      code: "SQLITE_BUSY",
+                    }),
+                  );
+                }
+                return real.appendMessageChunk(s, input);
+              },
+            };
+            return wrapped;
+          }),
+        ).pipe(Layer.provide(StudioStore.layer({ storageRoot: root })));
+
+        const scriptedFactory: RunnerProcessFactory = (): RunnerProcessHandle => {
+          sendToMain = (msg) => {
+            for (const listener of mainListeners) {
+              listener(msg);
+            }
+          };
+          queueMicrotask(() => {
+            sendToMain?.({
+              protocolVersion: 1,
+              epoch: 0,
+              seq: 0,
+              payload: { _tag: "Hello", runnerPid: process.pid },
+            });
+          });
+          return {
+            send: (raw) => {
+              const env = decodeMainEnvelope(raw);
+              if (env.payload["_tag"] === "Initialize") {
+                currentEpoch = env.epoch;
+                sendToMain?.({
+                  protocolVersion: 1,
+                  epoch: currentEpoch,
+                  seq: allocSeq(),
+                  payload: { _tag: "Ready" },
+                });
+              } else if (env.payload["_tag"] === "ProbeLiveness") {
+                // Report all runs dead on wake.
+                sendToMain?.({
+                  protocolVersion: 1,
+                  epoch: currentEpoch,
+                  seq: allocSeq(),
+                  payload: {
+                    _tag: "LivenessReport",
+                    probeId: env.payload.probeId,
+                    aliveRunIds: [],
+                    deadRunIds: [...env.payload.runIds],
+                  },
+                });
+              }
+            },
+            onMessage: (handler) => {
+              mainListeners.add(handler);
+              return () => mainListeners.delete(handler);
+            },
+            onExit: () => () => {},
+            kill: () => {},
+          };
+        };
+
+        yield* Effect.gen(function* () {
+          const store = yield* StudioStore;
+          const supervisor = yield* RunnerSupervisor;
+          yield* supervisor.start;
+          assert.isTrue(yield* supervisor.waitUntilReady(3_000));
+
+          const chat = yield* store.createChat(scope, { title: "Deferred wake", workDir });
+          const { run } = yield* store.startRun(scope, {
+            chatId: chat.chatId,
+            clientRequestId: "req-deferred-wake-1",
+            prompt: "Sleep with failed text",
+            target: baseTarget,
+          });
+          assert.isTrue(
+            yield* supervisor.dispatchRun(scope, {
+              runId: run.runId,
+              chatId: chat.chatId,
+              prompt: "Sleep with failed text",
+              workDir,
+              inputsDir: null,
+              attachments: [],
+              target: run.target,
+              providerSessionId: null,
+              nativeSessionRef: null,
+              resumeGeneration: 0,
+            }),
+          );
+
+          const now = "2026-01-01T00:00:00.000Z";
+          sendToMain?.({
+            protocolVersion: 1,
+            epoch: currentEpoch,
+            seq: allocSeq(),
+            payload: { _tag: "RunStarted", runId: run.runId, startedAt: now },
+          });
+          // TextDelta fails while SQLite is busy, keeping a pending retry entry for run.runId.
+          sendToMain?.({
+            protocolVersion: 1,
+            epoch: currentEpoch,
+            seq: allocSeq(),
+            payload: {
+              _tag: "TextDelta",
+              runId: run.runId,
+              delta: "Saved before wake",
+              createdAt: now,
+            },
+          });
+
+          const runPromise = Effect.runPromiseWith(yield* Effect.context());
+          yield* Effect.promise(() =>
+            waitFor(
+              async () => (await runPromise(store.getRun(scope, run.runId)))?.status === "running",
+            ),
+          );
+
+          // Sleep and wake while TextDelta is still failing -> onResume defers sleep_stalled.
+          yield* supervisor.onSuspend;
+          yield* supervisor.onResume;
+          assert.strictEqual(supervisor.activeRunCount(), 1);
+
+          // Unblock SQLite writes -> timer retry saves TextDelta AND revisits deferred dead run!
+          blockChunks = false;
+          yield* Effect.promise(() =>
+            waitFor(
+              async () =>
+                (await runPromise(store.getRun(scope, run.runId)))?.status === "interrupted",
+              4_000,
+            ),
+          );
+
+          const finalRun = yield* store.getRun(scope, run.runId);
+          assert.strictEqual(finalRun?.errorCode, "sleep_stalled");
+          assert.strictEqual(supervisor.activeRunCount(), 0);
+          const messages = yield* store.listMessages(scope, chat.chatId);
+          assert.strictEqual(messages[1]?.content, "Saved before wake");
+        }).pipe(
+          Effect.provide(
+            RunnerSupervisor.layer({
+              spawnRunner: scriptedFactory,
+              baseBackoffMillis: 20,
+            }).pipe(Layer.provideMerge(faultStoreLayer)),
+          ),
+        );
+      }),
+  );
+
   it("drains queued TextDelta and completed RunTerminal before emitting ShutdownComplete", async () => {
     const outbound: Array<RunnerToMainEnvelope> = [];
     const mainToRunner = new Set<(message: unknown) => void>();

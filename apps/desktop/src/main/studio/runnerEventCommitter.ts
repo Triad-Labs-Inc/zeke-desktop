@@ -334,7 +334,6 @@ export interface PendingRetryCommit<TTrack extends CommitTarget> {
 
 const defaultBaseRetryMillis = 50;
 const defaultMaxRetryMillis = 2_000;
-const defaultMaxRetryAttempts = 12;
 
 /**
  * Tracks contiguous durable Ack progress per epoch and owns serialized
@@ -343,6 +342,8 @@ const defaultMaxRetryAttempts = 12;
  * Guarantees:
  * - `highestProcessedSeq` advances ONLY AFTER a frame is committed or retained
  *   in `failed`, making premature `Ack(seq)` for an uncommitted frame impossible.
+ * - Retryable failures (`StudioStoreIOError`) are NEVER abandoned or
+ *   acknowledged past while the epoch is alive; backoff caps at `2_000 ms`.
  * - All `flush()` calls serialize onto `flushChain` so crash/shutdown drains
  *   can never overlap a timer-driven retry and double-commit text chunks.
  */
@@ -351,15 +352,14 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(options: {
   readonly isStopped: () => boolean;
   readonly commit: (track: TTrack, payload: RunScopedRunnerPayload) => Promise<CommitOutcome>;
   readonly onCommitted: (track: TTrack, payload: RunScopedRunnerPayload) => void;
+  readonly onRunDrained?: (epoch: number, runId: string) => void;
   readonly sendAck: (epoch: number, ackedSeq: number) => void;
   readonly enqueueFlush: (flush: () => Promise<void>) => void;
   readonly baseRetryDelayMillis?: number;
   readonly maxRetryDelayMillis?: number;
-  readonly maxRetryAttempts?: number;
 }) => {
   const baseRetryDelayMillis = options.baseRetryDelayMillis ?? defaultBaseRetryMillis;
   const maxRetryDelayMillis = options.maxRetryDelayMillis ?? defaultMaxRetryMillis;
-  const maxRetryAttempts = options.maxRetryAttempts ?? defaultMaxRetryAttempts;
 
   let failed: Array<PendingRetryCommit<TTrack>> = [];
   let highestProcessedSeq = 0;
@@ -441,6 +441,7 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(options: {
     }
     const blockedRuns = new Set<string>();
     const remaining: Array<PendingRetryCommit<TTrack>> = [];
+    const touchedRuns = new Map<string, number>();
 
     for (const item of failed) {
       if (targetEpoch !== undefined && item.epoch !== targetEpoch) {
@@ -452,23 +453,25 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(options: {
         remaining.push(item);
         continue;
       }
+      touchedRuns.set(runId, item.epoch);
       const outcome = await options.commit(item.track, item.payload);
       if (outcome === "committed") {
         options.onCommitted(item.track, item.payload);
       } else if (outcome === "retryable_error") {
         item.attempts += 1;
-        if (item.attempts < maxRetryAttempts) {
-          blockedRuns.add(runId);
-          remaining.push(item);
-        }
-        // Exhausted retries drop from the retry buffer so one broken scope cannot
-        // permanently deadlock cumulative Ack for unrelated workspaces.
+        blockedRuns.add(runId);
+        remaining.push(item);
       }
       // `permanent_error` is logged inside commitRunPayload and not re-queued.
     }
 
     failed = remaining;
     emitContiguousAck(options.getCurrentEpoch());
+    for (const [runId, itemEpoch] of touchedRuns.entries()) {
+      if (!failed.some((item) => item.epoch === itemEpoch && item.payload.runId === runId)) {
+        options.onRunDrained?.(itemEpoch, runId);
+      }
+    }
     if (failed.length > 0 && flushOptions?.scheduleNext !== false) {
       scheduleRetry();
     } else if (failed.length === 0) {

@@ -13,7 +13,7 @@ import {
 } from "@zeke/shared";
 import { Context, Effect, Layer, Schema } from "effect";
 import { randomUUID } from "node:crypto";
-import { escalateKillProcessGroup, isSafeTargetPgid } from "../../runner/ProcessHost.ts";
+import { makeEpochPgidRegistry } from "./pgidRegistry.ts";
 import {
   commitRunPayload,
   finalizeRunInStore,
@@ -160,8 +160,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     let unsubExit: (() => void) | undefined;
 
     const activeRuns = new Map<string, ActiveRunTrack>();
-    // Tracked PGIDs grouped by epoch -> runId -> Set<pgid> for surgical or epoch-wide reaping.
-    const trackedPgids = new Map<number, Map<string, Set<number>>>();
+    const pgids = makeEpochPgidRegistry(pgidKillGraceMillis);
     const listeners = new Set<(event: SupervisedStudioEvent) => void>();
     const readyWaiters = new Set<(ready: boolean) => void>();
     const livenessWaiters = new Map<
@@ -179,6 +178,87 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     let shutdownInFlight: Promise<void> | undefined;
     let recoveryInFlight: Promise<void> = Promise.resolve();
     let commitChain: Promise<void> = Promise.resolve();
+    // Runs reported dead on wake while earlier writes were awaiting retry; finalized once writes drain.
+    const deferredSleepStalledRuns = new Map<
+      string,
+      { readonly epoch: number; readonly powerGeneration: number }
+    >();
+    const sleepRetryTimers = new Set<ReturnType<typeof setTimeout>>();
+
+    const clearDeferredSleepState = () => {
+      deferredSleepStalledRuns.clear();
+      for (const timer of sleepRetryTimers) {
+        clearTimeout(timer);
+      }
+      sleepRetryTimers.clear();
+    };
+
+    const interruptSleepStalledTrack = async (
+      track: ActiveRunTrack,
+      expectedPowerGeneration: number,
+      at: string,
+      attempt = 0,
+    ): Promise<void> => {
+      const isStale = () =>
+        shutDown ||
+        suspended ||
+        powerGeneration !== expectedPowerGeneration ||
+        track.epoch !== epoch;
+      if (isStale()) {
+        return;
+      }
+      const currentTrack = activeRuns.get(track.runId);
+      if (currentTrack === undefined || currentTrack.epoch !== track.epoch) {
+        return;
+      }
+      if (ackTracker.hasPendingForRun(track.epoch, track.runId)) {
+        deferredSleepStalledRuns.set(track.runId, {
+          epoch: track.epoch,
+          powerGeneration: expectedPowerGeneration,
+        });
+        return;
+      }
+      if (attempt === 0) {
+        postToRunner({ _tag: "CancelRun", runId: track.runId, reason: "sleep_stalled" });
+        await pgids.killForRun(track.epoch, track.runId);
+        if (isStale()) {
+          return;
+        }
+      }
+      const outcome = await runPromise(
+        finalizeRunInStore(store, track.scope, {
+          runId: track.runId,
+          status: "interrupted",
+          errorCode: "sleep_stalled",
+          errorMessage: "The task stopped responding after your Mac woke from sleep.",
+          finishedAt: at,
+        }),
+      );
+      if (outcome === "retryable_error") {
+        if (isStale()) {
+          return;
+        }
+        // Retain in `activeRuns` and retry with bounded exponential backoff so transient
+        // SQLite errors never drop the run or spam timers.
+        const delay = Math.min(2_000, 100 * 2 ** attempt);
+        const timer = setTimeout(() => {
+          sleepRetryTimers.delete(timer);
+          commitChain = commitChain
+            .then(() =>
+              interruptSleepStalledTrack(track, expectedPowerGeneration, nowIso(), attempt + 1),
+            )
+            .catch(() => undefined);
+        }, delay);
+        sleepRetryTimers.add(timer);
+        return;
+      }
+      if (activeRuns.delete(track.runId)) {
+        emitStateChanged();
+      }
+      if (outcome === "committed") {
+        notify({ kind: "committed", scope: track.scope, runId: track.runId });
+      }
+    };
 
     const ackTracker = makeDurableAckTracker<ActiveRunTrack>({
       getCurrentEpoch: () => epoch,
@@ -186,10 +266,27 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       commit: (track, payload) => runPromise(commitRunPayload(store, track, payload)),
       onCommitted: (track, payload) => {
         if (payload["_tag"] === "RunTerminal") {
+          deferredSleepStalledRuns.delete(payload.runId);
           activeRuns.delete(payload.runId);
           emitStateChanged();
         }
         notify({ kind: "committed", scope: track.scope, runId: payload.runId });
+      },
+      onRunDrained: (drainedEpoch, runId) => {
+        if (drainedEpoch !== epoch) {
+          return;
+        }
+        const deferred = deferredSleepStalledRuns.get(runId);
+        if (deferred === undefined || deferred.epoch !== drainedEpoch) {
+          return;
+        }
+        deferredSleepStalledRuns.delete(runId);
+        const track = activeRuns.get(runId);
+        if (track !== undefined && track.epoch === drainedEpoch) {
+          commitChain = commitChain
+            .then(() => interruptSleepStalledTrack(track, deferred.powerGeneration, nowIso()))
+            .catch(() => undefined);
+        }
       },
       sendAck: (targetEpoch, ackedSeq) => {
         postToRunner({ _tag: "Ack", ackedSeq }, targetEpoch);
@@ -199,21 +296,13 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       },
     });
 
-    const currentState = (): RunnerSupervisorState => {
-      let pgidCount = 0;
-      for (const byRun of trackedPgids.values()) {
-        for (const set of byRun.values()) {
-          pgidCount += set.size;
-        }
-      }
-      return {
-        phase,
-        epoch,
-        suspended,
-        activeRunCount: activeRuns.size,
-        trackedPgidCount: pgidCount,
-      };
-    };
+    const currentState = (): RunnerSupervisorState => ({
+      phase,
+      epoch,
+      suspended,
+      activeRunCount: activeRuns.size,
+      trackedPgidCount: pgids.count(),
+    });
 
     const notify = (event: SupervisedStudioEvent) => {
       for (const listener of listeners) {
@@ -305,69 +394,6 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       }
     };
 
-    const recordPgid = (targetEpoch: number, runId: string, pgid: number): boolean => {
-      if (!isSafeTargetPgid(pgid)) {
-        return false;
-      }
-      let byRun = trackedPgids.get(targetEpoch);
-      if (byRun === undefined) {
-        byRun = new Map();
-        trackedPgids.set(targetEpoch, byRun);
-      }
-      let set = byRun.get(runId);
-      if (set === undefined) {
-        set = new Set();
-        byRun.set(runId, set);
-      }
-      set.add(pgid);
-      return true;
-    };
-
-    const removePgid = (targetEpoch: number, runId: string, pgid: number) => {
-      const byRun = trackedPgids.get(targetEpoch);
-      const set = byRun?.get(runId);
-      if (byRun === undefined || set === undefined) {
-        return;
-      }
-      set.delete(pgid);
-      if (set.size === 0) {
-        byRun.delete(runId);
-      }
-      if (byRun.size === 0) {
-        trackedPgids.delete(targetEpoch);
-      }
-    };
-
-    const killTrackedPgidsForRun = async (targetEpoch: number, runId: string) => {
-      const byRun = trackedPgids.get(targetEpoch);
-      const set = byRun?.get(runId);
-      if (byRun === undefined || set === undefined) {
-        return;
-      }
-      byRun.delete(runId);
-      if (byRun.size === 0) {
-        trackedPgids.delete(targetEpoch);
-      }
-      await Promise.all(
-        Array.from(set, (pgid) => escalateKillProcessGroup(pgid, pgidKillGraceMillis)),
-      );
-    };
-
-    const killTrackedPgidsForEpoch = async (targetEpoch: number) => {
-      const byRun = trackedPgids.get(targetEpoch);
-      if (byRun === undefined) {
-        return;
-      }
-      trackedPgids.delete(targetEpoch);
-      const pgids: Array<number> = [];
-      for (const set of byRun.values()) {
-        for (const pgid of set) {
-          pgids.push(pgid);
-        }
-      }
-      await Promise.all(pgids.map((pgid) => escalateKillProcessGroup(pgid, pgidKillGraceMillis)));
-    };
-
     const drainCommitChainAndFlush = async (
       targetEpoch?: number,
       scheduleNext = false,
@@ -409,7 +435,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           }
           return;
         case "ChildRegistered":
-          if (recordPgid(messageEpoch, payload.runId, payload.pgid) && messageEpoch === epoch) {
+          if (pgids.record(messageEpoch, payload.runId, payload.pgid) && messageEpoch === epoch) {
             postToRunner(
               { _tag: "ChildRegisteredAck", runId: payload.runId, pgid: payload.pgid },
               messageEpoch,
@@ -418,7 +444,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           }
           return;
         case "ChildExited":
-          removePgid(messageEpoch, payload.runId, payload.pgid);
+          pgids.remove(messageEpoch, payload.runId, payload.pgid);
           ackControl();
           return;
         case "LivenessReport": {
@@ -487,6 +513,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       detachCurrentProcess();
 
       epoch += 1;
+      clearDeferredSleepState();
       ackTracker.resetEpoch();
       const myEpoch = epoch;
       setPhase("starting");
@@ -530,6 +557,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         const deadEpoch = myEpoch;
         // Advance epoch synchronously so NO new incoming messages from `deadEpoch` are accepted.
         epoch += 1;
+        clearDeferredSleepState();
         ackTracker.resetEpoch();
 
         // Immediately move out of `"ready"` so callers wait for respawn rather than sending into a dead handle.
@@ -556,7 +584,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           await drainCommitChainAndFlush(deadEpoch, false);
           ackTracker.dropEpoch(deadEpoch);
           // 2. Reap any surviving child process groups from `deadEpoch`.
-          await killTrackedPgidsForEpoch(deadEpoch);
+          await pgids.killForEpoch(deadEpoch);
           // 3. Interrupt ONLY runs still active for `deadEpoch` (already-completed runs stay completed).
           const remainingTracks = Array.from(activeRuns.values()).filter(
             (track) => track.epoch === deadEpoch,
@@ -699,11 +727,10 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
 
         await recoveryInFlight;
         await drainCommitChainAndFlush(undefined, false);
+        clearDeferredSleepState();
         ackTracker.clearAll();
 
-        for (const trackedEpoch of Array.from(trackedPgids.keys())) {
-          await killTrackedPgidsForEpoch(trackedEpoch);
-        }
+        await pgids.killAll();
 
         const remaining = Array.from(activeRuns.values());
         if (remaining.length > 0) {
@@ -853,6 +880,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         suspended = true;
         // Resolve and clear any stale in-flight resume probes immediately so timers never leak.
         drainLivenessWaiters([]);
+        clearDeferredSleepState();
         const at = nowIso();
         emitStateChanged();
         await Promise.all(
@@ -869,9 +897,11 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       onResume: Effect.promise(async () => {
         powerGeneration += 1;
         const myGen = powerGeneration;
+        const probeEpoch = epoch;
         suspended = false;
+        clearDeferredSleepState();
         emitStateChanged();
-        const tracks = Array.from(activeRuns.values());
+        const tracks = Array.from(activeRuns.values()).filter((t) => t.epoch === probeEpoch);
         if (tracks.length === 0) {
           return;
         }
@@ -886,8 +916,8 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           fallback,
           (probeId) => ({ _tag: "ProbeLiveness", probeId, runIds }),
         );
-        // Abort if another suspend/resume cycle or shutdown superseded this probe.
-        if (myGen !== powerGeneration || suspended || shutDown) {
+        // Abort if another suspend/resume cycle, runner crash, or shutdown superseded this probe.
+        if (myGen !== powerGeneration || suspended || shutDown || epoch !== probeEpoch) {
           return;
         }
 
@@ -896,8 +926,8 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         // Flush any pending/retried commits before interrupting runs reported dead so
         // a completed run retained in `ackTracker` is never overwritten as `sleep_stalled`.
         if (tracks.some((track) => !aliveSet.has(track.runId))) {
-          await drainCommitChainAndFlush(undefined, true);
-          if (myGen !== powerGeneration || suspended || shutDown) {
+          await drainCommitChainAndFlush(probeEpoch, true);
+          if (myGen !== powerGeneration || suspended || shutDown || epoch !== probeEpoch) {
             return;
           }
         }
@@ -910,30 +940,11 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
                   .pipe(Effect.catch(() => Effect.void)),
               );
             } else {
-              const currentTrack = activeRuns.get(track.runId);
-              if (
-                currentTrack === undefined ||
-                currentTrack.epoch !== track.epoch ||
-                ackTracker.hasPendingForRun(track.epoch, track.runId)
-              ) {
-                return;
-              }
-              activeRuns.delete(track.runId);
-              emitStateChanged();
-              postToRunner({ _tag: "CancelRun", runId: track.runId, reason: "sleep_stalled" });
-              await killTrackedPgidsForRun(track.epoch, track.runId);
-              const outcome = await runPromise(
-                finalizeRunInStore(store, track.scope, {
-                  runId: track.runId,
-                  status: "interrupted",
-                  errorCode: "sleep_stalled",
-                  errorMessage: "The task stopped responding after your Mac woke from sleep.",
-                  finishedAt: at,
-                }),
-              );
-              if (outcome === "committed") {
-                notify({ kind: "committed", scope: track.scope, runId: track.runId });
-              }
+              const task = commitChain
+                .then(() => interruptSleepStalledTrack(track, myGen, at))
+                .catch(() => undefined);
+              commitChain = task;
+              await task;
             }
           }),
         );
