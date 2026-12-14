@@ -216,21 +216,31 @@ describe("other people's cursors", () => {
 });
 
 describe("this window's cursor", () => {
-  it("sends it at most once per throttle, and null on blur", async () => {
-    const { mine } = linkedDocs("Kestrel Freight");
-    const sent: Array<LocalCursor | null> = [];
-    const view = renderDocEditor(mine, { mode: "edit", onLocalCursorChange: (c) => sent.push(c) });
-    view.select(2, 2);
-    view.select(3, 3);
-    view.select(4, 4);
-    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
-    await new Promise((resolve) => setTimeout(resolve, localCursorThrottleMs * 2));
-    // A burst of moves leaves as few frames, the last position last.
-    expect(sent.length).toBeLessThanOrEqual(2);
-    act(() => {
-      view.editor().view.dom.dispatchEvent(new FocusEvent("blur"));
-    });
-    expect(sent.at(-1)).toBeNull();
+  it("sends it at most once per throttle, and null on blur", () => {
+    vi.useFakeTimers();
+    try {
+      const { mine } = linkedDocs("Kestrel Freight");
+      const sent: Array<LocalCursor | null> = [];
+      const view = renderDocEditor(mine, {
+        mode: "edit",
+        onLocalCursorChange: (c) => sent.push(c),
+      });
+      view.select(2, 2);
+      view.select(3, 3);
+      view.select(4, 4);
+      act(() => {
+        vi.advanceTimersByTime(localCursorThrottleMs * 2);
+      });
+      // A burst of moves leaves as few frames, the last position last.
+      expect(sent.length).toBeGreaterThan(0);
+      expect(sent.length).toBeLessThanOrEqual(2);
+      act(() => {
+        view.editor().view.dom.dispatchEvent(new FocusEvent("blur"));
+      });
+      expect(sent.at(-1)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shares none while viewing", async () => {

@@ -99,15 +99,15 @@ describe("authStore", () => {
   it("serializes writes and rolls back an invalidated saveAccountSession without overwriting a newer choice", async () => {
     const backing = memoryStorage();
     let holdKey: string | null = null;
-    let releaseWrite: (() => void) | undefined;
+    const writeHeld = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
     const controlled = {
       ...backing,
       setItem: async (key: string, value: string) => {
         if (key === holdKey) {
           holdKey = null;
-          await new Promise<void>((resolve) => {
-            releaseWrite = resolve;
-          });
+          writeHeld.resolve();
+          await releaseWrite.promise;
         }
         await backing.setItem(key, value);
       },
@@ -122,10 +122,10 @@ describe("authStore", () => {
       { user: bram, token: "token-bram" },
       { isCurrent: () => current },
     );
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await writeHeld.promise;
     current = false;
     const removing = store.removeAccount(ada.id);
-    releaseWrite?.();
+    releaseWrite.resolve();
 
     await expect(saving).resolves.toBeNull();
     await expect(removing).resolves.toEqual({ accounts: [], activeAccountId: null });

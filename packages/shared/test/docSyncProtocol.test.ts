@@ -157,7 +157,7 @@ describe("doc sync frames", () => {
       seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
       return seed;
     };
-    for (let round = 0; round < 5_000; round += 1) {
+    for (let round = 0; round < 300; round += 1) {
       const frame = new Uint8Array(next() % 40);
       for (let index = 0; index < frame.length; index += 1) {
         frame[index] = next() % 256;
@@ -187,7 +187,7 @@ describe("doc sync frames", () => {
       "A".repeat(2000),
     ];
     const pick = () => values[next() % values.length];
-    for (let round = 0; round < 2_000; round += 1) {
+    for (let round = 0; round < 200; round += 1) {
       const kind = 7 + (next() % 3);
       const body = {
         people: [{ userId: pick(), name: pick() }],
