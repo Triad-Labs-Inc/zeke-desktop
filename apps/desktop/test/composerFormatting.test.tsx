@@ -424,13 +424,14 @@ describe("The emoji picker", () => {
     const dialog = await screen.findByRole("dialog", { name: "Add an emoji" });
     const search = within(dialog).getByRole("searchbox", { name: "Search emoji" });
     await waitFor(() => expect(document.activeElement).toBe(search));
-    // A press inside the picker keeps it open.
-    await userEvent.type(search, "grinning");
-    // The footer names the emoji Enter will pick once frimousse settles on "grinning".
+    // A press inside the picker keeps it open. Search for a single-match emoji
+    // that is not the unfiltered list's first entry (😀 Grinning face), so the
+    // footer can only match once frimousse's async filter callback has settled.
+    await userEvent.type(search, "octopus");
     const footer = dialog.querySelector("[data-slot=emoji-picker-footer]");
-    await waitFor(() => expect(footer?.textContent).toMatch(/Grinning face/));
+    await waitFor(() => expect(footer?.textContent).toMatch(/Octopus/));
     const picked = footer?.firstElementChild?.textContent ?? "";
-    expect(picked).not.toBe("");
+    expect(picked).toBe("🐙");
     await userEvent.keyboard("{Enter}");
     await waitFor(() => expect(box.value).toBe(`hello${picked} world`));
     expect(zeke.composerChoiceCalls).toEqual([{ name: "rememberEmoji", emoji: picked }]);

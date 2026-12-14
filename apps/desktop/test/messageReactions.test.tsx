@@ -219,15 +219,14 @@ function renderReactions(options: Partial<Parameters<typeof stubZeke>[0]> = {}) 
 const at = [adaAccount.id, engineId, general.id];
 
 /**
- * The emoji the picker's Enter would pick once its search for "grinning"
- * has settled: the picker applies a search's results in the background
- * (an idle callback, at most 100 ms later), so a footer read as soon as it
- * says "Grinning" can belong to an earlier letter's results.
+ * The emoji the picker's Enter would pick once its search for "octopus"
+ * has settled: "octopus" matches only 🐙 Octopus (never the unfiltered
+ * list's first entry, 😀 Grinning face), so the footer cannot match until
+ * frimousse's async filter callback has finished.
  */
 const settledPick = async (dialog: HTMLElement) => {
   const footer = dialog.querySelector("[data-slot=emoji-picker-footer]");
-  await waitFor(() => expect(footer?.textContent).toMatch(/Grinning/));
-  await act(() => new Promise((resolve) => setTimeout(resolve, 150)));
+  await waitFor(() => expect(footer?.textContent).toMatch(/Octopus/));
   return footer?.firstElementChild?.textContent ?? "";
 };
 const mainList = (name = "general") =>
@@ -563,7 +562,7 @@ describe("The pills under a message", () => {
     ).toEqual(["🎉"]);
     const search = within(dialog).getByRole("searchbox", { name: "Search emoji" });
     await waitFor(() => expect(document.activeElement).toBe(search));
-    await user.type(search, "grinning");
+    await user.type(search, "octopus");
     const picked = await settledPick(dialog);
     expect(picked).not.toBe("");
     await user.keyboard("{Enter}");
@@ -714,7 +713,7 @@ describe("The bar over a message", () => {
     const search = within(dialog).getByRole("searchbox", { name: "Search emoji" });
     // Off the list: an emoji under the pointer becomes the active one.
     await user.hover(search);
-    await user.type(search, "grinning");
+    await user.type(search, "octopus");
     const picked = await settledPick(dialog);
     await user.keyboard("{Enter}");
     expect(callsNamed(zeke, "setReaction")).toEqual([[...at, "m-2", picked, true]]);
