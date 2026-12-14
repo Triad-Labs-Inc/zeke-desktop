@@ -419,13 +419,37 @@ export const makeSlackReadMarks = (deps: SlackReadMarksDeps) => {
 
     /**
      * The read marks of one batch, each key once: answers when each key's
-     * queue messages should come back (`null` to drop them).
+     * queue messages should come back (`null` to drop them). Distinct
+     * workspaces run concurrently while each workspace runs sequentially so
+     * Slack rate-limit pauses propagate within it.
      */
     take: (keys: ReadonlyArray<SlackReadMarkKey>): Effect.Effect<ReadonlyArray<ReadMarkResult>> =>
-      Effect.forEach(
-        [...new Map(keys.map((key) => [readMarkKeyString(key), key])).values()],
-        takeOne,
-      ),
+      Effect.gen(function* () {
+        const deduped = [...new Map(keys.map((key) => [readMarkKeyString(key), key])).values()];
+        const byWorkspace = new Map<string, Array<SlackReadMarkKey>>();
+        for (const key of deduped) {
+          const list = byWorkspace.get(key.workspaceId);
+          if (list === undefined) {
+            byWorkspace.set(key.workspaceId, [key]);
+          } else {
+            list.push(key);
+          }
+        }
+        const resultsByKey = new Map<string, ReadMarkResult>();
+        yield* Effect.forEach(
+          byWorkspace.values(),
+          (workspaceKeys) =>
+            Effect.gen(function* () {
+              for (const key of workspaceKeys) {
+                resultsByKey.set(readMarkKeyString(key), yield* takeOne(key));
+              }
+            }),
+          { concurrency: 5 },
+        );
+        return deduped.map(
+          (key) => resultsByKey.get(readMarkKeyString(key)) ?? { key, retryInSeconds: null },
+        );
+      }),
 
     /**
      * After a read position moved (`markChannelRead` said the channel may

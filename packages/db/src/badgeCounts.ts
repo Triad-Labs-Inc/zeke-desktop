@@ -1,5 +1,3 @@
-import { isMutedSetting } from "@zeke/shared/notifySettings";
-import { badgeCountOfChannel } from "@zeke/shared/unreadCounts";
 import { and, inArray, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
@@ -33,9 +31,10 @@ import { channelMembers, channels, conversationPeople, workspaceMembers } from "
  * from the session (`GET /api/push/badge`) or from those reads, and only the
  * person's own memberships are read. Someone with no workspace counts 0.
  *
- * One statement for every person; each channel costs one short probe of
- * `message_mentions_count_idx`, and each conversation one of
- * `messages_unread_idx` too, bounded by `unreadCountCap`.
+ * One statement for every person, aggregated per user in Postgres:
+ * unmuted conversations probe only `messages_unread_idx` (never
+ * `message_mentions_count_idx`), and channels and muted conversations probe
+ * only `message_mentions_count_idx` (never `messages_unread_idx`).
  */
 export const listBadgeCounts = (
   userIds: ReadonlyArray<string>,
@@ -49,20 +48,14 @@ export const listBadgeCounts = (
     );
     const counts = new Map(userIds.map((userId) => [userId, 0]));
     for (const row of rows) {
-      const counted = badgeCountOfChannel({
-        isConversation: row.kind === "conversation",
-        muted: isMutedSetting(row.notify),
-        unreadCount: row.unreadCount,
-        mentionCount: row.mentionCount,
-      });
-      counts.set(row.userId, (counts.get(row.userId) ?? 0) + counted);
+      counts.set(row.userId, row.badgeCount);
     }
     return counts;
   }).pipe(Effect.withSpan("listBadgeCounts"));
 
 /**
- * The query of {@link listBadgeCounts}: one row per channel each person
- * counts in. Its own function so a test can `EXPLAIN` exactly what it runs.
+ * The query of {@link listBadgeCounts}: one aggregated row per user.
+ * Its own function so a test can `EXPLAIN` exactly what it runs.
  */
 export const badgeRowsQuery = (
   db: EffectPgDatabase | Transaction,
@@ -71,13 +64,17 @@ export const badgeRowsQuery = (
   db
     .select({
       userId: channelMembers.userId,
-      kind: channels.kind,
-      notify: channelMembers.notify,
-      // Only a conversation counts its unread messages (`badgeCountOfChannel`):
-      // a channel's are never walked, however long its history.
-      unreadCount: sql<number>`case when ${channels.kind} = 'conversation'
-        then ${unreadCountOf(channelMembers)} else 0 end`.mapWith(Number),
-      mentionCount: mentionCountOf(channelMembers),
+      // Matches `badgeCountOfChannel`: an unmuted conversation counts its
+      // unread messages; a channel or muted conversation counts only its
+      // mentions. Evaluating only the needed branch avoids probing both
+      // indexes on every conversation.
+      badgeCount: sql<number>`coalesce(sum(
+        case
+          when ${channels.kind} = 'conversation' and ${channelMembers.notify} <> 'nothing'
+            then ${unreadCountOf(channelMembers)}
+          else ${mentionCountOf(channelMembers)}
+        end
+      ), 0)::int`.mapWith(Number),
     })
     .from(channelMembers)
     .innerJoin(workspaceMembers, membershipWorkspaceMember)
@@ -89,4 +86,5 @@ export const badgeRowsQuery = (
         inArray(workspaceMembers.userId, [...new Set(userIds)]),
         isListedMembershipFor(channelMembers.userId),
       ),
-    );
+    )
+    .groupBy(channelMembers.userId);

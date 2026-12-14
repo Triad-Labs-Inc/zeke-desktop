@@ -159,13 +159,16 @@ export interface OpenSocket {
  */
 export const docMaxCommentMarkBytes = Math.floor(docMaxEncodedBytes * 0.85);
 
-const send = (socket: DocSocket, frame: DocSyncFrame) => {
+const sendEncoded = (socket: DocSocket, encoded: Uint8Array) => {
   try {
-    socket.send(encodeDocSyncFrame(frame));
+    socket.send(encoded);
   } catch {
     // A socket closing at this moment throws; it is gone either way.
   }
 };
+
+const send = (socket: DocSocket, frame: DocSyncFrame) =>
+  sendEncoded(socket, encodeDocSyncFrame(frame));
 
 const hello = (attachment: DocRoomAttachment): DocSyncFrame => ({
   kind: "Hello",
@@ -215,14 +218,26 @@ export const makeDocRoomCore = (input: {
   let compactTriedAt = 0;
   const projection = makeDocProjectionSchedule(storage);
 
-  const openSockets = (): Array<OpenSocket> =>
-    input.sockets().flatMap((socket) => {
+  const openSockets = (): Array<OpenSocket> => {
+    const result: Array<OpenSocket> = [];
+    for (const socket of input.sockets()) {
       const attachment = socket.attachment();
-      return attachment === undefined || closed.has(attachment.connectionId)
-        ? []
-        : [{ socket, attachment }];
-    });
-  const presence = makeDocRoomPresence({ openSockets, send });
+      if (attachment !== undefined && !closed.has(attachment.connectionId)) {
+        result.push({ socket, attachment });
+      }
+    }
+    return result;
+  };
+  const hasOpenSockets = (): boolean => {
+    for (const socket of input.sockets()) {
+      const attachment = socket.attachment();
+      if (attachment !== undefined && !closed.has(attachment.connectionId)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const presence = makeDocRoomPresence({ openSockets, send, sendEncoded });
 
   /** Drops what memory holds for a connection that is closing or closed. */
   const forget = (connectionId: string) => {
@@ -312,10 +327,10 @@ export const makeDocRoomCore = (input: {
         );
         return;
       }
-      const relayed: DocSyncFrame = { kind: "Update", clientSeq: 0, update };
+      const encoded = encodeDocSyncFrame({ kind: "Update", clientSeq: 0, update });
       for (const other of openSockets()) {
         if (other.attachment.connectionId !== open.attachment.connectionId) {
-          send(other.socket, relayed);
+          sendEncoded(other.socket, encoded);
         }
       }
     }
@@ -348,7 +363,7 @@ export const makeDocRoomCore = (input: {
   };
 
   /** When a projection job is due, or `undefined` when none is (`docProjectionSchedule.ts`). */
-  const projectionAt = () => (deleted ? undefined : projection.dueAt(openSockets().length > 0));
+  const projectionAt = () => (deleted ? undefined : projection.dueAt(hasOpenSockets()));
 
   const compact = (now: number) => {
     compactTriedAt = now;
@@ -471,7 +486,7 @@ export const makeDocRoomCore = (input: {
       send(socket, hello(attachment));
       send(socket, {
         kind: "SyncStep1",
-        stateVector: Y.encodeStateVectorFromUpdate(storage.readSnapshot()),
+        stateVector: storage.readStateVector(),
       });
       // The role may have changed since: read the attachment `applyUserRole` left.
       presence.joined({ socket, attachment: socket.attachment() ?? attachment });
@@ -542,7 +557,7 @@ export const makeDocRoomCore = (input: {
         case "SyncStep1": {
           let diff: Uint8Array;
           try {
-            diff = Y.diffUpdate(storage.readSnapshot(), frame.stateVector);
+            diff = storage.diffSnapshot(frame.stateVector);
           } catch {
             refuse(socket, "invalid_frame", 0);
             return;
@@ -664,9 +679,9 @@ export const makeDocRoomCore = (input: {
       ) {
         return false;
       }
-      const relayed: DocSyncFrame = { kind: "Update", clientSeq: 0, update };
+      const encoded = encodeDocSyncFrame({ kind: "Update", clientSeq: 0, update });
       for (const open of openSockets()) {
-        send(open.socket, relayed);
+        sendEncoded(open.socket, encoded);
       }
       return true;
     },
@@ -729,7 +744,7 @@ export const makeDocRoomCore = (input: {
         forget(attachment.connectionId);
       }
       presence.settle();
-      if (openSockets().length === 0 && storage.totals().rows > 1) {
+      if (!hasOpenSockets() && storage.totals().rows > 1) {
         compact(now);
       }
     },
@@ -743,7 +758,7 @@ export const makeDocRoomCore = (input: {
       }
       presence.settle();
       const compactAt = compactionAt();
-      if (compactAt !== undefined && (compactAt <= now || openSockets().length === 0)) {
+      if (compactAt !== undefined && (compactAt <= now || !hasOpenSockets())) {
         compact(now);
       }
     },
@@ -754,7 +769,7 @@ export const makeDocRoomCore = (input: {
      * {@link projectionDone}.
      */
     takeProjection: (now: number): DocProjectionDue | null =>
-      deleted ? null : projection.take(now, openSockets().length > 0),
+      deleted ? null : projection.take(now, hasOpenSockets()),
 
     /** The job {@link takeProjection} gave was sent (`ok`) or could not be. */
     projectionDone: (due: DocProjectionDue, ok: boolean, now: number) =>

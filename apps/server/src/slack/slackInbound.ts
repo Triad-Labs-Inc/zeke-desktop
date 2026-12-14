@@ -1935,55 +1935,75 @@ export const makeSlackInbound = (deps: SlackInboundDeps) => {
         return rowIds.map((rowId) => ({ rowId, retryInSeconds: 30 }));
       }
       const due = new Map<string, number | null>();
+      // Keep strict arrival order within each workspace while allowing
+      // different workspaces in the same batch to make progress concurrently.
+      const byWorkspace = new Map<string, Array<(typeof claimed)[number]>>();
       for (const row of claimed) {
-        const handled = yield* handle(row).pipe(
-          Effect.as<SlackInboxOutcome | "held">({ kind: "done" }),
-          Effect.catchTag("HeldForHistory", (hold) => holdRow(row, hold)),
-          Effect.catchTag("RetryLater", (later) =>
-            Effect.succeed<SlackInboxOutcome>({ kind: "retry", delaySeconds: later.seconds }),
-          ),
-          Effect.catchTags({
-            HeldForBoundary: () =>
-              Effect.sync((): SlackInboxOutcome => ({
-                kind: "hold",
-                delaySeconds: holdSeconds(row.receivedAt, new Date()),
-              })),
-            GiveUp: () => Effect.succeed<SlackInboxOutcome>({ kind: "failed" }),
-          }),
-          Effect.catchDefect(() =>
-            Effect.logError("A Slack event could not be handled; it is tried again later.").pipe(
-              Effect.as<SlackInboxOutcome>({
-                kind: "retry",
-                delaySeconds: backoffSeconds(row.attempts),
-              }),
-            ),
-          ),
-        );
-        if (handled === "held") {
-          // The row waits for the history copy, which sends it again.
-          due.set(row.id, null);
-          continue;
+        const list = byWorkspace.get(row.workspaceId);
+        if (list === undefined) {
+          byWorkspace.set(row.workspaceId, [row]);
+        } else {
+          list.push(row);
         }
-        const outcome = handled;
-        const settled = yield* deps
-          .run(settleSlackInboxRow(row.id, outcome))
-          .pipe(
-            Effect.catch(() =>
-              Effect.logWarning("A Slack event could not be settled; the sweep finds it.").pipe(
-                Effect.as("done" as const),
-              ),
-            ),
-          );
-        if (settled === "failed") {
-          yield* Effect.logWarning("A Slack event was given up; its row is marked failed.");
-        }
-        due.set(
-          row.id,
-          settled === "queued" && outcome.kind !== "done" && outcome.kind !== "failed"
-            ? outcome.delaySeconds
-            : null,
-        );
       }
+      yield* Effect.forEach(
+        byWorkspace.values(),
+        (rows) =>
+          Effect.gen(function* () {
+            for (const row of rows) {
+              const handled = yield* handle(row).pipe(
+                Effect.as<SlackInboxOutcome | "held">({ kind: "done" }),
+                Effect.catchTag("HeldForHistory", (hold) => holdRow(row, hold)),
+                Effect.catchTag("RetryLater", (later) =>
+                  Effect.succeed<SlackInboxOutcome>({ kind: "retry", delaySeconds: later.seconds }),
+                ),
+                Effect.catchTags({
+                  HeldForBoundary: () =>
+                    Effect.sync((): SlackInboxOutcome => ({
+                      kind: "hold",
+                      delaySeconds: holdSeconds(row.receivedAt, new Date()),
+                    })),
+                  GiveUp: () => Effect.succeed<SlackInboxOutcome>({ kind: "failed" }),
+                }),
+                Effect.catchDefect(() =>
+                  Effect.logError(
+                    "A Slack event could not be handled; it is tried again later.",
+                  ).pipe(
+                    Effect.as<SlackInboxOutcome>({
+                      kind: "retry",
+                      delaySeconds: backoffSeconds(row.attempts),
+                    }),
+                  ),
+                ),
+              );
+              if (handled === "held") {
+                // The row waits for the history copy, which sends it again.
+                due.set(row.id, null);
+                continue;
+              }
+              const outcome = handled;
+              const settled = yield* deps
+                .run(settleSlackInboxRow(row.id, outcome))
+                .pipe(
+                  Effect.catch(() =>
+                    Effect.logWarning(
+                      "A Slack event could not be settled; the sweep finds it.",
+                    ).pipe(Effect.as("done" as const)),
+                  ),
+                );
+              if (settled === "failed") {
+                yield* Effect.logWarning("A Slack event was given up; its row is marked failed.");
+              }
+              due.set(
+                row.id,
+                settled === "queued" && outcome.kind !== "done" && outcome.kind !== "failed"
+                  ? outcome.delaySeconds
+                  : null,
+              );
+            }
+          }),
+        { concurrency: 5 },
+      );
       if (claimed.length > 0) {
         yield* Effect.logInfo(`The Slack inbox took ${claimed.length} events.`);
       }

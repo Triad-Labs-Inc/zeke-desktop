@@ -261,10 +261,14 @@ const channelsOf = (workspaceId: string, userId: RankUser) =>
  * `docs` row: their own entry and those of the channels they are in.
  * `null` for none. The one place the highest role is decided.
  */
-export const grantedRankOf = (workspaceId: string, userId: RankUser) =>
+export const grantedRankOf = (
+  workspaceId: string,
+  userId: RankUser,
+  docId: SQL | typeof docs.id = docs.id,
+) =>
   sql<
     number | null
-  >`(select max(${roleRank}) from ${docAccess} where ${docAccess.workspaceId} = ${workspaceId} and ${docAccess.docId} = ${docs.id} and (${docAccess.userId} = ${userId} or ${docAccess.channelId} in (${channelsOf(workspaceId, userId)})))`;
+  >`(select max(${roleRank}) from ${docAccess} where ${docAccess.workspaceId} = ${workspaceId} and ${docAccess.docId} = ${docId} and (${docAccess.userId} = ${userId} or ${docAccess.channelId} in (${channelsOf(workspaceId, userId)})))`;
 
 /**
  * Whether the outer query's `docs` row has any entry. Matched on `doc_id`

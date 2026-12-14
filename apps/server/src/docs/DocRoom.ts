@@ -61,14 +61,38 @@ const ownBuffer = (value: Uint8Array): ArrayBuffer => {
   return copy.buffer;
 };
 
+/** Cached decoded attachment per live WebSocket so steady-state messages avoid re-decoding. */
+interface CachedAttachment {
+  attachment: DocRoomAttachment | undefined;
+}
+
 /** The core's view of one socket; `pingedAt` as the runtime noted it. */
-const toDocSocket = (socket: Cloudflare.WebSocket, pingedAt: number | null): DocSocket => ({
-  send: (frame) => socket.ws.send(frame),
-  close: (code, reason) => socket.ws.close(code, reason),
-  attachment: () => Option.getOrUndefined(decodeDocRoomAttachment(socket.deserializeAttachment())),
-  setAttachment: (attachment: DocRoomAttachment) => socket.serializeAttachment(attachment),
-  lastPingAt: () => pingedAt,
-});
+const toDocSocket = (
+  socket: Cloudflare.WebSocket,
+  cache: WeakMap<object, CachedAttachment>,
+  pingedAt: () => number | null,
+): DocSocket => {
+  const readCached = (): CachedAttachment => {
+    let entry = cache.get(socket.ws);
+    if (entry === undefined) {
+      entry = {
+        attachment: Option.getOrUndefined(decodeDocRoomAttachment(socket.deserializeAttachment())),
+      };
+      cache.set(socket.ws, entry);
+    }
+    return entry;
+  };
+  return {
+    send: (frame) => socket.ws.send(frame),
+    close: (code, reason) => socket.ws.close(code, reason),
+    attachment: () => readCached().attachment,
+    setAttachment: (attachment: DocRoomAttachment) => {
+      socket.serializeAttachment(attachment);
+      cache.set(socket.ws, { attachment });
+    },
+    lastPingAt: pingedAt,
+  };
+};
 
 export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
   "DocRoom",
@@ -94,15 +118,28 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
       };
       const storage = makeDocRoomStorage(sql);
 
+      // Decoded attachment cache per live WebSocket; survives across events
+      // until eviction and stays in sync through `setAttachment`.
+      const attachmentCache = new WeakMap<object, CachedAttachment>();
       // The open sockets as of the current event, read once at its start.
       let current: Array<DocSocket> = [];
       const core = makeDocRoomCore({ storage, sockets: () => current });
 
+      const lastPingOf = (socket: Cloudflare.WebSocket): (() => number | null) => {
+        let cached: number | null | undefined;
+        return () => {
+          if (cached === undefined) {
+            const pingedAt = roomState.raw.getWebSocketAutoResponseTimestamp(socket.ws);
+            cached = pingedAt === null ? null : pingedAt.getTime();
+          }
+          return cached;
+        };
+      };
+
       const readSockets = Effect.gen(function* () {
         const sockets: Array<DocSocket> = [];
         for (const socket of yield* roomState.getWebSockets()) {
-          const pingedAt = yield* roomState.getWebSocketAutoResponseTimestamp(socket.ws);
-          sockets.push(toDocSocket(socket, pingedAt === null ? null : pingedAt.getTime()));
+          sockets.push(toDocSocket(socket, attachmentCache, lastPingOf(socket)));
         }
         current = sockets;
       });
@@ -112,7 +149,11 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
 
       // A socket whose attachment cannot be read: its app reconnects.
       for (const socket of yield* roomState.getWebSockets()) {
-        if (Option.isNone(decodeDocRoomAttachment(socket.deserializeAttachment()))) {
+        const decoded = Option.getOrUndefined(
+          decodeDocRoomAttachment(socket.deserializeAttachment()),
+        );
+        attachmentCache.set(socket.ws, { attachment: decoded });
+        if (decoded === undefined) {
           yield* socket
             .close(docSyncCloseCodes.checkAgain, "check again")
             .pipe(Effect.catchDefect(() => Effect.void));
@@ -201,7 +242,7 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
           // After the upgrade, so the socket just accepted is among them.
           yield* readSockets;
           core.open(
-            toDocSocket(socket, null),
+            toDocSocket(socket, attachmentCache, () => null),
             connectRequest.value,
             yield* Clock.currentTimeMillis,
           );
@@ -265,7 +306,13 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
           socket: Cloudflare.WebSocket,
           message: string | ArrayBuffer,
         ) {
-          yield* withSockets((now) => core.receive(toDocSocket(socket, null), message, now));
+          yield* withSockets((now) =>
+            core.receive(
+              toDocSocket(socket, attachmentCache, () => null),
+              message,
+              now,
+            ),
+          );
         }),
 
         webSocketClose: Effect.fn(function* (
@@ -274,7 +321,12 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
           reason: string,
         ) {
           // The last connection gone sends a waiting projection job at once.
-          yield* withSockets((now) => core.socketClosed(toDocSocket(socket, null), now));
+          yield* withSockets((now) =>
+            core.socketClosed(
+              toDocSocket(socket, attachmentCache, () => null),
+              now,
+            ),
+          );
           // Complete the closing handshake the client started.
           yield* socket
             .close(echoableCloseCode(code), reason)
@@ -283,7 +335,12 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
 
         webSocketError: Effect.fn(function* (socket: Cloudflare.WebSocket) {
           // The runtime closes the socket after this handler.
-          yield* withSockets((now) => core.socketClosed(toDocSocket(socket, null), now));
+          yield* withSockets((now) =>
+            core.socketClosed(
+              toDocSocket(socket, attachmentCache, () => null),
+              now,
+            ),
+          );
         }),
       };
     });

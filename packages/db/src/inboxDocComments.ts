@@ -86,23 +86,79 @@ export const docCommentEventsOf = (
   const isOwner = sql`${ownerId} = ${userId}`;
   const mentions = (ids: SQL) => sql`${userId}::text = any(${ids})`;
   const commentMentions = mentions(sql`${comment}.mentioned_user_ids`);
-  const replyMentions = mentions(sql`reply.mentioned_user_ids`);
-  const commentConcerns = mentionsOnly ? commentMentions : sql`(${commentMentions} or ${isOwner})`;
-  const replyConcerns = mentionsOnly
-    ? replyMentions
-    : sql`(${replyMentions} or ${comment}.author_id = ${userId} or ${isOwner} or exists (
-        select 1 from ${docCommentReplies} as earlier
-        where earlier.comment_id = ${comment}.id and earlier.author_id = ${userId}
-          and earlier.created_at < reply.created_at
-      ))`;
+  if (mentionsOnly) {
+    const replyMentions = mentions(sql`reply.mentioned_user_ids`);
+    return sql`(
+      select ${comment}.created_at as at, null::uuid as reply_id, ${comment}.author_id as author_id,
+        ${comment}.body as body, ${commentMentions} as mentions
+      where ${comment}.author_id <> ${userId} and ${commentMentions}
+      union all
+      select reply.created_at, reply.id, reply.author_id, reply.body, ${replyMentions}
+      from ${docCommentReplies} as reply
+      where reply.comment_id = ${comment}.id and reply.author_id <> ${userId} and ${replyMentions}
+    )`;
+  }
+  const replyMentions = mentions(sql`r.mentioned_user_ids`);
   return sql`(
     select ${comment}.created_at as at, null::uuid as reply_id, ${comment}.author_id as author_id,
       ${comment}.body as body, ${commentMentions} as mentions
-    where ${comment}.author_id <> ${userId} and ${commentConcerns}
+    where ${comment}.author_id <> ${userId} and (${commentMentions} or ${isOwner})
     union all
-    select reply.created_at, reply.id, reply.author_id, reply.body, ${replyMentions}
+    select r.created_at, r.id, r.author_id, r.body, ${replyMentions}
+    from (
+      select reply.created_at, reply.id, reply.author_id, reply.body, reply.mentioned_user_ids,
+        min(reply.created_at) filter (where reply.author_id = ${userId}) over () as first_own_reply_at
+      from ${docCommentReplies} as reply
+      where reply.comment_id = ${comment}.id
+    ) as r
+    where r.author_id <> ${userId}
+      and (${replyMentions} or ${comment}.author_id = ${userId} or ${isOwner}
+        or r.created_at > r.first_own_reply_at)
+  )`;
+};
+
+/**
+ * The newest event time of `comment` that concerns `userId` (`null` with
+ * none), computed in a single aggregate scan over its replies without
+ * self-joining or buffering rows.
+ */
+export const docCommentNewestEventAt = (
+  userId: string,
+  comment: SQL,
+  ownerId: SQL,
+  mentionsOnly: boolean,
+) => {
+  const isOwner = sql`${ownerId} = ${userId}`;
+  const commentMentions = sql`${userId}::text = any(${comment}.mentioned_user_ids)`;
+  const replyMentions = sql`${userId}::text = any(reply.mentioned_user_ids)`;
+  if (mentionsOnly) {
+    return sql`(
+      select greatest(
+        case when ${comment}.author_id <> ${userId} and ${commentMentions}
+          then ${comment}.created_at end,
+        max(reply.created_at) filter (where reply.author_id <> ${userId} and ${replyMentions})
+      ) as at
+      from ${docCommentReplies} as reply
+      where reply.comment_id = ${comment}.id
+    )`;
+  }
+  // If any reply by someone else came after the person's first reply, the
+  // newest reply by someone else necessarily came after it too.
+  return sql`(
+    select greatest(
+      case when ${comment}.author_id <> ${userId} and (${commentMentions} or ${isOwner})
+        then ${comment}.created_at end,
+      case
+        when ${comment}.author_id = ${userId} or ${isOwner}
+          then max(reply.created_at) filter (where reply.author_id <> ${userId})
+        when max(reply.created_at) filter (where reply.author_id <> ${userId})
+          > min(reply.created_at) filter (where reply.author_id = ${userId})
+          then max(reply.created_at) filter (where reply.author_id <> ${userId})
+        else max(reply.created_at) filter (where reply.author_id <> ${userId} and ${replyMentions})
+      end
+    ) as at
     from ${docCommentReplies} as reply
-    where reply.comment_id = ${comment}.id and reply.author_id <> ${userId} and ${replyConcerns}
+    where reply.comment_id = ${comment}.id
   )`;
 };
 

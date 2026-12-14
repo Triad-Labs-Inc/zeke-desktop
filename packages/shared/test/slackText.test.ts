@@ -352,6 +352,28 @@ describe("slackTextToZeke's edges", () => {
     expect(tokens.endsWith("\\<@…")).toBe(true);
     expect(mentionClaimsOf(tokens).userIds).toEqual(["user-ada"]);
   });
+
+  it("handles pathological runs of unclosed angle brackets, backticks, and fences in linear time", () => {
+    const angles = "<".repeat(20_000);
+    const convertedAngles = convert(angles);
+    expect(convertedAngles.length).toBeLessThanOrEqual(messageMaxLength);
+    expect(convertedAngles.startsWith("\\<\\<\\<")).toBe(true);
+    expect(convertedAngles.endsWith("…")).toBe(true);
+
+    const ticks = "`".repeat(20_000);
+    const convertedTicks = convert(ticks);
+    expect(convertedTicks.length).toBeLessThanOrEqual(messageMaxLength);
+    expect(convertedTicks.endsWith("…")).toBe(true);
+
+    const unclosedFences = "```a\n" + "`` ".repeat(2_000);
+    const convertedFences = convert(unclosedFences);
+    expect(convertedFences.startsWith("\\`\\`\\`a\n")).toBe(true);
+
+    const manyBlocks = "```x```".repeat(400);
+    const convertedBlocks = convert(manyBlocks);
+    expect(convertedBlocks.startsWith("```\nx\n```\n")).toBe(true);
+    expect(convertedBlocks.endsWith("```\nx\n```")).toBe(true);
+  });
 });
 
 describe("slackUserIdsIn", () => {

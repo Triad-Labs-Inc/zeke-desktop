@@ -4493,6 +4493,9 @@ export const docs = pgTable(
     index("docs_workspace_id_folder_id_idx")
       .on(table.workspaceId, table.folderId)
       .where(sql`${table.folderId} is not null`),
+    // The words of a doc's title, over the same expression as
+    // `doc_blocks_search_idx`, for the Docs tab of search (`searchDocs.ts`).
+    index("docs_title_search_idx").using("gin", searchVectorOf(table.title)),
     // `docTitleMaxLength` in `@zeke/shared/docRules`; change both together.
     check(
       "docs_title_check",

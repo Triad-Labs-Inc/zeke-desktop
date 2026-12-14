@@ -72,31 +72,34 @@ export const searchDocsStatement = (
   )`;
   const titleVector = searchVectorOf(docs.title);
   const blockVector = searchVectorOf(sql`block.text`);
-  const blockMatches = tsquery === undefined ? sql`false` : sql`${blockVector} @@ ${tsquery}`;
-  const blockRank =
-    tsquery === undefined
-      ? sql`0::real`
-      : sql`case when ${blockMatches} then ts_rank(${blockVector}, ${tsquery}) else 0::real end`;
   const rank =
     tsquery === undefined
       ? sql`0::real`
-      : sql`(ts_rank(${titleVector}, ${tsquery}) + coalesce(best.rank, 0::real))::real`;
+      : sql`(ts_rank(${titleVector}, ${tsquery}) + coalesce(best_match.rank, 0::real))::real`;
   const at = sql`${docs.editedAt}`;
   const id = sql`${docs.id}`;
-  const conditions: Array<SQL> = [
-    sql`${docs.workspaceId} = ${member.workspaceId}::uuid`,
-    sql`${docs.id} in (${reachableDocIds(member.workspaceId, member.userId)})`,
-  ];
+  const conditions: Array<SQL> = [sql`${docs.workspaceId} = ${member.workspaceId}::uuid`];
   if (tsquery !== undefined && hasSearchText(parts)) {
     // No lexeme in any term finds nothing, as the other tabs' null query.
     conditions.push(sql`numnode(${tsquery}) > 0`);
-    // A term with no lexeme (empty, `numnode` 0) asks for nothing.
+    // A term with no lexeme (empty, `numnode` 0) matches every reachable doc.
+    // Keeping the `IN (...)` un-wrapped by `OR` lets Postgres decorrelate it
+    // into a semi-join over `docs_title_search_idx` + `doc_blocks_search_idx`
+    // and probe `docs` by primary key instead of scanning the table.
     for (const term of searchTermQueries(parts)) {
-      conditions.push(sql`(numnode(${term}) = 0 or ${titleVector} @@ ${term} or exists (
-        select 1 from ${docBlocks} as matched
-        where matched.workspace_id = ${docs.workspaceId} and matched.doc_id = ${docs.id}
-          and ${searchVectorOf(sql`matched.text`)} @@ ${term}
-      ))`);
+      conditions.push(sql`${docs.id} in (
+        select matched_doc.id from ${docs} as matched_doc
+        where numnode(${term}) > 0
+          and matched_doc.workspace_id = ${member.workspaceId}::uuid
+          and ${searchVectorOf(sql`matched_doc.title`)} @@ ${term}
+        union
+        select matched_block.doc_id from ${docBlocks} as matched_block
+        where numnode(${term}) > 0
+          and matched_block.workspace_id = ${member.workspaceId}::uuid
+          and ${searchVectorOf(sql`matched_block.text`)} @@ ${term}
+        union all
+        select reachable.id from reachable where numnode(${term}) = 0
+      )`);
     }
   }
   if (query.channelId !== undefined) {
@@ -110,42 +113,84 @@ export const searchDocsStatement = (
   if (query.authorUserId !== undefined) {
     conditions.push(sql`${docs.ownerId} = ${query.authorUserId}`);
   }
-  const past = pastSearchCursor(query, rank, at, id);
+  const needsRankBeforeLimit = query.sort === "relevant" && tsquery !== undefined;
+  const bestMatchLateral = (docWorkspaceId: SQL, docId: SQL) =>
+    tsquery === undefined
+      ? sql``
+      : sql`left join lateral (
+          select candidate.text, ts_rank(candidate.vec, ${tsquery}) as rank
+          from (
+            select block.text, block.position, ${blockVector} as vec
+            from ${docBlocks} as block
+            where block.workspace_id = ${docWorkspaceId} and block.doc_id = ${docId}
+              and block.text <> ''
+          ) as candidate
+          where candidate.vec @@ ${tsquery}
+          order by rank desc, candidate.position
+          limit 1
+        ) as best_match on true`;
+  const effectiveRank = needsRankBeforeLimit ? sql`scored.rank` : sql`0::real`;
+  const past = pastSearchCursor(query, effectiveRank, at, id);
   if (past !== undefined) {
     conditions.push(past);
   }
-  return sql`with ${activeMemberCte(member)}
-  select ${docs.id}::text as doc_id, ${docs.title} as title, ${docs.ownerId} as owner_id,
+  const matchedOrder = searchOrderOf(query, effectiveRank, at, id);
+  const outerOrder =
+    query.sort === "relevant"
+      ? sql`matched.sort_rank desc, matched.edited_at desc, matched.id desc`
+      : sql`matched.edited_at desc, matched.id desc`;
+  const firstBlockText = sql`(
+    select block.text from ${docBlocks} as block
+    where block.workspace_id = matched.workspace_id and block.doc_id = matched.id
+      and block.text <> ''
+    order by block.position
+    limit 1
+  )`;
+  const blockText = needsRankBeforeLimit
+    ? sql`coalesce(matched.best_text, ${firstBlockText})`
+    : tsquery !== undefined
+      ? sql`coalesce(best_match.text, ${firstBlockText})`
+      : firstBlockText;
+  const matchedIsOwner = sql`matched.owner_id = ${member.userId}`;
+  return sql`with ${activeMemberCte(member)},
+  reachable as (
+    ${reachableDocIds(member.workspaceId, member.userId)}
+  ),
+  matched as (
+    select ${docs.id} as id, ${docs.workspaceId} as workspace_id, ${docs.title} as title,
+      ${docs.ownerId} as owner_id, ${docs.editedAt} as edited_at, ${docs.updatedAt} as updated_at,
+      ${needsRankBeforeLimit ? sql`best_match.text` : sql`null::text`} as best_text,
+      ${effectiveRank} as sort_rank
+    from me
+    cross join reachable
+    join ${docs} on ${docs.id} = reachable.id
+    ${needsRankBeforeLimit ? bestMatchLateral(sql`${docs.workspaceId}`, sql`${docs.id}`) : sql``}
+    ${needsRankBeforeLimit ? sql`cross join lateral (select ${rank} as rank) as scored` : sql``}
+    where ${sql.join(conditions, sql` and `)}
+    order by ${matchedOrder}
+    limit ${query.limit + 1}
+  )
+  select matched.id::text as doc_id, matched.title, matched.owner_id,
     -- docs.owner_id references users.id, so owner_name is never null.
-    (select ${users.name} from ${users} where ${users.id} = ${docs.ownerId}) as owner_name,
-    ${isOwner} as is_owner,
-    exists (select 1 from ${docAccess} as entry where entry.doc_id = ${docs.id}) as is_shared,
-    case when ${isOwner} then 'edit'
-      else (${rolesByRank})[${grantedRankOf(member.workspaceId, member.userId)}] end as role,
+    (select ${users.name} from ${users} where ${users.id} = matched.owner_id) as owner_name,
+    ${matchedIsOwner} as is_owner,
+    exists (select 1 from ${docAccess} as entry where entry.doc_id = matched.id) as is_shared,
+    case when ${matchedIsOwner} then 'edit'
+      else (${rolesByRank})[${grantedRankOf(member.workspaceId, member.userId, sql`matched.id`)}] end as role,
     coalesce((
       select json_agg(shared.name order by shared.name collate "C")
       from ${docAccess} as entry
       join ${channels} as shared
         on shared.id = entry.channel_id and shared.workspace_id = entry.workspace_id
-      where entry.doc_id = ${docs.id} and entry.channel_id is not null
-        and (${isOwner} or ${isInChannel(sql`entry.channel_id`)})
+      where entry.doc_id = matched.id and entry.channel_id is not null
+        and (${matchedIsOwner} or ${isInChannel(sql`entry.channel_id`)})
     ), '[]'::json) as shared_channel_names,
-    best.text as block_text,
-    ${exactTime(sql`${docs.editedAt}`)} as edited_at,
-    ${exactTime(sql`${docs.updatedAt}`)} as updated_at,
-    ${exactTime(at)} as cursor_key, ${id}::text as cursor_id,
-    ${query.sort === "relevant" ? sql`(${rank})::text` : sql`null`} as cursor_rank
-  from me
-  cross join ${docs}
-  left join lateral (
-    select block.text, ${blockRank} as rank
-    from ${docBlocks} as block
-    where block.workspace_id = ${docs.workspaceId} and block.doc_id = ${docs.id}
-      and block.text <> ''
-    order by ${tsquery === undefined ? sql`block.position` : sql`${blockMatches} desc, rank desc, block.position`}
-    limit 1
-  ) as best on true
-  where ${sql.join(conditions, sql` and `)}
-  order by ${searchOrderOf(query, rank, at, id)}
-  limit ${query.limit + 1}`;
+    ${blockText} as block_text,
+    ${exactTime(sql`matched.edited_at`)} as edited_at,
+    ${exactTime(sql`matched.updated_at`)} as updated_at,
+    ${exactTime(sql`matched.edited_at`)} as cursor_key, matched.id::text as cursor_id,
+    ${query.sort === "relevant" ? sql`(matched.sort_rank)::text` : sql`null`} as cursor_rank
+  from matched
+  ${!needsRankBeforeLimit && tsquery !== undefined ? bestMatchLateral(sql`matched.workspace_id`, sql`matched.id`) : sql``}
+  order by ${outerOrder}`;
 };

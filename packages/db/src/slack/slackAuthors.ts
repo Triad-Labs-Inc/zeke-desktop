@@ -531,6 +531,9 @@ const stampNames = (workspaceId: string, personId: string, names: NamesDue, limi
               eq(slackPeople.id, personId),
               eq(slackPeople.workspaceId, workspaceId),
               due === null ? isNull(slackPeople.namesDue) : eq(slackPeople.namesDue, due),
+              names.through === null
+                ? isNull(slackPeople.namesStampedThrough)
+                : eq(slackPeople.namesStampedThrough, names.through),
             ),
           )
           .returning({ id: slackPeople.id })

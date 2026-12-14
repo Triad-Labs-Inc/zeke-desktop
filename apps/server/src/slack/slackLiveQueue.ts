@@ -180,7 +180,12 @@ export const consumeSlackLiveQueue = (
         const outbound = decodeOutboundMessage(message.body);
         if (Option.isSome(outbound)) {
           const jobId = outbound.value.outboundId;
-          byJob.set(jobId, [...(byJob.get(jobId) ?? []), message]);
+          const list = byJob.get(jobId);
+          if (list === undefined) {
+            byJob.set(jobId, [message]);
+          } else {
+            list.push(message);
+          }
           continue;
         }
         const authors = decodeAuthorsMessage(message.body);
@@ -194,11 +199,15 @@ export const consumeSlackLiveQueue = (
           message.ack();
           continue;
         }
-        byRow.set(decoded.value.rowId, [...(byRow.get(decoded.value.rowId) ?? []), message]);
+        const rowList = byRow.get(decoded.value.rowId);
+        if (rowList === undefined) {
+          byRow.set(decoded.value.rowId, [message]);
+        } else {
+          rowList.push(message);
+        }
       }
-      for (const workspaceId of authorsOf) {
-        yield* rewriteAuthors(workspaceId);
-      }
+      // Run live outbound + inbound first so author rewrites and read marks
+      // never delay live message delivery.
       const jobs = yield* takeOutbound([...byJob.keys()]);
       for (const result of jobs) {
         if (result.retryInSeconds === null) {
@@ -226,6 +235,11 @@ export const consumeSlackLiveQueue = (
         // One message comes back for the mark; the batch's others are acked.
         const [first] = entry.messages;
         first?.retry({ delaySeconds: queueRetryDelay(result.retryInSeconds) });
+      }
+      // Run author rewrites after live messages and concurrently across distinct
+      // workspaces while preserving single-writer execution per workspace.
+      if (authorsOf.size > 0) {
+        yield* Effect.forEach(authorsOf, rewriteAuthors, { concurrency: 5 });
       }
     }),
   );

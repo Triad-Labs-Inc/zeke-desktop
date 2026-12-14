@@ -1234,20 +1234,38 @@ export const makeSlackOutbound = (deps: SlackOutboundDeps) => {
       }
       const due = new Map<string, number | null>();
       let wrote = 0;
+      // Preserve per-workspace send ordering while processing distinct
+      // workspaces in the batch concurrently.
+      const byWorkspace = new Map<string, Array<(typeof claimed)[number]>>();
       for (const job of claimed) {
-        const { outcome, settled } = yield* runJob(job, "live");
-        if (settled?.state === "done") {
-          wrote += 1;
+        const list = byWorkspace.get(job.workspaceId);
+        if (list === undefined) {
+          byWorkspace.set(job.workspaceId, [job]);
+        } else {
+          list.push(job);
         }
-        due.set(
-          job.id,
-          settled !== null &&
-            (settled.state === "queued" || settled.state === "unknown") &&
-            (outcome.kind === "retry" || outcome.kind === "unknown")
-            ? outcome.delaySeconds
-            : null,
-        );
       }
+      yield* Effect.forEach(
+        byWorkspace.values(),
+        (jobs) =>
+          Effect.gen(function* () {
+            for (const job of jobs) {
+              const { outcome, settled } = yield* runJob(job, "live");
+              if (settled?.state === "done") {
+                wrote += 1;
+              }
+              due.set(
+                job.id,
+                settled !== null &&
+                  (settled.state === "queued" || settled.state === "unknown") &&
+                  (outcome.kind === "retry" || outcome.kind === "unknown")
+                  ? outcome.delaySeconds
+                  : null,
+              );
+            }
+          }),
+        { concurrency: 5 },
+      );
       if (wrote > 0) {
         yield* Effect.logInfo(`Zeke wrote ${wrote} changes to Slack.`);
       }

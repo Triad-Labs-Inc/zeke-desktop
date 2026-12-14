@@ -1,0 +1,1 @@
+CREATE INDEX "docs_title_search_idx" ON "docs" USING gin (to_tsvector('simple'::regconfig, regexp_replace("title", '[!-/:-@[-`{-~]+'::text, ' '::text, 'g'::text)));

@@ -1,5 +1,5 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import { liveCloseCodes, livePing, livePong, writeLiveNotice } from "@zeke/shared";
+import { liveCloseCodes, type LiveNotice, livePing, livePong, writeLiveNotice } from "@zeke/shared";
 import { Clock, Effect, Option } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -37,6 +37,7 @@ import {
   connect,
   disconnect,
   expire,
+  maxConnectionsPerPerson,
   nextAlarmAt,
   onlineUserIds,
   policyClosing,
@@ -45,6 +46,7 @@ import {
   type RoomOutcome,
   type RoomState,
   stateWrites,
+  sweepIntervalMilliseconds,
 } from "./roomRouting.ts";
 
 /**
@@ -140,6 +142,9 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
     // @effect-diagnostics-next-line returnEffectInGen:off
     return Effect.gen(function* () {
       const sockets = new Map<string, Cloudflare.WebSocket>();
+      // Reverse lookup from live WebSocket to its connection id so incoming
+      // client messages skip `deserializeAttachment` + Schema decoding.
+      const socketIds = new WeakMap<object, string>();
       const limiters = new Map<string, MessageLimiter>();
       const reactionWindows = new Map<string, LimitWindow>();
       const linkPreviewWindows: Record<LinkPreviewFetch, Map<string, LimitWindow>> = {
@@ -182,6 +187,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
             .pipe(Effect.catchDefect(() => Effect.void));
         } else {
           sockets.set(attachment.connectionId, socket);
+          socketIds.set(socket.ws, attachment.connectionId);
         }
       }
       for (const key of rebuilt.staleKeys) {
@@ -196,14 +202,25 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
 
       // When the room last looked for silent connections (see `sweep`).
       let sweptAt = yield* Clock.currentTimeMillis;
+      let armedAt = yield* roomState.storage.getAlarm();
 
-      /** Sets the alarm for the next deadline, or deletes it when there is none. */
-      const armAlarm = Effect.gen(function* () {
-        const alarmAt = nextAlarmAt(state, sweptAt);
-        yield* alarmAt === undefined
-          ? roomState.storage.deleteAlarm()
-          : roomState.storage.setAlarm(alarmAt);
-      });
+      /**
+       * Sets the alarm for the next deadline, or deletes it when there is none,
+       * skipping redundant storage writes when the alarm time has not changed.
+       */
+      const armAlarm = (exact: boolean) =>
+        Effect.gen(function* () {
+          const alarmAt = nextAlarmAt(state, sweptAt);
+          if (alarmAt === undefined) {
+            if (armedAt !== null) {
+              yield* roomState.storage.deleteAlarm();
+              armedAt = null;
+            }
+          } else if (exact || armedAt === null || alarmAt !== armedAt) {
+            yield* roomState.storage.setAlarm(alarmAt);
+            armedAt = alarmAt;
+          }
+        });
 
       /**
        * Makes `outcome` real: stores what changed (`stateWrites`), sends
@@ -227,13 +244,33 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
               Effect.void
             ).pipe(Effect.ignore);
           }
+          // Most broadcasts share one notice object across all recipients;
+          // encode each distinct notice reference once per outcome.
+          let lastNotice: LiveNotice | undefined;
+          let lastEncoded = "";
+          let encodedCache: Map<LiveNotice, string> | undefined;
           for (const delivery of outcome.deliveries) {
             const socket = sockets.get(delivery.connectionId);
             if (socket !== undefined) {
+              let encoded: string;
+              if (delivery.notice === lastNotice) {
+                encoded = lastEncoded;
+              } else {
+                const cached = encodedCache?.get(delivery.notice);
+                if (cached !== undefined) {
+                  encoded = cached;
+                } else {
+                  encoded = writeLiveNotice(delivery.notice);
+                  if (lastNotice !== undefined) {
+                    encodedCache ??= new Map([[lastNotice, lastEncoded]]);
+                    encodedCache.set(delivery.notice, encoded);
+                  }
+                }
+                lastNotice = delivery.notice;
+                lastEncoded = encoded;
+              }
               // A socket closing at this moment throws; it is gone either way.
-              yield* socket
-                .send(writeLiveNotice(delivery.notice))
-                .pipe(Effect.catchDefect(() => Effect.void));
+              yield* socket.send(encoded).pipe(Effect.catchDefect(() => Effect.void));
             }
           }
           for (const closing of outcome.closings) {
@@ -241,13 +278,14 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
             sockets.delete(closing.connectionId);
             limiters.delete(closing.connectionId);
             if (socket !== undefined) {
+              socketIds.delete(socket.ws);
               yield* socket
                 .close(closing.code, closing.reason)
                 .pipe(Effect.catchDefect(() => Effect.void));
             }
           }
           if (state !== before) {
-            yield* armAlarm;
+            yield* armAlarm(false);
           }
         });
 
@@ -276,12 +314,20 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
       });
 
       // A wake from hibernation can come long after the last sweep.
-      yield* sweep;
+      if (state.connections.size > 0 || state.staleNotes.size > 0 || state.endedSessions.size > 0) {
+        yield* sweep;
+      }
+
+      const resolveConnectionId = (socket: Cloudflare.WebSocket) => {
+        const known = socketIds.get(socket.ws);
+        return known !== undefined ? Effect.succeed(Option.some(known)) : connectionIdOf(socket);
+      };
 
       /** The connection closed by itself: forget it. */
       const forget = (socket: Cloudflare.WebSocket) =>
         Effect.gen(function* () {
-          const connectionId = yield* connectionIdOf(socket);
+          const connectionId = yield* resolveConnectionId(socket);
+          socketIds.delete(socket.ws);
           if (Option.isSome(connectionId)) {
             sockets.delete(connectionId.value);
             limiters.delete(connectionId.value);
@@ -300,9 +346,22 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
             return HttpServerResponse.text("Bad request", { status: 400 });
           }
           const { note, sessionId, sessionExpiresAt, client } = connectRequest.value;
-          // Silent connections go first, so a person's apps that went to
-          // sleep make room before a live one is closed (see `connect`).
-          yield* sweep;
+          // Sweep before connecting only when a sweep is overdue or this person
+          // is at `maxConnectionsPerPerson` so silent sockets make room first
+          // without turning reconnect storms into O(N^2) sweeps.
+          let userConnections = 0;
+          for (const existing of state.connections.values()) {
+            if (existing.userId === note.userId) {
+              userConnections += 1;
+            }
+          }
+          const beforeUpgrade = yield* Clock.currentTimeMillis;
+          if (
+            userConnections >= maxConnectionsPerPerson ||
+            (state.connections.size > 0 && beforeUpgrade - sweptAt >= sweepIntervalMilliseconds)
+          ) {
+            yield* sweep;
+          }
           const [response, socket] = yield* Cloudflare.upgrade();
           // Read only now, after the waits above: a guest end date or a
           // session expiry that passed during them refuses the connection.
@@ -319,6 +378,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
             client,
           };
           sockets.set(connection.connectionId, socket);
+          socketIds.set(socket.ws, connection.connectionId);
           yield* applyOutcome(connect(state, { connection, member: note }, now));
           return response;
         }),
@@ -426,10 +486,12 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
         /** A deadline came, or it is time to look for silent connections. */
         alarm: () =>
           Effect.gen(function* () {
+            // The alarm that just fired is spent.
+            armedAt = null;
             yield* sweep;
             // Always, even when nothing changed: the alarm that just fired
             // is spent, and the next sweep needs one.
-            yield* armAlarm;
+            yield* armAlarm(true);
           }),
 
         webSocketMessage: Effect.fn(function* (
@@ -437,7 +499,7 @@ export default class Room extends Cloudflare.DurableObject<Room>()(
           message: string | ArrayBuffer,
         ) {
           const now = yield* Clock.currentTimeMillis;
-          const connectionId = yield* connectionIdOf(socket);
+          const connectionId = yield* resolveConnectionId(socket);
           if (Option.isNone(connectionId) || !state.connections.has(connectionId.value)) {
             // A connection the room already closed or cannot read.
             yield* socket

@@ -194,10 +194,20 @@ export const makeDocRoomStorage = (sql: DocSql) => {
   );
 
   // Read from SQLite once per wake, then kept up to date by every write.
+  let meta: DocMeta | null | undefined;
   let totals: Totals | undefined;
   let projection: DocProjectionState | undefined;
   // The compaction of every row, while no write changed them since.
   let snapshot: Uint8Array | undefined;
+  // Live in-memory GC'd Y.Doc maintained incrementally across edits so
+  // connect handshakes, diffs, snapshots, and compactions do not re-read
+  // SQLite and replay every update row from scratch.
+  let liveDoc: Y.Doc | undefined;
+
+  const dropLiveDoc = () => {
+    liveDoc?.destroy();
+    liveDoc = undefined;
+  };
 
   const readTotals = (): Totals => {
     if (totals === undefined) {
@@ -220,18 +230,44 @@ export const makeDocRoomStorage = (sql: DocSql) => {
   const readUpdates = () =>
     sql.exec("select data from doc_updates order by seq").map((row) => toBytes(row["data"]));
 
+  const ensureLiveDoc = (): Y.Doc => {
+    if (liveDoc === undefined) {
+      const ydoc = new Y.Doc({ gc: true });
+      try {
+        if (snapshot !== undefined) {
+          if (snapshot.length > 0) {
+            Y.applyUpdate(ydoc, snapshot);
+          }
+        } else {
+          for (const update of readUpdates()) {
+            Y.applyUpdate(ydoc, update);
+          }
+        }
+      } catch (error) {
+        ydoc.destroy();
+        throw error;
+      }
+      liveDoc = ydoc;
+    }
+    return liveDoc;
+  };
+
   const readMeta = (): DocMeta | undefined => {
-    const [row] = sql.exec(
-      "select workspace_id, doc_id, format_version, updated_at from doc_meta where id = 1",
-    );
-    return row === undefined
-      ? undefined
-      : {
-          workspaceId: toText(row["workspace_id"]),
-          docId: toText(row["doc_id"]),
-          formatVersion: toNumber(row["format_version"]),
-          updatedAt: toNumber(row["updated_at"]),
-        };
+    if (meta === undefined) {
+      const [row] = sql.exec(
+        "select workspace_id, doc_id, format_version, updated_at from doc_meta where id = 1",
+      );
+      meta =
+        row === undefined
+          ? null
+          : {
+              workspaceId: toText(row["workspace_id"]),
+              docId: toText(row["doc_id"]),
+              formatVersion: toNumber(row["format_version"]),
+              updatedAt: toNumber(row["updated_at"]),
+            };
+    }
+    return meta ?? undefined;
   };
 
   const insertRow = (data: Uint8Array, now: number) => {
@@ -285,6 +321,7 @@ export const makeDocRoomStorage = (sql: DocSql) => {
   };
 
   const noteEdited = () => {
+    meta = undefined;
     projection = undefined;
   };
 
@@ -292,7 +329,12 @@ export const makeDocRoomStorage = (sql: DocSql) => {
    * Replaces every row with `compacted`, in one transaction; with `edited`,
    * the doc's `updated_at` moves too (`compacted` holds a new update).
    */
-  const replaceRows = (compacted: Uint8Array, now: number, edited: boolean) => {
+  const replaceRows = (
+    compacted: Uint8Array,
+    now: number,
+    edited: boolean,
+    keepLiveDoc: boolean,
+  ) => {
     sql.transaction(() => {
       sql.exec("delete from doc_updates");
       insertRow(compacted, now);
@@ -302,6 +344,9 @@ export const makeDocRoomStorage = (sql: DocSql) => {
     });
     totals = { rows: 1, bytes: compacted.length, baseBytes: compacted.length, lastWriteAt: now };
     snapshot = compacted;
+    if (!keepLiveDoc) {
+      dropLiveDoc();
+    }
     if (edited) {
       noteEdited();
     }
@@ -317,23 +362,31 @@ export const makeDocRoomStorage = (sql: DocSql) => {
     if (readTotals().rows <= 1) {
       return;
     }
-    replaceRows(compactUpdates(readUpdates()), now, false);
+    const compacted = snapshot ?? Y.encodeStateAsUpdate(ensureLiveDoc());
+    replaceRows(compacted, now, false, true);
   };
 
   return {
     readMeta,
 
     /** Records which doc this room holds, on its first connection. */
-    writeMeta: (meta: DocMeta) => {
+    writeMeta: (nextMeta: DocMeta) => {
       sql.exec(
         `insert into doc_meta (id, workspace_id, doc_id, format_version, updated_at)
          values (1, ?, ?, ?, ?)
          on conflict (id) do update set format_version = excluded.format_version`,
-        meta.workspaceId,
-        meta.docId,
-        meta.formatVersion,
-        meta.updatedAt,
+        nextMeta.workspaceId,
+        nextMeta.docId,
+        nextMeta.formatVersion,
+        nextMeta.updatedAt,
       );
+      if (meta === null) {
+        meta = nextMeta;
+      } else if (meta !== undefined) {
+        meta = { ...meta, formatVersion: nextMeta.formatVersion };
+      }
+      // When `meta === undefined` (unloaded or invalidated by `noteEdited`),
+      // leave it uncached so `readMeta()` reads SQLite's authoritative row.
     },
 
     /** How many update rows wait, their bytes, and when the newest was written. */
@@ -342,15 +395,58 @@ export const makeDocRoomStorage = (sql: DocSql) => {
     /** The doc's whole state: the compaction of every row (an empty update for none). */
     readSnapshot: (): Uint8Array => {
       if (snapshot === undefined) {
-        const updates = readUpdates();
-        snapshot =
-          updates.length === 0
-            ? emptyYjsUpdate
-            : updates.length === 1 && updates[0] !== undefined
-              ? updates[0]
-              : compactUpdates(updates);
+        if (liveDoc !== undefined) {
+          snapshot = Y.encodeStateAsUpdate(liveDoc);
+        } else {
+          const updates = readUpdates();
+          if (updates.length === 0) {
+            snapshot = emptyYjsUpdate;
+          } else if (updates.length === 1 && updates[0] !== undefined) {
+            snapshot = updates[0];
+          } else {
+            const ydoc = new Y.Doc({ gc: true });
+            try {
+              for (const update of updates) {
+                Y.applyUpdate(ydoc, update);
+              }
+              snapshot = Y.encodeStateAsUpdate(ydoc);
+            } catch (error) {
+              ydoc.destroy();
+              throw error;
+            }
+            liveDoc = ydoc;
+          }
+        }
       }
       return snapshot;
+    },
+
+    /** The doc's current Yjs state vector, without serializing a full snapshot when warm. */
+    readStateVector: (): Uint8Array => {
+      if (liveDoc !== undefined) {
+        return Y.encodeStateVector(liveDoc);
+      }
+      if (snapshot !== undefined) {
+        return Y.encodeStateVectorFromUpdate(snapshot);
+      }
+      if (readTotals().rows === 0) {
+        return Y.encodeStateVectorFromUpdate(emptyYjsUpdate);
+      }
+      return Y.encodeStateVector(ensureLiveDoc());
+    },
+
+    /** What the doc has that `stateVector` lacks, computed directly from the warm Y.Doc. */
+    diffSnapshot: (stateVector: Uint8Array): Uint8Array => {
+      if (liveDoc !== undefined) {
+        return Y.encodeStateAsUpdate(liveDoc, stateVector);
+      }
+      if (snapshot !== undefined) {
+        return Y.diffUpdate(snapshot, stateVector);
+      }
+      if (readTotals().rows === 0) {
+        return Y.diffUpdate(emptyYjsUpdate, stateVector);
+      }
+      return Y.encodeStateAsUpdate(ensureLiveDoc(), stateVector);
     },
 
     /**
@@ -374,14 +470,20 @@ export const makeDocRoomStorage = (sql: DocSql) => {
       if (before.bytes + update.length > maxBytes) {
         let compacted: Uint8Array;
         try {
-          compacted = compactUpdates([...readUpdates(), update]);
+          const base =
+            liveDoc !== undefined
+              ? [Y.encodeStateAsUpdate(liveDoc)]
+              : snapshot !== undefined
+                ? [snapshot]
+                : readUpdates();
+          compacted = compactUpdates([...base, update]);
         } catch {
           return { kind: "invalid" };
         }
         if (compacted.length > maxBytes) {
           return { kind: "too_large" };
         }
-        replaceRows(compacted, now, edit);
+        replaceRows(compacted, now, edit, false);
         return { kind: "stored" };
       }
       sql.transaction(() => {
@@ -392,6 +494,13 @@ export const makeDocRoomStorage = (sql: DocSql) => {
       });
       if (edit) {
         noteEdited();
+      }
+      if (liveDoc !== undefined) {
+        try {
+          Y.applyUpdate(liveDoc, update);
+        } catch {
+          dropLiveDoc();
+        }
       }
       const after: Totals = {
         rows: before.rows + 1,
@@ -443,8 +552,10 @@ export const makeDocRoomStorage = (sql: DocSql) => {
         sql.exec("delete from doc_meta");
         sql.exec("delete from doc_projection");
       });
+      meta = null;
       totals = noRows;
       snapshot = undefined;
+      dropLiveDoc();
       projection = noProjection;
     },
   };
