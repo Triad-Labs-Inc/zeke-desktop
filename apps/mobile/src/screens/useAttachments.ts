@@ -1,5 +1,6 @@
 import { maxFilesPerMessage } from "@zeke/shared/messageFileRules";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import type { PickedFile } from "../lib/fileModel.ts";
 import type { MessageFile } from "../lib/wire.ts";
 import {
   pickDocuments,
@@ -57,6 +58,17 @@ export const useAttachments = (channelId: string, parentMessageId: string | null
     [uploads, place],
   );
 
+  const attachPicked = useCallback(
+    async (files: ReadonlyArray<PickedFile>) => {
+      if (files.length === 0) {
+        return;
+      }
+      const added = await uploads.add(place, files);
+      setProblem(added.problems.length === 0 ? null : added.problems.join(" "));
+    },
+    [uploads, place],
+  );
+
   /**
    * Sends with the box's ready files: `work` gets them, and they go back in
    * the box when it fails. Refused while a file is uploading or failed.
@@ -98,5 +110,5 @@ export const useAttachments = (channelId: string, parentMessageId: string | null
     }),
     [staged, problem, attach, uploads],
   );
-  return { attachments, sendWith };
+  return { attachments, sendWith, attachPicked };
 };

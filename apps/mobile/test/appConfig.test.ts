@@ -1,4 +1,5 @@
 import { mobileBundleId, mobileDevelopmentBundleId } from "@zeke/shared/desktopSignIn";
+import { maxFilesPerMessage } from "@zeke/shared/messageFileRules";
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import rootPackageJson from "../../../package.json" with { type: "json" };
@@ -8,6 +9,7 @@ import {
   expoConfigFor,
   photoLibraryAddUsage,
   photoLibraryUsage,
+  shareIntentPluginFor,
   splashScreen,
 } from "../app.config.ts";
 import easConfig from "../eas.json" with { type: "json" };
@@ -125,13 +127,50 @@ describe("resolveAppConfig", () => {
           microphonePermission: false,
         },
       ]);
-      // No iCloud entitlement or share extension rides along with the pickers.
+      // No iCloud entitlement rides along with the pickers.
       expect(config.plugins).not.toContain("expo-document-picker");
       expect(config.plugins).not.toContain("expo-sharing");
       expect(config.ios?.usesIcloudStorage).toBeUndefined();
     }
     for (const sentence of [photoLibraryUsage, cameraUsage, photoLibraryAddUsage]) {
       expect(sentence).toMatch(/^Zeke .+\.$/);
+    }
+  });
+
+  it("registers isolated iOS Share Extensions and Android share intent filters for both variants", () => {
+    const dev = expoConfigFor("development");
+    const prod = expoConfigFor(undefined);
+
+    expect(dev.plugins).toContainEqual(shareIntentPluginFor("development"));
+    expect(prod.plugins).toContainEqual(shareIntentPluginFor(undefined));
+    expect(dev.plugins).toContain("./plugins/withShareExtensionDisplayName.cjs");
+    expect(prod.plugins).toContain("./plugins/withShareExtensionDisplayName.cjs");
+    expect(
+      existsSync(new URL("../plugins/withShareExtensionDisplayName.cjs", import.meta.url)),
+    ).toBe(true);
+
+    const [, devOpts] = shareIntentPluginFor("development");
+    const [, prodOpts] = shareIntentPluginFor(undefined);
+    expect(devOpts.iosAppGroupIdentifier).toBe(`group.${mobileDevelopmentBundleId}`);
+    expect(prodOpts.iosAppGroupIdentifier).toBe(`group.${mobileBundleId}`);
+    expect(devOpts.iosShareExtensionBundleIdentifier).toBe(
+      `${mobileDevelopmentBundleId}.share-extension`,
+    );
+    expect(prodOpts.iosShareExtensionBundleIdentifier).toBe(`${mobileBundleId}.share-extension`);
+
+    for (const opts of [devOpts, prodOpts]) {
+      expect(opts.iosHideView).toBe(true);
+      expect(opts.iosActivationRules).toEqual({
+        NSExtensionActivationSupportsText: true,
+        NSExtensionActivationSupportsWebURLWithMaxCount: 1,
+        NSExtensionActivationSupportsWebPageWithMaxCount: 1,
+        NSExtensionActivationSupportsImageWithMaxCount: maxFilesPerMessage,
+        NSExtensionActivationSupportsMovieWithMaxCount: maxFilesPerMessage,
+        NSExtensionActivationSupportsFileWithMaxCount: maxFilesPerMessage,
+        NSExtensionActivationSupportsAttachmentsWithMaxCount: maxFilesPerMessage,
+      });
+      expect(opts.androidIntentFilters).toEqual(["text/*", "image/*", "video/*", "*/*"]);
+      expect(opts.androidMultiIntentFilters).toEqual(["image/*", "video/*", "*/*"]);
     }
   });
 

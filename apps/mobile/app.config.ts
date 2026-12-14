@@ -4,6 +4,7 @@ import {
   mobileDevelopmentBundleId,
   mobileLinkScheme,
 } from "@zeke/shared/desktopSignIn";
+import { maxFilesPerMessage } from "@zeke/shared/messageFileRules";
 import { productionServerOrigin } from "@zeke/shared/serverOrigins";
 import { darkColors, lightColors, splashMarkSize } from "./src/theme/tokens.ts";
 
@@ -47,6 +48,40 @@ export const splashScreen = {
   backgroundColor: lightColors.surfacePaper,
   dark: { image: "./assets/splash-icon-dark.png", backgroundColor: darkColors.surfacePaper },
 } as const;
+
+/**
+ * Incoming share targets on iOS (Share Extension + App Group) and Android
+ * (`ACTION_SEND` / `ACTION_SEND_MULTIPLE` intent filters). Both bundle IDs
+ * keep their own App Group and extension bundle ID so a development build
+ * stays isolated beside the installed copy.
+ *
+ * `iosShareExtensionName` is intentionally omitted: `expo-share-intent` uses
+ * it for the Xcode target name as well as `CFBundleDisplayName`, so setting it
+ * to "Zeke" would collide with the main app target. `./plugins/withShareExtensionDisplayName.cjs`
+ * rewrites `CFBundleDisplayName` after prebuild writes the extension plist.
+ */
+export const shareIntentPluginFor = (variant: string | undefined) => {
+  const bundleId = variant === "development" ? mobileDevelopmentBundleId : mobileBundleId;
+  return [
+    "expo-share-intent",
+    {
+      iosAppGroupIdentifier: `group.${bundleId}`,
+      iosShareExtensionBundleIdentifier: `${bundleId}.share-extension`,
+      iosHideView: true,
+      iosActivationRules: {
+        NSExtensionActivationSupportsText: true,
+        NSExtensionActivationSupportsWebURLWithMaxCount: 1,
+        NSExtensionActivationSupportsWebPageWithMaxCount: 1,
+        NSExtensionActivationSupportsImageWithMaxCount: maxFilesPerMessage,
+        NSExtensionActivationSupportsMovieWithMaxCount: maxFilesPerMessage,
+        NSExtensionActivationSupportsFileWithMaxCount: maxFilesPerMessage,
+        NSExtensionActivationSupportsAttachmentsWithMaxCount: maxFilesPerMessage,
+      },
+      androidIntentFilters: ["text/*", "image/*", "video/*", "*/*"],
+      androidMultiIntentFilters: ["image/*", "video/*", "*/*"],
+    },
+  ] satisfies [string, Record<string, unknown>];
+};
 
 /** The Expo config of one variant; `APP_VARIANT` picks the one built. */
 export const expoConfigFor = (
@@ -131,6 +166,8 @@ export const expoConfigFor = (
           microphonePermission: false,
         },
       ],
+      shareIntentPluginFor(variant),
+      "./plugins/withShareExtensionDisplayName.cjs",
     ],
     experiments: {
       typedRoutes: false,

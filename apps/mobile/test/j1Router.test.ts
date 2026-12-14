@@ -143,6 +143,7 @@ describe("screenOfSegments", () => {
     expect(screenOfSegments(["channel", "[channelId]"])).toBe("workspace");
     expect(screenOfSegments(["notification-settings"])).toBe("workspace");
     expect(screenOfSegments(["search"])).toBe("workspace");
+    expect(screenOfSegments(["share"])).toBe("workspace");
     expect(screenOfSegments(["+not-found"])).toBeUndefined();
   });
 

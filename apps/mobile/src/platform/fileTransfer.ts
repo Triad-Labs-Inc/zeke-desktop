@@ -4,6 +4,7 @@ import * as Sharing from "expo-sharing";
 import { filePreviewMaxSize } from "@zeke/shared/messageFileRules";
 import { downloadsFolder, opensInShareSheet, previewLongestSide } from "../lib/fileModel.ts";
 import type { FilePlatform } from "../state/sessionController.ts";
+import { protectedShareFileUris, shareIntentCacheFolder } from "./shareIntentFiles.ts";
 
 /**
  * The phone's files through `expo-file-system`: a picked file read a piece
@@ -253,6 +254,19 @@ export const expoFilePlatform: FilePlatform = {
       removeFolder(downloadsRoot());
       for (const folder of pickerFolders) {
         removeFolder(new Directory(Paths.cache, folder));
+      }
+      // Sweep stale share copies while preserving files still waiting in `/share`
+      // across initial sign-in or workspace switches.
+      const shareFolder = new Directory(Paths.cache, shareIntentCacheFolder);
+      const protectedShare = protectedShareFileUris();
+      if (protectedShare.size === 0) {
+        removeFolder(shareFolder);
+      } else {
+        const keepKeys = new Set<string>();
+        for (const uri of protectedShare) {
+          keepKeys.add(sameFileKey(uri));
+        }
+        removeAllBut(shareFolder, keepKeys);
       }
       return Promise.resolve();
     },
