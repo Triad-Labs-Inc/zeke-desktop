@@ -364,24 +364,36 @@ export const sendMessage = (
           return yield* new WorkspaceRoleNotAllowed();
         }
         // A deleted message is found too, so a retry never saves its text again.
-        const [saved] = yield* selectMessages(
-          tx,
-          access,
-          and(
-            eq(messages.authorUserId, actor.userId),
-            eq(messages.clientMessageId, input.clientMessageId),
-          ),
-        ).pipe(Effect.mapError(toDatabaseError));
-        if (saved !== undefined) {
-          const latest = yield* readLatestSequenceAndPosition(tx, access);
-          return {
-            message: yield* toChannelMessage(tx, access, saved),
-            inserted: false,
-            latestSequence: latest.latestSequence,
-            latestPosition: latest.latestPosition,
-            conversationPeopleIds,
-            mentionRows: null,
-          };
+        // Probe the unique index first so the >99.9% non-retry path skips the
+        // heavyweight `selectMessages` query and its correlated subqueries.
+        const [existing] = yield* tx
+          .select({ id: messages.id })
+          .from(messages)
+          .where(
+            and(
+              eq(messages.workspaceId, access.workspaceId),
+              eq(messages.channelId, access.channelId),
+              eq(messages.authorUserId, actor.userId),
+              eq(messages.clientMessageId, input.clientMessageId),
+            ),
+          )
+          .limit(1)
+          .pipe(Effect.mapError(toDatabaseError));
+        if (existing !== undefined) {
+          const [saved] = yield* selectMessages(tx, access, eq(messages.id, existing.id)).pipe(
+            Effect.mapError(toDatabaseError),
+          );
+          if (saved !== undefined) {
+            const latest = yield* readLatestSequenceAndPosition(tx, access);
+            return {
+              message: yield* toChannelMessage(tx, access, saved),
+              inserted: false,
+              latestSequence: latest.latestSequence,
+              latestPosition: latest.latestPosition,
+              conversationPeopleIds,
+              mentionRows: null,
+            };
+          }
         }
         const latestSequence = yield* readLatestSequence(tx, access);
         const sync = yield* slackSyncOf(tx, access, { botOn: input.slackBot === true });
@@ -404,6 +416,7 @@ export const sendMessage = (
             conversationSlackPersonIds: conversationKey?.slackPersonIds,
           }),
         );
+        const linkPreviews = storedLinkPreviewsOf(linkPreviewUrlsIn(channel, input.text));
         const sequence = latestSequence + 1;
         const inserted = yield* insertMessage(tx, access, {
           sequence,
@@ -416,7 +429,7 @@ export const sendMessage = (
           authorUserId: actor.userId,
           slackAuthorId: null,
           onlineUserIds: input.onlineUserIds ?? [],
-          linkPreviews: storedLinkPreviewsOf(linkPreviewUrlsIn(channel, input.text)),
+          linkPreviews,
         });
         if (fileIds.length > 0) {
           yield* attachFiles(tx, access, { messageId: inserted.messageId, fileIds });
@@ -432,8 +445,54 @@ export const sendMessage = (
                 kind: "post",
               })
             : undefined;
+        // For a plain channel message with no reply, files, mentions, or link
+        // previews, build the message directly from `INSERT ... RETURNING` and
+        // the locked actor row instead of running `selectMessages` under the
+        // channel lock.
+        const message: ChannelMessage =
+          input.reply === null &&
+          fileIds.length === 0 &&
+          mentions === null &&
+          linkPreviews === null &&
+          channel.kind === "channel" &&
+          actor.name !== null
+            ? {
+                id: inserted.messageId,
+                channelId: access.channelId,
+                sequence,
+                position: inserted.position,
+                clientMessageId: input.clientMessageId,
+                author: { userId: actor.userId, name: actor.name, image: actor.image },
+                slackAuthor: null,
+                openInSlackUrl: null,
+                fromSlack: false,
+                slackHistory: false,
+                copiedFromSlack: false,
+                slackNotSent: false,
+                slackNotSentReason: null,
+                slackPending: false,
+                onlyInZeke: false,
+                slackFiles: [],
+                text: input.text,
+                createdAt: inserted.createdAt,
+                event: null,
+                thread: null,
+                reply: null,
+                mentions: null,
+                mentionsReader: false,
+                mentionChange: null,
+                editedAt: null,
+                change: null,
+                deletedAt: null,
+                reactions: [],
+                files: [],
+                filesNotCopied: 0,
+                linkPreviews: [],
+                linkPreviewsRemoved: false,
+              }
+            : yield* readMessage(tx, access, inserted.messageId);
         const sent: SentMessage = {
-          message: yield* readMessage(tx, access, inserted.messageId),
+          message,
           inserted: true,
           latestSequence: sequence,
           // Taken under the channel's lock past the largest: the latest.
@@ -511,7 +570,7 @@ export const insertMessage = (tx: Transaction, scope: ChannelScope, input: Messa
         position: positionSql,
         linkPreviews: input.linkPreviews,
       })
-      .returning({ id: messages.id, position: messages.position })
+      .returning({ id: messages.id, position: messages.position, createdAt: messages.createdAt })
       .pipe(Effect.mapError(toDatabaseError));
     if (inserted === undefined) {
       // `insert ... returning` gives back the row it wrote.
@@ -542,6 +601,7 @@ export const insertMessage = (tx: Transaction, scope: ChannelScope, input: Messa
     return {
       messageId: inserted.id,
       position,
+      createdAt: inserted.createdAt,
       mentionRows: mentionRows === null || mentionsNothing(mentionRows) ? null : mentionRows,
     };
   });
@@ -628,6 +688,9 @@ export const listMessagesBefore = (
     const drizzle = drizzleOf(yield* Database);
     if (input.by === "position") {
       const latest = yield* readLatestPositionsByPosition(drizzle, access);
+      if (latest.latestSequence === 0) {
+        return { messages: [], ...latest, hasMore: false };
+      }
       return yield* readPage(drizzle, access, {
         filter: mainListPageFilter({
           by: "position",
@@ -641,6 +704,9 @@ export const listMessagesBefore = (
       });
     }
     const { latestSequence, latestChange } = yield* readLatestPositions(drizzle, access);
+    if (latestSequence === 0) {
+      return { messages: [], latestSequence, latestChange, hasMore: false };
+    }
     return yield* readPage(drizzle, access, {
       filter: mainListPageFilter({ before: input.before, latestSequence }),
       order: "descending",
@@ -692,6 +758,9 @@ export const listMessagesAfter = (
     const drizzle = drizzleOf(yield* Database);
     if (input.by === "position") {
       const latest = yield* readLatestPositionsByPosition(drizzle, access);
+      if (latest.latestPosition <= input.after) {
+        return { messages: [], ...latest, hasMore: false };
+      }
       return yield* readPage(drizzle, access, {
         filter: afterPageFilter({
           by: "position",
@@ -705,6 +774,9 @@ export const listMessagesAfter = (
       });
     }
     const { latestSequence, latestChange } = yield* readLatestPositions(drizzle, access);
+    if (latestSequence <= input.after) {
+      return { messages: [], latestSequence, latestChange, hasMore: false };
+    }
     return yield* readPage(drizzle, access, {
       filter: afterPageFilter({ after: input.after, latestSequence }),
       order: "ascending",
@@ -778,6 +850,9 @@ export const listMessagesChangedAfter = (
     yield* checkCanRead(access);
     const drizzle = drizzleOf(yield* Database);
     const latestChange = yield* readLatestChange(drizzle, access);
+    if (latestChange <= input.changedAfter) {
+      return { messages: [], latestChange, hasMore: false };
+    }
     const rows = yield* changedAfterQuery(drizzle, access, {
       changedAfter: input.changedAfter,
       latestChange,

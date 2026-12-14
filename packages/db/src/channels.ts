@@ -9,7 +9,7 @@ import {
   canRenameChannel,
   canSeeChannel,
 } from "@zeke/shared/workspacePermissions";
-import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
   type ChannelListOptions,
@@ -41,6 +41,7 @@ import {
   activeMember,
   lockActor,
   lockMemberRows,
+  makeWorkspaceMember,
   NotAWorkspaceMember,
   uuidShape,
   type WorkspaceMember,
@@ -226,6 +227,108 @@ const nameInUseOr = (error: DatabaseError) =>
   isUniqueViolation(error, channelNameIndex) ? new ChannelNameInUse() : error;
 
 /**
+ * Combined workspace membership and channel access check in a single query.
+ *
+ * Keeps the exact error precedence of `findWorkspaceMember` followed by
+ * `findChannelAccess`: an invalid workspace id or inactive/missing membership
+ * fails with {@link NotAWorkspaceMember} even when `channelId` is invalid,
+ * and an active member who cannot see `channelId` fails with
+ * {@link NoChannelAccess}. Returns both the verified {@link WorkspaceMember}
+ * and {@link ChannelAccess} built from the same row.
+ */
+export const findChannelAccessForUser = (input: {
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly channelId: string;
+}): Effect.Effect<
+  { readonly member: WorkspaceMember; readonly access: ChannelAccess },
+  NotAWorkspaceMember | NoChannelAccess | DatabaseError,
+  Database
+> =>
+  Effect.gen(function* () {
+    if (!uuidShape.test(input.workspaceId) || input.userId.includes("\u0000")) {
+      return yield* new NotAWorkspaceMember();
+    }
+    const validChannelId = uuidShape.test(input.channelId);
+    const drizzle = drizzleOf(yield* Database);
+    const [row] = yield* drizzle
+      .select({
+        role: workspaceMembers.role,
+        channelId: channels.id,
+        kind: channels.kind,
+        visibility: channels.visibility,
+        isGeneral: channels.isGeneral,
+        createdBy: channels.createdBy,
+        archivedAt: channels.archivedAt,
+        channelMemberUserId: channelMembers.userId,
+      })
+      .from(workspaceMembers)
+      .leftJoin(
+        channels,
+        validChannelId
+          ? and(
+              eq(channels.workspaceId, workspaceMembers.workspaceId),
+              eq(channels.id, input.channelId),
+            )
+          : sql`false`,
+      )
+      .leftJoin(
+        channelMembers,
+        validChannelId
+          ? and(
+              eq(channelMembers.channelId, channels.id),
+              eq(channelMembers.workspaceId, workspaceMembers.workspaceId),
+              eq(channelMembers.userId, workspaceMembers.userId),
+            )
+          : sql`false`,
+      )
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, input.workspaceId),
+          eq(workspaceMembers.userId, input.userId),
+          activeMember,
+        ),
+      )
+      .pipe(Effect.mapError(toDatabaseError));
+    if (row === undefined) {
+      return yield* new NotAWorkspaceMember();
+    }
+    const member = makeWorkspaceMember({
+      workspaceId: input.workspaceId,
+      userId: input.userId,
+      role: row.role,
+    });
+    if (
+      !validChannelId ||
+      row.channelId === null ||
+      row.kind === null ||
+      row.visibility === null ||
+      row.isGeneral === null
+    ) {
+      return yield* new NoChannelAccess();
+    }
+    const isInChannel = row.channelMemberUserId !== null;
+    if (!canSeeChannel({ role: row.role, visibility: row.visibility, isInChannel })) {
+      return yield* new NoChannelAccess();
+    }
+    return {
+      member,
+      access: new ChannelAccess({
+        workspaceId: input.workspaceId,
+        channelId: row.channelId,
+        userId: input.userId,
+        role: row.role,
+        kind: row.kind,
+        visibility: row.visibility,
+        isGeneral: row.isGeneral,
+        isCreator: row.createdBy === input.userId,
+        isInChannel,
+        isArchived: row.archivedAt !== null,
+      }),
+    };
+  }).pipe(Effect.withSpan("findChannelAccessForUser"));
+
+/**
  * The channel check: reads, in one query scoped by `member.workspaceId`,
  * the person's `workspace_members` row again, the channel `channelId`
  * names, and whether the person is in it, then asks `canSeeChannel`.
@@ -245,66 +348,12 @@ export const findChannelAccess = (
     if (!uuidShape.test(channelId)) {
       return yield* new NoChannelAccess();
     }
-    const drizzle = drizzleOf(yield* Database);
-    const [row] = yield* drizzle
-      .select({
-        role: workspaceMembers.role,
-        channelId: channels.id,
-        kind: channels.kind,
-        visibility: channels.visibility,
-        isGeneral: channels.isGeneral,
-        createdBy: channels.createdBy,
-        archivedAt: channels.archivedAt,
-        channelMemberUserId: channelMembers.userId,
-      })
-      .from(workspaceMembers)
-      .leftJoin(
-        channels,
-        and(eq(channels.workspaceId, workspaceMembers.workspaceId), eq(channels.id, channelId)),
-      )
-      .leftJoin(
-        channelMembers,
-        and(
-          eq(channelMembers.channelId, channels.id),
-          eq(channelMembers.workspaceId, workspaceMembers.workspaceId),
-          eq(channelMembers.userId, workspaceMembers.userId),
-        ),
-      )
-      .where(
-        and(
-          eq(workspaceMembers.workspaceId, member.workspaceId),
-          eq(workspaceMembers.userId, member.userId),
-          activeMember,
-        ),
-      )
-      .pipe(Effect.mapError(toDatabaseError));
-    if (row === undefined) {
-      return yield* new NotAWorkspaceMember();
-    }
-    if (
-      row.channelId === null ||
-      row.kind === null ||
-      row.visibility === null ||
-      row.isGeneral === null
-    ) {
-      return yield* new NoChannelAccess();
-    }
-    const isInChannel = row.channelMemberUserId !== null;
-    if (!canSeeChannel({ role: row.role, visibility: row.visibility, isInChannel })) {
-      return yield* new NoChannelAccess();
-    }
-    return new ChannelAccess({
+    const { access } = yield* findChannelAccessForUser({
       workspaceId: member.workspaceId,
-      channelId: row.channelId,
       userId: member.userId,
-      role: row.role,
-      kind: row.kind,
-      visibility: row.visibility,
-      isGeneral: row.isGeneral,
-      isCreator: row.createdBy === member.userId,
-      isInChannel,
-      isArchived: row.archivedAt !== null,
+      channelId,
     });
+    return access;
   }).pipe(Effect.withSpan("findChannelAccess"));
 
 /**
@@ -334,10 +383,53 @@ export const lockChannel = (
   otherUserIds: ReadonlyArray<string>,
 ) =>
   Effect.gen(function* () {
-    const memberRows = yield* lockMemberRows(tx, access.workspaceId, [
-      access.userId,
-      ...otherUserIds,
-    ]);
+    // When only the acting person is locked (send, edit, delete, react, etc.),
+    // join `users` on the locked `workspace_members` row (`FOR UPDATE OF
+    // workspace_members`) so `sendMessage` has the author's profile without an
+    // extra query. `channel_members` stays a separate post-lock query after
+    // `channels FOR UPDATE` so it always reads a fresh snapshot once the
+    // channel lock is held (never an EvalPlanQual pre-wait copy).
+    const actorProfile =
+      otherUserIds.length === 0
+        ? yield* Effect.gen(function* () {
+            if (access.userId.includes("\u0000")) {
+              return yield* new NotAWorkspaceMember();
+            }
+            const [row] = yield* tx
+              .select({
+                userId: workspaceMembers.userId,
+                role: workspaceMembers.role,
+                isActive: sql<boolean>`${activeMember}`,
+                name: users.name,
+                image: users.image,
+              })
+              .from(workspaceMembers)
+              .innerJoin(users, eq(users.id, workspaceMembers.userId))
+              .where(
+                and(
+                  eq(workspaceMembers.workspaceId, access.workspaceId),
+                  eq(workspaceMembers.userId, access.userId),
+                ),
+              )
+              .for("update", { of: workspaceMembers })
+              .pipe(Effect.mapError(toDatabaseError));
+            if (row === undefined || !row.isActive) {
+              return yield* new NotAWorkspaceMember();
+            }
+            return row;
+          })
+        : undefined;
+
+    const memberRows =
+      actorProfile !== undefined
+        ? [
+            {
+              userId: actorProfile.userId,
+              role: actorProfile.role,
+              isActive: actorProfile.isActive,
+            },
+          ]
+        : yield* lockMemberRows(tx, access.workspaceId, [access.userId, ...otherUserIds]);
     const actorRow = memberRows.find((row) => row.userId === access.userId);
     if (actorRow === undefined || !actorRow.isActive) {
       return yield* new NotAWorkspaceMember();
@@ -377,6 +469,8 @@ export const lockChannel = (
     const actor = {
       userId: actorRow.userId,
       role: actorRow.role,
+      name: actorProfile?.name ?? null,
+      image: actorProfile?.image ?? null,
       isInChannel: inChannel.has(actorRow.userId),
       isCreator: channel.createdBy === actorRow.userId,
     };

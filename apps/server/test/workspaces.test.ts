@@ -15,7 +15,6 @@ import {
 } from "@zeke/shared";
 import { Effect, Logger } from "effect";
 import { Auth } from "../src/Auth.ts";
-import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Slack } from "../src/Slack.ts";
 import { workspaceNotFound, Workspaces } from "../src/Workspaces.ts";
 import { makeMemoryFileStore } from "./memoryFileStore.ts";
@@ -440,7 +439,7 @@ describe("workspace request bodies", () => {
   it.live(
     "triggers Slack.revokeQueuedSoon with queued token ids after deleting a workspace",
     () =>
-      withSignInServer(({ betterAuth, recordedRooms, signIn, workspaces }) =>
+      withSignInServer(({ auth, recordedRooms, signIn, workspaces }) =>
         Effect.gen(function* () {
           const ada = yield* signIn("Ada");
           const revokedBatches: Array<ReadonlyArray<string>> = [];
@@ -459,7 +458,7 @@ describe("workspace request bodies", () => {
             ...Slack.unavailable,
             revokeQueuedSoon: (ids) => Effect.sync(() => void revokedBatches.push(ids)),
           });
-          const fetch = makeTestFetch(authFromBetterAuth(betterAuth), {
+          const fetch = makeTestFetch(auth, {
             workspaces: wrappedWorkspaces,
             rooms: recordedRooms.rooms,
             slack,
@@ -539,7 +538,7 @@ describe("workspace routes without a working database", () => {
   it.live(
     "answer 503 WorkspacesUnavailable, never 401, when the database fails, and log no SQL",
     () =>
-      withSignInServer(({ betterAuth, signIn }) =>
+      withSignInServer(({ auth, signIn }) =>
         Effect.gen(function* () {
           const ada = yield* signIn("Ada");
 
@@ -571,7 +570,7 @@ describe("workspace routes without a working database", () => {
             setIcon: (member, bytes) => failing.setIcon(member, bytes).pipe(withLogs),
             clearIcon: (member) => failing.clearIcon(member).pipe(withLogs),
           });
-          const fetch = makeTestFetch(authFromBetterAuth(betterAuth), { workspaces });
+          const fetch = makeTestFetch(auth, { workspaces });
 
           for (const [path, init] of everyRoute(crypto.randomUUID(), bearer(ada.token))) {
             const response = yield* fetch(path, init);

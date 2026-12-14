@@ -603,6 +603,53 @@ describe("listMessagesBefore and listMessagesAfter", () => {
       ),
     timeout,
   );
+
+  it.live(
+    "returns a plain sent message byte-for-byte equal to reading it back, and handles empty ranges cleanly",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeTeam;
+          const access = yield* team.accessOf(team.member, team.generalId);
+
+          // Empty channel short-circuit.
+          const emptyBefore = yield* listMessagesBefore(access, {
+            before: undefined,
+            limit: 50,
+            by: "position",
+          });
+          assert.deepStrictEqual(emptyBefore.messages, []);
+          assert.strictEqual(emptyBefore.latestSequence, 0);
+          assert.strictEqual(emptyBefore.latestPosition, 0);
+          assert.isFalse(emptyBefore.hasMore);
+
+          const sent = yield* sendMessage(access, {
+            clientMessageId: crypto.randomUUID(),
+            text: "plain fast-path message",
+            reply: null,
+          });
+          assert.isTrue(sent.inserted);
+          const page = yield* listMessagesBefore(access, {
+            before: undefined,
+            limit: 10,
+            by: "position",
+          });
+          assert.deepStrictEqual(page.messages, [sent.message]);
+
+          // Empty after-range short-circuit.
+          const emptyAfter = yield* listMessagesAfter(access, {
+            after: sent.latestPosition,
+            limit: 10,
+            by: "position",
+          });
+          assert.deepStrictEqual(emptyAfter.messages, []);
+          assert.strictEqual(emptyAfter.latestSequence, sent.latestSequence);
+          assert.strictEqual(emptyAfter.latestPosition, sent.latestPosition);
+          assert.isFalse(emptyAfter.hasMore);
+        }),
+      ),
+    timeout,
+  );
 });
 
 /** A channel's latest sequence and read state, as `listChannelSequences` answers it. */

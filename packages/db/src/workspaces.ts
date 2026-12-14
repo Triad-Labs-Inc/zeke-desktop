@@ -83,7 +83,9 @@ export const iconVersionOf = sql<
 
 /**
  * Proof that a person is a member of a workspace, with their role, as our
- * rows said when it was read. Only {@link findWorkspaceMember} builds one.
+ * rows said when it was read. Only this package's membership/access lookups
+ * (`findWorkspaceMember`, `findChannelAccessForUser`, `findDocAccessForUser`)
+ * build one.
  *
  * The class is not exported (`index.ts` exports its type only), so code
  * outside the package cannot call `new`. The `private declare` brand exists
@@ -110,6 +112,17 @@ class WorkspaceMember {
 }
 
 export type { WorkspaceMember };
+
+/**
+ * Package-internal constructor for {@link WorkspaceMember} from a freshly
+ * verified active `workspace_members` row (`channels.ts`, `docs.ts`). Never
+ * exported from `index.ts`.
+ */
+export const makeWorkspaceMember = (fields: {
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly role: WorkspaceRole;
+}): WorkspaceMember => new WorkspaceMember(fields);
 
 /**
  * The person is not a member of the workspace. It is the same error whether

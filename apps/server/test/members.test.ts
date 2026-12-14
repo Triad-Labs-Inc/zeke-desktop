@@ -19,7 +19,6 @@ import {
 } from "@zeke/shared";
 import { DateTime, Effect, Logger } from "effect";
 import { Auth } from "../src/Auth.ts";
-import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Members } from "../src/Members.ts";
 import {
   fakeSignedInAuth,
@@ -287,7 +286,7 @@ describe("a user id with a NUL character in a member path", () => {
             remove: (member, userId) => team.members.remove(member, userId).pipe(withLogs),
             leave: (member) => team.members.leave(member).pipe(withLogs),
           });
-          const fetch = makeTestFetch(authFromBetterAuth(team.betterAuth), {
+          const fetch = makeTestFetch(team.auth, {
             workspaces: team.workspaces,
             members,
           });

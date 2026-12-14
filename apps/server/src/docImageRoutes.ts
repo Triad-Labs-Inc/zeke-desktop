@@ -4,11 +4,11 @@ import { canEditWithDocRole } from "@zeke/shared/docRules";
 import { Effect, Option } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { DocMedia, docImageRefusalOf } from "./DocMedia.ts";
-import { docActionNotAllowed, Docs } from "./Docs.ts";
+import { docActionNotAllowed } from "./Docs.ts";
 import { declaredLength, requestBody, requireOctetStream } from "./fileRoutes.ts";
 import { readAtMost } from "./files/fileBodies.ts";
 import { answerFailures, decodeSegment, privateResponse } from "./jsonRoutes.ts";
-import { signedInMember } from "./signedInRequests.ts";
+import { signedInDocAccess } from "./signedInRequests.ts";
 import { tellDocFormatRaised } from "./tellDocRooms.ts";
 
 /**
@@ -42,13 +42,6 @@ const encodeUploaded = HttpServerResponse.schemaJson(DocImageUploaded);
 const bytesMissing = new InvalidWorkspaceRequest({
   message: "Send the image as the body, with content-type: application/octet-stream.",
 });
-
-/** Sign-in, membership, then the doc check for the doc the path names. */
-const signedInDocAccess = (rawWorkspaceId: string, rawDocId: string) =>
-  Effect.gen(function* () {
-    const member = yield* signedInMember(rawWorkspaceId);
-    return yield* (yield* Docs).accessOf(member, rawDocId);
-  });
 
 /** `POST /api/workspaces/<id>/docs/<docId>/images`. */
 const uploadImage = (rawWorkspaceId: string, rawDocId: string) =>

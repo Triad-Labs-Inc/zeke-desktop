@@ -41,7 +41,7 @@ import {
   routeChannelUnread,
   routeMessages,
 } from "./messageRoutes.ts";
-import { signedInAccess, signedInMember } from "./signedInRequests.ts";
+import { signedInAccess, signedInMember, signedInMemberAndChannel } from "./signedInRequests.ts";
 import { routeChannelThreads } from "./threadRoutes.ts";
 import { tellChannelRenamed, tellFavoriteChanged, tellNotesChanged } from "./tellRooms.ts";
 import { tellChannelDocsChanged } from "./tellDocRooms.ts";
@@ -254,9 +254,8 @@ const joinOrLeaveChannel = (
   action: "join" | "leave",
 ) =>
   Effect.gen(function* () {
-    const member = yield* signedInMember(rawWorkspaceId);
+    const { member, access } = yield* signedInMemberAndChannel(rawWorkspaceId, rawChannelId);
     const channels = yield* Channels;
-    const access = yield* channels.accessTo(member, rawChannelId);
     yield* requireJsonContentType;
     yield* action === "join" ? channels.join(access) : channels.leave(access);
     yield* tellNotesChanged(access, [access.userId], {

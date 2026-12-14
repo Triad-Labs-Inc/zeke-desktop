@@ -44,9 +44,10 @@ import {
 } from "./jsonRoutes.ts";
 import { Push } from "./Push.ts";
 import {
-  bearerMemberWithSession,
+  bearerDocAccessWithSession,
   requireWebSocketUpgrade,
   signedInMember,
+  signedInMemberAndDoc,
 } from "./signedInRequests.ts";
 import { tellDocAccessChanged, tellDocsDeleted } from "./tellDocRooms.ts";
 import { tellInboxChanged } from "./tellOwnRooms.ts";
@@ -168,14 +169,6 @@ const toDocFolder = (folder: DocFolderRow): DocFolder => ({
   updatedAt: DateTime.fromDateUnsafe(folder.updatedAt),
 });
 
-/** Sign-in, membership, then the doc check for the doc the path names. */
-const signedInDocAccess = (rawWorkspaceId: string, rawDocId: string) =>
-  Effect.gen(function* () {
-    const member = yield* signedInMember(rawWorkspaceId);
-    const access = yield* (yield* Docs).accessOf(member, rawDocId);
-    return { member, access };
-  });
-
 /** `GET /api/workspaces/<id>/docs`. */
 const listDocs = (rawWorkspaceId: string) =>
   Effect.gen(function* () {
@@ -204,7 +197,7 @@ const createDoc = (rawWorkspaceId: string) =>
 /** `GET /api/workspaces/<id>/docs/<docId>`. */
 const readDoc = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
-    const { access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const { access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
     const docs = yield* Docs;
     const details = yield* docs.get(access);
     return yield* encodeDocDetails(toDocDetails(details, docs.publicDocUrl), privateResponse);
@@ -213,7 +206,7 @@ const readDoc = (rawWorkspaceId: string, rawDocId: string) =>
 /** `PATCH /api/workspaces/<id>/docs/<docId>`. */
 const renameDoc = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
-    const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const { member, access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
     const body = yield* decodeJsonBody(RenameDocRequest, invalidRenameRequest);
     const renamed = yield* (yield* Docs).rename(access, body.title);
     yield* tellDocsChanged(member.workspaceId, renamed.affectedUserIds);
@@ -223,7 +216,7 @@ const renameDoc = (rawWorkspaceId: string, rawDocId: string) =>
 /** `PUT /api/workspaces/<id>/docs/<docId>/folder`. */
 const moveDoc = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
-    const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const { member, access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
     const body = yield* decodeJsonBody(MoveDocRequest, invalidMoveRequest);
     const doc = yield* (yield* Docs).move(access, body.folderId);
     // The folder is its owner's alone: nobody else's list changed.
@@ -270,7 +263,7 @@ const postCardFor = (member: WorkspaceMember, target: DocShareTarget, card: DocS
 /** `POST /api/workspaces/<id>/docs/<docId>/share`. */
 const shareDoc = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
-    const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const { member, access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
     const body = yield* decodeJsonBody(ShareDocRequest, invalidShareRequest);
     const docs = yield* Docs;
     const changed = yield* docs.share(access, body);
@@ -289,7 +282,7 @@ const shareDoc = (rawWorkspaceId: string, rawDocId: string) =>
 /** `POST /api/workspaces/<id>/docs/<docId>/make-private`. */
 const makeDocPrivate = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
-    const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const { member, access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
     yield* requireJsonContentType;
     const docs = yield* Docs;
     const changed = yield* docs.makePrivate(access);
@@ -304,7 +297,7 @@ const makeDocPrivate = (rawWorkspaceId: string, rawDocId: string) =>
 /** `POST /api/workspaces/<id>/docs/<docId>/unshare`. */
 const unshareDoc = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
-    const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const { member, access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
     const body = yield* decodeJsonBody(UnshareDocRequest, invalidUnshareRequest);
     const docs = yield* Docs;
     const changed = yield* docs.unshare(access, body.target);
@@ -316,7 +309,7 @@ const unshareDoc = (rawWorkspaceId: string, rawDocId: string) =>
 /** `POST /api/workspaces/<id>/docs/<docId>/public-link`. */
 const setPublicLink = (rawWorkspaceId: string, rawDocId: string) =>
   Effect.gen(function* () {
-    const { member, access } = yield* signedInDocAccess(rawWorkspaceId, rawDocId);
+    const { member, access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
     const body = yield* decodeJsonBody(SetDocPublicLinkRequest, invalidPublicLinkRequest);
     const docs = yield* Docs;
     const changed = yield* docs.setPublicLink(access, body.enabled);
@@ -333,13 +326,8 @@ const setPublicLink = (rawWorkspaceId: string, rawDocId: string) =>
     return yield* encodeDocDetails(toDocDetails(changed.doc, docs.publicDocUrl), privateResponse);
   });
 
-/** Sign-in with a bearer token only, membership, then the doc check. */
-const bearerDocAccess = (rawWorkspaceId: string, rawDocId: string) =>
-  Effect.gen(function* () {
-    const { session, member } = yield* bearerMemberWithSession(rawWorkspaceId);
-    const access = yield* (yield* Docs).accessOf(member, rawDocId);
-    return { session, access };
-  });
+/** Sign-in with a bearer token only, then membership and doc access in one query. */
+const bearerDocAccess = bearerDocAccessWithSession;
 
 /** `GET /api/workspaces/<id>/docs/<docId>/live`. */
 /**

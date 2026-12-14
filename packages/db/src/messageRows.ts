@@ -964,6 +964,20 @@ const columnBy = (
   by === "change" ? table.change : by === "position" ? table.position : table.sequence;
 
 /**
+ * Whether `channelId` has any `slack_links` row (active or unlinked).
+ * Uncorrelated, so Postgres evaluates it once per page as an InitPlan through
+ * `slack_links_pair_key` (leading on `channel_id`). Because
+ * `slack_outbound.link_id` references `slack_links.id` with `on delete cascade`,
+ * a channel with no link row can hold no `slack_outbound` row, so non-Slack
+ * channels skip both per-row `slack_outbound` subqueries completely.
+ */
+const channelHasSlackLink = (workspaceId: string, channelId: string) => sql`exists (
+  select 1 from ${slackLinks}
+  where ${slackLinks.channelId} = ${channelId}::uuid
+    and ${slackLinks.workspaceId} = ${workspaceId}::uuid
+)`;
+
+/**
  * When `channelId` has an active Slack DM link with DM sync allowed, its
  * `linked_at` timestamp; `null` for named channels and unlinked conversations.
  * Uncorrelated, so Postgres evaluates it once per page as an InitPlan through
@@ -1075,24 +1089,23 @@ export const selectMessages = (
         select mapped.open_in_slack_url from ${slackMessages} as mapped
         where mapped.message_id = ${page.id}
       ) end`,
-      // One range of `slack_outbound_message_idx` per row, which finds
-      // nothing for a message no job to Slack ever named: why the reader's
-      // newest job of it that failed did.
-      slackNotSentReason: sql<string | null>`(
+      // Gated by the uncorrelated `channelHasSlackLink` InitPlan: non-Slack
+      // channels skip both per-row `slack_outbound` probes completely.
+      slackNotSentReason: sql<
+        string | null
+      >`case when ${channelHasSlackLink(access.workspaceId, access.channelId)} then (
         select job.failure from ${slackOutbound} as job
         where job.message_id = ${page.id} and job.user_id = ${access.userId}
           and job.state = 'failed'
         order by job.created_at desc
         limit 1
-      )`,
-      // The same range again, which finds nothing for a message no job
-      // to Slack ever named.
-      slackPending: sql<boolean>`exists (
+      ) else null end`,
+      slackPending: sql<boolean>`case when ${channelHasSlackLink(access.workspaceId, access.channelId)} then exists (
         select 1 from ${slackOutbound} as job
         where job.message_id = ${page.id} and job.user_id = ${access.userId}
           and job.retried_at is not null
           and job.state in ('queued', 'posting', 'unknown')
-      )`,
+      ) else false end`,
       // Uncorrelated InitPlan: one index probe per page via
       // `slack_links_active_channel_idx`; for named channels and unlinked
       // conversations it yields null so neither `not exists` runs.

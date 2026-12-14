@@ -34,7 +34,6 @@ import * as HttpEffect from "effect/http/HttpEffect";
 import { AndroidAssetLinks } from "../src/androidAssetLinks.ts";
 import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
 import { Auth } from "../src/Auth.ts";
-import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
 import { DatabaseHealth } from "../src/DatabaseHealth.ts";
@@ -342,7 +341,7 @@ describe("GET live", () => {
     () =>
       withTeam((team) =>
         Effect.gen(function* () {
-          const fetch = makeTestFetch(authFromBetterAuth(team.betterAuth), {
+          const fetch = makeTestFetch(team.auth, {
             workspaces: team.workspaces,
             routingNotes: RoutingNotes.fromDatabase(team.database),
             rooms: makeRecordingRooms({ forward: () => Effect.fail("down") }).rooms,
@@ -762,7 +761,7 @@ const fetchWithRooms = (
       )
       .pipe(
         Effect.provideService(DatabaseHealth, DatabaseHealth.none),
-        Effect.provideService(Auth, authFromBetterAuth(team.betterAuth)),
+        Effect.provideService(Auth, team.auth),
         Effect.provideService(Workspaces, team.workspaces),
         Effect.provideService(Members, team.members),
         Effect.provideService(Invites, Invites.unavailable),
@@ -976,7 +975,7 @@ describe("the work after a write", () => {
           const recorded = makeRecordingRooms({
             inBackground: (effect) => Effect.sync(() => void waiting.push(effect)),
           });
-          const fetch = makeTestFetch(authFromBetterAuth(team.betterAuth), {
+          const fetch = makeTestFetch(team.auth, {
             workspaces: team.workspaces,
             members: team.members,
             routingNotes: team.routingNotes,

@@ -17,7 +17,7 @@ import { Docs } from "./Docs.ts";
 import { answerFailures, decodeJsonBody, decodeSegment, privateResponse } from "./jsonRoutes.ts";
 import { Push } from "./Push.ts";
 import { Rooms } from "./Rooms.ts";
-import { signedInMember } from "./signedInRequests.ts";
+import { signedInDocAccess } from "./signedInRequests.ts";
 
 /**
  * The routes of one doc's comments, under `/api/workspaces/<id>/docs/<docId>`
@@ -156,13 +156,6 @@ const decodeAnchor = (anchor: DocCommentAnchor | null | undefined) =>
       return yield* invalidAnchor;
     }
     return { start, end };
-  });
-
-/** Sign-in, membership, then the doc check for the doc the path names. */
-const signedInDocAccess = (rawWorkspaceId: string, rawDocId: string) =>
-  Effect.gen(function* () {
-    const member = yield* signedInMember(rawWorkspaceId);
-    return yield* (yield* Docs).accessOf(member, rawDocId);
   });
 
 /** `GET /api/workspaces/<id>/docs/<docId>/comments`. */

@@ -172,7 +172,11 @@ const makeDatabaseServices = (
       databaseHealth: DatabaseHealth.fromDatabase(database),
       retentionSweep: makeRetentionSweep(database),
       linkPreviews,
-      auth: authFromBetterAuth(betterAuth),
+      auth: authFromBetterAuth(betterAuth, {
+        database,
+        secret: secrets.betterAuthSecret,
+        publicOrigin,
+      }),
       workspaces: Workspaces.fromDatabase(database, fileStore),
       members: Members.fromDatabase(database),
       invites: Invites.fromDatabase(database, publicOrigin, email),

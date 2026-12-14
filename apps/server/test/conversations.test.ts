@@ -38,7 +38,6 @@ import {
 } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import { Auth } from "../src/Auth.ts";
-import { authFromBetterAuth } from "../src/betterAuth.ts";
 import type { RoomCommand } from "../src/live/roomProtocol.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import {
@@ -708,7 +707,7 @@ describe("the first entry of a conversation, when the notes cannot be read", () 
         Effect.gen(function* () {
           const recorded = makeRecordingRooms();
           const realNotes = RoutingNotes.fromDatabase(team.database);
-          const fetch = makeTestFetch(authFromBetterAuth(team.betterAuth), {
+          const fetch = makeTestFetch(team.auth, {
             workspaces: team.workspaces,
             members: team.members,
             channels: team.channels,

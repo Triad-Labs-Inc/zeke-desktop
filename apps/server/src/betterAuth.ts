@@ -1,5 +1,6 @@
 import { BetterAuth, type Database as AuthDatabase } from "@alchemy.run/better-auth";
 import { electron } from "@better-auth/electron";
+import { Database, findSessionByToken } from "@zeke/db";
 import { appTrustedOrigins } from "@zeke/shared";
 import { RuntimeContext } from "alchemy";
 import { bearer } from "better-auth/plugins";
@@ -166,32 +167,197 @@ const failCheck = (failure: string) =>
     Effect.andThen(Effect.fail(signInUnavailable)),
   );
 
-/** The `Auth` service over Better Auth. */
-export const authFromBetterAuth = (betterAuth: BetterAuthServer) => {
+const textEncoder = new TextEncoder();
+const hmacAlgorithm = { name: "HMAC", hash: "SHA-256" } as const;
+
+const tryDecode = (value: string): string => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+
+/**
+ * Parses a `Cookie` header into its first-seen decoded name/value pairs,
+ * matching Better Auth (`better-call`)'s cookie parsing.
+ */
+const parseCookies = (header: string): Map<string, string> => {
+  const cookies = new Map<string, string>();
+  let index = 0;
+  while (index < header.length) {
+    const equals = header.indexOf("=", index);
+    if (equals === -1) {
+      break;
+    }
+    let end = header.indexOf(";", index);
+    if (end === -1) {
+      end = header.length;
+    } else if (end < equals) {
+      index = header.lastIndexOf(";", equals - 1) + 1;
+      continue;
+    }
+    const name = header.slice(index, equals).trim();
+    if (!cookies.has(name)) {
+      let value = header.slice(equals + 1, end).trim();
+      if (value.charCodeAt(0) === 0x22) {
+        value = value.slice(1, -1);
+      }
+      cookies.set(name, tryDecode(value));
+    }
+    index = end + 1;
+  }
+  return cookies;
+};
+
+/**
+ * Verifies a Better Auth signed cookie/token (`<value>.<base64-hmac-sha256>`)
+ * with Web Crypto's constant-time `subtle.verify`.
+ */
+const verifySignedValue = async (
+  value: string,
+  keyPromise: Promise<CryptoKey>,
+): Promise<string | null> => {
+  const signatureStart = value.lastIndexOf(".");
+  if (signatureStart < 1) {
+    return null;
+  }
+  const signedValue = value.slice(0, signatureStart);
+  const signature = value.slice(signatureStart + 1);
+  if (signature.length !== 44 || !signature.endsWith("=")) {
+    return null;
+  }
+  let decoded: string;
+  try {
+    decoded = atob(signature);
+  } catch {
+    return null;
+  }
+  if (decoded.length !== 32) {
+    return null;
+  }
+  const signatureBytes = new Uint8Array(decoded.length);
+  for (let index = 0; index < decoded.length; index += 1) {
+    signatureBytes[index] = decoded.charCodeAt(index);
+  }
+  const key = await keyPromise;
+  const valid = await globalThis.crypto.subtle.verify(
+    hmacAlgorithm,
+    key,
+    signatureBytes,
+    textEncoder.encode(signedValue),
+  );
+  return valid ? signedValue : null;
+};
+
+/**
+ * Extracts a verified session token from `Authorization: Bearer` or Better
+ * Auth's signed session cookie, without constructing Better Auth or opening
+ * its separate `pg` pool.
+ */
+const extractSessionCredential = async (
+  headers: Readonly<Record<string, string | undefined>>,
+  config: {
+    readonly sessionCookieName: string;
+    readonly dontRememberCookieName: string;
+    readonly keyPromise: Promise<CryptoKey>;
+  },
+): Promise<{ readonly token: string; readonly refresh: boolean } | null> => {
+  const authHeader = headers["authorization"];
+  if (authHeader !== undefined && authHeader.slice(0, 7).toLowerCase() === "bearer ") {
+    const raw = authHeader.slice(7).trim();
+    if (raw.length > 0) {
+      if (raw.includes(".")) {
+        const decoded = raw.includes("%") ? tryDecode(raw) : raw;
+        const verified = await verifySignedValue(decoded, config.keyPromise);
+        if (verified !== null) {
+          return { token: verified, refresh: true };
+        }
+      } else {
+        return { token: raw, refresh: true };
+      }
+    }
+  }
+  const cookieHeader = headers["cookie"];
+  if (cookieHeader === undefined || cookieHeader.length === 0) {
+    return null;
+  }
+  const cookies = parseCookies(cookieHeader);
+  const rawSession = cookies.get(config.sessionCookieName);
+  if (rawSession === undefined) {
+    return null;
+  }
+  const verified = await verifySignedValue(rawSession, config.keyPromise);
+  if (verified === null) {
+    return null;
+  }
+  const rawDontRemember = cookies.get(config.dontRememberCookieName);
+  const dontRemember =
+    rawDontRemember !== undefined &&
+    (await verifySignedValue(rawDontRemember, config.keyPromise)) !== null;
+  return { token: verified, refresh: !dontRemember };
+};
+
+/** What direct session lookup needs to verify sessions on the shared `@zeke/db` pool. */
+export interface DirectSessionStore {
+  readonly database: Database["Service"];
+  readonly secret: Redacted.Redacted;
+  readonly publicOrigin: string;
+}
+
+/**
+ * The `Auth` service over Better Auth.
+ *
+ * `/api/auth/*` routes delegate to Better Auth; every other route verifies the
+ * signed cookie or bearer token directly on the shared `@zeke/db` pool
+ * (`directSession`), avoiding per-request Better Auth construction and a
+ * second Postgres connection per request.
+ */
+export const authFromBetterAuth = (
+  betterAuth: BetterAuthServer,
+  directSession: DirectSessionStore,
+) => {
+  const securePrefix = directSession.publicOrigin.startsWith("https://") ? "__Secure-" : "";
+  const sessionCookieName = `${securePrefix}better-auth.session_token`;
+  const dontRememberCookieName = `${securePrefix}better-auth.dont_remember`;
+  let cachedKey: Promise<CryptoKey> | undefined;
+  const getKey = () => {
+    cachedKey ??= globalThis.crypto.subtle
+      .importKey(
+        "raw",
+        textEncoder.encode(Redacted.value(directSession.secret)),
+        hmacAlgorithm,
+        false,
+        ["verify"],
+      )
+      .catch((error: unknown) => {
+        cachedKey = undefined;
+        throw error;
+      });
+    return cachedKey;
+  };
+
   const currentSession = Effect.gen(function* () {
     const request = yield* HttpServerRequest;
-    const found = yield* betterAuth.getSession(new Headers(request.headers));
+    const credential = yield* Effect.promise(() =>
+      extractSessionCredential(request.headers, {
+        sessionCookieName,
+        dontRememberCookieName,
+        keyPromise: getKey(),
+      }),
+    );
+    if (credential === null) {
+      return yield* notSignedIn;
+    }
+    const found = yield* findSessionByToken(credential.token, {
+      refresh: credential.refresh,
+    }).pipe(Effect.provideService(Database, directSession.database));
     if (found === null) {
       return yield* notSignedIn;
     }
-    const { id, name, email } = found.user;
-    return {
-      user: { id, name, email },
-      sessionId: found.session.id,
-      expiresAt: found.session.expiresAt,
-    };
+    return found;
   }).pipe(
-    withoutRuntimeContext,
-    Effect.catchTags({
-      // Better Auth answers 401 when a session vanished while it was
-      // being refreshed. Any other failure, a database failure included,
-      // says nothing about the session. Its error holds the driver's
-      // error, so only the status is logged.
-      BetterAuthApiError: (error) =>
-        error.statusCode === 401
-          ? Effect.fail(notSignedIn)
-          : failCheck(`Better Auth answered ${error.statusCode}`),
-    }),
+    Effect.catchTag("DatabaseError", (error) => failCheck(`database ${error.reason}`)),
     Effect.catchDefect(() => failCheck("an unexpected error")),
   );
 

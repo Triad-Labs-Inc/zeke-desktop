@@ -9,6 +9,7 @@ import {
   type Database,
   estimateChannelRetention,
   findChannelAccess,
+  findChannelAccessForUser,
   joinChannel,
   leaveChannel,
   listChannelMembers,
@@ -37,6 +38,7 @@ import {
 } from "@zeke/shared";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { Context, Effect } from "effect";
+import type { SignedInUser } from "./Auth.ts";
 import { memberNotFound } from "./Members.ts";
 import {
   databaseFailures,
@@ -103,6 +105,21 @@ export type ChannelWriteFailure =
 export class Channels extends Context.Service<
   Channels,
   {
+    /**
+     * Checks that the signed-in person is an active member of `rawWorkspaceId`
+     * and may see `rawChannelId`, in a single database query. Fails with
+     * `WorkspaceNotFound` before `ChannelNotFound`, matching `Workspaces.memberOf`
+     * followed by `Channels.accessTo`.
+     */
+    readonly accessForUser: (
+      user: SignedInUser,
+      rawWorkspaceId: string,
+      rawChannelId: string,
+    ) => Effect.Effect<
+      { readonly member: WorkspaceMember; readonly access: ChannelAccess },
+      ChannelNotFound | WorkspaceNotFound | WorkspacesUnavailable
+    >;
+
     /**
      * Checks that the member may see the channel `rawChannelId` names, the
      * id exactly as the request path gave it. Fails with `ChannelNotFound`
@@ -229,6 +246,7 @@ export class Channels extends Context.Service<
    * first, which already answers that on such a server.
    */
   static readonly unavailable = Channels.of({
+    accessForUser: () => Effect.fail(workspacesUnavailable),
     accessTo: () => Effect.fail(workspacesUnavailable),
     list: () => Effect.fail(workspacesUnavailable),
     listPublic: () => Effect.fail(workspacesUnavailable),
@@ -259,6 +277,21 @@ export class Channels extends Context.Service<
     const lists = { slackBot: settings.slackBot === true };
 
     return Channels.of({
+      accessForUser: (user, rawWorkspaceId, rawChannelId) =>
+        run(
+          findChannelAccessForUser({
+            workspaceId: rawWorkspaceId,
+            userId: user.id,
+            channelId: rawChannelId,
+          }),
+        ).pipe(
+          Effect.catchTags({
+            ...databaseFailures,
+            NotAWorkspaceMember: () => Effect.fail(workspaceNotFound),
+            NoChannelAccess: () => Effect.fail(channelNotFound),
+          }),
+        ),
+
       accessTo: (member, rawChannelId) =>
         run(findChannelAccess(member, rawChannelId)).pipe(
           Effect.catchTags({

@@ -30,7 +30,6 @@ import {
 } from "@zeke/shared";
 import { isShownEmoji, maxReactionsPerMessage } from "@zeke/shared/reactionEmoji";
 import { Effect } from "effect";
-import { authFromBetterAuth } from "../src/betterAuth.ts";
 import { CustomEmoji } from "../src/CustomEmoji.ts";
 import { customEmojiKey, FileStore } from "../src/FileStore.ts";
 import { gifOf, pngOf, svgBytes, webpOf } from "./emojiImages.ts";
@@ -377,7 +376,7 @@ describe("custom emoji", () => {
           });
           const logLines: Array<string> = [];
           const fetch = makeTestFetch(
-            authFromBetterAuth(team.betterAuth),
+            team.auth,
             {
               workspaces: team.workspaces,
               rooms: team.rooms,
@@ -424,7 +423,7 @@ describe("custom emoji", () => {
           const service = CustomEmoji.fromDatabase(team.database, memory.store, {
             sweepOnly: [team.workspaceId],
           });
-          const fetch = makeTestFetch(authFromBetterAuth(team.betterAuth), {
+          const fetch = makeTestFetch(team.auth, {
             workspaces: team.workspaces,
             rooms: team.rooms,
             customEmoji: service,
@@ -441,7 +440,7 @@ describe("custom emoji", () => {
           assert.isTrue(memory.objects.has(key));
           // A request that stopped after its bytes and before `ready` (its
           // Worker gone): the row stays storing, the bytes are there.
-          const stopping = makeTestFetch(authFromBetterAuth(team.betterAuth), {
+          const stopping = makeTestFetch(team.auth, {
             workspaces: team.workspaces,
             rooms: team.rooms,
             customEmoji: CustomEmoji.fromDatabase(

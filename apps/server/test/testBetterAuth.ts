@@ -222,8 +222,12 @@ export const makeSignInServer = Effect.gen(function* () {
     testSecrets,
     localServerOrigin,
   );
-  const auth = authFromBetterAuth(betterAuth);
   const database = yield* makeScopedDatabaseForTests(testDatabaseUrl);
+  const auth = authFromBetterAuth(betterAuth, {
+    database,
+    secret: testSecrets.betterAuthSecret,
+    publicOrigin: localServerOrigin,
+  });
   const recordedRooms = makeRecordingRooms();
   const recordedDocRooms = makeRecordingDocRooms();
   const fileStore = makeMemoryFileStore();
@@ -256,6 +260,7 @@ export const makeSignInServer = Effect.gen(function* () {
   };
   return {
     betterAuth,
+    auth,
     database,
     recordedRooms,
     recordedDocRooms,

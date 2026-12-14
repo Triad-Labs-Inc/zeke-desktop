@@ -147,6 +147,7 @@ export {
   readPushRecipientForDocPublicLink,
 } from "./docPushes.ts";
 export { makeAuthDatabase } from "./authDatabase.ts";
+export { findSessionByToken, type VerifiedSession } from "./sessions.ts";
 export {
   createDocFolder,
   type DocFolder,
@@ -165,6 +166,7 @@ export {
   DocTitleNotValid,
   deleteDoc,
   findDocAccess,
+  findDocAccessForUser,
   getDoc,
   moveDocToFolder,
   NoDocAccess,
@@ -288,6 +290,7 @@ export {
   type ChannelOfMember,
   createChannel,
   findChannelAccess,
+  findChannelAccessForUser,
   joinChannel,
   leaveChannel,
   listChannelMembers,

@@ -1,4 +1,4 @@
-import type { StartedConversation, WorkspaceMember } from "@zeke/db";
+import type { StartedConversation } from "@zeke/db";
 import {
   AddConversationPeopleRequest,
   ConversationCandidateList,
@@ -13,7 +13,7 @@ import {
 import { Effect } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { toConversation } from "./channelLists.ts";
-import { channelNotFound, Channels } from "./Channels.ts";
+import { channelNotFound } from "./Channels.ts";
 import { Conversations } from "./Conversations.ts";
 import {
   answerFailures,
@@ -22,7 +22,7 @@ import {
   privateResponse,
   requireJsonContentType,
 } from "./jsonRoutes.ts";
-import { signedInMember } from "./signedInRequests.ts";
+import { signedInAccess, signedInMember } from "./signedInRequests.ts";
 import {
   tellConversationHidden,
   tellConversationOpened,
@@ -87,13 +87,13 @@ const openedResponse = (opened: StartedConversation) =>
   );
 
 /**
- * The channel check for the conversation the path names, after sign-in and
- * membership: a channel that is not a conversation is refused here with the
+ * The channel check for the conversation the path names, after sign-in:
+ * a channel that is not a conversation is refused here with the
  * one `ChannelNotFound`, before the body is read.
  */
-const conversationAccess = (member: WorkspaceMember, rawChannelId: string) =>
+const conversationAccess = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
-    const access = yield* (yield* Channels).accessTo(member, rawChannelId);
+    const access = yield* signedInAccess(rawWorkspaceId, rawChannelId);
     if (access.kind !== "conversation") {
       return yield* channelNotFound;
     }
@@ -139,8 +139,7 @@ const startConversation = (rawWorkspaceId: string) =>
 /** `POST /api/workspaces/<id>/conversations/<channelId>/people`. */
 const addPeople = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
-    const member = yield* signedInMember(rawWorkspaceId);
-    const access = yield* conversationAccess(member, rawChannelId);
+    const access = yield* conversationAccess(rawWorkspaceId, rawChannelId);
     const body = yield* decodeJsonBody(AddConversationPeopleRequest, invalidAddRequest);
     const added = yield* (yield* Conversations).addPeople(access, body.userIds, body.history);
     yield* tellConversationPeopleAdded(access, added);
@@ -150,8 +149,7 @@ const addPeople = (rawWorkspaceId: string, rawChannelId: string) =>
 /** `POST /api/workspaces/<id>/conversations/<channelId>/hide`. */
 const hideConversation = (rawWorkspaceId: string, rawChannelId: string) =>
   Effect.gen(function* () {
-    const member = yield* signedInMember(rawWorkspaceId);
-    const access = yield* conversationAccess(member, rawChannelId);
+    const access = yield* conversationAccess(rawWorkspaceId, rawChannelId);
     yield* requireJsonContentType;
     yield* (yield* Conversations).hide(access);
     yield* tellConversationHidden(access);
