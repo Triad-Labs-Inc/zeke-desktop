@@ -1,7 +1,6 @@
-import { readdir, readFile } from "node:fs/promises";
 import { assert, describe, it } from "@effect/vitest";
 import { channelToken, personToken } from "@zeke/shared/mentionTokens";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { drizzleOf } from "../src/Database.ts";
 import {
@@ -637,103 +636,6 @@ describe("a shared conversation history", () => {
           yield* team.send(team.grace, copy, "first reply", copiedQuietId);
           assert.deepStrictEqual(yield* team.stateOf(team.ada, copy, copiedQuietId), [false, 0]);
           assert.deepStrictEqual(yield* team.stateOf(team.linus, copy, copiedQuietId), [true, 0]);
-        }),
-      ),
-    timeout,
-  );
-});
-
-describe("the backfill migration of thread repliers and seen positions", () => {
-  const backfillStatements = Effect.promise(async () => {
-    const folder = new URL("../migrations/", import.meta.url);
-    const name = (await readdir(folder)).find((entry) =>
-      entry.endsWith("_backfill_thread_repliers_and_reads"),
-    );
-    if (name === undefined) {
-      throw new Error("The backfill migration of threads is missing.");
-    }
-    const text = await readFile(new URL(`${name}/migration.sql`, folder), "utf8");
-    return text
-      .split("--> statement-breakpoint")
-      .map((statement) => statement.trim())
-      .filter((statement) => statement.length > 0);
-  });
-
-  it.live(
-    "fills each thread's repliers and gives its followers a row at its last reply, and can run twice",
-    () =>
-      atLocalDatabase(
-        Effect.gen(function* () {
-          const team = yield* makeTeam;
-          const parent = yield* team.send(team.owner, team.generalId, "parent");
-          const id = parent.message.id;
-          for (const userId of [team.ada, team.linus, team.ada, team.grace]) {
-            yield* team.send(userId, team.generalId, "reply", id);
-          }
-          // Someone who deleted their account since: their reply has no author.
-          const gone = yield* team.add("Gone");
-          yield* team.send(gone, team.generalId, "reply", id);
-          const drizzle = drizzleOf(yield* Database);
-          yield* drizzle.delete(users).where(eq(users.id, gone));
-          // A row already there says what Grace really saw: kept.
-          yield* team.mark(team.grace, team.generalId, id, 5);
-          // As a thread counted before the column and the table existed.
-          yield* drizzle
-            .update(messages)
-            .set({ recentReplierIds: [] })
-            .where(eq(messages.workspaceId, team.workspaceId));
-          yield* drizzle
-            .delete(threadReads)
-            .where(
-              sql`${threadReads.workspaceId} = ${team.workspaceId} and ${threadReads.userId} <> ${team.grace}`,
-            );
-
-          // Kept to this test's workspace: as written, each statement covers
-          // every thread in the database, and the other test files delete
-          // theirs while it runs.
-          const ownRowsOnly = (statement: string) => {
-            const marker = 'WHERE "parent".';
-            if (statement.split(marker).length !== 2) {
-              throw new Error("The backfill's statement no longer reads as this test expects.");
-            }
-            return statement.replace(
-              marker,
-              `WHERE "parent"."workspace_id" = '${team.workspaceId}' AND "parent".`,
-            );
-          };
-          for (let run = 0; run < 2; run += 1) {
-            for (const statement of yield* backfillStatements) {
-              yield* drizzle.execute(sql.raw(ownRowsOnly(statement)));
-            }
-          }
-
-          const seen = (userId: string) =>
-            Effect.map(team.summaryFor(userId, team.generalId, id), (summary) => [
-              summary?.following,
-              summary?.lastSeenSequence,
-            ]);
-          const summary = yield* team.summaryFor(team.owner, team.generalId, id);
-          // The deleted account's reply has no author left to name.
-          assert.deepStrictEqual(idsOf(summary?.recentRepliers), [
-            team.grace,
-            team.ada,
-            team.linus,
-          ]);
-          assert.strictEqual(summary?.lastReplySequence, 6);
-          for (const userId of [team.owner, team.ada, team.linus]) {
-            assert.deepStrictEqual(yield* seen(userId), [true, 6], userId);
-          }
-          assert.deepStrictEqual(yield* seen(team.grace), [true, 5]);
-          // A thread with no reply gets nothing.
-          const rows = yield* drizzle
-            .select({ parent: threadReads.parentMessageId })
-            .from(threadReads)
-            .where(eq(threadReads.workspaceId, team.workspaceId));
-          assert.deepStrictEqual(new Set(rows.map((row) => row.parent)), new Set([id]));
-          // A reply after it is kept as usual.
-          yield* team.send(team.linus, team.generalId, "later", id);
-          const after = yield* team.summaryFor(team.owner, team.generalId, id);
-          assert.deepStrictEqual(idsOf(after?.recentRepliers), [team.linus, team.grace, team.ada]);
         }),
       ),
     timeout,

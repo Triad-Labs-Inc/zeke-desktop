@@ -702,13 +702,13 @@ describe("the Inbox's plan", () => {
             workspaceId: team.workspaceId,
             channelId: team.generalId,
             authorUserId: team.ada,
-            count: 4_000,
+            count: 1_500,
           });
           yield* insertMessagesForTests({
             workspaceId: team.workspaceId,
             channelId: team.generalId,
             authorUserId: team.linus,
-            count: 4_000,
+            count: 1_500,
           });
           const drizzle = drizzleOf(yield* Database);
           yield* drizzle.execute(

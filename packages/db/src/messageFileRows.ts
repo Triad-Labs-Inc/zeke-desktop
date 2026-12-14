@@ -3,6 +3,7 @@ import {
   type MediaKind,
   mediaKindsWithDuration,
   type PreviewKind,
+  unsentUploadLifetimeHours,
 } from "@zeke/shared/messageFileRules";
 import { canPostInChannel } from "@zeke/shared/workspacePermissions";
 import { and, eq, sql } from "drizzle-orm";
@@ -20,7 +21,7 @@ import { uuidShape, WorkspaceRoleNotAllowed } from "./workspaces.ts";
  */
 
 /** How long an unsent upload is kept: a day after it was started. */
-export const unsentFileLifetimeHours = 24;
+export const unsentFileLifetimeHours = unsentUploadLifetimeHours;
 
 /**
  * How long a row of an unsent upload stays `removing` before it is

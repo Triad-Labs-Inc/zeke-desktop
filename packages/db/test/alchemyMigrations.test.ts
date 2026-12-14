@@ -1,8 +1,6 @@
 import { runMigrations, withPgExecutor } from "@alchemy.run/sql/Migrations";
 import { NodeServices } from "@effect/platform-node";
 import { assert, describe, it } from "@effect/vitest";
-import { drizzle } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Effect } from "effect";
 import { readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -76,12 +74,6 @@ const migrateLikeAlchemy = (url: string) =>
     // @effect-diagnostics-next-line unstableApiUsage:off
   }).pipe(Effect.provide(NodeServices.layer));
 
-/** Applies the committed migrations the way `pnpm db:migrate` does. */
-const migrateLikeDrizzleKit = (url: string) =>
-  withClient(url, async (client) => {
-    await migrate(drizzle({ client }), { migrationsFolder });
-  });
-
 /**
  * Everything the migrations create in the `public` schema, as sorted text:
  * columns, enums, indexes and constraints. The runners' own bookkeeping
@@ -134,35 +126,9 @@ const timeout = 60_000;
 
 describe("the committed migrations under Alchemy's runner", () => {
   it.live(
-    "build on an empty database the schema drizzle-kit builds, once",
+    "build on an empty database the schema drizzle-kit builds, idempotently, and work with the server's read-and-write role",
     () =>
-      withEmptyDatabase((alchemyUrl) =>
-        withEmptyDatabase((drizzleUrl) =>
-          Effect.gen(function* () {
-            yield* migrateLikeAlchemy(alchemyUrl);
-            yield* migrateLikeDrizzleKit(drizzleUrl);
-
-            const built = yield* schemaOf(alchemyUrl);
-            assert.isAbove(built.length, 0);
-            assert.deepStrictEqual(built, yield* schemaOf(drizzleUrl));
-
-            const committed = yield* committedMigrations;
-            assert.deepStrictEqual(yield* appliedByAlchemy(alchemyUrl), committed);
-
-            // A second deploy applies nothing and changes nothing.
-            yield* migrateLikeAlchemy(alchemyUrl);
-            assert.deepStrictEqual(yield* appliedByAlchemy(alchemyUrl), committed);
-            assert.deepStrictEqual(yield* schemaOf(alchemyUrl), built);
-          }),
-        ),
-      ),
-    timeout,
-  );
-
-  it.live(
-    "leave a schema the server's read-and-write role can work in",
-    () =>
-      withEmptyDatabase((url) => {
+      withEmptyDatabase((alchemyUrl) => {
         const role = `zeke_server_${crypto.randomUUID().replaceAll("-", "")}`;
         const password = crypto.randomUUID();
         const createRole = asAdmin(
@@ -170,31 +136,45 @@ describe("the committed migrations under Alchemy's runner", () => {
         );
         const dropRole = asAdmin(`DROP ROLE IF EXISTS "${role}"`);
         const asServer = localUrlWith({
-          database: new URL(url).pathname.slice(1),
+          database: new URL(alchemyUrl).pathname.slice(1),
           user: role,
           password,
         });
-        return Effect.acquireUseRelease(
-          migrateLikeAlchemy(url).pipe(Effect.andThen(createRole)),
-          () =>
-            atDatabase(
-              asServer,
-              Effect.gen(function* () {
-                // Creating a workspace writes, and locks, rows in most
-                // tables: the workspace, its owner, "general" and its
-                // member, and the owner's notes.
-                const ada = yield* insertUser("Ada");
-                yield* createWorkspace({ name: "Analytical Engines", userId: ada });
-                const listed = yield* listWorkspacesOf(ada);
-                assert.deepStrictEqual(
-                  listed.map((workspace) => workspace.name),
-                  ["Analytical Engines"],
-                );
-              }),
-            ),
-          // The role owns nothing, so it can go before its database.
-          () => dropRole,
-        );
+        return Effect.gen(function* () {
+          yield* migrateLikeAlchemy(alchemyUrl);
+
+          const built = yield* schemaOf(alchemyUrl);
+          assert.isAbove(built.length, 0);
+          // Compare against the test database migrated by drizzle-kit in globalSetup.
+          assert.deepStrictEqual(built, yield* schemaOf(testDatabaseUrl));
+
+          const committed = yield* committedMigrations;
+          assert.deepStrictEqual(yield* appliedByAlchemy(alchemyUrl), committed);
+
+          // A second deploy applies nothing and changes nothing.
+          yield* migrateLikeAlchemy(alchemyUrl);
+          assert.deepStrictEqual(yield* appliedByAlchemy(alchemyUrl), committed);
+          assert.deepStrictEqual(yield* schemaOf(alchemyUrl), built);
+
+          // The server's read-and-write role can work in the migrated schema.
+          yield* Effect.acquireUseRelease(
+            createRole,
+            () =>
+              atDatabase(
+                asServer,
+                Effect.gen(function* () {
+                  const ada = yield* insertUser("Ada");
+                  yield* createWorkspace({ name: "Analytical Engines", userId: ada });
+                  const listed = yield* listWorkspacesOf(ada);
+                  assert.deepStrictEqual(
+                    listed.map((workspace) => workspace.name),
+                    ["Analytical Engines"],
+                  );
+                }),
+              ),
+            () => dropRole,
+          );
+        });
       }),
     timeout,
   );

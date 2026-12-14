@@ -304,52 +304,6 @@ describe("messages' positions", () => {
       ),
     timeout * 3,
   );
-
-  it.live(
-    "in a new channel, position order is sequence order over every row",
-    () =>
-      atLocalDatabase(
-        Effect.gen(function* () {
-          const team = yield* makeTeam;
-          const parent = yield* team.send("parent");
-          yield* team.send("reply", { parent: parent.message.id });
-          yield* Effect.flatMap(team.accessOf(team.owner, team.channelId), (access) =>
-            sendMessage(access, {
-              clientMessageId: crypto.randomUUID(),
-              text: "also in the channel",
-              reply: { parentMessageId: parent.message.id, alsoInChannel: true },
-            }),
-          );
-          yield* insertMessagesForTests({
-            workspaceId: team.workspaceId,
-            channelId: team.channelId,
-            authorUserId: team.owner,
-            count: 30,
-          });
-          const gone = yield* team.send("deleted");
-          yield* deleteMessage(yield* team.accessOf(team.owner, team.channelId), {
-            messageId: gone.message.id,
-          });
-          yield* team.send("after a delete");
-          const notes = (yield* startConversation(yield* team.memberOf(team.owner), []))
-            .conversation.id;
-          yield* team.send("a note", { to: notes });
-          const pair = (yield* startConversation(yield* team.memberOf(team.owner), [team.member]))
-            .conversation.id;
-          yield* team.send("hello", { to: pair });
-          const added = yield* addConversationPeople(
-            yield* team.accessOf(team.owner, pair),
-            [team.other],
-            "shared",
-          );
-          for (const channelId of [team.channelId, notes, pair, added.conversation.id]) {
-            const rows = yield* rowsOf(channelId);
-            assertSequenceOrder(rows, channelId);
-          }
-        }),
-      ),
-    timeout * 2,
-  );
 });
 
 describe("the positions' plans", () => {

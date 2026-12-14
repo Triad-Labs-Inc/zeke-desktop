@@ -19,8 +19,8 @@ import { Slack } from "../src/Slack.ts";
 import { workspaceNotFound, Workspaces } from "../src/Workspaces.ts";
 import { makeMemoryFileStore } from "./memoryFileStore.ts";
 import {
+  fakeNotSignedInAuth,
   fakeSignedInAuth,
-  makeSignInServer,
   makeTestDatabase,
   makeTestFetch,
   type TestSession,
@@ -499,17 +499,14 @@ const everyRoute = (
 };
 
 describe("workspace routes without a usable session", () => {
-  it.live(
-    "answer 401 without credentials",
-    () =>
-      Effect.gen(function* () {
-        const { fetch } = yield* makeSignInServer;
-        for (const [path, init] of everyRoute(crypto.randomUUID())) {
-          const response = yield* fetch(path, init);
-          yield* expectJson(response, 401, NotSignedIn);
-        }
-      }),
-    timeout,
+  it.effect("answer 401 without credentials", () =>
+    Effect.gen(function* () {
+      const fetch = makeTestFetch(fakeNotSignedInAuth);
+      for (const [path, init] of everyRoute(crypto.randomUUID())) {
+        const response = yield* fetch(path, init);
+        yield* expectJson(response, 401, NotSignedIn);
+      }
+    }),
   );
 
   it.effect("answer 503 SignInUnavailable on a server without sign-in", () =>

@@ -20,7 +20,12 @@ import type { PushJob } from "../src/push/pushJobs.ts";
 import { pushQueueMaxBatchMessages, sendDelayedPushJobs } from "../src/push/pushQueue.ts";
 import { newApnsToken } from "./apnsTestKeys.ts";
 import { newFcmToken } from "./fcmTestKeys.ts";
-import { fakeSignedInAuth, makeTestFetch, type TestSession } from "./testBetterAuth.ts";
+import {
+  fakeNotSignedInAuth,
+  fakeSignedInAuth,
+  makeTestFetch,
+  type TestSession,
+} from "./testBetterAuth.ts";
 import {
   androidDevice,
   devicesOf,
@@ -227,36 +232,35 @@ describe("POST and DELETE /api/push/devices", () => {
     ),
   );
 
-  it.live("needs sign-in, answers 503 when it cannot be checked, and has no other method", () =>
-    withTeam((team) =>
-      Effect.gen(function* () {
-        const body = JSON.stringify(iosDevice(newApnsToken()));
-        yield* expectJson(
-          yield* team.fetch(pushDevicesPath, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body,
-          }),
-          401,
-          NotSignedIn,
-        );
-        const noSignIn = makeTestFetch(Auth.unavailable);
-        yield* expectJson(
-          yield* noSignIn(pushDevicesPath, { method: "POST", headers: jsonHeaders("t"), body }),
-          503,
-          SignInUnavailable,
-        );
-        const noDatabase = makeTestFetch(fakeSignedInAuth);
-        yield* expectJson(
-          yield* noDatabase(pushDevicesPath, { method: "POST", headers: jsonHeaders("t"), body }),
-          503,
-          WorkspacesUnavailable,
-        );
-        const get = yield* team.fetch(pushDevicesPath, { headers: bearer(team.linus.token) });
-        assert.strictEqual(get.status, 404);
-        yield* bodyText(get);
-      }),
-    ),
+  it.effect("needs sign-in, answers 503 when it cannot be checked, and has no other method", () =>
+    Effect.gen(function* () {
+      const body = JSON.stringify(iosDevice(newApnsToken()));
+      const notSignedIn = makeTestFetch(fakeNotSignedInAuth);
+      yield* expectJson(
+        yield* notSignedIn(pushDevicesPath, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body,
+        }),
+        401,
+        NotSignedIn,
+      );
+      const noSignIn = makeTestFetch(Auth.unavailable);
+      yield* expectJson(
+        yield* noSignIn(pushDevicesPath, { method: "POST", headers: jsonHeaders("t"), body }),
+        503,
+        SignInUnavailable,
+      );
+      const noDatabase = makeTestFetch(fakeSignedInAuth);
+      yield* expectJson(
+        yield* noDatabase(pushDevicesPath, { method: "POST", headers: jsonHeaders("t"), body }),
+        503,
+        WorkspacesUnavailable,
+      );
+      const get = yield* noDatabase(pushDevicesPath, { headers: bearer("t") });
+      assert.strictEqual(get.status, 404);
+      yield* bodyText(get);
+    }),
   );
 });
 

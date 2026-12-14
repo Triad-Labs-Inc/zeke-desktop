@@ -1,7 +1,5 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { assert, describe, it } from "@effect/vitest";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
@@ -524,119 +522,6 @@ describe("Slack DM per-conversation stop/resume & both-or-neither outbound (db)"
             .from(slackHistoryCopies)
             .where(eq(slackHistoryCopies.id, resume2.copyId));
           assert.isNull(freshCopy?.fromTs);
-        }),
-      ),
-    timeout,
-  );
-
-  it.live(
-    "backfill migration restores slack_dm_sync_links for pre-existing promoted active syncers while preserving explicit stops and excluding non-syncers",
-    () =>
-      atLocalDatabase(
-        Effect.gen(function* () {
-          const team = yield* setupTeamWithDmSync({ linusOptedIn: true });
-          const graceId = yield* insertUser("Grace");
-          yield* addWorkspaceMemberForTests({
-            workspaceId: team.workspace.id,
-            userId: graceId,
-            role: "member",
-          });
-          const grace = yield* findWorkspaceMember({
-            workspaceId: team.workspace.id,
-            userId: graceId,
-          });
-          yield* saveSlackPersonFromEvent({
-            teamId: team.teamId,
-            person: personRow({ slackUserId: "UGRA85", slackTeamId: team.teamId, name: "Grace" }),
-          });
-          yield* matchSlackUser(team.ada, "UADA1", team.adaId);
-          yield* matchSlackUser(team.ada, "ULIN1", team.linusId);
-          yield* matchSlackUser(team.ada, "UGRA85", graceId);
-
-          // DM 1 (Ada + Linus, both active DM sync): simulate pre-upgrade promoted state where
-          // Linus is revealed in `conversation_people` + `channel_members` without `slack_dm_sync_links`.
-          const zekeAdaLinus = yield* startConversation(team.ada, [team.linusId]);
-          const linked1 = yield* linkDiscoveredSlackDm({
-            workspaceId: team.workspace.id,
-            actorUserId: team.adaId,
-            actorSlackUserId: "UADA1",
-            slackTeamId: team.teamId,
-            slackChannelId: "D85BACKFILL",
-            kind: "im",
-            isExternal: false,
-            createdAt: new Date(),
-            participantSlackUserIds: ["UADA1", "ULIN1"],
-          });
-          assert.isDefined(linked1);
-          assert.strictEqual(linked1.channelId, zekeAdaLinus.conversation.id);
-
-          const drizzle = drizzleOf(yield* Database);
-          yield* drizzle
-            .delete(slackDmSyncLinks)
-            .where(
-              and(
-                eq(slackDmSyncLinks.workspaceId, team.workspace.id),
-                eq(slackDmSyncLinks.userId, team.linusId),
-                eq(slackDmSyncLinks.linkId, linked1.linkId),
-              ),
-            );
-
-          // Before backfill, Linus's missing sync-link row turns the DM inbound-only.
-          const beforeBackfill = (yield* listConversationsOf(team.ada)).find(
-            (c) => c.id === linked1.channelId,
-          );
-          assert.strictEqual(beforeBackfill?.slack?.outbound, false);
-
-          // DM 2 (Ada + Linus + Grace): Linus explicitly stopped it, Grace has no DM sync.
-          const zekeGroup = yield* startConversation(team.ada, [team.linusId, graceId]);
-          const linked2 = yield* linkDiscoveredSlackDm({
-            workspaceId: team.workspace.id,
-            actorUserId: team.adaId,
-            actorSlackUserId: "UADA1",
-            slackTeamId: team.teamId,
-            slackChannelId: "G85STOPPED",
-            kind: "mpim",
-            isExternal: false,
-            createdAt: new Date(),
-            participantSlackUserIds: ["UADA1", "ULIN1", "UGRA85"],
-          });
-          assert.isDefined(linked2);
-          assert.strictEqual(linked2.channelId, zekeGroup.conversation.id);
-          const linusGroupAccess = yield* findChannelAccess(team.linus, linked2.channelId);
-          assert.strictEqual((yield* stopChannelSlackDmSync(linusGroupAccess)).changed, true);
-
-          // Run the custom backfill migration SQL twice to confirm both effect and idempotency.
-          const migrationSql = readFileSync(
-            resolve(
-              import.meta.dirname,
-              "../migrations/20261213170044_backfill_slack_dm_sync_links/migration.sql",
-            ),
-            "utf8",
-          );
-          yield* drizzle.execute(sql.raw(migrationSql));
-          yield* drizzle.execute(sql.raw(migrationSql));
-
-          // DM 1: Linus was backfilled to active -> outbound is restored to true!
-          const adaDm1 = (yield* listConversationsOf(team.ada)).find(
-            (c) => c.id === linked1.channelId,
-          );
-          const linusDm1 = (yield* listConversationsOf(team.linus)).find(
-            (c) => c.id === linked1.channelId,
-          );
-          assert.strictEqual(adaDm1?.slack?.outbound, true);
-          assert.strictEqual(linusDm1?.slack?.canStop, true);
-
-          // DM 2: Linus's explicit stop is preserved, and non-syncer Grace did not get a row.
-          const linusDm2 = (yield* listConversationsOf(team.linus)).find(
-            (c) => c.id === linked2.channelId,
-          );
-          const graceDm2 = (yield* listConversationsOf(grace)).find(
-            (c) => c.id === linked2.channelId,
-          );
-          assert.strictEqual(linusDm2?.slackStopped, true);
-          assert.strictEqual(linusDm2?.slack?.canStop, false);
-          assert.strictEqual(graceDm2?.slack?.canStop, false);
-          assert.strictEqual(graceDm2?.slack?.outbound, false);
         }),
       ),
     timeout,

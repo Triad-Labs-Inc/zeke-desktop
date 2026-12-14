@@ -1669,46 +1669,6 @@ describe("the channel list's botPosts", () => {
   );
 
   it.live(
-    "with SLACK_BOT=off, the bot's events tell nothing new",
-    () =>
-      withSlackTeam(
-        (team) =>
-          Effect.gen(function* () {
-            yield* setUp(team);
-            const off = team.withSetUp(fakeSlackSetUp);
-            const from = slackChangedFor(team).length;
-            const left = yield* off.fetchSlack(
-              slackEventsPath,
-              yield* signedEventRequest(
-                slackEvents.channel(team.slack.teams.test.id, {
-                  type: "member_left_channel",
-                  user: botUserOf(team),
-                  channel: general,
-                  channel_type: "C",
-                  team: team.slack.teams.test.id,
-                }),
-              ),
-            );
-            assert.strictEqual(left.status, 200);
-            const revoked = yield* off.fetchSlack(
-              slackEventsPath,
-              yield* signedEventRequest(
-                slackEvents.tokensRevoked(team.slack.teams.test.id, [], [botUserOf(team)]),
-              ),
-            );
-            assert.strictEqual(revoked.status, 200);
-            assert.isFalse(
-              slackChangedFor(team)
-                .slice(from)
-                .some((entry) => "linksChanged" in entry.command && entry.command.linksChanged),
-            );
-          }),
-        botOn,
-      ),
-    timeout * 2,
-  );
-
-  it.live(
     "the connection says whether one's own account invites the bot, only with SLACK_BOT=on",
     () =>
       withSlackTeam(

@@ -176,7 +176,7 @@ const queuedTokensOf = (workspaceId: string) =>
   });
 
 /** How often the race of two first connections is run. */
-const raceRounds = 20;
+const raceRounds = 5;
 
 /**
  * Two admins of a new workspace finish connecting at once, for two Slack

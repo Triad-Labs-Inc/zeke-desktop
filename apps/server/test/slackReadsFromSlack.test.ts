@@ -796,7 +796,7 @@ describe("reads from Slack, Slack to Zeke", () => {
             team.slack.afterCall(
               "conversations.info",
               infoCalls(team) + 1,
-              () => new Promise((resolve) => setTimeout(resolve, 400)),
+              () => new Promise((resolve) => setTimeout(resolve, 100)),
             );
             const slow = yield* readsFromSlack(team);
             assert.deepStrictEqual(
@@ -810,7 +810,7 @@ describe("reads from Slack, Slack to Zeke", () => {
             );
           }),
         fakeSlackSetUp,
-        { readsFromSlackBudgetMillis: 200 },
+        { readsFromSlackBudgetMillis: 40 },
       ),
     timeout,
   );

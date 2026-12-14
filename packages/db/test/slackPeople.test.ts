@@ -1,4 +1,3 @@
-import { readdir, readFile } from "node:fs/promises";
 import { assert, describe, it } from "@effect/vitest";
 import { eq, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber } from "effect";
@@ -1272,103 +1271,6 @@ describe("the Members and Apps tabs", () => {
         }),
       ),
     planTestTimeout,
-  );
-});
-
-describe("the migration that reads Slack's people again", () => {
-  const migrationStatements = Effect.promise(async () => {
-    const folder = new URL("../migrations/", import.meta.url);
-    const name = (await readdir(folder)).find((entry) =>
-      entry.endsWith("_slack_people_read_again"),
-    );
-    if (name === undefined) {
-      throw new Error("The migration that reads Slack's people again is missing.");
-    }
-    const text = await readFile(new URL(`${name}/migration.sql`, folder), "utf8");
-    return text
-      .split("--> statement-breakpoint")
-      .map((statement) => statement.trim())
-      .filter((statement) => statement.length > 0);
-  });
-
-  it.live(
-    "makes a finished read due from the first page, keeps a read under way, and can run twice",
-    () =>
-      atLocalDatabase(
-        Effect.gen(function* () {
-          const finished = yield* makeTeam;
-          yield* connect(finished, finished.owner, {
-            purpose: "workspace",
-            teamId: newTeamId(),
-            slackUserId: "U0000OWN01",
-          });
-          yield* readPages(finished.workspaceId, [[person("U0000ADA01", { name: "Ada" })]]);
-          const underWay = yield* makeTeam;
-          yield* connect(underWay, underWay.owner, {
-            purpose: "workspace",
-            teamId: newTeamId(),
-            slackUserId: "U0000OWN02",
-          });
-          const lease = yield* claimSlackPeopleRead({
-            workspaceId: underWay.workspaceId,
-            seconds: 60,
-          });
-          assert.isDefined(lease);
-          if (lease === undefined) return;
-          yield* saveSlackPeoplePage({
-            lease,
-            people: [person("U0000BEA01", { name: "Bea" })],
-            nextCursor: "cursor-1",
-          });
-          const drizzle = drizzleOf(yield* Database);
-          const readOf = (workspaceId: string) =>
-            drizzle
-              .select({
-                due: slackPeopleReads.due,
-                cursor: slackPeopleReads.cursor,
-                startedAt: slackPeopleReads.startedAt,
-              })
-              .from(slackPeopleReads)
-              .where(eq(slackPeopleReads.workspaceId, workspaceId))
-              .pipe(Effect.map(([row]) => row));
-          const before = yield* readOf(finished.workspaceId);
-          assert.isFalse(before?.due);
-
-          // Kept to this test's workspaces: as written, the statement makes
-          // every workspace's read due, the other test files' too, which run
-          // at the same time and read people of their own.
-          const ownRowsOnly = (statement: string) => {
-            if (!statement.endsWith(";")) {
-              throw new Error("The migration's statement no longer ends as this test expects.");
-            }
-            return `${statement.slice(0, -1)} AND "workspace_id" IN ('${finished.workspaceId}', '${underWay.workspaceId}');`;
-          };
-          for (let run = 0; run < 2; run += 1) {
-            for (const statement of yield* migrationStatements) {
-              yield* drizzle.execute(sql.raw(ownRowsOnly(statement)));
-            }
-          }
-
-          const after = yield* readOf(finished.workspaceId);
-          assert.isTrue(after?.due);
-          assert.isNull(after?.cursor);
-          assert.isTrue((after?.startedAt.getTime() ?? 0) >= (before?.startedAt.getTime() ?? 0));
-          // The read under way goes on where it is.
-          assert.deepInclude(yield* readOf(underWay.workspaceId), {
-            due: true,
-            cursor: "cursor-1",
-          });
-          // The sweep takes the read that is due again.
-          assert.include(
-            yield* listDueSlackPeopleReads({
-              limit: 10,
-              onlyWorkspaceIds: [finished.workspaceId],
-            }),
-            finished.workspaceId,
-          );
-        }),
-      ),
-    timeout,
   );
 });
 

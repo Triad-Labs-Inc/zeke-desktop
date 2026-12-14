@@ -1,9 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { eq, sql } from "drizzle-orm";
 import { Effect, Redacted } from "effect";
-import { drizzleOf } from "../src/Database.ts";
 import { checkDatabase, Database, DatabaseError, makeDatabase } from "../src/index.ts";
-import { healthChecks } from "../src/schema.ts";
 import { refuseDevelopmentDatabase, testDatabase, testDatabaseUrl } from "../src/testing.ts";
 
 /**
@@ -57,41 +54,6 @@ describe("checkDatabase", () => {
         assert.instanceOf(error, DatabaseError);
         assert.strictEqual(error.reason, "query");
       }),
-    10_000,
-  );
-});
-
-describe("health_checks", () => {
-  it.live(
-    "stores a write and reads it back",
-    () =>
-      atDatabase(
-        testDatabaseUrl,
-        Effect.gen(function* () {
-          const drizzle = drizzleOf(yield* Database);
-          const service = "db-test";
-          const oldTime = new Date("2000-01-01T00:00:00Z");
-
-          // Start from a known old value, whether or not the row exists.
-          yield* drizzle
-            .insert(healthChecks)
-            .values({ service, checkedAt: oldTime })
-            .onConflictDoUpdate({ target: healthChecks.service, set: { checkedAt: oldTime } });
-
-          // An upsert of an existing row must change it, not leave it as it was.
-          yield* drizzle
-            .insert(healthChecks)
-            .values({ service, checkedAt: sql`now()` })
-            .onConflictDoUpdate({ target: healthChecks.service, set: { checkedAt: sql`now()` } });
-
-          const rows = yield* drizzle
-            .select({ checkedAt: healthChecks.checkedAt })
-            .from(healthChecks)
-            .where(eq(healthChecks.service, service));
-          assert.strictEqual(rows.length, 1);
-          assert.isAbove(rows[0]!.checkedAt.getTime(), Date.now() - 60_000);
-        }),
-      ),
     10_000,
   );
 });

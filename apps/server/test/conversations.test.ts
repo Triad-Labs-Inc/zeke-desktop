@@ -41,8 +41,8 @@ import { Auth } from "../src/Auth.ts";
 import type { RoomCommand } from "../src/live/roomProtocol.ts";
 import { RoutingNotes } from "../src/RoutingNotes.ts";
 import {
+  fakeNotSignedInAuth,
   fakeSignedInAuth,
-  makeSignInServer,
   makeTestFetch,
   type TestSession,
 } from "./testBetterAuth.ts";
@@ -1075,16 +1075,13 @@ describe("the conversation routes on a server without a database", () => {
     }),
   );
 
-  it.live(
-    "answer 401 without credentials",
-    () =>
-      Effect.gen(function* () {
-        const { fetch } = yield* makeSignInServer;
-        for (const [path, init] of everyRoute(crypto.randomUUID(), crypto.randomUUID())) {
-          yield* expectJson(yield* fetch(path, init), 401, NotSignedIn);
-        }
-      }),
-    timeout,
+  it.effect("answer 401 without credentials", () =>
+    Effect.gen(function* () {
+      const fetch = makeTestFetch(fakeNotSignedInAuth);
+      for (const [path, init] of everyRoute(crypto.randomUUID(), crypto.randomUUID())) {
+        yield* expectJson(yield* fetch(path, init), 401, NotSignedIn);
+      }
+    }),
   );
 });
 

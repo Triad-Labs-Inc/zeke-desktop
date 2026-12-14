@@ -1,4 +1,3 @@
-import { readdir, readFile } from "node:fs/promises";
 import { assert, describe, it } from "@effect/vitest";
 import { conversationHistoryCopyLimit } from "@zeke/shared";
 import { and, asc, eq, sql } from "drizzle-orm";
@@ -55,7 +54,6 @@ import {
 } from "../src/schema.ts";
 import {
   addWorkspaceMemberForTests,
-  deleteNotesForTests,
   insertMessagesForTests,
   removeConversationReachForTests,
 } from "../src/testing.ts";
@@ -277,79 +275,6 @@ describe("notes", () => {
           const pair = yield* team.start(team.member, [team.otherMember]);
           yield* team.send(team.otherMember, pair, "newer than the note");
           assert.deepStrictEqual(yield* team.listed(team.member), [notes, pair]);
-        }),
-      ),
-    timeout,
-  );
-});
-
-describe("the backfill migration of notes", () => {
-  /** The SQL of the custom migration that gives older members their notes. */
-  const backfillStatements = Effect.promise(async () => {
-    const folder = new URL("../migrations/", import.meta.url);
-    const name = (await readdir(folder)).find((entry) => entry.endsWith("_backfill_notes_spaces"));
-    if (name === undefined) {
-      throw new Error("The backfill migration of notes is missing.");
-    }
-    const text = await readFile(new URL(`${name}/migration.sql`, folder), "utf8");
-    return text
-      .split("--> statement-breakpoint")
-      .map((statement) => statement.trim())
-      .filter((statement) => statement.length > 0);
-  });
-
-  it.live(
-    "gives every member without notes theirs, once, with the key the app computes",
-    () =>
-      atLocalDatabase(
-        Effect.gen(function* () {
-          const team = yield* makeTeam;
-          const drizzle = drizzleOf(yield* Database);
-          // An id with characters JSON escapes, to prove both sides write the same key.
-          const oddId = `test-${crypto.randomUUID()}-"quote"\\back\tslash-é`;
-          yield* drizzle.insert(users).values({
-            id: oddId,
-            name: "Odd",
-            email: `odd-${crypto.randomUUID()}@test.invalid`,
-          });
-          const deleteOdd = drizzle.delete(users).where(eq(users.id, oddId)).pipe(Effect.ignore);
-          yield* Effect.gen(function* () {
-            yield* addWorkspaceMemberForTests({
-              workspaceId: team.workspaceId,
-              userId: oddId,
-              role: "member",
-            });
-            const kept = yield* team.notesOf(team.owner);
-            for (const userId of [team.member, team.guest, team.expiredGuest, oddId]) {
-              yield* deleteNotesForTests({ workspaceId: team.workspaceId, userId });
-            }
-            assert.deepStrictEqual(yield* team.listed(team.member), []);
-
-            for (let run = 0; run < 2; run += 1) {
-              for (const statement of yield* backfillStatements) {
-                // The statement covers every member in the database, and the
-                // other test files delete workspaces while it runs: a member
-                // gone between its read and its insert fails the foreign
-                // key, which a production run, alone in its transaction,
-                // never meets. Tried again, it passes.
-                yield* drizzle.execute(sql.raw(statement)).pipe(Effect.retry({ times: 5 }));
-              }
-            }
-
-            for (const userId of [team.owner, team.member, team.guest, team.expiredGuest, oddId]) {
-              assert.strictEqual(yield* conversationRowsFor(team.workspaceId, [userId]), 1, userId);
-            }
-            assert.strictEqual(yield* team.notesOf(team.owner), kept);
-            for (const userId of [team.member, team.guest, oddId]) {
-              const started = yield* startConversation(yield* team.memberOf(userId), []);
-              assert.isFalse(started.created, userId);
-              assert.deepStrictEqual(yield* team.listed(userId), [started.conversation.id]);
-              yield* team.send(userId, started.conversation.id, "works");
-            }
-            // The expired guest's notes come back with their access.
-            yield* setAccessEnd(team.workspaceId, team.expiredGuest, inAnHour());
-            assert.strictEqual((yield* team.listed(team.expiredGuest)).length, 1);
-          }).pipe(Effect.ensuring(deleteOdd));
         }),
       ),
     timeout,

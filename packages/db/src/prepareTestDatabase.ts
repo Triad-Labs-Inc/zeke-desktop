@@ -34,9 +34,9 @@ export const appliedMigrationsMatch = (
   );
 };
 
-/** What the test database has applied, or nothing when it has no drizzle table yet. */
-const appliedMigrations = async () => {
-  const client = new Client({ connectionString: refuseDevelopmentDatabase(testDatabaseUrl) });
+/** What `url` has applied, or nothing when it has no drizzle table yet. */
+const appliedMigrations = async (url: string) => {
+  const client = new Client({ connectionString: refuseDevelopmentDatabase(url) });
   await client.connect();
   try {
     const table = await client.query<{ exists: boolean }>(
@@ -53,6 +53,13 @@ const appliedMigrations = async () => {
     await client.end();
   }
 };
+
+/**
+ * Clean, zero-row, fully-migrated template database cloned by `atPlanDatabase`
+ * (`CREATE DATABASE ... TEMPLATE zeke_plan_template STRATEGY FILE_COPY`) so
+ * plan tests don't re-run all Drizzle migrations on every test.
+ */
+export const planTemplateDatabase = "zeke_plan_template";
 
 /**
  * Creates the test database (`testDatabase`) on the local Postgres if it is
@@ -78,7 +85,10 @@ export const prepareTestDatabase = async () => {
     let exists = existing.rowCount !== 0;
     if (
       exists &&
-      !appliedMigrationsMatch(await appliedMigrations(), readMigrationFiles({ migrationsFolder }))
+      !appliedMigrationsMatch(
+        await appliedMigrations(testDatabaseUrl),
+        readMigrationFiles({ migrationsFolder }),
+      )
     ) {
       // Only ever the test database.
       if (name !== "zeke_desktop_test") {
@@ -99,6 +109,49 @@ export const prepareTestDatabase = async () => {
     }
   } finally {
     // Ending the session releases the lock.
+    await admin.end();
+  }
+};
+
+/**
+ * Prepares {@link planTemplateDatabase} once per `packages/db` test run: an
+ * empty, fully-migrated, `vacuum (analyze)`'d database with no open sessions
+ * so `atPlanDatabase` can clone it in ~20ms instead of re-running every
+ * Drizzle migration.
+ */
+export const preparePlanTemplateDatabase = async () => {
+  const name = planTemplateDatabase;
+  const templateUrl = testDatabaseUrlFor(name);
+  const local = readMigrationFiles({ migrationsFolder });
+  const admin = new Client({ connectionString: testDatabaseUrlFor("postgres") });
+  await admin.connect();
+  try {
+    await admin.query("select pg_advisory_lock(hashtext('zeke plan template'))");
+    const existing = await admin.query("select 1 from pg_database where datname = $1", [name]);
+    let exists = existing.rowCount !== 0;
+    let applied: ReadonlyArray<Migration> = [];
+    if (exists) {
+      applied = await appliedMigrations(templateUrl);
+      if (!appliedMigrationsMatch(applied, local)) {
+        await admin.query(`drop database "${name}" with (force)`);
+        exists = false;
+        applied = [];
+      }
+    }
+    if (!exists) {
+      await admin.query(`create database "${name}"`);
+    }
+    if (!exists || applied.length !== local.length) {
+      const client = new Client({ connectionString: refuseDevelopmentDatabase(templateUrl) });
+      await client.connect();
+      try {
+        await migrate(drizzle({ client }), { migrationsFolder });
+        await client.query("vacuum (analyze)");
+      } finally {
+        await client.end();
+      }
+    }
+  } finally {
     await admin.end();
   }
 };

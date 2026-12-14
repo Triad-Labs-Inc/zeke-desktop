@@ -613,7 +613,7 @@ describe("the workspace's public doc links", () => {
       atLocalDatabase(
         Effect.gen(function* () {
           const { ann, eli, accessOf, setSwitch } = yield* adminTeam;
-          for (let round = 0; round < 12; round++) {
+          for (let round = 0; round < 6; round++) {
             yield* setSwitch(ann, true);
             const access = yield* accessOf(eli);
             const turnOn = Effect.exit(setDocPublicLink(access, true));

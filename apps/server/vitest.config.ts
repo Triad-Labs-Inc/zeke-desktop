@@ -16,7 +16,9 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     globalSetup: ["./test/globalSetup.ts"],
+    setupFiles: ["./test/setup.ts"],
     isolate: false,
     maxWorkers: Math.min(4, Math.max(1, availableParallelism() - 1)),
+    testTimeout: 15_000,
   },
 });

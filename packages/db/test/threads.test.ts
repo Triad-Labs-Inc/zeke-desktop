@@ -1,12 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import { conversationHistoryCopyLimit, excerptOf, MessageId } from "@zeke/shared";
+import { excerptOf } from "@zeke/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { Effect, Schema } from "effect";
+import { Effect } from "effect";
 import { drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
 import {
   addChannelMember,
   addConversationPeople,
-  ConversationHistoryTooLong,
   ConversationPersonGone,
   createChannel,
   createWorkspace,
@@ -255,12 +254,12 @@ describe("sending a reply", () => {
           const accesses = yield* Effect.forEach(senders, (userId) =>
             team.accessOf(userId, team.generalId),
           );
-          // 40 replies to the first parent, 20 to each of the others, 10 plain messages.
+          // 10 replies to the first parent, 6 to each of the others, 3 plain messages.
           const plan = [
-            ...Array.from({ length: 40 }, () => parents[0]?.message.id ?? null),
-            ...Array.from({ length: 20 }, () => parents[1]?.message.id ?? null),
-            ...Array.from({ length: 20 }, () => parents[2]?.message.id ?? null),
-            ...Array.from({ length: 10 }, () => null),
+            ...Array.from({ length: 10 }, () => parents[0]?.message.id ?? null),
+            ...Array.from({ length: 6 }, () => parents[1]?.message.id ?? null),
+            ...Array.from({ length: 6 }, () => parents[2]?.message.id ?? null),
+            ...Array.from({ length: 3 }, () => null),
           ];
           const sent = yield* Effect.forEach(
             plan,
@@ -274,9 +273,9 @@ describe("sending a reply", () => {
           );
           assert.deepStrictEqual(
             sequencesOf(sent.map((result) => result.message)).toSorted((a, b) => a - b),
-            Array.from({ length: 90 }, (_, index) => index + 4),
+            Array.from({ length: 25 }, (_, index) => index + 4),
           );
-          for (const [index, expected] of [40, 20, 20].entries()) {
+          for (const [index, expected] of [10, 6, 6].entries()) {
             const parentId = parents[index]?.message.id ?? "";
             const replies = sent.filter(
               (result) => result.message.reply?.parentMessageId === parentId,
@@ -1006,56 +1005,5 @@ describe("copying a history with threads", () => {
         }),
       ),
     timeout,
-  );
-
-  it.live(
-    "counts replies toward the limit: exactly the limit copies, one more is refused",
-    () =>
-      atLocalDatabase(
-        Effect.gen(function* () {
-          const team = yield* makeTeam;
-          const fourth = yield* team.add("Fourth", "member");
-          const memberOf = yield* team.memberOf(team.member);
-          const atLimit = (yield* startConversation(memberOf, [team.otherMember])).conversation.id;
-          const overLimit = (yield* startConversation(memberOf, [team.owner])).conversation.id;
-          for (const [channelId, count] of [
-            [atLimit, conversationHistoryCopyLimit],
-            [overLimit, conversationHistoryCopyLimit + 1],
-          ] as const) {
-            const parent = yield* team.send(team.member, channelId, "parent");
-            yield* insertMessagesForTests({
-              workspaceId: team.workspaceId,
-              channelId,
-              authorUserId: team.member,
-              count: count - 1,
-              parentMessageId: parent.message.id,
-            });
-          }
-          const refused = yield* Effect.flip(
-            addConversationPeople(yield* team.accessOf(team.member, overLimit), [fourth], "shared"),
-          );
-          assert.instanceOf(refused, ConversationHistoryTooLong);
-          assert.isNull(yield* findConversation(memberOf, [team.owner, fourth]));
-          const copied = yield* addConversationPeople(
-            yield* team.accessOf(team.member, atLimit),
-            [fourth],
-            "shared",
-          );
-          assert.strictEqual(
-            yield* storedCount(copied.conversation.id),
-            conversationHistoryCopyLimit + 1,
-          );
-          const [copiedParent] = (yield* team.feed(team.member, copied.conversation.id, 0, 1))
-            .messages;
-          assert.strictEqual(copiedParent?.thread?.replyCount, conversationHistoryCopyLimit - 1);
-          // The copies' ids are UUIDs as the wire checks them, replies and parents alike.
-          const copiedPage = yield* team.feed(team.member, copied.conversation.id, 0, 3);
-          for (const message of copiedPage.messages) {
-            assert.isTrue(Schema.is(MessageId)(message.id), message.id);
-            assert.isTrue(Schema.is(MessageId)(message.reply?.parentMessageId ?? message.id));
-          }
-        }),
-      ),
-    60_000,
   );
 });

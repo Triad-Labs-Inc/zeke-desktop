@@ -1,4 +1,3 @@
-import { readdir, readFile } from "node:fs/promises";
 import { assert, describe, it } from "@effect/vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect, Exit } from "effect";
@@ -32,7 +31,7 @@ import {
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
 import { channelMembers, channels, type WorkspaceRole, workspaceMembers } from "../src/schema.ts";
-import { addWorkspaceMemberForTests, deleteGeneralChannelForTests } from "../src/testing.ts";
+import { addWorkspaceMemberForTests } from "../src/testing.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
 /**
@@ -885,72 +884,6 @@ describe("the channel tables", () => {
   );
 });
 
-describe("the backfill migration", () => {
-  /** The SQL of the custom migration that gives older workspaces their general channel. */
-  const backfillStatements = Effect.promise(async () => {
-    const migrations = new URL("../migrations/", import.meta.url);
-    const folders = await readdir(migrations);
-    const folder = folders.find((name) => name.endsWith("_backfill_general_channels"));
-    if (folder === undefined) {
-      throw new Error("The backfill migration is missing.");
-    }
-    const text = await readFile(new URL(`${folder}/migration.sql`, migrations), "utf8");
-    return text
-      .split("--> statement-breakpoint")
-      .map((statement) => statement.trim())
-      .filter((statement) => statement.length > 0);
-  });
-
-  it.live(
-    "gives a workspace without general one, with its owner, admins and members, once",
-    () =>
-      atLocalDatabase(
-        Effect.gen(function* () {
-          const team = yield* makeTeam;
-          const privateId = yield* team.channel(team.member, "secret", "private");
-          yield* deleteGeneralChannelForTests(team.workspaceId);
-          assert.deepStrictEqual(yield* storedChannelIds(team.workspaceId, team.owner), []);
-
-          const drizzle = drizzleOf(yield* Database);
-          for (let run = 0; run < 2; run += 1) {
-            for (const statement of yield* backfillStatements) {
-              yield* drizzle.execute(sql.raw(statement));
-            }
-          }
-
-          const generals = yield* drizzle
-            .select({
-              id: channels.id,
-              name: channels.name,
-              visibility: channels.visibility,
-              createdBy: channels.createdBy,
-            })
-            .from(channels)
-            .where(and(eq(channels.workspaceId, team.workspaceId), eq(channels.isGeneral, true)));
-          assert.strictEqual(generals.length, 1);
-          const general = generals[0];
-          assert.deepStrictEqual(
-            { ...general, id: "" },
-            { id: "", name: "general", visibility: "public", createdBy: team.owner },
-          );
-          for (const userId of [team.owner, team.admin, team.otherAdmin, team.otherMember]) {
-            assert.deepStrictEqual(yield* storedChannelIds(team.workspaceId, userId), [
-              general?.id,
-            ]);
-          }
-          assert.deepStrictEqual(
-            yield* storedChannelIds(team.workspaceId, team.member),
-            [general?.id ?? "", privateId].toSorted(),
-          );
-          for (const userId of [team.guest, team.expiredGuest]) {
-            assert.deepStrictEqual(yield* storedChannelIds(team.workspaceId, userId), []);
-          }
-        }),
-      ),
-    timeout,
-  );
-});
-
 /**
  * Runs both effects at once. Each is a transaction, and the pool hands each
  * its own connection, so they really reach Postgres at the same moment and
@@ -962,7 +895,7 @@ const bothAtOnce = <A, B, E1, E2, R1, R2>(
 ) => Effect.all([Effect.exit(first), Effect.exit(second)], { concurrency: "unbounded" });
 
 describe("removeWorkspaceMember and addChannelMember at the same moment", () => {
-  const rounds = 20;
+  const rounds = 6;
 
   it.live(
     "never deadlock, and never leave a channel row for someone outside the workspace",

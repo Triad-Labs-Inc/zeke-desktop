@@ -8,12 +8,12 @@ import {
 import { localServerOrigin } from "@zeke/shared";
 import { RuntimeContext } from "alchemy";
 import { makeSignature } from "better-auth/crypto";
-import { Context, Effect, Logger, Redacted } from "effect";
+import { Context, Effect, Exit, Logger, Redacted, Scope } from "effect";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { AndroidAssetLinks } from "../src/androidAssetLinks.ts";
 import { AppleAppSiteAssociation } from "../src/appleAppSiteAssociation.ts";
-import { Auth } from "../src/Auth.ts";
+import { Auth, notSignedIn } from "../src/Auth.ts";
 import { authFromBetterAuth, type BetterAuthServer, makeBetterAuth } from "../src/betterAuth.ts";
 import { Channels } from "../src/Channels.ts";
 import { Conversations } from "../src/Conversations.ts";
@@ -69,6 +69,14 @@ export const makeTestBetterAuth = (url = testDatabaseUrl) =>
 /** The database at `url`, through `@zeke/db`'s operations only. */
 export const makeTestDatabase = (url = testDatabaseUrl) =>
   makeDatabase(Effect.succeed(Redacted.make(refuseDevelopmentDatabase(url))));
+
+/** A `not signed in` `Auth` that never touches a database. */
+export const fakeNotSignedInAuth = Auth.of({
+  signInAvailable: true,
+  handleAuthRequest: Effect.succeed(HttpServerResponse.text("Better Auth")),
+  currentUser: Effect.fail(notSignedIn),
+  currentSession: Effect.fail(notSignedIn),
+});
 
 /** A signed-in `Auth` that never touches a database: Ada, with one session. */
 export const fakeSignedInAuth = Auth.of({
@@ -206,6 +214,50 @@ export const makeRecordingPushWork = () => {
   return { work, jobs, retries };
 };
 
+let sharedPools: {
+  readonly scope: Scope.Closeable;
+  readonly ready: Promise<{
+    readonly betterAuth: BetterAuthServer;
+    readonly database: Effect.Success<ReturnType<typeof makeScopedDatabaseForTests>>;
+  }>;
+} | null = null;
+
+const getSharedTestPools = () =>
+  Effect.suspend(() => {
+    if (sharedPools === null) {
+      const scope = Scope.makeUnsafe();
+      const ready = Effect.runPromise(
+        Effect.gen(function* () {
+          const betterAuth = yield* makeBetterAuth(
+            yield* makeScopedAuthDatabaseForTests(testDatabaseUrl),
+            testSecrets,
+            localServerOrigin,
+          );
+          const database = yield* makeScopedDatabaseForTests(testDatabaseUrl);
+          return { betterAuth, database };
+        }).pipe(Scope.provide(scope)),
+      ).catch((error) => {
+        if (sharedPools?.scope === scope) {
+          sharedPools = null;
+        }
+        return Effect.runPromise(Scope.close(scope, Exit.void)).then(() => Promise.reject(error));
+      });
+      sharedPools = { scope, ready };
+    }
+    const current = sharedPools;
+    return Effect.promise(() => current.ready);
+  });
+
+/** Closes the per-file shared Postgres pools used by {@link makeSignInServer}. */
+export const closeSharedTestPools = async () => {
+  const current = sharedPools;
+  sharedPools = null;
+  if (current !== null) {
+    await current.ready.catch(() => undefined);
+    await Effect.runPromise(Scope.close(current.scope, Exit.void));
+  }
+};
+
 /**
  * Builds Better Auth, the workspace, member, invite, channel, conversation, message,
  * push device and routing note services and a `fetch` to the Worker over
@@ -214,15 +266,9 @@ export const makeRecordingPushWork = () => {
  * `database` is for `@zeke/db/testing`.
  */
 export const makeSignInServer = Effect.gen(function* () {
-  // One pool each for the test's whole scope: a pool per request, as the
-  // Worker opens, cost a new Postgres connection for every request a test
-  // made (`makeScopedDatabaseForTests` says more).
-  const betterAuth = yield* makeBetterAuth(
-    yield* makeScopedAuthDatabaseForTests(testDatabaseUrl),
-    testSecrets,
-    localServerOrigin,
-  );
-  const database = yield* makeScopedDatabaseForTests(testDatabaseUrl);
+  // Share one pair of pools per test file (closed in `setup.ts` `afterAll`)
+  // instead of opening and tearing down ~1,600 pools across route tests.
+  const { betterAuth, database } = yield* getSharedTestPools();
   const auth = authFromBetterAuth(betterAuth, {
     database,
     secret: testSecrets.betterAuthSecret,
@@ -258,6 +304,7 @@ export const makeSignInServer = Effect.gen(function* () {
     routingNotes: RoutingNotes.fromDatabase(database),
     rooms: recordedRooms.rooms,
   };
+  const handler = makeTestHandler(auth, services);
   return {
     betterAuth,
     auth,
@@ -269,8 +316,8 @@ export const makeSignInServer = Effect.gen(function* () {
     pushWork,
     pushJobs: pushWork.jobs,
     ...services,
-    fetch: makeTestFetch(auth, services),
-    handler: makeTestHandler(auth, services),
+    fetch: (path: string, init?: RequestInit) => Effect.promise(() => handler(path, init)),
+    handler,
   };
 });
 
