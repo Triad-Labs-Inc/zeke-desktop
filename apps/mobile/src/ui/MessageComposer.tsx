@@ -65,6 +65,13 @@ const slackSearchDelayMillis = 250;
 const draftSaveDelayMillis = 250;
 
 /**
+ * Longest a continuous typing burst may defer a draft flush. Kept well below
+ * `liveTypingRepeatSeconds` (3s) so typing indicators renew before the 6s
+ * expiry even when the person types without pausing.
+ */
+const draftMaxWaitMillis = 1500;
+
+/**
  * The message box: a growing text field that keeps its draft, the `@`
  * picker above it, the Editing banner, and in a thread the "Also send to
  * #channel" choice. What it sends is `toSentText`'s: each picked name as
@@ -134,7 +141,7 @@ export function MessageComposer({
   });
   const pendingDraftRef = useRef<string | null>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const typingNotifiedRef = useRef(false);
+  const lastDraftFlushAtRef = useRef(Number.NEGATIVE_INFINITY);
 
   const flushPendingDraft = useCallback(() => {
     if (draftTimerRef.current !== null) {
@@ -144,6 +151,7 @@ export function MessageComposer({
     const pending = pendingDraftRef.current;
     if (pending !== null) {
       pendingDraftRef.current = null;
+      lastDraftFlushAtRef.current = Date.now();
       onChangeDraftRef.current(pending);
     }
   }, []);
@@ -154,7 +162,7 @@ export function MessageComposer({
       draftTimerRef.current = null;
     }
     pendingDraftRef.current = null;
-    typingNotifiedRef.current = false;
+    lastDraftFlushAtRef.current = Number.NEGATIVE_INFINITY;
   }, []);
 
   // Flush in `useLayoutEffect` so unmount runs strictly before parent `useEffect`
@@ -252,18 +260,28 @@ export function MessageComposer({
       if (next.trim() === "") {
         cancelPendingDraft();
         onChangeDraftRef.current(next);
-      } else if (!typingNotifiedRef.current) {
-        // Persist immediately on the first non-empty keystroke so typing notices
-        // start without delay, then debounce subsequent characters in the burst.
-        cancelPendingDraft();
-        typingNotifiedRef.current = true;
-        onChangeDraftRef.current(next);
       } else {
-        pendingDraftRef.current = next;
-        if (draftTimerRef.current !== null) {
-          clearTimeout(draftTimerRef.current);
+        const now = Date.now();
+        const elapsed = now - lastDraftFlushAtRef.current;
+        if (elapsed < 0 || elapsed >= draftMaxWaitMillis) {
+          // Flush immediately on the first keystroke and whenever a continuous
+          // burst reaches `draftMaxWaitMillis` so typing notices start and renew
+          // reliably without per-keystroke SQLite writes.
+          if (draftTimerRef.current !== null) {
+            clearTimeout(draftTimerRef.current);
+            draftTimerRef.current = null;
+          }
+          pendingDraftRef.current = null;
+          lastDraftFlushAtRef.current = now;
+          onChangeDraftRef.current(next);
+        } else {
+          pendingDraftRef.current = next;
+          if (draftTimerRef.current !== null) {
+            clearTimeout(draftTimerRef.current);
+          }
+          const delay = Math.min(draftSaveDelayMillis, draftMaxWaitMillis - elapsed);
+          draftTimerRef.current = setTimeout(flushPendingDraft, delay);
         }
-        draftTimerRef.current = setTimeout(flushPendingDraft, draftSaveDelayMillis);
       }
     }
   };
@@ -306,6 +324,7 @@ export function MessageComposer({
         latestText.current === submittedText
       ) {
         // Re-persist the pending draft skipped right before the failed send.
+        lastDraftFlushAtRef.current = Date.now();
         onChangeDraftRef.current(droppedDraft);
       }
       return;

@@ -691,6 +691,18 @@ export const createThreadController = (
     },
 
     saveDraft: async (text: string) => {
+      if (snapshot.status === "closed") {
+        return;
+      }
+      if (snapshot.status === "gone") {
+        // A debounced composer flush on unmount can arrive right after `threadGone()`
+        // removes the composer: promote those final characters into the rescue copy.
+        if (text.trim() !== "") {
+          update({ rescuedDraft: text });
+          await saveDraftText(text);
+        }
+        return;
+      }
       update({ draft: text });
       if (text.trim() === "") {
         stopTyping();

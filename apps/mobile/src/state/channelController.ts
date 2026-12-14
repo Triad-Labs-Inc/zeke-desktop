@@ -749,6 +749,9 @@ export const createChannelController = (
 
     /** Keeps the box's text as its draft, and tells the room the person is typing. */
     saveDraft: async (text: string) => {
+      if (snapshot.status === "closed" || snapshot.status === "gone") {
+        return;
+      }
       const bound = binding;
       update({ draft: text });
       if (text.trim() === "") {
