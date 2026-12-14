@@ -29,7 +29,7 @@ const avatarSize = 36;
 const messageAccessibilityActions = [{ name: "longpress", label: "Message actions" }];
 
 /** A day separator, or the clay line above the first unread message. */
-export function StreamDivider({
+export const StreamDivider = memo(function StreamDivider({
   label,
   unread,
 }: {
@@ -53,7 +53,7 @@ export function StreamDivider({
       <View style={[styles.rule, { backgroundColor: unread ? colors.tertiary : colors.border }]} />
     </View>
   );
-}
+});
 
 function PreviewCard({ preview }: { readonly preview: LinkPreview }) {
   const { colors, radii, spacing } = useTheme();
@@ -343,7 +343,7 @@ export const MessageRow = memo(function MessageRow({
 });
 
 /** A message written here and not saved yet: "Waiting to send", "Sending…", or "Not sent" with Retry and Discard. */
-export function UnsentRow({
+export const UnsentRow = memo(function UnsentRow({
   entry,
   names,
   connected,
@@ -407,7 +407,7 @@ export function UnsentRow({
       </View>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "flex-start" },

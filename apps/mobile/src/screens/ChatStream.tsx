@@ -1,9 +1,18 @@
-import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, Platform, StyleSheet, View } from "react-native";
+import { memo, type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  FlatList,
+  type ListRenderItemInfo,
+  Platform,
+  StyleSheet,
+  View,
+} from "react-native";
 import type { MentionNames, StreamRow } from "../lib/messageModel.ts";
 import type { Message } from "../lib/wire.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { MessageRow, StreamDivider, UnsentRow } from "../ui/MessageRow.tsx";
+
+const rowKey = (row: StreamRow) => row.key;
 
 /**
  * A conversation's or thread's rows, newest at the bottom: an inverted
@@ -13,7 +22,7 @@ import { MessageRow, StreamDivider, UnsentRow } from "../ui/MessageRow.tsx";
  * With `focusKey`, it scrolls once to that row as soon as it is listed
  * (a search hit's message) and tints it for a moment.
  */
-export function ChatStream({
+export const ChatStream = memo(function ChatStream({
   rows,
   header,
   loadingOlder,
@@ -105,86 +114,124 @@ export function ChatStream({
     later(() => setLit((shown) => (shown === focusKey ? null : shown)), focusTintMs);
   }, [focusKey, newestFirst, later, scrollTo]);
 
+  const handleScrollToIndexFailed = useCallback(
+    ({
+      index,
+      averageItemLength,
+    }: {
+      readonly index: number;
+      readonly averageItemLength: number;
+    }) => {
+      // Rows far from the screen are not measured yet: jump near the row, then try again.
+      list.current?.scrollToOffset({ offset: averageItemLength * index, animated: false });
+      if (retries.current >= maxFocusRetries) {
+        return;
+      }
+      retries.current += 1;
+      later(() => {
+        if (focused.current !== null) {
+          scrollTo(focused.current);
+        }
+      }, 120);
+    },
+    [later, scrollTo],
+  );
+
+  const contentContainerStyle = useMemo(() => ({ paddingVertical: spacing.sm }), [spacing.sm]);
+
+  const listFooter = useMemo(
+    () => (
+      <View>
+        {header ?? null}
+        {loadingOlder ? (
+          <ActivityIndicator
+            accessibilityLabel="Loading earlier messages"
+            color={colors.secondary}
+            style={{ margin: spacing.md }}
+          />
+        ) : null}
+      </View>
+    ),
+    [header, loadingOlder, colors.secondary, spacing.md],
+  );
+
+  const renderItem = useCallback(
+    ({ item }: ListRenderItemInfo<StreamRow>) => {
+      switch (item.kind) {
+        case "day":
+          return <StreamDivider label={item.label} unread={false} />;
+        case "unread":
+          return <StreamDivider label="New" unread />;
+        case "unsent":
+          return (
+            <UnsentRow
+              entry={item.entry}
+              names={unsentNames}
+              connected={connected}
+              onRetry={onRetryUnsent}
+              onDiscard={onDiscardUnsent}
+            />
+          );
+        default: {
+          const row = (
+            <MessageRow
+              message={item.message}
+              grouped={item.grouped}
+              names={namesOf(item.message)}
+              now={now}
+              canReact={canReact}
+              showLinkPreviews={showLinkPreviews}
+              onLongPress={onLongPress}
+              {...(onOpenThread === undefined ? {} : { onOpenThread })}
+              onToggleReaction={onToggleReaction}
+              onRetrySlack={onRetrySlack}
+            />
+          );
+          return item.key === lit ? (
+            <View style={{ backgroundColor: colors.highlight }}>{row}</View>
+          ) : (
+            row
+          );
+        }
+      }
+    },
+    [
+      unsentNames,
+      connected,
+      onRetryUnsent,
+      onDiscardUnsent,
+      namesOf,
+      now,
+      canReact,
+      showLinkPreviews,
+      onLongPress,
+      onOpenThread,
+      onToggleReaction,
+      onRetrySlack,
+      lit,
+      colors.highlight,
+    ],
+  );
+
   return (
     <FlatList
       ref={list}
       inverted
       data={newestFirst}
       extraData={`${lit ?? ""}:${showLinkPreviews ? "1" : "0"}`}
-      keyExtractor={(row) => row.key}
-      onScrollToIndexFailed={({ index, averageItemLength }) => {
-        // Rows far from the screen are not measured yet: jump near the row, then try again.
-        list.current?.scrollToOffset({ offset: averageItemLength * index, animated: false });
-        if (retries.current >= maxFocusRetries) {
-          return;
-        }
-        retries.current += 1;
-        later(() => {
-          if (focused.current !== null) {
-            scrollTo(focused.current);
-          }
-        }, 120);
-      }}
+      keyExtractor={rowKey}
+      onScrollToIndexFailed={handleScrollToIndexFailed}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
       onEndReached={onLoadOlder}
       onEndReachedThreshold={0.4}
-      contentContainerStyle={{ paddingVertical: spacing.sm }}
-      ListFooterComponent={
-        <View>
-          {header ?? null}
-          {loadingOlder ? (
-            <ActivityIndicator
-              accessibilityLabel="Loading earlier messages"
-              color={colors.secondary}
-              style={{ margin: spacing.md }}
-            />
-          ) : null}
-        </View>
-      }
-      renderItem={({ item }) => {
-        switch (item.kind) {
-          case "day":
-            return <StreamDivider label={item.label} unread={false} />;
-          case "unread":
-            return <StreamDivider label="New" unread />;
-          case "unsent":
-            return (
-              <UnsentRow
-                entry={item.entry}
-                names={unsentNames}
-                connected={connected}
-                onRetry={onRetryUnsent}
-                onDiscard={onDiscardUnsent}
-              />
-            );
-          default: {
-            const row = (
-              <MessageRow
-                message={item.message}
-                grouped={item.grouped}
-                names={namesOf(item.message)}
-                now={now}
-                canReact={canReact}
-                showLinkPreviews={showLinkPreviews}
-                onLongPress={onLongPress}
-                {...(onOpenThread === undefined ? {} : { onOpenThread })}
-                onToggleReaction={onToggleReaction}
-                onRetrySlack={onRetrySlack}
-              />
-            );
-            return item.key === lit ? (
-              <View style={{ backgroundColor: colors.highlight }}>{row}</View>
-            ) : (
-              row
-            );
-          }
-        }
-      }}
+      contentContainerStyle={contentContainerStyle}
+      ListFooterComponent={listFooter}
+      renderItem={renderItem}
       style={styles.fill}
     />
   );
-}
+});
 
 /** How long a row a screen opened at stays tinted. */
 const focusTintMs = 2500;

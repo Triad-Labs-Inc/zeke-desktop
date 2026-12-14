@@ -16,7 +16,11 @@ import { sharePeopleOf } from "../lib/docShareModel.ts";
 import { type DocImageSource, pickDocImage } from "../platform/docImagePicker.ts";
 import { shareDownloadedFile } from "../platform/fileTransfer.ts";
 import { openLink } from "../platform/openLink.ts";
-import { useDocServices, useDocsListActions, useWorkspace } from "../state/AppSessionProvider.tsx";
+import {
+  useDocServices,
+  useDocsListActions,
+  useWorkspaceMembers,
+} from "../state/AppSessionProvider.tsx";
 import { createDocEditorLink, type DocEditorLink } from "../state/docEditorLink.ts";
 import type { LinkPrompt } from "../lib/docFormattingModel.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
@@ -122,7 +126,7 @@ export function DocEditorView({
   const docs = useDocServices();
   const router = useRouter();
   const docsList = useDocsListActions();
-  const { workspace } = useWorkspace();
+  const workspaceMembers = useWorkspaceMembers();
   const { colors, radii, scheme, spacing } = useTheme();
   const insets = useSafeAreaInsets();
   const [now, setNow] = useState(Date.now);
@@ -194,8 +198,8 @@ export function DocEditorView({
   // The people `@` offers in a comment; the list changes rarely.
   const viewerId = docs.viewerId();
   const people = useMemo(
-    () => sharePeopleOf(workspace.members, viewerId, now),
-    [workspace.members, viewerId, now],
+    () => sharePeopleOf(workspaceMembers, viewerId, now),
+    [workspaceMembers, viewerId, now],
   );
 
   const othersNames = useMemo(() => others.map((person) => person.name), [others]);

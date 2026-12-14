@@ -1,11 +1,10 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { FlatList, Pressable, RefreshControl, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { dmRows, relativeTimeLabel } from "../../src/lib/sidebarModel.ts";
 import { NewMessageSheet } from "../../src/screens/NewMessageSheet.tsx";
 import { useRowActions } from "../../src/screens/useRowActions.ts";
 import { useWorkspace } from "../../src/state/AppSessionProvider.tsx";
-import { sidebarInputOf } from "../../src/state/workspaceController.ts";
 import { useTheme } from "../../src/theme/ThemeProvider.tsx";
 import { AppText } from "../../src/ui/AppText.tsx";
 import { Banner } from "../../src/ui/Banner.tsx";
@@ -20,11 +19,30 @@ export default function DirectMessages() {
   const rows = useRowActions();
   const [composing, setComposing] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const conversations = dmRows(sidebarInputOf(workspace), [
-    ...workspace.conversations,
-    ...workspace.hiddenConversations,
-  ]);
-  const hiddenIds = new Set(workspace.hiddenConversations.map(({ id }) => id));
+  const conversations = useMemo(
+    () =>
+      dmRows(
+        {
+          viewerId: workspace.accountId ?? "",
+          readState: workspace.readState,
+          presence: workspace.live.presence,
+          notify: workspace.notify,
+        },
+        [...workspace.conversations, ...workspace.hiddenConversations],
+      ),
+    [
+      workspace.accountId,
+      workspace.conversations,
+      workspace.hiddenConversations,
+      workspace.readState,
+      workspace.live.presence,
+      workspace.notify,
+    ],
+  );
+  const hiddenIds = useMemo(
+    () => new Set(workspace.hiddenConversations.map(({ id }) => id)),
+    [workspace.hiddenConversations],
+  );
   const now = useMinuteClock();
 
   return (

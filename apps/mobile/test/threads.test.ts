@@ -415,6 +415,44 @@ describe("thread controller", () => {
     expect(await setup.cache.getDraft({ ...place, parentMessageId: parent.id })).toBeUndefined();
   });
 
+  it("promotes a late debounced draft flush into rescuedDraft once the thread is gone", async () => {
+    const server = chatServer();
+    const parent = server.add(general, { text: "Short-lived" });
+    const reply = server.add(general, { text: "Only reply", parentId: parent.id });
+    const setup = await chatSetup({ server });
+    const thread = await openThread(setup, parent.id);
+    await thread.saveDraft("A long answer");
+
+    server.remove(general, parent.id);
+    server.remove(general, reply.id);
+    setup.hub.emit({ _tag: "MessagesChanged", channelId: general, change: 3 });
+    await settle();
+    expect(thread.getSnapshot()).toMatchObject({
+      status: "gone",
+      rescuedDraft: "A long answer",
+      draft: "",
+    });
+
+    const sentBefore = setup.hub.events.sent.length;
+    setup.advance(4000);
+    await thread.saveDraft("A long answer I finished typing");
+    expect(thread.getSnapshot()).toMatchObject({
+      status: "gone",
+      rescuedDraft: "A long answer I finished typing",
+      draft: "",
+    });
+    expect(setup.hub.events.sent).toHaveLength(sentBefore);
+
+    const place = { accountId: ada.id, workspaceId: acmeWorkspace.id, channelId: general };
+    expect(await setup.cache.getDraft({ ...place, parentMessageId: parent.id })).toBe(
+      "A long answer I finished typing",
+    );
+
+    await thread.dismissRescue();
+    expect(thread.getSnapshot().rescuedDraft).toBeNull();
+    expect(await setup.cache.getDraft({ ...place, parentMessageId: parent.id })).toBeUndefined();
+  });
+
   it("rescues the draft when the thread is already gone on open", async () => {
     const server = chatServer();
     const parent = server.add(general, { text: "Gone" });

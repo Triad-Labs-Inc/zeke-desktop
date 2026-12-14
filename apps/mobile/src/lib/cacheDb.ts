@@ -343,6 +343,38 @@ const integerOrNull = (row: SqlRow, column: string): number | null =>
 
 const flag = (value: boolean) => (value ? 1 : 0);
 
+/** SQLite bind-parameter budget per batched statement (safely under 999 on all builds). */
+const maxParamsPerStatement = 850;
+
+/**
+ * Runs a multi-row `INSERT` in chunks sized under {@link maxParamsPerStatement},
+ * turning N async native-bridge calls into `ceil(N / chunkSize)`.
+ */
+const runBatchedInsert = async <T>(
+  driver: SqliteDriver,
+  prefix: string,
+  rowPlaceholders: string,
+  colsPerRow: number,
+  rows: ReadonlyArray<T>,
+  paramsOf: (row: T, index: number) => ReadonlyArray<SqlValue>,
+  suffix = "",
+): Promise<void> => {
+  if (rows.length === 0) {
+    return;
+  }
+  const chunkSize = Math.max(1, Math.floor(maxParamsPerStatement / colsPerRow));
+  for (let start = 0; start < rows.length; start += chunkSize) {
+    const end = Math.min(start + chunkSize, rows.length);
+    const count = end - start;
+    const placeholders = Array.from({ length: count }, () => rowPlaceholders).join(", ");
+    const params: Array<SqlValue> = [];
+    for (let index = start; index < end; index += 1) {
+      params.push(...paramsOf(rows[index]!, index));
+    }
+    await driver.run(`${prefix} VALUES ${placeholders}${suffix}`, params);
+  }
+};
+
 /**
  * A BLOB column's bytes, copied, so nothing outside holds a view of the
  * driver's buffer; `undefined` for an empty or non-BLOB value, which this
@@ -625,34 +657,111 @@ export const openCacheDb = async (driver: SqliteDriver) => {
           accountId,
           workspaceId,
         ]);
-        for (const [position, channel] of channels.entries()) {
-          await driver.run(
-            `INSERT INTO channels (account_id, workspace_id, channel_id, position, kind, name,
-               topic, unread_count, mention_count, is_favorite, is_slack_linked, is_external, notify,
-               payload, latest_sequence, last_read_sequence, is_hidden)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              accountId,
-              workspaceId,
-              channel.id,
-              position,
-              channel.kind,
-              channel.name,
-              channel.topic,
-              channel.unreadCount,
-              channel.mentionCount,
-              flag(channel.isFavorite),
-              flag(channel.isSlackLinked),
-              flag(channel.isExternal),
-              channel.notify,
-              channel.payload,
-              channel.latestSequence,
-              channel.lastReadSequence,
-              flag(channel.isHidden),
-            ],
-          );
-        }
+        await runBatchedInsert(
+          driver,
+          `INSERT INTO channels (account_id, workspace_id, channel_id, position, kind, name,
+             topic, unread_count, mention_count, is_favorite, is_slack_linked, is_external, notify,
+             payload, latest_sequence, last_read_sequence, is_hidden)`,
+          "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          17,
+          channels,
+          (channel, position) => [
+            accountId,
+            workspaceId,
+            channel.id,
+            position,
+            channel.kind,
+            channel.name,
+            channel.topic,
+            channel.unreadCount,
+            channel.mentionCount,
+            flag(channel.isFavorite),
+            flag(channel.isSlackLinked),
+            flag(channel.isExternal),
+            channel.notify,
+            channel.payload,
+            channel.latestSequence,
+            channel.lastReadSequence,
+            flag(channel.isHidden),
+          ],
+        );
       }),
+
+    /** Updates one channel's cached read counts and sequences in place without rewriting the table. */
+    updateChannelReadState: (
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      state: {
+        readonly latestSequence: number;
+        readonly lastReadSequence: number | null;
+        readonly unreadCount: number;
+        readonly mentionCount: number;
+      },
+    ) =>
+      write(
+        `UPDATE channels
+         SET latest_sequence = ?, last_read_sequence = ?, unread_count = ?, mention_count = ?
+         WHERE account_id = ? AND workspace_id = ? AND channel_id = ?`,
+        [
+          state.latestSequence,
+          state.lastReadSequence,
+          state.unreadCount,
+          state.mentionCount,
+          accountId,
+          workspaceId,
+          channelId,
+        ],
+      ),
+
+    /** Updates one channel's cached notification setting in place without rewriting the table. */
+    updateChannelNotify: (
+      accountId: string,
+      workspaceId: string,
+      channelId: string,
+      notify: string | null,
+    ) =>
+      write(
+        `UPDATE channels SET notify = ?
+         WHERE account_id = ? AND workspace_id = ? AND channel_id = ?`,
+        [notify, accountId, workspaceId, channelId],
+      ),
+
+    /** Updates cached read states (and optional notify settings) for many channels in place. */
+    updateChannelReadStates: (
+      accountId: string,
+      workspaceId: string,
+      entries: ReadonlyArray<{
+        readonly channelId: string;
+        readonly latestSequence: number;
+        readonly lastReadSequence: number | null;
+        readonly unreadCount: number;
+        readonly mentionCount: number;
+        readonly notify: string | null;
+      }>,
+    ) =>
+      entries.length === 0
+        ? Promise.resolve()
+        : transaction(async () => {
+            for (const entry of entries) {
+              await driver.run(
+                `UPDATE channels
+                 SET latest_sequence = ?, last_read_sequence = ?, unread_count = ?,
+                     mention_count = ?, notify = ?
+                 WHERE account_id = ? AND workspace_id = ? AND channel_id = ?`,
+                [
+                  entry.latestSequence,
+                  entry.lastReadSequence,
+                  entry.unreadCount,
+                  entry.mentionCount,
+                  entry.notify,
+                  accountId,
+                  workspaceId,
+                  entry.channelId,
+                ],
+              );
+            }
+          }),
 
     /** A workspace's people in the server's order. */
     listMembers: async (
@@ -678,39 +787,43 @@ export const openCacheDb = async (driver: SqliteDriver) => {
           accountId,
           workspaceId,
         ]);
-        for (const [position, member] of members.entries()) {
-          await driver.run(
-            `INSERT INTO members (account_id, workspace_id, user_id, position, payload)
-             VALUES (?, ?, ?, ?, ?)`,
-            [accountId, workspaceId, member.userId, position, member.payload],
-          );
-        }
+        await runBatchedInsert(
+          driver,
+          "INSERT INTO members (account_id, workspace_id, user_id, position, payload)",
+          "(?, ?, ?, ?, ?)",
+          5,
+          members,
+          (member, position) => [accountId, workspaceId, member.userId, position, member.payload],
+        );
       }),
 
     /** Saves messages of one channel; a message seen again replaces its row. */
     saveMessages: (place: ChannelPlace, messages: ReadonlyArray<CachedMessage>) =>
-      transaction(async () => {
-        for (const message of messages) {
-          await driver.run(
-            `INSERT INTO messages (account_id, workspace_id, channel_id, sequence, message_id,
-               position, parent_message_id, payload)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT (account_id, workspace_id, channel_id, sequence) DO UPDATE SET
-               message_id = excluded.message_id, position = excluded.position,
-               parent_message_id = excluded.parent_message_id, payload = excluded.payload`,
-            [
-              place.accountId,
-              place.workspaceId,
-              place.channelId,
-              message.sequence,
-              message.messageId,
-              message.position,
-              message.parentMessageId,
-              message.payload,
-            ],
-          );
-        }
-      }),
+      messages.length === 0
+        ? Promise.resolve()
+        : transaction(async () => {
+            await runBatchedInsert(
+              driver,
+              `INSERT INTO messages (account_id, workspace_id, channel_id, sequence, message_id,
+                 position, parent_message_id, payload)`,
+              "(?, ?, ?, ?, ?, ?, ?, ?)",
+              8,
+              messages,
+              (message) => [
+                place.accountId,
+                place.workspaceId,
+                place.channelId,
+                message.sequence,
+                message.messageId,
+                message.position,
+                message.parentMessageId,
+                message.payload,
+              ],
+              ` ON CONFLICT (account_id, workspace_id, channel_id, sequence) DO UPDATE SET
+                  message_id = excluded.message_id, position = excluded.position,
+                  parent_message_id = excluded.parent_message_id, payload = excluded.payload`,
+            );
+          }),
 
     /**
      * Up to `limit` messages of a channel just before position `before`
@@ -752,14 +865,19 @@ export const openCacheDb = async (driver: SqliteDriver) => {
 
     /** Forgets messages of the account that are gone (deleted, or dropped from a page). */
     removeMessages: (accountId: string, messageIds: ReadonlyArray<string>) =>
-      transaction(async () => {
-        for (const messageId of messageIds) {
-          await driver.run("DELETE FROM messages WHERE account_id = ? AND message_id = ?", [
-            accountId,
-            messageId,
-          ]);
-        }
-      }),
+      messageIds.length === 0
+        ? Promise.resolve()
+        : transaction(async () => {
+            const chunkSize = maxParamsPerStatement - 1;
+            for (let start = 0; start < messageIds.length; start += chunkSize) {
+              const chunk = messageIds.slice(start, start + chunkSize);
+              const placeholders = chunk.map(() => "?").join(", ");
+              await driver.run(
+                `DELETE FROM messages WHERE account_id = ? AND message_id IN (${placeholders})`,
+                [accountId, ...chunk],
+              );
+            }
+          }),
 
     /** One cached message of the account, by its id. */
     getMessage: async (
@@ -1014,20 +1132,28 @@ export const openCacheDb = async (driver: SqliteDriver) => {
           "DELETE FROM doc_list_folders WHERE account_id = ? AND workspace_id = ?",
           scope,
         );
-        for (const [position, doc] of list.docs.entries()) {
-          await driver.run(
-            `INSERT INTO doc_list_docs (account_id, workspace_id, position, doc_id, payload)
-             VALUES (?, ?, ?, ?, ?)`,
-            [accountId, workspaceId, position, doc.id, JSON.stringify(doc)],
-          );
-        }
-        for (const [position, folder] of list.folders.entries()) {
-          await driver.run(
-            `INSERT INTO doc_list_folders (account_id, workspace_id, position, folder_id, payload)
-             VALUES (?, ?, ?, ?, ?)`,
-            [accountId, workspaceId, position, folder.id, JSON.stringify(folder)],
-          );
-        }
+        await runBatchedInsert(
+          driver,
+          "INSERT INTO doc_list_docs (account_id, workspace_id, position, doc_id, payload)",
+          "(?, ?, ?, ?, ?)",
+          5,
+          list.docs,
+          (doc, position) => [accountId, workspaceId, position, doc.id, JSON.stringify(doc)],
+        );
+        await runBatchedInsert(
+          driver,
+          "INSERT INTO doc_list_folders (account_id, workspace_id, position, folder_id, payload)",
+          "(?, ?, ?, ?, ?)",
+          5,
+          list.folders,
+          (folder, position) => [
+            accountId,
+            workspaceId,
+            position,
+            folder.id,
+            JSON.stringify(folder),
+          ],
+        );
         await driver.run(
           `INSERT INTO doc_lists (account_id, workspace_id, updated_at) VALUES (?, ?, ?)
            ON CONFLICT (account_id, workspace_id) DO UPDATE SET updated_at = excluded.updated_at`,

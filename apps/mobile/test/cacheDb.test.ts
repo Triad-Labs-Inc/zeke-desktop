@@ -427,4 +427,116 @@ describe("cacheDb", () => {
     expect(countRows(database, "drafts")).toBe(3);
     expect(await cache.getDeviceMeta(deviceMetaKeys.installationId)).toBe("install-1");
   });
+
+  it("updates channel read state and notify in place scoped to account and workspace", async () => {
+    const cache = await openCacheDb(nodeSqliteDriver());
+    const c1 = {
+      ...channel("c1"),
+      isFavorite: true,
+      payload: JSON.stringify({ id: "c1", name: "general" }),
+      latestSequence: 1,
+      lastReadSequence: 1,
+      unreadCount: 0,
+      mentionCount: 0,
+      notify: "usual",
+    };
+    const c2 = {
+      ...channel("c2"),
+      payload: JSON.stringify({ id: "c2", name: "random" }),
+      latestSequence: 5,
+      lastReadSequence: 3,
+      unreadCount: 2,
+      mentionCount: 1,
+      notify: "all",
+    };
+    await cache.replaceChannels("ada", "w1", [c1, c2]);
+    await cache.replaceChannels("bram", "w1", [c1]);
+
+    await cache.updateChannelReadState("ada", "w1", "c1", {
+      latestSequence: 10,
+      lastReadSequence: 4,
+      unreadCount: 6,
+      mentionCount: 2,
+    });
+    await cache.updateChannelNotify("ada", "w1", "c1", "nothing");
+
+    const adaAfterSingle = await cache.listChannels("ada", "w1");
+    expect(adaAfterSingle).toEqual([
+      {
+        ...c1,
+        latestSequence: 10,
+        lastReadSequence: 4,
+        unreadCount: 6,
+        mentionCount: 2,
+        notify: "nothing",
+      },
+      c2,
+    ]);
+    // Other account untouched.
+    expect(await cache.listChannels("bram", "w1")).toEqual([c1]);
+
+    await cache.updateChannelReadStates("ada", "w1", [
+      {
+        channelId: "c1",
+        latestSequence: 11,
+        lastReadSequence: 11,
+        unreadCount: 0,
+        mentionCount: 0,
+        notify: "mentions",
+      },
+      {
+        channelId: "c2",
+        latestSequence: 5,
+        lastReadSequence: 5,
+        unreadCount: 0,
+        mentionCount: 0,
+        notify: null,
+      },
+    ]);
+    expect(await cache.listChannels("ada", "w1")).toEqual([
+      {
+        ...c1,
+        latestSequence: 11,
+        lastReadSequence: 11,
+        unreadCount: 0,
+        mentionCount: 0,
+        notify: "mentions",
+      },
+      {
+        ...c2,
+        latestSequence: 5,
+        lastReadSequence: 5,
+        unreadCount: 0,
+        mentionCount: 0,
+        notify: null,
+      },
+    ]);
+  });
+
+  it("batches multi-chunk inserts for channels, members, and messages under SQLite param limits", async () => {
+    const cache = await openCacheDb(nodeSqliteDriver());
+    const manyChannels = Array.from({ length: 120 }, (_, i) => channel(`c-${i}`));
+    await cache.replaceChannels("ada", "w1", manyChannels);
+    const listedChannels = await cache.listChannels("ada", "w1");
+    expect(listedChannels).toHaveLength(120);
+    expect(listedChannels[0]?.id).toBe("c-0");
+    expect(listedChannels[119]?.id).toBe("c-119");
+
+    const manyMembers = Array.from({ length: 200 }, (_, i) => ({
+      userId: `u-${i}`,
+      payload: JSON.stringify({ userId: `u-${i}` }),
+    }));
+    await cache.replaceMembers("ada", "w1", manyMembers);
+    expect(await cache.listMembers("ada", "w1")).toHaveLength(200);
+
+    const manyMessages = Array.from({ length: 150 }, (_, i) => message(i + 1, (i + 1) * 10));
+    await cache.saveMessages(place, manyMessages);
+    expect(await cache.listMessages(place, { limit: 200 })).toHaveLength(150);
+
+    await cache.removeMessages(
+      "ada",
+      Array.from({ length: 150 }, (_, i) => `m${i + 1}`),
+    );
+    expect(await cache.listMessages(place, { limit: 200 })).toEqual([]);
+  });
 });
