@@ -1,5 +1,5 @@
 import type { MatchSlackPersonRequest, SlackMembersFilter, SlackPeopleShow } from "@zeke/shared";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   inviteGoneNotice,
   resendCancelledSuffix,
@@ -199,6 +199,52 @@ export function SlackMembers({
     : (selection.lastOutcome ??
       (selection.hasSubmitted ? null : (ours?.slackInviteOutcome ?? null)));
 
+  const rowActionsRef = useRef({
+    toggleSelected: selection.toggleSelected,
+    changePersonRole: selection.changePersonRole,
+    copyInviteLink,
+    resendRowInvite,
+    matchAgain,
+    sendOne: selection.sendOne,
+  });
+  useLayoutEffect(() => {
+    rowActionsRef.current = {
+      toggleSelected: selection.toggleSelected,
+      changePersonRole: selection.changePersonRole,
+      copyInviteLink,
+      resendRowInvite,
+      matchAgain,
+      sendOne: selection.sendOne,
+    };
+  });
+
+  const handleToggleSelect = useCallback((person: SlackPersonRow, checked: boolean) => {
+    rowActionsRef.current.toggleSelected(person, checked);
+  }, []);
+  const handleRoleChange = useCallback((personId: string, role: SlackInviteRole) => {
+    rowActionsRef.current.changePersonRole(personId, role);
+  }, []);
+  const handleMatch = useCallback((person: SlackPersonRow, button: HTMLElement) => {
+    opener.current = button;
+    setMatching(person);
+  }, []);
+  const handleEmailInvite = useCallback((person: SlackPersonRow) => {
+    setResentPersonName(null);
+    void rowActionsRef.current.sendOne(person);
+  }, []);
+  const handleCopyInviteLink = useCallback(
+    (person: SlackPersonRow, role: SlackInviteRole, button: HTMLElement) => {
+      void rowActionsRef.current.copyInviteLink(person, role, button);
+    },
+    [],
+  );
+  const handleResend = useCallback((person: SlackPersonRow) => {
+    void rowActionsRef.current.resendRowInvite(person);
+  }, []);
+  const handleMatchAgain = useCallback((personId: string, choice: MatchSlackPersonRequest) => {
+    rowActionsRef.current.matchAgain(personId, choice);
+  }, []);
+
   return (
     <div className="flex flex-col gap-3.5">
       {canBulkEmail ? (
@@ -240,19 +286,13 @@ export function SlackMembers({
         busy={selection.busy}
         recentlyInvitedIds={selection.effectiveRecentlyInvited}
         resentInviteIds={resentInviteIds}
-        onToggleSelect={selection.toggleSelected}
-        onRoleChange={selection.changePersonRole}
-        onMatch={(person, button) => {
-          opener.current = button;
-          setMatching(person);
-        }}
-        onEmailInvite={(person) => {
-          setResentPersonName(null);
-          void selection.sendOne(person);
-        }}
-        onCopyInviteLink={(person, role, button) => void copyInviteLink(person, role, button)}
-        onResend={(person) => void resendRowInvite(person)}
-        onMatchAgain={matchAgain}
+        onToggleSelect={handleToggleSelect}
+        onRoleChange={handleRoleChange}
+        onMatch={handleMatch}
+        onEmailInvite={handleEmailInvite}
+        onCopyInviteLink={handleCopyInviteLink}
+        onResend={handleResend}
+        onMatchAgain={handleMatchAgain}
         onTryAgain={searchAgain}
         onMore={() => void act(() => window.zeke.moreSlackPeople(accountId, workspaceId))}
       />

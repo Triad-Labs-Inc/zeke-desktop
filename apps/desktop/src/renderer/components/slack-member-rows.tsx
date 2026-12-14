@@ -1,4 +1,5 @@
 import type { MatchSlackPersonRequest } from "@zeke/shared";
+import { memo } from "react";
 import {
   defaultSlackInviteRole,
   type SlackInviteRole,
@@ -64,7 +65,7 @@ function MemberState({ person }: { person: SlackPersonRow }) {
 }
 
 /** A member's row in Settings › Slack › Members, plus an inline failure row when a match failed. */
-export function SlackMemberRow({
+export const SlackMemberRow = memo(function SlackMemberRow({
   person,
   canMatch,
   canInvite,
@@ -253,4 +254,4 @@ export function SlackMemberRow({
       )}
     </>
   );
-}
+});
