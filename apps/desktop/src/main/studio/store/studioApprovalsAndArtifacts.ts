@@ -1,0 +1,613 @@
+import {
+  type ApprovalLifecycleState,
+  type ApprovalTransitionResult,
+  cancelApprovalState,
+  decideApprovalState,
+  expireApprovalState,
+  isTerminalRunStatus,
+  orphanApprovalState,
+  settleApprovalState,
+  type StudioApproval,
+  type StudioApprovalDecision,
+  type StudioApprovalKind,
+  type StudioArtifact,
+  type StudioArtifactVersion,
+  studioNonTerminalApprovalStatuses,
+  type StudioProvider,
+  type StudioProviderSession,
+  type StudioProviderSessionStatus,
+  type StudioRunStatus,
+} from "@zeke/shared";
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  decodeApprovalRow,
+  decodeArtifactRow,
+  decodeArtifactVersionRow,
+  decodeProviderSessionRow,
+  inStudioTransaction,
+  readTextColumn,
+  requireRow,
+} from "./studioRows.ts";
+import { StudioInvalidTransitionError, StudioNotFoundError } from "./studioStoreErrors.ts";
+
+/**
+ * Approval, provider-session, artifact, and FTS5 operations for a Studio
+ * SQLite database.
+ */
+
+export interface CreateApprovalInput {
+  readonly approvalId?: string;
+  readonly runId: string;
+  readonly kind: StudioApprovalKind;
+  readonly title: string;
+  readonly plainSummary: string;
+  readonly technicalDetails?: Readonly<Record<string, unknown>> | null;
+  readonly targetPath?: string | null;
+  readonly requestedAt?: string;
+}
+
+export interface RecordApprovalDecisionInput {
+  readonly approvalId: string;
+  readonly decision: StudioApprovalDecision;
+  readonly decisionNote?: string | null;
+  readonly decidedAt?: string;
+}
+
+export interface UpsertProviderSessionInput {
+  readonly providerSessionId?: string;
+  readonly chatId: string;
+  readonly provider: StudioProvider;
+  readonly providerInstanceId: string;
+  readonly nativeSessionRef?: string | null;
+  readonly configDir?: string | null;
+  readonly credentialGeneration?: number;
+  readonly status: StudioProviderSessionStatus;
+  readonly at?: string;
+}
+
+export interface RetireProviderSessionsFilter {
+  readonly provider: StudioProvider;
+  /** `undefined` matches all profiles; `null` matches default profile (`config_dir IS NULL`). */
+  readonly configDir?: string | null;
+  readonly belowCredentialGeneration?: number;
+  readonly at?: string;
+}
+
+export interface UpsertArtifactInput {
+  readonly artifactId?: string;
+  readonly chatId: string;
+  readonly relativePath: string;
+  readonly displayName: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly at?: string;
+}
+
+export interface RecordArtifactVersionInput {
+  readonly versionId?: string;
+  readonly artifactId: string;
+  readonly versionNumber: number;
+  readonly runId?: string | null;
+  readonly snapshotPath: string;
+  readonly sha256: string;
+  readonly sizeBytes: number;
+  readonly pinned?: boolean;
+  readonly createdAt?: string;
+}
+
+export interface IndexArtifactSearchInput {
+  readonly artifactId: string;
+  readonly chatId: string;
+  readonly displayName: string;
+  readonly relativePath: string;
+  readonly content: string;
+}
+
+export interface ArtifactSearchHit {
+  readonly artifactId: string;
+  readonly chatId: string;
+  readonly displayName: string;
+  readonly relativePath: string;
+  readonly snippet: string;
+}
+
+const nowIso = () => new Date().toISOString();
+
+const nonTerminalApprovalSql = studioNonTerminalApprovalStatuses.map((s) => `'${s}'`).join(", ");
+
+const approvalLifecycleOf = (approval: StudioApproval): ApprovalLifecycleState => ({
+  status: approval.status,
+  decision: approval.decision,
+  decidedAt: approval.decidedAt,
+  settledAt: approval.settledAt,
+  decisionNote: approval.decisionNote,
+});
+
+/**
+ * Turns arbitrary user search text into safe quoted FTS5 literal phrase tokens
+ * so punctuation (`.`, `-`, `/`, `"`, `:`, `(`, `*`) or bare boolean operators
+ * can never trigger FTS5 syntax errors or column injection.
+ */
+const sanitizeFtsQuery = (raw: string): string | undefined => {
+  const tokens = raw
+    .trim()
+    .split(/\s+/)
+    .filter((token) => /[\p{L}\p{N}]/u.test(token))
+    .map((token) => `"${token.replaceAll('"', '""')}"`);
+  return tokens.length === 0 ? undefined : tokens.join(" ");
+};
+
+export const makeApprovalsAndArtifactsOps = (args: {
+  readonly db: DatabaseSync;
+  readonly dbPath: string;
+  readonly runOp: <A>(operation: string, work: () => A) => A;
+  readonly hasChat: (chatId: string) => boolean;
+  readonly runSummaryOf: (
+    runId: string,
+  ) => { readonly chatId: string; readonly status: StudioRunStatus } | undefined;
+}) => {
+  const { db, dbPath, runOp, hasChat, runSummaryOf } = args;
+
+  const getApprovalSync = (approvalId: string): StudioApproval | undefined => {
+    const row = db.prepare("SELECT * FROM approvals WHERE approval_id = ?").get(approvalId);
+    return row === undefined ? undefined : decodeApprovalRow(dbPath, row);
+  };
+
+  const applyApprovalTransition = (
+    operation: string,
+    approvalId: string,
+    transform: (state: ApprovalLifecycleState) => ApprovalTransitionResult,
+  ): StudioApproval =>
+    runOp(operation, () =>
+      inStudioTransaction(db, () => {
+        const existing = getApprovalSync(approvalId);
+        if (existing === undefined) {
+          throw new StudioNotFoundError({ entity: "approval", id: approvalId });
+        }
+        const next = transform(approvalLifecycleOf(existing));
+        if (!next.ok) {
+          throw new StudioInvalidTransitionError({
+            entity: "approval",
+            id: approvalId,
+            from: next.from,
+            to: next.to,
+            reason: next.reason,
+          });
+        }
+        const row = db
+          .prepare(
+            `UPDATE approvals
+                SET status = ?, decision = ?, decision_note = ?, decided_at = ?, settled_at = ?
+              WHERE approval_id = ?
+              RETURNING *`,
+          )
+          .get(
+            next.state.status,
+            next.state.decision,
+            next.state.decisionNote,
+            next.state.decidedAt,
+            next.state.settledAt,
+            approvalId,
+          );
+        return decodeApprovalRow(dbPath, requireRow(dbPath, row, "missing_approval_after_update"));
+      }),
+    );
+
+  return {
+    createApproval: (input: CreateApprovalInput): StudioApproval =>
+      runOp("create_approval", () =>
+        inStudioTransaction(db, () => {
+          const run = runSummaryOf(input.runId);
+          if (run === undefined) {
+            throw new StudioNotFoundError({ entity: "run", id: input.runId });
+          }
+          if (isTerminalRunStatus(run.status)) {
+            throw new StudioInvalidTransitionError({
+              entity: "run",
+              id: input.runId,
+              from: run.status,
+              to: "waiting_approval",
+              reason: "terminal_immutable",
+            });
+          }
+          const approvalId = input.approvalId ?? randomUUID();
+          const requestedAt = input.requestedAt ?? nowIso();
+          const row = db
+            .prepare(
+              `INSERT INTO approvals (
+                 approval_id, run_id, chat_id, kind, title, plain_summary, technical_details_json,
+                 target_path, status, decision, decision_note, requested_at, decided_at, settled_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, ?, NULL, NULL)
+               RETURNING *`,
+            )
+            .get(
+              approvalId,
+              input.runId,
+              run.chatId,
+              input.kind,
+              input.title,
+              input.plainSummary,
+              input.technicalDetails === undefined || input.technicalDetails === null
+                ? null
+                : JSON.stringify(input.technicalDetails),
+              input.targetPath ?? null,
+              requestedAt,
+            );
+          return decodeApprovalRow(
+            dbPath,
+            requireRow(dbPath, row, "missing_approval_after_insert"),
+          );
+        }),
+      ),
+
+    getApproval: (approvalId: string): StudioApproval | undefined =>
+      runOp("get_approval", () => getApprovalSync(approvalId)),
+
+    listApprovalsForRun: (runId: string): ReadonlyArray<StudioApproval> =>
+      runOp("list_approvals_for_run", () =>
+        db
+          .prepare("SELECT * FROM approvals WHERE run_id = ? ORDER BY requested_at ASC")
+          .all(runId)
+          .map((row) => decodeApprovalRow(dbPath, row)),
+      ),
+
+    listPendingApprovalsForChat: (chatId: string): ReadonlyArray<StudioApproval> =>
+      runOp("list_pending_approvals_for_chat", () =>
+        db
+          .prepare(
+            `SELECT * FROM approvals
+             WHERE chat_id = ? AND status IN (${nonTerminalApprovalSql})
+             ORDER BY requested_at ASC`,
+          )
+          .all(chatId)
+          .map((row) => decodeApprovalRow(dbPath, row)),
+      ),
+
+    recordApprovalDecision: ({
+      approvalId,
+      decision,
+      decisionNote,
+      decidedAt = nowIso(),
+    }: RecordApprovalDecisionInput): StudioApproval =>
+      applyApprovalTransition("record_approval_decision", approvalId, (state) =>
+        decideApprovalState(state, decision, decidedAt, decisionNote),
+      ),
+
+    settleApproval: (approvalId: string, settledAt = nowIso()): StudioApproval =>
+      applyApprovalTransition("settle_approval", approvalId, (state) =>
+        settleApprovalState(state, settledAt),
+      ),
+
+    orphanApproval: (approvalId: string, orphanedAt = nowIso()): StudioApproval =>
+      applyApprovalTransition("orphan_approval", approvalId, (state) =>
+        orphanApprovalState(state, orphanedAt),
+      ),
+
+    cancelApproval: (approvalId: string, cancelledAt = nowIso()): StudioApproval =>
+      applyApprovalTransition("cancel_approval", approvalId, (state) =>
+        cancelApprovalState(state, cancelledAt),
+      ),
+
+    expireApproval: (approvalId: string, expiredAt = nowIso()): StudioApproval =>
+      applyApprovalTransition("expire_approval", approvalId, (state) =>
+        expireApprovalState(state, expiredAt),
+      ),
+
+    upsertProviderSession: (input: UpsertProviderSessionInput): StudioProviderSession =>
+      runOp("upsert_provider_session", () =>
+        inStudioTransaction(db, () => {
+          const at = input.at ?? nowIso();
+          const providerSessionId = input.providerSessionId ?? randomUUID();
+          const existing = db
+            .prepare("SELECT * FROM provider_sessions WHERE provider_session_id = ?")
+            .get(providerSessionId);
+
+          if (existing === undefined) {
+            if (!hasChat(input.chatId)) {
+              throw new StudioNotFoundError({ entity: "chat", id: input.chatId });
+            }
+            const row = db
+              .prepare(
+                `INSERT INTO provider_sessions (
+                   provider_session_id, chat_id, provider, provider_instance_id,
+                   native_session_ref, config_dir, credential_generation, status,
+                   created_at, updated_at, last_used_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 RETURNING *`,
+              )
+              .get(
+                providerSessionId,
+                input.chatId,
+                input.provider,
+                input.providerInstanceId,
+                input.nativeSessionRef ?? null,
+                input.configDir ?? null,
+                input.credentialGeneration ?? 0,
+                input.status,
+                at,
+                at,
+                input.status === "busy" || input.status === "warm" ? at : null,
+              );
+            return decodeProviderSessionRow(
+              dbPath,
+              requireRow(dbPath, row, "missing_provider_session_after_insert"),
+            );
+          }
+
+          const decoded = decodeProviderSessionRow(dbPath, existing);
+          if (
+            decoded.chatId !== input.chatId ||
+            decoded.provider !== input.provider ||
+            decoded.providerInstanceId !== input.providerInstanceId
+          ) {
+            throw new StudioNotFoundError({
+              entity: "provider_session",
+              id: providerSessionId,
+            });
+          }
+          const row = db
+            .prepare(
+              `UPDATE provider_sessions
+                  SET native_session_ref = ?,
+                      config_dir = ?,
+                      credential_generation = ?,
+                      status = ?,
+                      updated_at = ?,
+                      last_used_at = ?
+                WHERE provider_session_id = ?
+                RETURNING *`,
+            )
+            .get(
+              input.nativeSessionRef === undefined
+                ? decoded.nativeSessionRef
+                : input.nativeSessionRef,
+              input.configDir === undefined ? decoded.configDir : input.configDir,
+              input.credentialGeneration ?? decoded.credentialGeneration,
+              input.status,
+              at,
+              input.status === "busy" || input.status === "warm" ? at : decoded.lastUsedAt,
+              providerSessionId,
+            );
+          return decodeProviderSessionRow(
+            dbPath,
+            requireRow(dbPath, row, "missing_provider_session_after_update"),
+          );
+        }),
+      ),
+
+    getProviderSession: (providerSessionId: string): StudioProviderSession | undefined =>
+      runOp("get_provider_session", () => {
+        const row = db
+          .prepare("SELECT * FROM provider_sessions WHERE provider_session_id = ?")
+          .get(providerSessionId);
+        return row === undefined ? undefined : decodeProviderSessionRow(dbPath, row);
+      }),
+
+    listProviderSessionsForChat: (chatId: string): ReadonlyArray<StudioProviderSession> =>
+      runOp("list_provider_sessions_for_chat", () =>
+        db
+          .prepare("SELECT * FROM provider_sessions WHERE chat_id = ? ORDER BY updated_at DESC")
+          .all(chatId)
+          .map((row) => decodeProviderSessionRow(dbPath, row)),
+      ),
+
+    retireProviderSessions: (filter: RetireProviderSessionsFilter): ReadonlyArray<string> =>
+      runOp("retire_provider_sessions", () =>
+        inStudioTransaction(db, () => {
+          const at = filter.at ?? nowIso();
+          const conditions = ["provider = ?", "status != 'retired'"];
+          const params: Array<string | number> = [filter.provider];
+          if (filter.configDir === null) {
+            conditions.push("config_dir IS NULL");
+          } else if (filter.configDir !== undefined) {
+            conditions.push("config_dir = ?");
+            params.push(filter.configDir);
+          }
+          if (filter.belowCredentialGeneration !== undefined) {
+            conditions.push("credential_generation < ?");
+            params.push(filter.belowCredentialGeneration);
+          }
+          const where = conditions.join(" AND ");
+          const rows = db
+            .prepare(
+              `UPDATE provider_sessions
+                  SET status = 'retired', updated_at = ?
+                WHERE ${where}
+                RETURNING provider_session_id`,
+            )
+            .all(at, ...params);
+          return rows.map((row) =>
+            readTextColumn(dbPath, row.provider_session_id, "corrupt_provider_session_id"),
+          );
+        }),
+      ),
+
+    upsertArtifact: (input: UpsertArtifactInput): StudioArtifact =>
+      runOp("upsert_artifact", () =>
+        inStudioTransaction(db, () => {
+          const at = input.at ?? nowIso();
+          const existing = db
+            .prepare("SELECT artifact_id FROM artifacts WHERE chat_id = ? AND relative_path = ?")
+            .get(input.chatId, input.relativePath);
+          if (existing === undefined) {
+            if (!hasChat(input.chatId)) {
+              throw new StudioNotFoundError({ entity: "chat", id: input.chatId });
+            }
+            const artifactId = input.artifactId ?? randomUUID();
+            const row = db
+              .prepare(
+                `INSERT INTO artifacts (
+                   artifact_id, chat_id, relative_path, display_name, mime_type,
+                   size_bytes, latest_version_id, created_at, updated_at, deleted_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)
+                 RETURNING *`,
+              )
+              .get(
+                artifactId,
+                input.chatId,
+                input.relativePath,
+                input.displayName,
+                input.mimeType,
+                input.sizeBytes,
+                at,
+                at,
+              );
+            return decodeArtifactRow(
+              dbPath,
+              requireRow(dbPath, row, "missing_artifact_after_insert"),
+            );
+          }
+          const artifactId = readTextColumn(dbPath, existing.artifact_id, "corrupt_artifact_id");
+          const row = db
+            .prepare(
+              `UPDATE artifacts
+                  SET display_name = ?, mime_type = ?, size_bytes = ?, updated_at = ?, deleted_at = NULL
+                WHERE artifact_id = ?
+                RETURNING *`,
+            )
+            .get(input.displayName, input.mimeType, input.sizeBytes, at, artifactId);
+          return decodeArtifactRow(
+            dbPath,
+            requireRow(dbPath, row, "missing_artifact_after_update"),
+          );
+        }),
+      ),
+
+    recordArtifactVersion: (input: RecordArtifactVersionInput): StudioArtifactVersion =>
+      runOp("record_artifact_version", () =>
+        inStudioTransaction(db, () => {
+          const artifact = db
+            .prepare("SELECT artifact_id FROM artifacts WHERE artifact_id = ?")
+            .get(input.artifactId);
+          if (artifact === undefined) {
+            throw new StudioNotFoundError({ entity: "artifact", id: input.artifactId });
+          }
+          if (
+            input.runId !== undefined &&
+            input.runId !== null &&
+            runSummaryOf(input.runId) === undefined
+          ) {
+            throw new StudioNotFoundError({ entity: "run", id: input.runId });
+          }
+          const versionId = input.versionId ?? randomUUID();
+          const createdAt = input.createdAt ?? nowIso();
+          const row = db
+            .prepare(
+              `INSERT INTO artifact_versions (
+                 version_id, artifact_id, version_number, run_id, snapshot_path,
+                 sha256, size_bytes, pinned, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               RETURNING *`,
+            )
+            .get(
+              versionId,
+              input.artifactId,
+              input.versionNumber,
+              input.runId ?? null,
+              input.snapshotPath,
+              input.sha256,
+              input.sizeBytes,
+              input.pinned ? 1 : 0,
+              createdAt,
+            );
+          db.prepare(
+            "UPDATE artifacts SET latest_version_id = ?, size_bytes = ?, updated_at = ? WHERE artifact_id = ?",
+          ).run(versionId, input.sizeBytes, createdAt, input.artifactId);
+          return decodeArtifactVersionRow(
+            dbPath,
+            requireRow(dbPath, row, "missing_artifact_version_after_insert"),
+          );
+        }),
+      ),
+
+    listArtifacts: (chatId?: string): ReadonlyArray<StudioArtifact> =>
+      runOp("list_artifacts", () => {
+        const rows =
+          chatId === undefined
+            ? db
+                .prepare(
+                  `SELECT a.*
+                   FROM artifacts AS a
+                   INNER JOIN chats AS c ON c.chat_id = a.chat_id
+                   WHERE a.deleted_at IS NULL AND c.deleted_at IS NULL
+                   ORDER BY a.updated_at DESC`,
+                )
+                .all()
+            : db
+                .prepare(
+                  `SELECT a.*
+                   FROM artifacts AS a
+                   INNER JOIN chats AS c ON c.chat_id = a.chat_id
+                   WHERE a.chat_id = ? AND a.deleted_at IS NULL AND c.deleted_at IS NULL
+                   ORDER BY a.updated_at DESC`,
+                )
+                .all(chatId);
+        return rows.map((row) => decodeArtifactRow(dbPath, row));
+      }),
+
+    listArtifactVersions: (artifactId: string): ReadonlyArray<StudioArtifactVersion> =>
+      runOp("list_artifact_versions", () =>
+        db
+          .prepare(
+            "SELECT * FROM artifact_versions WHERE artifact_id = ? ORDER BY version_number DESC",
+          )
+          .all(artifactId)
+          .map((row) => decodeArtifactVersionRow(dbPath, row)),
+      ),
+
+    indexArtifactSearch: (input: IndexArtifactSearchInput): void =>
+      runOp("index_artifact_search", () =>
+        inStudioTransaction(db, () => {
+          db.prepare("DELETE FROM artifact_search_fts WHERE artifact_id = ?").run(input.artifactId);
+          db.prepare(
+            `INSERT INTO artifact_search_fts (artifact_id, chat_id, display_name, relative_path, content)
+             VALUES (?, ?, ?, ?, ?)`,
+          ).run(
+            input.artifactId,
+            input.chatId,
+            input.displayName,
+            input.relativePath,
+            input.content,
+          );
+        }),
+      ),
+
+    deleteArtifactSearchForChat: (chatId: string): void =>
+      runOp("delete_artifact_search_for_chat", () => {
+        db.prepare("DELETE FROM artifact_search_fts WHERE chat_id = ?").run(chatId);
+      }),
+
+    searchArtifacts: (query: string, limit = 50): ReadonlyArray<ArtifactSearchHit> =>
+      runOp("search_artifacts", () => {
+        const sanitized = sanitizeFtsQuery(query);
+        const safeLimit = Number.isFinite(limit)
+          ? Math.max(0, Math.min(Math.trunc(limit), 500))
+          : 50;
+        if (sanitized === undefined || safeLimit === 0) {
+          return [];
+        }
+        return db
+          .prepare(
+            `SELECT fts.artifact_id, fts.chat_id, fts.display_name, fts.relative_path,
+                    snippet(artifact_search_fts, 4, '[', ']', '...', 18) AS snippet
+             FROM artifact_search_fts AS fts
+             INNER JOIN artifacts AS a ON a.artifact_id = fts.artifact_id
+             INNER JOIN chats AS c ON c.chat_id = a.chat_id
+             WHERE artifact_search_fts MATCH ?
+               AND a.deleted_at IS NULL
+               AND c.deleted_at IS NULL
+             ORDER BY bm25(artifact_search_fts)
+             LIMIT ?`,
+          )
+          .all(sanitized, safeLimit)
+          .map((row) => ({
+            artifactId: readTextColumn(dbPath, row.artifact_id, "corrupt_fts_artifact_id"),
+            chatId: readTextColumn(dbPath, row.chat_id, "corrupt_fts_chat_id"),
+            displayName: readTextColumn(dbPath, row.display_name, "corrupt_fts_display_name"),
+            relativePath: readTextColumn(dbPath, row.relative_path, "corrupt_fts_relative_path"),
+            snippet: typeof row.snippet === "string" ? row.snippet : "",
+          }));
+      }),
+  };
+};

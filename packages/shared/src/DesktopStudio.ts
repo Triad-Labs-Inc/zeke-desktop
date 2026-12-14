@@ -1,0 +1,345 @@
+import { Schema } from "effect";
+import { isUtcInstantText } from "./utcInstants.ts";
+import {
+  studioActivityKinds,
+  studioActivityStatuses,
+  studioApprovalDecisions,
+  studioApprovalKinds,
+  studioApprovalStatuses,
+  studioChatStatuses,
+  studioMessageRoles,
+  studioPermissionModes,
+  studioPlanStepStatuses,
+  studioProviderHealthStatuses,
+  studioProviders,
+  studioProviderSessionStatuses,
+  studioReasoningEfforts,
+  studioRunOrigins,
+  studioRunStatuses,
+  studioTerminalRunStatuses,
+} from "./studioState.ts";
+
+/**
+ * Wire and storage contracts for Agentic Studio.
+ *
+ * Separate identities are modeled explicitly (`chatId`, `runId`,
+ * `providerSessionId`, `approvalId`, `artifactId`, `versionId`,
+ * `clientRequestId`) so chat history, execution attempts, external CLI
+ * sessions, approval lifecycles, and generated file versions never conflate.
+ *
+ * Pure, Effect-free constants and run/approval state machines live in
+ * `studioState.ts` so the desktop renderer can import them without Effect.
+ */
+
+export {
+  type ApprovalLifecycleState,
+  type ApprovalTransitionFailureReason,
+  type ApprovalTransitionResult,
+  cancelApprovalState,
+  canonicalJsonStringify,
+  canTransitionApprovalStatus,
+  canTransitionRunStatus,
+  decideApprovalState,
+  expireApprovalState,
+  isTerminalApprovalStatus,
+  isTerminalRunStatus,
+  orphanApprovalState,
+  type RunTransitionResult,
+  settleApprovalState,
+  studioActivityKinds,
+  studioActivityStatuses,
+  studioApprovalDecisions,
+  studioApprovalKinds,
+  studioApprovalStatuses,
+  studioChatStatuses,
+  studioMessageRoles,
+  studioNonTerminalApprovalStatuses,
+  studioNonTerminalRunStatuses,
+  studioPermissionModes,
+  studioPlanStepStatuses,
+  studioProviderHealthStatuses,
+  studioProviders,
+  studioProviderSessionStatuses,
+  studioReasoningEfforts,
+  studioRunOrigins,
+  studioRunStatuses,
+  studioTerminalApprovalStatuses,
+  studioTerminalRunStatuses,
+  transitionRunStatus,
+} from "./studioState.ts";
+
+export const StudioNonEmptyId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128));
+export const StudioNonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+export const StudioTitle = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500));
+export const StudioIsoTimestamp = Schema.String.check(
+  Schema.makeFilter(isUtcInstantText, { title: "StudioIsoTimestamp" }),
+);
+
+export const StudioChatId = StudioNonEmptyId;
+export type StudioChatId = typeof StudioChatId.Type;
+
+export const StudioRunId = StudioNonEmptyId;
+export type StudioRunId = typeof StudioRunId.Type;
+
+export const StudioProviderSessionId = StudioNonEmptyId;
+export type StudioProviderSessionId = typeof StudioProviderSessionId.Type;
+
+export const StudioApprovalId = StudioNonEmptyId;
+export type StudioApprovalId = typeof StudioApprovalId.Type;
+
+export const StudioArtifactId = StudioNonEmptyId;
+export type StudioArtifactId = typeof StudioArtifactId.Type;
+
+export const StudioVersionId = StudioNonEmptyId;
+export type StudioVersionId = typeof StudioVersionId.Type;
+
+export const StudioClientRequestId = StudioNonEmptyId;
+export type StudioClientRequestId = typeof StudioClientRequestId.Type;
+
+export const StudioMessageId = StudioNonEmptyId;
+export type StudioMessageId = typeof StudioMessageId.Type;
+
+export const StudioRunEventId = StudioNonEmptyId;
+export type StudioRunEventId = typeof StudioRunEventId.Type;
+
+export const StudioTerminalRunStatus = Schema.Literals(studioTerminalRunStatuses);
+export type StudioTerminalRunStatus = typeof StudioTerminalRunStatus.Type;
+
+export const StudioProvider = Schema.Literals(studioProviders);
+export type StudioProvider = typeof StudioProvider.Type;
+
+export const StudioPermissionMode = Schema.Literals(studioPermissionModes);
+export type StudioPermissionMode = typeof StudioPermissionMode.Type;
+
+export const StudioReasoningEffort = Schema.Literals(studioReasoningEfforts);
+export type StudioReasoningEffort = typeof StudioReasoningEffort.Type;
+
+export const StudioRunOrigin = Schema.Literals(studioRunOrigins);
+export type StudioRunOrigin = typeof StudioRunOrigin.Type;
+
+export const StudioRunStatus = Schema.Literals(studioRunStatuses);
+export type StudioRunStatus = typeof StudioRunStatus.Type;
+
+export const StudioApprovalKind = Schema.Literals(studioApprovalKinds);
+export type StudioApprovalKind = typeof StudioApprovalKind.Type;
+
+export const StudioApprovalStatus = Schema.Literals(studioApprovalStatuses);
+export type StudioApprovalStatus = typeof StudioApprovalStatus.Type;
+
+export const StudioApprovalDecision = Schema.Literals(studioApprovalDecisions);
+export type StudioApprovalDecision = typeof StudioApprovalDecision.Type;
+
+export const StudioProviderSessionStatus = Schema.Literals(studioProviderSessionStatuses);
+export type StudioProviderSessionStatus = typeof StudioProviderSessionStatus.Type;
+
+export const StudioProviderHealthStatus = Schema.Literals(studioProviderHealthStatuses);
+export type StudioProviderHealthStatus = typeof StudioProviderHealthStatus.Type;
+
+export const StudioMessageRole = Schema.Literals(studioMessageRoles);
+export type StudioMessageRole = typeof StudioMessageRole.Type;
+
+export const StudioActivityKind = Schema.Literals(studioActivityKinds);
+export type StudioActivityKind = typeof StudioActivityKind.Type;
+
+export const StudioActivityStatus = Schema.Literals(studioActivityStatuses);
+export type StudioActivityStatus = typeof StudioActivityStatus.Type;
+
+export const StudioPlanStepStatus = Schema.Literals(studioPlanStepStatuses);
+export type StudioPlanStepStatus = typeof StudioPlanStepStatus.Type;
+
+export const StudioChatStatus = Schema.Literals(studioChatStatuses);
+export type StudioChatStatus = typeof StudioChatStatus.Type;
+
+/** Scoping key for an isolated Studio database (`(accountId, workspaceId)`). */
+export const StudioScope = Schema.Struct({
+  accountId: StudioNonEmptyId,
+  workspaceId: StudioNonEmptyId,
+});
+export type StudioScope = typeof StudioScope.Type;
+
+/**
+ * Execution target for a run (includes M2 seam `providerInstanceId` + extensible
+ * `options` so multi-instance routing and delegation require no schema break).
+ */
+export const RunTargetOptions = Schema.Struct({
+  permissionMode: StudioPermissionMode,
+  reasoningEffort: Schema.optionalKey(StudioReasoningEffort),
+  extra: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type RunTargetOptions = typeof RunTargetOptions.Type;
+
+export const RunTarget = Schema.Struct({
+  providerInstanceId: StudioNonEmptyId,
+  provider: StudioProvider,
+  model: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  options: RunTargetOptions,
+});
+export type RunTarget = typeof RunTarget.Type;
+
+export const StudioAttachmentRef = Schema.Struct({
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  relativePath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)),
+  mimeType: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  sizeBytes: StudioNonNegativeInt,
+});
+export type StudioAttachmentRef = typeof StudioAttachmentRef.Type;
+
+export const StudioPlanStep = Schema.Struct({
+  id: StudioNonEmptyId,
+  label: StudioTitle,
+  status: StudioPlanStepStatus,
+});
+export type StudioPlanStep = typeof StudioPlanStep.Type;
+
+/** Optional agent-emitted plan; Studio never synthesizes plans or progress bars. */
+export const StudioPlan = Schema.Struct({
+  steps: Schema.Array(StudioPlanStep),
+  updatedAt: StudioIsoTimestamp,
+});
+export type StudioPlan = typeof StudioPlan.Type;
+
+export const StudioActivityItem = Schema.Struct({
+  id: StudioNonEmptyId,
+  kind: StudioActivityKind,
+  title: StudioTitle,
+  detail: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  status: StudioActivityStatus,
+  startedAt: StudioIsoTimestamp,
+  finishedAt: Schema.optionalKey(Schema.NullOr(StudioIsoTimestamp)),
+});
+export type StudioActivityItem = typeof StudioActivityItem.Type;
+
+export const StudioChat = Schema.Struct({
+  chatId: StudioChatId,
+  title: Schema.String,
+  status: StudioChatStatus,
+  workDir: Schema.NullOr(Schema.String),
+  draftText: Schema.String,
+  lastTarget: Schema.NullOr(RunTarget),
+  createdAt: StudioIsoTimestamp,
+  updatedAt: StudioIsoTimestamp,
+  deletedAt: Schema.NullOr(StudioIsoTimestamp),
+});
+export type StudioChat = typeof StudioChat.Type;
+
+export const StudioMessage = Schema.Struct({
+  messageId: StudioMessageId,
+  chatId: StudioChatId,
+  runId: Schema.NullOr(StudioRunId),
+  role: StudioMessageRole,
+  content: Schema.String,
+  attachments: Schema.Array(StudioAttachmentRef),
+  finalized: Schema.Boolean,
+  createdAt: StudioIsoTimestamp,
+  updatedAt: StudioIsoTimestamp,
+});
+export type StudioMessage = typeof StudioMessage.Type;
+
+export const StudioMessageChunk = Schema.Struct({
+  messageId: StudioMessageId,
+  seq: StudioNonNegativeInt,
+  delta: Schema.String,
+  createdAt: StudioIsoTimestamp,
+});
+export type StudioMessageChunk = typeof StudioMessageChunk.Type;
+
+export const StudioRun = Schema.Struct({
+  runId: StudioRunId,
+  chatId: StudioChatId,
+  userMessageId: StudioMessageId,
+  assistantMessageId: Schema.NullOr(StudioMessageId),
+  clientRequestId: StudioClientRequestId,
+  target: RunTarget,
+  origin: StudioRunOrigin,
+  parentRunId: Schema.NullOr(StudioRunId),
+  recoveryOfRunId: Schema.NullOr(StudioRunId),
+  providerSessionId: Schema.NullOr(StudioProviderSessionId),
+  status: StudioRunStatus,
+  plan: Schema.NullOr(StudioPlan),
+  errorCode: Schema.NullOr(Schema.String),
+  errorMessage: Schema.NullOr(Schema.String),
+  createdAt: StudioIsoTimestamp,
+  startedAt: Schema.NullOr(StudioIsoTimestamp),
+  finishedAt: Schema.NullOr(StudioIsoTimestamp),
+  suspendedAt: Schema.NullOr(StudioIsoTimestamp),
+});
+export type StudioRun = typeof StudioRun.Type;
+
+export const StudioRunEvent = Schema.Struct({
+  eventId: StudioRunEventId,
+  runId: StudioRunId,
+  seq: StudioNonNegativeInt,
+  kind: StudioNonEmptyId,
+  payload: Schema.Unknown,
+  createdAt: StudioIsoTimestamp,
+});
+export type StudioRunEvent = typeof StudioRunEvent.Type;
+
+export const StudioApproval = Schema.Struct({
+  approvalId: StudioApprovalId,
+  runId: StudioRunId,
+  chatId: StudioChatId,
+  kind: StudioApprovalKind,
+  title: StudioTitle,
+  plainSummary: Schema.String,
+  technicalDetails: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
+  targetPath: Schema.NullOr(Schema.String),
+  status: StudioApprovalStatus,
+  decision: Schema.NullOr(StudioApprovalDecision),
+  decisionNote: Schema.NullOr(Schema.String),
+  requestedAt: StudioIsoTimestamp,
+  decidedAt: Schema.NullOr(StudioIsoTimestamp),
+  settledAt: Schema.NullOr(StudioIsoTimestamp),
+});
+export type StudioApproval = typeof StudioApproval.Type;
+
+export const StudioProviderSession = Schema.Struct({
+  providerSessionId: StudioProviderSessionId,
+  chatId: StudioChatId,
+  provider: StudioProvider,
+  providerInstanceId: StudioNonEmptyId,
+  nativeSessionRef: Schema.NullOr(Schema.String),
+  configDir: Schema.NullOr(Schema.String),
+  credentialGeneration: StudioNonNegativeInt,
+  status: StudioProviderSessionStatus,
+  createdAt: StudioIsoTimestamp,
+  updatedAt: StudioIsoTimestamp,
+  lastUsedAt: Schema.NullOr(StudioIsoTimestamp),
+});
+export type StudioProviderSession = typeof StudioProviderSession.Type;
+
+export const StudioCommandReceipt = Schema.Struct({
+  clientRequestId: StudioClientRequestId,
+  commandKind: StudioNonEmptyId,
+  requestHash: StudioNonEmptyId,
+  responseJson: Schema.String,
+  createdAt: StudioIsoTimestamp,
+});
+export type StudioCommandReceipt = typeof StudioCommandReceipt.Type;
+
+export const StudioArtifact = Schema.Struct({
+  artifactId: StudioArtifactId,
+  chatId: StudioChatId,
+  relativePath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)),
+  displayName: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  mimeType: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  sizeBytes: StudioNonNegativeInt,
+  latestVersionId: Schema.NullOr(StudioVersionId),
+  createdAt: StudioIsoTimestamp,
+  updatedAt: StudioIsoTimestamp,
+  deletedAt: Schema.NullOr(StudioIsoTimestamp),
+});
+export type StudioArtifact = typeof StudioArtifact.Type;
+
+export const StudioArtifactVersion = Schema.Struct({
+  versionId: StudioVersionId,
+  artifactId: StudioArtifactId,
+  versionNumber: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  runId: Schema.NullOr(StudioRunId),
+  snapshotPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)),
+  sha256: StudioNonEmptyId,
+  sizeBytes: StudioNonNegativeInt,
+  pinned: Schema.Boolean,
+  createdAt: StudioIsoTimestamp,
+});
+export type StudioArtifactVersion = typeof StudioArtifactVersion.Type;

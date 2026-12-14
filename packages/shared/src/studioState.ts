@@ -1,0 +1,340 @@
+/**
+ * Pure, Effect-free Studio domain constants, state machines, and canonical
+ * hashing helpers. Lowercase filename so the desktop renderer and mobile app
+ * can import it without pulling Effect into their bundles.
+ */
+
+export const studioProviders = ["claude-code", "codex", "antigravity"] as const;
+export type StudioProvider = (typeof studioProviders)[number];
+
+export const studioPermissionModes = ["supervised", "allow_edits", "full_access"] as const;
+export type StudioPermissionMode = (typeof studioPermissionModes)[number];
+
+export const studioReasoningEfforts = ["low", "medium", "high", "max"] as const;
+export type StudioReasoningEffort = (typeof studioReasoningEfforts)[number];
+
+export const studioRunOrigins = ["studio", "delegation", "channel"] as const;
+export type StudioRunOrigin = (typeof studioRunOrigins)[number];
+
+export const studioNonTerminalRunStatuses = [
+  "queued",
+  "starting",
+  "running",
+  "waiting_approval",
+  "cancelling",
+] as const;
+export type StudioNonTerminalRunStatus = (typeof studioNonTerminalRunStatuses)[number];
+
+export const studioTerminalRunStatuses = [
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+] as const;
+export type StudioTerminalRunStatus = (typeof studioTerminalRunStatuses)[number];
+
+export const studioRunStatuses = [
+  ...studioNonTerminalRunStatuses,
+  ...studioTerminalRunStatuses,
+] as const;
+export type StudioRunStatus = (typeof studioRunStatuses)[number];
+
+export const studioApprovalKinds = [
+  "command",
+  "file_write",
+  "file_delete",
+  "network",
+  "tool",
+  "other",
+] as const;
+export type StudioApprovalKind = (typeof studioApprovalKinds)[number];
+
+export const studioNonTerminalApprovalStatuses = ["pending", "decided"] as const;
+export type StudioNonTerminalApprovalStatus = (typeof studioNonTerminalApprovalStatuses)[number];
+
+export const studioTerminalApprovalStatuses = [
+  "settled",
+  "orphaned",
+  "cancelled",
+  "expired",
+] as const;
+export type StudioTerminalApprovalStatus = (typeof studioTerminalApprovalStatuses)[number];
+
+export const studioApprovalStatuses = [
+  ...studioNonTerminalApprovalStatuses,
+  ...studioTerminalApprovalStatuses,
+] as const;
+export type StudioApprovalStatus = (typeof studioApprovalStatuses)[number];
+
+export const studioApprovalDecisions = ["approved", "denied"] as const;
+export type StudioApprovalDecision = (typeof studioApprovalDecisions)[number];
+
+export const studioProviderSessionStatuses = ["idle", "warm", "busy", "retired"] as const;
+export type StudioProviderSessionStatus = (typeof studioProviderSessionStatuses)[number];
+
+export const studioProviderHealthStatuses = [
+  "not_installed",
+  "unsupported_version",
+  "signed_out",
+  "ready",
+] as const;
+export type StudioProviderHealthStatus = (typeof studioProviderHealthStatuses)[number];
+
+export const studioMessageRoles = ["user", "assistant", "system"] as const;
+export type StudioMessageRole = (typeof studioMessageRoles)[number];
+
+export const studioActivityKinds = [
+  "thinking",
+  "tool",
+  "command",
+  "file",
+  "search",
+  "web",
+  "note",
+] as const;
+export type StudioActivityKind = (typeof studioActivityKinds)[number];
+
+export const studioActivityStatuses = ["running", "completed", "failed"] as const;
+export type StudioActivityStatus = (typeof studioActivityStatuses)[number];
+
+export const studioPlanStepStatuses = ["pending", "in_progress", "completed", "failed"] as const;
+export type StudioPlanStepStatus = (typeof studioPlanStepStatuses)[number];
+
+export const studioChatStatuses = ["active", "archived"] as const;
+export type StudioChatStatus = (typeof studioChatStatuses)[number];
+
+const terminalRunStatusSet: ReadonlySet<StudioRunStatus> = new Set(studioTerminalRunStatuses);
+
+const allowedRunTransitions: Readonly<Record<StudioRunStatus, ReadonlySet<StudioRunStatus>>> = {
+  queued: new Set(["starting", "running", "cancelling", "cancelled", "interrupted", "failed"]),
+  starting: new Set([
+    "running",
+    "waiting_approval",
+    "cancelling",
+    "completed",
+    "failed",
+    "cancelled",
+    "interrupted",
+  ]),
+  running: new Set([
+    "waiting_approval",
+    "cancelling",
+    "completed",
+    "failed",
+    "cancelled",
+    "interrupted",
+  ]),
+  waiting_approval: new Set(["running", "cancelling", "failed", "cancelled", "interrupted"]),
+  cancelling: new Set(["cancelled", "completed", "failed", "interrupted"]),
+  // Terminal run statuses are strictly immutable.
+  completed: new Set(),
+  failed: new Set(),
+  cancelled: new Set(),
+  interrupted: new Set(),
+};
+
+export const isTerminalRunStatus = (status: StudioRunStatus): status is StudioTerminalRunStatus =>
+  terminalRunStatusSet.has(status);
+
+export const canTransitionRunStatus = (from: StudioRunStatus, to: StudioRunStatus): boolean =>
+  allowedRunTransitions[from].has(to);
+
+export type RunTransitionResult =
+  | { readonly ok: true; readonly status: StudioRunStatus }
+  | {
+      readonly ok: false;
+      readonly reason: "terminal_immutable" | "invalid_transition";
+      readonly from: StudioRunStatus;
+      readonly to: StudioRunStatus;
+    };
+
+export const transitionRunStatus = (
+  from: StudioRunStatus,
+  to: StudioRunStatus,
+): RunTransitionResult => {
+  if (isTerminalRunStatus(from)) {
+    return { ok: false, reason: "terminal_immutable", from, to };
+  }
+  if (!canTransitionRunStatus(from, to)) {
+    return { ok: false, reason: "invalid_transition", from, to };
+  }
+  return { ok: true, status: to };
+};
+
+/**
+ * Dual-lifetime approval state:
+ * 1. Decision lifetime (`decision`, `decidedAt`, `decisionNote`) records the
+ *    user's choice durably in Main SQLite and becomes immutable once written.
+ * 2. Delivery/settlement lifetime (`status`, `settledAt`) tracks runner
+ *    settlement. Orphaning or cancelling an unsettled approval preserves any
+ *    recorded decision so the UI and audit history never lose what the user
+ *    chose before a crash or restart.
+ */
+export interface ApprovalLifecycleState {
+  readonly status: StudioApprovalStatus;
+  readonly decision: StudioApprovalDecision | null;
+  readonly decidedAt: string | null;
+  readonly settledAt: string | null;
+  readonly decisionNote: string | null;
+}
+
+export type ApprovalTransitionFailureReason =
+  "terminal_immutable" | "already_decided" | "not_pending" | "not_decided";
+
+export type ApprovalTransitionResult =
+  | { readonly ok: true; readonly state: ApprovalLifecycleState }
+  | {
+      readonly ok: false;
+      readonly reason: ApprovalTransitionFailureReason;
+      readonly from: StudioApprovalStatus;
+      readonly to: StudioApprovalStatus;
+    };
+
+const terminalApprovalStatusSet: ReadonlySet<StudioApprovalStatus> = new Set(
+  studioTerminalApprovalStatuses,
+);
+
+const allowedApprovalTransitions: Readonly<
+  Record<StudioApprovalStatus, ReadonlySet<StudioApprovalStatus>>
+> = {
+  pending: new Set(["decided", "orphaned", "cancelled", "expired"]),
+  decided: new Set(["settled", "orphaned", "cancelled"]),
+  // Terminal approval statuses are strictly immutable.
+  settled: new Set(),
+  orphaned: new Set(),
+  cancelled: new Set(),
+  expired: new Set(),
+};
+
+export const isTerminalApprovalStatus = (
+  status: StudioApprovalStatus,
+): status is StudioTerminalApprovalStatus => terminalApprovalStatusSet.has(status);
+
+export const canTransitionApprovalStatus = (
+  from: StudioApprovalStatus,
+  to: StudioApprovalStatus,
+): boolean => allowedApprovalTransitions[from].has(to);
+
+export const decideApprovalState = (
+  current: ApprovalLifecycleState,
+  decision: StudioApprovalDecision,
+  decidedAt: string,
+  decisionNote?: string | null,
+): ApprovalTransitionResult => {
+  if (isTerminalApprovalStatus(current.status)) {
+    return { ok: false, reason: "terminal_immutable", from: current.status, to: "decided" };
+  }
+  if (current.decision !== null || current.status === "decided") {
+    return { ok: false, reason: "already_decided", from: current.status, to: "decided" };
+  }
+  return {
+    ok: true,
+    state: {
+      status: "decided",
+      decision,
+      decidedAt,
+      settledAt: current.settledAt,
+      decisionNote: decisionNote ?? null,
+    },
+  };
+};
+
+export const settleApprovalState = (
+  current: ApprovalLifecycleState,
+  settledAt: string,
+): ApprovalTransitionResult => {
+  if (isTerminalApprovalStatus(current.status)) {
+    return { ok: false, reason: "terminal_immutable", from: current.status, to: "settled" };
+  }
+  if (current.status !== "decided" || current.decision === null) {
+    return { ok: false, reason: "not_decided", from: current.status, to: "settled" };
+  }
+  return {
+    ok: true,
+    state: {
+      ...current,
+      status: "settled",
+      settledAt,
+    },
+  };
+};
+
+export const orphanApprovalState = (
+  current: ApprovalLifecycleState,
+  orphanedAt: string,
+): ApprovalTransitionResult => {
+  if (isTerminalApprovalStatus(current.status)) {
+    return { ok: false, reason: "terminal_immutable", from: current.status, to: "orphaned" };
+  }
+  return {
+    ok: true,
+    state: {
+      // Preserves `decision`, `decidedAt`, and `decisionNote`.
+      ...current,
+      status: "orphaned",
+      settledAt: current.settledAt ?? orphanedAt,
+    },
+  };
+};
+
+export const cancelApprovalState = (
+  current: ApprovalLifecycleState,
+  cancelledAt: string,
+): ApprovalTransitionResult => {
+  if (isTerminalApprovalStatus(current.status)) {
+    return { ok: false, reason: "terminal_immutable", from: current.status, to: "cancelled" };
+  }
+  return {
+    ok: true,
+    state: {
+      // Preserves any already-recorded decision before runner settlement.
+      ...current,
+      status: "cancelled",
+      settledAt: current.settledAt ?? cancelledAt,
+    },
+  };
+};
+
+export const expireApprovalState = (
+  current: ApprovalLifecycleState,
+  expiredAt: string,
+): ApprovalTransitionResult => {
+  if (isTerminalApprovalStatus(current.status)) {
+    return { ok: false, reason: "terminal_immutable", from: current.status, to: "expired" };
+  }
+  if (current.status !== "pending" || current.decision !== null) {
+    return { ok: false, reason: "not_pending", from: current.status, to: "expired" };
+  }
+  return {
+    ok: true,
+    state: {
+      ...current,
+      status: "expired",
+      settledAt: expiredAt,
+    },
+  };
+};
+
+/**
+ * Deterministic JSON serialization with lexicographically sorted object keys
+ * for idempotency `request_hash` calculation. Omits `undefined` object values
+ * just like `JSON.stringify` and normalizes `undefined` array entries to `null`.
+ */
+const hasToJson = (value: object): value is { readonly toJSON: () => unknown } =>
+  "toJSON" in value && typeof value.toJSON === "function";
+
+export const canonicalJsonStringify = (value: unknown): string => {
+  if (value !== null && typeof value === "object" && hasToJson(value)) {
+    return canonicalJsonStringify(value.toJSON());
+  }
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value) ?? "null";
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => (entry === undefined ? "null" : canonicalJsonStringify(entry))).join(",")}]`;
+  }
+  const entries = Object.entries(value)
+    .filter(([, entryValue]) => entryValue !== undefined)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return `{${entries.map(([key, entryValue]) => `${JSON.stringify(key)}:${canonicalJsonStringify(entryValue)}`).join(",")}}`;
+};

@@ -1,0 +1,267 @@
+import { Schema } from "effect";
+import {
+  RunTarget,
+  StudioActivityItem,
+  StudioApprovalDecision,
+  StudioApprovalId,
+  StudioApprovalKind,
+  StudioAttachmentRef,
+  StudioChatId,
+  StudioIsoTimestamp,
+  StudioNonEmptyId,
+  StudioNonNegativeInt,
+  StudioPlan,
+  StudioProvider,
+  StudioProviderHealthStatus,
+  StudioProviderSessionId,
+  StudioRunId,
+  StudioTerminalRunStatus,
+  StudioTitle,
+} from "./DesktopStudio.ts";
+
+/**
+ * Bidirectional `UtilityProcess.postMessage` <-> `process.parentPort` wire
+ * protocol between Electron's Main process (`RunnerSupervisor`) and the
+ * supervised `runner.js` utility process.
+ *
+ * Every message carries a `protocolVersion`, a monotonically increasing `epoch`
+ * fenced by Main on each Runner boot, and a `seq` used for cumulative
+ * durability acknowledgements (`Ack`) after SQLite commit.
+ */
+
+export const studioRunnerProtocolVersion = 1 as const;
+
+const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+
+export const RunnerLimits = Schema.Struct({
+  maxInFlightBytesPerRun: PositiveInt,
+  maxInFlightBytesGlobal: PositiveInt,
+  controlReserveBytes: PositiveInt,
+});
+export type RunnerLimits = typeof RunnerLimits.Type;
+
+export const RunnerProviderCapability = Schema.Struct({
+  provider: StudioProvider,
+  status: StudioProviderHealthStatus,
+  binaryPath: Schema.NullOr(Schema.String),
+  version: Schema.NullOr(Schema.String),
+  minimumVersion: Schema.NullOr(Schema.String),
+  configDir: Schema.NullOr(Schema.String),
+  models: Schema.Array(Schema.String),
+  authCommand: Schema.NullOr(Schema.String),
+  installCommand: Schema.NullOr(Schema.String),
+  detail: Schema.NullOr(Schema.String),
+});
+export type RunnerProviderCapability = typeof RunnerProviderCapability.Type;
+
+// --- Main -> Runner payloads ---
+
+export const InitializeCommand = Schema.TaggedStruct("Initialize", {
+  limits: RunnerLimits,
+});
+
+export const AckCommand = Schema.TaggedStruct("Ack", {
+  ackedSeq: StudioNonNegativeInt,
+});
+
+export const ChildRegisteredAckCommand = Schema.TaggedStruct("ChildRegisteredAck", {
+  runId: StudioRunId,
+  pgid: PositiveInt,
+});
+
+export const StartRunCommand = Schema.TaggedStruct("StartRun", {
+  runId: StudioRunId,
+  chatId: StudioChatId,
+  prompt: Schema.String,
+  workDir: Schema.String.check(Schema.isMinLength(1)),
+  inputsDir: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  attachments: Schema.Array(StudioAttachmentRef),
+  target: RunTarget,
+  providerSessionId: Schema.NullOr(StudioProviderSessionId),
+  nativeSessionRef: Schema.NullOr(Schema.String),
+  resumeGeneration: StudioNonNegativeInt,
+});
+
+export const CancelRunCommand = Schema.TaggedStruct("CancelRun", {
+  runId: StudioRunId,
+  reason: Schema.String,
+});
+
+export const DecideApprovalCommand = Schema.TaggedStruct("DecideApproval", {
+  runId: StudioRunId,
+  approvalId: StudioApprovalId,
+  decision: StudioApprovalDecision,
+  decisionNote: Schema.NullOr(Schema.String),
+});
+
+export const ProbeLivenessCommand = Schema.TaggedStruct("ProbeLiveness", {
+  probeId: StudioNonEmptyId,
+  runIds: Schema.Array(StudioRunId),
+});
+
+export const ProbeCapabilitiesCommand = Schema.TaggedStruct("ProbeCapabilities", {
+  probeId: StudioNonEmptyId,
+  providers: Schema.optionalKey(Schema.Array(StudioProvider)),
+});
+
+export const RetireSessionsCommand = Schema.TaggedStruct("RetireSessions", {
+  provider: StudioProvider,
+  configDir: Schema.NullOr(Schema.String),
+  credentialGeneration: StudioNonNegativeInt,
+});
+
+export const ShutdownCommand = Schema.TaggedStruct("Shutdown", {
+  reason: Schema.String,
+  graceMillis: StudioNonNegativeInt,
+});
+
+export const MainToRunnerMessage = Schema.Union([
+  InitializeCommand,
+  AckCommand,
+  ChildRegisteredAckCommand,
+  StartRunCommand,
+  CancelRunCommand,
+  DecideApprovalCommand,
+  ProbeLivenessCommand,
+  ProbeCapabilitiesCommand,
+  RetireSessionsCommand,
+  ShutdownCommand,
+]);
+export type MainToRunnerMessage = typeof MainToRunnerMessage.Type;
+
+export const MainToRunnerEnvelope = Schema.Struct({
+  protocolVersion: Schema.Literal(studioRunnerProtocolVersion),
+  epoch: StudioNonNegativeInt,
+  seq: StudioNonNegativeInt,
+  payload: MainToRunnerMessage,
+});
+export type MainToRunnerEnvelope = typeof MainToRunnerEnvelope.Type;
+
+// --- Runner -> Main payloads ---
+
+export const HelloEvent = Schema.TaggedStruct("Hello", {
+  runnerPid: PositiveInt,
+});
+
+export const ReadyEvent = Schema.TaggedStruct("Ready", {});
+
+export const ChildRegisteredEvent = Schema.TaggedStruct("ChildRegistered", {
+  runId: StudioRunId,
+  pid: PositiveInt,
+  pgid: PositiveInt,
+  binary: Schema.String.check(Schema.isMinLength(1)),
+});
+
+export const ChildExitedEvent = Schema.TaggedStruct("ChildExited", {
+  runId: StudioRunId,
+  pid: PositiveInt,
+  pgid: PositiveInt,
+  exitCode: Schema.NullOr(Schema.Int),
+  signal: Schema.NullOr(Schema.String),
+});
+
+export const RunStartedEvent = Schema.TaggedStruct("RunStarted", {
+  runId: StudioRunId,
+  startedAt: StudioIsoTimestamp,
+});
+
+export const TextDeltaEvent = Schema.TaggedStruct("TextDelta", {
+  runId: StudioRunId,
+  delta: Schema.String,
+  createdAt: StudioIsoTimestamp,
+});
+
+export const ActivityEvent = Schema.TaggedStruct("ActivityEvent", {
+  runId: StudioRunId,
+  item: StudioActivityItem,
+});
+
+export const PlanUpdatedEvent = Schema.TaggedStruct("PlanUpdated", {
+  runId: StudioRunId,
+  plan: StudioPlan,
+});
+
+export const ApprovalRequestedEvent = Schema.TaggedStruct("ApprovalRequested", {
+  runId: StudioRunId,
+  approvalId: StudioApprovalId,
+  kind: StudioApprovalKind,
+  title: StudioTitle,
+  plainSummary: Schema.String,
+  technicalDetails: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
+  targetPath: Schema.NullOr(Schema.String),
+  requestedAt: StudioIsoTimestamp,
+});
+
+export const ApprovalSettledEvent = Schema.TaggedStruct("ApprovalSettled", {
+  runId: StudioRunId,
+  approvalId: StudioApprovalId,
+  settledAt: StudioIsoTimestamp,
+});
+
+export const ProviderSessionBoundEvent = Schema.TaggedStruct("ProviderSessionBound", {
+  runId: StudioRunId,
+  providerSessionId: StudioProviderSessionId,
+  provider: StudioProvider,
+  providerInstanceId: StudioNonEmptyId,
+  nativeSessionRef: Schema.String.check(Schema.isMinLength(1)),
+  configDir: Schema.NullOr(Schema.String),
+  credentialGeneration: StudioNonNegativeInt,
+});
+
+export const RunTerminalEvent = Schema.TaggedStruct("RunTerminal", {
+  runId: StudioRunId,
+  status: StudioTerminalRunStatus,
+  errorCode: Schema.NullOr(Schema.String),
+  errorMessage: Schema.NullOr(Schema.String),
+  finishedAt: StudioIsoTimestamp,
+});
+
+export const LivenessReportEvent = Schema.TaggedStruct("LivenessReport", {
+  probeId: StudioNonEmptyId,
+  aliveRunIds: Schema.Array(StudioRunId),
+  deadRunIds: Schema.Array(StudioRunId),
+});
+
+export const CapabilitiesReportEvent = Schema.TaggedStruct("CapabilitiesReport", {
+  probeId: StudioNonEmptyId,
+  capabilities: Schema.Array(RunnerProviderCapability),
+});
+
+export const ShutdownCompleteEvent = Schema.TaggedStruct("ShutdownComplete", {});
+
+export const RunnerErrorEvent = Schema.TaggedStruct("RunnerError", {
+  runId: Schema.NullOr(StudioRunId),
+  code: StudioNonEmptyId,
+  message: Schema.String,
+});
+
+export const RunnerToMainMessage = Schema.Union([
+  HelloEvent,
+  ReadyEvent,
+  ChildRegisteredEvent,
+  ChildExitedEvent,
+  RunStartedEvent,
+  TextDeltaEvent,
+  ActivityEvent,
+  PlanUpdatedEvent,
+  ApprovalRequestedEvent,
+  ApprovalSettledEvent,
+  ProviderSessionBoundEvent,
+  RunTerminalEvent,
+  LivenessReportEvent,
+  CapabilitiesReportEvent,
+  ShutdownCompleteEvent,
+  RunnerErrorEvent,
+]);
+export type RunnerToMainMessage = typeof RunnerToMainMessage.Type;
+
+export const RunnerToMainEnvelope = Schema.Struct({
+  protocolVersion: Schema.Literal(studioRunnerProtocolVersion),
+  epoch: StudioNonNegativeInt,
+  seq: StudioNonNegativeInt,
+  payload: RunnerToMainMessage,
+});
+export type RunnerToMainEnvelope = typeof RunnerToMainEnvelope.Type;
+
+export const RunnerEnvelope = Schema.Union([MainToRunnerEnvelope, RunnerToMainEnvelope]);
+export type RunnerEnvelope = typeof RunnerEnvelope.Type;

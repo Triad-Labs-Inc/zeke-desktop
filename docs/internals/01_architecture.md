@@ -27,7 +27,7 @@ Postgres is the single source of truth for all durable state. A workspace's Dura
 holds only ephemeral WebSocket connections, presence/typing state, and cached routing notes, and can
 be evicted at any time while hibernating sockets remain open.
 
-The one owner-approved exception is a doc's text. A doc room (`DocRoom`, one Durable Object per doc)
+The one owner-approved server-side exception is a doc's text. A doc room (`DocRoom`, one Durable Object per doc)
 holds the authoritative editing copy (Yjs updates) in its Durable Object SQLite storage, because
 merging concurrent edits needs one place that applies every update in order. It projects a readable
 copy to Postgres for search and listings. Who may open a doc (owner, `doc_access`, folders) and its
@@ -36,6 +36,15 @@ A comment's text stays in Postgres; on behalf of a commenter the Worker checked,
 only the comment's id as a Yjs mark over the commented text (never over code, which refuses marks).
 That gives the commenter no edit rights over the WebSocket and never rewrites the doc: the room only
 formats existing text runs.
+
+The one owner-approved local-only exception is **Agentic Studio** state in the desktop app.
+Private Studio conversations, runs, approvals, provider session references, and local artifact
+metadata live in an authoritative per-`(accountId, workspaceId)` SQLite database under
+`<userData>/<serverFolder>/studio/<scopeHash>.sqlite` (`apps/desktop/src/main/studio/store/`),
+separate from the disposable server `Cache` (`apps/desktop/src/main/cache/`), with per-chat files
+under `~/.zeke/studio/`. Because Studio drives local user-installed agent CLIs and private working
+files, its state never replicates to Postgres and is never silently wiped by cache sweeps or
+sign-out.
 
 The readable copy (`doc_blocks`, with its change feed `doc_changes`) lags the room by seconds: a
 room sends an ids-only job to the doc projection queue a few seconds after the last edit (at most
