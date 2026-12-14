@@ -3,6 +3,7 @@ import type { StudioTerminalRunStatus } from "@zeke/shared/studioState";
 import { Effect } from "effect";
 import {
   StudioInvalidTransitionError,
+  StudioStoreIOError,
   type StudioStoreError,
   type StudioStoreService,
 } from "./store/StudioStore.ts";
@@ -11,13 +12,17 @@ import {
  * Durable SQLite projection of runner events and run finalization.
  *
  * Durability contract:
- * - Benign state races (e.g., `StudioInvalidTransitionError` on duplicate or
- *   already-terminal runs) are treated as idempotently handled.
- * - Real storage failures (`StudioStoreIOError`, `StudioStoreCorruptError`,
- *   `StudioStoreVersionError`) are logged and return `false` so
- *   `RunnerSupervisor` NEVER emits `Ack(seq)` or `committed` for an uncommitted
- *   event.
+ * - Benign state races (`StudioInvalidTransitionError`) return `"committed"`.
+ * - Transient I/O failures (`StudioStoreIOError`) return `"retryable_error"` so
+ *   `makeDurableAckTracker` retains them for bounded exponential-backoff retry
+ *   without advancing cumulative `Ack(seq)` past them.
+ * - Permanent failures (`StudioNotFoundError`, `StudioStoreCorruptError`,
+ *   `StudioStoreVersionError`, `StudioIdempotencyConflictError`) are logged
+ *   once and return `"permanent_error"` so they never spin-retry or wedge
+ *   global Ack across unrelated workspaces.
  */
+
+export type CommitOutcome = "committed" | "retryable_error" | "permanent_error";
 
 export type RunScopedRunnerPayload = Extract<
   RunnerToMainMessage,
@@ -37,22 +42,51 @@ export interface CommitTarget {
   readonly chatId: string;
 }
 
-const handleStoreError = (operation: string, error: StudioStoreError): Effect.Effect<boolean> => {
-  if (error instanceof StudioInvalidTransitionError) {
-    return Effect.succeed(true);
+const combineOutcomes = (a: CommitOutcome, b: CommitOutcome): CommitOutcome => {
+  if (a === "retryable_error" || b === "retryable_error") {
+    return "retryable_error";
   }
+  if (a === "permanent_error" || b === "permanent_error") {
+    return "permanent_error";
+  }
+  return "committed";
+};
+
+const handleStoreError = (
+  operation: string,
+  error: StudioStoreError,
+): Effect.Effect<CommitOutcome> => {
+  if (error instanceof StudioInvalidTransitionError) {
+    return Effect.succeed("committed");
+  }
+  const outcome: CommitOutcome =
+    error instanceof StudioStoreIOError ? "retryable_error" : "permanent_error";
   return Effect.logError(`Studio store failure during ${operation}: ${error["_tag"]}`).pipe(
-    Effect.as(false),
+    Effect.as(outcome),
   );
 };
 
 const runChecked = <A>(
   operation: string,
   effect: Effect.Effect<A, StudioStoreError>,
-): Effect.Effect<boolean> =>
+): Effect.Effect<CommitOutcome> =>
   effect.pipe(
-    Effect.as(true),
+    Effect.as<CommitOutcome>("committed"),
     Effect.catch((error) => handleStoreError(operation, error)),
+  );
+
+const readChecked = <A>(
+  operation: string,
+  effect: Effect.Effect<A, StudioStoreError>,
+  fallback: A,
+): Effect.Effect<{ readonly value: A; readonly outcome: CommitOutcome }> =>
+  effect.pipe(
+    Effect.map((value) => ({ value, outcome: "committed" as const })),
+    Effect.catch((error) =>
+      handleStoreError(operation, error).pipe(
+        Effect.map((outcome) => ({ value: fallback, outcome })),
+      ),
+    ),
   );
 
 /**
@@ -74,96 +108,84 @@ export const finalizeRunInStore = (
     readonly errorMessage: string | null;
     readonly finishedAt: string;
   },
-): Effect.Effect<boolean> =>
+): Effect.Effect<CommitOutcome> =>
   Effect.gen(function* () {
-    let ok = true;
-    const run = yield* store.getRun(scope, input.runId).pipe(
-      Effect.catch((error) =>
-        handleStoreError("finalize_get_run", error).pipe(
-          Effect.tap(() => {
-            ok = false;
-            return Effect.void;
-          }),
-          Effect.as(undefined),
+    let outcome: CommitOutcome = "committed";
+    const runResult = yield* readChecked(
+      "finalize_get_run",
+      store.getRun(scope, input.runId),
+      undefined,
+    );
+    outcome = combineOutcomes(outcome, runResult.outcome);
+    const run = runResult.value;
+
+    if (run !== undefined && run.assistantMessageId !== null) {
+      outcome = combineOutcomes(
+        outcome,
+        yield* runChecked(
+          "finalize_assistant_message",
+          store.finalizeAssistantMessage(scope, run.assistantMessageId, input.finishedAt),
         ),
+      );
+    }
+
+    outcome = combineOutcomes(
+      outcome,
+      yield* runChecked(
+        "finalize_transition_run",
+        store.transitionRun(scope, {
+          runId: input.runId,
+          to: input.status,
+          errorCode: input.errorCode,
+          errorMessage: input.errorMessage,
+          at: input.finishedAt,
+        }),
       ),
     );
 
-    if (run !== undefined && run.assistantMessageId !== null) {
-      const finalizedOk = yield* runChecked(
-        "finalize_assistant_message",
-        store.finalizeAssistantMessage(scope, run.assistantMessageId, input.finishedAt),
-      );
-      ok = ok && finalizedOk;
-    }
-
-    const transitionedOk = yield* runChecked(
-      "finalize_transition_run",
-      store.transitionRun(scope, {
-        runId: input.runId,
-        to: input.status,
-        errorCode: input.errorCode,
-        errorMessage: input.errorMessage,
-        at: input.finishedAt,
-      }),
-    );
-    ok = ok && transitionedOk;
-
     if (run !== undefined && run.providerSessionId !== null) {
-      const session = yield* store.getProviderSession(scope, run.providerSessionId).pipe(
-        Effect.catch((error) =>
-          handleStoreError("finalize_get_provider_session", error).pipe(
-            Effect.tap((handled) => {
-              if (!handled) {
-                ok = false;
-              }
-              return Effect.void;
-            }),
-            Effect.as(undefined),
-          ),
-        ),
+      const sessionResult = yield* readChecked(
+        "finalize_get_provider_session",
+        store.getProviderSession(scope, run.providerSessionId),
+        undefined,
       );
+      outcome = combineOutcomes(outcome, sessionResult.outcome);
+      const session = sessionResult.value;
       if (session !== undefined && (session.status === "busy" || session.status === "warm")) {
-        const idledOk = yield* runChecked(
-          "finalize_idle_session",
-          store.upsertProviderSession(scope, {
-            providerSessionId: session.providerSessionId,
-            chatId: session.chatId,
-            provider: session.provider,
-            providerInstanceId: session.providerInstanceId,
-            status: "idle",
-            at: input.finishedAt,
-          }),
+        outcome = combineOutcomes(
+          outcome,
+          yield* runChecked(
+            "finalize_idle_session",
+            store.upsertProviderSession(scope, {
+              providerSessionId: session.providerSessionId,
+              chatId: session.chatId,
+              provider: session.provider,
+              providerInstanceId: session.providerInstanceId,
+              status: "idle",
+              at: input.finishedAt,
+            }),
+          ),
         );
-        ok = ok && idledOk;
       }
     }
 
-    const approvals = yield* store.listApprovalsForRun(scope, input.runId).pipe(
-      Effect.catch((error) =>
-        handleStoreError("finalize_list_approvals", error).pipe(
-          Effect.tap((handled) => {
-            if (!handled) {
-              ok = false;
-            }
-            return Effect.void;
-          }),
-          Effect.as([] as const),
-        ),
-      ),
+    const approvalsResult = yield* readChecked(
+      "finalize_list_approvals",
+      store.listApprovalsForRun(scope, input.runId),
+      [] as const,
     );
-    for (const approval of approvals) {
+    outcome = combineOutcomes(outcome, approvalsResult.outcome);
+    for (const approval of approvalsResult.value) {
       if (approval.status === "pending" || approval.status === "decided") {
         const settleOp =
           input.status === "cancelled"
             ? store.cancelApproval(scope, approval.approvalId, input.finishedAt)
             : store.orphanApproval(scope, approval.approvalId, input.finishedAt);
-        const settledOk = yield* runChecked("finalize_settle_approval", settleOp);
-        ok = ok && settledOk;
+        outcome = combineOutcomes(outcome, yield* runChecked("finalize_settle_approval", settleOp));
       }
     }
 
-    return ok;
+    return outcome;
   });
 
 /** Commits a single run-scoped runner event durably to `StudioStore`. */
@@ -171,7 +193,7 @@ export const commitRunPayload = (
   store: StudioStoreService,
   target: CommitTarget,
   payload: RunScopedRunnerPayload,
-): Effect.Effect<boolean> => {
+): Effect.Effect<CommitOutcome> => {
   switch (payload["_tag"]) {
     case "RunStarted":
       return runChecked(
@@ -215,21 +237,32 @@ export const commitRunPayload = (
       );
     case "ApprovalRequested":
       return Effect.gen(function* () {
-        const created = yield* runChecked(
-          "approval_requested_create",
-          store.createApproval(target.scope, {
-            approvalId: payload.approvalId,
-            runId: target.runId,
-            kind: payload.kind,
-            title: payload.title,
-            plainSummary: payload.plainSummary,
-            technicalDetails: payload.technicalDetails,
-            targetPath: payload.targetPath,
-            requestedAt: payload.requestedAt,
-          }),
+        // Check first so retries after a partial failure never hit SQLITE_CONSTRAINT_PRIMARYKEY.
+        const existingResult = yield* readChecked(
+          "approval_requested_check",
+          store.getApproval(target.scope, payload.approvalId),
+          undefined,
         );
-        if (!created) {
-          return false;
+        if (existingResult.outcome !== "committed") {
+          return existingResult.outcome;
+        }
+        if (existingResult.value === undefined) {
+          const created = yield* runChecked(
+            "approval_requested_create",
+            store.createApproval(target.scope, {
+              approvalId: payload.approvalId,
+              runId: target.runId,
+              kind: payload.kind,
+              title: payload.title,
+              plainSummary: payload.plainSummary,
+              technicalDetails: payload.technicalDetails,
+              targetPath: payload.targetPath,
+              requestedAt: payload.requestedAt,
+            }),
+          );
+          if (created !== "committed") {
+            return created;
+          }
         }
         return yield* runChecked(
           "approval_requested_transition",
@@ -246,8 +279,8 @@ export const commitRunPayload = (
           "approval_settled_store",
           store.settleApproval(target.scope, payload.approvalId, payload.settledAt),
         );
-        if (!settled) {
-          return false;
+        if (settled !== "committed") {
+          return settled;
         }
         return yield* runChecked(
           "approval_settled_transition",
@@ -289,4 +322,237 @@ export const commitRunPayload = (
     default:
       return payload satisfies never;
   }
+};
+
+export interface PendingRetryCommit<TTrack extends CommitTarget> {
+  readonly epoch: number;
+  readonly seq: number;
+  readonly track: TTrack;
+  readonly payload: RunScopedRunnerPayload;
+  attempts: number;
+}
+
+const defaultBaseRetryMillis = 50;
+const defaultMaxRetryMillis = 2_000;
+const defaultMaxRetryAttempts = 12;
+
+/**
+ * Tracks contiguous durable Ack progress per epoch and owns serialized
+ * exponential-backoff retries for transient SQLite I/O failures.
+ *
+ * Guarantees:
+ * - `highestProcessedSeq` advances ONLY AFTER a frame is committed or retained
+ *   in `failed`, making premature `Ack(seq)` for an uncommitted frame impossible.
+ * - All `flush()` calls serialize onto `flushChain` so crash/shutdown drains
+ *   can never overlap a timer-driven retry and double-commit text chunks.
+ */
+export const makeDurableAckTracker = <TTrack extends CommitTarget>(options: {
+  readonly getCurrentEpoch: () => number;
+  readonly isStopped: () => boolean;
+  readonly commit: (track: TTrack, payload: RunScopedRunnerPayload) => Promise<CommitOutcome>;
+  readonly onCommitted: (track: TTrack, payload: RunScopedRunnerPayload) => void;
+  readonly sendAck: (epoch: number, ackedSeq: number) => void;
+  readonly enqueueFlush: (flush: () => Promise<void>) => void;
+  readonly baseRetryDelayMillis?: number;
+  readonly maxRetryDelayMillis?: number;
+  readonly maxRetryAttempts?: number;
+}) => {
+  const baseRetryDelayMillis = options.baseRetryDelayMillis ?? defaultBaseRetryMillis;
+  const maxRetryDelayMillis = options.maxRetryDelayMillis ?? defaultMaxRetryMillis;
+  const maxRetryAttempts = options.maxRetryAttempts ?? defaultMaxRetryAttempts;
+
+  let failed: Array<PendingRetryCommit<TTrack>> = [];
+  let highestProcessedSeq = 0;
+  let lastAckedSeq = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let flushChain: Promise<void> = Promise.resolve();
+
+  const clearTimer = () => {
+    if (retryTimer !== undefined) {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+  };
+
+  const recordSeq = (messageEpoch: number, seq: number) => {
+    if (messageEpoch === options.getCurrentEpoch() && seq > highestProcessedSeq) {
+      highestProcessedSeq = seq;
+    }
+  };
+
+  const emitContiguousAck = (messageEpoch: number) => {
+    if (messageEpoch !== options.getCurrentEpoch()) {
+      return;
+    }
+    let earliestBlockedSeq: number | undefined;
+    for (const item of failed) {
+      if (
+        item.epoch === messageEpoch &&
+        (earliestBlockedSeq === undefined || item.seq < earliestBlockedSeq)
+      ) {
+        earliestBlockedSeq = item.seq;
+      }
+    }
+    const maxAckable =
+      earliestBlockedSeq === undefined
+        ? highestProcessedSeq
+        : Math.min(highestProcessedSeq, earliestBlockedSeq - 1);
+    if (maxAckable > lastAckedSeq) {
+      lastAckedSeq = maxAckable;
+      options.sendAck(messageEpoch, maxAckable);
+    }
+  };
+
+  const scheduleRetry = () => {
+    if (retryTimer !== undefined || options.isStopped()) {
+      return;
+    }
+    const currentEpoch = options.getCurrentEpoch();
+    let maxAttempts = 0;
+    let hasCurrentEpochFailure = false;
+    for (const item of failed) {
+      if (item.epoch === currentEpoch) {
+        hasCurrentEpochFailure = true;
+        if (item.attempts > maxAttempts) {
+          maxAttempts = item.attempts;
+        }
+      }
+    }
+    if (!hasCurrentEpochFailure) {
+      return;
+    }
+    const delay = Math.min(
+      maxRetryDelayMillis,
+      baseRetryDelayMillis * 2 ** Math.max(0, maxAttempts - 1),
+    );
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      options.enqueueFlush(() => flush());
+    }, delay);
+  };
+
+  const runFlushBody = async (
+    targetEpoch?: number,
+    flushOptions?: { readonly scheduleNext?: boolean },
+  ): Promise<void> => {
+    clearTimer();
+    if (failed.length === 0) {
+      return;
+    }
+    const blockedRuns = new Set<string>();
+    const remaining: Array<PendingRetryCommit<TTrack>> = [];
+
+    for (const item of failed) {
+      if (targetEpoch !== undefined && item.epoch !== targetEpoch) {
+        remaining.push(item);
+        continue;
+      }
+      const runId = item.payload.runId;
+      if (blockedRuns.has(runId)) {
+        remaining.push(item);
+        continue;
+      }
+      const outcome = await options.commit(item.track, item.payload);
+      if (outcome === "committed") {
+        options.onCommitted(item.track, item.payload);
+      } else if (outcome === "retryable_error") {
+        item.attempts += 1;
+        if (item.attempts < maxRetryAttempts) {
+          blockedRuns.add(runId);
+          remaining.push(item);
+        }
+        // Exhausted retries drop from the retry buffer so one broken scope cannot
+        // permanently deadlock cumulative Ack for unrelated workspaces.
+      }
+      // `permanent_error` is logged inside commitRunPayload and not re-queued.
+    }
+
+    failed = remaining;
+    emitContiguousAck(options.getCurrentEpoch());
+    if (failed.length > 0 && flushOptions?.scheduleNext !== false) {
+      scheduleRetry();
+    } else if (failed.length === 0) {
+      clearTimer();
+    }
+  };
+
+  const flush = (
+    targetEpoch?: number,
+    flushOptions?: { readonly scheduleNext?: boolean },
+  ): Promise<void> => {
+    const next = flushChain
+      .then(() => runFlushBody(targetEpoch, flushOptions))
+      .catch(() => undefined);
+    flushChain = next;
+    return next;
+  };
+
+  return {
+    resetEpoch: () => {
+      highestProcessedSeq = 0;
+      lastAckedSeq = 0;
+      clearTimer();
+    },
+    markControlProcessed: (messageEpoch: number, seq: number, shouldAck = true) => {
+      recordSeq(messageEpoch, seq);
+      if (shouldAck) {
+        emitContiguousAck(messageEpoch);
+      }
+    },
+    commitRunEvent: async (
+      messageEpoch: number,
+      seq: number,
+      track: TTrack | undefined,
+      payload: RunScopedRunnerPayload,
+    ): Promise<void> => {
+      // Flush earlier retained failures BEFORE recording `seq` so `flush()` can
+      // never emit `Ack(seq)` before `seq` itself has been attempted in SQLite.
+      if (failed.length > 0) {
+        await flush(messageEpoch);
+      }
+      if (track === undefined) {
+        recordSeq(messageEpoch, seq);
+        emitContiguousAck(messageEpoch);
+        return;
+      }
+      // Preserve strict per-run FIFO if an earlier event for this run is still awaiting retry.
+      if (
+        failed.some((item) => item.epoch === messageEpoch && item.payload.runId === payload.runId)
+      ) {
+        recordSeq(messageEpoch, seq);
+        failed.push({ epoch: messageEpoch, seq, track, payload, attempts: 0 });
+        scheduleRetry();
+        return;
+      }
+      const outcome = await options.commit(track, payload);
+      recordSeq(messageEpoch, seq);
+      if (outcome === "committed") {
+        options.onCommitted(track, payload);
+        emitContiguousAck(messageEpoch);
+      } else if (outcome === "retryable_error") {
+        // Keep the run in `activeRuns` (even for RunTerminal) and retain for retry
+        // so failed writes are never acknowledged past or silently abandoned.
+        failed.push({ epoch: messageEpoch, seq, track, payload, attempts: 1 });
+        scheduleRetry();
+      } else {
+        // Permanent error: logged once, do not spin-retry or wedge unrelated runs.
+        emitContiguousAck(messageEpoch);
+      }
+    },
+    hasPendingForRun: (messageEpoch: number, runId: string) =>
+      failed.some((item) => item.epoch === messageEpoch && item.payload.runId === runId),
+    flush,
+    dropEpoch: (deadEpoch: number) => {
+      failed = failed.filter((item) => item.epoch !== deadEpoch);
+      if (failed.length === 0) {
+        clearTimer();
+      }
+    },
+    clearAll: () => {
+      clearTimer();
+      failed = [];
+      highestProcessedSeq = 0;
+      lastAckedSeq = 0;
+    },
+  };
 };

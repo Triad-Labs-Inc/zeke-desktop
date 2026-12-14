@@ -14,7 +14,11 @@ import {
 import { Context, Effect, Layer, Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { escalateKillProcessGroup, isSafeTargetPgid } from "../../runner/ProcessHost.ts";
-import { commitRunPayload, finalizeRunInStore } from "./runnerEventCommitter.ts";
+import {
+  commitRunPayload,
+  finalizeRunInStore,
+  makeDurableAckTracker,
+} from "./runnerEventCommitter.ts";
 import { StudioNotFoundError, StudioStore, type StudioStoreError } from "./store/StudioStore.ts";
 
 /**
@@ -175,6 +179,25 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     let shutdownInFlight: Promise<void> | undefined;
     let recoveryInFlight: Promise<void> = Promise.resolve();
     let commitChain: Promise<void> = Promise.resolve();
+
+    const ackTracker = makeDurableAckTracker<ActiveRunTrack>({
+      getCurrentEpoch: () => epoch,
+      isStopped: () => shutDown || phase === "stopped",
+      commit: (track, payload) => runPromise(commitRunPayload(store, track, payload)),
+      onCommitted: (track, payload) => {
+        if (payload["_tag"] === "RunTerminal") {
+          activeRuns.delete(payload.runId);
+          emitStateChanged();
+        }
+        notify({ kind: "committed", scope: track.scope, runId: payload.runId });
+      },
+      sendAck: (targetEpoch, ackedSeq) => {
+        postToRunner({ _tag: "Ack", ackedSeq }, targetEpoch);
+      },
+      enqueueFlush: (flush) => {
+        commitChain = commitChain.then(flush).catch(() => undefined);
+      },
+    });
 
     const currentState = (): RunnerSupervisorState => {
       let pgidCount = 0;
@@ -345,15 +368,29 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       await Promise.all(pgids.map((pgid) => escalateKillProcessGroup(pgid, pgidKillGraceMillis)));
     };
 
+    const drainCommitChainAndFlush = async (
+      targetEpoch?: number,
+      scheduleNext = false,
+    ): Promise<void> => {
+      let prev: Promise<void> | undefined;
+      while (prev !== commitChain) {
+        prev = commitChain;
+        await prev;
+      }
+      const flushTask = commitChain
+        .then(() => ackTracker.flush(targetEpoch, { scheduleNext }))
+        .catch(() => undefined);
+      commitChain = flushTask;
+      await flushTask;
+    };
+
     const commitRunnerPayload = async (
       messageEpoch: number,
       seq: number,
       payload: RunnerToMainMessage,
     ) => {
-      const ackIfCurrent = () => {
-        if (messageEpoch === epoch) {
-          postToRunner({ _tag: "Ack", ackedSeq: seq }, messageEpoch);
-        }
+      const ackControl = () => {
+        ackTracker.markControlProcessed(messageEpoch, seq, true);
       };
 
       switch (payload["_tag"]) {
@@ -368,7 +405,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           ) {
             consecutiveCrashes = 0;
             setPhase("ready");
-            ackIfCurrent();
+            ackControl();
           }
           return;
         case "ChildRegistered":
@@ -377,12 +414,12 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
               { _tag: "ChildRegisteredAck", runId: payload.runId, pgid: payload.pgid },
               messageEpoch,
             );
-            ackIfCurrent();
+            ackControl();
           }
           return;
         case "ChildExited":
           removePgid(messageEpoch, payload.runId, payload.pgid);
-          ackIfCurrent();
+          ackControl();
           return;
         case "LivenessReport": {
           const waiter = livenessWaiters.get(payload.probeId);
@@ -390,7 +427,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
             livenessWaiters.delete(payload.probeId);
             waiter({ aliveRunIds: payload.aliveRunIds, deadRunIds: payload.deadRunIds });
           }
-          ackIfCurrent();
+          ackControl();
           return;
         }
         case "CapabilitiesReport": {
@@ -399,7 +436,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
             capabilityWaiters.delete(payload.probeId);
             waiter(payload.capabilities);
           }
-          ackIfCurrent();
+          ackControl();
           return;
         }
         case "ShutdownComplete":
@@ -407,7 +444,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           shutdownResolver = undefined;
           return;
         case "RunnerError":
-          ackIfCurrent();
+          ackControl();
           return;
         case "RunStarted":
         case "TextDelta":
@@ -417,20 +454,10 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         case "ApprovalSettled":
         case "ProviderSessionBound":
         case "RunTerminal": {
-          const track = activeRuns.get(payload.runId);
-          if (track === undefined || track.epoch !== messageEpoch) {
-            ackIfCurrent();
-            return;
-          }
-          const committed = await runPromise(commitRunPayload(store, track, payload));
-          if (payload["_tag"] === "RunTerminal") {
-            activeRuns.delete(payload.runId);
-            emitStateChanged();
-          }
-          if (committed) {
-            notify({ kind: "committed", scope: track.scope, runId: payload.runId });
-            ackIfCurrent();
-          }
+          const candidate = activeRuns.get(payload.runId);
+          const track =
+            candidate !== undefined && candidate.epoch === messageEpoch ? candidate : undefined;
+          await ackTracker.commitRunEvent(messageEpoch, seq, track, payload);
           return;
         }
         default: {
@@ -460,6 +487,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       detachCurrentProcess();
 
       epoch += 1;
+      ackTracker.resetEpoch();
       const myEpoch = epoch;
       setPhase("starting");
 
@@ -502,6 +530,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         const deadEpoch = myEpoch;
         // Advance epoch synchronously so NO new incoming messages from `deadEpoch` are accepted.
         epoch += 1;
+        ackTracker.resetEpoch();
 
         // Immediately move out of `"ready"` so callers wait for respawn rather than sending into a dead handle.
         if (!shutDown && phase !== "shutting_down" && phase !== "stopped") {
@@ -523,8 +552,9 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         }
 
         const recoverDeadEpoch = async () => {
-          // 1. Drain already-queued pre-crash commits for `deadEpoch` first.
-          await commitChain;
+          // 1. Drain already-queued pre-crash commits and serialize one final retry pass for `deadEpoch`.
+          await drainCommitChainAndFlush(deadEpoch, false);
+          ackTracker.dropEpoch(deadEpoch);
           // 2. Reap any surviving child process groups from `deadEpoch`.
           await killTrackedPgidsForEpoch(deadEpoch);
           // 3. Interrupt ONLY runs still active for `deadEpoch` (already-completed runs stay completed).
@@ -549,8 +579,8 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
                   finishedAt: at,
                 }),
               )
-                .then((committed) => {
-                  if (committed) {
+                .then((outcome) => {
+                  if (outcome === "committed") {
                     notify({ kind: "committed", scope: track.scope, runId: track.runId });
                   }
                 })
@@ -643,13 +673,21 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         const wasReady = currentProcess !== undefined;
         if (wasReady) {
           const done = new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, graceMillis);
+            const timer = setTimeout(() => {
+              shutdownResolver = undefined;
+              resolve();
+            }, graceMillis);
             shutdownResolver = () => {
               clearTimeout(timer);
+              shutdownResolver = undefined;
               resolve();
             };
           });
-          postToRunner({ _tag: "Shutdown", reason: "app_shutdown", graceMillis }, activeEpoch);
+          if (
+            !postToRunner({ _tag: "Shutdown", reason: "app_shutdown", graceMillis }, activeEpoch)
+          ) {
+            shutdownResolver?.();
+          }
           await done;
         }
 
@@ -660,7 +698,8 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         proc?.kill();
 
         await recoveryInFlight;
-        await commitChain;
+        await drainCommitChainAndFlush(undefined, false);
+        ackTracker.clearAll();
 
         for (const trackedEpoch of Array.from(trackedPgids.keys())) {
           await killTrackedPgidsForEpoch(trackedEpoch);
@@ -854,6 +893,14 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
 
         const aliveSet = new Set(report.aliveRunIds);
         const at = nowIso();
+        // Flush any pending/retried commits before interrupting runs reported dead so
+        // a completed run retained in `ackTracker` is never overwritten as `sleep_stalled`.
+        if (tracks.some((track) => !aliveSet.has(track.runId))) {
+          await drainCommitChainAndFlush(undefined, true);
+          if (myGen !== powerGeneration || suspended || shutDown) {
+            return;
+          }
+        }
         await Promise.all(
           tracks.map(async (track) => {
             if (aliveSet.has(track.runId)) {
@@ -862,11 +909,20 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
                   .updateRunSuspendedAt(track.scope, track.runId, null)
                   .pipe(Effect.catch(() => Effect.void)),
               );
-            } else if (activeRuns.delete(track.runId)) {
+            } else {
+              const currentTrack = activeRuns.get(track.runId);
+              if (
+                currentTrack === undefined ||
+                currentTrack.epoch !== track.epoch ||
+                ackTracker.hasPendingForRun(track.epoch, track.runId)
+              ) {
+                return;
+              }
+              activeRuns.delete(track.runId);
               emitStateChanged();
               postToRunner({ _tag: "CancelRun", runId: track.runId, reason: "sleep_stalled" });
               await killTrackedPgidsForRun(track.epoch, track.runId);
-              const committed = await runPromise(
+              const outcome = await runPromise(
                 finalizeRunInStore(store, track.scope, {
                   runId: track.runId,
                   status: "interrupted",
@@ -875,7 +931,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
                   finishedAt: at,
                 }),
               );
-              if (committed) {
+              if (outcome === "committed") {
                 notify({ kind: "committed", scope: track.scope, runId: track.runId });
               }
             }

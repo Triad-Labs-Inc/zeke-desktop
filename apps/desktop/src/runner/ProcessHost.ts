@@ -93,6 +93,28 @@ interface TrackedEntry {
 }
 
 export const defaultKillGraceMillis = 1_500;
+const defaultNativeInterruptTimeoutMillis = 1_000;
+const survivorCleanupGraceMillis = 250;
+
+const awaitWithDeadline = async (
+  result: Promise<void> | void,
+  timeoutMillis: number,
+): Promise<void> => {
+  if (result === undefined) {
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve(result).catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.max(0, timeoutMillis));
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 /**
  * Validates that `pgid` is a safe target (`>= 2` and not our own PID).
@@ -146,6 +168,14 @@ export const escalateKillProcessGroup = async (
   }
   if (isProcessGroupAlive(pgid)) {
     killProcessGroup(pgid, "SIGKILL");
+    // Brief bounded settle poll so kernel teardown finishes before callers emit ChildExited.
+    const killSettleDeadline = Date.now() + 200;
+    while (Date.now() < killSettleDeadline) {
+      if (!isProcessGroupAlive(pgid)) {
+        return;
+      }
+      await sleepMs(10);
+    }
   }
 };
 
@@ -195,20 +225,27 @@ export const makeProcessHost = (callbacks: ProcessHostCallbacks): ProcessHostSer
     graceMillis = defaultKillGraceMillis,
     reason = "interrupted",
   ) => {
+    const safeGrace = Math.max(0, graceMillis);
+    const deadline = Date.now() + safeGrace;
     const interrupt = nativeInterrupts.get(runId);
     if (interrupt !== undefined) {
+      const interruptBudgetMillis = Math.min(
+        defaultNativeInterruptTimeoutMillis,
+        Math.floor(safeGrace / 2),
+      );
       try {
-        await interrupt(reason);
+        await awaitWithDeadline(interrupt(reason), interruptBudgetMillis);
       } catch {
-        // Proceed to OS process-group escalation if native interrupt fails.
+        // Proceed to OS process-group escalation if native interrupt throws or times out.
       }
     }
     const entries = byRun.get(runId);
     if (entries === undefined || entries.size === 0) {
       return;
     }
+    const remainingGrace = Math.max(0, deadline - Date.now());
     const pgids = Array.from(entries, (entry) => entry.pgid);
-    await Promise.all(pgids.map((pgid) => escalateKillProcessGroup(pgid, graceMillis)));
+    await Promise.all(pgids.map((pgid) => escalateKillProcessGroup(pgid, remainingGrace)));
   };
 
   return {
@@ -232,16 +269,18 @@ export const makeProcessHost = (callbacks: ProcessHostCallbacks): ProcessHostSer
           let trackedEntry: TrackedEntry | undefined;
           let registeredWithMain = false;
           let exitNotified = false;
+          let survivorReapInFlight = false;
 
-          const deliverExit = (exitCode: number | null, signal: string | null) => {
-            exitState = { exitCode, signal };
+          const finalizeEntryExit = () => {
             if (trackedEntry === undefined) {
               return;
             }
+            const finalCode = exitState?.exitCode ?? child.exitCode;
+            const finalSignal = exitState?.signal ?? child.signalCode;
             if (!trackedEntry.exited) {
               trackedEntry.exited = true;
               untrackEntry(trackedEntry);
-              if (signal !== null || (exitCode !== null && exitCode !== 0)) {
+              if (finalSignal !== null || (finalCode !== null && finalCode !== 0)) {
                 abnormalExitRuns.add(options.runId);
               }
             }
@@ -251,12 +290,35 @@ export const makeProcessHost = (callbacks: ProcessHostCallbacks): ProcessHostSer
                 runId: options.runId,
                 pid: trackedEntry.pid,
                 pgid: trackedEntry.pgid,
-                exitCode,
-                signal,
+                exitCode: finalCode,
+                signal: finalSignal,
               };
               callbacks.notifyExited(info);
               options.onExit?.(info);
             }
+          };
+
+          const deliverExit = (exitCode: number | null, signal: string | null) => {
+            exitState = { exitCode, signal };
+            if (trackedEntry === undefined) {
+              return;
+            }
+            // If grandchild workers outlive the direct child in the same process group,
+            // keep the PGID tracked and reap survivors before emitting ChildExited.
+            if (!trackedEntry.exited && isProcessGroupAlive(trackedEntry.pgid)) {
+              if (!survivorReapInFlight) {
+                survivorReapInFlight = true;
+                const pgidToReap = trackedEntry.pgid;
+                void escalateKillProcessGroup(pgidToReap, survivorCleanupGraceMillis)
+                  .catch(() => undefined)
+                  .finally(() => {
+                    survivorReapInFlight = false;
+                    finalizeEntryExit();
+                  });
+              }
+              return;
+            }
+            finalizeEntryExit();
           };
 
           // Attach `exit` immediately upon `spawn()` so fast-exiting children cannot leak PGIDs.

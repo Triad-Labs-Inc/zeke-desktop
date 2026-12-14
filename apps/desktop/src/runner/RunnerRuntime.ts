@@ -129,6 +129,7 @@ interface PendingOutbound {
 interface UnackedOutbound {
   readonly bytes: number;
   readonly runId: string | undefined;
+  readonly isTerminal: boolean;
 }
 
 export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntimeHandle => {
@@ -158,6 +159,46 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
   const unackedFrames = new Map<number, UnackedOutbound>();
   let unackedGlobalBytes = 0;
   const unackedRunBytes = new Map<string, number>();
+  const drainWaiters = new Set<() => void>();
+
+  const hasPendingRunTraffic = (): boolean => {
+    if (runQueues.size > 0) {
+      return true;
+    }
+    for (const frame of unackedFrames.values()) {
+      if (frame.runId !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const resolveDrainWaiters = () => {
+    for (const resolve of drainWaiters) {
+      resolve();
+    }
+    drainWaiters.clear();
+  };
+
+  const waitForRunDrain = (deadlineMs: number): Promise<void> => {
+    drainRunQueues();
+    if (closed || !hasPendingRunTraffic()) {
+      return Promise.resolve();
+    }
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      const onDrained = () => {
+        clearTimeout(timer);
+        drainWaiters.delete(onDrained);
+        resolve();
+      };
+      const timer = setTimeout(onDrained, remaining);
+      drainWaiters.add(onDrained);
+    });
+  };
 
   const sendNow = (frame: PendingOutbound) => {
     if (closed) {
@@ -170,7 +211,11 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
       seq: nextSeq,
       payload: frame.payload,
     };
-    unackedFrames.set(nextSeq, { bytes: frame.bytes, runId: frame.runId });
+    unackedFrames.set(nextSeq, {
+      bytes: frame.bytes,
+      runId: frame.runId,
+      isTerminal: frame.payload["_tag"] === "RunTerminal",
+    });
     unackedGlobalBytes += frame.bytes;
     if (frame.runId !== undefined) {
       unackedRunBytes.set(frame.runId, (unackedRunBytes.get(frame.runId) ?? 0) + frame.bytes);
@@ -270,6 +315,9 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
       }
     }
     drainRunQueues();
+    if (!hasPendingRunTraffic()) {
+      resolveDrainWaiters();
+    }
   };
 
   const coalescer = createTextCoalescer({
@@ -569,6 +617,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
     emitComplete: boolean,
     replyEpoch = epoch,
   ) => {
+    const deadline = Date.now() + Math.max(0, graceMillis);
     shuttingDown = true;
     coalescer.flushAll();
     coalescer.clearAll();
@@ -579,9 +628,17 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
       }
     }
     abortAllActiveRuns(reason);
-    await Effect.runPromise(processHost.terminateAll(graceMillis));
+    // Reserve part of graceMillis so queued TextDelta / completed RunTerminal frames
+    // can drain and be Acked by Main before ShutdownComplete kills the runner.
+    const killBudget = Math.floor(Math.max(0, graceMillis) * 0.6);
+    await Effect.runPromise(processHost.terminateAll(killBudget));
+    coalescer.flushAll();
+    coalescer.clearAll();
     if (emitComplete && !closed) {
-      emit({ _tag: "ShutdownComplete" }, replyEpoch);
+      await waitForRunDrain(deadline);
+      if (!closed) {
+        emit({ _tag: "ShutdownComplete" }, replyEpoch);
+      }
     }
   };
 
@@ -671,11 +728,20 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
           const osAlive = processHost.hasTrackedChildren(runId)
             ? processHost.isRunAlive(runId)
             : !processHost.hadAbnormalChildExit(runId);
-          // Treat a run with a queued RunTerminal draining under backpressure as alive so
+          // Treat a run with a queued or transmitted-but-unacked RunTerminal as alive so
           // LivenessReport (which bypasses queues) cannot overwrite a completed run as sleep_stalled.
-          const drainingTerminal =
+          const queuedTerminal =
             runQueues.get(runId)?.some((frame) => frame.payload["_tag"] === "RunTerminal") ?? false;
-          if (drainingTerminal || (inMemoryAlive && osAlive)) {
+          let unackedTerminal = false;
+          if (!queuedTerminal) {
+            for (const frame of unackedFrames.values()) {
+              if (frame.runId === runId && frame.isTerminal) {
+                unackedTerminal = true;
+                break;
+              }
+            }
+          }
+          if (queuedTerminal || unackedTerminal || (inMemoryAlive && osAlive)) {
             aliveRunIds.push(runId);
           } else {
             deadRunIds.push(runId);
@@ -742,6 +808,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
       return;
     }
     closed = true;
+    resolveDrainWaiters();
     void teardownAll("parent_port_closed", 500, false)
       .catch(() => undefined)
       .finally(() => {
@@ -759,6 +826,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
       unsubscribeClose();
       if (!closed) {
         closed = true;
+        resolveDrainWaiters();
         await teardownAll("runner_stopped", 500, false);
       }
     },
