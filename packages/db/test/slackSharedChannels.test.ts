@@ -41,7 +41,14 @@ import {
   slackWorkspaces,
 } from "../src/schema.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
-import { analyzePlanDatabase, atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
+import {
+  analyzePlanDatabase,
+  atLocalDatabase,
+  atPlanDatabase,
+  insertUser,
+  planTestTimeout,
+  timeout,
+} from "./testDatabase.ts";
 
 const baseBotScopes =
   "chat:write,chat:write.customize,channels:join,files:write,files:read,channels:read,groups:read,channels:history,groups:history,users:read";
@@ -680,7 +687,7 @@ describe("Slack Connect shared channels in @zeke/db", () => {
   it.effect(
     "scans slack_shared_invites through slack_shared_invites_link_idx in channelListQuery",
     () =>
-      atLocalDatabase(
+      atPlanDatabase(
         Effect.gen(function* () {
           const team = yield* makeWorkspaceWithRoles;
           const drizzle = drizzleOf(yield* Database);
@@ -702,6 +709,6 @@ describe("Slack Connect shared channels in @zeke/db", () => {
           }
         }),
       ),
-    timeout,
+    planTestTimeout,
   );
 });

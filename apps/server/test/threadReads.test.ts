@@ -20,7 +20,7 @@ import {
 import { Effect } from "effect";
 import { Auth } from "../src/Auth.ts";
 import type { RoomCommand } from "../src/live/roomProtocol.ts";
-import { fakeSignedInAuth, makeSignInServer, makeTestFetch } from "./testBetterAuth.ts";
+import { fakeNotSignedInAuth, fakeSignedInAuth, makeTestFetch } from "./testBetterAuth.ts";
 import type { TestSession } from "./testBetterAuth.ts";
 import {
   bearer,
@@ -294,11 +294,11 @@ describe("the thread-read route without a database or credentials", () => {
     }),
   );
 
-  it.live(
+  it.effect(
     "answers 401 without credentials, and 404 for another method",
     () =>
       Effect.gen(function* () {
-        const { fetch } = yield* makeSignInServer;
+        const fetch = makeTestFetch(fakeNotSignedInAuth);
         const path = threadReadPath(crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID());
         yield* expectJson(
           yield* fetch(path, {

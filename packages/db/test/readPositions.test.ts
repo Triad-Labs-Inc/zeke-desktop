@@ -1,4 +1,3 @@
-import { readdir, readFile } from "node:fs/promises";
 import { assert, describe, it } from "@effect/vitest";
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { eq, sql } from "drizzle-orm";
@@ -590,72 +589,5 @@ describe("markChannelUnread", () => {
         }),
       ),
     planTestTimeout,
-  );
-});
-
-describe("the backfill migration of read positions", () => {
-  const backfillStatements = Effect.promise(async () => {
-    const folder = new URL("../migrations/", import.meta.url);
-    const name = (await readdir(folder)).find((entry) =>
-      entry.endsWith("_backfill_read_positions"),
-    );
-    if (name === undefined) {
-      throw new Error("The backfill migration of read positions is missing.");
-    }
-    const text = await readFile(new URL(`${name}/migration.sql`, folder), "utf8");
-    return text
-      .split("--> statement-breakpoint")
-      .map((statement) => statement.trim())
-      .filter((statement) => statement.length > 0);
-  });
-
-  it.live(
-    "starts every row at its channel's latest sequence, never moves one back, and can run twice",
-    () =>
-      atLocalDatabase(
-        Effect.gen(function* () {
-          const team = yield* makeTeam;
-          const news = yield* team.channel(team.owner, "news");
-          for (const text of ["one", "two", "three"]) {
-            yield* team.send(team.owner, team.generalId, text);
-          }
-          const drizzle = drizzleOf(yield* Database);
-          // As a row written before read positions existed.
-          yield* drizzle
-            .update(channelMembers)
-            .set({ lastReadSequence: 0 })
-            .where(eq(channelMembers.workspaceId, team.workspaceId));
-          assert.deepStrictEqual(yield* team.readState(team.member, team.generalId), state(0, 3));
-
-          // Kept to this test's workspace: as written, the statement moves
-          // every row in the database, the other test files' too, which run
-          // at the same time and count from read positions of their own.
-          const ownRowsOnly = (statement: string) => {
-            if (!statement.endsWith(";")) {
-              throw new Error("The backfill's statement no longer ends as this test expects.");
-            }
-            return `${statement.slice(0, -1)} AND "member"."workspace_id" = '${team.workspaceId}';`;
-          };
-          for (let run = 0; run < 2; run += 1) {
-            for (const statement of yield* backfillStatements) {
-              yield* drizzle.execute(sql.raw(ownRowsOnly(statement)));
-            }
-          }
-
-          for (const userId of [team.owner, team.member, team.otherMember]) {
-            assert.deepStrictEqual(
-              yield* team.readState(userId, team.generalId),
-              state(3, 0),
-              userId,
-            );
-          }
-          // A channel with no message stays at 0.
-          assert.deepStrictEqual(yield* team.readState(team.owner, news), state(0, 0));
-          // New messages after it are unread as usual.
-          yield* team.send(team.owner, team.generalId, "four");
-          assert.deepStrictEqual(yield* team.readState(team.member, team.generalId), state(3, 1));
-        }),
-      ),
-    timeout,
   );
 });

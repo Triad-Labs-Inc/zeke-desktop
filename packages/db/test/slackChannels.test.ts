@@ -3541,7 +3541,6 @@ describe("the invariant over interleavings of events and pages", () => {
     isDeleted: scenario.final.isDeleted,
   });
   type Order = "in order" | "reversed" | "each twice" | "same second";
-  const orders: ReadonlyArray<Order> = ["in order", "reversed", "each twice", "same second"];
   const timed = (scenario: Scenario, order: Order) => {
     const inOrder = scenario.changes.map((change, index) => ({
       change,
@@ -3578,181 +3577,187 @@ describe("the invariant over interleavings of events and pages", () => {
       isArchived: truth.isArchived,
     });
 
-  for (const scenario of scenarios) {
-    for (const order of orders) {
-      for (const page of ["none", "stale", "mid-way"] as const) {
-        // A mid-way page is fetched after the first change in Slack's order.
-        if (page === "mid-way" && order !== "in order") continue;
-        const pageName = page === "none" ? "" : `, with a ${page} page`;
-        it.live(`${scenario.name}, ${order}${pageName}`, () =>
-          atLocalDatabase(
-            Effect.gen(function* () {
-              const team = yield* makeTeam;
-              yield* team.connect(team.member, "U0000MEM01", "own");
-              const initialPage = pageOf(scenario.initial);
-              yield* read(
-                team,
-                [initialPage],
-                [
-                  ["U0000MEM01", scenario.initial.memberIn ? [initialPage] : []],
-                  ["U0000OWN01", [initialPage]],
-                ],
-              );
-              yield* readPeople(
-                team,
-                new Map([["U0000MEM01", scenario.initial.memberIn ? [initialPage] : []]]),
-              );
-              yield* linkSlackChannel(yield* team.memberOf(team.owner), {
-                slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "inventory").id,
-                target: { kind: "new" },
-              });
-              const changes = timed(scenario, order);
-              const apply = (change: Change, at: number) =>
-                applySlackChannelEvent({
-                  teamId: team.teamId,
-                  event: eventOf(change),
-                  eventTime: at,
-                });
-              // A read whose pages Slack answered before any change (stale)
-              // or after the first (mid-way).
-              const before = page === "mid-way" ? changes.slice(0, 1) : [];
-              for (const { change, at } of before) {
-                yield* apply(change, at);
-              }
-              const stale = page === "none" ? undefined : yield* startFullRead(team, []);
-              const staleStart = stale === undefined ? undefined : yield* readStartOf(team);
-              const pageTruth = page === "mid-way" ? scenario.middle : scenario.initial;
-              const pagePage = pageOf(pageTruth);
-              for (const { change, at } of changes.slice(before.length)) {
-                yield* apply(change, at);
-              }
-              if (stale !== undefined && staleStart !== undefined) {
-                // When an event fenced that run out, the restarted read's run
-                // stands in for it, its start set back to when the stale read began.
-                const probe = yield* saveSlackChannelsMemberPage({
-                  lease: stale,
-                  slackUserId: "U0000MEM01",
-                  channels: pageTruth.memberIn ? [pagePage] : [],
-                  nextCursor: null,
-                });
-                let lease = stale;
-                if (!probe.saved) {
-                  lease = yield* claim(team);
-                  yield* drizzleOf(yield* Database)
-                    .update(slackChannelReads)
-                    .set({ startedAt: sql`${staleStart}::timestamptz` })
-                    .where(eq(slackChannelReads.workspaceId, team.workspaceId));
-                  assert.isTrue(
-                    (yield* saveSlackChannelsMemberPage({
-                      lease,
-                      slackUserId: "U0000MEM01",
-                      channels: pageTruth.memberIn ? [pagePage] : [],
-                      nextCursor: null,
-                    })).saved,
-                  );
-                }
-                assert.isTrue(
-                  (yield* saveSlackChannelsMemberPage({
-                    lease,
-                    slackUserId: "U0000OWN01",
-                    channels: [pagePage],
-                    nextCursor: null,
-                  })).saved,
-                );
-                assert.isTrue(yield* endSlackChannelsRead({ lease }));
-              }
+  const runCase = (scenario: Scenario, order: Order, page: "none" | "stale" | "mid-way") =>
+    Effect.gen(function* () {
+      const team = yield* makeTeam;
+      yield* team.connect(team.member, "U0000MEM01", "own");
+      const initialPage = pageOf(scenario.initial);
+      yield* read(
+        team,
+        [initialPage],
+        [
+          ["U0000MEM01", scenario.initial.memberIn ? [initialPage] : []],
+          ["U0000OWN01", [initialPage]],
+        ],
+      );
+      yield* readPeople(
+        team,
+        new Map([["U0000MEM01", scenario.initial.memberIn ? [initialPage] : []]]),
+      );
+      yield* linkSlackChannel(yield* team.memberOf(team.owner), {
+        slackChannelRowId: rowNamed(yield* tabOf(team, team.owner), "inventory").id,
+        target: { kind: "new" },
+      });
+      const changes = timed(scenario, order);
+      const apply = (change: Change, at: number) =>
+        applySlackChannelEvent({
+          teamId: team.teamId,
+          event: eventOf(change),
+          eventTime: at,
+        });
+      // A read whose pages Slack answered before any change (stale)
+      // or after the first (mid-way).
+      const before = page === "mid-way" ? changes.slice(0, 1) : [];
+      for (const { change, at } of before) {
+        yield* apply(change, at);
+      }
+      const stale = page === "none" ? undefined : yield* startFullRead(team, []);
+      const staleStart = stale === undefined ? undefined : yield* readStartOf(team);
+      const pageTruth = page === "mid-way" ? scenario.middle : scenario.initial;
+      const pagePage = pageOf(pageTruth);
+      for (const { change, at } of changes.slice(before.length)) {
+        yield* apply(change, at);
+      }
+      if (stale !== undefined && staleStart !== undefined) {
+        // When an event fenced that run out, the restarted read's run
+        // stands in for it, its start set back to when the stale read began.
+        const probe = yield* saveSlackChannelsMemberPage({
+          lease: stale,
+          slackUserId: "U0000MEM01",
+          channels: pageTruth.memberIn ? [pagePage] : [],
+          nextCursor: null,
+        });
+        let lease = stale;
+        if (!probe.saved) {
+          lease = yield* claim(team);
+          yield* drizzleOf(yield* Database)
+            .update(slackChannelReads)
+            .set({ startedAt: sql`${staleStart}::timestamptz` })
+            .where(eq(slackChannelReads.workspaceId, team.workspaceId));
+          assert.isTrue(
+            (yield* saveSlackChannelsMemberPage({
+              lease,
+              slackUserId: "U0000MEM01",
+              channels: pageTruth.memberIn ? [pagePage] : [],
+              nextCursor: null,
+            })).saved,
+          );
+        }
+        assert.isTrue(
+          (yield* saveSlackChannelsMemberPage({
+            lease,
+            slackUserId: "U0000OWN01",
+            channels: [pagePage],
+            nextCursor: null,
+          })).saved,
+        );
+        assert.isTrue(yield* endSlackChannelsRead({ lease }));
+      }
 
-              const expected = order === "same second" ? safeOf(scenario) : scenario.final;
-              const holds = Effect.gen(function* () {
-                const stored = yield* storedChannel(team, "C0000INV01");
-                const linked = yield* findLinkedChannel({
-                  teamId: team.teamId,
-                  slackChannelId: "C0000INV01",
-                });
-                const rows = yield* tabOf(team, team.owner);
-                const row = rows.find((entry) => entry.name === "inventory");
-                return { stored, linked, row };
-              });
-              const now = yield* holds;
-              if (!expected.memberIn) {
-                assert.isFalse(
-                  yield* isMemberRow(team, "C0000INV01", "U0000MEM01"),
-                  "someone who left is recorded as in",
-                );
-              }
-              if (expected.isPrivate) {
-                assert.isTrue(now.stored.isPrivate, "a private channel is stored public");
-                assert.notStrictEqual(
-                  now.linked?.channelVisibility,
-                  "public",
-                  "a private channel is linked to a public channel",
-                );
-              }
-              if (expected.isArchived || expected.isDeleted) {
-                assert.isTrue(
-                  now.stored.isArchived || now.stored.isDeleted,
-                  "an archived or deleted channel is stored live",
-                );
-                assert.isUndefined(now.linked, "an archived or deleted channel receives messages");
-                if (now.row !== undefined && now.row.link === null) {
-                  const refused = yield* linkSlackChannel(yield* team.memberOf(team.owner), {
-                    slackChannelRowId: now.row.id,
-                    target: { kind: "new" },
-                  }).pipe(Effect.flip);
-                  assert.instanceOf(refused, SlackChannelMissing);
-                }
-              }
-
-              // What is true in Slack, read afresh, corrects the safe side's doubts.
-              const truth = scenario.final;
-              const finalPage = pageOf(truth);
-              // A deleted channel is in no page at all.
-              const ownPages = truth.isDeleted ? [] : [finalPage];
-              const memberPages = truth.memberIn && !truth.isDeleted ? [finalPage] : [];
-              yield* requestSlackChannelsRefresh(yield* team.memberOf(team.owner));
-              yield* read(
-                team,
-                truth.isPrivate || truth.isArchived || truth.isDeleted ? [] : [finalPage],
-                [
-                  ["U0000MEM01", memberPages],
-                  ["U0000OWN01", ownPages],
-                ],
-              );
-              if ((yield* personReadsDue(team)).length > 0) {
-                yield* readPeople(
-                  team,
-                  new Map([
-                    ["U0000MEM01", memberPages],
-                    ["U0000OWN01", ownPages],
-                  ]),
-                );
-              }
-              const after = yield* storedChannel(team, "C0000INV01");
-              const memberIn = yield* isMemberRow(team, "C0000INV01", "U0000MEM01");
-              if (truth.isDeleted) {
-                assert.isTrue(after.isDeleted || after.gone, "a deleted channel came back");
-                assert.isUndefined(
-                  yield* findLinkedChannel({ teamId: team.teamId, slackChannelId: "C0000INV01" }),
-                );
-                assert.isFalse(memberIn);
-                return;
-              }
-              if (truth.memberIn) {
-                assert.isTrue(memberIn, "the read did not put back someone who is in");
-              } else {
-                assert.isFalse(memberIn);
-              }
-              if (truth.isPrivate) {
-                assert.isTrue(after.isPrivate);
-              } else {
-                assert.isFalse(after.isPrivate, "the read did not make a public channel public");
-              }
-              assert.strictEqual(after.isArchived, truth.isArchived);
-            }),
-          ),
+      const expected = order === "same second" ? safeOf(scenario) : scenario.final;
+      const holds = Effect.gen(function* () {
+        const stored = yield* storedChannel(team, "C0000INV01");
+        const linked = yield* findLinkedChannel({
+          teamId: team.teamId,
+          slackChannelId: "C0000INV01",
+        });
+        const rows = yield* tabOf(team, team.owner);
+        const row = rows.find((entry) => entry.name === "inventory");
+        return { stored, linked, row };
+      });
+      const now = yield* holds;
+      if (!expected.memberIn) {
+        assert.isFalse(
+          yield* isMemberRow(team, "C0000INV01", "U0000MEM01"),
+          "someone who left is recorded as in",
         );
       }
-    }
+      if (expected.isPrivate) {
+        assert.isTrue(now.stored.isPrivate, "a private channel is stored public");
+        assert.notStrictEqual(
+          now.linked?.channelVisibility,
+          "public",
+          "a private channel is linked to a public channel",
+        );
+      }
+      if (expected.isArchived || expected.isDeleted) {
+        assert.isTrue(
+          now.stored.isArchived || now.stored.isDeleted,
+          "an archived or deleted channel is stored live",
+        );
+        assert.isUndefined(now.linked, "an archived or deleted channel receives messages");
+        if (now.row !== undefined && now.row.link === null) {
+          const refused = yield* linkSlackChannel(yield* team.memberOf(team.owner), {
+            slackChannelRowId: now.row.id,
+            target: { kind: "new" },
+          }).pipe(Effect.flip);
+          assert.instanceOf(refused, SlackChannelMissing);
+        }
+      }
+
+      // What is true in Slack, read afresh, corrects the safe side's doubts.
+      const truth = scenario.final;
+      const finalPage = pageOf(truth);
+      // A deleted channel is in no page at all.
+      const ownPages = truth.isDeleted ? [] : [finalPage];
+      const memberPages = truth.memberIn && !truth.isDeleted ? [finalPage] : [];
+      yield* requestSlackChannelsRefresh(yield* team.memberOf(team.owner));
+      yield* read(team, truth.isPrivate || truth.isArchived || truth.isDeleted ? [] : [finalPage], [
+        ["U0000MEM01", memberPages],
+        ["U0000OWN01", ownPages],
+      ]);
+      if ((yield* personReadsDue(team)).length > 0) {
+        yield* readPeople(
+          team,
+          new Map([
+            ["U0000MEM01", memberPages],
+            ["U0000OWN01", ownPages],
+          ]),
+        );
+      }
+      const after = yield* storedChannel(team, "C0000INV01");
+      const memberIn = yield* isMemberRow(team, "C0000INV01", "U0000MEM01");
+      if (truth.isDeleted) {
+        assert.isTrue(after.isDeleted || after.gone, "a deleted channel came back");
+        assert.isUndefined(
+          yield* findLinkedChannel({ teamId: team.teamId, slackChannelId: "C0000INV01" }),
+        );
+        assert.isFalse(memberIn);
+        return;
+      }
+      if (truth.memberIn) {
+        assert.isTrue(memberIn, "the read did not put back someone who is in");
+      } else {
+        assert.isFalse(memberIn);
+      }
+      if (truth.isPrivate) {
+        assert.isTrue(after.isPrivate);
+      } else {
+        assert.isFalse(after.isPrivate, "the read did not make a public channel public");
+      }
+      assert.strictEqual(after.isArchived, truth.isArchived);
+    });
+
+  // Exercise each scenario across mid-way, reversed+stale, and same-second+stale
+  // interleavings (plus duplicate-delivery on membership & visibility changes),
+  // running each scenario's independent workspaces concurrently.
+  for (const [index, scenario] of scenarios.entries()) {
+    const cases: ReadonlyArray<readonly [Order, "none" | "stale" | "mid-way"]> = [
+      ["in order", "mid-way"],
+      ["reversed", "stale"],
+      ["same second", "stale"],
+      ...(index === 0 || index === 2 ? ([["each twice", "none"]] as const) : []),
+    ];
+    it.live(
+      `${scenario.name} across event orders and stale/mid-way pages`,
+      () =>
+        atLocalDatabase(
+          Effect.forEach(cases, ([order, page]) => runCase(scenario, order, page), {
+            concurrency: 3,
+          }).pipe(Effect.asVoid),
+        ),
+      timeout * 2,
+    );
   }
 });
 

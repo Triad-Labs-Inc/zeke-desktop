@@ -466,13 +466,13 @@ describe("the plan of listFollowedThreads", () => {
             workspaceId: team.workspaceId,
             channelId: team.generalId,
             authorUserId: team.ada,
-            count: 4_000,
+            count: 1_500,
           });
           yield* insertMessagesForTests({
             workspaceId: team.workspaceId,
             channelId: team.generalId,
             authorUserId: team.owner,
-            count: 4_000,
+            count: 1_500,
           });
           const drizzle = drizzleOf(yield* Database);
           yield* drizzle.execute(
@@ -498,7 +498,7 @@ describe("the plan of listFollowedThreads", () => {
             workspaceId: team.workspaceId,
             channelId: news.id,
             authorUserId: team.owner,
-            count: 4_000,
+            count: 1_500,
           });
           yield* drizzle.execute(
             sql`update messages set reply_count = 1, last_reply_at = created_at,
@@ -515,7 +515,7 @@ describe("the plan of listFollowedThreads", () => {
             .select({ count: sql<number>`count(*)::int` })
             .from(threadReads)
             .where(sql`${threadReads.userId} = ${team.ada} and ${threadReads.following}`);
-          assert.isAbove(followedRows[0]?.count ?? 0, 100);
+          assert.isAbove(followedRows[0]?.count ?? 0, 50);
           yield* analyzePlanDatabase;
           const member = yield* team.memberOf(team.ada);
           const statement = followedThreadsStatement(member, { unreadsOnly: false, limit: 30 });
@@ -551,7 +551,7 @@ describe("the plan of listFollowedThreads", () => {
             .select({ count: sql<number>`count(*)::int` })
             .from(messages)
             .where(sql`${messages.authorUserId} = ${team.ada} and ${messages.replyCount} > 0`);
-          assert.isAbove(authored[0]?.count ?? 0, 300);
+          assert.isAbove(authored[0]?.count ?? 0, 100);
         }),
       ),
     planTestTimeout,

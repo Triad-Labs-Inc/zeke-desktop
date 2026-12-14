@@ -27,8 +27,8 @@ import {
 import { Effect } from "effect";
 import { Auth } from "../src/Auth.ts";
 import {
+  fakeNotSignedInAuth,
   fakeSignedInAuth,
-  makeSignInServer,
   makeTestFetch,
   type TestSession,
 } from "./testBetterAuth.ts";
@@ -160,6 +160,9 @@ describe("the channel routes", () => {
           const browsed = yield* team.fetch(publicChannelsPath(team.workspaceId), {
             headers: bearer(team.grace.token),
           });
+          const browsedRaw = yield* Effect.promise(() => browsed.clone().text());
+          assert.notInclude(browsedRaw, team.linus.user.id);
+          assert.notInclude(browsedRaw, team.linus.user.email);
           const browsedList = yield* expectJson(browsed, 200, PublicChannelList);
           assert.deepStrictEqual(
             browsedList.channels.map((channel) => [channel.name, channel.isInChannel]),
@@ -541,17 +544,14 @@ describe("the channel routes on a server without a database", () => {
     }),
   );
 
-  it.live(
-    "answer 401 without credentials",
-    () =>
-      Effect.gen(function* () {
-        const { fetch } = yield* makeSignInServer;
-        const routes = everyRoute(crypto.randomUUID(), crypto.randomUUID(), "user-2", {});
-        for (const [path, init] of routes) {
-          yield* expectJson(yield* fetch(path, init), 401, NotSignedIn);
-        }
-      }),
-    timeout,
+  it.effect("answer 401 without credentials", () =>
+    Effect.gen(function* () {
+      const fetch = makeTestFetch(fakeNotSignedInAuth);
+      const routes = everyRoute(crypto.randomUUID(), crypto.randomUUID(), "user-2", {});
+      for (const [path, init] of routes) {
+        yield* expectJson(yield* fetch(path, init), 401, NotSignedIn);
+      }
+    }),
   );
 });
 

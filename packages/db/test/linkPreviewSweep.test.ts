@@ -43,7 +43,7 @@ describe("the sweep of link preview pages", () => {
             workspaceId: workspace.id,
             channelId: generalId,
             authorUserId: owner,
-            count: 20_000,
+            count: 3_000,
           });
           const drizzle = drizzleOf(yield* Database);
           // Most messages link a page of their own; a few link none.

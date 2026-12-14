@@ -887,7 +887,7 @@ describe("downloading a Slack file left in Slack", () => {
             );
           }),
         undefined,
-        { fileDownload: { budget: Duration.millis(300) } },
+        { fileDownload: { budget: Duration.millis(50) } },
       ),
   );
 

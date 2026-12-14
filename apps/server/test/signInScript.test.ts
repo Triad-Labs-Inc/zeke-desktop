@@ -101,16 +101,20 @@ const runPluginProxyClient = (scheme: string, cookie: string) =>
     () =>
       new Promise<{ link: string; cookieAfter: string }>((resolve, reject) => {
         const fakeDocument = { cookie };
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const fakeWindow = {
           location: {
-            replace: (link: string) => resolve({ link, cookieAfter: fakeDocument.cookie }),
+            replace: (link: string) => {
+              clearTimeout(timer);
+              resolve({ link, cookieAfter: fakeDocument.cookie });
+            },
           },
         };
         // The proxy client reads the globals `document` and `window`.
         Object.assign(globalThis, { document: fakeDocument, window: fakeWindow });
         const actions = electronProxyClient({ protocol: { scheme } }).getActions();
         actions.ensureElectronRedirect({ interval: 5, timeout: 1_000 });
-        setTimeout(() => reject(new Error("The plugin did not redirect")), 2_000);
+        timer = setTimeout(() => reject(new Error("The plugin did not redirect")), 2_000);
       }),
   ).pipe(
     Effect.ensuring(

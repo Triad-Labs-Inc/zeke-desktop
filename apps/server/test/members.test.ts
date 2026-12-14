@@ -21,8 +21,8 @@ import { DateTime, Effect, Logger } from "effect";
 import { Auth } from "../src/Auth.ts";
 import { Members } from "../src/Members.ts";
 import {
+  fakeNotSignedInAuth,
   fakeSignedInAuth,
-  makeSignInServer,
   makeTestFetch,
   type TestSession,
 } from "./testBetterAuth.ts";
@@ -375,16 +375,13 @@ describe("the member and invite routes on a server without a database", () => {
     }),
   );
 
-  it.live(
-    "answer 401 without credentials",
-    () =>
-      Effect.gen(function* () {
-        const { fetch } = yield* makeSignInServer;
-        for (const [path, init] of everyWorkspaceRoute(crypto.randomUUID(), "user-2", {})) {
-          yield* expectJson(yield* fetch(path, init), 401, NotSignedIn);
-        }
-      }),
-    timeout,
+  it.effect("answer 401 without credentials", () =>
+    Effect.gen(function* () {
+      const fetch = makeTestFetch(fakeNotSignedInAuth);
+      for (const [path, init] of everyWorkspaceRoute(crypto.randomUUID(), "user-2", {})) {
+        yield* expectJson(yield* fetch(path, init), 401, NotSignedIn);
+      }
+    }),
   );
 });
 

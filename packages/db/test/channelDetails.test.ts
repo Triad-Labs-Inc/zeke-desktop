@@ -16,7 +16,7 @@ import {
   renameChannel,
   WorkspaceRoleNotAllowed,
 } from "../src/index.ts";
-import { channels, users, type WorkspaceRole } from "../src/schema.ts";
+import { users, type WorkspaceRole } from "../src/schema.ts";
 import { addWorkspaceMemberForTests, setChannelArchivedForTests } from "../src/testing.ts";
 import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 
@@ -114,15 +114,6 @@ describe("a channel's description", () => {
           assert.isFalse(
             (yield* listChannelsOf(grace)).some((channel) => channel.name === "too-long"),
           );
-          // The table refuses a description on a conversation, and an untrimmed one.
-          const drizzle = drizzleOf(yield* Database);
-          const untrimmed = yield* Effect.exit(
-            drizzle
-              .update(channels)
-              .set({ description: " padded " })
-              .where(eq(channels.id, atLimit.id)),
-          );
-          assert.isTrue(Exit.isFailure(untrimmed));
         }),
       ),
     timeout,

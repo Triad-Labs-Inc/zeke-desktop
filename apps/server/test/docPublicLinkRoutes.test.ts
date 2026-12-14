@@ -322,14 +322,15 @@ describe("doc public links, through the routes", () => {
         Effect.gen(function* () {
           const { docId } = yield* sharedDoc(team);
           const token = tokenOf(yield* linkSet(team, team.linus, docId, true));
+          const now = Date.now();
           const minute = 60_000;
           const hour = 60 * minute;
           for (const [updatedAt, label] of [
-            [Date.now() - 20_000, "Updated just now"],
-            [Date.now() - 1.5 * minute, "Updated 1 min ago"],
-            [Date.now() - 5.5 * minute, "Updated 5 min ago"],
-            [Date.now() - 1.5 * hour, "Updated 1 hour ago"],
-            [Date.now() - 3.5 * hour, "Updated 3 hours ago"],
+            [now - 20_000, "Updated just now"],
+            [now - 1.5 * minute, "Updated 1 min ago"],
+            [now - 5.5 * minute, "Updated 5 min ago"],
+            [now - 1.5 * hour, "Updated 1 hour ago"],
+            [now - 3.5 * hour, "Updated 3 hours ago"],
             [Date.UTC(2026, 0, 5, 12), "Updated Jan 5, 2026"],
           ] as const) {
             team.recordedDocRooms.snapshots.set(docId, {

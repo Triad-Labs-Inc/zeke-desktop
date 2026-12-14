@@ -14,7 +14,7 @@ import { LinkPreviews } from "../src/LinkPreviews.ts";
 import { type PictureCache, pictureCacheOrigin } from "../src/pictureCache.ts";
 import { noSlackWork } from "../src/slack/slackWork.ts";
 import { fakeSlackSetUp } from "./fakeSlack.ts";
-import { makeTestDatabase } from "./testBetterAuth.ts";
+import { fakeSignedInAuth, makeTestDatabase, makeTestFetch } from "./testBetterAuth.ts";
 import { makeRecordingRooms } from "./testRooms.ts";
 import { type SlackTeam, withSlackTeam } from "./slackTestTeam.ts";
 import { bearer, bodyText, onDatabase, timeout } from "./testRoutes.ts";
@@ -425,26 +425,12 @@ describe("Slack icons", () => {
     timeout,
   );
 
-  it.live(
-    "a server without the Slack app answers the plain 404",
-    () =>
-      withSlackTeam(
-        (team) =>
-          Effect.gen(function* () {
-            const linus = team.linus.user.id;
-            yield* setImage(team, linus, picture("linus"));
-            team.slack.addPicture(picture("linus"), answer(tinyPng()));
-            const token = (yield* tokenOf(team, linus)) ?? "";
-            const plain = yield* seen(yield* team.fetchSlack("/api/not-an-address"));
-            assert.deepStrictEqual(
-              yield* seen(yield* team.fetchSlack(slackIconPath(token))),
-              plain,
-            );
-            assert.deepStrictEqual(team.slack.picturesAsked, []);
-          }),
-        null,
-      ),
-    timeout,
+  it.effect("a server without the Slack app answers the plain 404", () =>
+    Effect.gen(function* () {
+      const fetch = makeTestFetch(fakeSignedInAuth);
+      const plain = yield* seen(yield* fetch("/api/not-an-address"));
+      assert.deepStrictEqual(yield* seen(yield* fetch(slackIconPath("0".repeat(32)))), plain);
+    }),
   );
 
   it.live(

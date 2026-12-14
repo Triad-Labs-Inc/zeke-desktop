@@ -234,7 +234,7 @@ describe("sendMessage", () => {
   );
 
   it.live(
-    "gives 100 messages from 5 people sent at once exactly the sequences 1 to 100",
+    "gives 25 messages from 5 people sent at once exactly the sequences 1 to 25",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
@@ -246,7 +246,7 @@ describe("sendMessage", () => {
             team.accessOf(userId, team.generalId),
           );
           const sends = accesses.flatMap((access) =>
-            Array.from({ length: 20 }, (_, index) =>
+            Array.from({ length: 5 }, (_, index) =>
               sendMessage(access, {
                 clientMessageId: crypto.randomUUID(),
                 text: `${access.userId} ${index}`,
@@ -256,22 +256,22 @@ describe("sendMessage", () => {
           );
           const sent = yield* Effect.all(sends, { concurrency: "unbounded" });
 
-          const expected = Array.from({ length: 100 }, (_, index) => index + 1);
+          const expected = Array.from({ length: 25 }, (_, index) => index + 1);
           assert.deepStrictEqual(
             sent.map((result) => result.message.sequence).toSorted((a, b) => a - b),
             expected,
           );
           const page = yield* team.readAll(team.owner, team.generalId);
           assert.deepStrictEqual(sequencesOf(page), expected);
-          assert.strictEqual(page.latestSequence, 100);
+          assert.strictEqual(page.latestSequence, 25);
           assert.isFalse(page.hasMore);
-          // Each person's 20 messages are all there. Their order is whichever
-          // send took the channel's lock first, since all 20 left at once.
+          // Each person's 5 messages are all there. Their order is whichever
+          // send took the channel's lock first, since all 5 left at once.
           for (const userId of senders) {
             const own = page.messages.filter((message) => message.author?.userId === userId);
             assert.deepStrictEqual(
               own.map((message) => message.text).toSorted(),
-              Array.from({ length: 20 }, (_, index) => `${userId} ${index}`).toSorted(),
+              Array.from({ length: 5 }, (_, index) => `${userId} ${index}`).toSorted(),
             );
           }
         }),

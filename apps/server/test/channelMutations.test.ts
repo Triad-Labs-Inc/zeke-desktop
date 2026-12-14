@@ -14,13 +14,22 @@ import {
   channelPath,
   conversationsPath,
   InvalidWorkspaceRequest,
+  joinChannelPath,
   OpenedConversation,
   WorkspaceActionNotAllowed,
   workspaceChannelsPath,
 } from "@zeke/shared";
 import { Effect } from "effect";
 import type { TestSession } from "./testBetterAuth.ts";
-import { bearer, expectJson, jsonRequest, type Team, timeout, withTeam } from "./testRoutes.ts";
+import {
+  bearer,
+  expectJson,
+  jsonHeaders,
+  jsonRequest,
+  type Team,
+  timeout,
+  withTeam,
+} from "./testRoutes.ts";
 
 /**
  * `PUT …/channels/<channelId>/description` and `…/archive` against the real
@@ -181,6 +190,14 @@ describe("a channel's archive route", () => {
             ChannelArchived,
           );
           assert.strictEqual(post.message, archivedChannelRefusal);
+          yield* expectJson(
+            yield* team.fetch(joinChannelPath(team.workspaceId, design.id), {
+              method: "POST",
+              headers: jsonHeaders(team.grace.token),
+            }),
+            403,
+            WorkspaceActionNotAllowed,
+          );
           yield* expectJson(
             yield* team.fetch(
               channelPath(team.workspaceId, design.id),

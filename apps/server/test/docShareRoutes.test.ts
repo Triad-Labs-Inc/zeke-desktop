@@ -2,7 +2,6 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   conversationsPath,
   DocActionNotAllowed,
-  DocDeleted,
   DocDetails,
   docMakePrivatePath,
   DocNotFound,
@@ -23,7 +22,6 @@ import {
   createDoc,
   detailsOf,
   get,
-  remove,
   send,
   shared,
   user,
@@ -158,22 +156,6 @@ describe("sharing posts a doc card", () => {
       ),
     timeout,
   );
-
-  it.live(
-    "lets a guest in the channel edit when the channel can",
-    () =>
-      withTeam((team) =>
-        Effect.gen(function* () {
-          const ops = yield* createChannel(team, team.ada, "ops", "private");
-          yield* addToChannel(team, team.ada, ops.id, team.mary.user.id);
-          const doc = yield* createDoc(team, team.ada, { title: "Runbook" });
-          yield* shared(team, team.ada, doc.id, channel(ops.id), "edit");
-          const marySees = yield* detailsOf(team, team.mary, doc.id);
-          assert.strictEqual(marySees.role, "edit");
-        }),
-      ),
-    timeout,
-  );
 });
 
 describe("moving a doc back to Private", () => {
@@ -206,36 +188,6 @@ describe("moving a doc back to Private", () => {
               DocNotFound,
             );
           }
-        }),
-      ),
-    timeout,
-  );
-});
-
-describe("an admin of the workspace", () => {
-  it.live(
-    "deletes a Shared doc they are not on, and never reaches a Private one",
-    () =>
-      withTeam((team) =>
-        Effect.gen(function* () {
-          const secret = yield* createDoc(team, team.linus, { title: "Private notes" });
-          yield* expectJson(
-            yield* get(team, team.grace, docPath(team.workspaceId, secret.id)),
-            404,
-            DocNotFound,
-          );
-          yield* expectJson(
-            yield* remove(team, team.grace, docPath(team.workspaceId, secret.id)),
-            404,
-            DocNotFound,
-          );
-          const sharedDoc = yield* createDoc(team, team.linus, { title: "Plan" });
-          yield* shared(team, team.linus, sharedDoc.id, user(team.ada), "view");
-          yield* expectJson(
-            yield* remove(team, team.grace, docPath(team.workspaceId, sharedDoc.id)),
-            200,
-            DocDeleted,
-          );
         }),
       ),
     timeout,

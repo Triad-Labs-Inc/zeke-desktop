@@ -1,14 +1,13 @@
 import { inArray, sql } from "drizzle-orm";
-import { drizzle as drizzleOnClient } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
-import { fileURLToPath } from "node:url";
 import { Client } from "pg";
-import { Context, Effect, Redacted, Schema } from "effect";
+import { Context, Effect, Exit, Redacted, Schema, Scope } from "effect";
 import { drizzleOf } from "../src/Database.ts";
 import { Database, makeDatabase } from "../src/index.ts";
+import { planTemplateDatabase } from "../src/prepareTestDatabase.ts";
 import { users } from "../src/schema.ts";
 import {
   deleteWorkspacesOfUserForTests,
+  makeScopedDatabaseForTests,
   refuseDevelopmentDatabase,
   testDatabaseUrl,
   testDatabaseUrlFor,
@@ -45,18 +44,17 @@ export const atDatabase = <A, E>(
   effect: Effect.Effect<A, E, Database | InsertedUsers>,
 ) => provideDatabase(url, effect, { deleteUsers: true });
 
-/** {@link atDatabase} on the test database of the local Postgres. */
+/** {@link atDatabase} on the test database of the local Postgres, sharing one pool per file. */
 export const atLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database | InsertedUsers>) =>
-  atDatabase(testDatabaseUrl, effect);
+  provideSharedLocalDatabase(effect);
 
 /**
- * Runs `effect` on a database of its own: created on the local Postgres for
- * this test, with every committed migration applied by drizzle's migrator
- * (as `pnpm db:migrate` applies them; Alchemy's runner, which a `prod`
- * deploy uses, is `alchemyMigrations.test.ts`'s), and dropped afterwards
- * (`with (force)`), also when `effect` fails or an assertion in it throws.
- * A run that was killed leaves its databases behind: the first plan test of
- * each worker drops those over an hour old ({@link dropStalePlanDatabases}).
+ * Runs `effect` on a database of its own: cloned from the pre-migrated
+ * {@link planTemplateDatabase} (`STRATEGY FILE_COPY`, ~20ms vs running all
+ * Drizzle migrations per test) and dropped afterwards (`with (force)`), also
+ * when `effect` fails or an assertion in it throws. A run that was killed
+ * leaves its databases behind: the first plan test of each worker drops those
+ * over an hour old ({@link dropStalePlanDatabases}).
  *
  * For plan tests. On the shared database every other test file inserts and
  * deletes rows while a plan test runs, so its indexes bloat and its
@@ -69,23 +67,14 @@ export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Inse
   // Its creation time is in its name, for dropStalePlanDatabases.
   const name = `${planDatabasePrefix}${Date.now()}_${crypto.randomUUID().replaceAll("-", "")}`;
   const url = testDatabaseUrlFor(name);
-  const migrateIt = Effect.promise(async () => {
-    const client = new Client({ connectionString: url });
-    await client.connect();
-    try {
-      await migrate(drizzleOnClient({ client }), { migrationsFolder });
-    } finally {
-      await client.end();
-    }
-  });
   return Effect.acquireUseRelease(
     Effect.promise(async () => {
       staleDropped ??= dropStalePlanDatabases();
       await staleDropped;
-      await asAdmin(`create database "${name}"`);
+      await clonePlanDatabase(name);
     }),
     // The whole database goes afterwards: no user needs deleting first.
-    () => migrateIt.pipe(Effect.andThen(provideDatabase(url, effect, { deleteUsers: false }))),
+    () => provideDatabase(url, effect, { deleteUsers: false }),
     () => Effect.promise(() => asAdmin(`drop database if exists "${name}" with (force)`)),
   );
 };
@@ -166,11 +155,26 @@ const dropStalePlanDatabases = async () => {
   }
 };
 
-const migrationsFolder = fileURLToPath(new URL("../migrations", import.meta.url));
+/**
+ * Clones {@link planTemplateDatabase} under an advisory lock so parallel
+ * Vitest workers never collide with `source database is being accessed`.
+ */
+const clonePlanDatabase = async (name: string) => {
+  const client = new Client({ connectionString: testDatabaseUrlFor("postgres") });
+  await client.connect();
+  try {
+    await client.query("select pg_advisory_lock(hashtext('zeke plan template'))");
+    await client.query(
+      `create database "${name}" template "${planTemplateDatabase}" strategy file_copy`,
+    );
+  } finally {
+    await client.end();
+  }
+};
 
-/** Runs one statement as the local superuser, on the test database. */
+/** Runs one statement as the local superuser, on the maintenance database. */
 const asAdmin = async (statement: string) => {
-  const client = new Client({ connectionString: testDatabaseUrl });
+  const client = new Client({ connectionString: testDatabaseUrlFor("postgres") });
   await client.connect();
   try {
     await client.query(statement);
@@ -178,6 +182,53 @@ const asAdmin = async (statement: string) => {
     await client.end();
   }
 };
+
+let sharedLocal: {
+  readonly scope: Scope.Closeable;
+  readonly database: Promise<Database["Service"]>;
+} | null = null;
+
+const getSharedLocalDatabase = () =>
+  Effect.suspend(() => {
+    if (sharedLocal === null) {
+      const scope = Scope.makeUnsafe();
+      const database = Effect.runPromise(
+        makeScopedDatabaseForTests(testDatabaseUrl).pipe(Scope.provide(scope)),
+      ).catch((error) => {
+        if (sharedLocal?.scope === scope) {
+          sharedLocal = null;
+        }
+        return Effect.runPromise(Scope.close(scope, Exit.void)).then(() => Promise.reject(error));
+      });
+      sharedLocal = { scope, database };
+    }
+    const current = sharedLocal;
+    return Effect.promise(() => current.database);
+  });
+
+/** Closes the per-file shared pool used by {@link atLocalDatabase}. */
+export const closeSharedLocalDatabase = async () => {
+  const current = sharedLocal;
+  sharedLocal = null;
+  if (current !== null) {
+    await current.database.catch(() => undefined);
+    await Effect.runPromise(Scope.close(current.scope, Exit.void));
+  }
+};
+
+const provideSharedLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database | InsertedUsers>) =>
+  Effect.gen(function* () {
+    const database = yield* getSharedLocalDatabase();
+    const insertedUsers: Array<string> = [];
+    const cleanUp = Effect.suspend(() =>
+      insertedUsers.length === 0 ? Effect.void : deleteUsers(...insertedUsers),
+    ).pipe(Effect.orDie);
+    return yield* effect.pipe(
+      Effect.ensuring(cleanUp),
+      Effect.provideService(InsertedUsers, insertedUsers),
+      Effect.provideService(Database, database),
+    );
+  });
 
 const provideDatabase = <A, E>(
   url: string,

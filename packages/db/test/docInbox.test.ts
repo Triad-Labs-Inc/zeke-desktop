@@ -562,26 +562,29 @@ describe("doc comments in the Inbox", () => {
             quote: "",
           });
           const drizzle = drizzleOf(yield* Database);
-          const holding = yield* Deferred.make<void>();
+          const holding = yield* Deferred.make<number>();
           const release = yield* Deferred.make<void>();
           // Another doc write holds the doc's lock while Eli's reply starts.
           const holder = yield* inTransaction(drizzle, (tx) =>
             Effect.gen(function* () {
               yield* tx.execute(sql`select id from docs where id = ${docId}::uuid for update`);
-              yield* Deferred.succeed(holding, undefined);
+              const { rows } = yield* tx.execute<{ readonly pid: number }>(
+                sql`select pg_backend_pid()::int as pid`,
+              );
+              yield* Deferred.succeed(holding, rows[0]?.pid ?? 0);
               yield* Deferred.await(release);
             }).pipe(Effect.mapError(toDatabaseError)),
           ).pipe(Effect.forkChild);
-          yield* Deferred.await(holding);
+          const holderPid = yield* Deferred.await(holding);
           const replying = yield* replyToDocComment(yield* accessOf(eli), created.comment.id, {
             body: "Reviewed.",
           }).pipe(Effect.forkChild);
-          // Wait until the reply's transaction is blocked on the lock.
+          // Wait until the reply's transaction is blocked specifically on `holder`'s lock.
           const isBlocked = drizzle
             .execute(
               sql`select 1 from pg_stat_activity
-                where wait_event_type = 'Lock' and datname = current_database()
-                  and pid <> pg_backend_pid()`,
+                where datname = current_database()
+                  and ${holderPid}::int = any(pg_blocking_pids(pid))`,
             )
             .pipe(
               Effect.map((result) => result.rows.length > 0),

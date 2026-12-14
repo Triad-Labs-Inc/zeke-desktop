@@ -27,7 +27,7 @@ import {
 import { Effect } from "effect";
 import { Auth } from "../src/Auth.ts";
 import type { RoomCommand } from "../src/live/roomProtocol.ts";
-import { fakeSignedInAuth, makeSignInServer, makeTestFetch } from "./testBetterAuth.ts";
+import { fakeNotSignedInAuth, fakeSignedInAuth, makeTestFetch } from "./testBetterAuth.ts";
 import type { TestSession } from "./testBetterAuth.ts";
 import {
   bearer,
@@ -530,11 +530,11 @@ describe("the thread routes without a database or credentials", () => {
     }),
   );
 
-  it.live(
+  it.effect(
     "answer 401 without credentials, and 404 for another method",
     () =>
       Effect.gen(function* () {
-        const { fetch } = yield* makeSignInServer;
+        const fetch = makeTestFetch(fakeNotSignedInAuth);
         const followPath = threadFollowPath(
           crypto.randomUUID(),
           crypto.randomUUID(),

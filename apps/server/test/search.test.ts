@@ -21,7 +21,7 @@ import {
   WorkspacesUnavailable,
 } from "@zeke/shared";
 import { Effect, Predicate } from "effect";
-import { fakeSignedInAuth, makeSignInServer, makeTestFetch } from "./testBetterAuth.ts";
+import { fakeNotSignedInAuth, fakeSignedInAuth, makeTestFetch } from "./testBetterAuth.ts";
 import type { TestSession } from "./testBetterAuth.ts";
 import {
   bearer,
@@ -352,11 +352,11 @@ describe("searching a workspace", () => {
     timeout,
   );
 
-  it.live(
+  it.effect(
     "answers 401 without credentials, 503 without a database, and 404 for another method",
     () =>
       Effect.gen(function* () {
-        const { fetch } = yield* makeSignInServer;
+        const fetch = makeTestFetch(fakeNotSignedInAuth);
         const workspaceId = crypto.randomUUID();
         yield* expectJson(yield* fetch(workspaceSearchPath(workspaceId)), 401, NotSignedIn);
         const fake = makeTestFetch(fakeSignedInAuth);

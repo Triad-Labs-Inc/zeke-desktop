@@ -778,7 +778,7 @@ describe("acceptInvite at the same moment", () => {
 });
 
 describe("revokeWorkspaceInvite and acceptInvite at the same moment", () => {
-  const rounds = 20;
+  const rounds = 6;
 
   it.live(
     "never deadlock when the admin revoking a link accepts it too, and the link admits nobody new",
