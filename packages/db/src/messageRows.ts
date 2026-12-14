@@ -334,6 +334,21 @@ const seenSequenceOf = (parentMessageId: SQLWrapper, userId: string) => sql`(
 )`;
 
 /**
+ * Whether `channelId` has any `slack_links` row (active or unlinked).
+ * Uncorrelated, so Postgres evaluates it once per page as an InitPlan through
+ * `slack_links_pair_key` (leading on `channel_id`). Because every
+ * `slack_outbound` row references `slack_links.id` (`on delete cascade`) and
+ * every `slack_reactions` write requires a linked channel (whose `slack_links`
+ * row stays even after unlinking or disconnecting), an unlinked channel can
+ * hold neither and skips both sets of per-row probes completely.
+ */
+const channelHasSlackLink = (workspaceId: string, channelId: string) => sql`exists (
+  select 1 from ${slackLinks}
+  where ${slackLinks.channelId} = ${channelId}::uuid
+    and ${slackLinks.workspaceId} = ${workspaceId}::uuid
+)`;
+
+/**
  * The reactions of message `messageId` as `readerId` sees them, as JSON:
  * `[{ emoji, count, reacted, people: [{ userId, name }] }]` in order of
  * first use, or `null` with none. Each part is a range of the primary key
@@ -344,7 +359,7 @@ const seenSequenceOf = (parentMessageId: SQLWrapper, userId: string) => sql`(
  * user's foreign key keeps a row's account there). So a read looks up at
  * most `maxReactionPeopleNamed` names per emoji, however many reacted.
  *
- * It still walks every reaction row of the message, twice: the count of
+ * It still walks every reaction row of a reacted message, twice: the count of
  * each emoji, and the top-N sort of each emoji's people, which with the
  * primary key's order is a pass over the same rows (an index on
  * `(message_id, emoji, created_at, user_id)` would make that one a ten-row
@@ -355,19 +370,26 @@ const seenSequenceOf = (parentMessageId: SQLWrapper, userId: string) => sql`(
  * and that index.
  *
  * Reactions made in Slack are `slack_reactions`, read beside
- * `message_reactions` the same way (one more range of its primary key per
- * part, empty outside linked channels), leaving out those taken back
- * (`removed`). One counts as the member it names (`user_id`, the member
- * matched to its Slack person), named and counted as theirs; someone only
- * in Slack is named by their Slack name, with `slack:` and their Slack
- * person's id in place of a user id, never the reader. A member counts
- * once per emoji whatever holds their reaction: a message whose Slack
- * author was detached (a connection to another Slack workspace) is an
+ * `message_reactions` the same way (gated by {@link channelHasSlackLink}, so
+ * channels never linked to Slack skip `slack_reactions` completely), leaving
+ * out those taken back (`removed`). One counts as the member it names
+ * (`user_id`, the member matched to its Slack person), named and counted as
+ * theirs; someone only in Slack is named by their Slack name, with `slack:`
+ * and their Slack person's id in place of a user id, never the reader. A
+ * member counts once per emoji whatever holds their reaction: a message whose
+ * Slack author was detached (a connection to another Slack workspace) is an
  * ordinary Zeke message, which takes Zeke's presses beside the Slack
- * reactions it kept, so the count is of distinct people and a member in
- * both tables is named once.
+ * reactions it kept, so the count is of distinct people and a member in both
+ * tables is named once.
  */
-const reactionsOf = (messageId: SQLWrapper, readerId: string) => sql<unknown>`(
+const reactionsOf = (
+  messageId: SQLWrapper,
+  workspaceId: string,
+  channelId: string,
+  readerId: string,
+) => {
+  const hasSlackLink = channelHasSlackLink(workspaceId, channelId);
+  return sql<unknown>`(
   select json_agg(json_build_object(
       'emoji', grouped.emoji, 'count', grouped.count, 'reacted', grouped.reacted,
       'people', (
@@ -387,7 +409,8 @@ const reactionsOf = (messageId: SQLWrapper, readerId: string) => sql<unknown>`(
             case when other.user_id is null then other.slack_person_id end,
             other.created_at
           from ${slackReactions} as other
-          where other.message_id = ${messageId} and other.emoji = grouped.emoji
+          where ${hasSlackLink}
+            and other.message_id = ${messageId} and other.emoji = grouped.emoji
             and not other.removed
             and (other.user_id is null or other.user_id <> ${readerId})
             -- A member with this emoji in both tables is named once.
@@ -414,11 +437,13 @@ const reactionsOf = (messageId: SQLWrapper, readerId: string) => sql<unknown>`(
         coalesce(reaction.user_id, 'slack:' || reaction.slack_person_id::text),
         coalesce(reaction.user_id = ${readerId}, false)
       from ${slackReactions} as reaction
-      where reaction.message_id = ${messageId} and not reaction.removed
+      where ${hasSlackLink}
+        and reaction.message_id = ${messageId} and not reaction.removed
     ) as every_reaction
     group by every_reaction.emoji
   ) as grouped
 )`;
+};
 
 /** The columns a read takes from the message's own row. */
 const ownColumns = {
@@ -964,20 +989,6 @@ const columnBy = (
   by === "change" ? table.change : by === "position" ? table.position : table.sequence;
 
 /**
- * Whether `channelId` has any `slack_links` row (active or unlinked).
- * Uncorrelated, so Postgres evaluates it once per page as an InitPlan through
- * `slack_links_pair_key` (leading on `channel_id`). Because
- * `slack_outbound.link_id` references `slack_links.id` with `on delete cascade`,
- * a channel with no link row can hold no `slack_outbound` row, so non-Slack
- * channels skip both per-row `slack_outbound` subqueries completely.
- */
-const channelHasSlackLink = (workspaceId: string, channelId: string) => sql`exists (
-  select 1 from ${slackLinks}
-  where ${slackLinks.channelId} = ${channelId}::uuid
-    and ${slackLinks.workspaceId} = ${workspaceId}::uuid
-)`;
-
-/**
  * When `channelId` has an active Slack DM link with DM sync allowed, its
  * `linked_at` timestamp; `null` for named channels and unlinked conversations.
  * Uncorrelated, so Postgres evaluates it once per page as an InitPlan through
@@ -1031,9 +1042,10 @@ const activeDmLinkedAt = (workspaceId: string, channelId: string) => sql`(
  * one left join by its primary key). No extra round trip per page,
  * and no query per message.
  *
- * So are the reactions ({@link reactionsOf}): for each of the page's rows,
- * one range of `message_reactions`' primary key, after the limit, so a
- * message with no reaction costs one index probe that finds nothing.
+ * So are the reactions ({@link reactionsOf}): gated on live text messages
+ * that have taken a `change` number (every reaction write stamps `change`,
+ * and deleting deletes all reactions), with `slack_reactions` further gated
+ * on {@link channelHasSlackLink}, so untouched rows do zero reaction probes.
  * So are the link previews, for a row that has some (`link_previews`,
  * {@link linkPreviewsOf}): the workspace's row of each link by its primary
  * key, and the workspace's switch once per statement. A row with none
@@ -1188,7 +1200,16 @@ export const selectMessages = (
       parentSlackMentionPeople: sql<unknown>`case when ${page.alsoInChannel} then ${slackMentionPeopleOf(parents.mentions, access.workspaceId)} end`,
       mentionsReader: sql<boolean>`${readerMentions.messageId} is not null`,
       mentionChange: readerMentions.change,
-      reactions: reactionsOf(page.id, access.userId),
+      // Every reaction write (`setReaction`, `setSlackReaction`, `slackHistory`)
+      // stamps `messages.change` on a live text message, and `deleteMessage`
+      // deletes all reactions: untouched, deleted, or event rows skip the
+      // reaction subqueries completely.
+      reactions: sql<unknown>`case
+        when ${page.deletedAt} is null
+          and ${page.kind} = 'text'
+          and ${page.change} is not null
+        then ${reactionsOf(page.id, access.workspaceId, access.channelId, access.userId)}
+      end`,
       linkPreviewsRead: linkPreviewsOf(page, access.workspaceId),
       files: sql<unknown>`case when ${page.fileCount} > 0 and ${page.deletedAt} is null then (
         select coalesce(
