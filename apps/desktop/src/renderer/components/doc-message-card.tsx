@@ -70,7 +70,9 @@ export const DocCardRow = memo(function DocCardRow({
   sentAt,
   when,
   startsGroup,
-  dayHeading,
+  dayHeading = null,
+  dayLabel = null,
+  renderDayHeading,
 }: {
   messageId: string;
   docId: string;
@@ -82,14 +84,20 @@ export const DocCardRow = memo(function DocCardRow({
   /** The time as the list words it (`MessageLayout.when`). */
   when: string;
   startsGroup: boolean;
-  /** The day line above the row, when the day changed. */
-  dayHeading: ReactNode;
+  /** The day line above the row, when passed directly. */
+  dayHeading?: ReactNode;
+  /** Plain day label rendered via `renderDayHeading`, keeping `memo` effective. */
+  dayLabel?: string | null;
+  renderDayHeading?: (label: string) => ReactNode;
 }) {
   const openDoc = use(OpenDocContext);
   const name = authorName ?? "Deleted account";
+  const resolvedDayHeading =
+    dayHeading ??
+    (dayLabel !== null && renderDayHeading !== undefined ? renderDayHeading(dayLabel) : null);
   return (
     <li data-message-id={messageId} className="group/line px-6">
-      {dayHeading}
+      {resolvedDayHeading}
       <div className={startsGroup ? "flex gap-3 pt-3" : "flex gap-3"}>
         {startsGroup ? (
           <InitialAvatar userId={authorId} name={authorName} />

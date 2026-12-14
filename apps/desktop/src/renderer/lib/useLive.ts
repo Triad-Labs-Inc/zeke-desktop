@@ -94,6 +94,21 @@ export function liveOf(
     : undefined;
 }
 
+const presenceIndexCache = new WeakMap<WorkspaceLive, ReadonlyMap<string, Presence>>();
+
+const presenceIndexOf = (live: WorkspaceLive): ReadonlyMap<string, Presence> => {
+  const cached = presenceIndexCache.get(live);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const index = new Map<string, Presence>();
+  for (const person of live.presence ?? []) {
+    index.set(person.userId, person.presence);
+  }
+  presenceIndexCache.set(live, index);
+  return index;
+};
+
 /**
  * The dot to show for `userId`: their presence, or `undefined` for no dot.
  * No dot while the connection is down (never a stale one), and none for
@@ -105,9 +120,9 @@ export function presenceOf(live: WorkspaceLive | undefined, userId: string): Pre
   if (live === undefined || live.presence === null) {
     return undefined;
   }
-  const known = live.presence.find((person) => person.userId === userId);
+  const known = presenceIndexOf(live).get(userId);
   if (known !== undefined) {
-    return known.presence;
+    return known;
   }
   return live.othersOffline ? "offline" : undefined;
 }

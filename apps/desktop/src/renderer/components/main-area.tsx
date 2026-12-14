@@ -1,7 +1,7 @@
 import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { canBrowseChannels } from "@zeke/shared/workspacePermissions";
 import { isThreadPicked } from "../lib/followedThreads.ts";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { markReadRequestOf } from "../lib/inboxItems.ts";
 import { type InboxController, inboxOf } from "../lib/useInbox.ts";
 import type { SlackController } from "../lib/useSlack.ts";
@@ -134,6 +134,14 @@ export function MainArea({
   // A notification's click shows the channel's page, from Members too.
   useNotificationTarget(messages, pages);
   useFocusAfterSearch(pages.page);
+  const openDocActionsRef = useRef({ open: docs.open, go: pages.go });
+  useLayoutEffect(() => {
+    openDocActionsRef.current = { open: docs.open, go: pages.go };
+  });
+  const openDoc = useCallback((docId: string) => {
+    openDocActionsRef.current.open(docId);
+    openDocActionsRef.current.go("docs");
+  }, []);
   if (signedIn && selected !== undefined) {
     const accountId = selected.accountId;
     const workspaceId = selected.workspace.id;
@@ -142,10 +150,6 @@ export function MainArea({
       window.zeke
         .revealThreadParent(accountId, workspaceId, channelId, messageId)
         .catch((error: unknown) => console.error("Could not show the message", error));
-    const openDoc = (docId: string) => {
-      docs.open(docId);
-      pages.go("docs");
-    };
     const channelPage = (view: ChannelPageView) => (
       <OpenDocContext value={openDoc}>
         <ChannelPage

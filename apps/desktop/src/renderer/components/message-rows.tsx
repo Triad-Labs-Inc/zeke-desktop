@@ -317,7 +317,8 @@ export function MessageRows({
           sentAt={message.sentAt}
           when={when}
           startsGroup={startsGroup}
-          dayHeading={dayLabel === null ? null : <DayHeading label={dayLabel} />}
+          dayLabel={dayLabel}
+          renderDayHeading={renderDayHeading}
         />
       );
     }
@@ -586,6 +587,8 @@ function DayHeading({ label }: { label: string }) {
     </h2>
   );
 }
+
+const renderDayHeading = (label: string) => <DayHeading label={label} />;
 
 /**
  * One message. Its props are the plain values it draws, never the message

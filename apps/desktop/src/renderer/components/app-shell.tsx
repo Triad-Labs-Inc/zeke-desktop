@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hasUsableAccount, shownAccountOf, useAccounts } from "../lib/useAccounts.ts";
 import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
@@ -96,7 +96,20 @@ export function AppShell() {
   // "Invite to Zeke" on someone only in Slack: the Invite page, where
   // invite links are made, for someone who may make one.
   const canInvite = selectedEntry !== undefined && canInvitePeople(selectedEntry.workspace.role);
-  const inviteFromSlack = canInvite ? () => pages.go("invite") : null;
+  const goToPageRef = useRef(pages.go);
+  useLayoutEffect(() => {
+    goToPageRef.current = pages.go;
+  });
+  const openSettingsSection = settings.open;
+  const inviteFromSlack = useMemo(
+    () => (canInvite ? () => goToPageRef.current("invite") : null),
+    [canInvite],
+  );
+  const openSlackSettings = useCallback(() => openSettingsSection("slack"), [openSettingsSection]);
+  const openNotificationSettings = useCallback(
+    () => openSettingsSection("notifications"),
+    [openSettingsSection],
+  );
   // Narrowed through `settingsOpen` below, so the open section has its type.
   const settingsSection = settings.section;
   const settingsOpen = settingsSection !== undefined;
@@ -291,8 +304,8 @@ export function AppShell() {
                           pages={pages}
                           slack={slack}
                           coveredBySettings={settingsOpen}
-                          openSlackSettings={() => settings.open("slack")}
-                          openNotificationSettings={() => settings.open("notifications")}
+                          openSlackSettings={openSlackSettings}
+                          openNotificationSettings={openNotificationSettings}
                           notices={outlivedNotices}
                         />
                       </OpenSettingsContext>

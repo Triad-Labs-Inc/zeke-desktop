@@ -2,6 +2,7 @@ import {
   type DocConnectionEnd,
   type DocSession,
   type DocStep,
+  docMaxUpdateBytes,
   docSendDelayMillis,
   docSnapshotDelayMillis,
   type LocalOutcome,
@@ -12,6 +13,7 @@ import type { Doc } from "@zeke/shared";
 import { reconnectDelayMillis, stableAfterMillis } from "@zeke/shared/reconnectTimings";
 import { Clock, Context, Effect, Fiber, Layer, Queue, Random, Semaphore } from "effect";
 import { randomUUID } from "node:crypto";
+import * as Y from "yjs";
 import type { DocOpenAnswer, DocsAnswer, DocSessionEvent } from "../../docsIpc.ts";
 import { Accounts } from "../accounts/Accounts.ts";
 import { findSession } from "../accounts/accountSessions.ts";
@@ -238,58 +240,113 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         ),
       );
 
-    /** One window edit: applied here and written durably; answers whether it was taken. */
-    const keepLocal = (open: OpenDoc, update: Uint8Array) =>
-      open.lock.withPermits(1)(
-        Effect.gen(function* () {
-          const outcome = open.session.applyLocal(update);
-          if (outcome === "empty") {
-            return false;
+    /**
+     * Persists and records `applied` valid local edits, merging contiguous
+     * updates whose byte sum fits within `docMaxUpdateBytes` into a single
+     * cache row so bursts do not multiply SQLite writes.
+     */
+    const persistApplied = (open: OpenDoc, applied: ReadonlyArray<Uint8Array>) =>
+      Effect.gen(function* () {
+        if (applied.length === 0) {
+          return false;
+        }
+        const { accountId, workspaceId, docId } = open.session;
+        const groups: Array<Array<Uint8Array>> = [];
+        let currentGroup: Array<Uint8Array> = [];
+        let groupBytes = 0;
+        for (const update of applied) {
+          if (currentGroup.length > 0 && groupBytes + update.length > docMaxUpdateBytes) {
+            groups.push(currentGroup);
+            currentGroup = [];
+            groupBytes = 0;
           }
-          if (outcome !== "applied") {
-            yield* Effect.logWarning(droppedEditLogs[outcome]);
-            // Edits queued behind it were made on the window's copy that
-            // holds the dropped one: the copy sent below replaces them.
-            yield* Queue.clear(open.local);
-            // The window already shows the edit: it gets this copy back, and `problem` says why.
-            yield* listener.event({
-              kind: "snapshot",
-              sessionId: open.session.sessionId,
-              update: open.session.encode(),
-              state: open.session.state(),
-            });
-            return false;
+          currentGroup.push(update);
+          groupBytes += update.length;
+        }
+        if (currentGroup.length > 0) {
+          groups.push(currentGroup);
+        }
+        for (const group of groups) {
+          const merged = group.length === 1 ? group[0]! : Y.mergeUpdates(group);
+          // Merging disjoint Yjs updates can theoretically add a few header bytes;
+          // fall back to individual updates (each already <= docMaxUpdateBytes) if so.
+          const toPersist = merged.length <= docMaxUpdateBytes ? [merged] : group;
+          for (const entry of toPersist) {
+            const seq = yield* cache.appendUnsentDocUpdate(accountId, workspaceId, docId, entry);
+            if (seq === undefined) {
+              yield* Effect.logWarning(
+                "The local cache could not keep a doc edit; it is kept in memory until it is sent.",
+              );
+            }
+            const wasEmpty = open.session.pending().length === 0;
+            yield* act(open, open.session.addPending(entry, seq));
+            if (wasEmpty) {
+              yield* tellUnsent(accountId, workspaceId);
+            }
           }
-          const { accountId, workspaceId, docId } = open.session;
-          const seq = yield* cache.appendUnsentDocUpdate(accountId, workspaceId, docId, update);
-          if (seq === undefined) {
-            yield* Effect.logWarning(
-              "The local cache could not keep a doc edit; it is kept in memory until it is sent.",
-            );
-          }
-          const wasEmpty = open.session.pending().length === 0;
-          yield* act(open, open.session.addPending(update, seq));
-          if (wasEmpty) {
-            yield* tellUnsent(accountId, workspaceId);
-          }
-          return true;
-        }),
-      );
+        }
+        return true;
+      });
 
-    /** One window edit: applied here, written durably, then sent soon. */
-    const takeLocal = (open: OpenDoc, update: Uint8Array) =>
-      keepLocal(open, update).pipe(
+    /**
+     * Applies a batch of window edits in order, coalescing contiguous valid
+     * updates into one cache write; answers whether any edit was taken.
+     */
+    const keepLocalBatch = (open: OpenDoc, updates: ReadonlyArray<Uint8Array>) =>
+      updates.length === 0
+        ? Effect.succeed(false)
+        : open.lock.withPermits(1)(
+            Effect.gen(function* () {
+              const applied: Array<Uint8Array> = [];
+              let keptAny = false;
+              for (const update of updates) {
+                // Flush any valid prefix before `applyLocal` runs on an oversized
+                // update so `addPending` cannot clear `editTooLarge` set by it.
+                if (applied.length > 0 && update.length > docMaxUpdateBytes) {
+                  keptAny = (yield* persistApplied(open, applied)) || keptAny;
+                  applied.length = 0;
+                }
+                const outcome = open.session.applyLocal(update);
+                if (outcome === "empty") {
+                  continue;
+                }
+                if (outcome !== "applied") {
+                  // Keep any valid edits already applied to `open.session` before
+                  // discarding this edit and anything queued behind it.
+                  const keptPrefix = (yield* persistApplied(open, applied)) || keptAny;
+                  yield* Effect.logWarning(droppedEditLogs[outcome]);
+                  // Edits queued behind it were made on the window's copy that
+                  // holds the dropped one: the copy sent below replaces them.
+                  yield* Queue.clear(open.local);
+                  // The window already shows the edit: it gets this copy back, and `problem` says why.
+                  yield* listener.event({
+                    kind: "snapshot",
+                    sessionId: open.session.sessionId,
+                    update: open.session.encode(),
+                    state: open.session.state(),
+                  });
+                  return keptPrefix;
+                }
+                applied.push(update);
+              }
+              return (yield* persistApplied(open, applied)) || keptAny;
+            }),
+          );
+
+    /** A batch of window edits: applied here, written to the cache, then sent soon. */
+    const takeLocalBatch = (open: OpenDoc, updates: ReadonlyArray<Uint8Array>) =>
+      keepLocalBatch(open, updates).pipe(
         Effect.flatMap((taken) => (taken ? sendSoon(open) : Effect.void)),
       );
 
-    /** Applies the window's edits from `local`, oldest first, until interrupted. */
+    /** Applies the window's edits from `local`, draining bursts in order, until interrupted. */
     const startDrain = (open: OpenDoc) =>
       Effect.gen(function* () {
         open.drain = yield* Effect.forkIn(
           Effect.forever(
-            // Uninterruptible, so stopping the drain never loses an edit already taken off `local`.
-            Queue.take(open.local).pipe(
-              Effect.flatMap((update) => Effect.uninterruptible(takeLocal(open, update))),
+            // Uninterruptible, so stopping the drain never loses edits already taken off `local`.
+            Queue.takeAll(open.local).pipe(
+              Effect.flatMap((updates) => Effect.uninterruptible(takeLocalBatch(open, updates))),
             ),
           ).pipe(Effect.ignoreCause),
           scope,
@@ -307,9 +364,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         if (drain !== undefined) {
           yield* Fiber.interrupt(drain);
         }
-        for (const update of yield* Queue.clear(open.local)) {
-          yield* keepLocal(open, update);
-        }
+        yield* keepLocalBatch(open, yield* Queue.clear(open.local));
       });
 
     /** The person lost the doc, or it was deleted: keep a rescue, or forget it. */

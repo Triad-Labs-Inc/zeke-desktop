@@ -241,19 +241,30 @@ export const copiedMessageText = (text: string, names: MentionNames): string => 
 };
 
 /**
+ * Like {@link plainExcerpt}, taking a prebuilt `userId -> name` map so batch
+ * callers (such as in-channel find) do not rebuild the map per message.
+ */
+export const plainExcerptWithNames = (excerpt: string, names: ReadonlyMap<string, string>) => {
+  const cut = excerpt.endsWith("…");
+  const body = cut ? excerpt.slice(0, -1) : excerpt;
+  // Most messages contain no mention tokens (`<@...>` / `<!...>`): skip the
+  // markdown/mention parser and only normalize line endings.
+  const plain = (
+    body.includes("<")
+      ? plainMentionText(body, (userId) => names.get(userId))
+      : body.replace(/\r\n?/g, "\n")
+  ).trimEnd();
+  return cut ? `${plain}…` : plain;
+};
+
+/**
  * A reply's excerpt of its parent (as `threadExcerpt` gives it, maybe
  * ending in "…") as plain text, its tokens as `@Name` from the people at
  * hand (`@unknown` for anyone else), a token the excerpt cut in half
  * dropped.
  */
-export const plainExcerpt = (excerpt: string, people: ReadonlyArray<NamedPerson>) => {
-  const names = new Map(people.map((person) => [person.userId, person.name]));
-  const cut = excerpt.endsWith("…");
-  const plain = plainMentionText(cut ? excerpt.slice(0, -1) : excerpt, (userId) =>
-    names.get(userId),
-  ).trimEnd();
-  return cut ? `${plain}…` : plain;
-};
+export const plainExcerpt = (excerpt: string, people: ReadonlyArray<NamedPerson>) =>
+  plainExcerptWithNames(excerpt, new Map(people.map((person) => [person.userId, person.name])));
 
 /**
  * What joins a name to the word around it: a letter or a digit, as the

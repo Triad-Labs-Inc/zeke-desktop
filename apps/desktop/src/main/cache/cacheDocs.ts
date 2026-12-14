@@ -369,31 +369,33 @@ export const makeDocRows = (database: DatabaseSync, durably: <A>(work: () => A) 
     docIdsWithUnsent: (workspaceId: string): ReadonlyArray<string> =>
       statements.unsentDocIds.all(workspaceId).map((row) => textOf(row["doc_id"])),
 
-    /** Adds an unsent edit at the end, durably; returns its `seq`. */
+    /**
+     * Adds an unsent edit at the end; returns its `seq`. Written at `NORMAL`
+     * so rapid typing never stalls on per-keystroke `F_FULLFSYNC`; `Cache.ts`
+     * schedules a debounced `checkpoint_fullfsync` truncation (`truncateSoon`,
+     * flushed at quit) to make the burst durable on disk.
+     */
     appendUnsent: (workspaceId: string, docId: string, update: Uint8Array, now: number) =>
-      durably(() =>
-        Number(statements.insertUnsent.run(workspaceId, docId, update, now).lastInsertRowid),
-      ),
+      Number(statements.insertUnsent.run(workspaceId, docId, update, now).lastInsertRowid),
 
     /**
      * Takes out the doc's unsent edits `seqs` (the room stored them, or
-     * refused them as unreadable), durably, in one transaction. Returns
-     * whether it took any.
+     * refused them as unreadable) in one transaction. Returns whether it took
+     * any. Written at `NORMAL`: Yjs updates are idempotent, so a power cut
+     * before the debounced checkpoint at worst re-sends an already-stored edit.
      */
     deleteUnsent: (workspaceId: string, docId: string, seqs: ReadonlyArray<number>) =>
       seqs.length === 0
         ? false
-        : durably(() =>
-            inTransaction(database, () => {
-              let removed = false;
-              for (const seq of seqs) {
-                if (Number(statements.deleteUnsentRow.run(seq, workspaceId, docId).changes) > 0) {
-                  removed = true;
-                }
+        : inTransaction(database, () => {
+            let removed = false;
+            for (const seq of seqs) {
+              if (Number(statements.deleteUnsentRow.run(seq, workspaceId, docId).changes) > 0) {
+                removed = true;
               }
-              return removed;
-            }),
-          ),
+            }
+            return removed;
+          }),
 
     /** Replaces the doc's snapshot. Not durable: the unsent edits are, and the room has the rest. */
     saveSnapshot: (workspaceId: string, docId: string, snapshot: Uint8Array, now: number) => {

@@ -24,9 +24,10 @@ export interface DocCacheMethods {
   /** The docs of the workspace with unsent edits. */
   docIdsWithUnsent(accountId: string, workspaceId: string): Effect.Effect<ReadonlyArray<string>>;
   /**
-   * Adds an unsent edit, durably, creating the file if needed; answers its
-   * `seq` (the frame's `clientSeq`), or `undefined` when it could not be
-   * written (no file to use, a full disk).
+   * Adds an unsent edit, creating the file if needed, and schedules a
+   * debounced WAL checkpoint (`checkpoint_fullfsync`, flushed at quit);
+   * answers its `seq` (the frame's `clientSeq`), or `undefined` when it could
+   * not be written (no file to use, a full disk).
    */
   appendUnsentDocUpdate(
     accountId: string,
@@ -65,13 +66,24 @@ export interface DocCacheFiles {
     create: boolean,
     work: (database: CacheDatabase) => boolean,
   ) => Effect.Effect<void>;
+  /**
+   * Schedules a debounced WAL checkpoint (`truncateSoon`, flushed at quit with
+   * `checkpoint_fullfsync`): used by high-frequency doc edit appends and Acks
+   * so typing never stalls synchronously on the disk.
+   */
+  readonly scheduleCheckpoint: (accountId: string) => Effect.Effect<void>;
   /** Whether a removal of the workspace is pending (`PendingRemovals.isHidden`). */
   readonly isHidden: (accountId: string, workspaceId: string) => boolean;
 }
 
 const noCachedDoc: CachedDoc = { snapshot: undefined, unsent: [] };
 
-export const makeDocCache = ({ withFile, write, isHidden }: DocCacheFiles): DocCacheMethods => ({
+export const makeDocCache = ({
+  withFile,
+  write,
+  scheduleCheckpoint,
+  isHidden,
+}: DocCacheFiles): DocCacheMethods => ({
   docList: (accountId, workspaceId) =>
     isHidden(accountId, workspaceId)
       ? Effect.undefined
@@ -107,16 +119,24 @@ export const makeDocCache = ({ withFile, write, isHidden }: DocCacheFiles): DocC
         return undefined;
       }
       const now = yield* Clock.currentTimeMillis;
-      return yield* withFile(
+      const seq = yield* withFile(
         accountId,
         { create: true, fallback: undefined as number | undefined },
         (database) => database.docs.appendUnsent(workspaceId, docId, update, now),
       );
+      if (seq !== undefined) {
+        yield* scheduleCheckpoint(accountId);
+      }
+      return seq;
     }),
   deleteUnsentDocUpdates: (accountId, workspaceId, docId, seqs) =>
     seqs.length === 0
       ? Effect.void
-      : write(accountId, false, (database) => database.docs.deleteUnsent(workspaceId, docId, seqs)),
+      : withFile(accountId, { create: false, fallback: false }, (database) =>
+          database.docs.deleteUnsent(workspaceId, docId, seqs),
+        ).pipe(
+          Effect.flatMap((removed) => (removed ? scheduleCheckpoint(accountId) : Effect.void)),
+        ),
   saveDocSnapshot: (accountId, workspaceId, docId, snapshot) =>
     Effect.gen(function* () {
       if (isHidden(accountId, workspaceId)) {

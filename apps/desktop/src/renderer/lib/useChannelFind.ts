@@ -9,7 +9,7 @@ import {
   stepMatch,
   workspaceSearchOf,
 } from "./inChannelFind.ts";
-import { plainExcerpt } from "./mentions.ts";
+import { plainExcerptWithNames } from "./mentions.ts";
 import { modalDialogIsOpen } from "./modalDialog.ts";
 import { canSearchWorkspace } from "./quickSwitcher.ts";
 import { recordRecentSearch } from "./quickSwitcherRecents.ts";
@@ -102,8 +102,8 @@ export function useChannelFind({
   }
   const isOpen = enabled && state.key !== null && state.key === channelKey;
   const workspaceMembers = membersOf(members, entry)?.members;
-  const people = useMemo(
-    () => (workspaceMembers ?? []).map((member) => ({ userId: member.userId, name: member.name })),
+  const peopleNames = useMemo(
+    () => new Map((workspaceMembers ?? []).map((member) => [member.userId, member.name])),
     [workspaceMembers],
   );
   const findable = useMemo(
@@ -111,12 +111,12 @@ export function useChannelFind({
       isOpen
         ? messages.map((message) => ({
             id: message.id,
-            text: plainExcerpt(message.text, people),
+            text: plainExcerptWithNames(message.text, peopleNames),
             deleted: message.deleted,
             isHistoryLine: message.event !== null || message.docShared !== undefined,
           }))
         : [],
-    [isOpen, messages, people],
+    [isOpen, messages, peopleNames],
   );
   const query = isOpen ? state.query : "";
   const matchIds = useMemo(() => findMatches(findable, query), [findable, query]);
