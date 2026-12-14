@@ -931,8 +931,9 @@ describe("DocSync", () => {
             yield* waitForState(events, "live", (state) => state.status === "live");
             window.catchUp();
 
-            // Queue a valid edit followed immediately by an oversized edit in the same burst.
-            yield* docSync.applyLocalUpdate(window.sessionId, window.type("Saved prefix"));
+            // Queue two valid edits followed immediately by an oversized edit in the same burst.
+            yield* docSync.applyLocalUpdate(window.sessionId, window.type("Saved "));
+            yield* docSync.applyLocalUpdate(window.sessionId, window.type("prefix"));
             yield* docSync.applyLocalUpdate(
               window.sessionId,
               window.type("x".repeat(docMaxUpdateBytes + 1)),
@@ -940,6 +941,9 @@ describe("DocSync", () => {
             yield* docSync.applyLocalUpdate(window.sessionId, window.type(" dropped suffix"));
             yield* settle;
             assert.strictEqual(lastState(events)?.problem, docNotices.editTooLarge);
+            const persisted = yield* cachedDoc(setup, setup.notes);
+            assert.lengthOf(persisted.unsent, 1);
+            assert.strictEqual(textOf(persisted.unsent[0]!.update), "Saved prefix");
             window.catchUp();
             assert.strictEqual(window.text(), "Saved prefix");
 
