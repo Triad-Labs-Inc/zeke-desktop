@@ -331,7 +331,7 @@ export const canonicalJsonStringify = (value: unknown): string => {
     return JSON.stringify(value) ?? "null";
   }
   if (Array.isArray(value)) {
-    return `[${value.map((entry) => (entry === undefined ? "null" : canonicalJsonStringify(entry))).join(",")}]`;
+    return `[${Array.from(value, (entry) => (entry === undefined ? "null" : canonicalJsonStringify(entry))).join(",")}]`;
   }
   const entries = Object.entries(value)
     .filter(([, entryValue]) => entryValue !== undefined)

@@ -337,6 +337,13 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
     };
   };
 
+  const nextMessageSeq = (chatId: string): number => {
+    const maxRow = database
+      .prepare("SELECT MAX(seq) AS max_seq FROM messages WHERE chat_id = ?")
+      .get(chatId);
+    return typeof maxRow?.max_seq === "number" ? maxRow.max_seq + 1 : 0;
+  };
+
   const getMessageSync = (messageId: string): StudioMessage | undefined => {
     const row = database.prepare("SELECT * FROM messages WHERE message_id = ?").get(messageId);
     return row === undefined ? undefined : decodeMessageRow(dbPath, row);
@@ -563,15 +570,17 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
           const origin = input.origin ?? "studio";
           const targetJson = JSON.stringify(input.target);
 
+          const messageSeq = nextMessageSeq(input.chatId);
           const messageRow = database
             .prepare(
-              `INSERT INTO messages (message_id, chat_id, run_id, role, content, attachments_json, finalized, created_at, updated_at)
-               VALUES (?, ?, ?, 'user', ?, ?, 1, ?, ?)
+              `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'user', ?, ?, 1, ?, ?)
                RETURNING *`,
             )
             .get(
               userMessageId,
               input.chatId,
+              messageSeq,
               runId,
               input.prompt,
               JSON.stringify(attachments),
@@ -740,9 +749,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
     listMessages: (chatId: string): ReadonlyArray<StudioMessage> =>
       runOp("list_messages", () =>
         database
-          .prepare(
-            "SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at ASC, message_id ASC",
-          )
+          .prepare("SELECT * FROM messages WHERE chat_id = ? ORDER BY seq ASC")
           .all(chatId)
           .map((row) => {
             const message = decodeMessageRow(dbPath, row);
@@ -781,12 +788,13 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
           let messageId = run.assistantMessageId;
           if (messageId === null) {
             messageId = input.assistantMessageId ?? randomUUID();
+            const messageSeq = nextMessageSeq(run.chatId);
             database
               .prepare(
-                `INSERT INTO messages (message_id, chat_id, run_id, role, content, attachments_json, finalized, created_at, updated_at)
-                 VALUES (?, ?, ?, 'assistant', '', '[]', 0, ?, ?)`,
+                `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, 'assistant', '', '[]', 0, ?, ?)`,
               )
-              .run(messageId, run.chatId, run.runId, createdAt, createdAt);
+              .run(messageId, run.chatId, messageSeq, run.runId, createdAt, createdAt);
             database
               .prepare("UPDATE runs SET assistant_message_id = ? WHERE run_id = ?")
               .run(messageId, run.runId);

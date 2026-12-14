@@ -302,10 +302,19 @@ describe("Studio wire & protocol schemas", () => {
     expect(Schema.is(ChildRegisteredEvent)(runnerEnvelope.payload)).toBe(true);
   });
 
-  it("canonicalizes object key order deterministically", () => {
+  it("canonicalizes object key order and sparse array holes deterministically", () => {
     const a = canonicalJsonStringify({ b: 2, a: { y: 1, x: undefined, z: 3 } });
     const b = canonicalJsonStringify({ a: { z: 3, y: 1 }, b: 2 });
     expect(a).toBe(b);
     expect(a).toBe('{"a":{"y":1,"z":3},"b":2}');
+    // Sparse arrays serialize holes as null, matching JSON.stringify.
+    const oneHole: Array<unknown> = [];
+    oneHole.length = 1;
+    expect(canonicalJsonStringify(oneHole)).toBe("[null]");
+    const sparse: Array<unknown> = [];
+    sparse.length = 2;
+    sparse[1] = "ok";
+    expect(canonicalJsonStringify(sparse)).toBe('[null,"ok"]');
+    expect(canonicalJsonStringify(oneHole)).not.toBe(canonicalJsonStringify([]));
   });
 });

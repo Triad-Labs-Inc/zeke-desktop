@@ -27,15 +27,16 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync) => void> =
       CREATE TABLE messages (
         message_id TEXT PRIMARY KEY,
         chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE RESTRICT,
+        seq INTEGER NOT NULL,
         run_id TEXT,
         role TEXT NOT NULL,
         content TEXT NOT NULL,
         attachments_json TEXT NOT NULL DEFAULT '[]',
         finalized INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        UNIQUE (chat_id, seq)
       ) STRICT;
-      CREATE INDEX messages_chat_created_idx ON messages (chat_id, created_at ASC, message_id ASC);
       CREATE INDEX messages_run_idx ON messages (run_id);
 
       CREATE TABLE message_chunks (

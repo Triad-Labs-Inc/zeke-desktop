@@ -669,4 +669,69 @@ describe("StudioStore", () => {
         }).pipe(Effect.provide(StudioStore.layer({ storageRoot: root })));
       }),
   );
+
+  it.effect(
+    "orders transcript messages by durable seq regardless of fractional timestamp formatting and keeps latest artifact version monotonic",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+        yield* Effect.gen(function* () {
+          const studio = yield* StudioStore;
+          const chat = yield* studio.createChat(scopeA, { title: "Ordering" });
+          const { run, userMessage } = yield* studio.startRun(scopeA, {
+            chatId: chat.chatId,
+            clientRequestId: "req-order",
+            prompt: "Prompt first",
+            target: defaultTarget,
+            userMessageId: "z-user-msg",
+            createdAt: "2026-01-01T00:00:00Z",
+          });
+          yield* studio.transitionRun(scopeA, { runId: run.runId, to: "running" });
+          const { messageId } = yield* studio.appendMessageChunk(scopeA, {
+            runId: run.runId,
+            delta: "Reply second",
+            assistantMessageId: "a-assistant-msg",
+            // `.001Z` sorts lexicographically BEFORE `Z`, and `a-` sorts before `z-`.
+            createdAt: "2026-01-01T00:00:00.001Z",
+          });
+
+          const messages = yield* studio.listMessages(scopeA, chat.chatId);
+          assert.deepStrictEqual(
+            messages.map((m) => m.messageId),
+            [userMessage.messageId, messageId],
+          );
+
+          const artifact = yield* studio.upsertArtifact(scopeA, {
+            chatId: chat.chatId,
+            relativePath: "work/deck.pptx",
+            displayName: "deck.pptx",
+            mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            sizeBytes: 100,
+            at: "2026-01-01T00:00:00Z",
+          });
+          const v2 = yield* studio.recordArtifactVersion(scopeA, {
+            artifactId: artifact.artifactId,
+            versionNumber: 2,
+            snapshotPath: ".zeke-versions/a/v2.pptx",
+            sha256: "hash-v2",
+            sizeBytes: 250,
+            createdAt: "2026-01-01T00:02:00Z",
+          });
+          // Delayed insert of version 1 must not move latestVersionId backward.
+          yield* studio.recordArtifactVersion(scopeA, {
+            artifactId: artifact.artifactId,
+            versionNumber: 1,
+            snapshotPath: ".zeke-versions/a/v1.pptx",
+            sha256: "hash-v1",
+            sizeBytes: 100,
+            pinned: true,
+            createdAt: "2026-01-01T00:01:00Z",
+          });
+          const [listed] = yield* studio.listArtifacts(scopeA, chat.chatId);
+          assert.strictEqual(listed?.latestVersionId, v2.versionId);
+          assert.strictEqual(listed?.sizeBytes, 250);
+          assert.strictEqual(listed?.updatedAt, "2026-01-01T00:02:00Z");
+        }).pipe(Effect.provide(StudioStore.layer({ storageRoot: root })));
+      }),
+  );
 });

@@ -490,6 +490,14 @@ export const makeApprovalsAndArtifactsOps = (args: {
           ) {
             throw new StudioNotFoundError({ entity: "run", id: input.runId });
           }
+          const maxVersionRow = db
+            .prepare(
+              "SELECT MAX(version_number) AS max_version FROM artifact_versions WHERE artifact_id = ?",
+            )
+            .get(input.artifactId);
+          const currentMaxVersion =
+            typeof maxVersionRow?.max_version === "number" ? maxVersionRow.max_version : 0;
+
           const versionId = input.versionId ?? randomUUID();
           const createdAt = input.createdAt ?? nowIso();
           const row = db
@@ -511,9 +519,11 @@ export const makeApprovalsAndArtifactsOps = (args: {
               input.pinned ? 1 : 0,
               createdAt,
             );
-          db.prepare(
-            "UPDATE artifacts SET latest_version_id = ?, size_bytes = ?, updated_at = ? WHERE artifact_id = ?",
-          ).run(versionId, input.sizeBytes, createdAt, input.artifactId);
+          if (input.versionNumber > currentMaxVersion) {
+            db.prepare(
+              "UPDATE artifacts SET latest_version_id = ?, size_bytes = ?, updated_at = ? WHERE artifact_id = ?",
+            ).run(versionId, input.sizeBytes, createdAt, input.artifactId);
+          }
           return decodeArtifactVersionRow(
             dbPath,
             requireRow(dbPath, row, "missing_artifact_version_after_insert"),
