@@ -1,15 +1,21 @@
 import { inboxMaxLimit, type InboxFilter, inboxReactorsNamed } from "@zeke/shared/inboxFilters";
+import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { isUtcInstantText } from "@zeke/shared/utcInstants";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
 import {
   type Branches,
+  docCommentsBranch,
+  docPublicLinksBranch,
   type InboxCursor,
   type InboxDocKinds,
   inboxBranches,
   inboxPrelude,
+  mentionsBranch,
   othersReactions,
+  reactionsBranch,
+  type SharedBranchCtes,
   unreadCountOf,
 } from "./inboxBranches.ts";
 import { docCommentItemJoin } from "./inboxDocComments.ts";
@@ -109,12 +115,15 @@ const mentionKindOf = (member: WorkspaceMember) => sql`case when page.kind = 'me
 const reactionsOf = (member: WorkspaceMember) => {
   const others = othersReactions(sql`msg.id`, member);
   return sql`left join lateral (
+    with other as materialized (
+      select r.* from ${others} as r where page.kind = 'reaction'
+    )
     select
       (select coalesce(json_agg(json_build_object('emoji', grouped.emoji, 'count', grouped.count)
           order by grouped.first_at, grouped.emoji), '[]'::json)
         from (
           select other.emoji, count(distinct other.who) as count, min(other.created_at) as first_at
-          from ${others} as other
+          from other
           group by other.emoji
         ) as grouped) as emojis,
       (select coalesce(json_agg(json_build_object('userId', named.who, 'name', named.name)
@@ -123,7 +132,7 @@ const reactionsOf = (member: WorkspaceMember) => {
           select reactor.who, reactor.at, coalesce(person.name, slack_person.name) as name
           from (
             select other.who, max(other.created_at) as at
-            from ${others} as other
+            from other
             group by other.who
           ) as reactor
           left join ${users} as person on person.id = reactor.who
@@ -133,7 +142,7 @@ const reactionsOf = (member: WorkspaceMember) => {
           order by reactor.at desc, reactor.who
           limit ${sql.raw(String(inboxReactorsNamed))}
         ) as named) as reactors,
-      (select count(distinct other.who) from ${others} as other) as total_reactors
+      (select count(distinct other.who) from other) as total_reactors
     where page.kind = 'reaction'
   ) as reacted on true`;
 };
@@ -147,21 +156,87 @@ const reactionsOf = (member: WorkspaceMember) => {
  */
 export const inboxStatement = (member: WorkspaceMember, input: InboxQuery) => {
   const limit = input.limit + 1;
-  const branches = inboxBranches(branchesOf(input.filter, input), {
-    member,
-    before: input.before,
-    unreadsOnly: input.unreadsOnly,
-    limit,
-  });
+  const prelude = inboxPrelude(member, { includeDocs: input.includeDocs });
   const msg = sql`msg`;
   const isThread = sql`page.kind = 'thread'`;
-  return sql`with ${inboxPrelude(member)}, page as (
-    select picked.* from (${branches}) as picked
-    order by picked.activity_at desc, picked.item_key desc
-    limit ${limit}
-  ), counted as (
-    select ${unreadCountOf(member, input)} as unread_count
-  )
+
+  const ctes: Array<SQL> = [prelude];
+  if (input.filter === "all" && input.unreadsOnly && input.before === undefined) {
+    // The page and unread count read the exact same unread pool once.
+    const poolLimit = Math.max(limit, unreadCountCap);
+    const allBranches = inboxBranches(branchesOf("all", input), {
+      member,
+      before: undefined,
+      unreadsOnly: true,
+      limit: poolLimit,
+    });
+    ctes.push(
+      sql`unread_pool as materialized (select picked.* from (${allBranches}) as picked)`,
+      sql`page as (select * from unread_pool order by activity_at desc, item_key desc limit ${limit})`,
+      sql`counted as (select least((select count(*) from unread_pool), ${unreadCountCap}) as unread_count)`,
+    );
+  } else {
+    // Branches without an activity_at index already scan their full set for
+    // the page and compute is_unread; materializing them once avoids running
+    // the same scans a second time inside unreadCountOf.
+    const pageBranches = branchesOf(input.filter, input);
+    const canShare = !input.unreadsOnly || input.before === undefined;
+    const sharedFilters = {
+      member,
+      before: undefined,
+      unreadsOnly: input.unreadsOnly,
+      limit: input.unreadsOnly ? Math.max(limit, unreadCountCap) : undefined,
+    };
+    const shared: {
+      mentions?: string;
+      reactions?: string;
+      docComments?: string;
+      docPublicLinks?: string;
+    } = {};
+    if (canShare && pageBranches.mentions) {
+      shared.mentions = "shared_mentions";
+      ctes.push(sql`shared_mentions as materialized ${mentionsBranch(sharedFilters)}`);
+    }
+    if (canShare && pageBranches.reactions) {
+      shared.reactions = "shared_reactions";
+      ctes.push(sql`shared_reactions as materialized ${reactionsBranch(sharedFilters)}`);
+    }
+    if (canShare && pageBranches.docComments === "all") {
+      shared.docComments = "shared_doc_comments";
+      ctes.push(
+        sql`shared_doc_comments as materialized ${docCommentsBranch(sharedFilters, false)}`,
+      );
+    }
+    if (canShare && pageBranches.docPublicLinks) {
+      shared.docPublicLinks = "shared_doc_public_links";
+      ctes.push(
+        sql`shared_doc_public_links as materialized ${docPublicLinksBranch(sharedFilters)}`,
+      );
+    }
+    const sharedCtes: SharedBranchCtes = shared;
+    const branches = inboxBranches(
+      pageBranches,
+      {
+        member,
+        before: input.before,
+        unreadsOnly: input.unreadsOnly,
+        limit,
+      },
+      sharedCtes,
+    );
+    ctes.push(
+      sql`page as (
+        select picked.* from (${branches}) as picked
+        order by picked.activity_at desc, picked.item_key desc
+        limit ${limit}
+      )`,
+      sql`counted as (
+        select ${unreadCountOf(member, input, sharedCtes)} as unread_count
+      )`,
+    );
+  }
+
+  return sql`with ${sql.join(ctes, sql`, `)}
   select counted.unread_count, item.*
   from counted
   left join (
@@ -197,7 +272,7 @@ export const inboxStatement = (member: WorkspaceMember, input: InboxQuery) => {
  * count for the person, up to `unreadCountCap`.
  */
 const unreadCountStatement = (member: WorkspaceMember, kinds: InboxDocKinds) =>
-  sql`with ${inboxPrelude(member)} select ${unreadCountOf(member, kinds)} as unread_count`;
+  sql`with ${inboxPrelude(member, { includeDocs: kinds.includeDocs })} select ${unreadCountOf(member, kinds)} as unread_count`;
 
 /**
  * A page of at most `limit` items of `member`'s Inbox in their workspace,

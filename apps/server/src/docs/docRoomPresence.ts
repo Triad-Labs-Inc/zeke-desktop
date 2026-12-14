@@ -4,6 +4,7 @@ import {
   type DocSyncFrame,
   docMaxCursorConnections,
   docMaxPresencePeople,
+  encodeDocSyncFrame,
 } from "@zeke/shared/docSyncProtocol";
 import type { DocSocket, OpenSocket } from "./docRoomCore.ts";
 import { admitFrame, type FrameWindow } from "./docRoomFrameWindow.ts";
@@ -90,8 +91,9 @@ export type DocRoomPresence = ReturnType<typeof makeDocRoomPresence>;
 export const makeDocRoomPresence = (input: {
   readonly openSockets: () => ReadonlyArray<OpenSocket>;
   readonly send: (socket: DocSocket, frame: DocSyncFrame) => void;
+  readonly sendEncoded: (socket: DocSocket, encoded: Uint8Array) => void;
 }) => {
-  const { openSockets, send } = input;
+  const { openSockets, send, sendEncoded } = input;
   const cursors = new Map<string, DocRemoteCursor>();
   const cursorWindows = new Map<string, FrameWindow>();
   let toldKey: string | undefined;
@@ -105,12 +107,12 @@ export const makeDocRoomPresence = (input: {
     return listed;
   };
 
-  /** Sends `cursor` to every open connection but its own. */
+  /** Sends `cursor` to every open connection but its own, encoding the frame once. */
   const relay = (cursor: DocRemoteCursor) => {
-    const frame: DocSyncFrame = { kind: "RemoteCursor", ...cursor };
+    const encoded = encodeDocSyncFrame({ kind: "RemoteCursor", ...cursor });
     for (const other of openSockets()) {
       if (other.attachment.connectionId !== cursor.connectionId) {
-        send(other.socket, frame);
+        sendEncoded(other.socket, encoded);
       }
     }
   };
@@ -151,8 +153,9 @@ export const makeDocRoomPresence = (input: {
     ]);
     if (key !== toldKey) {
       toldKey = key;
+      const encoded = encodeDocSyncFrame(frame);
       for (const each of open) {
-        send(each.socket, frame);
+        sendEncoded(each.socket, encoded);
       }
     }
     return frame;

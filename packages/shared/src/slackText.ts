@@ -197,6 +197,10 @@ const tokenInCode = (token: Token) => {
   return label ?? decodeEntities(token.target);
 };
 
+const entityAt = /&(?:amp|lt|gt);/y;
+const emojiAt = /:([a-z0-9_+'-]{1,64}):(?::(skin-tone-[2-6]):)?/y;
+const asciiPunct = /[!-/:-@[-`{-~]/;
+
 class Converter {
   private readonly mentioned = new Set<string>();
   private wroteChannel = false;
@@ -284,57 +288,90 @@ class Converter {
    */
   text(text: string, next?: string): string {
     let out = "";
+    let plainStart = 0;
     let index = 0;
+    // Cached position of the next `>` so unclosed `<` runs stay O(N).
+    let nextCloseAngle = -2;
     while (index < text.length) {
       const character = text[index] ?? "";
       if (character === "<") {
-        const end = text.indexOf(">", index + 1);
-        if (end !== -1) {
-          out += this.token(tokenOf(text.slice(index + 1, end)));
-          index = end + 1;
+        if (nextCloseAngle === -2 || (nextCloseAngle !== -1 && nextCloseAngle <= index)) {
+          nextCloseAngle = text.indexOf(">", index + 1);
+        }
+        if (plainStart < index) {
+          out += text.slice(plainStart, index);
+        }
+        if (nextCloseAngle !== -1) {
+          out += this.token(tokenOf(text.slice(index + 1, nextCloseAngle)));
+          index = nextCloseAngle + 1;
+          plainStart = index;
           continue;
         }
         out += "\\<";
         index += 1;
+        plainStart = index;
         continue;
       }
       if (character === "&") {
-        const entity = /^&(amp|lt|gt);/.exec(text.slice(index, index + 5));
+        entityAt.lastIndex = index;
+        const entity = entityAt.exec(text);
         if (entity !== null) {
-          out += entity[1] === "lt" ? "\\<" : entity[1] === "gt" ? ">" : "&";
+          if (plainStart < index) {
+            out += text.slice(plainStart, index);
+          }
+          out += entity[0] === "&lt;" ? "\\<" : entity[0] === "&gt;" ? ">" : "&";
           index += entity[0].length;
+          plainStart = index;
           continue;
         }
       }
       if (character === ":") {
-        const emoji = /^:([a-z0-9_+'-]{1,64}):(?::(skin-tone-[2-6]):)?/.exec(
-          text.slice(index, index + 90),
-        );
+        emojiAt.lastIndex = index;
+        const emoji = emojiAt.exec(text);
         if (emoji !== null) {
           const shown = emojiOfSlackName(
             emoji[2] === undefined ? (emoji[1] ?? "") : `${emoji[1] ?? ""}::${emoji[2]}`,
           );
           if (shown !== null) {
+            if (plainStart < index) {
+              out += text.slice(plainStart, index);
+            }
             out += shown;
             index += emoji[0].length;
+            plainStart = index;
             continue;
           }
         }
       }
       if (character === "`") {
         // Only the plain reading hands text with a backtick here.
+        if (plainStart < index) {
+          out += text.slice(plainStart, index);
+        }
         out += "\\`";
         index += 1;
+        plainStart = index;
         continue;
       }
       if (character === "\\") {
         const after = index + 1 < text.length ? text[index + 1] : next;
-        out += after !== undefined && /[!-/:-@[-`{-~]/.test(after) ? "\\\\" : "\\";
-        index += 1;
-        continue;
+        if (after !== undefined && asciiPunct.test(after)) {
+          if (plainStart < index) {
+            out += text.slice(plainStart, index);
+          }
+          out += "\\\\";
+          index += 1;
+          plainStart = index;
+          continue;
+        }
       }
-      out += character;
       index += 1;
+    }
+    if (plainStart === 0) {
+      return text;
+    }
+    if (plainStart < text.length) {
+      out += text.slice(plainStart);
     }
     return out;
   }
@@ -362,17 +399,28 @@ const convertWhole = (
   }
   let out = "";
   let index = 0;
+  // Monotonic lookahead positions so unclosed fences/backticks stay O(N).
+  let nextFence = -2;
+  let nextTick = -2;
+  let nextLineEnd = -2;
   while (index < text.length) {
-    const fence = text.indexOf("```", index);
-    const tick = text.indexOf("`", index);
-    if (tick === -1) {
+    if (nextTick === -2 || (nextTick !== -1 && nextTick < index)) {
+      nextTick = text.indexOf("`", index);
+    }
+    if (nextTick === -1) {
       out += converter.text(text.slice(index));
       break;
     }
+    if (nextFence === -2 || (nextFence !== -1 && nextFence < index)) {
+      nextFence = text.indexOf("```", index);
+    }
+    const tick = nextTick;
+    const fence = nextFence;
     out += converter.text(text.slice(index, tick), "`");
     if (tick === fence) {
       const close = text.indexOf("```", fence + 3);
       if (close === -1) {
+        nextFence = -1;
         out += "\\`\\`\\`";
         index = fence + 3;
         continue;
@@ -381,15 +429,24 @@ const convertWhole = (
         .replace(/^\n/, "")
         .replace(/\n$/, "");
       const before = out === "" || out.endsWith("\n") ? "" : "\n";
-      const afterText = text.slice(close + 3);
-      const after = afterText === "" || afterText.startsWith("\n") ? "" : "\n";
+      const after = close + 3 < text.length && text[close + 3] !== "\n" ? "\n" : "";
       out += `${before}\`\`\`\n${inside}\n\`\`\`${after}`;
       index = close + 3;
       continue;
     }
-    const lineEnd = text.indexOf("\n", tick + 1);
+    if (nextLineEnd === -2 || (nextLineEnd !== -1 && nextLineEnd <= tick)) {
+      nextLineEnd = text.indexOf("\n", tick + 1);
+    }
+    const lineEnd = nextLineEnd;
     const close = text.indexOf("`", tick + 1);
-    if (close === -1 || (lineEnd !== -1 && close > lineEnd) || close === tick + 1) {
+    if (close === -1) {
+      nextTick = -1;
+      out += "\\`";
+      index = tick + 1;
+      continue;
+    }
+    if ((lineEnd !== -1 && close > lineEnd) || close === tick + 1) {
+      nextTick = close;
       out += "\\`";
       index = tick + 1;
       continue;

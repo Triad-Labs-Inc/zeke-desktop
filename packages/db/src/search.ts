@@ -235,15 +235,12 @@ const messageConditions = (member: WorkspaceMember, query: WorkspaceSearchQuery)
   return conditions;
 };
 
-/** What a message or file row shows of its message and its author. */
-const messagePartColumns = sql`${placeColumns}, ${messages.id} as message_id,
-  ${messages.parentMessageId} as parent_message_id,
-  ${messageAuthorColumns(sql`${messages}`)}`;
-
 /**
  * Shared builder for the Messages and Files tabs: both enforce active
  * membership, readable channels, active retention, non-empty search
  * bounds, `tsquery` matching, `hasLink`, cursor pagination, and sort order.
+ * Author joins, conversation people, and Slack mention lookups run only
+ * after `LIMIT` on the returned page rows.
  */
 const messageSearchStatement = (
   member: WorkspaceMember,
@@ -254,14 +251,16 @@ const messageSearchStatement = (
     readonly id: SQL;
     readonly source: SQL;
     readonly conditions: ReadonlyArray<SQL>;
-    readonly columns: SQL;
+    readonly innerColumns: SQL;
+    readonly outerColumns: SQL;
   },
 ): SQL | undefined => {
   const tsquery = searchQueryExpression(parts);
   if (tsquery === undefined && query.channelId === undefined && query.authorUserId === undefined) {
     return undefined;
   }
-  const rank = searchRankOf(spec.vector, tsquery);
+  const computesRank = query.sort === "relevant" && tsquery !== undefined;
+  const rank = computesRank ? sql`scored.rank` : sql`0::real`;
   const at = sql`${messages.createdAt}`;
   const conditions: Array<SQL> = [...spec.conditions, ...messageConditions(member, query)];
   if (tsquery !== undefined) {
@@ -274,18 +273,36 @@ const messageSearchStatement = (
   if (past !== undefined) {
     conditions.push(past);
   }
-  return sql`${preludeOf(member)}
-  select ${messagePartColumns}, ${spec.columns},
-    ${exactTime(at)} as cursor_key, ${spec.id}::text as cursor_id,
-    ${query.sort === "relevant" ? sql`(${rank})::text` : sql`null`} as cursor_rank
-  from me
-  cross join kept
-  ${spec.source}
-  ${placeJoins(member)}
-  ${messageAuthorJoin(sql`${messages}`)}
-  where ${sql.join(conditions, sql` and `)}
-  order by ${searchOrderOf(query, rank, at, spec.id)}
-  limit ${query.limit + 1}`;
+  const outerOrder =
+    query.sort === "relevant"
+      ? sql`hits.sort_rank desc, hits.created_at desc, hits.sort_id desc`
+      : sql`hits.created_at desc, hits.sort_id desc`;
+  return sql`${preludeOf(member)},
+  hits as (
+    select place.id as place_id, ${messages.id} as message_id,
+      ${messages.parentMessageId} as parent_message_id,
+      ${messages.sequence} as sequence, ${messages.authorUserId} as author_user_id,
+      ${messages.slackAuthorId} as slack_author_id, ${messages.createdAt} as created_at,
+      ${spec.innerColumns},
+      ${spec.id} as sort_id, ${rank} as sort_rank
+    from me
+    cross join kept
+    ${spec.source}
+    ${placeJoins(member)}
+    ${computesRank ? sql`cross join lateral (select ${searchRankOf(spec.vector, tsquery)} as rank) as scored` : sql``}
+    where ${sql.join(conditions, sql` and `)}
+    order by ${searchOrderOf(query, rank, at, spec.id)}
+    limit ${query.limit + 1}
+  )
+  select ${placeColumns}, hits.message_id, hits.parent_message_id,
+    ${messageAuthorColumns(sql`hits`)}, ${spec.outerColumns},
+    ${exactTime(sql`hits.created_at`)} as cursor_key, hits.sort_id::text as cursor_id,
+    ${query.sort === "relevant" ? sql`(hits.sort_rank)::text` : sql`null`} as cursor_rank
+  from hits
+  join ${channels} as place
+    on place.id = hits.place_id and place.workspace_id = ${member.workspaceId}::uuid
+  ${messageAuthorJoin(sql`hits`)}
+  order by ${outerOrder}`;
 };
 
 /**
@@ -314,10 +331,12 @@ export const searchMessagesStatement = (
     id: sql`${messages.id}`,
     source: sql`cross join ${messages}`,
     conditions: extra,
-    columns: sql`${messages.text} as text,
-      ${slackMentionPeopleOf(sql`${messages.mentions}`, member.workspaceId)} as slack_mention_people,
+    innerColumns: sql`${messages.text} as text, ${messages.mentions} as mentions,
       ${messages.replyCount} as reply_count, ${messages.fileCount} as file_count,
       ${hasLinkOf} as has_link`,
+    outerColumns: sql`hits.text,
+      ${slackMentionPeopleOf(sql`hits.mentions`, member.workspaceId)} as slack_mention_people,
+      hits.reply_count, hits.file_count, hits.has_link`,
   });
 };
 
@@ -346,9 +365,11 @@ export const searchFilesStatement = (
         on ${messages.id} = ${messageFiles.messageId}
         and ${messages.channelId} = ${messageFiles.channelId}`,
     conditions: extra,
-    columns: sql`${messageFiles.id} as file_id, ${messageFiles.name} as name,
+    innerColumns: sql`${messageFiles.id} as file_id, ${messageFiles.name} as name,
       ${messageFiles.kind} as file_kind, ${messageFiles.mediaKind} as media_kind,
       ${messageFiles.size} as size, ${messageFiles.previewSize} is not null as has_preview`,
+    outerColumns: sql`hits.file_id, hits.name, hits.file_kind, hits.media_kind,
+      hits.size, hits.has_preview`,
   });
 };
 

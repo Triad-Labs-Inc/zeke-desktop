@@ -1,6 +1,10 @@
 import { unreadCountCap } from "@zeke/shared/unreadCounts";
 import { sql, type SQL } from "drizzle-orm";
-import { commentableDocsOf, docCommentEventsOf, docCommentUnread } from "./inboxDocComments.ts";
+import {
+  commentableDocsOf,
+  docCommentNewestEventAt,
+  docCommentUnread,
+} from "./inboxDocComments.ts";
 import {
   docComments,
   docPublicLinks,
@@ -11,6 +15,7 @@ import {
   messageMentions,
   messageReactions,
   messages,
+  slackPeople,
   slackReactions,
   threadReads,
 } from "./schema.ts";
@@ -78,22 +83,41 @@ export interface BranchFilters {
   readonly member: WorkspaceMember;
   readonly before: InboxCursor | undefined;
   readonly unreadsOnly: boolean;
-  readonly limit: number;
+  readonly limit: number | undefined;
 }
 
 /**
- * `me` (the person's active member row, with their role) and `mark`
- * (their "Mark all as read" time, `-infinity` with none), for every
- * branch.
+ * `me` (the person's active member row, with their role), `mark` (their
+ * "Mark all as read" time, `-infinity` with none), `has_slack` (whether
+ * the workspace has any `slack_people` row, so non-Slack workspaces skip
+ * `slack_reactions`), and optionally `commentable_docs` (materialized once
+ * across page + unread count).
  */
-export const inboxPrelude = (member: WorkspaceMember) => sql`${activeMemberCte(member)},
-  mark as materialized (
-    select coalesce((
-      select ${inboxReads.markedAllReadAt} from ${inboxReads}
-      where ${inboxReads.workspaceId} = ${member.workspaceId}::uuid
-        and ${inboxReads.userId} = ${member.userId}
-    ), '-infinity'::timestamptz) as at
-  )`;
+export const inboxPrelude = (
+  member: WorkspaceMember,
+  options?: { readonly includeDocs?: boolean },
+) => {
+  const parts: Array<SQL> = [
+    activeMemberCte(member),
+    sql`mark as materialized (
+      select coalesce((
+        select ${inboxReads.markedAllReadAt} from ${inboxReads}
+        where ${inboxReads.workspaceId} = ${member.workspaceId}::uuid
+          and ${inboxReads.userId} = ${member.userId}
+      ), '-infinity'::timestamptz) as at
+    )`,
+    sql`has_slack as materialized (
+      select exists (
+        select 1 from ${slackPeople}
+        where ${slackPeople.workspaceId} = ${member.workspaceId}::uuid
+      ) as has
+    )`,
+  ];
+  if (options?.includeDocs) {
+    parts.push(sql`commentable_docs as materialized (${commentableDocsOf(member)})`);
+  }
+  return sql.join(parts, sql`, `);
+};
 
 /** The person may read the channel now and has not muted it. */
 const placeAllowed = sql`${readablePlace} and own.notify is distinct from 'nothing'`;
@@ -102,7 +126,7 @@ const placeAllowed = sql`${readablePlace} and own.notify is distinct from 'nothi
 const keyOf = (kind: string, id: SQL) => sql`(${kind} || ':' || ${id}::text) collate "C"`;
 
 /** Rows past the cursor, or every one with no cursor. */
-const pastCursor = (activityAt: SQL, itemKey: SQL, before: InboxCursor | undefined) =>
+export const pastInboxCursor = (activityAt: SQL, itemKey: SQL, before: InboxCursor | undefined) =>
   before === undefined
     ? sql``
     : sql`and (${activityAt}, ${itemKey}) < (${before.activityAt}::timestamptz, ${before.itemKey}::text collate "C")`;
@@ -110,8 +134,11 @@ const pastCursor = (activityAt: SQL, itemKey: SQL, before: InboxCursor | undefin
 const onlyUnread = (filters: BranchFilters, isUnread: SQL) =>
   filters.unreadsOnly ? sql`and ${isUnread}` : sql``;
 
+const orderAndLimit = (activityAt: SQL, limit: number | undefined) =>
+  limit === undefined ? sql`` : sql`order by ${activityAt} desc, item_key desc limit ${limit}`;
+
 /** The mentions of the person. */
-const mentionsBranch = (filters: BranchFilters) => {
+export const mentionsBranch = (filters: BranchFilters) => {
   const { member } = filters;
   const isUnread = sql`(${messages.sequence} > coalesce(own.last_read_sequence, 0)
     and ${messages.createdAt} > mark.at
@@ -144,10 +171,9 @@ const mentionsBranch = (filters: BranchFilters) => {
       and ${messages.kind} = 'text'
       and ${messages.authorUserId} is distinct from ${member.userId}
       and ${placeAllowed}
-      ${pastCursor(sql`${messages.createdAt}`, itemKey, filters.before)}
+      ${pastInboxCursor(sql`${messages.createdAt}`, itemKey, filters.before)}
       ${onlyUnread(filters, isUnread)}
-    order by ${messages.createdAt} desc, item_key desc
-    limit ${filters.limit}
+    ${orderAndLimit(sql`${messages.createdAt}`, filters.limit)}
   )`;
 };
 
@@ -156,7 +182,7 @@ const mentionsBranch = (filters: BranchFilters) => {
  * repliers), each unread over its `seen` while `threadHasNewReplies` and
  * no "Mark all as read" since its last reply.
  */
-const threadsBranches = (filters: BranchFilters) => {
+export const threadsBranches = (filters: BranchFilters & { readonly limit: number }) => {
   const { member } = filters;
   const itemKey = keyOf("thread", sql`${messages.id}`);
   const isUnread = (seen: SQL) => sql`(${hasNewReplies(member, seen)}
@@ -169,7 +195,7 @@ const threadsBranches = (filters: BranchFilters) => {
     alsoFrom: sql`cross join mark`,
     where: (seen) => sql`and not (${messages.recentReplierIds} <@ array[${member.userId}::text])
       and own.notify is distinct from 'nothing'
-      ${pastCursor(sql`${messages.lastReplyAt}`, itemKey, filters.before)}
+      ${pastInboxCursor(sql`${messages.lastReplyAt}`, itemKey, filters.before)}
       ${onlyUnread(filters, isUnread(seen))}`,
     orderBy: sql`${messages.lastReplyAt} desc, item_key desc`,
     limit: filters.limit,
@@ -197,13 +223,14 @@ export const othersReactions = (messageId: SQL, member: WorkspaceMember) => sql`
   select reaction.emoji, reaction.created_at,
     coalesce(reaction.user_id, 'slack:' || reaction.slack_person_id::text) as who
   from ${slackReactions} as reaction
-  where reaction.message_id = ${messageId} and not reaction.removed
+  where (select has from has_slack)
+    and reaction.message_id = ${messageId} and not reaction.removed
     and reaction.event_ts is not null
     and (reaction.user_id is null or reaction.user_id <> ${member.userId})
 )`;
 
 /** Other people's reactions to the person's own messages, one item per message. */
-const reactionsBranch = (filters: BranchFilters) => {
+export const reactionsBranch = (filters: BranchFilters) => {
   const { member } = filters;
   const isUnread = sql`(newest.at > mark.at
     and not exists (
@@ -220,26 +247,32 @@ const reactionsBranch = (filters: BranchFilters) => {
     cross join ${messages}
     ${placeJoins(member)}
     cross join lateral (
-      select max(other.created_at) as at
-      from ${othersReactions(sql`${messages.id}`, member)} as other
+      select greatest(
+        (select max(reaction.created_at) from ${messageReactions} as reaction
+          where reaction.message_id = ${messages.id} and reaction.user_id <> ${member.userId}),
+        case when (select has from has_slack) then (
+          select max(reaction.created_at) from ${slackReactions} as reaction
+          where reaction.message_id = ${messages.id} and not reaction.removed
+            and reaction.event_ts is not null
+            and (reaction.user_id is null or reaction.user_id <> ${member.userId})
+        ) end
+      ) as at
     ) as newest
     where ${messages.workspaceId} = ${member.workspaceId}::uuid
       and ${messages.authorUserId} = ${member.userId}
       and ${isChangedOwnRow}
       and newest.at is not null
       and ${placeAllowed}
-      ${pastCursor(sql`newest.at`, itemKey, filters.before)}
+      ${pastInboxCursor(sql`newest.at`, itemKey, filters.before)}
       ${onlyUnread(filters, isUnread)}
-    order by newest.at desc, item_key desc
-    limit ${filters.limit}
+    ${orderAndLimit(sql`newest.at`, filters.limit)}
   )`;
 };
 
 /** The comments on docs the person may comment on, by their newest event that concerns them. */
-const docCommentsBranch = (filters: BranchFilters, mentionsOnly: boolean) => {
+export const docCommentsBranch = (filters: BranchFilters, mentionsOnly: boolean) => {
   const { member } = filters;
   const comment = sql`${docComments}`;
-  const events = docCommentEventsOf(member.userId, comment, sql`doc.owner_id`, mentionsOnly);
   const isUnread = docCommentUnread(member.userId, comment, sql`newest.at`);
   const itemKey = keyOf("doc_comment", sql`${docComments.id}`);
   return sql`(
@@ -247,18 +280,15 @@ const docCommentsBranch = (filters: BranchFilters, mentionsOnly: boolean) => {
       ${itemKey} as item_key, ${isUnread} as is_unread, 0::bigint as seen
     from me
     cross join mark
-    cross join ${commentableDocsOf(member)} as doc
+    cross join commentable_docs as doc
     join ${docComments}
       on ${docComments.workspaceId} = ${member.workspaceId}::uuid
       and ${docComments.docId} = doc.id
-    cross join lateral (
-      select max(event.at) as at from ${events} as event
-    ) as newest
+    cross join lateral ${docCommentNewestEventAt(member.userId, comment, sql`doc.owner_id`, mentionsOnly)} as newest
     where newest.at is not null
-      ${pastCursor(sql`newest.at`, itemKey, filters.before)}
+      ${pastInboxCursor(sql`newest.at`, itemKey, filters.before)}
       ${onlyUnread(filters, isUnread)}
-    order by newest.at desc, item_key desc
-    limit ${filters.limit}
+    ${orderAndLimit(sql`newest.at`, filters.limit)}
   )`;
 };
 
@@ -267,7 +297,7 @@ const docCommentsBranch = (filters: BranchFilters, mentionsOnly: boolean) => {
  * unread until the owner marked it read (`owner_read_at`) or "Mark all as
  * read" came, at or after `enabled_at`.
  */
-const docPublicLinksBranch = (filters: BranchFilters) => {
+export const docPublicLinksBranch = (filters: BranchFilters) => {
   const { member } = filters;
   const isUnread = sql`((${docPublicLinks.ownerReadAt} is null
       or ${docPublicLinks.ownerReadAt} < ${docPublicLinks.enabledAt})
@@ -286,30 +316,78 @@ const docPublicLinksBranch = (filters: BranchFilters) => {
     where ${docs.workspaceId} = ${member.workspaceId}::uuid
       and ${docs.ownerId} = ${member.userId}
       and ${docPublicLinks.enabledByUserId} <> ${member.userId}
-      ${pastCursor(sql`${docPublicLinks.enabledAt}`, itemKey, filters.before)}
+      ${pastInboxCursor(sql`${docPublicLinks.enabledAt}`, itemKey, filters.before)}
       ${onlyUnread(filters, isUnread)}
-    order by ${docPublicLinks.enabledAt} desc, item_key desc
-    limit ${filters.limit}
+    ${orderAndLimit(sql`${docPublicLinks.enabledAt}`, filters.limit)}
   )`;
 };
 
+/** Optional materialized branch CTEs shared between a page and its unread count. */
+export interface SharedBranchCtes {
+  readonly mentions?: string;
+  readonly reactions?: string;
+  readonly docComments?: string;
+  readonly docPublicLinks?: string;
+}
+
+const fromSharedBranch = (
+  cteName: string,
+  filters: Pick<BranchFilters, "before" | "unreadsOnly" | "limit">,
+) => {
+  const conditions: Array<SQL> = [];
+  if (filters.before !== undefined) {
+    conditions.push(
+      sql`(row.activity_at, row.item_key) < (${filters.before.activityAt}::timestamptz, ${filters.before.itemKey}::text collate "C")`,
+    );
+  }
+  if (filters.unreadsOnly) {
+    conditions.push(sql`row.is_unread`);
+  }
+  const where = conditions.length === 0 ? sql`` : sql`where ${sql.join(conditions, sql` and `)}`;
+  const order =
+    filters.limit === undefined
+      ? sql``
+      : sql`order by row.activity_at desc, row.item_key desc limit ${filters.limit}`;
+  return sql`(select row.* from ${sql.raw(cteName)} as row ${where} ${order})`;
+};
+
 /** The branches `which` names, as one `union all`, each cut to `filters.limit`. */
-export const inboxBranches = (which: Branches, filters: BranchFilters) => {
+export const inboxBranches = (
+  which: Branches,
+  filters: BranchFilters & { readonly limit: number },
+  shared?: SharedBranchCtes,
+) => {
   const parts: Array<SQL> = [];
   if (which.mentions) {
-    parts.push(mentionsBranch(filters));
+    parts.push(
+      shared?.mentions !== undefined
+        ? fromSharedBranch(shared.mentions, filters)
+        : mentionsBranch(filters),
+    );
   }
   if (which.threads) {
     parts.push(...threadsBranches(filters));
   }
   if (which.reactions) {
-    parts.push(reactionsBranch(filters));
+    parts.push(
+      shared?.reactions !== undefined
+        ? fromSharedBranch(shared.reactions, filters)
+        : reactionsBranch(filters),
+    );
   }
   if (which.docComments !== false) {
-    parts.push(docCommentsBranch(filters, which.docComments === "mentions"));
+    parts.push(
+      which.docComments === "all" && shared?.docComments !== undefined
+        ? fromSharedBranch(shared.docComments, filters)
+        : docCommentsBranch(filters, which.docComments === "mentions"),
+    );
   }
   if (which.docPublicLinks) {
-    parts.push(docPublicLinksBranch(filters));
+    parts.push(
+      shared?.docPublicLinks !== undefined
+        ? fromSharedBranch(shared.docPublicLinks, filters)
+        : docPublicLinksBranch(filters),
+    );
   }
   return sql.join(parts, sql` union all `);
 };
@@ -331,7 +409,11 @@ export interface InboxDocKinds {
  * count only when `kinds` asks for them, so a client that cannot show
  * them is never left with an unread count it cannot clear.
  */
-export const unreadCountOf = (member: WorkspaceMember, kinds: InboxDocKinds) => sql`(
+export const unreadCountOf = (
+  member: WorkspaceMember,
+  kinds: InboxDocKinds,
+  shared?: SharedBranchCtes,
+) => sql`(
   select count(*) from (
     select 1 from (${inboxBranches(
       {
@@ -347,6 +429,7 @@ export const unreadCountOf = (member: WorkspaceMember, kinds: InboxDocKinds) => 
         unreadsOnly: true,
         limit: unreadCountCap,
       },
+      shared,
     )}) as unread
     limit ${unreadCountCap}
   ) as counted

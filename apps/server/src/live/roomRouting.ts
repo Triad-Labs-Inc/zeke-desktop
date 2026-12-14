@@ -354,7 +354,7 @@ const liveConnections = (state: RoomState, now: number) => {
   const live: Array<{ readonly connection: RoomConnection; readonly member: RoomMember }> = [];
   for (const connection of state.connections.values()) {
     const member = state.members.get(connection.userId);
-    if (member !== undefined && closingDue(state, connection, now) === undefined) {
+    if (member !== undefined && closingFor(member, connection, now) === undefined) {
       live.push({ connection, member });
     }
   }
@@ -367,10 +367,20 @@ const deliverTo = (
   now: number,
   notice: LiveNotice,
   include: (connection: RoomConnection, member: RoomMember) => boolean,
-): Array<Delivery> =>
-  liveConnections(state, now)
-    .filter(({ connection, member }) => include(connection, member))
-    .map(({ connection }) => ({ connectionId: connection.connectionId, notice }));
+): Array<Delivery> => {
+  const deliveries: Array<Delivery> = [];
+  for (const connection of state.connections.values()) {
+    const member = state.members.get(connection.userId);
+    if (
+      member !== undefined &&
+      closingFor(member, connection, now) === undefined &&
+      include(connection, member)
+    ) {
+      deliveries.push({ connectionId: connection.connectionId, notice });
+    }
+  }
+  return deliveries;
+};
 
 /**
  * `notice` to the connections of `userId` alone: what one person changed
@@ -409,19 +419,53 @@ const presenceOf = (state: RoomState, userIds?: ReadonlySet<string>) => {
 };
 
 /**
+ * Cached channel/conversation sets per immutable {@link RoomMember} note,
+ * giving O(1) membership lookups and zero-allocation channel overlap checks.
+ */
+interface MemberIndex {
+  readonly channels: ReadonlySet<string>;
+  readonly all: ReadonlySet<string>;
+}
+
+const memberIndexCache = new WeakMap<RoomMember, MemberIndex>();
+
+const indexOfMember = (member: RoomMember): MemberIndex => {
+  let cached = memberIndexCache.get(member);
+  if (cached === undefined) {
+    const channels = new Set(member.channelIds);
+    const all =
+      member.conversationIds.length === 0
+        ? channels
+        : new Set([...member.channelIds, ...member.conversationIds]);
+    cached = { channels, all };
+    memberIndexCache.set(member, cached);
+  }
+  return cached;
+};
+
+/**
  * Whether `member` is in the channel or conversation `channelId` names: who
  * hears its messages, typing and list changes.
  */
-const reaches = (member: RoomMember, channelId: string) =>
-  member.channelIds.includes(channelId) || member.conversationIds.includes(channelId);
+const reaches = (member: RoomMember, channelId: string) => indexOfMember(member).all.has(channelId);
 
 /**
  * Whether two people are in at least one same channel. Channels only: a
  * shared conversation must not widen whose presence a guest hears.
  */
 const shareChannel = (first: RoomMember, second: RoomMember) => {
-  const firstChannels = new Set(first.channelIds);
-  return second.channelIds.some((channelId) => firstChannels.has(channelId));
+  if (first.channelIds.length === 0 || second.channelIds.length === 0) {
+    return false;
+  }
+  const [smaller, larger] =
+    first.channelIds.length <= second.channelIds.length ? [first, second] : [second, first];
+  const largerChannels = indexOfMember(larger).channels;
+  for (const channelId of smaller.channelIds) {
+    if (largerChannels.has(channelId)) {
+      return true;
+    }
+  }
+  return false;
 };
 
 /** Whether `viewer` may hear about `subject`'s presence. */

@@ -1,5 +1,4 @@
 import { and, type AnyColumn, eq, or, sql } from "drizzle-orm";
-import { latestSequenceOf } from "./latestSequence.ts";
 import {
   channelMembers,
   channels,
@@ -47,7 +46,13 @@ import { activeMember, peopleKey, peopleKeyOfOne } from "./workspaces.ts";
 export const isListedFor = (userId: string | AnyColumn) =>
   or(
     sql`${channels.peopleKey} = ${typeof userId === "string" ? peopleKey([userId]) : peopleKeyOfOne(userId)}`,
-    sql`${latestSequenceOf(channels.workspaceId, channels.id)} > ${conversationPeople.hiddenAfterSequence}`,
+    sql`${conversationPeople.hiddenAfterSequence} < 0`,
+    sql`exists (
+      select 1 from ${messages}
+      where ${messages.workspaceId} = ${channels.workspaceId}
+        and ${messages.channelId} = ${channels.id}
+        and ${messages.sequence} > ${conversationPeople.hiddenAfterSequence}
+    )`,
   );
 
 /*

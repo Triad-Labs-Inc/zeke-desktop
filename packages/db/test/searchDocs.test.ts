@@ -486,13 +486,15 @@ describe("the Docs tab's plan", () => {
           assert.include(indexesOf(mayas), "doc_blocks_workspace_id_doc_id_position_idx");
           assert.deepStrictEqual(seqScansOf(mayas, "doc_blocks"), []);
           assert.deepStrictEqual(seqScansOf(mayas, "docs"), []);
-          // Grace reaches every doc: the word's few blocks, through the GIN index.
+          // Grace reaches every doc: the word's few blocks and titles, through their GIN indexes.
           const graces = yield* explain(grace);
           assert.include(indexesOf(graces), "doc_blocks_search_idx");
+          assert.include(indexesOf(graces), "docs_title_search_idx");
           assert.deepStrictEqual(seqScansOf(graces, "doc_blocks"), []);
-          // Every term of several words and a phrase reads through it too.
+          // Every term of several words and a phrase reads through them too.
           const gracesMany = yield* explain(grace, 'needle here "the needle"');
           assert.include(indexesOf(gracesMany), "doc_blocks_search_idx");
+          assert.include(indexesOf(gracesMany), "docs_title_search_idx");
           assert.deepStrictEqual(seqScansOf(gracesMany, "doc_blocks"), []);
 
           assert.lengthOf(yield* team.idsOf(maya, { text: "needle" }), 40);
