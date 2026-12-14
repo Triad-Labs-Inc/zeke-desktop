@@ -287,8 +287,8 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
     });
     /** The accounts whose previews folder was swept of runs no channel names, this run. */
     const previewsSwept = new Set<string>();
-    /** The accounts whose background previews walk + sweep has been started this run. */
-    const previewsStarted = new Set<string>();
+    /** The accounts whose background preview walk + sweep is currently in flight. */
+    const previewsStarting = new Set<string>();
     /**
      * The messages read deleted this run, per account: `savePreview` keeps
      * none of their previews, even when the write of the delete was
@@ -735,16 +735,32 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
       });
 
     /**
-     * Kicks off the background preview folder walk + initial sweep once per
-     * account without blocking image reads or writes on cold start.
+     * Kicks off the background preview folder walk + initial sweep without
+     * blocking image reads or writes on cold start. Clears `previewsStarting`
+     * when finished so a sweep skipped due to a busy SQLite file retries on
+     * the next use.
      */
     const startPreviewsInBackground = (accountId: string) =>
       Effect.gen(function* () {
-        if (previewsStarted.has(accountId)) {
+        if (
+          forgotten.has(accountId) ||
+          previewsSwept.has(accountId) ||
+          previewsStarting.has(accountId)
+        ) {
           return;
         }
-        previewsStarted.add(accountId);
-        yield* Effect.forkIn(previewsReady(accountId).pipe(Effect.ignoreCause), scope);
+        previewsStarting.add(accountId);
+        yield* Effect.forkIn(
+          previewsReady(accountId).pipe(
+            Effect.ignoreCause,
+            Effect.ensuring(
+              Effect.sync(() => {
+                previewsStarting.delete(accountId);
+              }),
+            ),
+          ),
+          scope,
+        );
       });
 
     /**
@@ -1240,9 +1256,13 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
 
     /** Marks the WAL checkpoint due and schedules a debounced truncation (flushed at quit). */
     const scheduleCheckpoint = (accountId: string) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
+        if (forgotten.has(accountId)) {
+          return Effect.void;
+        }
         pending.markCheckpointDue(accountId);
-      }).pipe(Effect.andThen(truncateSoon(accountId)));
+        return truncateSoon(accountId);
+      });
 
     return Cache.of({
       // The doc list, snapshots and unsent doc edits (`docCache.ts`).
@@ -1432,6 +1452,9 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
               () => undefined,
             ),
           );
+          if (forgotten.has(key.accountId)) {
+            return undefined;
+          }
           if (
             bytes === undefined ||
             bytes.length === 0 ||
@@ -1710,7 +1733,7 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
           pending.delete(accountId);
           previews.forget(accountId);
           previewsSwept.delete(accountId);
-          previewsStarted.delete(accountId);
+          previewsStarting.delete(accountId);
           deletedMessages.delete(accountId);
           const before = forgotten.get(accountId);
           if (keepUnsent && before !== undefined && !before.cleared && before.clear === "delete") {

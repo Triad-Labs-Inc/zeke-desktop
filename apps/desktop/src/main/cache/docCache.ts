@@ -24,9 +24,10 @@ export interface DocCacheMethods {
   /** The docs of the workspace with unsent edits. */
   docIdsWithUnsent(accountId: string, workspaceId: string): Effect.Effect<ReadonlyArray<string>>;
   /**
-   * Adds an unsent edit, durably, creating the file if needed; answers its
-   * `seq` (the frame's `clientSeq`), or `undefined` when it could not be
-   * written (no file to use, a full disk).
+   * Adds an unsent edit, creating the file if needed, and schedules a
+   * debounced WAL checkpoint (`checkpoint_fullfsync`, flushed at quit);
+   * answers its `seq` (the frame's `clientSeq`), or `undefined` when it could
+   * not be written (no file to use, a full disk).
    */
   appendUnsentDocUpdate(
     accountId: string,

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hasUsableAccount, shownAccountOf, useAccounts } from "../lib/useAccounts.ts";
 import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
@@ -96,11 +96,14 @@ export function AppShell() {
   // "Invite to Zeke" on someone only in Slack: the Invite page, where
   // invite links are made, for someone who may make one.
   const canInvite = selectedEntry !== undefined && canInvitePeople(selectedEntry.workspace.role);
-  const goToPage = pages.go;
+  const goToPageRef = useRef(pages.go);
+  useLayoutEffect(() => {
+    goToPageRef.current = pages.go;
+  });
   const openSettingsSection = settings.open;
   const inviteFromSlack = useMemo(
-    () => (canInvite ? () => goToPage("invite") : null),
-    [canInvite, goToPage],
+    () => (canInvite ? () => goToPageRef.current("invite") : null),
+    [canInvite],
   );
   const openSlackSettings = useCallback(() => openSettingsSection("slack"), [openSettingsSection]);
   const openNotificationSettings = useCallback(

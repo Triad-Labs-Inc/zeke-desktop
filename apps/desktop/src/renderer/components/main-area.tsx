@@ -1,7 +1,7 @@
 import type { LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { canBrowseChannels } from "@zeke/shared/workspacePermissions";
 import { isThreadPicked } from "../lib/followedThreads.ts";
-import { type ReactNode, useCallback, useEffect, useRef } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { markReadRequestOf } from "../lib/inboxItems.ts";
 import { type InboxController, inboxOf } from "../lib/useInbox.ts";
 import type { SlackController } from "../lib/useSlack.ts";
@@ -134,15 +134,14 @@ export function MainArea({
   // A notification's click shows the channel's page, from Members too.
   useNotificationTarget(messages, pages);
   useFocusAfterSearch(pages.page);
-  const openDocInDocs = docs.open;
-  const goToPage = pages.go;
-  const openDoc = useCallback(
-    (docId: string) => {
-      openDocInDocs(docId);
-      goToPage("docs");
-    },
-    [openDocInDocs, goToPage],
-  );
+  const openDocActionsRef = useRef({ open: docs.open, go: pages.go });
+  useLayoutEffect(() => {
+    openDocActionsRef.current = { open: docs.open, go: pages.go };
+  });
+  const openDoc = useCallback((docId: string) => {
+    openDocActionsRef.current.open(docId);
+    openDocActionsRef.current.go("docs");
+  }, []);
   if (signedIn && selected !== undefined) {
     const accountId = selected.accountId;
     const workspaceId = selected.workspace.id;

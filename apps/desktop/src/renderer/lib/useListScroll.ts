@@ -527,6 +527,12 @@ export function useListScroll({
   const toReveal = useRef<RevealTarget>({ reveal, onRevealed });
   const firstId = messages[0]?.id;
 
+  // Invalidate cached DOM rows on every React commit (never during scroll) so
+  // any row mount/unmount/replacement stays fresh without full-DOM scans per scroll frame.
+  useLayoutEffect(() => {
+    rowCache.current = emptyCachedRows;
+  });
+
   useLayoutEffect(() => {
     const element = scroller.current;
     if (element === null) {

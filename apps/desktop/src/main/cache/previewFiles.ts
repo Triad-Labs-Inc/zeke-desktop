@@ -79,6 +79,8 @@ interface AccountPreviews {
   total: number;
   /** The temporary files being written now, which a sweep leaves alone. */
   readonly writing: Set<string>;
+  /** Keys explicitly forgotten before `walk()` finishes, so `walk()` never re-adds them. */
+  readonly droppedDuringWalk: Set<string>;
 }
 
 /** A preview found on the disk. */
@@ -144,6 +146,9 @@ export const makePreviewStore = (options: {
     try {
       const messageFolders: Array<{ readonly runId: string; readonly messageId: string }> = [];
       for (const runId of await namesIn(root)) {
+        if (accounts.get(accountId) !== previews) {
+          return;
+        }
         if (runId.startsWith(writingPrefix)) {
           // A write a run that stopped left halfway; skip ones active in this run.
           const full = path.join(root, runId);
@@ -176,8 +181,11 @@ export const makePreviewStore = (options: {
           if (found === undefined || !found.isFile()) {
             continue;
           }
+          if (accounts.get(accountId) !== previews) {
+            return;
+          }
           const key = keyOf(runId, messageId, match[1] ?? "");
-          if (previews.entries.has(key)) {
+          if (previews.entries.has(key) || previews.droppedDuringWalk.has(key)) {
             continue;
           }
           previews.entries.set(key, {
@@ -191,6 +199,7 @@ export const makePreviewStore = (options: {
       });
     } finally {
       previews.walked = true;
+      previews.droppedDuringWalk.clear();
       if (accounts.get(accountId) === previews) {
         evict(accountId, previews);
       }
@@ -208,6 +217,7 @@ export const makePreviewStore = (options: {
       entries,
       total: 0,
       writing: new Set(),
+      droppedDuringWalk: new Set(),
       ready: Promise.resolve().then(() =>
         walk(accountId, rootOf(accountId), previews).catch(ignore),
       ),
@@ -345,7 +355,12 @@ export const makePreviewStore = (options: {
 
     /** Forgets a preview whose file could not be read: it is asked of the server again. */
     forgetMissing: (accountId: string, runId: string, messageId: string, fileId: string) => {
-      dropEntry(accountId, previewsOf(accountId), keyOf(runId, messageId, fileId));
+      const previews = previewsOf(accountId);
+      const key = keyOf(runId, messageId, fileId);
+      if (!previews.walked) {
+        previews.droppedDuringWalk.add(key);
+      }
+      dropEntry(accountId, previews, key);
     },
 
     /**
@@ -403,6 +418,7 @@ export const makePreviewStore = (options: {
         return false;
       }
       previews.writing.delete(temporary);
+      previews.droppedDuringWalk.delete(key);
       forgetEntry(previews, key);
       const writtenAt = now();
       previews.entries.set(key, { kind, size, usedAt: writtenAt, touchedAt: writtenAt });
