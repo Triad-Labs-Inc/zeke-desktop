@@ -23,6 +23,7 @@ import {
 import { cn } from "../../lib/utils.ts";
 import { FilePreviewShell } from "../file-preview/file-preview-shell.tsx";
 import type { FilePreviewActions, FilePreviewSource } from "../file-preview/file-preview-types.ts";
+import { MarkdownContent } from "../file-preview/markdown-content.tsx";
 import { Notice } from "../notice.tsx";
 import { PageHeader } from "../page-header.tsx";
 import { StudioActivityAndPlan } from "./studio-activity-and-plan.tsx";
@@ -77,7 +78,7 @@ function StudioRunContext({
   ) => Promise<void>;
 }) {
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-2">
       {modelLabel !== undefined && modelLabel !== null ? (
         <div
           data-studio-run-model={modelLabel}
@@ -364,7 +365,7 @@ function StudioChatView({
           onScroll={handleTimelineScroll}
           className="min-h-0 flex-1 overflow-y-auto px-6 py-6"
         >
-          <div className="mx-auto flex max-w-3xl flex-col gap-5">
+          <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-5">
             {selectedCapability !== undefined && selectedCapability.status !== "ready" ? (
               <StudioProviderSetupCard
                 capability={selectedCapability}
@@ -406,12 +407,12 @@ function StudioChatView({
                     ) : null}
                     <div
                       className={cn(
-                        "flex flex-col gap-2.5",
+                        "flex min-w-0 flex-col gap-2.5",
                         message.role === "user" ? "items-end" : "items-start",
                       )}
                     >
                       {message.role === "user" ? (
-                        <div className="flex max-w-[85%] flex-col items-end gap-1.5">
+                        <div className="flex max-w-[85%] min-w-0 flex-col items-end gap-1.5">
                           {sameProviderSwitchNote !== undefined ? (
                             <div
                               data-studio-same-provider-switch="true"
@@ -441,7 +442,7 @@ function StudioChatView({
                               ))}
                             </ul>
                           ) : null}
-                          <div className="rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 whitespace-pre-wrap text-foreground">
+                          <div className="max-w-full rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 wrap-anywhere whitespace-pre-wrap text-foreground">
                             {message.content}
                           </div>
                         </div>
@@ -456,7 +457,7 @@ function StudioChatView({
                               : undefined
                           }
                           className={cn(
-                            "flex w-full flex-col gap-2.5 rounded-xl transition-shadow",
+                            "flex w-full min-w-0 flex-col gap-2.5 rounded-xl transition-shadow",
                             activeReveal !== null &&
                               linkedRun !== undefined &&
                               activeReveal.runId === linkedRun.runId
@@ -479,9 +480,11 @@ function StudioChatView({
                           ) : null}
 
                           {message.content.length > 0 ? (
-                            <div className="text-[14px]/6 whitespace-pre-wrap text-foreground">
-                              {message.content}
-                            </div>
+                            <MarkdownContent
+                              text={message.content}
+                              className="gap-2 text-[14px]/6"
+                              showCopyButton
+                            />
                           ) : null}
 
                           {runArtifacts.map((item) => (
@@ -527,7 +530,7 @@ function StudioChatView({
                     data-studio-run-id={run.runId}
                     data-highlighted={runHighlighted ? "true" : undefined}
                     className={cn(
-                      "flex flex-col gap-2.5 rounded-xl transition-shadow",
+                      "flex w-full min-w-0 flex-col gap-2.5 rounded-xl transition-shadow",
                       runHighlighted
                         ? "ring-2 ring-ring/60 ring-offset-4 ring-offset-background"
                         : "",

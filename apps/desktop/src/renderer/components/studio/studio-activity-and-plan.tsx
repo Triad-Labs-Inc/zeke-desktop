@@ -71,7 +71,7 @@ export function StudioActivityAndPlan({
               {isWorking ? liveHeadline : completedHeadline}
             </span>
             {activities.length > 0 ? (
-              <CollapsibleTrigger className="ml-auto inline-flex items-center gap-1 rounded-xs px-1.5 py-0.5 text-[12px]/4 text-muted-foreground hover:bg-accent hover:text-foreground">
+              <CollapsibleTrigger className="ml-auto inline-flex items-center gap-1 rounded-xs px-1.5 py-0.5 text-[12px]/4 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
                 <ChevronRightIcon
                   aria-hidden="true"
                   className={cn("size-3 transition-transform", historyOpen && "rotate-90")}
@@ -83,16 +83,18 @@ export function StudioActivityAndPlan({
 
           {activities.length > 0 ? (
             <CollapsiblePanel>
-              <ul className="mt-2 flex flex-col gap-1 rounded-lg border border-border bg-muted/30 px-3 py-2 text-[12px]/4">
+              <ul className="flex flex-col gap-1 rounded-lg border border-border bg-muted/30 px-3 py-2 text-[12px]/4">
                 {activities.map((item) => (
                   <li key={item.id} className="flex items-center gap-2 text-muted-foreground">
-                    {item.status === "running" ? (
+                    {item.status === "running" && isWorking ? (
                       <Loader2Icon aria-hidden="true" className="size-3 shrink-0 animate-spin" />
-                    ) : item.status === "failed" ? (
+                    ) : item.status === "failed" || (item.status === "running" && isFailed) ? (
                       <XCircleIcon
                         aria-hidden="true"
                         className="size-3 shrink-0 text-destructive"
                       />
+                    ) : item.status === "running" && (isCancelled || isInterrupted) ? (
+                      <CircleDashedIcon aria-hidden="true" className="size-3 shrink-0" />
                     ) : (
                       <CheckCircle2Icon aria-hidden="true" className="size-3 shrink-0" />
                     )}
@@ -119,12 +121,20 @@ export function StudioActivityAndPlan({
         </div>
       ) : null}
 
-      {hasPlan ? <AgentPlanCard plan={run.plan} /> : null}
+      {hasPlan ? <AgentPlanCard plan={run.plan} isWorking={isWorking} isFailed={isFailed} /> : null}
     </div>
   );
 }
 
-function AgentPlanCard({ plan }: { readonly plan: StudioPlan }) {
+function AgentPlanCard({
+  plan,
+  isWorking,
+  isFailed,
+}: {
+  readonly plan: StudioPlan;
+  readonly isWorking: boolean;
+  readonly isFailed: boolean;
+}) {
   return (
     <section
       aria-label="Plan"
@@ -141,12 +151,12 @@ function AgentPlanCard({ plan }: { readonly plan: StudioPlan }) {
                 aria-hidden="true"
                 className="mt-0.5 size-3.5 shrink-0 text-online"
               />
-            ) : step.status === "in_progress" ? (
+            ) : step.status === "in_progress" && isWorking ? (
               <Loader2Icon
                 aria-hidden="true"
                 className="mt-0.5 size-3.5 shrink-0 animate-spin text-foreground"
               />
-            ) : step.status === "failed" ? (
+            ) : step.status === "failed" || (step.status === "in_progress" && isFailed) ? (
               <XCircleIcon
                 aria-hidden="true"
                 className="mt-0.5 size-3.5 shrink-0 text-destructive"

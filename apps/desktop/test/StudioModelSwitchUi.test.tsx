@@ -1,7 +1,17 @@
 // @vitest-environment jsdom
-import type { RunnerProviderCapability, RunTarget, StudioMessage, StudioRun } from "@zeke/shared";
-import { cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import type {
+  RunnerProviderCapability,
+  RunTarget,
+  StudioActivityItem,
+  StudioApproval,
+  StudioMessage,
+  StudioRun,
+} from "@zeke/shared";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TextPreview } from "../src/renderer/components/file-preview/text-preview.tsx";
+import { StudioActivityAndPlan } from "../src/renderer/components/studio/studio-activity-and-plan.tsx";
+import { StudioApprovalCard } from "../src/renderer/components/studio/studio-approval-card.tsx";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import type { StudioController } from "../src/renderer/lib/useStudio.ts";
 import { installDialogShims } from "./fakeZeke.tsx";
@@ -316,5 +326,134 @@ describe("StudioPage model-switch and context-handoff timeline indicators", () =
       "Codex · GPT-6.3-Astra", // failed r2 renders its error banner via StudioRunContext
       "Claude Code · Sonnet 5.5", // queued r5 renders its working indicator via StudioRunContext
     ]);
+  });
+});
+
+describe("Studio Markdown, approval card, and terminal activity rendering", () => {
+  const claudeOpusHigh: RunTarget = {
+    provider: "claude-code",
+    providerInstanceId: "default",
+    model: "claude-opus-5-5",
+    options: { reasoningEffort: "high", permissionMode: "supervised" },
+  };
+
+  it("renders assistant Markdown code fences, nested bold inline code, semantic headings, and copy button", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const runs = [makeTimelineRun("r1", claudeOpusHigh)];
+    const messages = [
+      makeTimelineMessage("u1", "r1", "user", "Update notes"),
+      makeTimelineMessage(
+        "a1",
+        "r1",
+        "assistant",
+        [
+          "# Top heading",
+          "## Section",
+          "##### Deep heading",
+          "",
+          "**Updated `work/cua-test-notes.md`** (2 * 3 = 6 and 4 * 5 = 20):",
+          "",
+          "```",
+          "Version 1 - PINEAPPLE-991",
+          "Version 2 - MANGO-404",
+          "```",
+        ].join("\n"),
+      ),
+    ];
+
+    const { container } = render(
+      <StudioPage studio={makeTimelineController(runs, messages, claudeOpusHigh)} />,
+    );
+
+    expect(container.querySelector("h2")?.textContent).toBe("Top heading");
+    expect(container.querySelector("h3")?.textContent).toBe("Section");
+    expect(container.querySelector("h6")?.textContent).toBe("Deep heading");
+
+    const strongCode = container.querySelector("p strong code");
+    expect(strongCode?.textContent).toBe("work/cua-test-notes.md");
+    const preCode = container.querySelector("pre code");
+    expect(preCode?.textContent).toBe("Version 1 - PINEAPPLE-991\nVersion 2 - MANGO-404");
+    expect(container.textContent).not.toContain("```");
+    expect(container.querySelector("em")).toBeNull();
+
+    const copyBtn = container.querySelector<HTMLButtonElement>('[data-code-copy=""]');
+    expect(copyBtn).toBeTruthy();
+    fireEvent.click(copyBtn!);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("Version 1 - PINEAPPLE-991\nVersion 2 - MANGO-404");
+      expect(copyBtn?.getAttribute("aria-label")).toBe("Copied");
+    });
+  });
+
+  it("preserves single line breaks in Markdown file preview and omits code copy buttons", () => {
+    const bytes = new TextEncoder().encode(
+      "Version 1 - PINEAPPLE-991\nVersion 2 - MANGO-404\n\n```\ncode\n```",
+    );
+    const { container } = render(
+      <TextPreview bytes={bytes} mode="markdown" relativePath="work/cua-test-notes.md" />,
+    );
+
+    const paragraph = container.querySelector("article p");
+    expect(paragraph?.className).toContain("whitespace-pre-wrap");
+    expect(paragraph?.textContent).toBe("Version 1 - PINEAPPLE-991\nVersion 2 - MANGO-404");
+    expect(container.querySelector('[data-code-copy=""]')).toBeNull();
+  });
+
+  it("wraps long unbroken paths inside StudioApprovalCard and never spins terminal activity or plan items", () => {
+    const longPath =
+      "/Users/test/.zeke/studio/account-123456/chats/chat-abcdef0123456789/work/very-long-filename-without-any-spaces.md";
+    const approval: StudioApproval = {
+      approvalId: "appr-1",
+      runId: "r1",
+      chatId: "chat-1",
+      kind: "file_write",
+      status: "pending",
+      title: `Edit ${longPath}`,
+      plainSummary: `Claude wants to write changes to ${longPath}.`,
+      technicalDetails: { toolName: "Edit", input: { file_path: longPath } },
+      targetPath: longPath,
+      decision: null,
+      decisionNote: null,
+      requestedAt: "2026-12-15T10:00:00.000Z",
+      decidedAt: null,
+      settledAt: null,
+    };
+
+    const { container: approvalContainer } = render(
+      <StudioApprovalCard approval={approval} onDecide={async () => undefined} />,
+    );
+    const section = approvalContainer.querySelector("section");
+    expect(section?.className).toContain("min-w-0");
+    expect(section?.className).toContain("overflow-hidden");
+    expect(approvalContainer.querySelector("h2")?.className).toContain("wrap-anywhere");
+    expect(approvalContainer.querySelector("p")?.className).toContain("wrap-anywhere");
+
+    const completedRun = makeTimelineRun("r-done", claudeOpusHigh, {
+      status: "completed",
+      plan: {
+        updatedAt: "2026-12-15T10:00:05.000Z",
+        steps: [
+          { id: "s1", label: "Completed step", status: "completed" },
+          { id: "s2", label: "Leftover in-progress step", status: "in_progress" },
+        ],
+      },
+    });
+    const staleRunningActivity: StudioActivityItem = {
+      id: "act-1",
+      kind: "command",
+      title: "Bash",
+      status: "running",
+      startedAt: "2026-12-15T10:00:00.000Z",
+    };
+    const { container: activityContainer, getByText } = render(
+      <StudioActivityAndPlan run={completedRun} activities={[staleRunningActivity]} />,
+    );
+    fireEvent.click(getByText("Activity history"));
+    expect(activityContainer.querySelector(".animate-spin")).toBeNull();
   });
 });

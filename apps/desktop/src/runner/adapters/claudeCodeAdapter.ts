@@ -9,10 +9,8 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import type {
   RunnerProviderCapability,
-  StudioActivityItem,
   StudioActivityKind,
   StudioApprovalKind,
-  StudioPlan,
   StudioPlanStep,
 } from "@zeke/shared";
 import { isStudioReasoningEffort } from "@zeke/shared/studioState";
@@ -26,12 +24,17 @@ import {
   clampStudioId,
   clampStudioTitle,
   isRecord,
-  normalizePlanStepStatus,
   resolveEffectivePrompt,
 } from "./adapterUtils.ts";
+import {
+  createClaudeAttemptStreamTracker,
+  extractClaudePlanFromToolUse,
+} from "./claudeStreamHelpers.ts";
 import { type CliDiscoveryDeps, createCapabilityProber } from "./cliDiscovery.ts";
 import { type CredentialLockService, makeCredentialLock } from "./credentialLock.ts";
 import { evaluateStudioFileWritePolicy, isPathWithinRoot } from "./pathContainment.ts";
+
+export { extractClaudePlanFromToolUse };
 
 /**
  * Claude Code harness adapter backed by `@anthropic-ai/claude-agent-sdk`.
@@ -189,80 +192,6 @@ const summarizeToolRequest = (
     title: clampStudioTitle(`Use ${toolName}`, "Use tool"),
     plainSummary: `Claude wants permission to use ${toolName}.`,
   };
-};
-
-/** Normalizes optional agent-emitted `TodoWrite` / `Task*` payloads into a `StudioPlan`. */
-export const extractClaudePlanFromToolUse = (
-  toolName: string,
-  toolInput: unknown,
-  existingSteps: ReadonlyArray<StudioPlanStep>,
-): StudioPlan | null => {
-  if (!isRecord(toolInput)) {
-    return null;
-  }
-  const now = new Date().toISOString();
-  if (toolName === "TodoWrite" && Array.isArray(toolInput.todos)) {
-    const steps: Array<StudioPlanStep> = [];
-    for (let i = 0; i < toolInput.todos.length; i += 1) {
-      const item: unknown = toolInput.todos[i];
-      if (!isRecord(item)) {
-        continue;
-      }
-      const rawLabel =
-        typeof item.content === "string"
-          ? item.content
-          : typeof item.title === "string"
-            ? item.title
-            : "";
-      if (rawLabel.trim().length === 0) {
-        continue;
-      }
-      steps.push({
-        id: clampStudioId(item.id, `todo-${i + 1}`),
-        label: clampStudioTitle(rawLabel, `Step ${i + 1}`),
-        status: normalizePlanStepStatus(item.status),
-      });
-    }
-    return steps.length > 0 ? { updatedAt: now, steps } : null;
-  }
-
-  if (toolName === "TaskCreate") {
-    const subject = typeof toolInput.subject === "string" ? toolInput.subject.trim() : "";
-    if (subject.length === 0) {
-      return null;
-    }
-    const id = clampStudioId(toolInput.taskId, `task-${existingSteps.length + 1}`);
-    return {
-      updatedAt: now,
-      steps: [
-        ...existingSteps,
-        { id, label: clampStudioTitle(subject, "Task"), status: "pending" },
-      ],
-    };
-  }
-
-  if (toolName === "TaskUpdate") {
-    const taskId = typeof toolInput.taskId === "string" ? toolInput.taskId : "";
-    if (taskId.length === 0 || existingSteps.length === 0) {
-      return null;
-    }
-    const status =
-      typeof toolInput.status === "string" ? normalizePlanStepStatus(toolInput.status) : undefined;
-    const updated = existingSteps.map((step) =>
-      step.id === taskId
-        ? {
-            ...step,
-            ...(typeof toolInput.subject === "string" && toolInput.subject.trim().length > 0
-              ? { label: clampStudioTitle(toolInput.subject, step.label) }
-              : {}),
-            ...(status !== undefined ? { status } : {}),
-          }
-        : step,
-    );
-    return { updatedAt: now, steps: updated };
-  }
-
-  return null;
 };
 
 const toNodeSignal = (signal: string | null): NodeJS.Signals | null => {
@@ -724,6 +653,10 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
           let emittedSessionRef: string | null = null;
           let sessionBindingSuppressed = false;
           let retryFresh = false;
+          const streamTracker = createClaudeAttemptStreamTracker({
+            emitTextDelta: (delta) => input.emitter.emitTextDelta(delta),
+            emitActivity: (item) => input.emitter.emitActivity(item),
+          });
 
           try {
             // Hold the credential read lock only during setup/spawn handshake, never across
@@ -828,7 +761,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                 ) {
                   emittedDeltaThisTurn = true;
                   emittedAnyOutput = true;
-                  input.emitter.emitTextDelta(event.delta.text);
+                  streamTracker.emitText(event.delta.text);
                 }
               } else if (rawMessage.type === "assistant") {
                 const content = isRecord(rawMessage.message)
@@ -846,7 +779,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                       !emittedDeltaThisTurn
                     ) {
                       emittedAnyOutput = true;
-                      input.emitter.emitTextDelta(block.text);
+                      streamTracker.emitText(block.text);
                     } else if (block.type === "tool_use" && typeof block.name === "string") {
                       emittedAnyOutput = true;
                       const plan = extractClaudePlanFromToolUse(
@@ -856,46 +789,100 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                       );
                       if (plan !== null) {
                         currentPlanSteps = plan.steps;
+                        streamTracker.markTurnBoundary();
                         input.emitter.emitPlan(plan);
                       } else {
                         const targetPath = isRecord(block.input)
                           ? (extractTargetPathField(block.input)?.value ?? null)
                           : null;
-                        const item: StudioActivityItem = {
+                        const backgrounded =
+                          isRecord(block.input) && block.input.run_in_background === true;
+                        streamTracker.recordToolUse({
                           id: clampStudioId(block.id),
                           kind: activityKindForTool(block.name),
                           title: clampStudioTitle(
                             targetPath !== null ? `${block.name} ${targetPath}` : block.name,
                             "Tool call",
                           ),
-                          status: "running",
-                          startedAt: new Date().toISOString(),
-                        };
-                        input.emitter.emitActivity(item);
+                          backgrounded,
+                        });
                       }
                     }
                   }
                 }
                 emittedDeltaThisTurn = false;
+              } else if (rawMessage.type === "user") {
+                const content = isRecord(rawMessage.message)
+                  ? rawMessage.message.content
+                  : undefined;
+                if (Array.isArray(content)) {
+                  for (const block of content) {
+                    if (
+                      isRecord(block) &&
+                      block.type === "tool_result" &&
+                      typeof block.tool_use_id === "string" &&
+                      block.tool_use_id.length > 0
+                    ) {
+                      streamTracker.recordToolResult(block.tool_use_id, block.is_error === true);
+                    }
+                  }
+                }
+              } else if (rawMessage.type === "system") {
+                const subtype = rawMessage.subtype;
+                if (subtype === "task_started" && typeof rawMessage.task_id === "string") {
+                  streamTracker.recordTaskStarted({
+                    taskId: rawMessage.task_id,
+                    toolUseId:
+                      typeof rawMessage.tool_use_id === "string" ? rawMessage.tool_use_id : null,
+                    description:
+                      typeof rawMessage.description === "string" ? rawMessage.description : "",
+                    isBackgrounded: rawMessage.is_backgrounded === true,
+                    ambient: rawMessage.ambient === true,
+                  });
+                } else if (
+                  subtype === "task_updated" &&
+                  typeof rawMessage.task_id === "string" &&
+                  isRecord(rawMessage.patch)
+                ) {
+                  streamTracker.recordTaskUpdated({
+                    taskId: rawMessage.task_id,
+                    isBackgrounded: rawMessage.patch.is_backgrounded === true,
+                    status:
+                      typeof rawMessage.patch.status === "string" ? rawMessage.patch.status : null,
+                  });
+                } else if (
+                  subtype === "task_notification" &&
+                  typeof rawMessage.task_id === "string"
+                ) {
+                  streamTracker.recordTaskNotification({
+                    taskId: rawMessage.task_id,
+                    toolUseId:
+                      typeof rawMessage.tool_use_id === "string" ? rawMessage.tool_use_id : null,
+                    status: typeof rawMessage.status === "string" ? rawMessage.status : "completed",
+                  });
+                }
               } else if (rawMessage.type === "tool_progress") {
                 emittedAnyOutput = true;
                 const toolName =
                   typeof rawMessage.tool_name === "string" && rawMessage.tool_name.trim().length > 0
                     ? rawMessage.tool_name.trim()
                     : "Tool";
-                input.emitter.emitActivity({
+                streamTracker.recordToolProgress({
                   id: clampStudioId(rawMessage.tool_use_id),
                   kind: activityKindForTool(toolName),
                   title: clampStudioTitle(toolName, "Tool"),
-                  status: "running",
-                  startedAt: new Date().toISOString(),
                 });
               } else if (rawMessage.type === "result") {
                 const subtype =
                   typeof rawMessage.subtype === "string" ? rawMessage.subtype : "error";
                 const isError = rawMessage.is_error === true;
                 if (subtype === "success" && !isError) {
-                  emitTerminalOnce({ status: "completed" });
+                  // Do not emit RunTerminal yet: Claude Code may keep the stream open for
+                  // in-flight background tasks (e.g. `Bash` with `run_in_background`) and
+                  // stream a follow-up reply once they notify. `for await` ends as soon as
+                  // the SDK's session reaches `idle` and closes the stream.
+                  emittedDeltaThisTurn = false;
+                  streamTracker.markTurnBoundary();
                 } else {
                   const errMessage =
                     Array.isArray(rawMessage.errors) && rawMessage.errors.length > 0
@@ -913,11 +900,16 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                     retryFresh = true;
                     break;
                   }
+                  const cancelled = cancelRequested || sdkAbort.signal.aborted;
+                  if (!cancelled) {
+                    streamTracker.finalizeRunningActivities("failed");
+                  }
                   emitTerminalOnce({
-                    status: cancelRequested || sdkAbort.signal.aborted ? "cancelled" : "failed",
+                    status: cancelled ? "cancelled" : "failed",
                     errorCode: isError && subtype === "success" ? "claude_result_error" : subtype,
                     errorMessage: errMessage,
                   });
+                  break;
                 }
               }
             }
@@ -928,6 +920,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
             if (cancelRequested || sdkAbort.signal.aborted) {
               emitTerminalOnce({ status: "cancelled" });
             } else {
+              streamTracker.finalizeRunningActivities("completed");
               emitTerminalOnce({ status: "completed" });
             }
             return "done";
@@ -949,6 +942,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
             if (cancelRequested || sdkAbort.signal.aborted) {
               emitTerminalOnce({ status: "cancelled" });
             } else {
+              streamTracker.finalizeRunningActivities("failed");
               emitTerminalOnce({
                 status: "failed",
                 errorCode: "claude_sdk_error",
