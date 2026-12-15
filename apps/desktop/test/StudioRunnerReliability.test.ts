@@ -5,7 +5,7 @@ import { afterEach } from "vitest";
 import { makeDurableAckTracker } from "../src/main/studio/runnerAckTracker.ts";
 import { StudioNotFoundError, StudioStoreIOError } from "../src/main/studio/store/StudioStore.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
-import { makeHarnessRegistry } from "../src/runner/HarnessAdapter.ts";
+import { type HarnessAdapter, makeHarnessRegistry } from "../src/runner/HarnessAdapter.ts";
 import { isProcessGroupAlive, makeProcessHost } from "../src/runner/ProcessHost.ts";
 import {
   cleanupTempDirs,
@@ -642,6 +642,276 @@ describe("Studio Runner Reliability, Durability & Registry Extensibility", () =>
                   .pipe(Effect.map((r) => r?.status === "cancelled")),
               );
             }),
+        );
+      }),
+  );
+
+  it.effect(
+    "retains pending writes and retries interrupted finalization when SQLite stays busy across crash recovery",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempDir("zeke-studio-crash-busy-");
+        const workDir = makeTempDir("zeke-studio-crash-busy-work-");
+        const scripted = makeScriptedRunnerFactory();
+        let blockChunks = true;
+        let blockFinish = true;
+        let finishBusyAttempts = 0;
+        const faultStoreLayer = makeFaultStoreLayer(root, (real) => ({
+          appendMessageChunk: (s, input) =>
+            blockChunks
+              ? busyError(real.scopeDbPath(s), "append_message_chunk")
+              : real.appendMessageChunk(s, input),
+          finishRun: (s, input) => {
+            if (blockFinish) {
+              finishBusyAttempts += 1;
+              return busyError(real.scopeDbPath(s), "finish_run");
+            }
+            return real.finishRun(s, input);
+          },
+        }));
+
+        yield* withReadySupervisor(
+          root,
+          {
+            spawnRunner: scripted.factory,
+            baseBackoffMillis: 20,
+            ackRetryBaseMillis: 15,
+            ackRetryMaxMillis: 40,
+          },
+          ({ store, supervisor }) =>
+            Effect.gen(function* () {
+              const chat = yield* store.createChat(scope, { title: "Crash busy", workDir });
+              const { run, dispatched } = yield* dispatch(chat.chatId, "req-crash-busy-1", workDir);
+              assert.isTrue(dispatched);
+
+              scripted.emit(scripted.allocSeq(), {
+                _tag: "RunStarted",
+                runId: run.runId,
+                startedAt: now,
+              });
+              scripted.emit(
+                scripted.allocSeq(),
+                textDelta(run.runId, "Recovered text before crash"),
+              );
+              yield* waitForEffect(() =>
+                store.getRun(scope, run.runId).pipe(Effect.map((r) => r?.status === "running")),
+              );
+
+              // Crash runner while BOTH appendMessageChunk and finishRun return SQLITE_BUSY.
+              let crashed = false;
+              const unsub = supervisor.subscribe((event) => {
+                if (event.kind === "runner_crashed") {
+                  crashed = true;
+                }
+              });
+              scripted.triggerExit(137);
+              yield* waitForEffect(() => Effect.sync(() => crashed), 3_000);
+              unsub();
+
+              // Unblock chunks first: received text must commit and finishRun must hit SQLITE_BUSY.
+              blockChunks = false;
+              yield* waitForEffect(
+                () =>
+                  store
+                    .listMessages(scope, chat.chatId)
+                    .pipe(Effect.map((msgs) => msgs.length >= 2 && finishBusyAttempts >= 1)),
+                3_000,
+              );
+              // Unblock finishRun: interrupted finalization must retry and compact the recovered text.
+              blockFinish = false;
+              yield* waitForEffect(
+                () =>
+                  store
+                    .getRun(scope, run.runId)
+                    .pipe(Effect.map((r) => r?.status === "interrupted")),
+                3_000,
+              );
+              assert.strictEqual(
+                (yield* store.getRun(scope, run.runId))?.errorCode,
+                "runner_crashed",
+              );
+              assert.strictEqual(
+                (yield* store.listMessages(scope, chat.chatId))[1]?.content,
+                "Recovered text before crash",
+              );
+            }),
+          faultStoreLayer,
+        );
+      }),
+  );
+
+  it.effect(
+    "persists runner_queue_overflow errors and fails runs instead of saving truncated output as completed",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempDir("zeke-studio-overflow-err-");
+        const workDir = makeTempDir("zeke-studio-overflow-err-work-");
+        const scripted = makeScriptedRunnerFactory();
+
+        yield* withReadySupervisor(
+          root,
+          { spawnRunner: scripted.factory, baseBackoffMillis: 20 },
+          ({ store, supervisor }) =>
+            Effect.gen(function* () {
+              const seenErrors: Array<{ readonly runId: string | null; readonly code: string }> =
+                [];
+              const unsub = supervisor.subscribe((event) => {
+                if (event.kind === "runner_error") {
+                  seenErrors.push({ runId: event.runId, code: event.code });
+                }
+              });
+
+              const chat = yield* store.createChat(scope, { title: "Overflow error", workDir });
+              const { run, dispatched } = yield* dispatch(
+                chat.chatId,
+                "req-overflow-err-1",
+                workDir,
+              );
+              assert.isTrue(dispatched);
+
+              scripted.emit(scripted.allocSeq(), {
+                _tag: "RunStarted",
+                runId: run.runId,
+                startedAt: now,
+              });
+              scripted.emit(scripted.allocSeq(), textDelta(run.runId, "Partial answer..."));
+              scripted.emit(scripted.allocSeq(), {
+                _tag: "RunnerError",
+                runId: run.runId,
+                code: "runner_queue_overflow",
+                message: "Outbound runner queue limit exceeded; streaming output was shed.",
+              });
+              scripted.emit(scripted.allocSeq(), {
+                _tag: "RunTerminal",
+                runId: run.runId,
+                status: "completed",
+                errorCode: null,
+                errorMessage: null,
+                finishedAt: now,
+              });
+
+              yield* waitForEffect(
+                () =>
+                  store.getRun(scope, run.runId).pipe(Effect.map((r) => r?.status === "failed")),
+                3_000,
+              );
+              unsub();
+
+              const finalRun = yield* store.getRun(scope, run.runId);
+              assert.strictEqual(finalRun?.status, "failed");
+              assert.strictEqual(finalRun?.errorCode, "runner_queue_overflow");
+              const events = yield* store.listRunEvents(scope, run.runId);
+              assert.isTrue(events.some((ev) => ev.kind === "runner_error"));
+              assert.isTrue(
+                seenErrors.some(
+                  (err) => err.runId === run.runId && err.code === "runner_queue_overflow",
+                ),
+              );
+              assert.strictEqual(
+                (yield* store.listMessages(scope, chat.chatId))[1]?.content,
+                "Partial answer...",
+              );
+            }),
+        );
+      }),
+  );
+
+  it("coalesces repeated PlanUpdated frames under stalled Main without unbounded queue growth", async () => {
+    let ackPlans = false;
+    let adapterFinished = false;
+    let nextMainSeq = 2;
+    const planSpamAdapter: HarnessAdapter = {
+      ...makeFakeAdapter({ provider: "claude-code" }),
+      startRun: async (input) => {
+        input.emitter.emitStarted();
+        for (let i = 0; i < 40; i += 1) {
+          input.emitter.emitPlan({
+            steps: [{ id: `step-${i}`, label: `Plan revision ${i}`, status: "in_progress" }],
+            updatedAt: now,
+          });
+        }
+        input.emitter.emitTerminal({ status: "completed" });
+        adapterFinished = true;
+        return { cancel: async () => {}, done: Promise.resolve() };
+      },
+    };
+    const harness = makeDirectRuntimeHarness({
+      adapters: [planSpamAdapter],
+      maxQueuedBytesPerRun: 512,
+      maxQueuedBytesGlobal: 1024,
+      onOutbound: (env, sendMain) => {
+        if (ackPlans && env.epoch === 1 && env.seq > 0) {
+          queueMicrotask(() => {
+            nextMainSeq += 1;
+            sendMain({ _tag: "Ack", ackedSeq: env.seq }, nextMainSeq);
+          });
+        }
+      },
+    });
+    harness.sendMain({ _tag: "Initialize", limits: tightLimits }, 1);
+    harness.sendMain(
+      makeStartRunCommand("run-plan-spam", "chat-plan-spam", makeTempDir("zeke-plans-")),
+      2,
+    );
+    await waitFor(() => adapterFinished, 2_000);
+    ackPlans = true;
+    nextMainSeq += 1;
+    harness.sendMain({ _tag: "Ack", ackedSeq: harness.outbound.at(-1)?.seq ?? 0 }, nextMainSeq);
+    await waitFor(() => harness.outbound.some((m) => m.payload["_tag"] === "RunTerminal"), 2_000);
+    const planFrames = harness.outbound.filter((m) => m.payload["_tag"] === "PlanUpdated");
+    assert.strictEqual(planFrames.length, 1);
+    const lastPlan = planFrames[0];
+    assert.isDefined(lastPlan);
+    if (lastPlan.payload["_tag"] === "PlanUpdated") {
+      assert.strictEqual(lastPlan.payload.plan.steps[0]?.label, "Plan revision 39");
+    }
+    await harness.runtime.stop();
+  });
+
+  it.effect(
+    "cleans up activeRuns and advances Ack when RunTerminal hits a permanent store error",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempDir("zeke-studio-perm-term-");
+        const workDir = makeTempDir("zeke-studio-perm-term-work-");
+        const scripted = makeScriptedRunnerFactory();
+        const faultStoreLayer = makeFaultStoreLayer(root, () => ({
+          finishRun: (_s, input) =>
+            Effect.fail(new StudioNotFoundError({ entity: "run", id: input.runId })),
+        }));
+
+        yield* withReadySupervisor(
+          root,
+          { spawnRunner: scripted.factory, baseBackoffMillis: 20 },
+          ({ store, supervisor }) =>
+            Effect.gen(function* () {
+              const chat = yield* store.createChat(scope, { title: "Perm terminal", workDir });
+              const { run, dispatched } = yield* dispatch(chat.chatId, "req-perm-term-1", workDir);
+              assert.isTrue(dispatched);
+
+              const startedSeq = scripted.allocSeq();
+              scripted.emit(startedSeq, {
+                _tag: "RunStarted",
+                runId: run.runId,
+                startedAt: now,
+              });
+              const terminalSeq = scripted.allocSeq();
+              scripted.emit(terminalSeq, {
+                _tag: "RunTerminal",
+                runId: run.runId,
+                status: "completed",
+                errorCode: null,
+                errorMessage: null,
+                finishedAt: now,
+              });
+
+              yield* waitForEffect(
+                () => Effect.sync(() => (scripted.ackedSeqs.at(-1) ?? 0) >= terminalSeq),
+                3_000,
+              );
+              assert.strictEqual(supervisor.activeRunCount(), 0);
+            }),
+          faultStoreLayer,
         );
       }),
   );

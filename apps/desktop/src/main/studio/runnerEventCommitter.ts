@@ -26,17 +26,21 @@ import {
 
 export type CommitOutcome = "committed" | "retryable_error" | "permanent_error";
 
-export type RunScopedRunnerPayload = Extract<
-  RunnerToMainMessage,
-  | { readonly _tag: "RunStarted" }
-  | { readonly _tag: "TextDelta" }
-  | { readonly _tag: "ActivityEvent" }
-  | { readonly _tag: "PlanUpdated" }
-  | { readonly _tag: "ApprovalRequested" }
-  | { readonly _tag: "ApprovalSettled" }
-  | { readonly _tag: "ProviderSessionBound" }
-  | { readonly _tag: "RunTerminal" }
->;
+export type RunScopedRunnerPayload =
+  | Extract<
+      RunnerToMainMessage,
+      | { readonly _tag: "RunStarted" }
+      | { readonly _tag: "TextDelta" }
+      | { readonly _tag: "ActivityEvent" }
+      | { readonly _tag: "PlanUpdated" }
+      | { readonly _tag: "ApprovalRequested" }
+      | { readonly _tag: "ApprovalSettled" }
+      | { readonly _tag: "ProviderSessionBound" }
+      | { readonly _tag: "RunTerminal" }
+    >
+  | (Extract<RunnerToMainMessage, { readonly _tag: "RunnerError" }> & {
+      readonly runId: string;
+    });
 
 export interface CommitTarget {
   readonly scope: StudioScope;
@@ -100,7 +104,7 @@ const readChecked = <A>(
  * 3. Cancels or orphans any unsettled (`pending` / `decided`) approvals while
  *    preserving recorded decisions.
  */
-export const finalizeRunInStore = (
+const finalizeRunInStore = (
   store: StudioStoreService,
   scope: StudioScope,
   input: {
@@ -187,16 +191,14 @@ export const finalizeRunInStore = (
   });
 
 /**
- * Finalizes a batch of interrupted runs concurrently (used on crash recovery
- * and graceful shutdown), logging unexpected defects per run without failing
- * the remaining tracks.
+ * Finalizes a batch of interrupted runs concurrently during graceful shutdown,
+ * logging unexpected defects per run without failing the remaining tracks.
  */
 export const finalizeTracksAsInterrupted = (args: {
   readonly store: StudioStoreService;
   readonly tracks: ReadonlyArray<CommitTarget>;
   readonly errorCode: string;
   readonly errorMessage: string;
-  readonly onCommitted?: (scope: StudioScope, runId: string) => void;
 }): Effect.Effect<void> => {
   const finishedAt = new Date().toISOString();
   return Effect.forEach(
@@ -209,11 +211,6 @@ export const finalizeTracksAsInterrupted = (args: {
         errorMessage: args.errorMessage,
         finishedAt,
       }).pipe(
-        Effect.tap((outcome) =>
-          outcome === "committed"
-            ? Effect.sync(() => args.onCommitted?.(track.scope, track.runId))
-            : Effect.void,
-        ),
         Effect.catchDefect((defect) =>
           Effect.logError(
             `Studio finalizeTracksAsInterrupted defect for run ${track.runId}: ${safeErrorTag(defect)}`,
@@ -376,6 +373,15 @@ export const commitRunPayload = (
               store.bindRunProviderSession(target.scope, target.runId, payload.providerSessionId),
             ),
           ),
+      );
+    case "RunnerError":
+      return runChecked(
+        "runner_error",
+        store.appendRunEvent(target.scope, {
+          runId: target.runId,
+          kind: "runner_error",
+          payload: { code: payload.code, message: payload.message },
+        }),
       );
     case "RunTerminal":
       return finalizeRunInStore(store, target.scope, {

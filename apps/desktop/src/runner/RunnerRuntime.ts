@@ -37,6 +37,8 @@ export interface RunnerRuntimeOptions {
   readonly coalesceMillis?: number;
   readonly coalesceMaxBytes?: number;
   readonly childAckTimeoutMillis?: number;
+  readonly cancelTerminateGraceMillis?: number;
+  readonly cancelSettleTimeoutMillis?: number;
   readonly maxQueuedBytesPerRun?: number;
   readonly maxQueuedBytesGlobal?: number;
   readonly onPortClosed?: () => void;
@@ -58,6 +60,23 @@ const nowIso = () => new Date().toISOString();
 
 const childAckKey = (runId: string, pgid: number) => `${runId}:${pgid}`;
 
+const defaultCancelSettleTimeoutMillis = 500;
+
+const waitForPromiseOrTimeout = (promise: Promise<void>, timeoutMillis: number): Promise<void> =>
+  new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, Math.max(0, timeoutMillis));
+    void promise.then(done, done);
+  });
+
 interface ActiveRunEntry {
   readonly runId: string;
   readonly abortController: AbortController;
@@ -69,6 +88,8 @@ interface ActiveRunEntry {
     }
   >;
   readonly emittedApprovalIds: Set<string>;
+  readonly emitTerminalOnce: AdapterRunEmitter["emitTerminal"];
+  readonly settledPromise: Promise<void>;
   boundSessionId: string | undefined;
   abortedByShutdown: boolean;
   terminalEmitted: boolean;
@@ -93,16 +114,10 @@ const startAdapterRun = (args: {
 }) => {
   const { command, adapter, activeRuns, coalescer, queue, sessions, processHost, isClosed } = args;
   const abortController = new AbortController();
-  const runEntry: ActiveRunEntry = {
-    runId: command.runId,
-    abortController,
-    pendingApprovals: new Map(),
-    emittedApprovalIds: new Set(),
-    boundSessionId: command.providerSessionId ?? undefined,
-    abortedByShutdown: false,
-    terminalEmitted: false,
-  };
-  activeRuns.set(command.runId, runEntry);
+  let resolveSettled: (() => void) | undefined;
+  const settledPromise = new Promise<void>((resolve) => {
+    resolveSettled = resolve;
+  });
 
   const emitTerminalOnce: AdapterRunEmitter["emitTerminal"] = (info) => {
     if (runEntry.terminalEmitted) {
@@ -115,7 +130,9 @@ const startAdapterRun = (args: {
       sessions.setState(runEntry.boundSessionId, "idle");
     }
     activeRuns.delete(command.runId);
+    processHost.unregisterNativeInterrupt(command.runId);
     processHost.forgetRun(command.runId);
+    resolveSettled?.();
     // Runs aborted by app shutdown are deterministically finalized by Main as
     // `interrupted (app_shutdown)` rather than racing a synthetic `cancelled`.
     if (runEntry.abortedByShutdown && info.status !== "completed") {
@@ -130,6 +147,19 @@ const startAdapterRun = (args: {
       finishedAt: nowIso(),
     });
   };
+
+  const runEntry: ActiveRunEntry = {
+    runId: command.runId,
+    abortController,
+    pendingApprovals: new Map(),
+    emittedApprovalIds: new Set(),
+    emitTerminalOnce,
+    settledPromise,
+    boundSessionId: command.providerSessionId ?? undefined,
+    abortedByShutdown: false,
+    terminalEmitted: false,
+  };
+  activeRuns.set(command.runId, runEntry);
 
   const emitter: AdapterRunEmitter = {
     emitStarted: () => {
@@ -273,12 +303,16 @@ const startAdapterRun = (args: {
     })
     .finally(() => {
       processHost.unregisterNativeInterrupt(command.runId);
+      resolveSettled?.();
     });
 };
 
 export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntimeHandle => {
   const { port, registry, sessions } = options;
   const childAckTimeoutMillis = options.childAckTimeoutMillis ?? 5_000;
+  const cancelTerminateGraceMillis = options.cancelTerminateGraceMillis;
+  const cancelSettleTimeoutMillis =
+    options.cancelSettleTimeoutMillis ?? defaultCancelSettleTimeoutMillis;
 
   let epoch = 0;
   let initialized = false;
@@ -432,7 +466,17 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
       entry.abortController.abort(reason);
       rejectPendingApprovals(entry, "run_cancelled");
     }
-    await Effect.runPromise(processHost.terminateRun(runId, undefined, reason));
+    await Effect.runPromise(processHost.terminateRun(runId, cancelTerminateGraceMillis, reason));
+    if (entry !== undefined && !entry.terminalEmitted && !closed) {
+      await waitForPromiseOrTimeout(entry.settledPromise, cancelSettleTimeoutMillis);
+      if (!entry.terminalEmitted && !closed) {
+        entry.emitTerminalOnce({
+          status: "cancelled",
+          errorCode: null,
+          errorMessage: null,
+        });
+      }
+    }
   };
 
   const teardownAll = async (

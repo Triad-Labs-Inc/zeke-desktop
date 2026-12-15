@@ -126,6 +126,7 @@ export const makePairedRunnerFactory = (hooks?: {
   readonly onSpawnedPgid?: (pgid: number) => void;
   readonly coalesceMillis?: number;
   readonly coalesceMaxBytes?: number;
+  readonly cancelSettleTimeoutMillis?: number;
   readonly maxQueuedBytesPerRun?: number;
   readonly maxQueuedBytesGlobal?: number;
   readonly onRunnerFrame?: (frame: RunnerToMainEnvelope) => void;
@@ -198,6 +199,9 @@ export const makePairedRunnerFactory = (hooks?: {
       coalesceMillis: hooks?.coalesceMillis ?? 5,
       ...(hooks?.coalesceMaxBytes !== undefined
         ? { coalesceMaxBytes: hooks.coalesceMaxBytes }
+        : {}),
+      ...(hooks?.cancelSettleTimeoutMillis !== undefined
+        ? { cancelSettleTimeoutMillis: hooks.cancelSettleTimeoutMillis }
         : {}),
       ...(hooks?.maxQueuedBytesPerRun !== undefined
         ? { maxQueuedBytesPerRun: hooks.maxQueuedBytesPerRun }
@@ -482,6 +486,7 @@ export const makeDirectRuntimeHarness = (options: {
   readonly adapters: ReadonlyArray<HarnessAdapter>;
   readonly coalesceMillis?: number;
   readonly coalesceMaxBytes?: number;
+  readonly cancelSettleTimeoutMillis?: number;
   readonly maxQueuedBytesPerRun?: number;
   readonly maxQueuedBytesGlobal?: number;
   readonly onOutbound?: (
@@ -516,6 +521,9 @@ export const makeDirectRuntimeHarness = (options: {
     ...(options.coalesceMillis !== undefined ? { coalesceMillis: options.coalesceMillis } : {}),
     ...(options.coalesceMaxBytes !== undefined
       ? { coalesceMaxBytes: options.coalesceMaxBytes }
+      : {}),
+    ...(options.cancelSettleTimeoutMillis !== undefined
+      ? { cancelSettleTimeoutMillis: options.cancelSettleTimeoutMillis }
       : {}),
     ...(options.maxQueuedBytesPerRun !== undefined
       ? { maxQueuedBytesPerRun: options.maxQueuedBytesPerRun }

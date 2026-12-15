@@ -18,13 +18,13 @@ import { safeErrorTag } from "./runnerSupervisorControls.ts";
  *   streaming deltas during contention respect `nextRetryAt`.
  * - Permanent failures (`permanent_error`) are never re-queued and do not wedge
  *   global Ack across unrelated runs or workspaces.
- * - In-place mutation of `failedByRun` ensures `dropRun`/`dropEpoch` cannot be
+ * - In-place mutation of `failedByRun` ensures `dropRun`/`clearAll` cannot be
  *   resurrected by an in-flight `flush()`.
  */
 
 export interface PendingRetryCommit<TTrack extends CommitTarget> {
   readonly epoch: number;
-  readonly seq: number;
+  readonly seq: number | null;
   readonly track: TTrack;
   readonly payload: RunScopedRunnerPayload;
   attempts: number;
@@ -35,7 +35,7 @@ export interface DurableAckTrackerOptions<TTrack extends CommitTarget> {
   readonly isStopped: () => boolean;
   readonly commit: (track: TTrack, payload: RunScopedRunnerPayload) => Promise<CommitOutcome>;
   readonly onCommitted: (track: TTrack, payload: RunScopedRunnerPayload) => void;
-  readonly onRunDrained?: (epoch: number, runId: string) => void;
+  readonly onPermanentError?: (track: TTrack, payload: RunScopedRunnerPayload) => void;
   readonly sendAck: (epoch: number, ackedSeq: number) => void;
   readonly enqueueFlush: (flush: () => Promise<void>) => void;
   readonly onError?: (context: string, error: unknown) => void;
@@ -52,13 +52,19 @@ export interface DurableAckTracker<TTrack extends CommitTarget> {
     track: TTrack | undefined,
     payload: RunScopedRunnerPayload,
   ) => Promise<void>;
-  readonly hasPendingForRun: (messageEpoch: number, runId: string) => boolean;
-  readonly flush: (
-    targetEpoch?: number,
-    flushOptions?: { readonly scheduleNext?: boolean },
-  ) => Promise<void>;
+  /**
+   * Appends a synthetic `RunTerminal` (crash recovery or sleep-stall) behind
+   * any pending writes for `track.runId` so all durability retries share one
+   * FIFO queue. Returns `false` if a `RunTerminal` is already queued for that run.
+   */
+  readonly enqueueSyntheticTerminal: (
+    targetEpoch: number,
+    track: TTrack,
+    payload: Extract<RunScopedRunnerPayload, { readonly _tag: "RunTerminal" }>,
+  ) => boolean;
+  readonly hasAnyPendingForRun: (runId: string) => boolean;
+  readonly flush: (targetEpoch?: number) => Promise<void>;
   readonly dropRun: (runId: string) => void;
-  readonly dropEpoch: (deadEpoch: number) => void;
   readonly clearAll: () => void;
 }
 
@@ -105,9 +111,9 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(
     list.push(item);
   };
 
-  const hasPendingForRun = (messageEpoch: number, runId: string): boolean => {
+  const hasAnyPendingForRun = (runId: string): boolean => {
     const list = failedByRun.get(runId);
-    return list !== undefined && list.some((item) => item.epoch === messageEpoch);
+    return list !== undefined && list.length > 0;
   };
 
   const recordSeq = (messageEpoch: number, seq: number) => {
@@ -123,11 +129,11 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(
     let earliestBlockedSeq: number | undefined;
     for (const list of failedByRun.values()) {
       for (const item of list) {
-        if (item.epoch === messageEpoch) {
+        if (item.epoch === messageEpoch && item.seq !== null) {
           if (earliestBlockedSeq === undefined || item.seq < earliestBlockedSeq) {
             earliestBlockedSeq = item.seq;
           }
-          // Each run's list is ordered by ascending `seq`.
+          // Each run's list is ordered by ascending wire `seq`.
           break;
         }
       }
@@ -143,28 +149,20 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(
   };
 
   const scheduleRetry = () => {
-    if (retryTimer !== undefined || options.isStopped()) {
+    if (retryTimer !== undefined || options.isStopped() || failedByRun.size === 0) {
       return;
     }
-    const currentEpoch = options.getCurrentEpoch();
     let maxAttempts = 0;
-    let hasCurrentEpochFailure = false;
     for (const list of failedByRun.values()) {
       for (const item of list) {
-        if (item.epoch === currentEpoch) {
-          hasCurrentEpochFailure = true;
-          if (item.attempts > maxAttempts) {
-            maxAttempts = item.attempts;
-          }
+        if (item.attempts > maxAttempts) {
+          maxAttempts = item.attempts;
         }
       }
     }
-    if (!hasCurrentEpochFailure) {
-      return;
-    }
     const delay = Math.min(
       maxRetryDelayMillis,
-      baseRetryDelayMillis * 2 ** Math.max(0, maxAttempts - 1),
+      baseRetryDelayMillis * 2 ** Math.min(20, Math.max(0, maxAttempts - 1)),
     );
     nextRetryAt = Date.now() + delay;
     retryTimer = setTimeout(() => {
@@ -174,15 +172,11 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(
     }, delay);
   };
 
-  const runFlushBody = async (
-    targetEpoch?: number,
-    flushOptions?: { readonly scheduleNext?: boolean },
-  ): Promise<void> => {
+  const runFlushBody = async (targetEpoch?: number): Promise<void> => {
     clearTimer();
     if (failedByRun.size === 0) {
       return;
     }
-    const touchedRuns = new Map<string, number>();
 
     for (const runId of Array.from(failedByRun.keys())) {
       while (true) {
@@ -194,13 +188,11 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(
         if (targetEpoch !== undefined && item.epoch !== targetEpoch) {
           break;
         }
-        touchedRuns.set(runId, item.epoch);
         const outcome = await options.commit(item.track, item.payload);
 
-        // Re-fetch after await so concurrent `dropRun`/`dropEpoch`/`clearAll` cannot be clobbered.
+        // Re-fetch after await so concurrent `dropRun`/`clearAll` cannot be clobbered.
         const currentList = failedByRun.get(runId);
         if (currentList === undefined || currentList[0] !== item) {
-          touchedRuns.delete(runId);
           break;
         }
         if (outcome === "committed") {
@@ -218,29 +210,22 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(
           if (currentList.length === 0) {
             failedByRun.delete(runId);
           }
+          options.onPermanentError?.(item.track, item.payload);
         }
       }
     }
 
     emitContiguousAck(options.getCurrentEpoch());
-    for (const [runId, itemEpoch] of touchedRuns.entries()) {
-      if (!hasPendingForRun(itemEpoch, runId)) {
-        options.onRunDrained?.(itemEpoch, runId);
-      }
-    }
-    if (failedByRun.size > 0 && flushOptions?.scheduleNext !== false) {
+    if (failedByRun.size > 0) {
       scheduleRetry();
-    } else if (failedByRun.size === 0) {
+    } else {
       clearTimer();
     }
   };
 
-  const flush = (
-    targetEpoch?: number,
-    flushOptions?: { readonly scheduleNext?: boolean },
-  ): Promise<void> => {
+  const flush = (targetEpoch?: number): Promise<void> => {
     const next = flushChain
-      .then(() => runFlushBody(targetEpoch, flushOptions))
+      .then(() => runFlushBody(targetEpoch))
       .catch((error) => {
         logError("flush", error);
       });
@@ -252,7 +237,13 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(
     resetEpoch: () => {
       highestProcessedSeq = 0;
       lastAckedSeq = 0;
-      clearTimer();
+      // Preserve pending writes from dead epochs so SQLite contention across a crash
+      // continues retrying until committed or permanently failed.
+      if (failedByRun.size === 0) {
+        clearTimer();
+      } else {
+        scheduleRetry();
+      }
     },
     markControlProcessed: (messageEpoch, seq, shouldAck = true) => {
       recordSeq(messageEpoch, seq);
@@ -264,7 +255,7 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(
       // Only run opportunistic flush once the scheduled backoff window has elapsed
       // so streaming deltas under SQLITE_BUSY never bypass exponential backoff.
       if (failedByRun.size > 0 && Date.now() >= nextRetryAt) {
-        await flush(messageEpoch);
+        await flush();
       }
       if (track === undefined) {
         recordSeq(messageEpoch, seq);
@@ -289,11 +280,23 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(
         pushFailed({ epoch: messageEpoch, seq, track, payload, attempts: 1 });
         scheduleRetry();
       } else {
-        // Permanent error: logged once, do not spin-retry or wedge unrelated runs.
+        // Permanent error: logged once, clean up terminal state, and never wedge Ack.
+        options.onPermanentError?.(track, payload);
         emitContiguousAck(messageEpoch);
       }
     },
-    hasPendingForRun,
+    enqueueSyntheticTerminal: (targetEpoch, track, payload) => {
+      const existing = failedByRun.get(track.runId);
+      if (
+        existing !== undefined &&
+        existing.some((item) => item.payload["_tag"] === "RunTerminal")
+      ) {
+        return false;
+      }
+      pushFailed({ epoch: targetEpoch, seq: null, track, payload, attempts: 0 });
+      return true;
+    },
+    hasAnyPendingForRun,
     flush,
     dropRun: (runId) => {
       const existed = failedByRun.delete(runId);
@@ -302,19 +305,6 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(
       }
       if (existed) {
         emitContiguousAck(options.getCurrentEpoch());
-      }
-    },
-    dropEpoch: (deadEpoch) => {
-      for (const [runId, list] of Array.from(failedByRun.entries())) {
-        const kept = list.filter((item) => item.epoch !== deadEpoch);
-        if (kept.length === 0) {
-          failedByRun.delete(runId);
-        } else if (kept.length !== list.length) {
-          failedByRun.set(runId, kept);
-        }
-      }
-      if (failedByRun.size === 0) {
-        clearTimer();
       }
     },
     clearAll: () => {

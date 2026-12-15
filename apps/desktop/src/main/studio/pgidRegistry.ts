@@ -25,6 +25,14 @@ export const makeEpochPgidRegistry = (
   maxTrackedPgids = defaultMaxTrackedPgids,
 ): EpochPgidRegistry => {
   const byEpoch = new Map<number, Map<string, Set<number>>>();
+  const inFlightByPgid = new Map<
+    number,
+    {
+      readonly epoch: number;
+      readonly runId: string;
+      readonly promise: Promise<void>;
+    }
+  >();
 
   const count = (): number => {
     let total = 0;
@@ -76,36 +84,72 @@ export const makeEpochPgidRegistry = (
     }
   };
 
+  const reapPgid = (targetEpoch: number, runId: string, pgid: number): Promise<void> => {
+    const existing = inFlightByPgid.get(pgid);
+    if (existing !== undefined) {
+      return existing.promise;
+    }
+    // Keep PGID tracked until SIGTERM -> SIGKILL teardown completes so concurrent
+    // `killForEpoch` / `killAll` calls wait for child death before returning.
+    const promise = escalateKillProcessGroup(pgid, killGraceMillis)
+      .catch(() => undefined)
+      .finally(() => {
+        if (inFlightByPgid.get(pgid)?.promise === promise) {
+          inFlightByPgid.delete(pgid);
+        }
+        remove(targetEpoch, runId, pgid);
+      });
+    inFlightByPgid.set(pgid, { epoch: targetEpoch, runId, promise });
+    return promise;
+  };
+
   const killForRun = async (targetEpoch: number, runId: string) => {
-    const byRun = byEpoch.get(targetEpoch);
-    const set = byRun?.get(runId);
-    if (byRun === undefined || set === undefined) {
-      return;
+    const tasks = new Set<Promise<void>>();
+    const set = byEpoch.get(targetEpoch)?.get(runId);
+    if (set !== undefined) {
+      for (const pgid of Array.from(set)) {
+        tasks.add(reapPgid(targetEpoch, runId, pgid));
+      }
     }
-    byRun.delete(runId);
-    if (byRun.size === 0) {
-      byEpoch.delete(targetEpoch);
+    for (const entry of inFlightByPgid.values()) {
+      if (entry.epoch === targetEpoch && entry.runId === runId) {
+        tasks.add(entry.promise);
+      }
     }
-    await Promise.all(Array.from(set, (pgid) => escalateKillProcessGroup(pgid, killGraceMillis)));
+    await Promise.all(tasks);
   };
 
   const killForEpoch = async (targetEpoch: number) => {
+    const tasks = new Set<Promise<void>>();
     const byRun = byEpoch.get(targetEpoch);
-    if (byRun === undefined) {
-      return;
-    }
-    byEpoch.delete(targetEpoch);
-    const pgids: Array<number> = [];
-    for (const set of byRun.values()) {
-      for (const pgid of set) {
-        pgids.push(pgid);
+    if (byRun !== undefined) {
+      for (const [runId, set] of Array.from(byRun.entries())) {
+        for (const pgid of Array.from(set)) {
+          tasks.add(reapPgid(targetEpoch, runId, pgid));
+        }
       }
     }
-    await Promise.all(pgids.map((pgid) => escalateKillProcessGroup(pgid, killGraceMillis)));
+    for (const entry of inFlightByPgid.values()) {
+      if (entry.epoch === targetEpoch) {
+        tasks.add(entry.promise);
+      }
+    }
+    await Promise.all(tasks);
   };
 
   const killAll = async () => {
-    await Promise.all(Array.from(byEpoch.keys(), (trackedEpoch) => killForEpoch(trackedEpoch)));
+    const tasks = new Set<Promise<void>>();
+    for (const [trackedEpoch, byRun] of Array.from(byEpoch.entries())) {
+      for (const [runId, set] of Array.from(byRun.entries())) {
+        for (const pgid of Array.from(set)) {
+          tasks.add(reapPgid(trackedEpoch, runId, pgid));
+        }
+      }
+    }
+    for (const entry of inFlightByPgid.values()) {
+      tasks.add(entry.promise);
+    }
+    await Promise.all(tasks);
   };
 
   return { count, record, remove, killForRun, killForEpoch, killAll };

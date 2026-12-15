@@ -47,6 +47,13 @@ export interface RunnerSupervisorState {
 export type SupervisedStudioEvent =
   | { readonly kind: "committed"; readonly scope: StudioScope; readonly runId: string }
   | {
+      readonly kind: "runner_error";
+      readonly scope: StudioScope | null;
+      readonly runId: string | null;
+      readonly code: string;
+      readonly message: string;
+    }
+  | {
       readonly kind: "runner_crashed";
       readonly epoch: number;
       readonly interruptedRunIds: ReadonlyArray<string>;
@@ -67,6 +74,8 @@ export interface RunnerSupervisorOptions {
   readonly circuitBreakerWindowMillis?: number;
   readonly livenessTimeoutMillis?: number;
   readonly pgidKillGraceMillis?: number;
+  readonly ackRetryBaseMillis?: number;
+  readonly ackRetryMaxMillis?: number;
 }
 
 export interface RunnerSupervisorService {

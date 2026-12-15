@@ -7,7 +7,8 @@ import {
   RunnerSupervisor,
 } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
-import { shouldEnableFakeAdapter } from "../src/runner/FakeAdapter.ts";
+import { makeFakeAdapter, shouldEnableFakeAdapter } from "../src/runner/FakeAdapter.ts";
+import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import {
   buildSanitizedChildEnv,
   isProcessGroupAlive,
@@ -635,6 +636,72 @@ describe("Studio Runner Chaos & Supervision", () => {
           assert.strictEqual(recovered.phase, "ready");
           yield* supervisor.shutdown(200);
         }).pipe(Effect.provide(Layer.merge(storeLayer, supervisorLayer)));
+      }),
+  );
+
+  it.effect(
+    "forces hung adapters out of cancelling to cancelled within bounded time and blocks late emissions",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempDir("zeke-studio-hung-cancel-");
+        const workDir = makeTempDir("zeke-studio-hung-cancel-work-");
+        let leakedEmitter: Parameters<HarnessAdapter["startRun"]>[0]["emitter"] | undefined;
+        const hungAdapter: HarnessAdapter = {
+          ...makeFakeAdapter({ provider: "claude-code" }),
+          startRun: async (input) => {
+            leakedEmitter = input.emitter;
+            input.emitter.emitStarted();
+            input.emitter.emitTextDelta("Before hang");
+            return {
+              cancel: async () => {
+                // Intentionally ignore cancel and never settle done or emit terminal.
+              },
+              done: new Promise<void>(() => {}),
+            };
+          },
+        };
+        const paired = makePairedRunnerFactory({
+          adapters: () => [hungAdapter],
+          cancelSettleTimeoutMillis: 40,
+        });
+
+        yield* withReadySupervisor(
+          root,
+          { spawnRunner: paired.factory, baseBackoffMillis: 20 },
+          ({ store, supervisor }) =>
+            Effect.gen(function* () {
+              const chat = yield* store.createChat(scope, { title: "Hung cancel", workDir });
+              const { run, dispatched } = yield* startAndDispatchRun({
+                scope,
+                chatId: chat.chatId,
+                clientRequestId: "req-hung-cancel-1",
+                prompt: "Hello",
+                workDir,
+              });
+              assert.isTrue(dispatched);
+              yield* waitForEffect(() =>
+                store.getRun(scope, run.runId).pipe(Effect.map((r) => r?.status === "running")),
+              );
+
+              yield* supervisor.cancelRun(run.runId, "user_cancelled");
+              yield* waitForEffect(
+                () =>
+                  store.getRun(scope, run.runId).pipe(Effect.map((r) => r?.status === "cancelled")),
+                3_000,
+              );
+              assert.strictEqual(supervisor.activeRunCount(), 0);
+
+              // Stray emissions from the hung adapter after forced cancellation must be blocked.
+              leakedEmitter?.emitTextDelta(" LATE_GARBAGE");
+              leakedEmitter?.emitTerminal({ status: "completed" });
+              yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 40)));
+              assert.strictEqual((yield* store.getRun(scope, run.runId))?.status, "cancelled");
+              assert.strictEqual(
+                (yield* store.listMessages(scope, chat.chatId))[1]?.content,
+                "Before hang",
+              );
+            }),
+        );
       }),
   );
 });

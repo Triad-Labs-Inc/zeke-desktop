@@ -21,11 +21,12 @@ import {
  * - A single oversized frame is allowed through when `unackedGlobalBytes === 0`
  *   and `unackedRunBytes === 0` so head-of-line deadlock is impossible.
  * - Queued memory is strictly bounded (`maxQueuedBytesPerRun` /
- *   `maxQueuedBytesGlobal`): under sustained Main stall, sheddable streaming
- *   frames (`TextDelta`, `ActivityEvent`) are shed with a single
- *   `runner_queue_overflow` `RunnerError` per episode while lifecycle frames
- *   (`RunStarted`, `ApprovalRequested`, `ApprovalSettled`, `PlanUpdated`,
- *   `ProviderSessionBound`, `RunTerminal`) are never dropped.
+ *   `maxQueuedBytesGlobal`): under sustained Main stall, `PlanUpdated` frames
+ *   coalesce in place (latest snapshot wins), sheddable streaming frames
+ *   (`TextDelta`, `ActivityEvent`, and uncoalesced `PlanUpdated`) are shed past
+ *   the soft cap with a single `runner_queue_overflow` `RunnerError` per
+ *   episode, and all non-terminal lifecycle frames are bounded by a hard cap so
+ *   space is always reserved for `RunTerminal`.
  */
 
 const minDefaultQueuedBytesPerRun = 4 * 1024 * 1024;
@@ -145,6 +146,28 @@ export const makeRunnerOutboundQueue = (
     options.maxQueuedBytesGlobal ??
     Math.max(minDefaultQueuedBytesGlobal, limits.maxInFlightBytesGlobal * 4);
 
+  const perRunHardCap = () => perRunQueueCap() * 2;
+  const globalHardCap = () => globalQueueCap() * 2;
+
+  const emitOverflowOnce = (runId: string, envelopeEpoch: number) => {
+    if (overflowReportedRuns.has(runId)) {
+      return;
+    }
+    overflowReportedRuns.add(runId);
+    const overflowPayload: RunnerToMainMessage = {
+      _tag: "RunnerError",
+      runId,
+      code: "runner_queue_overflow",
+      message: "Outbound runner queue limit exceeded; streaming output was shed.",
+    };
+    sendNow({
+      payload: overflowPayload,
+      envelopeEpoch,
+      bytes: estimatePayloadBytes(overflowPayload),
+      runId,
+    });
+  };
+
   const hasPendingRunTraffic = (): boolean => {
     if (runQueues.size > 0) {
       return true;
@@ -211,30 +234,57 @@ export const makeRunnerOutboundQueue = (
 
   const enqueueRunFrame = (runId: string, frame: PendingOutbound) => {
     const currentQueuedRun = queuedRunBytes.get(runId) ?? 0;
-    const exceedsCap =
+    const existingQueue = runQueues.get(runId);
+
+    // `PlanUpdated` carries a full plan snapshot: coalesce in place so repeated
+    // plan updates under backpressure never grow the queue unboundedly.
+    if (frame.payload["_tag"] === "PlanUpdated" && existingQueue !== undefined) {
+      for (let i = existingQueue.items.length - 1; i >= existingQueue.head; i -= 1) {
+        const candidate = existingQueue.items[i];
+        if (candidate?.payload["_tag"] === "PlanUpdated") {
+          const deltaBytes = frame.bytes - candidate.bytes;
+          if (
+            deltaBytes <= 0 ||
+            (currentQueuedRun + deltaBytes <= perRunQueueCap() &&
+              queuedGlobalBytes + deltaBytes <= globalQueueCap())
+          ) {
+            existingQueue.items[i] = frame;
+            queuedRunBytes.set(runId, Math.max(0, currentQueuedRun + deltaBytes));
+            queuedGlobalBytes = Math.max(0, queuedGlobalBytes + deltaBytes);
+          } else {
+            emitOverflowOnce(runId, frame.envelopeEpoch);
+          }
+          return;
+        }
+      }
+    }
+
+    const isTerminal = frame.payload["_tag"] === "RunTerminal";
+    const exceedsSoftCap =
       currentQueuedRun + frame.bytes > perRunQueueCap() ||
       queuedGlobalBytes + frame.bytes > globalQueueCap();
 
-    if (exceedsCap && isSheddableStreamingPayload(frame.payload)) {
-      if (!overflowReportedRuns.has(runId)) {
-        overflowReportedRuns.add(runId);
-        const overflowPayload: RunnerToMainMessage = {
-          _tag: "RunnerError",
-          runId,
-          code: "runner_queue_overflow",
-          message: "Outbound runner queue limit exceeded; streaming output was shed.",
-        };
-        sendNow({
-          payload: overflowPayload,
-          envelopeEpoch: frame.envelopeEpoch,
-          bytes: estimatePayloadBytes(overflowPayload),
-          runId,
-        });
-      }
+    if (
+      exceedsSoftCap &&
+      (isSheddableStreamingPayload(frame.payload) || frame.payload["_tag"] === "PlanUpdated")
+    ) {
+      emitOverflowOnce(runId, frame.envelopeEpoch);
       return;
     }
 
-    let queue = runQueues.get(runId);
+    // Reserve unbounded headroom only for `RunTerminal`; any other non-terminal
+    // frame hitting the hard cap is shed with an overflow error so memory stays bounded.
+    if (!isTerminal) {
+      const exceedsHardCap =
+        currentQueuedRun + frame.bytes > perRunHardCap() ||
+        queuedGlobalBytes + frame.bytes > globalHardCap();
+      if (exceedsHardCap) {
+        emitOverflowOnce(runId, frame.envelopeEpoch);
+        return;
+      }
+    }
+
+    let queue = existingQueue;
     if (queue === undefined) {
       queue = { items: [], head: 0 };
       runQueues.set(runId, queue);
