@@ -17,6 +17,7 @@ export type WorkspacePage =
   | "invite"
   | "inbox"
   | "docs"
+  | "studio"
   | "threads"
   | "search"
   | "browse-channels";
@@ -27,6 +28,7 @@ const pagePlaces: ReadonlySet<Place> = new Set<Place>([
   "browse-channels",
   "inbox",
   "docs",
+  "studio",
 ]);
 
 const isPagePlace = (place: Place): place is Place & WorkspacePage => pagePlaces.has(place);

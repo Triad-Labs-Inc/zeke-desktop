@@ -32,6 +32,7 @@ import {
   notificationSettingsChannels,
   releaseNotesChannels,
   slackChannels,
+  studioChannels,
   customEmojiChannels,
   docMediaChannels,
   docsChannels,
@@ -170,10 +171,16 @@ import {
 import { electronNotifier } from "./notifications/electronServices.ts";
 import { Notifications } from "./notifications/Notifications.ts";
 import { ServerApi } from "./ServerApi.ts";
-import { confirmActiveStudioRuns, makeElectronRunnerFactory } from "./studio/electronRunner.ts";
-import { RunnerSupervisor } from "./studio/RunnerSupervisor.ts";
+import {
+  confirmActiveStudioRuns,
+  electronStudioListener,
+  makeElectronRunnerFactory,
+} from "./studio/electronRunner.ts";
+import { RunnerSupervisor, type RunnerSupervisorService } from "./studio/RunnerSupervisor.ts";
 import { makeShutdownCoordinator } from "./studio/ShutdownCoordinator.ts";
-import { StudioStore } from "./studio/store/StudioStore.ts";
+import { StudioStore, type StudioStoreService } from "./studio/store/StudioStore.ts";
+import { isStudioEnabled, Studio, StudioConfig } from "./studio/Studio.ts";
+import { makeStudioIpcHandlers, type StudioIpcHandlers } from "./studio/studioIpcHandlers.ts";
 import { electronSlackListener } from "./slack/electronServices.ts";
 import { Slack } from "./slack/Slack.ts";
 import { makeSlackIpcHandlers, type SlackIpcHandlers } from "./slack/slackIpc.ts";
@@ -322,7 +329,7 @@ const checkForUpdatesFromMenu = (checkNow: () => void) => () => {
 };
 
 /** Starts Studio's authoritative SQLite store and supervised runner utility process. */
-const startStudioRuntime = (storageRoot: string) =>
+const startStudioRuntime = (storageRoot: string, enabled: boolean) =>
   Effect.gen(function* () {
     const storeLayer = StudioStore.layer({ storageRoot });
     const supervisorLayer = RunnerSupervisor.layer({
@@ -331,7 +338,9 @@ const startStudioRuntime = (storageRoot: string) =>
     const context = yield* Layer.build(supervisorLayer);
     const store = Context.get(context, StudioStore);
     const supervisor = Context.get(context, RunnerSupervisor);
-    yield* supervisor.start;
+    if (enabled) {
+      yield* supervisor.start;
+    }
     return { store, supervisor };
   });
 
@@ -355,6 +364,10 @@ const startStudioRuntime = (storageRoot: string) =>
 const servicesLayer = (
   build: DesktopBuild,
   { address: serverAddress, problem, storageFolder }: ServerChoice,
+  studioRuntime: {
+    readonly store: StudioStoreService;
+    readonly supervisor: RunnerSupervisorService;
+  },
 ) => {
   // Each server's sign-ins and selection are kept apart; see `serverAddress.ts`.
   const storage = path.join(app.getPath("userData"), storageFolder);
@@ -463,7 +476,20 @@ const servicesLayer = (
     Layer.provideMerge(docSync),
   );
   const docMedia = DocMedia.layer.pipe(Layer.provide([server, electronDocMediaShell]));
-  return Layer.mergeAll(followedThreads, inbox, search, docs, docMedia).pipe(
+  const studio = Studio.layer.pipe(
+    Layer.provide([
+      Layer.succeed(StudioStore, studioRuntime.store),
+      Layer.succeed(RunnerSupervisor, studioRuntime.supervisor),
+      electronStudioListener(appPageUrl()),
+      electronSystemBrowser,
+      electronClipboard,
+      Layer.succeed(StudioConfig, {
+        enabled: isStudioEnabled(process.env),
+        workStorageRoot: path.join(storage, "studio-work"),
+      }),
+    ]),
+  );
+  return Layer.mergeAll(followedThreads, inbox, search, docs, docMedia, studio).pipe(
     Layer.provideMerge(Layer.mergeAll(live, slackReads, messageLinks)),
     Layer.provideMerge(
       notifications.pipe(
@@ -568,6 +594,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const searchHandlers = Promise.withResolvers<SearchIpcHandlers>();
     const docsHandlers = Promise.withResolvers<DocsIpcHandlers>();
     const docMediaHandlers = Promise.withResolvers<DocMediaIpcHandlers>();
+    const studioHandlers = Promise.withResolvers<StudioIpcHandlers>();
     // The window's doc edits come by `send`, not `invoke` (typing never
     // waits on main). Until the services are ready no doc is open, so
     // nothing is lost.
@@ -617,6 +644,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(searchChannels, searchHandlers.promise);
     answerWindowCalls(docsChannels, docsHandlers.promise);
     answerWindowCalls(docMediaChannels, docMediaHandlers.promise);
+    answerWindowCalls(studioChannels, studioHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
     // Its settings, like the theme below, belong to the computer. The
@@ -624,7 +652,8 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     // before anything here can write them.
     const userData = app.getPath("userData");
     const storageRoot = path.join(userData, serverChoice.storageFolder);
-    const studioRuntime = yield* startStudioRuntime(storageRoot);
+    const studioEnabled = isStudioEnabled(process.env);
+    const studioRuntime = yield* startStudioRuntime(storageRoot, studioEnabled);
     const hasActiveStudioRuns = () => studioRuntime.supervisor.activeRunCount() > 0;
     const runMainPromise = Effect.runPromiseWith(yield* Effect.context());
 
@@ -670,7 +699,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
         onInstallFailed: Effect.sync(() => {
           installingUpdate = false;
           shutdownCoordinator.resetAfterFailedUpdate();
-        }).pipe(Effect.andThen(studioRuntime.supervisor.start)),
+        }).pipe(Effect.andThen(studioEnabled ? studioRuntime.supervisor.start : Effect.void)),
       },
     );
     // Ready at once, unlike the handlers above, which wait for the accounts.
@@ -801,6 +830,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       searchHandlers.resolve(yield* makeSearchIpcHandlers);
       docsHandlers.resolve(yield* makeDocsIpcHandlers);
       docMediaHandlers.resolve(yield* makeDocMediaIpcHandlers);
+      studioHandlers.resolve(yield* makeStudioIpcHandlers);
       // Electron calls these outside this Effect; they run with its services.
       const services = yield* Effect.context<
         Accounts | Join | Unread | SlackReads | Attachments | Slack | DocSync
@@ -854,7 +884,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
 
       // Keep the services, and the fibers they started, alive until the app quits.
       return yield* Effect.never;
-    }).pipe(Effect.provide(servicesLayer(build, serverChoice)));
+    }).pipe(Effect.provide(servicesLayer(build, serverChoice, studioRuntime)));
   });
 
 const main = Effect.gen(function* () {

@@ -1552,6 +1552,36 @@ export function stubZeke(
       openSettingsListeners.add(listener);
       return () => openSettingsListeners.delete(listener);
     },
+    getStudioSnapshot: () =>
+      Promise.resolve({
+        enabled: true,
+        revision: 0,
+        scope: null,
+        chats: [],
+        capabilities: [],
+        activeRunIds: [],
+        pendingApprovalCount: 0,
+        runnerPhase: "stopped",
+        notice: null,
+      }),
+    getStudioChatPage: () =>
+      Promise.resolve({ ok: false, error: "not_found", message: "Not found" }),
+    createStudioChat: () =>
+      Promise.resolve({ ok: false, error: "studio_disabled", message: "Stub" }),
+    updateStudioDraft: () =>
+      Promise.resolve({ ok: false, error: "studio_disabled", message: "Stub" }),
+    archiveStudioChat: () =>
+      Promise.resolve({ ok: false, error: "studio_disabled", message: "Stub" }),
+    setStudioVisibleChat: () => Promise.resolve(),
+    startStudioRun: () => Promise.resolve({ ok: false, error: "studio_disabled", message: "Stub" }),
+    cancelStudioRun: () => Promise.resolve({ ok: true, data: { cancelled: false } }),
+    decideStudioApproval: () => Promise.resolve({ ok: false, error: "not_found", message: "Stub" }),
+    recoverStudioRun: () => Promise.resolve({ ok: false, error: "not_found", message: "Stub" }),
+    getStudioCapabilities: () => Promise.resolve([]),
+    triggerProviderAction: () =>
+      Promise.resolve({ ok: false, error: "invalid_request", message: "Stub" }),
+    onStudioChanged: () => () => undefined,
+    onStudioInvalidated: () => () => undefined,
   };
   vi.stubGlobal("zeke", zeke);
 

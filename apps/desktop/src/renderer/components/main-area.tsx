@@ -24,6 +24,8 @@ import { InvitePage } from "./invite-hub.tsx";
 import { MembersPage } from "./members.tsx";
 import { PageHeader } from "./page-header.tsx";
 import { SearchResultsPage } from "./search-results-page.tsx";
+import { StudioPage } from "./studio/studio-page.tsx";
+import type { StudioController } from "../lib/useStudio.ts";
 
 /**
  * The main column: the selected workspace's Members or Invite page, its Inbox,
@@ -50,6 +52,7 @@ export function MainArea({
   unread,
   inbox,
   docs,
+  studio,
   pages,
   slack,
   coveredBySettings,
@@ -70,6 +73,8 @@ export function MainArea({
   inbox: InboxController;
   /** The workspace's docs, and the one open in Docs. */
   docs: DocsController;
+  /** Agentic Studio controller, shown in the Studio place. */
+  studio: StudioController;
   pages: WorkspacePageController;
   /** The selected workspace's Slack connection: a synced channel's text box needs the person's own. */
   slack: SlackController;
@@ -257,6 +262,12 @@ export function MainArea({
               channels: channelsOf(channels, selected)?.channels ?? [],
             }}
           />
+        );
+      case "studio":
+        return studio.enabled ? (
+          <StudioPage key={`${accountId} ${workspaceId}`} studio={studio} notices={notices} />
+        ) : (
+          channelPage({ kind: "channel" })
         );
       case "browse-channels":
         return canBrowseChannels(selected.workspace.role) ? (

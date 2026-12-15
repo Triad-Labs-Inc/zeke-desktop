@@ -8,6 +8,7 @@ import {
   type LucideIcon,
   MessagesSquareIcon,
   SettingsIcon,
+  SparklesIcon,
   UserPlusIcon,
   UsersRoundIcon,
 } from "lucide-react";
@@ -23,6 +24,7 @@ import {
   settingsShortcutLabel,
 } from "../lib/useSettings.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
+import type { StudioController } from "../lib/useStudio.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { cn } from "../lib/utils.ts";
@@ -54,6 +56,7 @@ export function Rail({
   notificationSettings,
   unread,
   inboxUnread,
+  studio,
   onJoinWithCode,
   onWorkspaceChosen,
 }: {
@@ -74,6 +77,8 @@ export function Rail({
   unread: UnreadViewEncoded | undefined;
   /** How many items of the workspace's Inbox are unread, for Inbox's badge. */
   inboxUnread: number;
+  /** Agentic Studio controller, for the Studio place button and pending approval count. */
+  studio: StudioController;
   onJoinWithCode: () => void;
   /** Ends the fresh-sign-in launcher when a workspace is picked or created from the rail. */
   onWorkspaceChosen?: () => void;
@@ -131,6 +136,22 @@ export function Rail({
                 active={pages.place === "docs"}
                 onClick={() => pages.go("docs")}
               />
+              {studio.enabled ? (
+                <RailPlace
+                  icon={SparklesIcon}
+                  label="Studio"
+                  active={pages.place === "studio"}
+                  badge={{
+                    count: studio.snapshot?.pendingApprovalCount ?? 0,
+                    words: unreadCountWords(
+                      studio.snapshot?.pendingApprovalCount ?? 0,
+                      "pending approval",
+                      "pending approvals",
+                    ),
+                  }}
+                  onClick={() => pages.go("studio")}
+                />
+              ) : null}
               {canInvite ? (
                 <RailPlace
                   icon={UserPlusIcon}

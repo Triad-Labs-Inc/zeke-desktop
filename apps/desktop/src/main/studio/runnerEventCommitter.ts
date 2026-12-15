@@ -545,6 +545,16 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(options: {
     hasPendingForRun: (messageEpoch: number, runId: string) =>
       failed.some((item) => item.epoch === messageEpoch && item.payload.runId === runId),
     flush,
+    dropRun: (runId: string) => {
+      const before = failed.length;
+      failed = failed.filter((item) => item.payload.runId !== runId);
+      if (failed.length === 0) {
+        clearTimer();
+      }
+      if (failed.length !== before) {
+        emitContiguousAck(options.getCurrentEpoch());
+      }
+    },
     dropEpoch: (deadEpoch: number) => {
       failed = failed.filter((item) => item.epoch !== deadEpoch);
       if (failed.length === 0) {

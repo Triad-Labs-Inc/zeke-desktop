@@ -12,6 +12,7 @@ describe("pageFor", () => {
       "dms",
       "inbox",
       "docs",
+      "studio",
       "members",
       "invite",
       "browse-channels",
@@ -28,7 +29,7 @@ describe("pageFor", () => {
   });
 
   it("shows the pages that have no channel as themselves", () => {
-    for (const place of ["members", "browse-channels", "inbox", "docs"] as const) {
+    for (const place of ["members", "browse-channels", "inbox", "docs", "studio"] as const) {
       expect(pageFor(place, at(place), plain)).toBe(place);
       expect(pageFor(place, at(place), { ...plain, canInvite: false })).toBe(place);
     }

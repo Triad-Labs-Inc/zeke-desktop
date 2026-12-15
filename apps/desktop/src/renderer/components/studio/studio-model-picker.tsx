@@ -1,0 +1,342 @@
+import type {
+  RunnerProviderCapability,
+  RunTarget,
+  StudioPermissionMode,
+  StudioProvider,
+  StudioReasoningEffort,
+} from "@zeke/shared";
+import { studioProviders } from "@zeke/shared/studioState";
+import { AlertTriangleIcon, CheckIcon, ChevronDownIcon, StarIcon } from "lucide-react";
+import { useState } from "react";
+import {
+  modelLabelFor,
+  modelsForProvider,
+  studioModelKey,
+  studioPermissionChoices,
+  studioProviderLabels,
+  studioReasoningChoices,
+} from "../../lib/studioModels.ts";
+import { cn } from "../../lib/utils.ts";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
+import { RadioGroup, RadioGroupItem } from "../ui/radio-group.tsx";
+import { Separator } from "../ui/separator.tsx";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs.tsx";
+
+type PickerTab = "favorites" | StudioProvider;
+
+/**
+ * Unified Model + Reasoning Effort + Permissions picker matching Paper Iteration 2:
+ * - Tabs: Favorites | Claude Code | Codex | Antigravity (ui-sdk `Tabs`).
+ * - Reasoning effort sticks per `(provider, model)` (`ui-sdk` `RadioGroup`).
+ * - Permissions anchored at the bottom (`ui-sdk` `RadioGroup`); choosing
+ *   `Full access` keeps a persistent warning icon visible on the collapsed trigger.
+ */
+export function StudioModelPicker({
+  target,
+  capabilities,
+  favorites,
+  stickyEfforts,
+  disabled,
+  onChangeTarget,
+  onToggleFavorite,
+}: {
+  readonly target: RunTarget;
+  readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
+  readonly favorites: ReadonlyArray<string>;
+  readonly stickyEfforts: Readonly<Record<string, StudioReasoningEffort>>;
+  readonly disabled: boolean;
+  readonly onChangeTarget: (next: RunTarget) => void;
+  readonly onToggleFavorite: (provider: StudioProvider, model: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<PickerTab>(target.provider);
+
+  const isFullAccess = target.options.permissionMode === "full_access";
+  const currentEffort = target.options.reasoningEffort ?? "medium";
+  const currentModelChoices = modelsForProvider(target.provider, capabilities);
+  const currentModelMeta = currentModelChoices.find((m) => m.model === target.model);
+  const supportsEffort = currentModelMeta?.supportsEffort ?? true;
+
+  const pickModel = (provider: StudioProvider, model: string) => {
+    const key = studioModelKey(provider, model);
+    const sticky = stickyEfforts[key] ?? target.options.reasoningEffort ?? "medium";
+    onChangeTarget({
+      providerInstanceId: `${provider}:default`,
+      provider,
+      model,
+      options: {
+        ...target.options,
+        reasoningEffort: sticky,
+      },
+    });
+  };
+
+  const pickEffort = (effort: StudioReasoningEffort) => {
+    onChangeTarget({
+      ...target,
+      options: {
+        ...target.options,
+        reasoningEffort: effort,
+      },
+    });
+  };
+
+  const pickPermission = (permissionMode: StudioPermissionMode) => {
+    onChangeTarget({
+      ...target,
+      options: {
+        ...target.options,
+        permissionMode,
+      },
+    });
+  };
+
+  // Include both static catalog models and capability-discovered CLI models in Favorites.
+  const allAvailableModels = studioProviders.flatMap((provider) =>
+    modelsForProvider(provider, capabilities),
+  );
+  const favoriteModels = allAvailableModels.filter((choice) =>
+    favorites.includes(studioModelKey(choice.provider, choice.model)),
+  );
+
+  const statusBadgeFor = (provider: StudioProvider) => {
+    const cap = capabilities.find((c) => c.provider === provider);
+    if (cap === undefined) {
+      return null;
+    }
+    if (cap.status === "ready") {
+      return (
+        <>
+          <span aria-hidden="true" className="size-1.5 rounded-full bg-online" />
+          <span className="sr-only"> (ready)</span>
+        </>
+      );
+    }
+    return (
+      <>
+        <span aria-hidden="true" className="size-1.5 rounded-full bg-muted-foreground/50" />
+        <span className="sr-only"> (needs setup)</span>
+      </>
+    );
+  };
+
+  const renderModelList = (models: ReturnType<typeof modelsForProvider>, emptyText: string) =>
+    models.length === 0 ? (
+      <p className="px-2 py-4 text-center text-[12px]/4 text-muted-foreground">{emptyText}</p>
+    ) : (
+      <ul className="flex flex-col gap-0.5">
+        {models.map((choice) => {
+          const active = target.provider === choice.provider && target.model === choice.model;
+          const isFav = favorites.includes(studioModelKey(choice.provider, choice.model));
+          return (
+            <li
+              key={studioModelKey(choice.provider, choice.model)}
+              className="flex items-center gap-1"
+            >
+              <button
+                type="button"
+                onClick={() => pickModel(choice.provider, choice.model)}
+                className={cn(
+                  "flex min-w-0 flex-1 items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left text-[13px]/4",
+                  "focus-visible:outline-2 focus-visible:outline-ring",
+                  active ? "bg-accent font-medium text-foreground" : "hover:bg-accent/60",
+                )}
+              >
+                <span className="min-w-0 flex-1 truncate">{choice.label}</span>
+                {active ? <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
+              </button>
+              <button
+                type="button"
+                aria-label={isFav ? `Unfavorite ${choice.label}` : `Favorite ${choice.label}`}
+                onClick={() => onToggleFavorite(choice.provider, choice.model)}
+                className="flex size-7 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <StarIcon
+                  aria-hidden="true"
+                  className={cn("size-3.5", isFav && "fill-current text-foreground")}
+                />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    );
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            disabled={disabled}
+            data-full-access={isFullAccess ? "true" : "false"}
+            className={cn(
+              "inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-[12px]/4 font-medium text-foreground transition-colors",
+              "hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+              "disabled:pointer-events-none disabled:opacity-50",
+            )}
+          />
+        }
+      >
+        {isFullAccess ? (
+          <>
+            <AlertTriangleIcon
+              aria-hidden="true"
+              className="size-3.5 shrink-0 text-clay"
+              data-testid="full-access-warning"
+            />
+            <span className="sr-only">Full access active, </span>
+          </>
+        ) : null}
+        <span className="max-w-[160px] truncate">
+          {modelLabelFor(target.provider, target.model)}
+        </span>
+        {supportsEffort ? (
+          <span className="text-muted-foreground capitalize">{currentEffort}</span>
+        ) : null}
+        <ChevronDownIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+      </PopoverTrigger>
+
+      <PopoverContent
+        align="start"
+        side="top"
+        aria-label="Choose model, reasoning, and permissions"
+        className="w-[360px] p-0"
+      >
+        <div className="flex flex-col">
+          <Tabs<PickerTab>
+            value={tab}
+            onValueChange={(next) => {
+              if (next !== null) {
+                setTab(next);
+              }
+            }}
+            className="gap-0"
+          >
+            <TabsList
+              aria-label="Model sources"
+              className="gap-1 border-b border-border px-2 pt-2 pb-1.5"
+            >
+              <TabsTrigger
+                value="favorites"
+                className="h-auto rounded-sm border-b-0 px-2 py-1 text-[12px]/4 data-selected:bg-accent"
+              >
+                Favorites
+              </TabsTrigger>
+              {studioProviders.map((provider) => (
+                <TabsTrigger
+                  key={provider}
+                  value={provider}
+                  className="h-auto rounded-sm border-b-0 px-2 py-1 text-[12px]/4 data-selected:bg-accent"
+                >
+                  {studioProviderLabels[provider]}
+                  {statusBadgeFor(provider)}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+
+            <TabsContent value="favorites" className="max-h-48 overflow-y-auto p-1.5">
+              {renderModelList(favoriteModels, "Star a model to pin it in Favorites.")}
+            </TabsContent>
+            {studioProviders.map((provider) => (
+              <TabsContent
+                key={provider}
+                value={provider}
+                className="max-h-48 overflow-y-auto p-1.5"
+              >
+                {renderModelList(modelsForProvider(provider, capabilities), "No models listed.")}
+              </TabsContent>
+            ))}
+          </Tabs>
+
+          {supportsEffort ? (
+            <>
+              <Separator />
+              <div className="flex flex-col gap-1.5 px-3 py-2.5">
+                <span className="text-[11px]/3 font-medium tracking-[0.04em] text-muted-foreground uppercase">
+                  Reasoning effort
+                </span>
+                <RadioGroup
+                  aria-label="Reasoning effort"
+                  value={currentEffort}
+                  onValueChange={(value) => {
+                    const matched = studioReasoningChoices.find((c) => c.value === value);
+                    if (matched !== undefined) {
+                      pickEffort(matched.value);
+                    }
+                  }}
+                  className="grid-cols-4 gap-1"
+                >
+                  {studioReasoningChoices.map((choice) => {
+                    const checked = currentEffort === choice.value;
+                    return (
+                      <label
+                        key={choice.value}
+                        className={cn(
+                          "flex cursor-pointer items-center justify-center gap-1 rounded-sm border px-2 py-1 text-[12px]/4 font-medium transition-colors",
+                          "has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-ring",
+                          checked
+                            ? "border-foreground/30 bg-accent text-foreground"
+                            : "border-border text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                        )}
+                      >
+                        <RadioGroupItem value={choice.value} className="sr-only" />
+                        {choice.label}
+                      </label>
+                    );
+                  })}
+                </RadioGroup>
+              </div>
+            </>
+          ) : null}
+
+          <Separator />
+
+          {/* Permissions anchored at the bottom */}
+          <div className="flex flex-col gap-1.5 px-3 py-2.5">
+            <span className="text-[11px]/3 font-medium tracking-[0.04em] text-muted-foreground uppercase">
+              Permissions
+            </span>
+            <RadioGroup
+              aria-label="Permissions"
+              value={target.options.permissionMode}
+              onValueChange={(value) => {
+                const matched = studioPermissionChoices.find((c) => c.value === value);
+                if (matched !== undefined) {
+                  pickPermission(matched.value);
+                }
+              }}
+              className="gap-1"
+            >
+              {studioPermissionChoices.map((choice) => {
+                const checked = target.options.permissionMode === choice.value;
+                return (
+                  <label
+                    key={choice.value}
+                    className={cn(
+                      "flex cursor-pointer items-start gap-2 rounded-sm border px-2.5 py-1.5 text-left transition-colors",
+                      checked
+                        ? "border-foreground/30 bg-accent text-foreground"
+                        : "border-transparent hover:bg-accent/50",
+                    )}
+                  >
+                    <RadioGroupItem value={choice.value} className="mt-0.5" />
+                    <span className="flex flex-col gap-0.5">
+                      <span className="flex items-center gap-1.5 text-[12px]/4 font-medium">
+                        {choice.value === "full_access" ? (
+                          <AlertTriangleIcon aria-hidden="true" className="size-3.5 text-clay" />
+                        ) : null}
+                        {choice.label}
+                      </span>
+                      <span className="text-[11px]/4 text-muted-foreground">{choice.summary}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </RadioGroup>
+          </div>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}

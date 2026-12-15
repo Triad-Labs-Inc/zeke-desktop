@@ -4,6 +4,7 @@ import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
 import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
 import { useDocs } from "../lib/useDocs.ts";
+import { useStudio } from "../lib/useStudio.ts";
 import { inboxOf, useInbox } from "../lib/useInbox.ts";
 import { useAppearance } from "../lib/useAppearance.ts";
 import { useChannels } from "../lib/useChannels.ts";
@@ -93,6 +94,14 @@ export function AppShell() {
   const docs = useDocs(selectedEntry);
   // Every move in the workspace closes Settings, which covers its pages.
   const pages = useWorkspacePage(selectedEntry, channels, settings.close);
+  const settingsSection = settings.section;
+  const settingsOpen = settingsSection !== undefined;
+  const studio = useStudio(
+    selectedEntry !== undefined
+      ? { accountId: selectedEntry.accountId, workspaceId: selectedEntry.workspace.id }
+      : null,
+    pages.page === "studio" && !settingsOpen,
+  );
   // "Invite to Zeke" on someone only in Slack: the Invite page, where
   // invite links are made, for someone who may make one.
   const canInvite = selectedEntry !== undefined && canInvitePeople(selectedEntry.workspace.role);
@@ -110,9 +119,6 @@ export function AppShell() {
     () => openSettingsSection("notifications"),
     [openSettingsSection],
   );
-  // Narrowed through `settingsOpen` below, so the open section has its type.
-  const settingsSection = settings.section;
-  const settingsOpen = settingsSection !== undefined;
   const [pastingInvite, setPastingInvite] = useState(false);
   const sidebarWidth = useSidebarWidth();
   // In DMs and Inbox the directory manages its own horizontal padding, while
@@ -230,6 +236,7 @@ export function AppShell() {
               notificationSettings={notificationSettings}
               unread={unread}
               inboxUnread={inboxOf(inbox.view, selectedEntry)?.unreadCount ?? 0}
+              studio={studio}
               onJoinWithCode={() => {
                 if (canvasScreen !== null) {
                   settings.close();
@@ -253,6 +260,7 @@ export function AppShell() {
                 threads={threads}
                 inbox={inbox}
                 docs={docs}
+                studio={studio}
                 notificationSettings={notificationSettings}
               />
               {settingsOpen ? (
@@ -301,6 +309,7 @@ export function AppShell() {
                           unread={unread}
                           inbox={inbox}
                           docs={docs}
+                          studio={studio}
                           pages={pages}
                           slack={slack}
                           coveredBySettings={settingsOpen}

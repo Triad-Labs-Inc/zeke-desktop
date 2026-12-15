@@ -1,0 +1,269 @@
+import type {
+  RunnerProviderCapability,
+  StudioActivityItem,
+  StudioApproval,
+  StudioApprovalDecision,
+  StudioRun,
+} from "@zeke/shared";
+import { isTerminalRunStatus } from "@zeke/shared/studioState";
+import { SparklesIcon } from "lucide-react";
+import { type ReactNode, useEffect, useRef } from "react";
+import { modelLabelFor, studioProviderLabels } from "../../lib/studioModels.ts";
+import type { StudioController } from "../../lib/useStudio.ts";
+import { cn } from "../../lib/utils.ts";
+import { Notice } from "../notice.tsx";
+import { PageHeader } from "../page-header.tsx";
+import { StudioActivityAndPlan } from "./studio-activity-and-plan.tsx";
+import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
+import { StudioComposer } from "./studio-composer.tsx";
+import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
+
+const autoScrollThresholdPx = 80;
+
+function StudioRunContext({
+  run,
+  activities,
+  approvals,
+  onDecideApproval,
+}: {
+  readonly run: StudioRun;
+  readonly activities: ReadonlyArray<StudioActivityItem>;
+  readonly approvals: ReadonlyArray<StudioApproval>;
+  readonly onDecideApproval: (
+    runId: string,
+    approvalId: string,
+    decision: StudioApprovalDecision,
+  ) => Promise<void>;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <StudioActivityAndPlan run={run} activities={activities} />
+      {approvals.map((approval) => (
+        <StudioApprovalCard
+          key={approval.approvalId}
+          approval={approval}
+          onDecide={onDecideApproval}
+        />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Main column for the Studio place matching Paper Iteration 2:
+ * - Calm header with conversation title and active model/provider context.
+ * - Chronological timeline of user messages, streaming/finalized responses,
+ *   live Activity + Activity History, optional agent-emitted Plan, Private
+ *   Approval cards, and Interrupted-run recovery banner.
+ * - Consent-guided provider setup card whenever the chosen CLI is not ready.
+ */
+export function StudioPage({
+  studio,
+  notices,
+}: {
+  readonly studio: StudioController;
+  readonly notices?: ReactNode;
+}) {
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const scrollEndRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+
+  const capabilities = studio.snapshot?.capabilities ?? [];
+  const selectedCapability: RunnerProviderCapability | undefined = capabilities.find(
+    (c) => c.provider === studio.target.provider,
+  );
+  // While initial capabilities are still loading (empty list), avoid flashing a false setup card.
+  const providerReady = capabilities.length === 0 || selectedCapability?.status === "ready";
+
+  // Gate chatPage strictly on `selectedChatId` so switching chats never flashes the prior chat.
+  const chatPage =
+    studio.chatPage !== null && studio.chatPage.chat.chatId === studio.selectedChatId
+      ? studio.chatPage
+      : null;
+  const messages = chatPage?.messages ?? [];
+  const runs = chatPage?.runs ?? [];
+  const approvals = chatPage?.approvals ?? [];
+  const activitiesByRun = chatPage?.activitiesByRun ?? {};
+
+  const activeRun: StudioRun | undefined = runs.find((run) => !isTerminalRunStatus(run.status));
+  const latestRun: StudioRun | undefined = runs.at(-1);
+  const showInterruptedBanner =
+    activeRun === undefined && latestRun !== undefined && latestRun.status === "interrupted";
+
+  const lastScrolledChatIdRef = useRef<string | null>(studio.selectedChatId);
+  const scrollSignal = messages.length + (messages.at(-1)?.content.length ?? 0) + approvals.length;
+  useEffect(() => {
+    if (lastScrolledChatIdRef.current !== studio.selectedChatId) {
+      lastScrolledChatIdRef.current = studio.selectedChatId;
+      stickToBottomRef.current = true;
+    }
+    if (scrollSignal > 0 && stickToBottomRef.current) {
+      scrollEndRef.current?.scrollIntoView?.({ block: "end" });
+    }
+  }, [studio.selectedChatId, scrollSignal]);
+
+  const handleTimelineScroll = () => {
+    const el = scrollContainerRef.current;
+    if (el === null) {
+      return;
+    }
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottomRef.current = distanceFromBottom <= autoScrollThresholdPx;
+  };
+
+  const runsById = new Map(runs.map((r) => [r.runId, r]));
+  const renderedRunIds = new Set<string>();
+  const activeNotice = studio.notice ?? studio.snapshot?.notice ?? null;
+
+  if (studio.sidebarTab === "files") {
+    return (
+      <main aria-label="Studio" className="flex min-h-0 flex-1 flex-col bg-background">
+        <PageHeader title="Private files" />
+        {notices}
+        <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+          <p className="text-[14px]/6 font-medium text-foreground">No private files yet</p>
+          <p className="mt-1 max-w-md text-[13px]/5 text-muted-foreground">
+            Documents, spreadsheets, and slide decks created in your Studio conversations will
+            appear here.
+          </p>
+        </div>
+      </main>
+    );
+  }
+
+  const headerTitle =
+    chatPage !== null && chatPage.chat.title.trim().length > 0
+      ? chatPage.chat.title
+      : "New conversation";
+
+  return (
+    <main aria-label="Studio" className="flex min-h-0 flex-1 flex-col bg-background">
+      <PageHeader
+        title={headerTitle}
+        meta={`${studioProviderLabels[studio.target.provider]} · ${modelLabelFor(studio.target.provider, studio.target.model)}`}
+      />
+      {notices}
+
+      {activeNotice !== null ? (
+        <div className="px-6 pt-3">
+          <Notice text={activeNotice} />
+        </div>
+      ) : null}
+
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleTimelineScroll}
+        className="min-h-0 flex-1 overflow-y-auto px-6 py-6"
+      >
+        <div className="mx-auto flex max-w-3xl flex-col gap-5">
+          {selectedCapability !== undefined && selectedCapability.status !== "ready" ? (
+            <StudioProviderSetupCard
+              capability={selectedCapability}
+              onAction={studio.triggerProviderAction}
+            />
+          ) : null}
+
+          {messages.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
+              <div className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">
+                <SparklesIcon aria-hidden="true" className="size-5" />
+              </div>
+              <h2 className="font-display text-[17px]/6 font-semibold text-foreground">
+                Private Agentic Studio
+              </h2>
+              <p className="max-w-md text-[13px]/5 text-muted-foreground">
+                Work privately with Claude Code, Codex, or Antigravity on your machine. Everything
+                stays on disk inside your account&apos;s isolated Studio folder.
+              </p>
+            </div>
+          ) : (
+            messages.map((message) => {
+              const linkedRun = message.runId !== null ? runsById.get(message.runId) : undefined;
+              const showRunContext =
+                linkedRun !== undefined &&
+                message.role === "assistant" &&
+                !renderedRunIds.has(linkedRun.runId);
+              if (showRunContext && linkedRun !== undefined) {
+                renderedRunIds.add(linkedRun.runId);
+              }
+
+              return (
+                <div
+                  key={message.messageId}
+                  className={cn(
+                    "flex flex-col gap-2.5",
+                    message.role === "user" ? "items-end" : "items-start",
+                  )}
+                >
+                  {message.role === "user" ? (
+                    <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 whitespace-pre-wrap text-foreground">
+                      {message.content}
+                    </div>
+                  ) : (
+                    <div className="flex w-full flex-col gap-2.5">
+                      {showRunContext && linkedRun !== undefined ? (
+                        <StudioRunContext
+                          run={linkedRun}
+                          activities={activitiesByRun[linkedRun.runId] ?? []}
+                          approvals={approvals.filter((a) => a.runId === linkedRun.runId)}
+                          onDecideApproval={studio.decideApproval}
+                        />
+                      ) : null}
+
+                      {message.content.length > 0 ? (
+                        <div className="text-[14px]/6 whitespace-pre-wrap text-foreground">
+                          {message.content}
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+
+          {/* Show active or awaiting-approval runs that have not streamed assistant text yet */}
+          {runs
+            .filter((run) => !renderedRunIds.has(run.runId))
+            .map((run) => (
+              <StudioRunContext
+                key={run.runId}
+                run={run}
+                activities={activitiesByRun[run.runId] ?? []}
+                approvals={approvals.filter((a) => a.runId === run.runId)}
+                onDecideApproval={studio.decideApproval}
+              />
+            ))}
+
+          {showInterruptedBanner && latestRun !== undefined ? (
+            <StudioInterruptedBanner
+              run={latestRun}
+              busy={studio.busyAction}
+              onRecover={studio.recoverRun}
+            />
+          ) : null}
+
+          <div ref={scrollEndRef} />
+        </div>
+      </div>
+
+      <StudioComposer
+        chatId={studio.selectedChatId}
+        initialDraft={chatPage?.chat.draftText ?? ""}
+        draftLoaded={chatPage !== null}
+        target={studio.target}
+        capabilities={capabilities}
+        favorites={studio.favorites}
+        stickyEfforts={studio.stickyEfforts}
+        activeRunId={activeRun?.runId ?? null}
+        providerReady={providerReady}
+        busyAction={studio.busyAction}
+        onDraftChange={studio.saveDraft}
+        onChangeTarget={studio.setTarget}
+        onToggleFavorite={studio.toggleFavorite}
+        onSend={studio.sendPrompt}
+        onStop={studio.cancelRun}
+      />
+    </main>
+  );
+}

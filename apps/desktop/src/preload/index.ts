@@ -24,6 +24,7 @@ import type {
 } from "@zeke/shared";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
 import type { DocCommentsChangedEvent, DocSessionEvent } from "../docsIpc.ts";
+import type { StudioChangedEvent, StudioInvalidatedEvent } from "../studioIpc.ts";
 import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
 import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
@@ -896,6 +897,36 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.openSettings, handler);
     return () => {
       ipcRenderer.off(IpcChannel.openSettings, handler);
+    };
+  },
+  getStudioSnapshot: () => ipcRenderer.invoke(IpcChannel.getStudioSnapshot),
+  getStudioChatPage: (accountId, workspaceId, chatId) =>
+    ipcRenderer.invoke(IpcChannel.getStudioChatPage, { accountId, workspaceId, chatId }),
+  createStudioChat: (request) => ipcRenderer.invoke(IpcChannel.createStudioChat, request),
+  updateStudioDraft: (request) => ipcRenderer.invoke(IpcChannel.updateStudioDraft, request),
+  archiveStudioChat: (accountId, workspaceId, chatId) =>
+    ipcRenderer.invoke(IpcChannel.archiveStudioChat, { accountId, workspaceId, chatId }),
+  setStudioVisibleChat: (accountId, workspaceId, chatId) =>
+    ipcRenderer.invoke(IpcChannel.setStudioVisibleChat, { accountId, workspaceId, chatId }),
+  startStudioRun: (request) => ipcRenderer.invoke(IpcChannel.startStudioRun, request),
+  cancelStudioRun: (request) => ipcRenderer.invoke(IpcChannel.cancelStudioRun, request),
+  decideStudioApproval: (request) => ipcRenderer.invoke(IpcChannel.decideStudioApproval, request),
+  recoverStudioRun: (request) => ipcRenderer.invoke(IpcChannel.recoverStudioRun, request),
+  getStudioCapabilities: (refresh) =>
+    ipcRenderer.invoke(IpcChannel.getStudioCapabilities, refresh === undefined ? {} : { refresh }),
+  triggerProviderAction: (request) => ipcRenderer.invoke(IpcChannel.triggerProviderAction, request),
+  onStudioChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, event: StudioChangedEvent) => listener(event);
+    ipcRenderer.on(IpcChannel.studioChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.studioChanged, handler);
+    };
+  },
+  onStudioInvalidated: (listener) => {
+    const handler = (_event: IpcRendererEvent, event: StudioInvalidatedEvent) => listener(event);
+    ipcRenderer.on(IpcChannel.studioInvalidated, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.studioInvalidated, handler);
     };
   },
 };

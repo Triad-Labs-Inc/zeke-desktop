@@ -48,8 +48,8 @@ export interface RunnerProcessHandle {
 
 export type RunnerProcessFactory = () => RunnerProcessHandle;
 
-export type RunnerSupervisorPhase =
-  "idle" | "starting" | "ready" | "restarting" | "circuit_open" | "shutting_down" | "stopped";
+import type { RunnerSupervisorPhase } from "../../studioIpc.ts";
+export type { RunnerSupervisorPhase };
 
 export interface RunnerSupervisorState {
   readonly phase: RunnerSupervisorPhase;
@@ -91,6 +91,13 @@ export interface RunnerSupervisorService {
   readonly activeRunCount: () => number;
   readonly dispatchRun: (scope: StudioScope, payload: StartRunPayload) => Effect.Effect<boolean>;
   readonly cancelRun: (runId: string, reason: string) => Effect.Effect<void>;
+  /**
+   * Cancels a run on the runner process and drops it from `activeRuns` without
+   * touching SQLite (used when a scope is being signed out or revoked and its
+   * SQLite database is about to be closed, so trailing runner frames never
+   * reopen the closed DB).
+   */
+  readonly forgetRun: (runId: string, reason: string) => Effect.Effect<void>;
   readonly decideApproval: (
     scope: StudioScope,
     input: {
@@ -821,6 +828,20 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           postToRunner({ _tag: "CancelRun", runId, reason });
         }),
 
+      forgetRun: (runId, reason) =>
+        Effect.promise(async () => {
+          const removed = activeRuns.delete(runId);
+          deferredSleepStalledRuns.delete(runId);
+          if (removed) {
+            emitStateChanged();
+          }
+          postToRunner({ _tag: "CancelRun", runId, reason });
+          // Drain any in-flight SQLite commit and drop retained retries for this run
+          // BEFORE `Studio` closes the signed-out/revoked SQLite handle.
+          await commitChain.catch(() => undefined);
+          ackTracker.dropRun(runId);
+        }),
+
       decideApproval: (scope, input) =>
         Effect.gen(function* () {
           // Verify approval belongs to `input.runId` BEFORE mutating SQLite so a mismatched
@@ -906,14 +927,10 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           return;
         }
         const runIds = tracks.map((t) => t.runId);
-        const fallback: {
-          readonly aliveRunIds: ReadonlyArray<string>;
-          readonly deadRunIds: ReadonlyArray<string>;
-        } = { aliveRunIds: [], deadRunIds: runIds };
         const report = await sendProbe(
           livenessWaiters,
           livenessTimeoutMillis,
-          fallback,
+          { aliveRunIds: [] as ReadonlyArray<string>, deadRunIds: runIds },
           (probeId) => ({ _tag: "ProbeLiveness", probeId, runIds }),
         );
         // Abort if another suspend/resume cycle, runner crash, or shutdown superseded this probe.
@@ -934,6 +951,10 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         await Promise.all(
           tracks.map(async (track) => {
             if (aliveSet.has(track.runId)) {
+              const currentTrack = activeRuns.get(track.runId);
+              if (currentTrack === undefined || currentTrack.epoch !== probeEpoch) {
+                return;
+              }
               await runPromise(
                 store
                   .updateRunSuspendedAt(track.scope, track.runId, null)

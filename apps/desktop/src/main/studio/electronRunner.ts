@@ -1,11 +1,21 @@
 import { app, BrowserWindow, dialog, utilityProcess } from "electron";
+import { Layer } from "effect";
+import { StudioIpcChannel } from "../../studioIpc.ts";
+import { sendToAppWindows } from "../appWindows.ts";
 import type { RunnerProcessFactory } from "./RunnerSupervisor.ts";
 import type { ShutdownIntent } from "./ShutdownCoordinator.ts";
+import { StudioListener } from "./Studio.ts";
 
 /**
- * Electron-specific adapters for Studio's supervised runner utility process
- * and active-run quit/update confirmation dialog.
+ * Electron-specific adapters for Studio's supervised runner utility process,
+ * window push listener, and active-run quit/update dialog.
  */
+
+export const electronStudioListener = (appPage: string) =>
+  Layer.succeed(StudioListener, {
+    changed: (event) => sendToAppWindows(appPage, StudioIpcChannel.studioChanged, event),
+    invalidated: (event) => sendToAppWindows(appPage, StudioIpcChannel.studioInvalidated, event),
+  });
 
 export const makeElectronRunnerFactory =
   (runnerScriptPath: string): RunnerProcessFactory =>
