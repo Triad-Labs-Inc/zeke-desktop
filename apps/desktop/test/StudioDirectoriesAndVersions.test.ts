@@ -1,5 +1,5 @@
 import { readStudioFileUrl, studioFileUrl, type RunTarget, type StudioScope } from "@zeke/shared";
-import { Effect, Exit, Layer } from "effect";
+import { Deferred, Effect, Exit, Layer } from "effect";
 import {
   existsSync,
   lstatSync,
@@ -29,6 +29,8 @@ import {
   restoreStudioArtifactVersion,
   snapshotChatWorkArtifacts,
 } from "../src/main/studio/StudioArtifacts.ts";
+import { makeDeferredSnapshotDrainer } from "../src/main/studio/studioSnapshotDrain.ts";
+import { makeChatFileLock } from "../src/main/studio/studioFileActions.ts";
 import {
   StudioDirectories,
   StudioDirectoriesConfig,
@@ -336,22 +338,26 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
             "# Slide 1 — unsaved external edit",
           );
 
-          // Budget exhaustion defers remaining files and resumes with them first on the next scan,
-          // even when all files are already tracked at identical size/mtime (proving zero starvation).
+          // Budget exhaustion defers remaining files and automatically drains across >= 2
+          // continuation passes without oscillation (even when all 5 files share identical size/mtime).
           const budgetChat = yield* store.createChat(scopeA, { title: "Budget Resume" });
           const budgetPaths = yield* directories.ensureChatDirectories(scopeA, budgetChat.chatId);
           const aBin = path.join(budgetPaths.workDir, "a.bin");
           const bBin = path.join(budgetPaths.workDir, "b.bin");
+          const cBin = path.join(budgetPaths.workDir, "c.bin");
+          const dBin = path.join(budgetPaths.workDir, "d.bin");
           const reportMd = path.join(budgetPaths.workDir, "report.md");
           const fixedTime = new Date("2026-01-01T00:00:00.000Z");
           writeFileSync(aBin, "A".repeat(20));
           writeFileSync(bBin, "B".repeat(20));
+          writeFileSync(cBin, "C".repeat(20));
+          writeFileSync(dBin, "D".repeat(20));
           writeFileSync(reportMd, "R".repeat(15));
-          utimesSync(aBin, fixedTime, fixedTime);
-          utimesSync(bBin, fixedTime, fixedTime);
-          utimesSync(reportMd, fixedTime, fixedTime);
+          for (const file of [aBin, bBin, cBin, dBin, reportMd]) {
+            utimesSync(file, fixedTime, fixedTime);
+          }
 
-          // Initial full scan tracks all 3 files at v1.
+          // Initial full scan tracks all 5 files at v1.
           const initScan = yield* snapshotChatWorkArtifacts(
             store,
             directories,
@@ -359,36 +365,128 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
             budgetChat.chatId,
             null,
           );
-          expect(initScan.createdVersions.length).toBe(3);
+          expect(initScan.createdVersions.length).toBe(5);
 
-          // Overwrite report.md in-place with same size & equal mtime so a.bin & b.bin sort ahead of it.
+          // Overwrite report.md in-place with same size & equal mtime so a..d sort ahead of it.
           writeFileSync(reportMd, "X".repeat(15));
           utimesSync(reportMd, fixedTime, fixedTime);
 
-          // Scan 1 (40-byte budget): hashes a.bin (20B) + b.bin (20B) and defers report.md.
+          // Scan 1 (40-byte budget): hashes a.bin (20B) + b.bin (20B) and defers c.bin, d.bin, report.md.
           const bScan1 = yield* snapshotChatWorkArtifacts(
             store,
             directories,
             scopeA,
             budgetChat.chatId,
             null,
-            20,
-            40,
+            { maxVersions: 20, maxScanTotalBytes: 40 },
           );
           expect(bScan1.createdVersions.length).toBe(0);
+          expect(bScan1.hasDeferredFiles).toBe(true);
 
-          // Scan 2 (40-byte budget): resumes with deferred report.md FIRST and saves v2!
-          const bScan2 = yield* snapshotChatWorkArtifacts(
+          // Automatic yielded continuation drain completes all 3 deferred files across 2+ passes
+          // (`c+d`, then `report.md`) without oscillation or manual rescan.
+          const drainScope = yield* Effect.scope;
+          const drainCtx = yield* Effect.context();
+          const drainLock = makeChatFileLock();
+          const drainFinished = yield* Deferred.make<void>();
+          let drainNotifiedCount = 0;
+          const testDrainer = makeDeferredSnapshotDrainer({
+            store,
+            directories,
+            serviceScope: drainScope,
+            runFork: Effect.runForkWith(drainCtx),
+            withChatFileLock: drainLock,
+            isScopeOpen: () => true,
+            hasActiveRunForChat: () => false,
+            emitVisibleOrBackground: () =>
+              Effect.sync(() => {
+                drainNotifiedCount += 1;
+              }),
+            maxVersions: 20,
+            maxScanTotalBytes: 40,
+            yieldDelayMs: 1,
+            onDrainComplete: () => Deferred.succeed(drainFinished, undefined).pipe(Effect.asVoid),
+          });
+          testDrainer.schedule(
+            scopeA,
+            `${scopeA.accountId}:${scopeA.workspaceId}`,
+            budgetChat.chatId,
+            null,
+            bScan1,
+          );
+          yield* Deferred.await(drainFinished);
+          expect(drainNotifiedCount).toBe(1);
+          const budgetArtifacts = yield* store.listArtifacts(scopeA, budgetChat.chatId);
+          const reportArtifact = budgetArtifacts.find((a) => a.relativePath === "report.md");
+          expect(reportArtifact).toBeDefined();
+          const reportVersions = yield* store.listArtifactVersions(
+            scopeA,
+            reportArtifact!.artifactId,
+          );
+          expect(reportVersions[0]?.versionNumber).toBe(2);
+
+          // Large settled unchanged files (>= 1 MB) verified once cost 0 bytes against the scan
+          // budget on subsequent scans, AND modifying a cached file invalidates it to produce v2.
+          const largeChat = yield* store.createChat(scopeA, { title: "Large Unchanged Fast Path" });
+          const largePaths = yield* directories.ensureChatDirectories(scopeA, largeChat.chatId);
+          const bigA = path.join(largePaths.workDir, "a.bin");
+          const bigB = path.join(largePaths.workDir, "b.bin");
+          const bigReport = path.join(largePaths.workDir, "report.pdf");
+          const oldTime = new Date(Date.now() - 10_000);
+          writeFileSync(bigA, Buffer.alloc(1_100 * 1024, 0x41));
+          writeFileSync(bigB, Buffer.alloc(1_100 * 1024, 0x42));
+          writeFileSync(bigReport, "%PDF-1.4 v1");
+          utimesSync(bigA, oldTime, oldTime);
+          utimesSync(bigB, oldTime, oldTime);
+          utimesSync(bigReport, oldTime, oldTime);
+
+          // Initial full scan records v1 and populates the verified clean stat cache for bigA & bigB.
+          // (Pass racyMtimeSafetyMs: 0 here because utimesSync cannot backdate ctime in fast tests.)
+          const largeInit = yield* snapshotChatWorkArtifacts(
             store,
             directories,
             scopeA,
-            budgetChat.chatId,
+            largeChat.chatId,
             null,
-            20,
-            40,
+            { racyMtimeSafetyMs: 0 },
           );
-          expect(bScan2.createdVersions.map((c) => c.artifact.relativePath)).toEqual(["report.md"]);
-          expect(bScan2.createdVersions[0]?.version.versionNumber).toBe(2);
+          expect(largeInit.createdVersions.length).toBe(3);
+
+          // Same-size edit to report.pdf with identical old mtime (worst-case sort order behind bigA & bigB).
+          writeFileSync(bigReport, "%PDF-1.4 v2");
+          utimesSync(bigReport, oldTime, oldTime);
+
+          // Tight 1.5 MB budget (< 2.2 MB total of bigA + bigB): bigA & bigB hit clean cache (0 bytes),
+          // so report.pdf v2 is captured immediately in Pass 1 with zero deferred files!
+          const largeScan = yield* snapshotChatWorkArtifacts(
+            store,
+            directories,
+            scopeA,
+            largeChat.chatId,
+            null,
+            { maxVersions: 20, maxScanTotalBytes: 1_500 * 1024, racyMtimeSafetyMs: 0 },
+          );
+          expect(largeScan.hasDeferredFiles).toBe(false);
+          expect(largeScan.createdVersions.map((c) => c.artifact.relativePath)).toEqual([
+            "report.pdf",
+          ]);
+          expect(largeScan.createdVersions[0]?.version.versionNumber).toBe(2);
+
+          // Modifying a previously cached >= 1 MB file in-place (same size) invalidates the cache
+          // and records v2 cleanly.
+          writeFileSync(bigA, Buffer.alloc(1_100 * 1024, 0x43));
+          const largeModifiedScan = yield* snapshotChatWorkArtifacts(
+            store,
+            directories,
+            scopeA,
+            largeChat.chatId,
+            null,
+            { maxVersions: 20, maxScanTotalBytes: 1_500 * 1024, racyMtimeSafetyMs: 0 },
+          );
+          expect(largeModifiedScan.createdVersions.map((c) => c.artifact.relativePath)).toEqual([
+            "a.bin",
+          ]);
+          expect(largeModifiedScan.createdVersions[0]?.version.versionNumber).toBe(2);
         }).pipe(Effect.provide(Layer.merge(dirsLayer, storeLayer))),
       ),
     );

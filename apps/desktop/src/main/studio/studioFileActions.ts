@@ -18,6 +18,7 @@ import {
   snapshotChatWorkArtifacts,
   StudioArtifactError,
 } from "./StudioArtifacts.ts";
+import type { DeferredSnapshotDrainer } from "./studioSnapshotDrain.ts";
 import type { StudioDirectoriesService, StudioFileShellService } from "./StudioDirectories.ts";
 import type { StudioExternalWatcher } from "./studioExternalWatch.ts";
 import {
@@ -513,6 +514,7 @@ export interface StudioFileOperationsDeps {
     reason: StudioInvalidatedEvent["reason"],
   ) => Effect.Effect<void>;
   readonly cancelAccountScopes: (accountId: string) => Effect.Effect<void>;
+  readonly deferredDrainer: DeferredSnapshotDrainer;
 }
 
 export const makeStudioFileOperations = (
@@ -549,6 +551,7 @@ export const makeStudioFileOperations = (
     emitVisibleOrBackground,
     emitInvalidated,
     cancelAccountScopes,
+    deferredDrainer,
   } = deps;
 
   return {
@@ -700,6 +703,7 @@ export const makeStudioFileOperations = (
                   message: "Archived conversations cannot restore file versions.",
                 };
               }
+              deferredDrainer.cancel(sKey, chatId);
               return yield* restoreStudioArtifactVersion(
                 store,
                 directories,
@@ -804,17 +808,18 @@ export const makeStudioFileOperations = (
                           ) {
                             return null;
                           }
+                          deferredDrainer.cancel(watchedKey, watchedChatId);
                           return yield* snapshotChatWorkArtifacts(
                             store,
                             directories,
                             watchedScope,
                             watchedChatId,
                             null,
-                            undefined,
-                            undefined,
-                            () =>
-                              knownOpenScopes.has(watchedKey) &&
-                              !hasActiveRunForChat(watchedKey, watchedChatId),
+                            {
+                              shouldContinue: () =>
+                                knownOpenScopes.has(watchedKey) &&
+                                !hasActiveRunForChat(watchedKey, watchedChatId),
+                            },
                           ).pipe(Effect.orElseSucceed(() => null));
                         }),
                       );
@@ -825,6 +830,13 @@ export const makeStudioFileOperations = (
                       ) {
                         yield* emitVisibleOrBackground(watchedScope, watchedChatId);
                       }
+                      deferredDrainer.schedule(
+                        watchedScope,
+                        watchedKey,
+                        watchedChatId,
+                        null,
+                        summary,
+                      );
                     }),
                     serviceScope,
                   ),
@@ -876,15 +888,14 @@ export const makeStudioFileOperations = (
                 message: "Archived conversations cannot rescan files.",
               };
             }
+            deferredDrainer.cancel(sKey, chatId);
             const summary = yield* snapshotChatWorkArtifacts(
               store,
               directories,
               scope,
               chatId,
               null,
-              undefined,
-              undefined,
-              () => knownOpenScopes.has(sKey),
+              { shouldContinue: () => knownOpenScopes.has(sKey) },
             ).pipe(
               Effect.map((data) => ({ ok: true as const, data })),
               Effect.catch((err) =>
@@ -902,6 +913,7 @@ export const makeStudioFileOperations = (
             if (summary.data.createdVersions.length > 0) {
               yield* emitVisibleOrBackground(scope, chatId);
             }
+            deferredDrainer.schedule(scope, sKey, chatId, null, summary.data);
             return {
               ok: true as const,
               data: { createdCount: summary.data.createdVersions.length },

@@ -20,6 +20,7 @@ import { RunnerSupervisor, type SupervisedStudioEvent } from "./RunnerSupervisor
 import { StudioStore } from "./store/StudioStore.ts";
 import { type StudioStoreError } from "./store/studioStoreErrors.ts";
 import { snapshotChatWorkArtifacts } from "./StudioArtifacts.ts";
+import { makeDeferredSnapshotDrainer } from "./studioSnapshotDrain.ts";
 import { StudioDirectories, StudioFileShell } from "./StudioDirectories.ts";
 import { makeStudioDispatcher, prepareRecoveryRunInput } from "./studioDispatch.ts";
 import { StudioExternalWatcher } from "./studioExternalWatch.ts";
@@ -42,22 +43,9 @@ import { StudioRunScheduler, studioMaxGlobalConcurrentRuns } from "./studioSched
 export { studioMaxGlobalConcurrentRuns, type StudioService };
 
 /**
- * Main-process Agentic Studio orchestrator (`Effect 4`).
- *
- * Architectural & isolation invariants:
- * - Every mutating or read call requires an explicit `(accountId, workspaceId)`
- *   matching the currently selected Zeke account/workspace (`Workspaces.view`),
- *   refusing cross-account IPC calls with `scope_mismatch`.
- * - Switching accounts/workspaces swaps Studio projections immediately and emits
- *   a revisioned `StudioInvalidated` event while letting healthy background runs
- *   in the other account finish cleanly (`Workspaces.membershipOf` distinguishes
- *   `confirmed | unknown | revoked`).
- * - Signing out of an account (`Accounts.beforeSignOut`) or losing workspace
- *   membership (`revoked`) finalizes & cancels all queued/active runs for that
- *   scope, forgets them from `RunnerSupervisor` so trailing runner frames never
- *   reopen the closed SQLite DB, and closes the isolated SQLite database.
- * - Enforces the locked M1 concurrency cap: 1 active run per chat (FIFO queue),
- *   up to 3 active runs globally across all chats.
+ * Main-process Agentic Studio orchestrator (`Effect 4`): enforces active
+ * `(accountId, workspaceId)` scope isolation, tears down runs/DBs on sign-out
+ * or membership revocation, and caps runs at 1 active per chat / 3 globally.
  */
 
 export const isStudioEnabled = (env: NodeJS.ProcessEnv = process.env): boolean =>
@@ -265,6 +253,17 @@ const makeStudio = Effect.gen(function* () {
     emitVisibleOrBackground,
   });
 
+  const deferredDrainer = makeDeferredSnapshotDrainer({
+    store,
+    directories,
+    serviceScope,
+    runFork,
+    withChatFileLock,
+    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+    hasActiveRunForChat: (sKey, chatId) => scheduler.hasActiveRunForChat(sKey, chatId),
+    emitVisibleOrBackground,
+  });
+
   const cancelScopeRuns = (
     predicate: (scope: StudioScope) => boolean,
     reason: string,
@@ -285,6 +284,7 @@ const makeStudio = Effect.gen(function* () {
           for (const [key, scope] of Array.from(knownOpenScopes.entries())) {
             if (predicate(scope)) {
               externalWatcher.closeMatchingScopes((k) => k === key);
+              deferredDrainer.cancelScope(key);
               knownOpenScopes.delete(key);
               scopeNotices.delete(key);
               yield* store.closeScope(scope);
@@ -324,28 +324,32 @@ const makeStudio = Effect.gen(function* () {
             ) {
               recordSnapshottedRun(run.runId);
               const eventScopeKey = scopeKeyOf(event.scope);
-              // Keep the chat's active scheduler slot held until the post-run async snapshot
-              // completes so duplicate `committed` events or sibling chats cannot overlap `work/`.
-              yield* withChatFileLock(
+              deferredDrainer.cancel(eventScopeKey, run.chatId);
+              const scanSummary = yield* withChatFileLock(
                 event.scope,
                 run.chatId,
                 Effect.gen(function* () {
                   if (!knownOpenScopes.has(eventScopeKey)) {
-                    return;
+                    return null;
                   }
-                  yield* snapshotChatWorkArtifacts(
+                  return yield* snapshotChatWorkArtifacts(
                     store,
                     directories,
                     event.scope,
                     run.chatId,
                     run.runId,
-                    undefined,
-                    undefined,
-                    () => knownOpenScopes.has(eventScopeKey),
-                  ).pipe(Effect.ignore);
+                    { shouldContinue: () => knownOpenScopes.has(eventScopeKey) },
+                  ).pipe(Effect.orElseSucceed(() => null));
                 }),
               ).pipe(Effect.ensuring(Effect.sync(() => scheduler.releaseActive(run.runId))));
               yield* pumpScheduler;
+              deferredDrainer.schedule(
+                event.scope,
+                eventScopeKey,
+                run.chatId,
+                run.runId,
+                scanSummary,
+              );
             }
             yield* emitVisibleOrBackground(event.scope, run?.chatId ?? null);
           }),
@@ -614,9 +618,11 @@ const makeStudio = Effect.gen(function* () {
 
       const { run, replayed } = startedResult.data;
       if (!replayed && !isTerminalRunStatus(run.status)) {
+        const runScopeKey = scopeKeyOf(scope);
+        deferredDrainer.cancel(runScopeKey, request.chatId);
         scheduler.enqueue({
           scope,
-          scopeKey: scopeKeyOf(scope),
+          scopeKey: runScopeKey,
           chatId: request.chatId,
           runId: run.runId,
           prompt: request.prompt,
@@ -759,7 +765,9 @@ const makeStudio = Effect.gen(function* () {
           if (!archived.ok) {
             return archived;
           }
-          externalWatcher.closeChat(scopeKeyOf(scope), chatId);
+          const archiveKey = scopeKeyOf(scope);
+          externalWatcher.closeChat(archiveKey, chatId);
+          deferredDrainer.cancel(archiveKey, chatId);
           yield* cancelMatchingRuns(
             (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
             (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
@@ -803,6 +811,7 @@ const makeStudio = Effect.gen(function* () {
             deletingChatKeys.add(chatDeleteKey);
             return yield* Effect.gen(function* () {
               externalWatcher.closeChat(sKey, chatId);
+              deferredDrainer.cancel(sKey, chatId);
               yield* cancelMatchingRuns(
                 (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
                 (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
@@ -960,6 +969,7 @@ const makeStudio = Effect.gen(function* () {
           ),
         ),
       hasActiveRunForChat: (scopeKey, chatId) => scheduler.hasActiveRunForChat(scopeKey, chatId),
+      deferredDrainer,
       withChatFileLock,
       validateCallerScope: (requested) =>
         validateCallerScope(requested).pipe(

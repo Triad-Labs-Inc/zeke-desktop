@@ -50,24 +50,54 @@ export const studioMaxArtifactVersions = 20;
 const studioMaxScanFiles = 500;
 const studioMaxScanDepth = 12;
 export const studioMaxScanTotalBytes = 512 * 1024 * 1024;
+const studioLargeUnchangedCacheMinBytes = 1024 * 1024;
+const studioRacyMtimeSafetyMs = 2_000;
 const maxTrackedDeferredChats = 256;
+
+interface VerifiedCleanFileStat {
+  readonly versionId: string;
+  readonly dev: number;
+  readonly ino: number;
+  readonly sizeBytes: number;
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+}
 
 // Tracks files skipped due to the per-scan byte budget so subsequent scans
 // resume with deferred files first and every eligible file is eventually saved.
 const deferredScanPathsByChat = new Map<string, ReadonlySet<string>>();
+// Caches stat tuples of large settled files (>= 1 MB, mtime/ctime >= 2s old
+// BEFORE hashing began) already verified against `latestVersion.sha256` so
+// untouched huge files cost 0 scan budget without racy-mtime misses.
+const verifiedCleanStatByChat = new Map<string, Map<string, VerifiedCleanFileStat>>();
 
-const setDeferredScanPaths = (chatDir: string, paths: ReadonlySet<string>) => {
-  deferredScanPathsByChat.delete(chatDir);
-  if (paths.size === 0) {
-    return;
-  }
-  if (deferredScanPathsByChat.size >= maxTrackedDeferredChats) {
-    const oldest = deferredScanPathsByChat.keys().next().value;
+const setBoundedMapEntry = <K, V>(map: Map<K, V>, key: K, value: V, limit: number) => {
+  map.delete(key);
+  if (map.size >= limit) {
+    const oldest = map.keys().next().value;
     if (oldest !== undefined) {
-      deferredScanPathsByChat.delete(oldest);
+      map.delete(oldest);
     }
   }
-  deferredScanPathsByChat.set(chatDir, paths);
+  map.set(key, value);
+};
+
+const setDeferredScanPaths = (chatDir: string, paths: ReadonlySet<string>) => {
+  if (paths.size === 0) {
+    deferredScanPathsByChat.delete(chatDir);
+    return;
+  }
+  setBoundedMapEntry(deferredScanPathsByChat, chatDir, paths, maxTrackedDeferredChats);
+};
+
+const recordVerifiedCleanStat = (
+  chatDir: string,
+  relativePath: string,
+  stat: VerifiedCleanFileStat,
+) => {
+  const existing = verifiedCleanStatByChat.get(chatDir) ?? new Map<string, VerifiedCleanFileStat>();
+  setBoundedMapEntry(existing, relativePath, stat, studioMaxScanFiles);
+  setBoundedMapEntry(verifiedCleanStatByChat, chatDir, existing, maxTrackedDeferredChats);
 };
 
 export class StudioArtifactError extends Data.TaggedError("StudioArtifactError")<{
@@ -87,6 +117,8 @@ const toArtifactError = (error: unknown): StudioArtifactError => {
 
 export interface SnapshotScanSummary {
   readonly scannedCount: number;
+  readonly scannedRelativePaths: ReadonlyArray<string>;
+  readonly hasDeferredFiles: boolean;
   readonly createdVersions: ReadonlyArray<{
     readonly artifact: StudioArtifact;
     readonly version: StudioArtifactVersion;
@@ -126,10 +158,22 @@ const safeExtensionFor = (relativePath: string): string => {
  * libuv thread pool to compute its SHA-256 digest without blocking Electron's
  * main event loop.
  */
+interface HashedFileResult {
+  readonly sha256: string;
+  readonly sizeBytes: number;
+  readonly dev: number;
+  readonly ino: number;
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+  readonly hashStartedAtMs: number;
+  readonly sizeMatchedStat: boolean;
+}
+
 const sha256FileNoFollowAsync = async (
   filePath: string,
   maxBytes: number = studioMaxFileBytes,
-): Promise<{ readonly sha256: string; readonly sizeBytes: number }> => {
+): Promise<HashedFileResult> => {
+  const hashStartedAtMs = Date.now();
   const { fd, stat } = openFileNoFollow(filePath);
   if (stat.size > maxBytes) {
     closeSync(fd);
@@ -163,7 +207,16 @@ const sha256FileNoFollowAsync = async (
     }
     hash.update(buf);
   }
-  return { sha256: hash.digest("hex"), sizeBytes: total };
+  return {
+    sha256: hash.digest("hex"),
+    sizeBytes: total,
+    dev: stat.dev,
+    ino: stat.ino,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    hashStartedAtMs,
+    sizeMatchedStat: total === stat.size,
+  };
 };
 
 interface DiscoveredWorkFile {
@@ -171,13 +224,16 @@ interface DiscoveredWorkFile {
   readonly relativePath: string;
   readonly displayName: string;
   readonly sizeBytes: number;
+  readonly dev: number;
+  readonly ino: number;
   readonly mtimeMs: number;
+  readonly ctimeMs: number;
 }
 
-const isRegularNonSymlinkFile = (filePath: string): boolean => {
+const isEligibleRegularFile = (filePath: string, maxBytes: number): boolean => {
   try {
     const stat = lstatSync(filePath);
-    return !stat.isSymbolicLink() && stat.isFile();
+    return !stat.isSymbolicLink() && stat.isFile() && stat.size <= maxBytes;
   } catch {
     return false;
   }
@@ -243,7 +299,10 @@ const collectWorkFiles = (chatPaths: StudioChatPaths): ReadonlyArray<DiscoveredW
           relativePath: relFromWork,
           displayName: name.slice(0, 255),
           sizeBytes: stat.size,
+          dev: stat.dev,
+          ino: stat.ino,
           mtimeMs: stat.mtimeMs,
+          ctimeMs: stat.ctimeMs,
         });
       } catch {
         // Skip anything that fails containment.
@@ -365,23 +424,51 @@ const writeVerifiedVersionSnapshotAsync = async (
   }
 };
 
+const emptyScanSummary: SnapshotScanSummary = {
+  scannedCount: 0,
+  scannedRelativePaths: [],
+  hasDeferredFiles: false,
+  createdVersions: [],
+  prunedVersionCount: 0,
+};
+
+export interface SnapshotChatOptions {
+  readonly maxVersions?: number;
+  readonly maxScanTotalBytes?: number;
+  readonly shouldContinue?: () => boolean;
+  readonly excludeRelativePaths?: ReadonlySet<string>;
+  readonly racyMtimeSafetyMs?: number;
+}
+
+const isSettledForCleanCache = (
+  referenceNowMs: number,
+  mtimeMs: number,
+  ctimeMs: number,
+  safetyMs: number,
+): boolean => referenceNowMs - Math.max(mtimeMs, ctimeMs) >= safetyMs;
+
 export const snapshotChatWorkArtifacts = (
   store: StudioStoreService,
   directories: StudioDirectoriesService,
   scope: StudioScope,
   chatId: string,
   runId: string | null,
-  maxVersions: number = studioMaxArtifactVersions,
-  maxScanTotalBytes: number = studioMaxScanTotalBytes,
-  shouldContinue?: () => boolean,
+  options: SnapshotChatOptions = {},
 ): Effect.Effect<SnapshotScanSummary, StudioStoreError | StudioArtifactError> =>
   Effect.gen(function* () {
+    const {
+      maxVersions = studioMaxArtifactVersions,
+      maxScanTotalBytes = studioMaxScanTotalBytes,
+      shouldContinue,
+      excludeRelativePaths,
+      racyMtimeSafetyMs = studioRacyMtimeSafetyMs,
+    } = options;
     if (shouldContinue?.() === false) {
-      return { scannedCount: 0, createdVersions: [], prunedVersionCount: 0 };
+      return emptyScanSummary;
     }
     const chat = yield* store.getChat(scope, chatId);
-    if (chat === undefined || chat.deletedAt !== null) {
-      return { scannedCount: 0, createdVersions: [], prunedVersionCount: 0 };
+    if (chat === undefined || chat.deletedAt !== null || chat.status !== "active") {
+      return emptyScanSummary;
     }
     const workExists = yield* Effect.try({
       try: () => {
@@ -395,7 +482,7 @@ export const snapshotChatWorkArtifacts = (
         }),
     });
     if (!workExists) {
-      return { scannedCount: 0, createdVersions: [], prunedVersionCount: 0 };
+      return emptyScanSummary;
     }
     const ensured = yield* directories.ensureChatDirectories(scope, chatId).pipe(
       Effect.mapError(
@@ -406,10 +493,15 @@ export const snapshotChatWorkArtifacts = (
           }),
       ),
     );
+    const scanStartedAtMs = Date.now();
     const workFiles = collectWorkFiles(ensured);
     if (workFiles.length === 0) {
       deferredScanPathsByChat.delete(ensured.chatDir);
-      return { scannedCount: 0, createdVersions: [], prunedVersionCount: 0 };
+      verifiedCleanStatByChat.delete(ensured.chatDir);
+      return emptyScanSummary;
+    }
+    if (shouldContinue?.() === false) {
+      return emptyScanSummary;
     }
 
     const [existingArtifacts, allChatVersions] = yield* Effect.all([
@@ -423,6 +515,7 @@ export const snapshotChatWorkArtifacts = (
         latestVersionByArtifactId.set(version.artifactId, version);
       }
     }
+    const verifiedCleanForChat = verifiedCleanStatByChat.get(ensured.chatDir);
     const previousDeferred = deferredScanPathsByChat.get(ensured.chatDir) ?? new Set<string>();
     const priorityOf = (file: DiscoveredWorkFile): number => {
       if (previousDeferred.has(file.relativePath)) {
@@ -453,40 +546,109 @@ export const snapshotChatWorkArtifacts = (
       readonly artifact: StudioArtifact;
       readonly version: StudioArtifactVersion;
     }> = [];
+    const scannedRelativePaths: Array<string> = [];
     const nextDeferred = new Set<string>();
     let prunedVersionCount = 0;
-    let remainingScanBytes = Math.max(1, maxScanTotalBytes);
+    const effectiveMaxScanBytes = Math.max(1, maxScanTotalBytes);
+    let remainingScanBytes = effectiveMaxScanBytes;
     let scannedCount = 0;
 
     for (const file of orderedWorkFiles) {
       if (shouldContinue?.() === false) {
-        return { scannedCount, createdVersions, prunedVersionCount };
+        return {
+          scannedCount,
+          scannedRelativePaths,
+          hasDeferredFiles: false,
+          createdVersions,
+          prunedVersionCount,
+        };
       }
+      if (excludeRelativePaths?.has(file.relativePath)) {
+        continue;
+      }
+
+      const existing = byRelPath.get(file.relativePath);
+      const latestVersion =
+        existing !== undefined ? latestVersionByArtifactId.get(existing.artifactId) : undefined;
+
+      // Skip re-hashing large settled files (>= 1 MB, settled before hashing AND lookup)
+      // whose (dev, ino, size, mtime, ctime, versionId) match a previously verified digest.
+      if (
+        latestVersion !== undefined &&
+        file.sizeBytes >= studioLargeUnchangedCacheMinBytes &&
+        isSettledForCleanCache(scanStartedAtMs, file.mtimeMs, file.ctimeMs, racyMtimeSafetyMs)
+      ) {
+        const cached = verifiedCleanForChat?.get(file.relativePath);
+        if (
+          cached !== undefined &&
+          cached.versionId === latestVersion.versionId &&
+          cached.dev === file.dev &&
+          cached.ino === file.ino &&
+          cached.sizeBytes === file.sizeBytes &&
+          cached.mtimeMs === file.mtimeMs &&
+          cached.ctimeMs === file.ctimeMs
+        ) {
+          scannedRelativePaths.push(file.relativePath);
+          continue;
+        }
+      }
+
       if (remainingScanBytes <= 0 || file.sizeBytes > remainingScanBytes) {
-        // Defer over-budget files to the next scan instead of aborting so smaller
-        // eligible files can still be saved now and deferred files run first next time.
-        nextDeferred.add(file.relativePath);
+        if (file.sizeBytes <= effectiveMaxScanBytes) {
+          nextDeferred.add(file.relativePath);
+        }
         continue;
       }
       const perFileLimit = Math.min(studioMaxFileBytes, remainingScanBytes);
       const hashed = yield* Effect.tryPromise(() =>
         sha256FileNoFollowAsync(file.absolutePath, perFileLimit),
       ).pipe(Effect.orElseSucceed(() => null));
+      if (shouldContinue?.() === false) {
+        return {
+          scannedCount,
+          scannedRelativePaths,
+          hasDeferredFiles: false,
+          createdVersions,
+          prunedVersionCount,
+        };
+      }
       if (hashed === null) {
         // File vanished, became unreadable, or grew past the remaining budget mid-read.
-        if (isRegularNonSymlinkFile(file.absolutePath)) {
+        if (
+          isEligibleRegularFile(
+            file.absolutePath,
+            Math.min(studioMaxFileBytes, effectiveMaxScanBytes),
+          )
+        ) {
           nextDeferred.add(file.relativePath);
         }
         continue;
       }
       scannedCount += 1;
+      scannedRelativePaths.push(file.relativePath);
       remainingScanBytes -= hashed.sizeBytes;
 
-      const existing = byRelPath.get(file.relativePath);
-      const latestVersion =
-        existing !== undefined ? latestVersionByArtifactId.get(existing.artifactId) : undefined;
+      const cacheableFromFd =
+        hashed.sizeMatchedStat &&
+        hashed.sizeBytes >= studioLargeUnchangedCacheMinBytes &&
+        isSettledForCleanCache(
+          hashed.hashStartedAtMs,
+          hashed.mtimeMs,
+          hashed.ctimeMs,
+          racyMtimeSafetyMs,
+        );
 
       if (latestVersion !== undefined && latestVersion.sha256 === hashed.sha256) {
+        if (cacheableFromFd) {
+          recordVerifiedCleanStat(ensured.chatDir, file.relativePath, {
+            versionId: latestVersion.versionId,
+            dev: hashed.dev,
+            ino: hashed.ino,
+            sizeBytes: hashed.sizeBytes,
+            mtimeMs: hashed.mtimeMs,
+            ctimeMs: hashed.ctimeMs,
+          });
+        }
         continue;
       }
 
@@ -509,7 +671,16 @@ export const snapshotChatWorkArtifacts = (
         continue;
       }
       if (shouldContinue?.() === false) {
-        return { scannedCount, createdVersions, prunedVersionCount };
+        yield* Effect.promise(() =>
+          rm(written.snapshotPath, { force: true }).catch(() => undefined),
+        );
+        return {
+          scannedCount,
+          scannedRelativePaths,
+          hasDeferredFiles: false,
+          createdVersions,
+          prunedVersionCount,
+        };
       }
 
       const mimeType = studioMimeTypeForPath(file.relativePath);
@@ -533,6 +704,16 @@ export const snapshotChatWorkArtifacts = (
         pinned: nextVersionNumber === 1,
       });
       latestVersionByArtifactId.set(artifact.artifactId, version);
+      if (cacheableFromFd && written.sizeBytes === hashed.sizeBytes) {
+        recordVerifiedCleanStat(ensured.chatDir, file.relativePath, {
+          versionId: version.versionId,
+          dev: hashed.dev,
+          ino: hashed.ino,
+          sizeBytes: written.sizeBytes,
+          mtimeMs: hashed.mtimeMs,
+          ctimeMs: hashed.ctimeMs,
+        });
+      }
 
       createdVersions.push({ artifact, version });
       prunedVersionCount += yield* pruneExcessVersions(
@@ -548,6 +729,8 @@ export const snapshotChatWorkArtifacts = (
 
     return {
       scannedCount,
+      scannedRelativePaths,
+      hasDeferredFiles: nextDeferred.size > 0,
       createdVersions,
       prunedVersionCount,
     };
@@ -678,6 +861,7 @@ export const restoreStudioArtifactVersion = (
       pinned: false,
     });
 
+    verifiedCleanStatByChat.get(ensured.chatDir)?.delete(artifact.relativePath);
     yield* pruneExcessVersions(store, scope, ensured, artifact.artifactId, maxVersions);
 
     const updatedArtifact = (yield* store.getArtifact(scope, artifactId)) ?? artifact;
