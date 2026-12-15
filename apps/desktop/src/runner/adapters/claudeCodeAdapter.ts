@@ -687,6 +687,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         let emittedDeltaThisTurn = false;
         let terminalEmitted = false;
         let emittedSessionRef: string | null = null;
+        let sessionBindingSuppressed = false;
         const providerSessionId = input.providerSessionId ?? randomUUID();
         let currentPlanSteps: ReadonlyArray<StudioPlanStep> = [];
 
@@ -756,17 +757,36 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
             }
 
             if (
+              !sessionBindingSuppressed &&
               typeof rawMessage.session_id === "string" &&
               rawMessage.session_id.length > 0 &&
               rawMessage.session_id !== emittedSessionRef
             ) {
-              emittedSessionRef = rawMessage.session_id;
-              input.emitter.emitProviderSessionBound({
-                providerSessionId,
-                nativeSessionRef: rawMessage.session_id,
-                configDir,
-                credentialGeneration: setup.gen,
-              });
+              const incomingSessionId = rawMessage.session_id;
+              // Re-check credential generation under a brief read lock so a delayed
+              // first message can never resurrect a session retired after `queryRunner` returned.
+              await credentialLock.withReadLock(
+                { provider: "claude-code", configDir },
+                async (currentGen) => {
+                  if (currentGen !== setup.gen) {
+                    sessionBindingSuppressed = true;
+                    return;
+                  }
+                  if (cancelRequested || sdkAbort.signal.aborted) {
+                    return;
+                  }
+                  emittedSessionRef = incomingSessionId;
+                  input.emitter.emitProviderSessionBound({
+                    providerSessionId,
+                    nativeSessionRef: incomingSessionId,
+                    configDir,
+                    credentialGeneration: setup.gen,
+                  });
+                },
+              );
+              if (cancelRequested || sdkAbort.signal.aborted) {
+                break;
+              }
             }
 
             if (rawMessage.type === "stream_event") {

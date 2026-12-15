@@ -58,8 +58,11 @@ const isWithinDirectory = (rootDir: string, candidate: string): boolean => {
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
 
+/** Splits raw paths strictly on host-platform separators so POSIX treats `\` as a filename character. */
 const splitPathSegments = (raw: string): Array<string> =>
-  raw.split(/[\\/]+/).filter((segment) => segment.length > 0 && segment !== ".");
+  raw
+    .split(process.platform === "win32" ? /[\\/]+/ : /\/+/)
+    .filter((segment) => segment.length > 0 && segment !== ".");
 
 /**
  * Collects exact non-dangling symlink paths along `path.resolve(dir)`'s own

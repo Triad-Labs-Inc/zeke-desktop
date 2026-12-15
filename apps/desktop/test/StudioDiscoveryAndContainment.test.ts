@@ -287,7 +287,16 @@ describe("Symlink-safe path containment, VFS traversal & Google URL validation",
     symlinkSync(outsideDir, path.join(inputsDir, "bad-input-link"));
     assert.isFalse(isPathWithinRoot(inputsDir, "../inputs/bad-input-link/secret.txt", workDir));
 
-    // 7. Fail-closed on NUL bytes.
+    // 7. On POSIX, backslashes are filename characters (not path separators), so
+    // `a\b/../../secret` resolves outside `workDir` and MUST be rejected for both reads and writes!
+    if (process.platform !== "win32") {
+      mkdirSync(path.join(workDir, "a\\b"), { recursive: true });
+      writeFileSync(path.join(chatDir, "secret.txt"), "top-secret");
+      assert.isFalse(isPathWithinRoot(workDir, "a\\b/../../secret.txt", workDir));
+      assert.isFalse(verifyPathContainedInWorkDir(workDir, "a\\b/../../secret.txt").allowed);
+    }
+
+    // 8. Fail-closed on NUL bytes.
     const nulPolicy = evaluateStudioFileWritePolicy({
       workDir,
       inputsDir,

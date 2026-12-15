@@ -96,9 +96,22 @@ interface PooledCodexServer {
   readonly terminate: () => Promise<void>;
   readonly activeTurnsByTurnId: Map<string, ActiveTurnController>;
   readonly pendingTurnByThread: Map<string, ActiveTurnController>;
+  readonly retiredTurnIds: Set<string>;
   poolPromise: Promise<PooledCodexServer> | undefined;
   retired: boolean;
 }
+
+const maxRetiredTurnIds = 500;
+
+const recordRetiredTurnId = (server: PooledCodexServer, turnId: string) => {
+  server.retiredTurnIds.add(turnId);
+  if (server.retiredTurnIds.size > maxRetiredTurnIds) {
+    const oldest = server.retiredTurnIds.values().next().value;
+    if (oldest !== undefined) {
+      server.retiredTurnIds.delete(oldest);
+    }
+  }
+};
 
 const canonicalWorkDirOf = (workDir: string): string => {
   try {
@@ -289,21 +302,34 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
     server: PooledCodexServer,
     params: Record<string, unknown>,
   ): ActiveTurnController | undefined => {
-    const turnId = typeof params.turnId === "string" ? params.turnId : undefined;
-    if (turnId !== undefined) {
-      const direct = server.activeTurnsByTurnId.get(turnId);
+    const incomingTurnId =
+      typeof params.turnId === "string"
+        ? params.turnId
+        : isRecord(params.turn) && typeof params.turn.id === "string"
+          ? params.turn.id
+          : undefined;
+    if (incomingTurnId !== undefined) {
+      if (server.retiredTurnIds.has(incomingTurnId)) {
+        return undefined;
+      }
+      const direct = server.activeTurnsByTurnId.get(incomingTurnId);
       if (direct !== undefined) {
         return direct;
       }
     }
     const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
     if (threadId !== undefined) {
-      // Correlates events arriving BEFORE `turn/start` response returns the turnId.
+      // Thread-only matching is strictly limited to the `turn/start` handshake before `turn/start` resolves.
       const pending = server.pendingTurnByThread.get(threadId);
       if (pending !== undefined) {
-        if (turnId !== undefined && pending.turnId === undefined) {
-          pending.turnId = turnId;
-          server.activeTurnsByTurnId.set(turnId, pending);
+        if (incomingTurnId !== undefined) {
+          if (pending.turnId !== undefined && pending.turnId !== incomingTurnId) {
+            return undefined;
+          }
+          if (pending.turnId === undefined) {
+            pending.turnId = incomingTurnId;
+            server.activeTurnsByTurnId.set(incomingTurnId, pending);
+          }
         }
         return pending;
       }
@@ -537,6 +563,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         terminate: proc.terminate,
         activeTurnsByTurnId: new Map(),
         pendingTurnByThread: new Map(),
+        retiredTurnIds: new Set(),
         poolPromise: createdRef.promise,
         retired: false,
       };
@@ -778,9 +805,12 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
                   return;
                 }
                 controller.settled = true;
-                server.pendingTurnByThread.delete(threadId);
+                if (server.pendingTurnByThread.get(threadId) === controller) {
+                  server.pendingTurnByThread.delete(threadId);
+                }
                 if (controller.turnId !== undefined) {
                   server.activeTurnsByTurnId.delete(controller.turnId);
+                  recordRetiredTurnId(server, controller.turnId);
                 }
                 resolve(result);
               },
@@ -815,25 +845,36 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
                   : undefined;
 
             if (cancelRequested || input.abortSignal.aborted) {
-              // Run cancelled while `turn/start` was in flight: interrupt server turn and
-              // do NOT insert the settled controller into `activeTurnsByTurnId`.
-              server.pendingTurnByThread.delete(threadId);
-              if (turnId !== undefined && !server.transport.isClosed()) {
-                void server.transport
-                  .request("turn/interrupt", { threadId, turnId }, 3_000)
-                  .catch(() => undefined);
+              // Run cancelled while `turn/start` was in flight: record retired turnId,
+              // interrupt server turn, and do NOT insert the settled controller into `activeTurnsByTurnId`.
+              if (turnId !== undefined) {
+                recordRetiredTurnId(server, turnId);
+                if (!server.transport.isClosed()) {
+                  void server.transport
+                    .request("turn/interrupt", { threadId, turnId }, 3_000)
+                    .catch(() => undefined);
+                }
               }
               activeController?.settle({ status: "cancelled" });
-            } else if (
-              activeController !== undefined &&
-              !activeController.settled &&
-              turnId !== undefined
-            ) {
-              activeController.turnId = turnId;
-              server.activeTurnsByTurnId.set(turnId, activeController);
+            } else if (activeController !== undefined && turnId !== undefined) {
+              if (activeController.settled) {
+                recordRetiredTurnId(server, turnId);
+              } else {
+                // End start-handshake thread-only matching once the authoritative `turnId` is bound.
+                if (server.pendingTurnByThread.get(threadId) === activeController) {
+                  server.pendingTurnByThread.delete(threadId);
+                }
+                if (activeController.turnId !== undefined && activeController.turnId !== turnId) {
+                  server.activeTurnsByTurnId.delete(activeController.turnId);
+                }
+                activeController.turnId = turnId;
+                server.activeTurnsByTurnId.set(turnId, activeController);
+              }
             }
           } catch (error) {
-            server.pendingTurnByThread.delete(threadId);
+            activeController?.settle({
+              status: cancelRequested || input.abortSignal.aborted ? "cancelled" : "failed",
+            });
             throw error;
           }
 
