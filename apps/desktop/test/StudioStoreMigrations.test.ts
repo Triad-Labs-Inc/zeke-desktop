@@ -1,0 +1,405 @@
+import { assert, describe, it } from "@effect/vitest";
+import { studioSnippetCloseSentinel, studioSnippetOpenSentinel } from "@zeke/shared";
+import { Effect } from "effect";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import {
+  StudioIdempotencyConflictError,
+  StudioStoreCorruptError,
+  StudioStoreIOError,
+  StudioStoreVersionError,
+  studioDbPath,
+  studioSchemaVersion,
+} from "../src/main/studio/store/StudioStore.ts";
+import { studioMigrations } from "../src/main/studio/store/studioMigrations.ts";
+import { computeStartRunRequestHash } from "../src/main/studio/store/studioRows.ts";
+import {
+  createTempRootTracker,
+  defaultTarget,
+  scopeA,
+  scopeB,
+  withStudioStore,
+} from "./studioStoreTestHelpers.ts";
+
+const makeTempRoot = createTempRootTracker();
+
+describe("StudioStore migrations & non-destructive preflight", () => {
+  it.effect(
+    "migrates a populated legacy user_version = 1 DB losslessly to v2, cleaning NULL/sentinel FTS rows and preserving idempotency, chunks, and library files",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+        const dbPath = studioDbPath(root, scopeA);
+        mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+
+        const legacyHashWithReceipt = computeStartRunRequestHash({
+          chatId: "chat-v1",
+          prompt: "Legacy prompt with receipt",
+          attachments: [],
+          target: defaultTarget,
+          origin: "studio",
+          parentRunId: null,
+          recoveryOfRunId: null,
+        });
+
+        const v1 = new DatabaseSync(dbPath);
+        try {
+          v1.exec("PRAGMA foreign_keys = ON;");
+          studioMigrations[0]!(v1, dbPath);
+          v1.exec("PRAGMA user_version = 1;");
+
+          v1.prepare(
+            `INSERT INTO chats (chat_id, title, status, work_dir, draft_text, last_target_json, created_at, updated_at, deleted_at)
+             VALUES ('chat-v1', 'Legacy Q3', 'active', NULL, '', ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL)`,
+          ).run(JSON.stringify(defaultTarget));
+
+          v1.prepare(
+            `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at)
+             VALUES ('msg-u1', 'chat-v1', 0, 'run-v1-1', 'user', 'Legacy prompt with receipt', '[]', 1, '2026-01-01T00:00:01Z', '2026-01-01T00:00:01Z')`,
+          ).run();
+          v1.prepare(
+            `INSERT INTO runs (
+               run_id, chat_id, user_message_id, assistant_message_id, client_request_id,
+               target_json, origin, parent_run_id, recovery_of_run_id, provider_session_id,
+               status, plan_json, error_code, error_message, created_at, started_at, finished_at, suspended_at
+             ) VALUES ('run-v1-1', 'chat-v1', 'msg-u1', NULL, 'req-v1-1', ?, 'studio', NULL, NULL, NULL,
+                       'completed', NULL, NULL, NULL, '2026-01-01T00:00:01Z', '2026-01-01T00:00:02Z', '2026-01-01T00:00:03Z', NULL)`,
+          ).run(JSON.stringify(defaultTarget));
+          v1.prepare(
+            `INSERT INTO command_receipts (client_request_id, command_kind, request_hash, response_json, created_at)
+             VALUES ('req-v1-1', 'start_run', ?, '{"runId":"run-v1-1","userMessageId":"msg-u1"}', '2026-01-01T00:00:01Z')`,
+          ).run(legacyHashWithReceipt);
+
+          // Run 2 lacks a command_receipts row and has mid-stream chunks.
+          v1.prepare(
+            `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at)
+             VALUES ('msg-u2', 'chat-v1', 1, 'run-v1-2', 'user', 'Legacy prompt without receipt', '[]', 1, '2026-01-01T00:01:00Z', '2026-01-01T00:01:00Z')`,
+          ).run();
+          v1.prepare(
+            `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at)
+             VALUES ('msg-a2', 'chat-v1', 2, 'run-v1-2', 'assistant', '', '[]', 0, '2026-01-01T00:01:01Z', '2026-01-01T00:01:01Z')`,
+          ).run();
+          v1.prepare(
+            `INSERT INTO runs (
+               run_id, chat_id, user_message_id, assistant_message_id, client_request_id,
+               target_json, origin, parent_run_id, recovery_of_run_id, provider_session_id,
+               status, plan_json, error_code, error_message, created_at, started_at, finished_at, suspended_at
+             ) VALUES ('run-v1-2', 'chat-v1', 'msg-u2', 'msg-a2', 'req-v1-2', ?, 'studio', NULL, NULL, NULL,
+                       'running', NULL, NULL, NULL, '2026-01-01T00:01:00Z', '2026-01-01T00:01:01Z', NULL, NULL)`,
+          ).run(JSON.stringify(defaultTarget));
+          v1.prepare(
+            `INSERT INTO message_chunks (message_id, seq, delta, created_at)
+             VALUES ('msg-a2', 0, 'Migrated partial ', '2026-01-01T00:01:02Z'),
+                    ('msg-a2', 1, 'assistant text', '2026-01-01T00:01:03Z')`,
+          ).run();
+
+          // Legacy artifact, version, and FTS5 entry with NULL display_name plus PUA sentinels and NUL bytes.
+          v1.prepare(
+            `INSERT INTO artifacts (artifact_id, chat_id, relative_path, display_name, mime_type, size_bytes, latest_version_id, created_at, updated_at, deleted_at)
+             VALUES ('art-v1', 'chat-v1', 'work/q3-analysis.md', 'q3-analysis.md', 'text/markdown', 512, 'ver-v1', '2026-01-01T00:00:03Z', '2026-01-01T00:00:03Z', NULL)`,
+          ).run();
+          v1.prepare(
+            `INSERT INTO artifact_versions (version_id, artifact_id, version_number, run_id, snapshot_path, sha256, size_bytes, pinned, created_at)
+             VALUES ('ver-v1', 'art-v1', 1, 'run-v1-1', '.zeke-versions/art-v1/v1.md', 'legacy-sha', 512, 1, '2026-01-01T00:00:03Z')`,
+          ).run();
+          v1.prepare(
+            `INSERT INTO artifact_search_fts (artifact_id, chat_id, display_name, relative_path, content)
+             VALUES ('art-v1', NULL, NULL, ?, ?)`,
+          ).run(
+            `work/${studioSnippetOpenSentinel}q3-analysis.md${studioSnippetCloseSentinel}`,
+            `Legacy Q3\0${studioSnippetOpenSentinel}pipeline${studioSnippetCloseSentinel} velocity analysis.`,
+          );
+        } finally {
+          v1.close();
+        }
+
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            const report = yield* studio.openScope(scopeA);
+            assert.deepStrictEqual(report.interruptedRunIds, ["run-v1-2"]);
+            assert.deepStrictEqual(report.recoveredMessageIds, ["msg-a2"]);
+
+            const inspect = new DatabaseSync(dbPath, { readOnly: true });
+            try {
+              assert.strictEqual(
+                inspect.prepare("PRAGMA user_version").get()?.user_version,
+                studioSchemaVersion,
+              );
+              const names = inspect
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+                .all()
+                .map((r) => String(r.name));
+              for (const dropped of [
+                "command_receipts",
+                "artifacts",
+                "artifact_versions",
+                "artifact_search_fts",
+              ]) {
+                assert.isFalse(names.includes(dropped));
+              }
+              const indexes = inspect
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
+                .all()
+                .map((r) => String(r.name));
+              assert.isTrue(indexes.includes("messages_unfinalized_idx"));
+              assert.isTrue(indexes.includes("library_file_versions_run_idx"));
+
+              const ftsCols = inspect
+                .prepare("PRAGMA table_info(library_file_search_fts)")
+                .all()
+                .map((r) => String(r.name));
+              assert.deepStrictEqual(ftsCols, [
+                "file_id",
+                "display_name",
+                "relative_path",
+                "content",
+              ]);
+            } finally {
+              inspect.close();
+            }
+
+            const replay1 = yield* studio.startRun(scopeA, {
+              chatId: "chat-v1",
+              clientRequestId: "req-v1-1",
+              prompt: "Legacy prompt with receipt",
+              target: defaultTarget,
+            });
+            assert.strictEqual(replay1.replayed, true);
+            assert.strictEqual(replay1.run.runId, "run-v1-1");
+
+            const conflict1 = yield* studio
+              .startRun(scopeA, {
+                chatId: "chat-v1",
+                clientRequestId: "req-v1-1",
+                prompt: "Mutated legacy prompt",
+                target: defaultTarget,
+              })
+              .pipe(Effect.flip);
+            assert.instanceOf(conflict1, StudioIdempotencyConflictError);
+
+            const replay2 = yield* studio.startRun(scopeA, {
+              chatId: "chat-v1",
+              clientRequestId: "req-v1-2",
+              prompt: "Legacy prompt without receipt",
+              target: defaultTarget,
+            });
+            assert.strictEqual(replay2.replayed, true);
+            assert.strictEqual(replay2.run.runId, "run-v1-2");
+
+            const recoveredMsg = yield* studio.getMessage(scopeA, "msg-a2");
+            assert.strictEqual(recoveredMsg?.finalized, true);
+            assert.strictEqual(recoveredMsg?.content, "Migrated partial assistant text");
+            assert.deepStrictEqual(yield* studio.getMessageChunks(scopeA, "msg-a2"), []);
+
+            // Legacy FTS row cleaned of NULL/sentinels/NUL matches and returns canonical displayName/relativePath.
+            const velocityHits = yield* studio.searchLibraryFiles(scopeA, "velocity");
+            assert.strictEqual(velocityHits.length, 1);
+            assert.strictEqual(velocityHits[0]?.displayName, "q3-analysis.md");
+            assert.strictEqual(velocityHits[0]?.relativePath, "work/q3-analysis.md");
+            assert.isFalse(velocityHits[0]?.snippet.includes("\0"));
+            assert.isTrue(
+              velocityHits[0]?.snippet.includes(
+                `Legacy Q3 pipeline ${studioSnippetOpenSentinel}velocity${studioSnippetCloseSentinel}`,
+              ),
+            );
+
+            // Deleting migrated source chat preserves the library file, version, and FTS5 search.
+            yield* studio.deleteChat(scopeA, "chat-v1");
+            const detached = yield* studio.getLibraryFile(scopeA, "art-v1");
+            assert.strictEqual(detached?.sourceChatId, null);
+            assert.strictEqual(detached?.sourceChatTitle, "Legacy Q3");
+            const detachedVersions = yield* studio.listLibraryFileVersions(scopeA, "art-v1");
+            assert.strictEqual(detachedVersions.length, 1);
+            assert.strictEqual(detachedVersions[0]?.runId, null);
+            const hitsAfterDelete = yield* studio.searchLibraryFiles(scopeA, "velocity");
+            assert.strictEqual(hitsAfterDelete.length, 1);
+            assert.strictEqual(hitsAfterDelete[0]?.sourceChatId, null);
+          }),
+        );
+      }),
+  );
+
+  it.effect("refuses corrupt databases without deleting or modifying the file", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      const dbPath = studioDbPath(root, scopeA);
+      mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+      const garbage = Buffer.from("not a valid sqlite database payload!", "utf8");
+      writeFileSync(dbPath, garbage, { mode: 0o600 });
+
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const failure = yield* studio.openScope(scopeA).pipe(Effect.flip);
+          assert.instanceOf(failure, StudioStoreCorruptError);
+          assert.strictEqual(failure.dbPath, dbPath);
+        }),
+      );
+
+      assert.isTrue(existsSync(dbPath));
+      assert.deepStrictEqual(readFileSync(dbPath), garbage);
+    }),
+  );
+
+  it.effect("refuses future user_version databases without deleting or modifying the file", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      const dbPath = studioDbPath(root, scopeA);
+      mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+
+      const futureDb = new DatabaseSync(dbPath);
+      futureDb.exec("CREATE TABLE future_data (id TEXT PRIMARY KEY) STRICT;");
+      futureDb.exec("PRAGMA user_version = 999;");
+      futureDb.close();
+      const beforeBytes = readFileSync(dbPath);
+
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const failure = yield* studio.openScope(scopeA).pipe(Effect.flip);
+          assert.instanceOf(failure, StudioStoreVersionError);
+          assert.strictEqual(failure.dbPath, dbPath);
+          assert.strictEqual(failure.foundVersion, 999);
+          assert.strictEqual(failure.supportedVersion, studioSchemaVersion);
+        }),
+      );
+
+      assert.deepStrictEqual(readFileSync(dbPath), beforeBytes);
+    }),
+  );
+
+  it.effect(
+    "leaves WAL-mode future user_version databases and uncheckpointed -wal files untouched",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+        const dbPath = studioDbPath(root, scopeA);
+        mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+
+        const futureDb = new DatabaseSync(dbPath);
+        futureDb.exec("PRAGMA journal_mode = WAL;");
+        futureDb.exec("CREATE TABLE future_data (id TEXT PRIMARY KEY) STRICT;");
+        futureDb.exec("PRAGMA user_version = 999;");
+        futureDb.exec("INSERT INTO future_data (id) VALUES ('row-1');");
+        const reader = new DatabaseSync(dbPath, { readOnly: true });
+        reader.exec("BEGIN;");
+        reader.prepare("SELECT count(*) FROM future_data").get();
+        futureDb.close();
+        reader.close();
+
+        const beforeMain = readFileSync(dbPath);
+        const walPath = `${dbPath}-wal`;
+        const beforeWal = existsSync(walPath) ? readFileSync(walPath) : undefined;
+
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            const failure = yield* studio.openScope(scopeA).pipe(Effect.flip);
+            assert.instanceOf(failure, StudioStoreVersionError);
+            assert.strictEqual(failure.foundVersion, 999);
+          }),
+        );
+
+        assert.deepStrictEqual(readFileSync(dbPath), beforeMain);
+        if (beforeWal !== undefined) {
+          assert.isTrue(existsSync(walPath));
+          assert.deepStrictEqual(readFileSync(walPath), beforeWal);
+        }
+      }),
+  );
+
+  it.effect(
+    "refuses foreign user_version = 0 and damaged user_version = 1 databases without mutating them on disk",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+
+        // Case 1: foreign non-empty user_version = 0 DB.
+        const dbPath0 = studioDbPath(root, scopeA);
+        mkdirSync(path.dirname(dbPath0), { recursive: true, mode: 0o700 });
+        const foreignDb = new DatabaseSync(dbPath0);
+        foreignDb.exec("CREATE TABLE unrelated (id TEXT PRIMARY KEY);");
+        foreignDb.close();
+        const before0 = readFileSync(dbPath0);
+
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            const failure = yield* studio.openScope(scopeA).pipe(Effect.flip);
+            assert.instanceOf(failure, StudioStoreCorruptError);
+            assert.strictEqual(failure.reason, "unknown_layout");
+          }),
+        );
+        assert.deepStrictEqual(readFileSync(dbPath0), before0);
+
+        // Case 2: foreign/damaged user_version = 1 DB missing required v1 tables.
+        const dbPathMissing = studioDbPath(root, scopeB);
+        const damagedMissing = new DatabaseSync(dbPathMissing);
+        damagedMissing.exec("CREATE TABLE chats (chat_id TEXT PRIMARY KEY);");
+        damagedMissing.exec("PRAGMA user_version = 1;");
+        damagedMissing.close();
+        const beforeMissing = readFileSync(dbPathMissing);
+
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            const failure = yield* studio.openScope(scopeB).pipe(Effect.flip);
+            assert.instanceOf(failure, StudioStoreCorruptError);
+            assert.strictEqual(failure.reason, "missing_expected_tables");
+          }),
+        );
+        assert.deepStrictEqual(readFileSync(dbPathMissing), beforeMissing);
+        assert.isFalse(existsSync(`${dbPathMissing}-wal`));
+
+        // Case 3: damaged user_version = 1 DB with a foreign-key violation.
+        const scopeFk = { accountId: "acct-fk", workspaceId: "ws-fk" };
+        const dbPathFk = studioDbPath(root, scopeFk);
+        const damagedFk = new DatabaseSync(dbPathFk);
+        damagedFk.exec("PRAGMA foreign_keys = OFF;");
+        studioMigrations[0]!(damagedFk, dbPathFk);
+        damagedFk.exec("PRAGMA user_version = 1;");
+        damagedFk.exec(
+          `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at)
+           VALUES ('orphan-msg', 'missing-chat', 0, NULL, 'user', 'hi', '[]', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+        );
+        damagedFk.close();
+        const beforeFk = readFileSync(dbPathFk);
+
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            const failure = yield* studio.openScope(scopeFk).pipe(Effect.flip);
+            assert.instanceOf(failure, StudioStoreCorruptError);
+            assert.strictEqual(failure.reason, "foreign_key_check_failed");
+          }),
+        );
+        assert.deepStrictEqual(readFileSync(dbPathFk), beforeFk);
+        assert.isFalse(existsSync(`${dbPathFk}-wal`));
+      }),
+  );
+
+  it.effect("refuses symlinked and dangling-symlink database and side files", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      const dbPath = studioDbPath(root, scopeA);
+      const outsidePath = path.join(root, "outside.sqlite");
+      writeFileSync(outsidePath, "");
+      mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+      symlinkSync(outsidePath, dbPath);
+
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const failure = yield* studio.openScope(scopeA).pipe(Effect.flip);
+          assert.instanceOf(failure, StudioStoreIOError);
+          assert.strictEqual(failure.code, "ELOOP");
+        }),
+      );
+
+      const dbPathB = studioDbPath(root, scopeB);
+      symlinkSync(path.join(root, "does-not-exist-wal"), `${dbPathB}-wal`);
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const failure = yield* studio.openScope(scopeB).pipe(Effect.flip);
+          assert.instanceOf(failure, StudioStoreIOError);
+          assert.strictEqual(failure.code, "ELOOP");
+        }),
+      );
+      assert.isFalse(existsSync(path.join(root, "does-not-exist-wal")));
+    }),
+  );
+});

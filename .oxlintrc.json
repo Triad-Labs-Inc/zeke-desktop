@@ -110,7 +110,7 @@
             "paths": [
               {
                 "name": "node:sqlite",
-                "message": "Only apps/desktop/src/main/cache talks to the local cache file. Use the Cache service."
+                "message": "Only apps/desktop/src/main/cache (disposable server cache) and apps/desktop/src/main/studio/store (authoritative local Studio DB) may import node:sqlite. Use the Cache or StudioStore service."
               }
             ]
           }
@@ -118,9 +118,39 @@
       }
     },
     {
+      // Disposable server cache (`Cache` service). May import `node:sqlite`,
+      // but stays strictly separate from `studio/store/`.
       "files": ["apps/desktop/src/main/cache/**"],
       "rules": {
-        "no-restricted-imports": "off"
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/studio", "**/studio/**"],
+                "message": "Disposable server cache must stay completely separate from authoritative Studio storage."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // Authoritative local Studio SQLite store (`StudioStore` service), kept
+      // strictly separate from disposable `cache/` sweeps and sign-out wipes.
+      "files": ["apps/desktop/src/main/studio/store/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/cache", "**/cache/**"],
+                "message": "Authoritative Studio storage must stay completely separate from disposable server cache."
+              }
+            ]
+          }
+        ]
       }
     },
     {

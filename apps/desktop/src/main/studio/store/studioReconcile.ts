@@ -1,0 +1,129 @@
+import type { DatabaseSync } from "node:sqlite";
+import {
+  inStudioTransaction,
+  nonTerminalApprovalSql,
+  nonTerminalRunSql,
+  nowIso,
+  readTextColumn,
+} from "./studioRows.ts";
+import { assertIsoTimestamp } from "./studioValidation.ts";
+
+/**
+ * Startup crash-reconciliation pass for one scoped Studio SQLite database.
+ *
+ * Runs once per scope on first open (before any run dispatch): interrupts
+ * stale nonterminal runs, recovers & compacts unfinalized assistant messages
+ * from `message_chunks`, orphans unsettled approvals (preserving recorded
+ * decisions), and idles `warm`/`busy` provider sessions (preserving
+ * `native_session_ref`).
+ */
+
+export interface StartupReconciliationReport {
+  readonly interruptedRunIds: ReadonlyArray<string>;
+  readonly recoveredMessageIds: ReadonlyArray<string>;
+  readonly orphanedApprovalIds: ReadonlyArray<string>;
+  readonly idledSessionIds: ReadonlyArray<string>;
+}
+
+export const makeReconcileOps = (args: {
+  readonly db: DatabaseSync;
+  readonly dbPath: string;
+  readonly runOp: <A>(operation: string, work: () => A) => A;
+  readonly readChunksText: (messageId: string) => string;
+}) => {
+  const { db, dbPath, runOp, readChunksText } = args;
+
+  const interruptRunsStmt = db.prepare(
+    `UPDATE runs
+        SET status = 'interrupted',
+            finished_at = COALESCE(finished_at, ?),
+            error_code = COALESCE(error_code, 'app_restarted')
+      WHERE status IN (${nonTerminalRunSql})
+      RETURNING run_id`,
+  );
+
+  const selectUnfinalizedMessagesStmt = db.prepare(
+    `SELECT message_id, content
+       FROM messages
+      WHERE role = 'assistant' AND finalized = 0
+      ORDER BY seq ASC, message_id ASC`,
+  );
+
+  const finalizeMessageStmt = db.prepare(
+    "UPDATE messages SET content = ?, finalized = 1, updated_at = ? WHERE message_id = ?",
+  );
+
+  const deleteMessageChunksStmt = db.prepare("DELETE FROM message_chunks WHERE message_id = ?");
+
+  const deleteFinalizedChunksStmt = db.prepare(
+    `DELETE FROM message_chunks
+      WHERE EXISTS (
+        SELECT 1 FROM messages m
+         WHERE m.message_id = message_chunks.message_id
+           AND m.finalized = 1
+      )`,
+  );
+
+  const orphanApprovalsStmt = db.prepare(
+    `UPDATE approvals
+        SET status = 'orphaned',
+            settled_at = COALESCE(settled_at, ?)
+      WHERE status IN (${nonTerminalApprovalSql})
+      RETURNING approval_id`,
+  );
+
+  const idleSessionsStmt = db.prepare(
+    `UPDATE provider_sessions
+        SET status = 'idle',
+            updated_at = ?
+      WHERE status IN ('warm', 'busy')
+      RETURNING provider_session_id`,
+  );
+
+  return {
+    reconcileStartup: (now = nowIso()): StartupReconciliationReport =>
+      runOp("reconcile_startup", () => {
+        assertIsoTimestamp("run", "at", now);
+        return inStudioTransaction(db, () => {
+          const interruptedRunIds = interruptRunsStmt
+            .all(now)
+            .map((row) => readTextColumn(dbPath, row.run_id, "corrupt_run_id"));
+
+          const recoveredMessageIds: Array<string> = [];
+          for (const row of selectUnfinalizedMessagesStmt.all()) {
+            const messageId = readTextColumn(dbPath, row.message_id, "corrupt_message_id");
+            const existingContent = readTextColumn(dbPath, row.content, "corrupt_message_content");
+            finalizeMessageStmt.run(
+              `${existingContent}${readChunksText(messageId)}`,
+              now,
+              messageId,
+            );
+            deleteMessageChunksStmt.run(messageId);
+            recoveredMessageIds.push(messageId);
+          }
+
+          // Compact any leftover chunks belonging to already-finalized messages (e.g. from v1).
+          deleteFinalizedChunksStmt.run();
+
+          // Preserves any recorded `decision`, `decided_at`, and `decision_note`.
+          const orphanedApprovalIds = orphanApprovalsStmt
+            .all(now)
+            .map((row) => readTextColumn(dbPath, row.approval_id, "corrupt_approval_id"));
+
+          // Preserves `native_session_ref` for later session resume.
+          const idledSessionIds = idleSessionsStmt
+            .all(now)
+            .map((row) =>
+              readTextColumn(dbPath, row.provider_session_id, "corrupt_provider_session_id"),
+            );
+
+          return {
+            interruptedRunIds,
+            recoveredMessageIds,
+            orphanedApprovalIds,
+            idledSessionIds,
+          };
+        });
+      }),
+  };
+};
