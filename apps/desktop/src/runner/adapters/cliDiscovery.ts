@@ -8,7 +8,7 @@ import { resolveFinderSafePath } from "../pathResolver.ts";
 import { buildProviderChildEnv, isRecord } from "./adapterUtils.ts";
 import {
   defaultDiscoverProviderModels,
-  defaultModelProbeTimeoutMillis,
+  defaultModelProbeTimeoutForProvider,
   type ProviderModelDiscoverer,
 } from "./modelDiscovery.ts";
 import { validateGoogleAuthUrl } from "./pathContainment.ts";
@@ -299,7 +299,8 @@ export const probeProviderCapability = async (
   const findBinary = deps.findBinary ?? ((p, sp) => findCliBinary(p, sp));
   const execProbe = deps.execProbe ?? defaultExecProbe;
   const timeoutMillis = deps.probeTimeoutMillis ?? defaultProbeTimeoutMillis;
-  const modelTimeoutMillis = deps.modelProbeTimeoutMillis ?? defaultModelProbeTimeoutMillis;
+  const modelTimeoutMillis =
+    deps.modelProbeTimeoutMillis ?? defaultModelProbeTimeoutForProvider(provider);
   const requestedConfigDir = options?.configDir ?? null;
   const includeModels = options?.includeModels !== false;
   // Avoid spawning real OS CLIs inside unit tests that mock `execProbe` without `discoverModels`.

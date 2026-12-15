@@ -25,6 +25,7 @@ import {
   type JsonRpcServerRequest,
   type JsonRpcTransport,
 } from "./jsonRpcTransport.ts";
+import { classifyAcpConfigOption } from "./modelDiscovery.ts";
 import { evaluateStudioFileWritePolicy, validateGoogleAuthUrl } from "./pathContainment.ts";
 
 /**
@@ -134,6 +135,28 @@ const extractAcpPlan = (update: Record<string, unknown>): StudioPlan | null => {
     });
   }
   return steps.length > 0 ? { updatedAt: new Date().toISOString(), steps } : null;
+};
+
+const extractAcpConfigIds = (
+  payload: unknown,
+): { readonly modelConfigId: string | null; readonly thoughtLevelConfigId: string | null } => {
+  if (!isRecord(payload) || !Array.isArray(payload.configOptions)) {
+    return { modelConfigId: null, thoughtLevelConfigId: null };
+  }
+  let modelConfigId: string | null = null;
+  let thoughtLevelConfigId: string | null = null;
+  for (const opt of payload.configOptions) {
+    const classified = classifyAcpConfigOption(opt);
+    if (classified === null) {
+      continue;
+    }
+    if (classified.kind === "model" && modelConfigId === null) {
+      modelConfigId = classified.id;
+    } else if (classified.kind === "thought_level" && thoughtLevelConfigId === null) {
+      thoughtLevelConfigId = classified.id;
+    }
+  }
+  return { modelConfigId, thoughtLevelConfigId };
 };
 
 const pickAcpOptionId = (
@@ -403,6 +426,8 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                   readonly kind: "ready";
                   readonly transport: JsonRpcTransport;
                   readonly sessionId: string;
+                  readonly modelConfigId: string | null;
+                  readonly thoughtLevelConfigId: string | null;
                 }
             > => {
               if (cancelRequested || input.abortSignal.aborted) {
@@ -458,9 +483,10 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 return { kind: "auth_required", authUrl: rawUrl };
               }
 
+              let sessionMeta: unknown = undefined;
               if (input.nativeSessionRef !== null) {
                 try {
-                  await rpc.request(
+                  sessionMeta = await rpc.request(
                     "session/load",
                     { sessionId: input.nativeSessionRef, cwd: input.workDir, mcpServers: [] },
                     rpcTimeoutMillis,
@@ -468,7 +494,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                   acpSessionId = input.nativeSessionRef;
                 } catch {
                   try {
-                    await rpc.request(
+                    sessionMeta = await rpc.request(
                       "session/resume",
                       { sessionId: input.nativeSessionRef, cwd: input.workDir, mcpServers: [] },
                       rpcTimeoutMillis,
@@ -490,6 +516,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                   { cwd: input.workDir, mcpServers: [] },
                   rpcTimeoutMillis,
                 );
+                sessionMeta = created;
                 if (isRecord(created) && typeof created.sessionId === "string") {
                   acpSessionId = created.sessionId;
                 }
@@ -499,6 +526,8 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 throw new Error("antigravity_session_id_missing");
               }
 
+              const { modelConfigId, thoughtLevelConfigId } = extractAcpConfigIds(sessionMeta);
+
               const providerSessionId = input.providerSessionId ?? randomUUID();
               input.emitter.emitProviderSessionBound({
                 providerSessionId,
@@ -507,7 +536,13 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 credentialGeneration: gen,
               });
 
-              return { kind: "ready", transport: rpc, sessionId: acpSessionId };
+              return {
+                kind: "ready",
+                transport: rpc,
+                sessionId: acpSessionId,
+                modelConfigId,
+                thoughtLevelConfigId,
+              };
             },
           );
 
@@ -541,6 +576,53 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             );
           } catch {
             // Some ACP builds ignore set_mode; permission callbacks still enforce containment.
+          }
+
+          // Best-effort ACP config option selection when advertised by `session/new` or `session/load`.
+          let thoughtLevelConfigId = session.thoughtLevelConfigId;
+          if (
+            session.modelConfigId !== null &&
+            input.target.model.length > 0 &&
+            !cancelRequested &&
+            !input.abortSignal.aborted
+          ) {
+            try {
+              const updated = await session.transport.request(
+                "session/set_config_option",
+                {
+                  sessionId: session.sessionId,
+                  configId: session.modelConfigId,
+                  value: input.target.model,
+                },
+                rpcTimeoutMillis,
+              );
+              if (isRecord(updated) && Array.isArray(updated.configOptions)) {
+                thoughtLevelConfigId = extractAcpConfigIds(updated).thoughtLevelConfigId;
+              }
+            } catch {
+              // Older ACP builds rely on `model` in `session/prompt`.
+            }
+          }
+          const effort = input.target.options.reasoningEffort;
+          if (
+            thoughtLevelConfigId !== null &&
+            effort !== undefined &&
+            !cancelRequested &&
+            !input.abortSignal.aborted
+          ) {
+            try {
+              await session.transport.request(
+                "session/set_config_option",
+                {
+                  sessionId: session.sessionId,
+                  configId: thoughtLevelConfigId,
+                  value: effort,
+                },
+                rpcTimeoutMillis,
+              );
+            } catch {
+              // Orchestrator models or older ACP builds ignore thought_level.
+            }
           }
 
           if (cancelRequested || input.abortSignal.aborted) {

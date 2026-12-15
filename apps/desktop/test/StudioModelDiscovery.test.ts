@@ -1,19 +1,24 @@
 import type { RunnerProviderCapability } from "@zeke/shared";
 import { Effect } from "effect";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, assert, describe, it } from "vitest";
 import type { RunnerSupervisorService } from "../src/main/studio/RunnerSupervisor.ts";
 import { createCapabilityProbeController } from "../src/main/studio/studioProviderActions.ts";
-import { isProcessGroupAlive } from "../src/runner/ProcessHost.ts";
+import { isProcessGroupAlive, makeProcessHost } from "../src/runner/ProcessHost.ts";
+import { isRecord } from "../src/runner/adapters/adapterUtils.ts";
+import { makeAntigravityAdapter } from "../src/runner/adapters/antigravityAdapter.ts";
 import {
   type CliExecResult,
   createCapabilityProber,
   probeProviderCapability,
 } from "../src/runner/adapters/cliDiscovery.ts";
 import {
+  antigravityModelProbeTimeoutMillis,
   defaultDiscoverProviderModels,
+  defaultModelProbeTimeoutForProvider,
   parseAcpModelDiscovery,
   parseClaudeInitModels,
   parseCodexModelList,
@@ -249,6 +254,317 @@ describe("Live CLI model parsers", () => {
           supportedEfforts: ["low", "high"],
         },
       ],
+    );
+
+    // Real `agy 1.5.30` session/new payload returns BOTH flattened `models.availableModels`
+    // and structured `configOptions[model + thought_level]`: prefer the clean base models
+    // from `configOptions` while inferring per-model effort support from variant IDs.
+    const fromAgyCombined = parseAcpModelDiscovery(
+      {},
+      {
+        sessionId: "sess-3",
+        models: {
+          currentModelId: "gemini-4-neon-high",
+          availableModels: [
+            { modelId: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" },
+            { modelId: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)" },
+            { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+            { modelId: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)" },
+            { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+            { modelId: "claude-opus-5-5-low", name: "Claude Opus 5.5 (Low)" },
+            { modelId: "claude-opus-5-5-high", name: "Claude Opus 5.5 (High)" },
+          ],
+        },
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            currentValue: "gemini-4-neon",
+            options: [
+              { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+              { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+              { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+            ],
+          },
+          {
+            id: "thought_level",
+            category: "thought_level",
+            currentValue: "high",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+              { value: "xhigh", name: "Extra" },
+            ],
+          },
+        ],
+      },
+    );
+    assert.deepEqual(
+      fromAgyCombined.map((m) => ({
+        id: m.id,
+        label: m.label,
+        isDefault: m.isDefault ?? false,
+        supportsEffort: m.supportsEffort,
+        supportedEfforts: m.supportedEfforts,
+      })),
+      [
+        {
+          id: "gemini-4-neon",
+          label: "Gemini 4 Neon",
+          isDefault: true,
+          supportsEffort: true,
+          supportedEfforts: ["low", "medium", "high"],
+        },
+        {
+          id: "gemini-pro-orchestrator-neon",
+          label: "Orchestrator (Neon)",
+          isDefault: false,
+          supportsEffort: false,
+          supportedEfforts: undefined,
+        },
+        {
+          id: "claude-opus-5-5",
+          label: "Claude Opus 5.5",
+          isDefault: false,
+          supportsEffort: true,
+          supportedEfforts: ["low", "high"],
+        },
+      ],
+    );
+    assert.strictEqual(
+      defaultModelProbeTimeoutForProvider("antigravity"),
+      antigravityModelProbeTimeoutMillis,
+    );
+    assert.isAtLeast(antigravityModelProbeTimeoutMillis, 10_000);
+
+    // Non-flattened ACP models whose own base ID ends with "-max" must NOT trigger
+    // false variant-suffix detection that wipes `supportsEffort` across all models.
+    const withSuffixedBaseModel = parseAcpModelDiscovery(
+      {},
+      {
+        sessionId: "sess-4",
+        models: {
+          currentModelId: "qwen-3-max",
+          availableModels: [
+            { modelId: "qwen-3-max", name: "Qwen 3 Max" },
+            { modelId: "gemini-4-pro", name: "Gemini 4 Pro" },
+          ],
+        },
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            currentValue: "qwen-3-max",
+            options: [
+              { value: "qwen-3-max", name: "Qwen 3 Max" },
+              { value: "gemini-4-pro", name: "Gemini 4 Pro" },
+            ],
+          },
+          {
+            id: "effort",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ],
+      },
+    );
+    assert.deepEqual(
+      withSuffixedBaseModel.map((m) => ({
+        id: m.id,
+        supportsEffort: m.supportsEffort,
+        supportedEfforts: m.supportedEfforts,
+      })),
+      [
+        { id: "qwen-3-max", supportsEffort: true, supportedEfforts: ["low", "high"] },
+        { id: "gemini-4-pro", supportsEffort: true, supportedEfforts: ["low", "high"] },
+      ],
+    );
+  });
+});
+
+describe("Antigravity ACP session/set_config_option integration", () => {
+  it("applies advertised model and refreshed thought_level config options and tolerates rejections", async () => {
+    const dir = makeTempDir();
+    const workDir = path.join(dir, "work");
+    mkdirSync(workDir, { recursive: true });
+    const processHost = makeProcessHost({
+      registerAndAwaitAck: async () => undefined,
+      notifyExited: () => undefined,
+    });
+
+    const recordedCalls: Array<{ readonly method: string; readonly params: unknown }> = [];
+    const runWithScenario = async (
+      scenario: "refresh_adds_effort" | "effort_rejected" | "no_config",
+    ) => {
+      recordedCalls.length = 0;
+      const terminalStatuses: Array<string> = [];
+      const adapter = makeAntigravityAdapter({
+        discoveryDeps: {
+          resolvedPath: () => "/usr/local/bin",
+          findBinary: () => "/usr/local/bin/agy",
+          execProbe: async (_bin, args) =>
+            args[0] === "--version" ? ok("1.5.30") : ok("Signed in."),
+        },
+        spawnAcp: async () => {
+          const stdin = new PassThrough();
+          const stdout = new PassThrough();
+          let buf = "";
+          stdin.on("data", (chunk: Buffer) => {
+            buf += chunk.toString("utf8");
+            const lines = buf.split("\n");
+            buf = lines.pop() ?? "";
+            for (const line of lines) {
+              if (!line.trim()) continue;
+              const raw: unknown = JSON.parse(line);
+              if (!isRecord(raw)) continue;
+              const reqId = typeof raw.id === "number" ? raw.id : undefined;
+              const reqMethod = typeof raw.method === "string" ? raw.method : undefined;
+              const reqParams = raw.params;
+              if (reqMethod !== undefined) {
+                recordedCalls.push({ method: reqMethod, params: reqParams });
+              }
+              if (reqMethod === "initialize") {
+                stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: reqId, result: {} })}\n`);
+              } else if (reqMethod === "session/new") {
+                const configOptions =
+                  scenario === "no_config"
+                    ? undefined
+                    : scenario === "refresh_adds_effort"
+                      ? [{ id: "model", category: "model", type: "select", options: [] }]
+                      : [
+                          { id: "model", category: "model", type: "select", options: [] },
+                          { id: "effort", type: "select", options: [] },
+                        ];
+                stdout.write(
+                  `${JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: reqId,
+                    result: {
+                      sessionId: "acp-cfg-1",
+                      ...(configOptions !== undefined ? { configOptions } : {}),
+                    },
+                  })}\n`,
+                );
+              } else if (reqMethod === "session/set_mode") {
+                stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: reqId, result: {} })}\n`);
+              } else if (reqMethod === "session/set_config_option") {
+                const configId =
+                  typeof reqParams === "object" &&
+                  reqParams !== null &&
+                  "configId" in reqParams &&
+                  typeof reqParams.configId === "string"
+                    ? reqParams.configId
+                    : undefined;
+                if (scenario === "effort_rejected" && configId === "effort") {
+                  stdout.write(
+                    `${JSON.stringify({
+                      jsonrpc: "2.0",
+                      id: reqId,
+                      error: { code: -32602, message: "unsupported" },
+                    })}\n`,
+                  );
+                } else if (scenario === "refresh_adds_effort" && configId === "model") {
+                  stdout.write(
+                    `${JSON.stringify({
+                      jsonrpc: "2.0",
+                      id: reqId,
+                      result: {
+                        configOptions: [
+                          { id: "model", category: "model", type: "select", options: [] },
+                          {
+                            id: "thought_level",
+                            category: "thought_level",
+                            type: "select",
+                            options: [],
+                          },
+                        ],
+                      },
+                    })}\n`,
+                  );
+                } else {
+                  stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: reqId, result: {} })}\n`);
+                }
+              } else if (reqMethod === "session/prompt") {
+                stdout.write(
+                  `${JSON.stringify({ jsonrpc: "2.0", id: reqId, result: { stopReason: "end_turn" } })}\n`,
+                );
+              }
+            }
+          });
+          return {
+            stdin,
+            stdout,
+            terminate: async () => {
+              stdin.end();
+              stdout.end();
+            },
+          };
+        },
+      });
+
+      const handle = await adapter.startRun({
+        runId: `run-${scenario}`,
+        chatId: "chat-1",
+        prompt: "Hello",
+        workDir,
+        inputsDir: null,
+        attachments: [],
+        target: {
+          providerInstanceId: "antigravity:default",
+          provider: "antigravity",
+          model: "gemini-4-neon",
+          options: { permissionMode: "supervised", reasoningEffort: "high" },
+        },
+        providerSessionId: null,
+        nativeSessionRef: null,
+        resumeGeneration: 0,
+        abortSignal: new AbortController().signal,
+        processHost,
+        emitter: {
+          emitStarted: () => undefined,
+          emitTextDelta: () => undefined,
+          emitActivity: () => undefined,
+          emitPlan: () => undefined,
+          emitProviderSessionBound: () => undefined,
+          requestApproval: async () => ({ decision: "denied", decisionNote: null }),
+          emitApprovalSettled: () => undefined,
+          emitTerminal: (info) => terminalStatuses.push(info.status),
+        },
+      });
+      await handle.done;
+      return terminalStatuses;
+    };
+
+    // 1. Model switch refreshes configOptions to advertise thought_level -> both sent before prompt.
+    assert.deepEqual(await runWithScenario("refresh_adds_effort"), ["completed"]);
+    const configCalls1 = recordedCalls.filter((c) => c.method === "session/set_config_option");
+    assert.deepEqual(
+      configCalls1.map((c) => c.params),
+      [
+        { sessionId: "acp-cfg-1", configId: "model", value: "gemini-4-neon" },
+        { sessionId: "acp-cfg-1", configId: "thought_level", value: "high" },
+      ],
+    );
+
+    // 2. Rejected effort config option (id === "effort") falls back cleanly without failing run.
+    assert.deepEqual(await runWithScenario("effort_rejected"), ["completed"]);
+    const configCalls2 = recordedCalls.filter((c) => c.method === "session/set_config_option");
+    assert.deepEqual(
+      configCalls2.map((c) => c.params),
+      [
+        { sessionId: "acp-cfg-1", configId: "model", value: "gemini-4-neon" },
+        { sessionId: "acp-cfg-1", configId: "effort", value: "high" },
+      ],
+    );
+
+    // 3. When session/new omits configOptions, zero session/set_config_option calls are sent.
+    assert.deepEqual(await runWithScenario("no_config"), ["completed"]);
+    assert.strictEqual(
+      recordedCalls.filter((c) => c.method === "session/set_config_option").length,
+      0,
     );
   });
 });

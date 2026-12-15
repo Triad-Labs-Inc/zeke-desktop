@@ -22,7 +22,16 @@ import { createJsonRpcTransport } from "./jsonRpcTransport.ts";
  *   and process exit never leave orphan CLIs, and never signals already-reaped PIDs.
  */
 
-export const defaultModelProbeTimeoutMillis = 3_500;
+export const defaultModelProbeTimeoutMillis = 4_000;
+export const antigravityModelProbeTimeoutMillis = 10_000;
+
+/**
+ * Antigravity's `agy acp` `session/new` handshake starts its local language
+ * server (~4–6s on macOS), so it receives a larger discovery budget than
+ * `claude` / `codex`.
+ */
+export const defaultModelProbeTimeoutForProvider = (provider: StudioProvider): number =>
+  provider === "antigravity" ? antigravityModelProbeTimeoutMillis : defaultModelProbeTimeoutMillis;
 const maxProbeStdoutBytes = 2 * 1024 * 1024;
 const maxProbeLineBytes = 1024 * 1024;
 const maxDiscoveredModels = 64;
@@ -360,15 +369,95 @@ const flattenAcpSelectOptions = (rawOptions: unknown): ReadonlyArray<Record<stri
   return flat;
 };
 
+export type AcpConfigOptionKind = "model" | "thought_level";
+
+/**
+ * Shared ACP `configOptions` classifier used by both live model discovery and
+ * `antigravityAdapter.ts` so discovery and runtime never drift.
+ */
+export const classifyAcpConfigOption = (
+  opt: unknown,
+): { readonly kind: AcpConfigOptionKind; readonly id: string } | null => {
+  if (!isRecord(opt)) {
+    return null;
+  }
+  if (typeof opt.type === "string" && opt.type.trim().toLowerCase() !== "select") {
+    return null;
+  }
+  const id = typeof opt.id === "string" ? opt.id.trim() : "";
+  if (id.length === 0) {
+    return null;
+  }
+  const lowerId = id.toLowerCase();
+  const category = typeof opt.category === "string" ? opt.category.trim().toLowerCase() : "";
+  if (category === "model" || lowerId === "model") {
+    return { kind: "model", id };
+  }
+  if (
+    category === "thought_level" ||
+    lowerId === "thought_level" ||
+    lowerId === "reasoning_effort" ||
+    lowerId === "effort"
+  ) {
+    return { kind: "thought_level", id };
+  }
+  return null;
+};
+
+const extractVariantEffortsByBaseModel = (
+  availableModels: ReadonlyArray<Record<string, unknown>>,
+  baseModelIds: ReadonlySet<string>,
+): ReadonlyMap<string, ReadonlyArray<StudioReasoningEffort>> => {
+  const byBase = new Map<string, Set<StudioReasoningEffort>>();
+  for (const entry of availableModels) {
+    const modelId = sanitizeText(entry.modelId, 200) ?? sanitizeText(entry.id, 200);
+    if (modelId === null || baseModelIds.has(modelId)) {
+      continue;
+    }
+    const dashIndex = modelId.lastIndexOf("-");
+    if (dashIndex <= 0) {
+      continue;
+    }
+    const base = modelId.slice(0, dashIndex);
+    if (!baseModelIds.has(base)) {
+      continue;
+    }
+    const suffix = modelId.slice(dashIndex + 1).toLowerCase();
+    if (!isStudioReasoningEffort(suffix)) {
+      continue;
+    }
+    let set = byBase.get(base);
+    if (set === undefined) {
+      set = new Set<StudioReasoningEffort>();
+      byBase.set(base, set);
+    }
+    set.add(suffix);
+  }
+  const normalized = new Map<string, ReadonlyArray<StudioReasoningEffort>>();
+  for (const [base, set] of byBase) {
+    normalized.set(
+      base,
+      studioReasoningEfforts.filter((effort) => set.has(effort)),
+    );
+  }
+  return normalized;
+};
+
 const extractAcpModelEntries = (
   payload: unknown,
 ): {
   readonly currentModelId: string | null;
   readonly entries: ReadonlyArray<Record<string, unknown>>;
   readonly efforts: ReadonlyArray<StudioReasoningEffort> | undefined;
+  readonly variantEffortsByModel: ReadonlyMap<string, ReadonlyArray<StudioReasoningEffort>> | null;
 } => {
   if (!isRecord(payload)) {
-    return { currentModelId: null, entries: [], efforts: undefined };
+    return {
+      currentModelId: null,
+      entries: [],
+      efforts: undefined,
+      variantEffortsByModel: null,
+    };
   }
 
   let efforts: ReadonlyArray<StudioReasoningEffort> | undefined;
@@ -377,47 +466,77 @@ const extractAcpModelEntries = (
 
   if (Array.isArray(payload.configOptions)) {
     for (const opt of payload.configOptions) {
-      if (!isRecord(opt)) {
+      const classified = classifyAcpConfigOption(opt);
+      if (classified === null || !isRecord(opt)) {
         continue;
       }
-      const category = typeof opt.category === "string" ? opt.category.toLowerCase() : "";
-      const id = typeof opt.id === "string" ? opt.id.toLowerCase() : "";
-      if (category === "model" || id === "model") {
+      if (classified.kind === "model" && configEntries.length === 0) {
         configModelId = sanitizeText(opt.currentValue, 200);
         configEntries = flattenAcpSelectOptions(opt.options);
-      } else if (
-        category === "thought_level" ||
-        id === "reasoning_effort" ||
-        id === "thought_level" ||
-        id === "effort"
-      ) {
+      } else if (classified.kind === "thought_level" && efforts === undefined) {
         efforts = parseSupportedEfforts(flattenAcpSelectOptions(opt.options));
       }
     }
   }
 
-  if (isRecord(payload.models) && Array.isArray(payload.models.availableModels)) {
+  const availableModels =
+    isRecord(payload.models) && Array.isArray(payload.models.availableModels)
+      ? payload.models.availableModels.filter(isRecord)
+      : Array.isArray(payload.availableModels)
+        ? payload.availableModels.filter(isRecord)
+        : null;
+
+  // Prefer structured ACP `configOptions[category="model"]` over flattened
+  // `models.availableModels` (`<model>-low`/`-medium`/`-high` duplicates) so
+  // Studio displays clean base models paired with its Reasoning Effort picker.
+  if (configEntries.length > 0) {
+    const baseModelIds = new Set<string>();
+    for (const entry of configEntries) {
+      const id =
+        sanitizeText(entry.modelId, 200) ??
+        sanitizeText(entry.value, 200) ??
+        sanitizeText(entry.id, 200);
+      if (id !== null) {
+        baseModelIds.add(id);
+      }
+    }
+    const variantEffortsByModel =
+      availableModels !== null && availableModels.length > 0
+        ? extractVariantEffortsByBaseModel(availableModels, baseModelIds)
+        : null;
     return {
-      currentModelId: sanitizeText(payload.models.currentModelId, 200) ?? configModelId,
-      entries: payload.models.availableModels.filter(isRecord),
+      currentModelId: configModelId,
+      entries: configEntries,
       efforts,
+      variantEffortsByModel,
     };
   }
-  if (Array.isArray(payload.availableModels)) {
+
+  if (availableModels !== null && availableModels.length > 0) {
+    const currentModelId =
+      (isRecord(payload.models) ? sanitizeText(payload.models.currentModelId, 200) : null) ??
+      sanitizeText(payload.currentModelId, 200);
     return {
-      currentModelId: sanitizeText(payload.currentModelId, 200) ?? configModelId,
-      entries: payload.availableModels.filter(isRecord),
+      currentModelId,
+      entries: availableModels,
       efforts,
+      variantEffortsByModel: null,
     };
   }
   if (Array.isArray(payload.models)) {
     return {
-      currentModelId: sanitizeText(payload.currentModelId, 200) ?? configModelId,
+      currentModelId: sanitizeText(payload.currentModelId, 200),
       entries: payload.models.filter(isRecord),
       efforts,
+      variantEffortsByModel: null,
     };
   }
-  return { currentModelId: configModelId, entries: configEntries, efforts };
+  return {
+    currentModelId: configModelId,
+    entries: configEntries,
+    efforts,
+    variantEffortsByModel: null,
+  };
 };
 
 /** Parses ACP `initialize` / `session/new` model advertisements from `agy acp`. */
@@ -447,7 +566,14 @@ export const parseAcpModelDiscovery = (
     const description = sanitizeText(entry.description, 300);
     const isDefault =
       (chosen.currentModelId !== null && id === chosen.currentModelId) || entry.isDefault === true;
-    const entryEfforts = parseSupportedEfforts(entry.supportedEfforts) ?? efforts;
+    const explicitEntryEfforts = parseSupportedEfforts(entry.supportedEfforts);
+    const variantEfforts = chosen.variantEffortsByModel?.get(id);
+    const entryEfforts =
+      explicitEntryEfforts !== undefined
+        ? explicitEntryEfforts
+        : chosen.variantEffortsByModel !== null && chosen.variantEffortsByModel.size > 0
+          ? (variantEfforts ?? [])
+          : efforts;
     const supportsEffort = entryEfforts !== undefined ? entryEfforts.length > 0 : true;
     parsed.push({
       id,

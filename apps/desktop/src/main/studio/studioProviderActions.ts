@@ -166,7 +166,7 @@ export const createCapabilityProbeController = (deps: {
   ) => Effect.Effect<void>;
   readonly probeTimeoutMillis?: number;
 }) => {
-  const probeTimeoutMillis = deps.probeTimeoutMillis ?? 15_000;
+  const probeTimeoutMillis = deps.probeTimeoutMillis ?? 22_000;
   let cached: ReadonlyArray<RunnerProviderCapability> = [];
   let probedOnce = false;
   let backgroundInFlight = false;
