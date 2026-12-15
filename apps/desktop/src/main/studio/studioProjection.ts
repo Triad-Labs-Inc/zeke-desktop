@@ -15,6 +15,7 @@ import { Effect, Option, Schema } from "effect";
 import type {
   StudioAnswer,
   StudioArtifactActionRequest,
+  StudioArtifactPreviewPayload,
   StudioArtifactWithVersions,
   StudioCancelRunRequest,
   StudioChatPage,
@@ -40,7 +41,7 @@ import {
   StudioStoreIOError,
   StudioStoreVersionError,
 } from "./store/studioStoreErrors.ts";
-import type { StudioServedArtifact } from "./studioFileActions.ts";
+import type { StudioServedArtifact } from "./studioPreviewReader.ts";
 
 /**
  * Pure projection builders, error formatters, and provider-setup constants
@@ -105,6 +106,9 @@ export interface StudioService {
   readonly openArtifactExternal: (
     request: StudioArtifactActionRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly opened: boolean }>>;
+  readonly readArtifactPreview: (
+    request: StudioArtifactActionRequest,
+  ) => Effect.Effect<StudioAnswer<StudioArtifactPreviewPayload>>;
   readonly rescanChatArtifacts: (
     scope: StudioScope,
     chatId: string,

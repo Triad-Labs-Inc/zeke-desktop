@@ -20,6 +20,7 @@ import {
 import { Effect, Option, Schema } from "effect";
 import {
   type StudioAnswer,
+  type StudioArtifactPreviewPayload,
   type StudioChatPage,
   StudioIpcChannel,
   type StudioPickedAttachments,
@@ -193,6 +194,9 @@ export interface StudioIpcHandlers {
   readonly [StudioIpcChannel.openStudioArtifactExternal]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly opened: boolean }>>;
+  readonly [StudioIpcChannel.readStudioArtifactPreview]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioArtifactPreviewPayload>>;
   readonly [StudioIpcChannel.rescanStudioArtifacts]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly createdCount: number }>>;
@@ -322,6 +326,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeArtifactAction,
       "open artifact external request",
       (req) => studio.openArtifactExternal(req),
+    ),
+
+    [StudioIpcChannel.readStudioArtifactPreview]: onValid(
+      decodeArtifactAction,
+      "read artifact preview request",
+      (req) => studio.readArtifactPreview(req),
     ),
 
     [StudioIpcChannel.rescanStudioArtifacts]: onValid(

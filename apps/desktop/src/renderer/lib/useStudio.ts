@@ -9,6 +9,7 @@ import type {
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   StudioAnswer,
+  StudioArtifactPreviewPayload,
   StudioChatPage,
   StudioPickedAttachments,
   StudioProviderActionKind,
@@ -43,12 +44,19 @@ import {
 
 export type StudioSidebarTab = "chats" | "files";
 
+export interface StudioPreviewTarget {
+  readonly chatId: string;
+  readonly artifactId: string;
+  readonly versionNumber: number;
+}
+
 export interface StudioController {
   readonly enabled: boolean;
   readonly snapshot: StudioSnapshot | null;
   readonly chatPage: StudioChatPage | null;
   readonly selectedChatId: string | null;
   readonly sidebarTab: StudioSidebarTab;
+  readonly previewTarget: StudioPreviewTarget | null;
   readonly target: RunTarget;
   readonly favorites: ReadonlyArray<string>;
   readonly stickyEfforts: Readonly<Record<string, StudioReasoningEffort>>;
@@ -84,6 +92,12 @@ export interface StudioController {
   readonly saveArtifactCopy: (artifactId: string, versionNumber: number) => Promise<void>;
   readonly revealArtifact: (artifactId: string, versionNumber: number) => Promise<void>;
   readonly openArtifactExternal: (artifactId: string, versionNumber: number) => Promise<void>;
+  readonly openArtifactPreview: (artifactId: string, versionNumber: number) => void;
+  readonly closeArtifactPreview: () => void;
+  readonly readArtifactPreview: (
+    artifactId: string,
+    versionNumber: number,
+  ) => Promise<StudioAnswer<StudioArtifactPreviewPayload>>;
 }
 
 const sameScope = (a: StudioScope | null | undefined, b: StudioScope | null | undefined): boolean =>
@@ -121,6 +135,7 @@ export function useStudio(
   const [chatPage, setChatPage] = useState<StudioChatPage | null>(null);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
   const [sidebarTab, setSidebarTab] = useState<StudioSidebarTab>("chats");
+  const [previewTarget, setPreviewTarget] = useState<StudioPreviewTarget | null>(null);
   const [favorites, setFavorites] = useState<ReadonlyArray<string>>(() => readStudioFavorites());
   const [stickyEfforts, setStickyEfforts] = useState<
     Readonly<Record<string, StudioReasoningEffort>>
@@ -155,6 +170,7 @@ export function useStudio(
     setTrackedScopeKey(scopeKey);
     setSelectedChatId(null);
     setChatPage(null);
+    setPreviewTarget(null);
     setNotice(null);
     setSnapshot(clearScopeFromSnapshot);
   }
@@ -439,8 +455,9 @@ export function useStudio(
       selectedChatIdRef.current = chatId;
       setSidebarTab("chats");
       if (changed) {
-        // Clear previous chat immediately so its draft and messages never flash into the next chat.
+        // Clear previous chat immediately so its draft, messages, and split preview never flash into the next chat.
         setChatPage(null);
+        setPreviewTarget(null);
       }
       const scope = scopeRef.current;
       if (scope === null) {
@@ -815,9 +832,59 @@ export function useStudio(
           }),
         "Studio could not restore that version.",
       );
+      if (result !== null) {
+        setPreviewTarget((prev) =>
+          prev !== null && prev.artifactId === artifactId
+            ? { ...prev, versionNumber: result.version.versionNumber }
+            : prev,
+        );
+      }
       return result !== null;
     },
     [runScopedAction],
+  );
+
+  const openArtifactPreview = useCallback((artifactId: string, versionNumber: number) => {
+    const chatId = selectedChatIdRef.current;
+    if (chatId === null) {
+      return;
+    }
+    setPreviewTarget({ chatId, artifactId, versionNumber });
+  }, []);
+
+  const closeArtifactPreview = useCallback(() => {
+    setPreviewTarget(null);
+  }, []);
+
+  const readArtifactPreview = useCallback(
+    async (
+      artifactId: string,
+      versionNumber: number,
+    ): Promise<StudioAnswer<StudioArtifactPreviewPayload>> => {
+      const scope = scopeRef.current;
+      if (scope === null) {
+        return {
+          ok: false,
+          error: "scope_mismatch",
+          message: "Select a workspace to preview files.",
+        };
+      }
+      try {
+        return await window.zeke.readStudioArtifactPreview({
+          accountId: scope.accountId,
+          workspaceId: scope.workspaceId,
+          artifactId,
+          versionNumber,
+        });
+      } catch {
+        return {
+          ok: false,
+          error: "internal_error",
+          message: "Studio could not load this file for preview.",
+        };
+      }
+    },
+    [],
   );
 
   const saveArtifactCopy = useCallback(
@@ -873,6 +940,9 @@ export function useStudio(
       ? clearScopeFromSnapshot(snapshot)
       : snapshot;
 
+  const activePreviewTarget =
+    previewTarget !== null && previewTarget.chatId === selectedChatId ? previewTarget : null;
+
   return {
     // Default false until hydrated so `ZEKE_STUDIO_ENABLED=0` never flashes the Studio icon.
     enabled: scopedSnapshot?.enabled ?? false,
@@ -880,6 +950,7 @@ export function useStudio(
     chatPage,
     selectedChatId,
     sidebarTab,
+    previewTarget: activePreviewTarget,
     target,
     favorites,
     stickyEfforts,
@@ -903,5 +974,8 @@ export function useStudio(
     saveArtifactCopy,
     revealArtifact,
     openArtifactExternal,
+    openArtifactPreview,
+    closeArtifactPreview,
+    readArtifactPreview,
   };
 }

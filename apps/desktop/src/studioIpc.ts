@@ -46,6 +46,7 @@ export const StudioIpcChannel = {
   saveStudioArtifactCopy: "studio:save-artifact-copy",
   revealStudioArtifact: "studio:reveal-artifact",
   openStudioArtifactExternal: "studio:open-artifact-external",
+  readStudioArtifactPreview: "studio:read-artifact-preview",
   rescanStudioArtifacts: "studio:rescan-artifacts",
   hasStudioAccountData: "studio:has-account-data",
   deleteStudioAccountData: "studio:delete-account-data",
@@ -74,6 +75,7 @@ export const studioChannels = [
   StudioIpcChannel.saveStudioArtifactCopy,
   StudioIpcChannel.revealStudioArtifact,
   StudioIpcChannel.openStudioArtifactExternal,
+  StudioIpcChannel.readStudioArtifactPreview,
   StudioIpcChannel.rescanStudioArtifacts,
   StudioIpcChannel.hasStudioAccountData,
   StudioIpcChannel.deleteStudioAccountData,
@@ -232,6 +234,21 @@ export interface StudioArtifactActionRequest {
   readonly versionNumber: number;
 }
 
+export interface StudioArtifactPreviewPayload {
+  readonly artifactId: string;
+  readonly versionNumber: number;
+  readonly relativePath: string;
+  readonly displayName: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly bytes: Uint8Array;
+  readonly companionPdf?: {
+    readonly artifactId: string;
+    readonly versionNumber: number;
+    readonly bytes: Uint8Array;
+  };
+}
+
 export interface StudioPickedAttachments {
   readonly chatId: string | null;
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;
@@ -303,6 +320,9 @@ export interface StudioZekeApi {
   readonly openStudioArtifactExternal: (
     request: StudioArtifactActionRequest,
   ) => Promise<StudioAnswer<{ readonly opened: boolean }>>;
+  readonly readStudioArtifactPreview: (
+    request: StudioArtifactActionRequest,
+  ) => Promise<StudioAnswer<StudioArtifactPreviewPayload>>;
   readonly rescanStudioArtifacts: (
     accountId: string,
     workspaceId: string,

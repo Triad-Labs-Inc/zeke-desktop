@@ -4,6 +4,7 @@ import {
   ChevronDownIcon,
   DownloadIcon,
   ExternalLinkIcon,
+  EyeIcon,
   FileCode2Icon,
   FileIcon,
   FileSpreadsheetIcon,
@@ -173,6 +174,19 @@ export function StudioFileCard({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
+        {onPreview !== undefined ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="md"
+            onClick={() => onPreview(artifact.artifactId, activeVersion.versionNumber)}
+            className="h-7 gap-1.5 px-2.5 text-[12px]/4"
+          >
+            <EyeIcon aria-hidden="true" className="size-3.5" />
+            Preview
+          </Button>
+        ) : null}
+
         <Button
           type="button"
           variant="outline"

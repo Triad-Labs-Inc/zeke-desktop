@@ -2,14 +2,12 @@ import {
   type StudioArtifact,
   type StudioArtifactVersion,
   type StudioAttachmentRef,
-  studioSafeServeMimeType,
   type StudioScope,
 } from "@zeke/shared";
 import { Effect, Semaphore, type Scope } from "effect";
 import { randomUUID } from "node:crypto";
-import { closeSync, createReadStream, lstatSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { Readable } from "node:stream";
 import type { StudioAnswer, StudioInvalidatedEvent } from "../../studioIpc.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioStoreError } from "./store/studioStoreErrors.ts";
@@ -18,20 +16,22 @@ import {
   snapshotChatWorkArtifacts,
   StudioArtifactError,
 } from "./StudioArtifacts.ts";
-import type { DeferredSnapshotDrainer } from "./studioSnapshotDrain.ts";
 import type { StudioDirectoriesService, StudioFileShellService } from "./StudioDirectories.ts";
 import type { StudioExternalWatcher } from "./studioExternalWatch.ts";
 import {
-  assertAgentWritableWorkPath,
   assertContainedPath,
   chmodDirNoFollow,
   copyFileCoW,
   copyFileCoWAsync,
   lstatIfExists,
-  openFileNoFollow,
-  studioMaxFileBytes,
   StudioPathContainmentError,
 } from "./studioPathContainment.ts";
+import {
+  readStudioArtifactPreviewBytes,
+  resolveContainedArtifactVersion,
+  serveStudioArtifactBytes,
+  type StudioServedArtifact,
+} from "./studioPreviewReader.ts";
 import {
   formatStudioStoreError,
   runStoreAnswer,
@@ -40,21 +40,15 @@ import {
   storeErrorAnswer,
   type StudioService,
 } from "./studioProjection.ts";
+import type { DeferredSnapshotDrainer } from "./studioSnapshotDrain.ts";
+
+export { serveStudioArtifactBytes, type StudioServedArtifact };
 
 /**
- * Main-process Studio file actions (`zeke-file://studio/...` streaming,
- * Save a copy, Reveal in Finder, Open externally, attachment picker,
- * version restore, and account-level cleanup).
+ * Main-process Studio file actions (Save a copy, Reveal in Finder, Open
+ * externally, attachment picker, version restore, preview byte reads, and
+ * account-level cleanup).
  */
-
-export type StudioServedArtifact =
-  | {
-      readonly status: "ok";
-      readonly stream: ReadableStream<Uint8Array>;
-      readonly sizeBytes: number;
-      readonly contentType: string;
-    }
-  | { readonly status: "not-found" };
 
 /** Per-chat file/snapshot serializer with idle map cleanup so concurrent actions never race. */
 export const makeChatFileLock = () => {
@@ -87,156 +81,6 @@ export const makeChatFileLock = () => {
         );
     });
 };
-
-interface ResolvedArtifactVersion {
-  readonly artifact: StudioArtifact;
-  readonly version: StudioArtifactVersion;
-  readonly snapshotPath: string;
-  readonly liveWorkPath: string | null;
-  readonly isLatest: boolean;
-}
-
-const resolveContainedArtifactVersion = (
-  store: StudioStoreService,
-  directories: StudioDirectoriesService,
-  scope: StudioScope,
-  artifactId: string,
-  versionNumber: number,
-  options?: {
-    readonly includeLiveWorkPath?: boolean;
-    readonly recordError?: (err: StudioStoreError) => void;
-  },
-): Effect.Effect<StudioAnswer<ResolvedArtifactVersion>> =>
-  Effect.gen(function* () {
-    const artifactResult = yield* runStoreAnswer(
-      store.getArtifact(scope, artifactId),
-      options?.recordError,
-    );
-    if (!artifactResult.ok) {
-      return artifactResult;
-    }
-    const artifact = artifactResult.data;
-    if (artifact === undefined) {
-      return { ok: false as const, error: "not_found" as const, message: "File was not found." };
-    }
-
-    const versionResult = yield* runStoreAnswer(
-      store.getArtifactVersion(scope, artifactId, versionNumber),
-      options?.recordError,
-    );
-    if (!versionResult.ok) {
-      return versionResult;
-    }
-    const version = versionResult.data;
-    if (version === undefined) {
-      return {
-        ok: false as const,
-        error: "not_found" as const,
-        message: `Version v${versionNumber} was not found.`,
-      };
-    }
-
-    const verified = yield* Effect.try(() => {
-      const chatPaths = directories.chatPaths(scope, artifact.chatId);
-      const snapshotPath = assertContainedPath(chatPaths.versionsDir, version.snapshotPath, {
-        rejectSymlinks: true,
-      });
-      const snapStat = lstatSync(snapshotPath);
-      if (!snapStat.isFile()) {
-        return null;
-      }
-      const isLatest = artifact.latestVersionId === version.versionId;
-      let liveWorkPath: string | null = null;
-      if (
-        options?.includeLiveWorkPath !== false &&
-        isLatest &&
-        lstatIfExists(chatPaths.workDir)?.isDirectory()
-      ) {
-        try {
-          const candidate = assertAgentWritableWorkPath(chatPaths, artifact.relativePath);
-          if (lstatSync(candidate).isFile()) {
-            liveWorkPath = candidate;
-          }
-        } catch {
-          liveWorkPath = null;
-        }
-      }
-      return { snapshotPath, liveWorkPath, isLatest };
-    }).pipe(Effect.orElseSucceed(() => null));
-
-    if (verified === null) {
-      return {
-        ok: false as const,
-        error: "not_found" as const,
-        message: "Saved file snapshot is unavailable on disk.",
-      };
-    }
-
-    return {
-      ok: true as const,
-      data: {
-        artifact,
-        version,
-        snapshotPath: verified.snapshotPath,
-        liveWorkPath: verified.liveWorkPath,
-        isLatest: verified.isLatest,
-      },
-    };
-  });
-
-/**
- * Streams a verified Studio artifact snapshot using `O_NOFOLLOW` without
- * buffering the whole file synchronously on the main-process event loop.
- */
-export const serveStudioArtifactBytes = (
-  store: StudioStoreService,
-  directories: StudioDirectoriesService,
-  scope: StudioScope,
-  artifactId: string,
-  versionNumber: number,
-): Effect.Effect<StudioServedArtifact> =>
-  Effect.gen(function* () {
-    const resolved = yield* resolveContainedArtifactVersion(
-      store,
-      directories,
-      scope,
-      artifactId,
-      versionNumber,
-      { includeLiveWorkPath: false },
-    );
-    if (!resolved.ok) {
-      return { status: "not-found" as const };
-    }
-    const opened = yield* Effect.try(() => {
-      const { fd, stat } = openFileNoFollow(resolved.data.snapshotPath);
-      if (stat.size > studioMaxFileBytes) {
-        closeSync(fd);
-        return null;
-      }
-      try {
-        const nodeStream = createReadStream("", { fd, autoClose: true });
-        const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
-        return { stream: webStream, sizeBytes: stat.size };
-      } catch (err) {
-        try {
-          closeSync(fd);
-        } catch {
-          // Already closed.
-        }
-        throw err;
-      }
-    }).pipe(Effect.orElseSucceed(() => null));
-
-    if (opened === null) {
-      return { status: "not-found" as const };
-    }
-    return {
-      status: "ok" as const,
-      stream: opened.stream,
-      sizeBytes: opened.sizeBytes,
-      contentType: studioSafeServeMimeType(resolved.data.artifact.mimeType),
-    };
-  });
 
 /**
  * Copies a historical `.zeke-versions/` snapshot to a read-only (`0o400`) file
@@ -526,6 +370,7 @@ export const makeStudioFileOperations = (
   | "saveArtifactCopy"
   | "revealArtifact"
   | "openArtifactExternal"
+  | "readArtifactPreview"
   | "rescanChatArtifacts"
   | "hasAccountData"
   | "deleteAccountData"
@@ -844,6 +689,18 @@ export const makeStudioFileOperations = (
               },
             );
           },
+        ),
+      ),
+
+    readArtifactPreview: (request) =>
+      withValidatedScope(request, (scope) =>
+        readStudioArtifactPreviewBytes(
+          store,
+          directories,
+          scope,
+          request.artifactId,
+          request.versionNumber,
+          (err) => recordScopeError(scope, err),
         ),
       ),
 

@@ -6,13 +6,16 @@ import type {
   StudioRun,
 } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
+import { studioArtifactKindForPath, studioFileUrl } from "@zeke/shared/studioFileUrls";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { PaperclipIcon, SparklesIcon } from "lucide-react";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useCallback, useEffect, useRef } from "react";
 import type { StudioArtifactWithVersions } from "../../../studioIpc.ts";
 import { modelLabelFor, studioProviderLabels } from "../../lib/studioModels.ts";
 import type { StudioController } from "../../lib/useStudio.ts";
 import { cn } from "../../lib/utils.ts";
+import { FilePreviewShell } from "../file-preview/file-preview-shell.tsx";
+import type { FilePreviewActions, FilePreviewSource } from "../file-preview/file-preview-types.ts";
 import { Notice } from "../notice.tsx";
 import { PageHeader } from "../page-header.tsx";
 import { StudioActivityAndPlan } from "./studio-activity-and-plan.tsx";
@@ -144,6 +147,88 @@ export function StudioPage({
   }
   const activeNotice = studio.notice ?? studio.snapshot?.notice ?? null;
 
+  const previewArtifactItem =
+    studio.previewTarget !== null
+      ? artifacts.find((item) => item.artifact.artifactId === studio.previewTarget?.artifactId)
+      : undefined;
+  const previewVersionNumber =
+    studio.previewTarget !== null && previewArtifactItem !== undefined
+      ? (previewArtifactItem.versions.find(
+          (v) => v.versionNumber === studio.previewTarget?.versionNumber,
+        )?.versionNumber ?? previewArtifactItem.versions[0]?.versionNumber)
+      : undefined;
+
+  const {
+    readArtifactPreview,
+    openArtifactPreview,
+    restoreArtifactVersion,
+    revealArtifact,
+    openArtifactExternal,
+    saveArtifactCopy,
+    closeArtifactPreview,
+  } = studio;
+
+  const readPreviewBytes = useCallback(
+    async (artifactId: string, versionNumber?: number) => {
+      const answer = await readArtifactPreview(artifactId, versionNumber ?? 1);
+      if (!answer.ok) {
+        return { ok: false as const, message: answer.message };
+      }
+      return {
+        ok: true as const,
+        bytes: answer.data.bytes,
+        ...(answer.data.companionPdf !== undefined
+          ? { companionPdfBytes: answer.data.companionPdf.bytes }
+          : {}),
+      };
+    },
+    [readArtifactPreview],
+  );
+
+  const previewSource: FilePreviewSource | null =
+    previewArtifactItem !== undefined && previewVersionNumber !== undefined
+      ? (() => {
+          const { artifact, versions: itemVersions } = previewArtifactItem;
+          const latestVersionNumber = itemVersions[0]?.versionNumber;
+          const kind = studioArtifactKindForPath(artifact.relativePath);
+          return {
+            id: artifact.artifactId,
+            displayName: artifact.displayName,
+            subtitlePath: artifact.relativePath,
+            mimeType: artifact.mimeType,
+            sizeBytes: artifact.sizeBytes,
+            activeVersionNumber: previewVersionNumber,
+            versions: itemVersions.map((v) => ({
+              versionNumber: v.versionNumber,
+              sizeBytes: v.sizeBytes,
+              isLatest: v.versionNumber === latestVersionNumber,
+              isInitial: v.versionNumber === 1,
+            })),
+            ...(kind === "image"
+              ? { imageUrl: studioFileUrl(artifact.artifactId, previewVersionNumber) }
+              : {}),
+            readBytes: readPreviewBytes,
+          };
+        })()
+      : null;
+
+  const previewActions: FilePreviewActions | null =
+    previewArtifactItem !== undefined && previewVersionNumber !== undefined
+      ? {
+          onSelectVersion: (nextVersion) =>
+            openArtifactPreview(previewArtifactItem.artifact.artifactId, nextVersion),
+          onRestoreVersion: (versionNumber) =>
+            restoreArtifactVersion(previewArtifactItem.artifact.artifactId, versionNumber),
+          onReveal: () =>
+            revealArtifact(previewArtifactItem.artifact.artifactId, previewVersionNumber),
+          onOpenExternal: () =>
+            openArtifactExternal(previewArtifactItem.artifact.artifactId, previewVersionNumber),
+          onSaveCopy: () =>
+            saveArtifactCopy(previewArtifactItem.artifact.artifactId, previewVersionNumber),
+          onClose: closeArtifactPreview,
+        }
+      : null;
+
   if (studio.sidebarTab === "files") {
     return (
       <main aria-label="Studio" className="flex min-h-0 flex-1 flex-col bg-background">
@@ -166,196 +251,214 @@ export function StudioPage({
       : "New conversation";
 
   return (
-    <main aria-label="Studio" className="flex min-h-0 flex-1 flex-col bg-background">
-      <PageHeader
-        title={headerTitle}
-        meta={`${studioProviderLabels[studio.target.provider]} · ${modelLabelFor(studio.target.provider, studio.target.model)}`}
-      />
-      {notices}
+    <main
+      aria-label="Studio"
+      className="flex min-h-0 flex-1 flex-row overflow-hidden bg-background"
+    >
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <PageHeader
+          title={headerTitle}
+          meta={`${studioProviderLabels[studio.target.provider]} · ${modelLabelFor(studio.target.provider, studio.target.model)}`}
+        />
+        {notices}
 
-      {activeNotice !== null ? (
-        <div className="px-6 pt-3">
-          <Notice text={activeNotice} />
-        </div>
-      ) : null}
+        {activeNotice !== null ? (
+          <div className="px-6 pt-3">
+            <Notice text={activeNotice} />
+          </div>
+        ) : null}
 
-      <div
-        ref={scrollContainerRef}
-        onScroll={handleTimelineScroll}
-        className="min-h-0 flex-1 overflow-y-auto px-6 py-6"
-      >
-        <div className="mx-auto flex max-w-3xl flex-col gap-5">
-          {selectedCapability !== undefined && selectedCapability.status !== "ready" ? (
-            <StudioProviderSetupCard
-              capability={selectedCapability}
-              onAction={studio.triggerProviderAction}
-            />
-          ) : null}
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleTimelineScroll}
+          className="min-h-0 flex-1 overflow-y-auto px-6 py-6"
+        >
+          <div className="mx-auto flex max-w-3xl flex-col gap-5">
+            {selectedCapability !== undefined && selectedCapability.status !== "ready" ? (
+              <StudioProviderSetupCard
+                capability={selectedCapability}
+                onAction={studio.triggerProviderAction}
+              />
+            ) : null}
 
-          {messages.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
-              <div className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">
-                <SparklesIcon aria-hidden="true" className="size-5" />
+            {messages.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
+                <div className="flex size-10 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">
+                  <SparklesIcon aria-hidden="true" className="size-5" />
+                </div>
+                <h2 className="font-display text-[17px]/6 font-semibold text-foreground">
+                  Private Agentic Studio
+                </h2>
+                <p className="max-w-md text-[13px]/5 text-muted-foreground">
+                  Work privately with Claude Code, Codex, or Antigravity on your machine. Everything
+                  stays on disk inside your account&apos;s isolated Studio folder.
+                </p>
               </div>
-              <h2 className="font-display text-[17px]/6 font-semibold text-foreground">
-                Private Agentic Studio
-              </h2>
-              <p className="max-w-md text-[13px]/5 text-muted-foreground">
-                Work privately with Claude Code, Codex, or Antigravity on your machine. Everything
-                stays on disk inside your account&apos;s isolated Studio folder.
-              </p>
-            </div>
-          ) : (
-            messages.map((message) => {
-              const linkedRun = message.runId !== null ? runsById.get(message.runId) : undefined;
-              const showRunContext =
-                linkedRun !== undefined &&
-                message.role === "assistant" &&
-                firstAssistantMessageIdByRun.get(linkedRun.runId) === message.messageId;
-              const runArtifacts =
-                showRunContext && linkedRun !== undefined
-                  ? (artifactsByRunId.get(linkedRun.runId) ?? [])
-                  : [];
+            ) : (
+              messages.map((message) => {
+                const linkedRun = message.runId !== null ? runsById.get(message.runId) : undefined;
+                const showRunContext =
+                  linkedRun !== undefined &&
+                  message.role === "assistant" &&
+                  firstAssistantMessageIdByRun.get(linkedRun.runId) === message.messageId;
+                const runArtifacts =
+                  showRunContext && linkedRun !== undefined
+                    ? (artifactsByRunId.get(linkedRun.runId) ?? [])
+                    : [];
 
-              return (
-                <div
-                  key={message.messageId}
-                  className={cn(
-                    "flex flex-col gap-2.5",
-                    message.role === "user" ? "items-end" : "items-start",
-                  )}
-                >
-                  {message.role === "user" ? (
-                    <div className="flex max-w-[85%] flex-col items-end gap-1.5">
-                      {message.attachments.length > 0 ? (
-                        <ul
-                          aria-label="Message attachments"
-                          className="flex flex-wrap justify-end gap-1.5"
-                        >
-                          {message.attachments.map((file) => (
-                            <li
-                              key={file.relativePath}
-                              className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[12px]/4 text-muted-foreground"
-                            >
-                              <PaperclipIcon aria-hidden="true" className="size-3 shrink-0" />
-                              <span className="max-w-[180px] truncate text-foreground">
-                                {file.name}
-                              </span>
-                              <span className="text-[11px]">{formatFileSize(file.sizeBytes)}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : null}
-                      <div className="rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 whitespace-pre-wrap text-foreground">
-                        {message.content}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex w-full flex-col gap-2.5">
-                      {showRunContext && linkedRun !== undefined ? (
-                        <StudioRunContext
-                          run={linkedRun}
-                          activities={activitiesByRun[linkedRun.runId] ?? []}
-                          approvals={approvals.filter((a) => a.runId === linkedRun.runId)}
-                          onDecideApproval={studio.decideApproval}
-                        />
-                      ) : null}
-
-                      {message.content.length > 0 ? (
-                        <div className="text-[14px]/6 whitespace-pre-wrap text-foreground">
+                return (
+                  <div
+                    key={message.messageId}
+                    className={cn(
+                      "flex flex-col gap-2.5",
+                      message.role === "user" ? "items-end" : "items-start",
+                    )}
+                  >
+                    {message.role === "user" ? (
+                      <div className="flex max-w-[85%] flex-col items-end gap-1.5">
+                        {message.attachments.length > 0 ? (
+                          <ul
+                            aria-label="Message attachments"
+                            className="flex flex-wrap justify-end gap-1.5"
+                          >
+                            {message.attachments.map((file) => (
+                              <li
+                                key={file.relativePath}
+                                className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[12px]/4 text-muted-foreground"
+                              >
+                                <PaperclipIcon aria-hidden="true" className="size-3 shrink-0" />
+                                <span className="max-w-[180px] truncate text-foreground">
+                                  {file.name}
+                                </span>
+                                <span className="text-[11px]">
+                                  {formatFileSize(file.sizeBytes)}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                        <div className="rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 whitespace-pre-wrap text-foreground">
                           {message.content}
                         </div>
-                      ) : null}
+                      </div>
+                    ) : (
+                      <div className="flex w-full flex-col gap-2.5">
+                        {showRunContext && linkedRun !== undefined ? (
+                          <StudioRunContext
+                            run={linkedRun}
+                            activities={activitiesByRun[linkedRun.runId] ?? []}
+                            approvals={approvals.filter((a) => a.runId === linkedRun.runId)}
+                            onDecideApproval={studio.decideApproval}
+                          />
+                        ) : null}
 
-                      {runArtifacts.map((item) => (
-                        <StudioFileCard
-                          key={item.artifact.artifactId}
-                          item={item}
-                          busy={studio.busyAction}
-                          onSaveCopy={studio.saveArtifactCopy}
-                          onReveal={studio.revealArtifact}
-                          onOpenExternal={studio.openArtifactExternal}
-                          onRestoreVersion={studio.restoreArtifactVersion}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
+                        {message.content.length > 0 ? (
+                          <div className="text-[14px]/6 whitespace-pre-wrap text-foreground">
+                            {message.content}
+                          </div>
+                        ) : null}
 
-          {/* Show active, awaiting-approval, or artifact-producing runs that have not streamed assistant text yet */}
-          {runs
-            .filter((run) => !firstAssistantMessageIdByRun.has(run.runId))
-            .map((run) => {
-              const runArtifacts = artifactsByRunId.get(run.runId) ?? [];
-              return (
-                <div key={run.runId} className="flex flex-col gap-2.5">
-                  <StudioRunContext
-                    run={run}
-                    activities={activitiesByRun[run.runId] ?? []}
-                    approvals={approvals.filter((a) => a.runId === run.runId)}
-                    onDecideApproval={studio.decideApproval}
-                  />
-                  {runArtifacts.map((item) => (
-                    <StudioFileCard
-                      key={item.artifact.artifactId}
-                      item={item}
-                      busy={studio.busyAction}
-                      onSaveCopy={studio.saveArtifactCopy}
-                      onReveal={studio.revealArtifact}
-                      onOpenExternal={studio.openArtifactExternal}
-                      onRestoreVersion={studio.restoreArtifactVersion}
+                        {runArtifacts.map((item) => (
+                          <StudioFileCard
+                            key={item.artifact.artifactId}
+                            item={item}
+                            busy={studio.busyAction}
+                            onSaveCopy={studio.saveArtifactCopy}
+                            onReveal={studio.revealArtifact}
+                            onOpenExternal={studio.openArtifactExternal}
+                            onRestoreVersion={studio.restoreArtifactVersion}
+                            onPreview={studio.openArtifactPreview}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+
+            {/* Show active, awaiting-approval, or artifact-producing runs that have not streamed assistant text yet */}
+            {runs
+              .filter((run) => !firstAssistantMessageIdByRun.has(run.runId))
+              .map((run) => {
+                const runArtifacts = artifactsByRunId.get(run.runId) ?? [];
+                return (
+                  <div key={run.runId} className="flex flex-col gap-2.5">
+                    <StudioRunContext
+                      run={run}
+                      activities={activitiesByRun[run.runId] ?? []}
+                      approvals={approvals.filter((a) => a.runId === run.runId)}
+                      onDecideApproval={studio.decideApproval}
                     />
-                  ))}
-                </div>
-              );
-            })}
+                    {runArtifacts.map((item) => (
+                      <StudioFileCard
+                        key={item.artifact.artifactId}
+                        item={item}
+                        busy={studio.busyAction}
+                        onSaveCopy={studio.saveArtifactCopy}
+                        onReveal={studio.revealArtifact}
+                        onOpenExternal={studio.openArtifactExternal}
+                        onRestoreVersion={studio.restoreArtifactVersion}
+                        onPreview={studio.openArtifactPreview}
+                      />
+                    ))}
+                  </div>
+                );
+              })}
 
-          {/* Show chat files updated externally or restored without a linked run */}
-          {unlinkedArtifacts.map((item) => (
-            <StudioFileCard
-              key={item.artifact.artifactId}
-              item={item}
-              busy={studio.busyAction}
-              onSaveCopy={studio.saveArtifactCopy}
-              onReveal={studio.revealArtifact}
-              onOpenExternal={studio.openArtifactExternal}
-              onRestoreVersion={studio.restoreArtifactVersion}
-            />
-          ))}
+            {/* Show chat files updated externally or restored without a linked run */}
+            {unlinkedArtifacts.map((item) => (
+              <StudioFileCard
+                key={item.artifact.artifactId}
+                item={item}
+                busy={studio.busyAction}
+                onSaveCopy={studio.saveArtifactCopy}
+                onReveal={studio.revealArtifact}
+                onOpenExternal={studio.openArtifactExternal}
+                onRestoreVersion={studio.restoreArtifactVersion}
+                onPreview={studio.openArtifactPreview}
+              />
+            ))}
 
-          {showInterruptedBanner && latestRun !== undefined ? (
-            <StudioInterruptedBanner
-              run={latestRun}
-              busy={studio.busyAction}
-              onRecover={studio.recoverRun}
-            />
-          ) : null}
+            {showInterruptedBanner && latestRun !== undefined ? (
+              <StudioInterruptedBanner
+                run={latestRun}
+                busy={studio.busyAction}
+                onRecover={studio.recoverRun}
+              />
+            ) : null}
 
-          <div ref={scrollEndRef} />
+            <div ref={scrollEndRef} />
+          </div>
         </div>
+
+        <StudioComposer
+          chatId={studio.selectedChatId}
+          initialDraft={chatPage?.chat.draftText ?? ""}
+          draftLoaded={chatPage !== null}
+          target={studio.target}
+          capabilities={capabilities}
+          favorites={studio.favorites}
+          stickyEfforts={studio.stickyEfforts}
+          activeRunId={activeRun?.runId ?? null}
+          providerReady={providerReady}
+          busyAction={studio.busyAction}
+          onDraftChange={studio.saveDraft}
+          onChangeTarget={studio.setTarget}
+          onToggleFavorite={studio.toggleFavorite}
+          onPickAttachments={studio.pickAttachments}
+          onSend={studio.sendPrompt}
+          onStop={studio.cancelRun}
+        />
       </div>
 
-      <StudioComposer
-        chatId={studio.selectedChatId}
-        initialDraft={chatPage?.chat.draftText ?? ""}
-        draftLoaded={chatPage !== null}
-        target={studio.target}
-        capabilities={capabilities}
-        favorites={studio.favorites}
-        stickyEfforts={studio.stickyEfforts}
-        activeRunId={activeRun?.runId ?? null}
-        providerReady={providerReady}
-        busyAction={studio.busyAction}
-        onDraftChange={studio.saveDraft}
-        onChangeTarget={studio.setTarget}
-        onToggleFavorite={studio.toggleFavorite}
-        onPickAttachments={studio.pickAttachments}
-        onSend={studio.sendPrompt}
-        onStop={studio.cancelRun}
-      />
+      {previewSource !== null && previewActions !== null ? (
+        <FilePreviewShell
+          source={previewSource}
+          actions={previewActions}
+          busy={studio.busyAction}
+        />
+      ) : null}
     </main>
   );
 }

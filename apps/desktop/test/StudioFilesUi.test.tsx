@@ -93,6 +93,7 @@ const makeController = (overrides: Partial<StudioController> = {}): StudioContro
   selectedChatId: "chat-1",
   chatPage: null,
   sidebarTab: "chats",
+  previewTarget: null,
   target: baseTarget,
   favorites: [],
   stickyEfforts: {},
@@ -144,6 +145,13 @@ const makeController = (overrides: Partial<StudioController> = {}): StudioContro
   openArtifactExternal: vi.fn<(artifactId: string, versionNumber: number) => Promise<void>>(
     async () => undefined,
   ),
+  openArtifactPreview: vi.fn<(artifactId: string, versionNumber: number) => void>(),
+  closeArtifactPreview: vi.fn<() => void>(),
+  readArtifactPreview: vi.fn<StudioController["readArtifactPreview"]>(async () => ({
+    ok: false,
+    error: "not_found",
+    message: "Not found",
+  })),
   ...overrides,
 });
 
