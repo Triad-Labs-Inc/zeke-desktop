@@ -113,7 +113,7 @@ export interface RunnerOutboundQueueOptions {
 
 export interface RunnerOutboundQueue {
   readonly setLimits: (nextLimits: RunnerLimits) => void;
-  readonly emit: (payload: RunnerToMainMessage, envelopeEpoch?: number) => void;
+  readonly emit: (payload: RunnerToMainMessage, envelopeEpoch?: number) => boolean;
   readonly handleAck: (ackedSeq: number) => void;
   readonly hasTerminalForRun: (runId: string) => boolean;
   readonly waitForRunDrain: (deadlineMs: number) => Promise<void>;
@@ -232,7 +232,7 @@ export const makeRunnerOutboundQueue = (
     return true;
   };
 
-  const enqueueRunFrame = (runId: string, frame: PendingOutbound) => {
+  const enqueueRunFrame = (runId: string, frame: PendingOutbound): boolean => {
     const currentQueuedRun = queuedRunBytes.get(runId) ?? 0;
     const existingQueue = runQueues.get(runId);
 
@@ -251,10 +251,10 @@ export const makeRunnerOutboundQueue = (
             existingQueue.items[i] = frame;
             queuedRunBytes.set(runId, Math.max(0, currentQueuedRun + deltaBytes));
             queuedGlobalBytes = Math.max(0, queuedGlobalBytes + deltaBytes);
-          } else {
-            emitOverflowOnce(runId, frame.envelopeEpoch);
+            return true;
           }
-          return;
+          emitOverflowOnce(runId, frame.envelopeEpoch);
+          return false;
         }
       }
     }
@@ -269,7 +269,7 @@ export const makeRunnerOutboundQueue = (
       (isSheddableStreamingPayload(frame.payload) || frame.payload["_tag"] === "PlanUpdated")
     ) {
       emitOverflowOnce(runId, frame.envelopeEpoch);
-      return;
+      return false;
     }
 
     // Reserve unbounded headroom only for `RunTerminal`; any other non-terminal
@@ -280,7 +280,7 @@ export const makeRunnerOutboundQueue = (
         queuedGlobalBytes + frame.bytes > globalHardCap();
       if (exceedsHardCap) {
         emitOverflowOnce(runId, frame.envelopeEpoch);
-        return;
+        return false;
       }
     }
 
@@ -292,6 +292,7 @@ export const makeRunnerOutboundQueue = (
     queue.items.push(frame);
     queuedRunBytes.set(runId, currentQueuedRun + frame.bytes);
     queuedGlobalBytes += frame.bytes;
+    return true;
   };
 
   const drainRunQueues = () => {
@@ -324,9 +325,9 @@ export const makeRunnerOutboundQueue = (
       limits = nextLimits;
     },
 
-    emit: (payload, envelopeEpoch = options.getEpoch()) => {
+    emit: (payload, envelopeEpoch = options.getEpoch()): boolean => {
       if (closed) {
-        return;
+        return false;
       }
       const runId = runIdOfPayload(payload);
       const frame: PendingOutbound = {
@@ -338,21 +339,20 @@ export const makeRunnerOutboundQueue = (
 
       if (isControlBypassPayload(payload) || runId === undefined) {
         sendNow(frame);
-        return;
+        return true;
       }
 
       const existingQueue = runQueues.get(runId);
       if (existingQueue !== undefined && queueLength(existingQueue) > 0) {
-        enqueueRunFrame(runId, frame);
-        return;
+        return enqueueRunFrame(runId, frame);
       }
 
       if (!canSendRunFrame(frame)) {
-        enqueueRunFrame(runId, frame);
-        return;
+        return enqueueRunFrame(runId, frame);
       }
 
       sendNow(frame);
+      return true;
     },
 
     handleAck: (ackedSeq) => {

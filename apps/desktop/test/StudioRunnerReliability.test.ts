@@ -915,4 +915,59 @@ describe("Studio Runner Reliability, Durability & Registry Extensibility", () =>
         );
       }),
   );
+
+  it("rejects requestApproval and fails the run instead of hanging when ApprovalRequested hits the hard queue cap", async () => {
+    let ackFrames = false;
+    let nextMainSeq = 2;
+    let approvalError: string | null = null;
+    const hugeApprovalAdapter: HarnessAdapter = {
+      ...makeFakeAdapter({ provider: "claude-code" }),
+      startRun: async (input) => {
+        input.emitter.emitStarted();
+        try {
+          await input.emitter.requestApproval({
+            approvalId: "appr-oversized-1",
+            kind: "command",
+            title: "Run large command",
+            plainSummary: "Summary",
+            technicalDetails: { blob: "x".repeat(2_000) },
+          });
+        } catch (error) {
+          approvalError = error instanceof Error ? error.message : String(error);
+        }
+        return { cancel: async () => {}, done: Promise.resolve() };
+      },
+    };
+    const harness = makeDirectRuntimeHarness({
+      adapters: [hugeApprovalAdapter],
+      maxQueuedBytesPerRun: 256,
+      maxQueuedBytesGlobal: 512,
+      onOutbound: (env, sendMain) => {
+        if (ackFrames && env.epoch === 1 && env.seq > 0) {
+          queueMicrotask(() => {
+            nextMainSeq += 1;
+            sendMain({ _tag: "Ack", ackedSeq: env.seq }, nextMainSeq);
+          });
+        }
+      },
+    });
+    harness.sendMain({ _tag: "Initialize", limits: tightLimits }, 1);
+    harness.sendMain(
+      makeStartRunCommand("run-appr-cap", "chat-appr-cap", makeTempDir("zeke-appr-cap-")),
+      2,
+    );
+    await waitFor(() => approvalError !== null, 2_000);
+    assert.strictEqual(approvalError, "runner_queue_overflow");
+    ackFrames = true;
+    nextMainSeq += 1;
+    harness.sendMain({ _tag: "Ack", ackedSeq: harness.outbound.at(-1)?.seq ?? 0 }, nextMainSeq);
+    await waitFor(() => harness.outbound.some((m) => m.payload["_tag"] === "RunTerminal"), 2_000);
+    const terminal = harness.outbound.find((m) => m.payload["_tag"] === "RunTerminal");
+    assert.isDefined(terminal);
+    if (terminal.payload["_tag"] === "RunTerminal") {
+      assert.strictEqual(terminal.payload.status, "failed");
+      assert.strictEqual(terminal.payload.errorCode, "runner_queue_overflow");
+    }
+    await harness.runtime.stop();
+  });
 });

@@ -110,9 +110,20 @@ const startAdapterRun = (args: {
   readonly queue: RunnerOutboundQueue;
   readonly sessions: ProviderSessionsService;
   readonly processHost: ProcessHostService;
+  readonly cancelTerminateGraceMillis: number | undefined;
   readonly isClosed: () => boolean;
 }) => {
-  const { command, adapter, activeRuns, coalescer, queue, sessions, processHost, isClosed } = args;
+  const {
+    command,
+    adapter,
+    activeRuns,
+    coalescer,
+    queue,
+    sessions,
+    processHost,
+    cancelTerminateGraceMillis,
+    isClosed,
+  } = args;
   const abortController = new AbortController();
   let resolveSettled: (() => void) | undefined;
   const settledPromise = new Promise<void>((resolve) => {
@@ -205,7 +216,7 @@ const startAdapterRun = (args: {
         runEntry.emittedApprovalIds.add(request.approvalId);
         coalescer.flush(command.runId);
         runEntry.pendingApprovals.set(request.approvalId, { resolve, reject });
-        queue.emit({
+        const accepted = queue.emit({
           _tag: "ApprovalRequested",
           runId: command.runId,
           approvalId: request.approvalId,
@@ -216,6 +227,27 @@ const startAdapterRun = (args: {
           targetPath: request.targetPath ?? null,
           requestedAt: nowIso(),
         });
+        if (!accepted) {
+          // Never leave the adapter awaiting an approval that Main will never receive:
+          // reject immediately, terminate children, and fail the run with overflow.
+          runEntry.pendingApprovals.delete(request.approvalId);
+          runEntry.emittedApprovalIds.delete(request.approvalId);
+          reject(new Error("runner_queue_overflow"));
+          abortController.abort("runner_queue_overflow");
+          void Effect.runPromise(
+            processHost.terminateRun(
+              command.runId,
+              cancelTerminateGraceMillis,
+              "runner_queue_overflow",
+            ),
+          ).catch(() => undefined);
+          emitTerminalOnce({
+            status: "failed",
+            errorCode: "runner_queue_overflow",
+            errorMessage:
+              "Outbound runner queue limit exceeded; approval request could not be delivered.",
+          });
+        }
       }),
     emitApprovalSettled: (approvalId) => {
       if (runEntry.terminalEmitted) {
@@ -455,6 +487,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
       queue,
       sessions,
       processHost,
+      cancelTerminateGraceMillis,
       isClosed: () => closed,
     });
   };
