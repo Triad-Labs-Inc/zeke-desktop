@@ -31,6 +31,7 @@ import {
 import {
   StudioDirectories,
   StudioDirectoriesConfig,
+  StudioDirectoryError,
   StudioFileShell,
 } from "../src/main/studio/StudioDirectories.ts";
 import {
@@ -309,7 +310,9 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
           expect(versionNumbers).not.toContain(2); // middle versions pruned
           expect(versionNumbers).not.toContain(6);
 
-          // Restore v1 -> copies v1 back to work/ AND creates brand-new latest v26 without mutating v1 or v25!
+          // Unsaved external edit made right before Restore (e.g. inside the 750ms watcher window)
+          // MUST be snapshotted first as v26 so Restore to v1 (v27) is 100% non-destructive!
+          writeFileSync(workFile, "# Slide 1 — unsaved external edit");
           const restored = yield* restoreStudioArtifactVersion(
             store,
             directories,
@@ -317,15 +320,20 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
             artifactId,
             1,
           );
-          expect(restored.version.versionNumber).toBe(26);
+          expect(restored.version.versionNumber).toBe(27);
           expect(readFileSync(workFile, "utf8")).toBe("# Slide 1 — v1");
           expect(readFileSync(restored.version.snapshotPath, "utf8")).toBe("# Slide 1 — v1");
 
           const v1StillIntact = yield* store.getArtifactVersion(scopeA, artifactId, 1);
           const v25StillIntact = yield* store.getArtifactVersion(scopeA, artifactId, 25);
+          const v26UnsavedPreserved = yield* store.getArtifactVersion(scopeA, artifactId, 26);
           expect(v1StillIntact).toBeDefined();
           expect(v25StillIntact).toBeDefined();
+          expect(v26UnsavedPreserved).toBeDefined();
           expect(readFileSync(v25StillIntact!.snapshotPath, "utf8")).toBe("# Slide 1 — v25");
+          expect(readFileSync(v26UnsavedPreserved!.snapshotPath, "utf8")).toBe(
+            "# Slide 1 — unsaved external edit",
+          );
         }).pipe(Effect.provide(Layer.merge(dirsLayer, storeLayer))),
       ),
     );
@@ -334,6 +342,7 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
   it("serves zeke-file://studio/<artifactId>/<version> strictly for the active scope, refuses cross-account/workspace reads, downgrades active HTML/SVG MIME, and trashes ONLY deleted chat folders", async () => {
     const root = makeDir();
     let selectedScope: StudioScope | null = scopeA;
+    let failTrashOnce = true;
     const trashedPaths: Array<string> = [];
     const workspaceListeners: Array<Effect.Effect<void>> = [];
 
@@ -392,9 +401,19 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
     });
     const fileShellLayer = Layer.succeed(StudioFileShell, {
       trashItem: (filePath) =>
-        Effect.sync(() => {
+        Effect.suspend(() => {
+          if (failTrashOnce) {
+            failTrashOnce = false;
+            return Effect.fail(
+              new StudioDirectoryError({
+                code: "io_error",
+                message: "Finder could not move file to Trash.",
+              }),
+            );
+          }
           trashedPaths.push(filePath);
           rmSync(filePath, { recursive: true, force: true });
+          return Effect.void;
         }),
       showItemInFolder: () => Effect.void,
       openPath: () => Effect.succeed(""),
@@ -515,6 +534,14 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
           for (const cb of workspaceListeners) {
             yield* cb;
           }
+          // Failed OS Trash move reports an error, keeps chat1 visible, and allows clean retry!
+          const failedDel = yield* studio.deleteChat(scopeA, chat1.data.chatId);
+          expect(failedDel).toMatchObject({ ok: false, error: "internal_error" });
+          const stillVisible = yield* studio.getChatPage(scopeA, chat1.data.chatId);
+          expect(stillVisible.ok).toBe(true);
+          expect(existsSync(p1.chatDir)).toBe(true);
+
+          // Retrying deleteChat once Trash succeeds moves ONLY chat1 folder to Trash; chat2 stays intact!
           const del = yield* studio.deleteChat(scopeA, chat1.data.chatId);
           expect(del).toEqual({ ok: true, data: { deleted: true, trashedFolder: true } });
           expect(trashedPaths).toEqual([p1.chatDir]);
@@ -535,6 +562,7 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
     writeFileSync(externalCsv, "k,v\na,1\n");
     const openedPaths: Array<string> = [];
     const trashedPaths: Array<string> = [];
+    const dispatchedPrompts: Array<string> = [];
     let pickedFiles: ReadonlyArray<string> = [];
 
     let accountStatus: "signed-in" | "signed-out" = "signed-in";
@@ -582,7 +610,11 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
       start: Effect.void,
       waitUntilReady: () => Effect.succeed(true),
       probeCapabilities: () => Effect.succeed([]),
-      dispatchRun: () => Effect.succeed(true),
+      dispatchRun: (_scope, input) =>
+        Effect.sync(() => {
+          dispatchedPrompts.push(input.prompt);
+          return true;
+        }),
       cancelRun: () => Effect.void,
       forgetRun: () => Effect.void,
       activeRunCount: () => 0,
@@ -697,6 +729,28 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
           expect(
             process.platform === "win32" ? 0o400 : lstatSync(openedHistorical).mode & 0o777,
           ).toBe(0o400);
+
+          // Starting a run with an attached file delivers its verified inputs/ path in the dispatched prompt
+          // while keeping messages.content clean in SQLite.
+          const attRun = yield* studio.startRun({
+            accountId: scopeA.accountId,
+            workspaceId: scopeA.workspaceId,
+            chatId,
+            clientRequestId: "good-att-1",
+            prompt: "Summarize the attached CSV",
+            target: defaultTarget,
+            attachments: realPick.data.attachments,
+          });
+          expect(attRun.ok).toBe(true);
+          yield* Effect.sleep("25 millis");
+          expect(dispatchedPrompts.at(-1)).toContain("q4.csv");
+          expect(dispatchedPrompts.at(-1)).toContain(path.join(paths.inputsDir, "q4.csv"));
+          expect(dispatchedPrompts.at(-1)).toContain("Summarize the attached CSV");
+          const pageWithMsg = yield* studio.getChatPage(scopeA, chatId);
+          expect(pageWithMsg.ok).toBe(true);
+          if (!pageWithMsg.ok) return;
+          const userMsg = pageWithMsg.data.messages.find((m) => m.role === "user");
+          expect(userMsg?.content).toBe("Summarize the attached CSV");
 
           // Signed-in account CANNOT have its local Studio files probed or trashed via account-removal IPC.
           expect(yield* studio.hasAccountData(scopeA.accountId)).toBe(false);

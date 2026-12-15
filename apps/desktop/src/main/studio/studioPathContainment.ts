@@ -14,6 +14,7 @@ import {
   rmSync,
   type Stats,
 } from "node:fs";
+import { copyFile, mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -475,32 +476,85 @@ export const copyFileCoW = (srcPath: string, dstPath: string, mode = 0o600): voi
 };
 
 /**
+ * Asynchronous off-main-thread APFS copy-on-write (`COPYFILE_FICLONE`) copy
+ * running on Node's libuv thread pool so large file snapshots and exports
+ * never block Electron's main event loop.
+ */
+export const copyFileCoWAsync = async (
+  srcPath: string,
+  dstPath: string,
+  mode = 0o600,
+): Promise<void> => {
+  const dir = path.dirname(dstPath);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = path.join(dir, `.tmp-${randomUUID()}`);
+  try {
+    try {
+      await copyFile(srcPath, tmpPath, constants.COPYFILE_FICLONE);
+    } catch (error) {
+      if (!fallbackCopyErrors.has(errnoCodeOf(error))) {
+        throw error;
+      }
+      await copyFile(srcPath, tmpPath);
+    }
+    if (process.platform !== "win32") {
+      const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+      const handle = await open(tmpPath, flags);
+      try {
+        const stat = await handle.stat();
+        if (!stat.isFile()) {
+          throw new StudioPathContainmentError({
+            reason: "invalid_path",
+            message: "Expected a regular file.",
+          });
+        }
+        await handle.chmod(mode);
+      } finally {
+        await handle.close();
+      }
+    }
+    await rename(tmpPath, dstPath);
+  } catch (error) {
+    await rm(tmpPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+};
+
+/**
+ * Resolves an attachment `relativePath` (`inputs/<name>`) strictly inside
+ * `inputsDir`, verifying it is an existing regular non-symlink file.
+ */
+export const resolveContainedInputAttachment = (
+  inputsDir: string,
+  relativePath: string,
+): string | null => {
+  if (!relativePath.startsWith("inputs/")) {
+    return null;
+  }
+  const relInsideInputs = relativePath.slice("inputs/".length);
+  if (relInsideInputs.length === 0 || path.isAbsolute(relInsideInputs)) {
+    return null;
+  }
+  try {
+    const verified = assertContainedPath(inputsDir, relInsideInputs, {
+      rejectSymlinks: true,
+    });
+    const stat = lstatIfExists(verified);
+    if (stat === undefined || !stat.isFile()) {
+      return null;
+    }
+    return verified;
+  } catch {
+    return null;
+  }
+};
+
+/**
  * Verifies that every attachment ref submitted with `startRun` points to an
  * existing regular file strictly contained inside the chat's `inputs/` folder.
  */
 export const areRunAttachmentsContainedInInputs = (
   inputsDir: string,
   attachments: ReadonlyArray<{ readonly relativePath: string }>,
-): boolean => {
-  for (const att of attachments) {
-    if (!att.relativePath.startsWith("inputs/")) {
-      return false;
-    }
-    const relInsideInputs = att.relativePath.slice("inputs/".length);
-    if (relInsideInputs.length === 0 || path.isAbsolute(relInsideInputs)) {
-      return false;
-    }
-    try {
-      const verified = assertContainedPath(inputsDir, relInsideInputs, {
-        rejectSymlinks: true,
-      });
-      const stat = lstatIfExists(verified);
-      if (stat === undefined || !stat.isFile()) {
-        return false;
-      }
-    } catch {
-      return false;
-    }
-  }
-  return true;
-};
+): boolean =>
+  attachments.every((att) => resolveContainedInputAttachment(inputsDir, att.relativePath) !== null);

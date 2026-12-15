@@ -1,8 +1,16 @@
-import type { StudioScope } from "@zeke/shared";
+import type { StudioAttachmentRef, StudioRunOrigin, StudioScope } from "@zeke/shared";
 import { Effect, type Scope } from "effect";
+import type {
+  StudioAnswer,
+  StudioRecoverRunRequest,
+  StudioStartRunRequest,
+} from "../../studioIpc.ts";
 import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
 import { finalizeRunInStore } from "./runnerEventCommitter.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
+import type { StudioStoreError } from "./store/studioStoreErrors.ts";
+import { resolveContainedInputAttachment } from "./studioPathContainment.ts";
+import { runStoreAnswer } from "./studioProjection.ts";
 import type { ActiveRunEntry, QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
 
 /**
@@ -16,6 +24,7 @@ export interface StudioDispatchDeps {
   readonly scheduler: StudioRunScheduler;
   readonly serviceScope: Scope.Scope;
   readonly knownOpenScopes: ReadonlyMap<string, StudioScope>;
+  readonly isChatDeleting?: (scopeKey: string, chatId: string) => boolean;
   readonly emitVisibleOrBackground: (
     scope: StudioScope,
     chatId: string | null,
@@ -24,9 +33,49 @@ export interface StudioDispatchDeps {
 
 const nowIso = () => new Date().toISOString();
 
+/**
+ * Formats the prompt delivered to local CLI provider adapters so attached
+ * private files copied into the chat's sibling `inputs/` directory reach
+ * every provider (Claude Code, Codex, Antigravity) with verified read-only
+ * paths while keeping `messages.content` clean in SQLite.
+ */
+export const formatPromptWithAttachments = (
+  prompt: string,
+  inputsDir: string,
+  attachments: ReadonlyArray<StudioAttachmentRef> | undefined,
+): string => {
+  if (attachments === undefined || attachments.length === 0) {
+    return prompt;
+  }
+  const lines: Array<string> = [];
+  for (const att of attachments) {
+    const verifiedPath = resolveContainedInputAttachment(inputsDir, att.relativePath);
+    if (verifiedPath !== null) {
+      lines.push(`- ${att.name} (${att.mimeType}, ${att.sizeBytes} bytes): ${verifiedPath}`);
+    }
+  }
+  if (lines.length === 0) {
+    return prompt;
+  }
+  return [
+    "Attached private files (read-only copies in inputs/):",
+    ...lines,
+    "",
+    "User request:",
+    prompt,
+  ].join("\n");
+};
+
 export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
-  const { store, supervisor, scheduler, serviceScope, knownOpenScopes, emitVisibleOrBackground } =
-    deps;
+  const {
+    store,
+    supervisor,
+    scheduler,
+    serviceScope,
+    knownOpenScopes,
+    isChatDeleting,
+    emitVisibleOrBackground,
+  } = deps;
 
   const finalizeCancelledInStore = (scope: StudioScope, runId: string, reason: string) =>
     finalizeRunInStore(store, scope, {
@@ -96,12 +145,19 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         chat === undefined ||
         chat.deletedAt !== null ||
         chat.status !== "active" ||
+        isChatDeleting?.(entry.scopeKey, entry.chatId) === true ||
         !scheduler.isStillStarting(entry.runId) ||
         !knownOpenScopes.has(entry.scopeKey)
       ) {
         yield* abortBeforeDispatch(entry, "chat_unavailable");
         return;
       }
+
+      const dispatchPrompt = formatPromptWithAttachments(
+        entry.prompt,
+        entry.inputsDir,
+        entry.attachments,
+      );
 
       scheduler.markDispatching({
         scope: entry.scope,
@@ -113,7 +169,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         const didDispatch = yield* supervisor.dispatchRun(entry.scope, {
           runId: entry.runId,
           chatId: entry.chatId,
-          prompt: entry.prompt,
+          prompt: dispatchPrompt,
           workDir: entry.workDir,
           inputsDir: entry.inputsDir,
           attachments: entry.attachments ?? [],
@@ -212,3 +268,71 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     cancelMatchingRuns,
   };
 };
+
+export interface PreparedRecoveryRun {
+  readonly startRequest: StudioStartRunRequest;
+  readonly extra: {
+    readonly origin: StudioRunOrigin;
+    readonly recoveryOfRunId: string;
+    readonly resumeGeneration: number;
+    readonly clearDraft: boolean;
+  };
+}
+
+export const prepareRecoveryRunInput = (
+  store: StudioStoreService,
+  scope: StudioScope,
+  request: StudioRecoverRunRequest,
+  onStoreError: (error: StudioStoreError) => void,
+): Effect.Effect<StudioAnswer<PreparedRecoveryRun>> =>
+  Effect.gen(function* () {
+    const runAnswer = yield* runStoreAnswer(store.getRun(scope, request.runId), onStoreError);
+    if (!runAnswer.ok) {
+      return runAnswer;
+    }
+    const run = runAnswer.data;
+    if (run === undefined || run.chatId !== request.chatId) {
+      return {
+        ok: false as const,
+        error: "not_found" as const,
+        message: "Interrupted task was not found.",
+      };
+    }
+    if (run.status !== "interrupted") {
+      return {
+        ok: false as const,
+        error: "invalid_state" as const,
+        message: "Only an interrupted task can be recovered.",
+      };
+    }
+    const messages = yield* store
+      .listMessages(scope, run.chatId)
+      .pipe(Effect.orElseSucceed(() => [] as const));
+    const originalUserMsg = messages.find((m) => m.messageId === run.userMessageId);
+    const prompt =
+      request.mode === "retry"
+        ? (originalUserMsg?.content ?? "Retry the previous request.")
+        : "Continue from where the previous interrupted task left off.";
+    return {
+      ok: true as const,
+      data: {
+        startRequest: {
+          accountId: request.accountId,
+          workspaceId: request.workspaceId,
+          chatId: run.chatId,
+          clientRequestId: request.clientRequestId,
+          prompt,
+          target: run.target,
+          ...(originalUserMsg !== undefined && request.mode === "retry"
+            ? { attachments: originalUserMsg.attachments }
+            : {}),
+        },
+        extra: {
+          origin: "studio",
+          recoveryOfRunId: run.runId,
+          resumeGeneration: request.mode === "continue" ? 1 : 0,
+          clearDraft: false,
+        },
+      },
+    };
+  });

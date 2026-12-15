@@ -6,16 +6,8 @@ import {
 } from "@zeke/shared";
 import { Data, Effect } from "effect";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  closeSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-} from "node:fs";
+import { closeSync, createReadStream, lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdir, realpath, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioStoreError } from "./store/studioStoreErrors.ts";
@@ -24,7 +16,7 @@ import {
   assertAgentWritableWorkPath,
   assertContainedPath,
   assertSafeIdSegment,
-  copyFileCoW,
+  copyFileCoWAsync,
   lstatIfExists,
   openFileNoFollow,
   type StudioChatPaths,
@@ -57,11 +49,22 @@ import {
 export const studioMaxArtifactVersions = 20;
 const studioMaxScanFiles = 500;
 const studioMaxScanDepth = 12;
+const studioMaxScanTotalBytes = 512 * 1024 * 1024;
 
 export class StudioArtifactError extends Data.TaggedError("StudioArtifactError")<{
   readonly code: "not_found" | "containment" | "io_error";
   readonly message: string;
 }> {}
+
+const toArtifactError = (error: unknown): StudioArtifactError => {
+  if (error instanceof StudioArtifactError) {
+    return error;
+  }
+  return new StudioArtifactError({
+    code: error instanceof StudioPathContainmentError ? "containment" : "io_error",
+    message: error instanceof Error ? error.message : "Could not restore file version.",
+  });
+};
 
 export interface SnapshotScanSummary {
   readonly scannedCount: number;
@@ -99,36 +102,49 @@ const safeExtensionFor = (relativePath: string): string => {
   return "";
 };
 
-const sha256FileNoFollow = (
+/**
+ * Streams a regular file (opened with `O_NOFOLLOW`) asynchronously on Node's
+ * libuv thread pool to compute its SHA-256 digest without blocking Electron's
+ * main event loop.
+ */
+const sha256FileNoFollowAsync = async (
   filePath: string,
-): { readonly sha256: string; readonly sizeBytes: number } => {
+  maxBytes: number = studioMaxFileBytes,
+): Promise<{ readonly sha256: string; readonly sizeBytes: number }> => {
   const { fd, stat } = openFileNoFollow(filePath);
+  if (stat.size > maxBytes) {
+    closeSync(fd);
+    throw new StudioArtifactError({
+      code: "io_error",
+      message: "File exceeds the Studio snapshot size budget.",
+    });
+  }
+  const hash = createHash("sha256");
+  let total = 0;
+  let stream: ReturnType<typeof createReadStream>;
   try {
-    if (stat.size > studioMaxFileBytes) {
+    stream = createReadStream("", { fd, autoClose: true, highWaterMark: 64 * 1024 });
+  } catch (error) {
+    try {
+      closeSync(fd);
+    } catch {
+      // Already closed.
+    }
+    throw error;
+  }
+  for await (const chunk of stream) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      stream.destroy();
       throw new StudioArtifactError({
         code: "io_error",
-        message: "File exceeds the 256 MB Studio snapshot limit.",
+        message: "File exceeds the Studio snapshot size budget.",
       });
     }
-    const hash = createHash("sha256");
-    const buf = Buffer.allocUnsafe(64 * 1024);
-    let total = 0;
-    let bytesRead = readSync(fd, buf, 0, buf.length, null);
-    while (bytesRead > 0) {
-      total += bytesRead;
-      if (total > studioMaxFileBytes) {
-        throw new StudioArtifactError({
-          code: "io_error",
-          message: "File exceeds the 256 MB Studio snapshot limit.",
-        });
-      }
-      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
-      bytesRead = readSync(fd, buf, 0, buf.length, null);
-    }
-    return { sha256: hash.digest("hex"), sizeBytes: total };
-  } finally {
-    closeSync(fd);
+    hash.update(buf);
   }
+  return { sha256: hash.digest("hex"), sizeBytes: total };
 };
 
 interface DiscoveredWorkFile {
@@ -263,20 +279,20 @@ const pruneExcessVersions = (
  * and proves that the copied snapshot bytes match `expectedSha256` (closing any
  * symlink TOCTOU or mid-write skew between hashing and copying).
  */
-const writeVerifiedVersionSnapshot = (
+const writeVerifiedVersionSnapshotAsync = async (
   chatPaths: StudioChatPaths,
   artifactId: string,
   versionNumber: number,
   relativePath: string,
   sourceAbsolutePath: string,
   expectedSha256: string,
-): { readonly snapshotPath: string; readonly sizeBytes: number } => {
+): Promise<{ readonly snapshotPath: string; readonly sizeBytes: number }> => {
   const safeArtifactId = assertSafeIdSegment(artifactId, "artifact");
   const artifactVersionsDir = assertContainedPath(chatPaths.versionsDir, safeArtifactId, {
     allowNonExistent: true,
     rejectSymlinks: true,
   });
-  mkdirSync(artifactVersionsDir, { recursive: true, mode: 0o700 });
+  await mkdir(artifactVersionsDir, { recursive: true, mode: 0o700 });
   const ext = safeExtensionFor(relativePath);
   const stagedPath = assertContainedPath(
     artifactVersionsDir,
@@ -296,22 +312,18 @@ const writeVerifiedVersionSnapshot = (
         message: "Source file vanished or became a symlink before snapshotting.",
       });
     }
-    copyFileCoW(sourceAbsolutePath, stagedPath, 0o400);
-    const verified = sha256FileNoFollow(stagedPath);
+    await copyFileCoWAsync(sourceAbsolutePath, stagedPath, 0o400);
+    const verified = await sha256FileNoFollowAsync(stagedPath);
     if (verified.sha256 !== expectedSha256) {
       throw new StudioArtifactError({
         code: "io_error",
         message: "Source file changed while snapshotting.",
       });
     }
-    renameSync(stagedPath, finalPath);
-    return { snapshotPath: realpathSync.native(finalPath), sizeBytes: verified.sizeBytes };
+    await rename(stagedPath, finalPath);
+    return { snapshotPath: await realpath(finalPath), sizeBytes: verified.sizeBytes };
   } catch (error) {
-    try {
-      rmSync(stagedPath, { force: true });
-    } catch {
-      // Ignore cleanup errors.
-    }
+    await rm(stagedPath, { force: true }).catch(() => undefined);
     throw error;
   }
 };
@@ -371,15 +383,21 @@ export const snapshotChatWorkArtifacts = (
       readonly version: StudioArtifactVersion;
     }> = [];
     let prunedVersionCount = 0;
+    let remainingScanBytes = studioMaxScanTotalBytes;
 
     for (const file of workFiles) {
-      const hashed = yield* Effect.try(() => sha256FileNoFollow(file.absolutePath)).pipe(
-        Effect.orElseSucceed(() => null),
-      );
+      if (remainingScanBytes <= 0) {
+        break;
+      }
+      const perFileLimit = Math.min(studioMaxFileBytes, remainingScanBytes);
+      const hashed = yield* Effect.tryPromise(() =>
+        sha256FileNoFollowAsync(file.absolutePath, perFileLimit),
+      ).pipe(Effect.orElseSucceed(() => null));
       if (hashed === null) {
-        // Skip transient vanished/unreadable files without aborting the rest of the scan.
+        // Skip transient vanished/unreadable/over-budget files without aborting the rest of the scan.
         continue;
       }
+      remainingScanBytes -= hashed.sizeBytes;
 
       const existing = byRelPath.get(file.relativePath);
       const latestVersion =
@@ -392,10 +410,10 @@ export const snapshotChatWorkArtifacts = (
       const targetArtifactId = existing?.artifactId ?? randomUUID();
       const nextVersionNumber = (latestVersion?.versionNumber ?? 0) + 1;
 
-      // Write and verify the read-only snapshot BEFORE upserting SQLite rows so a
-      // snapshot failure never leaves an orphan `artifacts` row with 0 versions.
-      const written = yield* Effect.try(() =>
-        writeVerifiedVersionSnapshot(
+      // Write and verify the read-only snapshot off the main thread BEFORE upserting
+      // SQLite rows so a snapshot failure never leaves an orphan `artifacts` row.
+      const written = yield* Effect.tryPromise(() =>
+        writeVerifiedVersionSnapshotAsync(
           ensured,
           targetArtifactId,
           nextVersionNumber,
@@ -486,24 +504,65 @@ export const restoreStudioArtifactVersion = (
     );
 
     const existingVersions = yield* store.listArtifactVersions(scope, artifactId);
-    const currentMaxVersion = existingVersions[0]?.versionNumber ?? 0;
-    const nextVersionNumber = currentMaxVersion + 1;
+    const latestExisting = existingVersions[0];
+    let nextVersionNumber = (latestExisting?.versionNumber ?? 0) + 1;
 
-    const restored = yield* Effect.try({
+    const { verifiedSnapshot, workTarget, liveWorkStat } = yield* Effect.try({
       try: () => {
-        const verifiedSnapshot = assertContainedPath(
-          ensured.versionsDir,
-          targetVersion.snapshotPath,
-          { rejectSymlinks: true },
-        );
-        const snapHashed = sha256FileNoFollow(verifiedSnapshot);
-
-        const workTarget = assertAgentWritableWorkPath(ensured, artifact.relativePath, {
+        const snapshot = assertContainedPath(ensured.versionsDir, targetVersion.snapshotPath, {
+          rejectSymlinks: true,
+        });
+        const target = assertAgentWritableWorkPath(ensured, artifact.relativePath, {
           allowNonExistent: true,
         });
-        copyFileCoW(verifiedSnapshot, workTarget, 0o600);
+        return {
+          verifiedSnapshot: snapshot,
+          workTarget: target,
+          liveWorkStat: lstatIfExists(target),
+        };
+      },
+      catch: toArtifactError,
+    });
 
-        const written = writeVerifiedVersionSnapshot(
+    // Preserve any unsaved local edit sitting in `workTarget` (e.g. saved externally
+    // within the watcher's 750ms debounce window) BEFORE overwriting it so Restore is
+    // strictly non-destructive.
+    if (liveWorkStat !== undefined && !liveWorkStat.isSymbolicLink() && liveWorkStat.isFile()) {
+      const liveHashed = yield* Effect.tryPromise({
+        try: () => sha256FileNoFollowAsync(workTarget),
+        catch: toArtifactError,
+      });
+      if (latestExisting === undefined || liveHashed.sha256 !== latestExisting.sha256) {
+        const preRestoreVersionNumber = nextVersionNumber;
+        const preRestoreSnapshot = yield* Effect.tryPromise({
+          try: () =>
+            writeVerifiedVersionSnapshotAsync(
+              ensured,
+              artifact.artifactId,
+              preRestoreVersionNumber,
+              artifact.relativePath,
+              workTarget,
+              liveHashed.sha256,
+            ),
+          catch: toArtifactError,
+        });
+        yield* store.recordArtifactVersion(scope, {
+          artifactId: artifact.artifactId,
+          versionNumber: preRestoreVersionNumber,
+          runId: null,
+          snapshotPath: preRestoreSnapshot.snapshotPath,
+          sha256: liveHashed.sha256,
+          sizeBytes: preRestoreSnapshot.sizeBytes,
+          pinned: preRestoreVersionNumber === 1,
+        });
+        nextVersionNumber += 1;
+      }
+    }
+
+    const restored = yield* Effect.tryPromise({
+      try: async () => {
+        const snapHashed = await sha256FileNoFollowAsync(verifiedSnapshot);
+        const written = await writeVerifiedVersionSnapshotAsync(
           ensured,
           artifact.artifactId,
           nextVersionNumber,
@@ -511,21 +570,14 @@ export const restoreStudioArtifactVersion = (
           verifiedSnapshot,
           snapHashed.sha256,
         );
+        await copyFileCoWAsync(verifiedSnapshot, workTarget, 0o600);
         return {
           newSnapshotPath: written.snapshotPath,
           sha256: snapHashed.sha256,
           sizeBytes: written.sizeBytes,
         };
       },
-      catch: (error) => {
-        if (error instanceof StudioArtifactError) {
-          return error;
-        }
-        return new StudioArtifactError({
-          code: error instanceof StudioPathContainmentError ? "containment" : "io_error",
-          message: error instanceof Error ? error.message : "Could not restore file version.",
-        });
-      },
+      catch: toArtifactError,
     });
 
     const newVersion = yield* store.recordArtifactVersion(scope, {

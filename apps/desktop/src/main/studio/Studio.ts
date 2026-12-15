@@ -21,7 +21,7 @@ import { StudioStore } from "./store/StudioStore.ts";
 import { type StudioStoreError } from "./store/studioStoreErrors.ts";
 import { snapshotChatWorkArtifacts } from "./StudioArtifacts.ts";
 import { StudioDirectories, StudioFileShell } from "./StudioDirectories.ts";
-import { makeStudioDispatcher } from "./studioDispatch.ts";
+import { makeStudioDispatcher, prepareRecoveryRunInput } from "./studioDispatch.ts";
 import { StudioExternalWatcher } from "./studioExternalWatch.ts";
 import { makeChatFileLock, makeStudioFileOperations } from "./studioFileActions.ts";
 import { areRunAttachmentsContainedInInputs } from "./studioPathContainment.ts";
@@ -95,6 +95,7 @@ const makeStudio = Effect.gen(function* () {
   const emitMutex = Semaphore.makeUnsafe(1);
   const externalWatcher = new StudioExternalWatcher();
   const snapshottedRunIds = new Set<string>();
+  const deletingChatKeys = new Set<string>();
   const withChatFileLock = makeChatFileLock();
 
   yield* Effect.addFinalizer(() => Effect.sync(() => externalWatcher.closeAll()));
@@ -260,6 +261,7 @@ const makeStudio = Effect.gen(function* () {
     scheduler,
     serviceScope,
     knownOpenScopes,
+    isChatDeleting: (sKey, chatId) => deletingChatKeys.has(`${sKey}:${chatId}`),
     emitVisibleOrBackground,
   });
 
@@ -519,6 +521,13 @@ const makeStudio = Effect.gen(function* () {
     },
   ): Effect.Effect<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>> =>
     Effect.gen(function* () {
+      if (deletingChatKeys.has(`${scopeKeyOf(scope)}:${request.chatId}`)) {
+        return {
+          ok: false as const,
+          error: "invalid_state" as const,
+          message: "This conversation is being moved to Trash.",
+        };
+      }
       const chatAnswer = yield* runStoreAnswer(scope, store.getChat(scope, request.chatId));
       if (!chatAnswer.ok) {
         return chatAnswer;
@@ -736,25 +745,24 @@ const makeStudio = Effect.gen(function* () {
     archiveChat: (requestedScope, chatId) =>
       withValidatedScope(requestedScope, (scope) =>
         Effect.gen(function* () {
+          const archived = yield* runStoreAnswer(
+            scope,
+            store.updateChat(scope, { chatId, status: "archived" }),
+          );
+          if (!archived.ok) {
+            return archived;
+          }
           externalWatcher.closeChat(scopeKeyOf(scope), chatId);
           yield* cancelMatchingRuns(
             (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
             (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
             "chat_archived",
           );
-          // Always pump freed global slots even if `updateChat` fails below.
           yield* pumpScheduler;
-
-          const archived = yield* runStoreAnswer(
-            scope,
-            store.updateChat(scope, { chatId, status: "archived" }),
-          );
-          if (archived.ok) {
-            if (visibleChatId === chatId) {
-              visibleChatId = null;
-            }
-            yield* emitVisibleOrBackground(scope, null, "chat_list_changed");
+          if (visibleChatId === chatId) {
+            visibleChatId = null;
           }
+          yield* emitVisibleOrBackground(scope, null, "chat_list_changed");
           return archived;
         }),
       ),
@@ -765,7 +773,8 @@ const makeStudio = Effect.gen(function* () {
           scope,
           chatId,
           Effect.gen(function* () {
-            if (!knownOpenScopes.has(scopeKeyOf(scope))) {
+            const sKey = scopeKeyOf(scope);
+            if (!knownOpenScopes.has(sKey)) {
               return {
                 ok: false as const,
                 error: "scope_mismatch" as const,
@@ -783,25 +792,53 @@ const makeStudio = Effect.gen(function* () {
                 message: "Conversation was not found.",
               };
             }
-            externalWatcher.closeChat(scopeKeyOf(scope), chatId);
-            const deleted = yield* runStoreAnswer(scope, store.softDeleteChat(scope, chatId));
-            if (!deleted.ok) {
-              return deleted;
-            }
-            yield* cancelMatchingRuns(
-              (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
-              (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
-              "chat_deleted",
+            const chatDeleteKey = `${sKey}:${chatId}`;
+            deletingChatKeys.add(chatDeleteKey);
+            return yield* Effect.gen(function* () {
+              externalWatcher.closeChat(sKey, chatId);
+              yield* cancelMatchingRuns(
+                (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
+                (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
+                "chat_deleted",
+              );
+              yield* pumpScheduler;
+
+              // Move files to Trash BEFORE hiding the chat in SQLite so a failed
+              // OS Trash move reports a real error and leaves the chat retryable.
+              const trashResult = yield* directories.trashChatDirectory(scope, chatId).pipe(
+                Effect.map((trashedFolder) => ({ ok: true as const, trashedFolder })),
+                Effect.catch(() =>
+                  Effect.succeed({
+                    ok: false as const,
+                    error: "internal_error" as const,
+                    message:
+                      "Could not move this conversation's files to Trash. Close any app using its files and try deleting again.",
+                  }),
+                ),
+              );
+              if (!trashResult.ok) {
+                yield* emitVisibleOrBackground(scope, chatId);
+                return trashResult;
+              }
+              const deleted = yield* runStoreAnswer(scope, store.softDeleteChat(scope, chatId));
+              if (!deleted.ok) {
+                return deleted;
+              }
+              if (visibleChatId === chatId) {
+                visibleChatId = null;
+              }
+              yield* emitVisibleOrBackground(scope, null, "chat_list_changed");
+              return {
+                ok: true as const,
+                data: { deleted: true, trashedFolder: trashResult.trashedFolder },
+              };
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  deletingChatKeys.delete(chatDeleteKey);
+                }),
+              ),
             );
-            yield* pumpScheduler;
-            const trashedFolder = yield* directories
-              .trashChatDirectory(scope, chatId)
-              .pipe(Effect.orElseSucceed(() => false));
-            if (visibleChatId === chatId) {
-              visibleChatId = null;
-            }
-            yield* emitVisibleOrBackground(scope, null, "chat_list_changed");
-            return { ok: true as const, data: { deleted: true, trashedFolder } };
           }),
         ),
       ),
@@ -868,55 +905,13 @@ const makeStudio = Effect.gen(function* () {
     recoverRun: (request) =>
       withValidatedScope(request, (scope) =>
         Effect.gen(function* () {
-          const runAnswer = yield* runStoreAnswer(scope, store.getRun(scope, request.runId));
-          if (!runAnswer.ok) {
-            return runAnswer;
-          }
-          const run = runAnswer.data;
-          if (run === undefined || run.chatId !== request.chatId) {
-            return {
-              ok: false as const,
-              error: "not_found" as const,
-              message: "Interrupted task was not found.",
-            };
-          }
-          if (run.status !== "interrupted") {
-            return {
-              ok: false as const,
-              error: "invalid_state" as const,
-              message: "Only an interrupted task can be recovered.",
-            };
-          }
-
-          const messages = yield* store
-            .listMessages(scope, run.chatId)
-            .pipe(Effect.orElseSucceed(() => [] as const));
-          const originalUserMsg = messages.find((m) => m.messageId === run.userMessageId);
-          const prompt =
-            request.mode === "retry"
-              ? (originalUserMsg?.content ?? "Retry the previous request.")
-              : "Continue from where the previous interrupted task left off.";
-
-          return yield* enqueueRun(
-            scope,
-            {
-              accountId: request.accountId,
-              workspaceId: request.workspaceId,
-              chatId: run.chatId,
-              clientRequestId: request.clientRequestId,
-              prompt,
-              target: run.target,
-              ...(originalUserMsg !== undefined && request.mode === "retry"
-                ? { attachments: originalUserMsg.attachments }
-                : {}),
-            },
-            {
-              origin: "studio",
-              recoveryOfRunId: run.runId,
-              resumeGeneration: request.mode === "continue" ? 1 : 0,
-              clearDraft: false,
-            },
+          const prepared = yield* prepareRecoveryRunInput(store, scope, request, (err) =>
+            recordScopeError(scope, err),
           );
+          if (!prepared.ok) {
+            return prepared;
+          }
+          return yield* enqueueRun(scope, prepared.data.startRequest, prepared.data.extra);
         }),
       ),
 

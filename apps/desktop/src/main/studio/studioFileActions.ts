@@ -25,6 +25,7 @@ import {
   assertContainedPath,
   chmodDirNoFollow,
   copyFileCoW,
+  copyFileCoWAsync,
   lstatIfExists,
   openFileNoFollow,
   studioMaxFileBytes,
@@ -312,18 +313,17 @@ export const saveStudioArtifactCopyAction = (
     if (targetPath === null) {
       return { ok: true as const, data: { savedPath: null } };
     }
-    return yield* Effect.sync((): StudioAnswer<{ readonly savedPath: string | null }> => {
-      try {
-        copyFileCoW(resolved.data.snapshotPath, targetPath, 0o644);
+    return yield* Effect.tryPromise({
+      try: async () => {
+        await copyFileCoWAsync(resolved.data.snapshotPath, targetPath, 0o644);
         return { ok: true as const, data: { savedPath: targetPath } };
-      } catch {
-        return {
-          ok: false as const,
-          error: "internal_error" as const,
-          message: "Could not save a copy of that file.",
-        };
-      }
-    });
+      },
+      catch: () => ({
+        ok: false as const,
+        error: "internal_error" as const,
+        message: "Could not save a copy of that file.",
+      }),
+    }).pipe(Effect.catch((answer) => Effect.succeed(answer)));
   });
 
 export const revealStudioArtifactAction = (
