@@ -1,3 +1,4 @@
+import { safeLinkUrl } from "@zeke/shared/messageLinks";
 import { Fragment, memo, type ReactNode, useMemo } from "react";
 import { useCopyFeedback } from "../../lib/useCopyFeedback.ts";
 import { cn } from "../../lib/utils.ts";
@@ -59,7 +60,10 @@ const renderInlineCodeOnly = (text: string): ReadonlyArray<ReactNode> => {
  * repeated unclosed delimiters (e.g. `[a](` repeated thousands of times)
  * never re-scan the remaining line.
  */
-export const renderInlineMarkdown = (text: string): ReadonlyArray<ReactNode> => {
+export const renderInlineMarkdown = (
+  text: string,
+  onOpenLink?: (url: string) => void,
+): ReadonlyArray<ReactNode> => {
   const nodes: Array<ReactNode> = [];
   const len = text.length;
   let plainStart = 0;
@@ -151,20 +155,56 @@ export const renderInlineMarkdown = (text: string): ReadonlyArray<ReactNode> => 
             nextOpenParen = findNext(nextOpenParen, "(", nextCloseBracket + 2);
             const urlHasNestedOpen = nextOpenParen !== -1 && nextOpenParen < nextCloseParen;
             if (!urlHasNestedOpen) {
-              flushPlain(i);
-              key += 1;
-              // Render links as calm non-navigating underlined text.
-              nodes.push(
-                <span
-                  key={key}
-                  className="underline decoration-muted-foreground/60 underline-offset-2"
-                >
-                  {text.slice(i + 1, nextCloseBracket)}
-                </span>,
-              );
-              i = nextCloseParen + 1;
-              plainStart = i;
-              continue;
+              const label = text.slice(i + 1, nextCloseBracket);
+              const rawTarget = text.slice(nextCloseBracket + 2, nextCloseParen).trim();
+              const safeUrl = safeLinkUrl(rawTarget);
+              if (onOpenLink !== undefined && safeUrl !== undefined) {
+                flushPlain(i);
+                key += 1;
+                nodes.push(
+                  <a
+                    key={key}
+                    href={safeUrl}
+                    title={safeUrl}
+                    rel="noreferrer"
+                    className="underline decoration-muted-foreground/60 underline-offset-2 hover:decoration-foreground"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      onOpenLink(safeUrl);
+                    }}
+                    onAuxClick={(event) => {
+                      if (event.button === 1) {
+                        event.preventDefault();
+                        onOpenLink(safeUrl);
+                      }
+                    }}
+                  >
+                    {label}
+                  </a>,
+                );
+                i = nextCloseParen + 1;
+                plainStart = i;
+                continue;
+              }
+              if (onOpenLink === undefined) {
+                flushPlain(i);
+                key += 1;
+                // Read-only file previews keep links non-navigating while showing safe addresses on hover.
+                nodes.push(
+                  <span
+                    key={key}
+                    title={safeUrl}
+                    className="underline decoration-muted-foreground/60 underline-offset-2"
+                  >
+                    {label}
+                  </span>,
+                );
+                i = nextCloseParen + 1;
+                plainStart = i;
+                continue;
+              }
+              // Interactive replies with non-http(s)/mailto link targets (e.g. relative file paths
+              // or refused schemes) stay selectable plain text so the address is never hidden.
             }
           }
         }
@@ -288,11 +328,14 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
   return blocks;
 };
 
-const renderParagraphLines = (lines: ReadonlyArray<string>): ReadonlyArray<ReactNode> =>
+const renderParagraphLines = (
+  lines: ReadonlyArray<string>,
+  onOpenLink?: (url: string) => void,
+): ReadonlyArray<ReactNode> =>
   lines.map((line, lineIdx) => (
     <Fragment key={lineIdx}>
       {lineIdx > 0 ? "\n" : null}
-      {renderInlineMarkdown(line)}
+      {renderInlineMarkdown(line, onOpenLink)}
     </Fragment>
   ));
 
@@ -320,8 +363,13 @@ function CopyableMarkdownCodeBlock({ code }: { readonly code: string }) {
   );
 }
 
-const renderMarkdownHeading = (level: number, text: string, key: number): ReactNode => {
-  const content = renderInlineMarkdown(text);
+const renderMarkdownHeading = (
+  level: number,
+  text: string,
+  key: number,
+  onOpenLink?: (url: string) => void,
+): ReactNode => {
+  const content = renderInlineMarkdown(text, onOpenLink);
   switch (level) {
     case 1:
       return (
@@ -360,17 +408,19 @@ export const MarkdownContent = memo(function MarkdownContent({
   text,
   className,
   showCopyButton = false,
+  onOpenLink,
 }: {
   readonly text: string;
   readonly className?: string;
   readonly showCopyButton?: boolean;
+  readonly onOpenLink?: ((url: string) => void) | undefined;
 }) {
   const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
   return (
     <div className={cn("flex min-w-0 flex-col gap-3 wrap-anywhere text-foreground", className)}>
       {blocks.map((block, idx) => {
         if (block.kind === "heading") {
-          return renderMarkdownHeading(block.level, block.text, idx);
+          return renderMarkdownHeading(block.level, block.text, idx, onOpenLink);
         }
         if (block.kind === "code") {
           return showCopyButton ? (
@@ -387,7 +437,7 @@ export const MarkdownContent = memo(function MarkdownContent({
               key={idx}
               className="rounded-md border border-border bg-muted/30 px-3.5 py-2 whitespace-pre-wrap text-muted-foreground italic"
             >
-              {renderParagraphLines(block.lines)}
+              {renderParagraphLines(block.lines, onOpenLink)}
             </blockquote>
           );
         }
@@ -399,7 +449,7 @@ export const MarkdownContent = memo(function MarkdownContent({
               className={block.ordered ? "list-decimal space-y-1 pl-5" : "list-disc space-y-1 pl-5"}
             >
               {block.items.map((item, itemIdx) => (
-                <li key={itemIdx}>{renderInlineMarkdown(item)}</li>
+                <li key={itemIdx}>{renderInlineMarkdown(item, onOpenLink)}</li>
               ))}
             </ListTag>
           );
@@ -409,7 +459,7 @@ export const MarkdownContent = memo(function MarkdownContent({
         }
         return (
           <p key={idx} className="whitespace-pre-wrap">
-            {renderParagraphLines(block.lines)}
+            {renderParagraphLines(block.lines, onOpenLink)}
           </p>
         );
       })}

@@ -35,6 +35,10 @@ import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
 
 const autoScrollThresholdPx = 80;
 
+const openStudioExternalLink = (url: string): void => {
+  void window.zeke?.openMessageLink?.(url);
+};
+
 function StudioContextHandoffDivider({
   handoff,
   pending = false,
@@ -484,6 +488,7 @@ function StudioChatView({
                               text={message.content}
                               className="gap-2 text-[14px]/6"
                               showCopyButton
+                              onOpenLink={openStudioExternalLink}
                             />
                           ) : null}
 

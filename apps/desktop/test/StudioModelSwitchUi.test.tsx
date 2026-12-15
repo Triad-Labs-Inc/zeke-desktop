@@ -456,4 +456,46 @@ describe("Studio Markdown, approval card, and terminal activity rendering", () =
     fireEvent.click(getByText("Activity history"));
     expect(activityContainer.querySelector(".animate-spin")).toBeNull();
   });
+
+  it("opens safe http(s) links in Studio replies via openMessageLink and preserves unsafe/relative targets as text", () => {
+    const openMessageLink = vi.fn<(url: string) => Promise<unknown>>(async () => ({ ok: true }));
+    const previousZeke = window.zeke;
+    Object.defineProperty(window, "zeke", {
+      value: { ...previousZeke, openMessageLink },
+      configurable: true,
+    });
+    try {
+      const runs = [makeTimelineRun("r1", claudeOpusHigh)];
+      const messages = [
+        makeTimelineMessage("u1", "r1", "user", "Share docs"),
+        makeTimelineMessage(
+          "a1",
+          "r1",
+          "assistant",
+          "Read [documentation](https://example.com/guide), [local](work/notes.md), or [bad](javascript:alert(1)).",
+        ),
+      ];
+
+      const { container } = render(
+        <StudioPage studio={makeTimelineController(runs, messages, claudeOpusHigh)} />,
+      );
+
+      const anchors = Array.from(container.querySelectorAll("a"));
+      expect(anchors).toHaveLength(1);
+      expect(anchors[0]?.textContent).toBe("documentation");
+      expect(anchors[0]?.getAttribute("href")).toBe("https://example.com/guide");
+      expect(anchors[0]?.getAttribute("title")).toBe("https://example.com/guide");
+      fireEvent.click(anchors[0]!);
+      expect(openMessageLink).toHaveBeenCalledWith("https://example.com/guide");
+
+      // Non-http(s)/mailto targets stay visible as selectable text rather than hiding their address.
+      expect(container.textContent).toContain("[local](work/notes.md)");
+      expect(container.textContent).toContain("[bad](javascript:alert(1))");
+    } finally {
+      Object.defineProperty(window, "zeke", {
+        value: previousZeke,
+        configurable: true,
+      });
+    }
+  });
 });
