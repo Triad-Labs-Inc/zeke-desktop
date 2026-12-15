@@ -298,7 +298,7 @@ function StudioChatView({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <PageHeader
           title={headerTitle}
-          meta={`${studioProviderLabels[studio.target.provider]} · ${modelLabelFor(studio.target.provider, studio.target.model)}`}
+          meta={`${studioProviderLabels[studio.target.provider]} · ${modelLabelFor(studio.target.provider, studio.target.model, capabilities)}`}
         />
         {notices}
 

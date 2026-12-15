@@ -11,6 +11,8 @@ import { useState } from "react";
 import {
   modelLabelFor,
   modelsForProvider,
+  resolveEffortForModel,
+  type StudioModelChoice,
   studioModelKey,
   studioPermissionChoices,
   studioProviderLabels,
@@ -50,23 +52,38 @@ export function StudioModelPicker({
 }) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<PickerTab>(target.provider);
+  const [showOverflowByProvider, setShowOverflowByProvider] = useState<
+    Partial<Record<StudioProvider, boolean>>
+  >({});
 
   const isFullAccess = target.options.permissionMode === "full_access";
-  const currentEffort = target.options.reasoningEffort ?? "medium";
   const currentModelChoices = modelsForProvider(target.provider, capabilities);
   const currentModelMeta = currentModelChoices.find((m) => m.model === target.model);
   const supportsEffort = currentModelMeta?.supportsEffort ?? true;
+  const availableEffortChoices =
+    currentModelMeta !== undefined && currentModelMeta.supportedEfforts.length > 0
+      ? studioReasoningChoices.filter((c) => currentModelMeta.supportedEfforts.includes(c.value))
+      : studioReasoningChoices;
+  const currentEffort =
+    resolveEffortForModel(currentModelMeta, target.options.reasoningEffort) ??
+    target.options.reasoningEffort ??
+    "medium";
 
   const pickModel = (provider: StudioProvider, model: string) => {
     const key = studioModelKey(provider, model);
-    const sticky = stickyEfforts[key] ?? target.options.reasoningEffort ?? "medium";
+    const chosen = modelsForProvider(provider, capabilities).find((m) => m.model === model);
+    const nextEffort = resolveEffortForModel(
+      chosen,
+      stickyEfforts[key] ?? target.options.reasoningEffort ?? "medium",
+    );
+    const { reasoningEffort: _prevEffort, ...restOptions } = target.options;
     onChangeTarget({
       providerInstanceId: `${provider}:default`,
       provider,
       model,
       options: {
-        ...target.options,
-        reasoningEffort: sticky,
+        ...restOptions,
+        ...(nextEffort !== undefined ? { reasoningEffort: nextEffort } : {}),
       },
     });
   };
@@ -120,50 +137,100 @@ export function StudioModelPicker({
     );
   };
 
-  const renderModelList = (models: ReturnType<typeof modelsForProvider>, emptyText: string) =>
-    models.length === 0 ? (
-      <p className="px-2 py-4 text-center text-[12px]/4 text-muted-foreground">{emptyText}</p>
-    ) : (
-      <ul className="flex flex-col gap-0.5">
-        {models.map((choice) => {
-          const active = target.provider === choice.provider && target.model === choice.model;
-          const isFav = favorites.includes(studioModelKey(choice.provider, choice.model));
-          return (
-            <li
-              key={studioModelKey(choice.provider, choice.model)}
-              className="flex items-center gap-1"
+  const renderModelRows = (models: ReadonlyArray<StudioModelChoice>) => (
+    <ul className="flex flex-col gap-0.5">
+      {models.map((choice) => {
+        const active = target.provider === choice.provider && target.model === choice.model;
+        const isFav = favorites.includes(studioModelKey(choice.provider, choice.model));
+        return (
+          <li
+            key={studioModelKey(choice.provider, choice.model)}
+            className="flex items-center gap-1"
+          >
+            <button
+              type="button"
+              aria-pressed={active}
+              title={choice.description ?? undefined}
+              onClick={() => pickModel(choice.provider, choice.model)}
+              className={cn(
+                "flex min-w-0 flex-1 items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left text-[13px]/4",
+                "focus-visible:outline-2 focus-visible:outline-ring",
+                active ? "bg-accent font-medium text-foreground" : "hover:bg-accent/60",
+              )}
             >
-              <button
-                type="button"
-                onClick={() => pickModel(choice.provider, choice.model)}
-                className={cn(
-                  "flex min-w-0 flex-1 items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-left text-[13px]/4",
-                  "focus-visible:outline-2 focus-visible:outline-ring",
-                  active ? "bg-accent font-medium text-foreground" : "hover:bg-accent/60",
-                )}
-              >
-                <span className="min-w-0 flex-1 truncate">{choice.label}</span>
-                {active ? <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
-              </button>
-              <button
-                type="button"
-                aria-label={isFav ? `Unfavorite ${choice.label}` : `Favorite ${choice.label}`}
-                onClick={() => onToggleFavorite(choice.provider, choice.model)}
-                className="flex size-7 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                <StarIcon
-                  aria-hidden="true"
-                  className={cn("size-3.5", isFav && "fill-current text-foreground")}
-                />
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+              <span className="min-w-0 flex-1 truncate">{choice.label}</span>
+              {active ? <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
+            </button>
+            <button
+              type="button"
+              aria-label={isFav ? `Unfavorite ${choice.label}` : `Favorite ${choice.label}`}
+              onClick={() => onToggleFavorite(choice.provider, choice.model)}
+              className="flex size-7 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <StarIcon
+                aria-hidden="true"
+                className={cn("size-3.5", isFav && "fill-current text-foreground")}
+              />
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+
+  const renderModelList = (
+    models: ReadonlyArray<StudioModelChoice>,
+    emptyText: string,
+    provider?: StudioProvider,
+  ) => {
+    if (models.length === 0) {
+      return (
+        <p className="px-2 py-4 text-center text-[12px]/4 text-muted-foreground">{emptyText}</p>
+      );
+    }
+    if (provider === undefined) {
+      return renderModelRows(models);
+    }
+    const primary = models.filter((m) => m.overflow !== true);
+    const overflow = models.filter((m) => m.overflow === true);
+    if (primary.length === 0 || overflow.length === 0) {
+      return renderModelRows(models);
+    }
+    const activeIsOverflow = overflow.some(
+      (m) => target.provider === m.provider && target.model === m.model,
     );
+    const expanded = showOverflowByProvider[provider] ?? activeIsOverflow;
+    return (
+      <div className="flex flex-col gap-1">
+        {renderModelRows(primary)}
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setShowOverflowByProvider((prev) => ({ ...prev, [provider]: !expanded }))}
+          className="flex items-center justify-between rounded-sm px-2 py-1 text-left text-[11px]/4 font-medium text-muted-foreground hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <span>{expanded ? "Hide older models" : `Older models (${overflow.length})`}</span>
+          <ChevronDownIcon
+            aria-hidden="true"
+            className={cn("size-3 transition-transform", expanded && "rotate-180")}
+          />
+        </button>
+        {expanded ? renderModelRows(overflow) : null}
+      </div>
+    );
+  };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (nextOpen) {
+          setTab(target.provider);
+          setShowOverflowByProvider({});
+        }
+        setOpen(nextOpen);
+      }}
+    >
       <PopoverTrigger
         render={
           <button
@@ -189,7 +256,7 @@ export function StudioModelPicker({
           </>
         ) : null}
         <span className="max-w-[160px] truncate">
-          {modelLabelFor(target.provider, target.model)}
+          {modelLabelFor(target.provider, target.model, capabilities)}
         </span>
         {supportsEffort ? (
           <span className="text-muted-foreground capitalize">{currentEffort}</span>
@@ -242,9 +309,13 @@ export function StudioModelPicker({
               <TabsContent
                 key={provider}
                 value={provider}
-                className="max-h-48 overflow-y-auto p-1.5"
+                className="max-h-56 overflow-y-auto p-1.5"
               >
-                {renderModelList(modelsForProvider(provider, capabilities), "No models listed.")}
+                {renderModelList(
+                  modelsForProvider(provider, capabilities),
+                  "No models listed.",
+                  provider,
+                )}
               </TabsContent>
             ))}
           </Tabs>
@@ -260,14 +331,23 @@ export function StudioModelPicker({
                   aria-label="Reasoning effort"
                   value={currentEffort}
                   onValueChange={(value) => {
-                    const matched = studioReasoningChoices.find((c) => c.value === value);
+                    const matched = availableEffortChoices.find((c) => c.value === value);
                     if (matched !== undefined) {
                       pickEffort(matched.value);
                     }
                   }}
-                  className="grid-cols-4 gap-1"
+                  className={cn(
+                    "gap-1",
+                    availableEffortChoices.length === 1
+                      ? "grid-cols-1"
+                      : availableEffortChoices.length === 2
+                        ? "grid-cols-2"
+                        : availableEffortChoices.length === 3
+                          ? "grid-cols-3"
+                          : "grid-cols-4",
+                  )}
                 >
-                  {studioReasoningChoices.map((choice) => {
+                  {availableEffortChoices.map((choice) => {
                     const checked = currentEffort === choice.value;
                     return (
                       <label

@@ -14,6 +14,7 @@ import type {
   ProviderSessionsService,
 } from "./HarnessAdapter.ts";
 import { makeProcessHost, type ProcessHostService } from "./ProcessHost.ts";
+import { terminateActiveModelProbes } from "./adapters/modelDiscovery.ts";
 import { createTextCoalescer } from "./textCoalescer.ts";
 
 /**
@@ -632,11 +633,13 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
     // Reserve part of graceMillis so queued TextDelta / completed RunTerminal frames
     // can drain and be Acked by Main before ShutdownComplete kills the runner.
     const killBudget = Math.floor(Math.max(0, graceMillis) * 0.6);
+    terminateActiveModelProbes();
     await Effect.runPromise(processHost.terminateAll(killBudget));
     coalescer.flushAll();
     coalescer.clearAll();
     if (emitComplete && !closed) {
       await waitForRunDrain(deadline);
+      terminateActiveModelProbes();
       if (!closed) {
         emit({ _tag: "ShutdownComplete" }, replyEpoch);
       }

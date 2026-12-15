@@ -1,4 +1,5 @@
 import type {
+  RunnerProviderCapability,
   RunTarget,
   StudioApprovalDecision,
   StudioAttachmentRef,
@@ -21,8 +22,11 @@ import type {
 } from "../../studioIpc.ts";
 import {
   defaultRunTarget,
+  hasLiveReadyModels,
+  normalizeTargetEffort,
   readStickyEfforts,
   readStudioFavorites,
+  reconcileInitialTarget,
   studioModelKey,
   writeStickyEfforts,
   writeStudioFavorites,
@@ -170,8 +174,25 @@ export function useStudio(
   const scopeGenRef = useRef(0);
   const visibleRef = useRef(isStudioVisible);
   const sidebarTabRef = useRef<StudioSidebarTab>("chats");
-  const targetInitializedRef = useRef(false);
+  const capabilitiesRef = useRef<ReadonlyArray<RunnerProviderCapability>>([]);
+  const targetUserEditedRef = useRef(false);
+  const targetLiveReconciledRef = useRef(false);
   const draftSaveSeqByChatRef = useRef(new Map<string, number>());
+
+  const reconcileTargetFromCapabilities = useCallback(
+    (incoming: ReadonlyArray<RunnerProviderCapability>) => {
+      capabilitiesRef.current = incoming;
+      if (targetUserEditedRef.current || targetLiveReconciledRef.current || incoming.length === 0) {
+        return;
+      }
+      if (hasLiveReadyModels(incoming)) {
+        targetLiveReconciledRef.current = true;
+      }
+      const sticky = readStickyEfforts();
+      setTargetState((prev) => reconcileInitialTarget(prev, incoming, sticky));
+    },
+    [],
+  );
 
   const scopeAccountId = activeScope?.accountId ?? null;
   const scopeWorkspaceId = activeScope?.workspaceId ?? null;
@@ -293,6 +314,7 @@ export function useStudio(
             return answer.data;
           });
           if (options?.restoreTarget === true && answer.data.chat.lastTarget !== null) {
+            targetUserEditedRef.current = true;
             setTargetState(answer.data.chat.lastTarget);
           }
         } else if (answer.error === "not_found") {
@@ -355,17 +377,7 @@ export function useStudio(
       lastRevisionRef.current = Math.max(lastRevisionRef.current, next.revision);
       hydratedScopeKeyRef.current = nextScopeKey;
       setSnapshot(next);
-
-      if (!targetInitializedRef.current && next.capabilities.length > 0) {
-        targetInitializedRef.current = true;
-        setTargetState((prev) => {
-          const cap = next.capabilities.find((c) => c.provider === prev.provider);
-          if (cap?.status === "ready") {
-            return prev;
-          }
-          return defaultRunTarget(next.capabilities, readStickyEfforts());
-        });
-      }
+      reconcileTargetFromCapabilities(next.capabilities);
 
       const activeChatId = selectedChatIdRef.current;
       if (next.scope !== null && activeChatId !== null) {
@@ -396,6 +408,7 @@ export function useStudio(
             if (latest.revision >= lastRevisionRef.current) {
               lastRevisionRef.current = latest.revision;
               setSnapshot(latest);
+              reconcileTargetFromCapabilities(latest.capabilities);
             }
           })
           .catch(() => undefined);
@@ -405,7 +418,7 @@ export function useStudio(
         setNotice("Studio could not refresh right now.");
       }
     }
-  }, [loadChatPage]);
+  }, [loadChatPage, reconcileTargetFromCapabilities]);
 
   // Register IPC listeners ONCE (subscribe-before-snapshot).
   useEffect(() => {
@@ -437,15 +450,8 @@ export function useStudio(
           ...(event.runnerPhase !== undefined ? { runnerPhase: event.runnerPhase } : {}),
         };
       });
-      if (event.capabilities !== undefined && !targetInitializedRef.current) {
-        targetInitializedRef.current = true;
-        setTargetState((prev) => {
-          const cap = event.capabilities?.find((c) => c.provider === prev.provider);
-          if (cap?.status === "ready") {
-            return prev;
-          }
-          return defaultRunTarget(event.capabilities ?? [], readStickyEfforts());
-        });
+      if (event.capabilities !== undefined) {
+        reconcileTargetFromCapabilities(event.capabilities);
       }
       if (
         event.chatPage !== undefined &&
@@ -487,7 +493,7 @@ export function useStudio(
       unsubChanged();
       unsubInvalidated();
     };
-  }, [refreshSnapshot]);
+  }, [reconcileTargetFromCapabilities, refreshSnapshot]);
 
   // Single scope-keyed hydration effect (fires once on mount and on every scope switch).
   useEffect(() => {
@@ -675,6 +681,7 @@ export function useStudio(
   );
 
   const setTarget = useCallback((next: RunTarget) => {
+    targetUserEditedRef.current = true;
     setTargetState(next);
     const effort = next.options.reasoningEffort;
     if (effort !== undefined) {
@@ -790,12 +797,13 @@ export function useStudio(
           .catch(() => undefined);
       };
       try {
+        const effectiveTarget = normalizeTargetEffort(target, capabilitiesRef.current);
         let chatId = selectedChatIdRef.current;
         if (chatId === null) {
           const created = await window.zeke.createStudioChat({
             accountId: scope.accountId,
             workspaceId: scope.workspaceId,
-            lastTarget: target,
+            lastTarget: effectiveTarget,
           });
           if (scopeGenRef.current !== startGen || !sameScope(scopeRef.current, scope)) {
             return false;
@@ -826,7 +834,7 @@ export function useStudio(
           chatId,
           clientRequestId: makeClientRequestId(),
           prompt: trimmed,
-          target,
+          target: effectiveTarget,
           ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
         });
         if (scopeGenRef.current !== startGen || !sameScope(scopeRef.current, scope)) {

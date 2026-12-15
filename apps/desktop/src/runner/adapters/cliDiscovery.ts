@@ -1,4 +1,4 @@
-import type { RunnerProviderCapability, StudioProvider } from "@zeke/shared";
+import type { RunnerModelInfo, RunnerProviderCapability, StudioProvider } from "@zeke/shared";
 import { execFile } from "node:child_process";
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -6,6 +6,11 @@ import path from "node:path";
 import semver from "semver";
 import { resolveFinderSafePath } from "../pathResolver.ts";
 import { buildProviderChildEnv, isRecord } from "./adapterUtils.ts";
+import {
+  defaultDiscoverProviderModels,
+  defaultModelProbeTimeoutMillis,
+  type ProviderModelDiscoverer,
+} from "./modelDiscovery.ts";
 import { validateGoogleAuthUrl } from "./pathContainment.ts";
 
 /**
@@ -44,7 +49,7 @@ const providerMetadata: Readonly<Record<StudioProvider, ProviderCliMetadata>> = 
     minimumVersion: "0.100.0",
     installCommand: "npm install -g @openai/codex",
     authCommand: "codex login",
-    models: ["gpt-5.4", "gpt-5.3-codex", "o4-mini"],
+    models: ["gpt-5.4", "gpt-5.3-codex"],
     extraCandidates: () => ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"],
   },
   antigravity: {
@@ -52,7 +57,7 @@ const providerMetadata: Readonly<Record<StudioProvider, ProviderCliMetadata>> = 
     minimumVersion: "1.5.1",
     installCommand: "Download Antigravity (>= 1.5.1) from https://antigravity.google/download",
     authCommand: "agy login",
-    models: ["gemini-3.1-pro", "gemini-3-flash", "claude-sonnet-4-6"],
+    models: ["gemini-3.1-pro", "gemini-3-flash"],
     extraCandidates: (home) => [
       "/Applications/Antigravity.app/Contents/Resources/app/bin/agy",
       path.join(home, ".antigravity", "bin", "agy"),
@@ -81,6 +86,8 @@ export interface CliDiscoveryDeps {
   readonly resolvedPath?: () => string;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly probeTimeoutMillis?: number;
+  readonly modelProbeTimeoutMillis?: number;
+  readonly discoverModels?: ProviderModelDiscoverer;
 }
 
 const defaultProbeTimeoutMillis = 5_000;
@@ -242,9 +249,16 @@ const buildCapability = (
     readonly version: string | null;
     readonly configDir: string | null;
     readonly detail: string;
+    readonly modelInfos?: ReadonlyArray<RunnerModelInfo> | null;
   },
 ): RunnerProviderCapability => {
   const meta = providerMetadata[provider];
+  const discovered =
+    overrides.modelInfos !== undefined &&
+    overrides.modelInfos !== null &&
+    overrides.modelInfos.length > 0
+      ? overrides.modelInfos
+      : undefined;
   return {
     provider,
     status: overrides.status,
@@ -252,7 +266,8 @@ const buildCapability = (
     version: overrides.version,
     minimumVersion: meta.minimumVersion,
     configDir: overrides.configDir,
-    models: meta.models,
+    models: discovered !== undefined ? discovered.map((m) => m.id) : meta.models,
+    ...(discovered !== undefined ? { modelInfos: discovered } : {}),
     authCommand: meta.authCommand,
     installCommand: meta.installCommand,
     detail: overrides.detail,
@@ -262,12 +277,17 @@ const buildCapability = (
 /**
  * Probes a single CLI provider into one of the 4 locked Studio discovery states:
  * `not_installed | unsupported_version | signed_out | ready`.
+ *
+ * When `status === "ready"` and `includeModels !== false`, also queries the
+ * installed CLI for its live model catalog (with bounded timeout and clean
+ * fallback to static models on failure).
  */
 export const probeProviderCapability = async (
   provider: StudioProvider,
   options?: {
     readonly configDir?: string | null;
     readonly deps?: CliDiscoveryDeps;
+    readonly includeModels?: boolean;
   },
 ): Promise<RunnerProviderCapability> => {
   const meta = providerMetadata[provider];
@@ -279,7 +299,31 @@ export const probeProviderCapability = async (
   const findBinary = deps.findBinary ?? ((p, sp) => findCliBinary(p, sp));
   const execProbe = deps.execProbe ?? defaultExecProbe;
   const timeoutMillis = deps.probeTimeoutMillis ?? defaultProbeTimeoutMillis;
+  const modelTimeoutMillis = deps.modelProbeTimeoutMillis ?? defaultModelProbeTimeoutMillis;
   const requestedConfigDir = options?.configDir ?? null;
+  const includeModels = options?.includeModels !== false;
+  // Avoid spawning real OS CLIs inside unit tests that mock `execProbe` without `discoverModels`.
+  const modelDiscoverer =
+    deps.discoverModels ??
+    (deps.execProbe === undefined ? defaultDiscoverProviderModels : undefined);
+
+  const probeLiveModels = async (
+    binaryPath: string,
+    probeEnv: NodeJS.ProcessEnv,
+  ): Promise<ReadonlyArray<RunnerModelInfo> | null> => {
+    if (!includeModels || modelDiscoverer === undefined) {
+      return null;
+    }
+    try {
+      return await modelDiscoverer(provider, {
+        binaryPath,
+        env: probeEnv,
+        timeoutMillis: modelTimeoutMillis,
+      });
+    } catch {
+      return null;
+    }
+  };
 
   const binaryPath = findBinary(provider, resolvedPath);
   if (binaryPath === null) {
@@ -326,6 +370,7 @@ export const probeProviderCapability = async (
       timeoutMillis,
     });
     const parsed = parseClaudeAuthStatus(authResult);
+    const modelInfos = parsed.signedIn ? await probeLiveModels(binaryPath, probeEnv) : null;
     return buildCapability(provider, {
       status: parsed.signedIn ? "ready" : "signed_out",
       binaryPath,
@@ -334,6 +379,7 @@ export const probeProviderCapability = async (
       // to `~/.claude` changes Claude Code's macOS Keychain service-name hash.
       configDir: requestedConfigDir ?? baseEnv.CLAUDE_CONFIG_DIR ?? null,
       detail: parsed.signedIn ? "Signed in to Claude Code." : "Sign in with `claude auth login`.",
+      modelInfos,
     });
   }
 
@@ -343,12 +389,14 @@ export const probeProviderCapability = async (
       timeoutMillis,
     });
     const parsed = parseCodexAuthStatus(authResult);
+    const modelInfos = parsed.signedIn ? await probeLiveModels(binaryPath, probeEnv) : null;
     return buildCapability(provider, {
       status: parsed.signedIn ? "ready" : "signed_out",
       binaryPath,
       version,
       configDir: requestedConfigDir ?? baseEnv.CODEX_HOME ?? null,
       detail: parsed.signedIn ? "Signed in to Codex." : "Sign in with `codex login`.",
+      modelInfos,
     });
   }
 
@@ -357,6 +405,7 @@ export const probeProviderCapability = async (
     timeoutMillis,
   });
   const parsed = parseAntigravityAuthStatus(authResult);
+  const modelInfos = parsed.signedIn ? await probeLiveModels(binaryPath, probeEnv) : null;
   return buildCapability(provider, {
     status: parsed.signedIn ? "ready" : "signed_out",
     binaryPath,
@@ -367,11 +416,12 @@ export const probeProviderCapability = async (
       : parsed.authUrl !== null
         ? `Sign in with \`agy login\` (${parsed.authUrl}).`
         : "Sign in with `agy login`.",
+    modelInfos,
   });
 };
 
 /**
- * Short-lived `"ready"` capability cache so follow-up turns do not pay two
+ * Short-lived `"ready"` capability cache so follow-up turns do not pay
  * sequential OS subprocess spawns on every prompt, while explicit
  * `probeCapability()` calls and `retireSessions` / errors always invalidate it.
  */
@@ -385,17 +435,35 @@ export const createCapabilityProber = (options: {
   let invalidationEpoch = 0;
   let cachedReady:
     { readonly capability: RunnerProviderCapability; readonly expiresAt: number } | undefined;
+  let lastModelInfos: ReadonlyArray<RunnerModelInfo> | undefined;
 
   const probeFresh = async (): Promise<RunnerProviderCapability> => {
     const startEpoch = invalidationEpoch;
     const capability = await probeProviderCapability(options.provider, {
       configDir: options.configDir ?? null,
+      includeModels: true,
       ...(options.deps !== undefined ? { deps: options.deps } : {}),
     });
     if (startEpoch === invalidationEpoch && capability.status === "ready") {
-      cachedReady = { capability, expiresAt: Date.now() + readyTtlMillis };
-    } else if (startEpoch === invalidationEpoch) {
+      if (capability.modelInfos !== undefined && capability.modelInfos.length > 0) {
+        lastModelInfos = capability.modelInfos;
+        cachedReady = { capability, expiresAt: Date.now() + readyTtlMillis };
+        return capability;
+      }
+      const merged: RunnerProviderCapability =
+        lastModelInfos !== undefined && lastModelInfos.length > 0
+          ? {
+              ...capability,
+              models: lastModelInfos.map((m) => m.id),
+              modelInfos: lastModelInfos,
+            }
+          : capability;
+      cachedReady = { capability: merged, expiresAt: Date.now() + readyTtlMillis };
+      return merged;
+    }
+    if (startEpoch === invalidationEpoch) {
       cachedReady = undefined;
+      lastModelInfos = undefined;
     }
     return capability;
   };
@@ -406,11 +474,34 @@ export const createCapabilityProber = (options: {
       if (cachedReady !== undefined && Date.now() < cachedReady.expiresAt) {
         return cachedReady.capability;
       }
-      return probeFresh();
+      const startEpoch = invalidationEpoch;
+      const capability = await probeProviderCapability(options.provider, {
+        configDir: options.configDir ?? null,
+        includeModels: false,
+        ...(options.deps !== undefined ? { deps: options.deps } : {}),
+      });
+      if (startEpoch === invalidationEpoch && capability.status === "ready") {
+        const merged: RunnerProviderCapability =
+          lastModelInfos !== undefined && lastModelInfos.length > 0
+            ? {
+                ...capability,
+                models: lastModelInfos.map((m) => m.id),
+                modelInfos: lastModelInfos,
+              }
+            : capability;
+        cachedReady = { capability: merged, expiresAt: Date.now() + readyTtlMillis };
+        return merged;
+      }
+      if (startEpoch === invalidationEpoch) {
+        cachedReady = undefined;
+        lastModelInfos = undefined;
+      }
+      return capability;
     },
     invalidate: () => {
       invalidationEpoch += 1;
       cachedReady = undefined;
+      lastModelInfos = undefined;
     },
   };
 };

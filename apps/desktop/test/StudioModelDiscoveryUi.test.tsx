@@ -1,0 +1,297 @@
+// @vitest-environment jsdom
+import type {
+  RunnerProviderCapability,
+  RunTarget,
+  StudioProvider,
+  StudioReasoningEffort,
+} from "@zeke/shared";
+import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { StudioModelPicker } from "../src/renderer/components/studio/studio-model-picker.tsx";
+import {
+  defaultRunTarget,
+  modelLabelFor,
+  modelsForProvider,
+  normalizeTargetEffort,
+  reconcileInitialTarget,
+  studioModelKey,
+} from "../src/renderer/lib/studioModels.ts";
+import { useStudio } from "../src/renderer/lib/useStudio.ts";
+import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
+
+installDialogShims();
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const liveCapabilities: ReadonlyArray<RunnerProviderCapability> = [
+  {
+    provider: "claude-code",
+    status: "ready",
+    binaryPath: "/Users/test/.local/bin/claude",
+    version: "2.1.346",
+    minimumVersion: "2.0.0",
+    configDir: null,
+    models: ["claude-opus-5-5", "claude-fable-5-2", "claude-opus-4-6"],
+    modelInfos: [
+      {
+        id: "claude-opus-5-5",
+        label: "Opus 5.5",
+        isDefault: true,
+        supportsEffort: true,
+        supportedEfforts: ["low", "medium", "high", "max"],
+      },
+      {
+        id: "claude-fable-5-2",
+        label: "Fable 5.2",
+        supportsEffort: true,
+        supportedEfforts: ["low", "high"],
+      },
+      {
+        id: "claude-opus-4-6",
+        label: "Opus 4.6",
+        overflow: true,
+        supportsEffort: true,
+        supportedEfforts: ["low", "medium", "high", "max"],
+      },
+    ],
+    installCommand: "curl -fsSL https://claude.ai/install.sh | bash",
+    authCommand: "claude auth login",
+    detail: "Signed in to Claude Code.",
+  },
+  {
+    provider: "codex",
+    status: "ready",
+    binaryPath: "/opt/homebrew/bin/codex",
+    version: "0.177.4",
+    minimumVersion: "0.100.0",
+    configDir: null,
+    models: ["gpt-6.3-astra", "gpt-6.2-sol"],
+    modelInfos: [
+      {
+        id: "gpt-6.3-astra",
+        label: "GPT-6.3-Astra",
+        isDefault: true,
+        supportsEffort: true,
+        supportedEfforts: ["low", "medium", "high", "max"],
+      },
+      {
+        id: "gpt-6.2-sol",
+        label: "GPT-6.2-Sol",
+        supportsEffort: false,
+      },
+    ],
+    installCommand: "npm install -g @openai/codex",
+    authCommand: "codex login",
+    detail: "Signed in to Codex.",
+  },
+  {
+    provider: "antigravity",
+    status: "not_installed",
+    binaryPath: null,
+    version: null,
+    minimumVersion: "1.5.1",
+    configDir: null,
+    models: ["gemini-3.1-pro", "gemini-3-flash"],
+    installCommand: "Download Antigravity",
+    authCommand: "agy login",
+    detail: "agy CLI was not found on PATH.",
+  },
+];
+
+describe("Studio live model catalog and picker UI", () => {
+  it("replaces stale static models with live discovered modelInfos and upgrades initial bootstrap target", () => {
+    const claudeChoices = modelsForProvider("claude-code", liveCapabilities);
+    expect(claudeChoices.map((c) => c.model)).toEqual([
+      "claude-opus-5-5",
+      "claude-fable-5-2",
+      "claude-opus-4-6",
+    ]);
+    expect(claudeChoices.map((c) => c.label)).toEqual(["Opus 5.5", "Fable 5.2", "Opus 4.6"]);
+
+    const codexChoices = modelsForProvider("codex", liveCapabilities);
+    expect(codexChoices.map((c) => c.model)).toEqual(["gpt-6.3-astra", "gpt-6.2-sol"]);
+    expect(codexChoices.find((c) => c.model === "o4-mini")).toBeUndefined();
+
+    expect(modelLabelFor("codex", "gpt-6.3-astra", liveCapabilities)).toBe("GPT-6.3-Astra");
+
+    const bootstrapTarget = defaultRunTarget([], {});
+    const reconciled = reconcileInitialTarget(bootstrapTarget, liveCapabilities, {});
+    expect(reconciled.provider).toBe("claude-code");
+    expect(reconciled.model).toBe("claude-opus-5-5");
+    expect(reconciled.options.reasoningEffort).toBe("medium");
+  });
+
+  it("hides overflow models behind Older models toggle and scopes reasoning effort options per model", async () => {
+    const user = userEvent.setup();
+    let currentTarget: RunTarget = defaultRunTarget(liveCapabilities, {});
+    const stickyEfforts: Record<string, StudioReasoningEffort> = {};
+    const onChangeTarget = vi.fn<(next: RunTarget) => void>((next) => {
+      currentTarget = next;
+    });
+    const onToggleFavorite = vi.fn<(provider: StudioProvider, model: string) => void>();
+
+    const { rerender } = render(
+      <StudioModelPicker
+        target={currentTarget}
+        capabilities={liveCapabilities}
+        favorites={[]}
+        stickyEfforts={stickyEfforts}
+        disabled={false}
+        onChangeTarget={onChangeTarget}
+        onToggleFavorite={onToggleFavorite}
+      />,
+    );
+
+    // Trigger displays live discovered label ("Opus 5.5") instead of stale static fallback.
+    await user.click(screen.getByRole("button", { name: /Opus 5\.5/ }));
+    expect(screen.getByRole("button", { name: "Opus 5.5" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "Fable 5.2" }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+
+    // Overflow model is hidden until expanded.
+    expect(screen.queryByRole("button", { name: "Opus 4.6" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: /Older models \(1\)/ }));
+    expect(screen.getByRole("button", { name: "Opus 4.6" })).toBeTruthy();
+
+    // Selecting Fable 5.2 (supports only low/high) clamps "medium" to "low".
+    await user.click(screen.getByRole("button", { name: "Fable 5.2" }));
+    expect(onChangeTarget).toHaveBeenLastCalledWith({
+      providerInstanceId: "claude-code:default",
+      provider: "claude-code",
+      model: "claude-fable-5-2",
+      options: {
+        permissionMode: "supervised",
+        reasoningEffort: "low",
+      },
+    });
+
+    rerender(
+      <StudioModelPicker
+        target={currentTarget}
+        capabilities={liveCapabilities}
+        favorites={[studioModelKey("claude-code", "claude-fable-5-2")]}
+        stickyEfforts={stickyEfforts}
+        disabled={false}
+        onChangeTarget={onChangeTarget}
+        onToggleFavorite={onToggleFavorite}
+      />,
+    );
+
+    // Reasoning effort radio group now renders only Low and High (no Medium or Max).
+    expect(screen.getByText("Low")).toBeTruthy();
+    expect(screen.getByText("High")).toBeTruthy();
+    expect(screen.queryByText("Medium")).toBeNull();
+    expect(screen.queryByText("Max")).toBeNull();
+
+    // Switching to Codex tab shows live Codex models and omits reasoningEffort for non-effort model.
+    await user.click(screen.getByRole("tab", { name: /^Codex/ }));
+    expect(screen.getByRole("button", { name: "GPT-6.3-Astra" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "o4-mini" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "GPT-6.2-Sol" }));
+    expect(onChangeTarget).toHaveBeenLastCalledWith({
+      providerInstanceId: "codex:default",
+      provider: "codex",
+      model: "gpt-6.2-sol",
+      options: {
+        permissionMode: "supervised",
+      },
+    });
+  });
+
+  it("preserves explicit user target when background capabilities arrive late and upgrades untouched target after sign-in recheck", async () => {
+    const scope = { accountId: "acc-1", workspaceId: "ws-1" };
+    const signedOutCaps: ReadonlyArray<RunnerProviderCapability> = liveCapabilities.map(
+      ({ modelInfos: _omitted, ...rest }) => ({
+        ...rest,
+        status: "signed_out",
+        models: rest.provider === "claude-code" ? ["claude-sonnet-4-6"] : ["gpt-5.4"],
+      }),
+    );
+
+    let emitChanged:
+      | ((event: {
+          readonly revision: number;
+          readonly scope: { readonly accountId: string; readonly workspaceId: string };
+          readonly chatId: string | null;
+          readonly capabilities?: ReadonlyArray<RunnerProviderCapability>;
+        }) => void)
+      | undefined;
+
+    stubZeke();
+    window.zeke = {
+      ...window.zeke,
+      getStudioSnapshot: vi.fn<typeof window.zeke.getStudioSnapshot>(async () => ({
+        enabled: true,
+        revision: 1,
+        scope,
+        chats: [],
+        capabilities: signedOutCaps,
+        activeRunIds: [],
+        pendingApprovalCount: 0,
+        runnerPhase: "ready" as const,
+        notice: null,
+      })),
+      onStudioChanged: vi.fn<typeof window.zeke.onStudioChanged>((cb) => {
+        emitChanged = cb;
+        return () => undefined;
+      }),
+      onStudioInvalidated: vi.fn<typeof window.zeke.onStudioInvalidated>(() => () => undefined),
+      setStudioVisibleChat: vi.fn<typeof window.zeke.setStudioVisibleChat>(async () => undefined),
+    };
+
+    // Case 1: Untouched bootstrap target starts signed_out, then upgrades on recheck ready+modelInfos.
+    const untouched = renderHook(() => useStudio(scope, true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(untouched.result.current.target.model).toBe("claude-sonnet-4-6");
+
+    await act(async () => {
+      emitChanged?.({
+        revision: 2,
+        scope,
+        chatId: null,
+        capabilities: liveCapabilities,
+      });
+    });
+    expect(untouched.result.current.target.model).toBe("claude-opus-5-5");
+    untouched.unmount();
+
+    // Case 2: Explicit user choice before background capabilities arrive is NEVER clobbered.
+    const userPicked = renderHook(() => useStudio(scope, true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      userPicked.result.current.setTarget({
+        providerInstanceId: "codex:default",
+        provider: "codex",
+        model: "gpt-6.2-sol",
+        options: { permissionMode: "allow_edits", reasoningEffort: "high" },
+      });
+    });
+    await act(async () => {
+      emitChanged?.({
+        revision: 3,
+        scope,
+        chatId: null,
+        capabilities: liveCapabilities,
+      });
+    });
+    expect(userPicked.result.current.target.provider).toBe("codex");
+    expect(userPicked.result.current.target.model).toBe("gpt-6.2-sol");
+    expect(
+      normalizeTargetEffort(userPicked.result.current.target, liveCapabilities).options
+        .reasoningEffort,
+    ).toBeUndefined();
+    userPicked.unmount();
+  });
+});

@@ -150,3 +150,74 @@ export const executeStudioProviderAction = (deps: {
     yield* publishCapabilities(scope, capabilities);
     return { ok: true as const, data: { capabilities } };
   });
+
+/**
+ * Generation-fenced capability probe controller so an earlier startup probe can
+ * never overwrite or publish stale capabilities after a newer forced `recheck`.
+ */
+export const createCapabilityProbeController = (deps: {
+  readonly enabled: boolean;
+  readonly supervisor: Pick<
+    RunnerSupervisorService,
+    "start" | "waitUntilReady" | "probeCapabilities"
+  >;
+  readonly publishCapabilities: (
+    capabilities: ReadonlyArray<RunnerProviderCapability>,
+  ) => Effect.Effect<void>;
+  readonly probeTimeoutMillis?: number;
+}) => {
+  const probeTimeoutMillis = deps.probeTimeoutMillis ?? 15_000;
+  let cached: ReadonlyArray<RunnerProviderCapability> = [];
+  let probedOnce = false;
+  let backgroundInFlight = false;
+  let probeGeneration = 0;
+
+  const refresh = (
+    force: boolean,
+    options?: { readonly publish?: boolean },
+  ): Effect.Effect<ReadonlyArray<RunnerProviderCapability>> =>
+    Effect.gen(function* () {
+      if (!deps.enabled) {
+        return [] as const;
+      }
+      if (!force && probedOnce && cached.length > 0) {
+        return cached;
+      }
+      const myGen = ++probeGeneration;
+      yield* deps.supervisor.start;
+      const ready = yield* deps.supervisor.waitUntilReady(5_000);
+      if (!ready || myGen !== probeGeneration) {
+        return cached;
+      }
+      const probed = yield* deps.supervisor.probeCapabilities(undefined, probeTimeoutMillis);
+      if (myGen === probeGeneration && probed.length > 0) {
+        cached = probed;
+        probedOnce = true;
+        if (options?.publish === true) {
+          yield* deps.publishCapabilities(probed);
+        }
+      }
+      return cached;
+    });
+
+  const runBackgroundProbe: Effect.Effect<void> = Effect.gen(function* () {
+    if (!deps.enabled || probedOnce || backgroundInFlight) {
+      return;
+    }
+    backgroundInFlight = true;
+    yield* refresh(false, { publish: true }).pipe(
+      Effect.asVoid,
+      Effect.ensuring(
+        Effect.sync(() => {
+          backgroundInFlight = false;
+        }),
+      ),
+    );
+  });
+
+  return {
+    getCached: (): ReadonlyArray<RunnerProviderCapability> => cached,
+    refresh,
+    runBackgroundProbe,
+  };
+};

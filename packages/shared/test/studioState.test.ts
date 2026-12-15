@@ -11,6 +11,8 @@ import {
   InitializeCommand,
   MainToRunnerEnvelope,
   orphanApprovalState,
+  RunnerModelInfo,
+  RunnerProviderCapability,
   RunnerToMainEnvelope,
   RunTarget,
   settleApprovalState,
@@ -300,6 +302,31 @@ describe("Studio wire & protocol schemas", () => {
       },
     });
     expect(Schema.is(ChildRegisteredEvent)(runnerEnvelope.payload)).toBe(true);
+
+    const modelInfo = Schema.decodeUnknownSync(RunnerModelInfo)({
+      id: "claude-opus-5-5",
+      label: "Opus 5.5",
+      description: "Complex work and everyday tasks",
+      isDefault: true,
+      supportsEffort: true,
+      supportedEfforts: ["low", "medium", "high", "max"],
+    });
+    expect(modelInfo.id).toBe("claude-opus-5-5");
+
+    const capabilityWithModels = Schema.decodeUnknownSync(RunnerProviderCapability)({
+      provider: "claude-code",
+      status: "ready",
+      binaryPath: "/usr/local/bin/claude",
+      version: "2.1.346",
+      minimumVersion: "2.0.0",
+      configDir: null,
+      models: ["claude-opus-5-5"],
+      modelInfos: [modelInfo],
+      authCommand: "claude auth login",
+      installCommand: "curl -fsSL https://claude.ai/install.sh | bash",
+      detail: "Signed in to Claude Code.",
+    });
+    expect(capabilityWithModels.modelInfos?.[0]?.label).toBe("Opus 5.5");
   });
 
   it("canonicalizes object key order and sparse array holes deterministically", () => {

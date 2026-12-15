@@ -15,6 +15,7 @@ import type {
   StudioPlan,
   StudioPlanStep,
 } from "@zeke/shared";
+import { isStudioReasoningEffort } from "@zeke/shared/studioState";
 import { Effect } from "effect";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -600,12 +601,8 @@ const requestInteractiveClaudeApproval = async (
 
 const mapReasoningEffort = (
   effort: AdapterRunInput["target"]["options"]["reasoningEffort"],
-): "low" | "medium" | "high" | "max" | undefined => {
-  if (effort === "low" || effort === "medium" || effort === "high" || effort === "max") {
-    return effort;
-  }
-  return undefined;
-};
+): "low" | "medium" | "high" | "max" | undefined =>
+  isStudioReasoningEffort(effort) ? effort : undefined;
 
 export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): HarnessAdapter => {
   const credentialLock = options.credentialLock ?? makeCredentialLock();

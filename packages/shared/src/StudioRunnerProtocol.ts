@@ -14,6 +14,7 @@ import {
   StudioProvider,
   StudioProviderHealthStatus,
   StudioProviderSessionId,
+  StudioReasoningEffort,
   StudioRunId,
   StudioTerminalRunStatus,
   StudioTitle,
@@ -42,6 +43,17 @@ export const RunnerLimits = Schema.Struct({
 });
 export type RunnerLimits = typeof RunnerLimits.Type;
 
+export const RunnerModelInfo = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  description: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(300)))),
+  isDefault: Schema.optionalKey(Schema.Boolean),
+  overflow: Schema.optionalKey(Schema.Boolean),
+  supportsEffort: Schema.optionalKey(Schema.Boolean),
+  supportedEfforts: Schema.optionalKey(Schema.Array(StudioReasoningEffort)),
+});
+export type RunnerModelInfo = typeof RunnerModelInfo.Type;
+
 export const RunnerProviderCapability = Schema.Struct({
   provider: StudioProvider,
   status: StudioProviderHealthStatus,
@@ -50,6 +62,7 @@ export const RunnerProviderCapability = Schema.Struct({
   minimumVersion: Schema.NullOr(Schema.String),
   configDir: Schema.NullOr(Schema.String),
   models: Schema.Array(Schema.String),
+  modelInfos: Schema.optionalKey(Schema.Array(RunnerModelInfo)),
   authCommand: Schema.NullOr(Schema.String),
   installCommand: Schema.NullOr(Schema.String),
   detail: Schema.NullOr(Schema.String),

@@ -41,6 +41,7 @@ export {
   canTransitionRunStatus,
   decideApprovalState,
   expireApprovalState,
+  isStudioReasoningEffort,
   isTerminalApprovalStatus,
   isTerminalRunStatus,
   orphanApprovalState,

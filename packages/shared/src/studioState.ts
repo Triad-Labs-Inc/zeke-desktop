@@ -13,6 +13,9 @@ export type StudioPermissionMode = (typeof studioPermissionModes)[number];
 export const studioReasoningEfforts = ["low", "medium", "high", "max"] as const;
 export type StudioReasoningEffort = (typeof studioReasoningEfforts)[number];
 
+export const isStudioReasoningEffort = (value: unknown): value is StudioReasoningEffort =>
+  value === "low" || value === "medium" || value === "high" || value === "max";
+
 export const studioRunOrigins = ["studio", "delegation", "channel"] as const;
 export type StudioRunOrigin = (typeof studioRunOrigins)[number];
 

@@ -45,7 +45,10 @@ import {
   scopeKeyOf,
   type StudioService,
 } from "./studioProjection.ts";
-import { executeStudioProviderAction } from "./studioProviderActions.ts";
+import {
+  createCapabilityProbeController,
+  executeStudioProviderAction,
+} from "./studioProviderActions.ts";
 import { StudioRunScheduler, studioMaxGlobalConcurrentRuns } from "./studioScheduler.ts";
 
 export { studioMaxGlobalConcurrentRuns, type StudioService };
@@ -98,9 +101,6 @@ const makeStudio = Effect.gen(function* () {
   let revision = 0;
   let currentScope: StudioScope | null = null;
   let visibleChatId: string | null = null;
-  let cachedCapabilities: ReadonlyArray<RunnerProviderCapability> = [];
-  let capabilityProbedOnce = false;
-  let capabilityProbeInFlight = false;
   const providerGenerations = new Map<StudioProvider, number>();
   const scopeNotices = new Map<string, string>();
   const scheduler = new StudioRunScheduler(studioMaxGlobalConcurrentRuns);
@@ -503,29 +503,6 @@ const makeStudio = Effect.gen(function* () {
 
   yield* syncScopeFromWorkspaces;
 
-  const refreshCapabilities = (
-    force: boolean,
-  ): Effect.Effect<ReadonlyArray<RunnerProviderCapability>> =>
-    Effect.gen(function* () {
-      if (!config.enabled) {
-        return [] as const;
-      }
-      if (!force && capabilityProbedOnce && cachedCapabilities.length > 0) {
-        return cachedCapabilities;
-      }
-      yield* supervisor.start;
-      const ready = yield* supervisor.waitUntilReady(5_000);
-      if (!ready) {
-        return cachedCapabilities;
-      }
-      const probed = yield* supervisor.probeCapabilities(undefined, 8_000);
-      if (probed.length > 0) {
-        cachedCapabilities = probed;
-        capabilityProbedOnce = true;
-      }
-      return cachedCapabilities;
-    });
-
   const publishLiveCapabilities = (
     capabilities: ReadonlyArray<RunnerProviderCapability>,
   ): Effect.Effect<void> =>
@@ -544,25 +521,16 @@ const makeStudio = Effect.gen(function* () {
       }),
     );
 
-  const triggerBackgroundCapabilityProbe: Effect.Effect<void> = Effect.gen(function* () {
-    if (!config.enabled || capabilityProbedOnce || capabilityProbeInFlight) {
-      return;
-    }
-    capabilityProbeInFlight = true;
-    yield* Effect.forkIn(
-      refreshCapabilities(false).pipe(
-        Effect.tap((capabilities) =>
-          capabilities.length === 0 ? Effect.void : publishLiveCapabilities(capabilities),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            capabilityProbeInFlight = false;
-          }),
-        ),
-      ),
-      serviceScope,
-    );
+  const capabilityProbes = createCapabilityProbeController({
+    enabled: config.enabled,
+    supervisor,
+    publishCapabilities: publishLiveCapabilities,
   });
+
+  const triggerBackgroundCapabilityProbe: Effect.Effect<void> = Effect.forkIn(
+    capabilityProbes.runBackgroundProbe,
+    serviceScope,
+  ).pipe(Effect.asVoid);
 
   const enqueueRun = (
     scope: StudioScope,
@@ -692,7 +660,7 @@ const makeStudio = Effect.gen(function* () {
           revision,
           scope: null,
           chats: [],
-          capabilities: cachedCapabilities,
+          capabilities: capabilityProbes.getCached(),
           activeRunIds: [],
           pendingApprovalCount: 0,
           runnerPhase: supervisor.state().phase,
@@ -734,7 +702,7 @@ const makeStudio = Effect.gen(function* () {
         revision: snapRevision,
         scope,
         chats: summary.chats,
-        capabilities: cachedCapabilities,
+        capabilities: capabilityProbes.getCached(),
         activeRunIds,
         pendingApprovalCount: summary.pendingApprovalCount,
         runnerPhase: supervisor.state().phase,
@@ -933,21 +901,21 @@ const makeStudio = Effect.gen(function* () {
         }),
       ),
 
-    getCapabilities: (refresh = false) => refreshCapabilities(refresh),
+    getCapabilities: (refresh = false) => capabilityProbes.refresh(refresh),
 
     triggerProviderAction: (request) =>
       withValidatedScope(request, (scope) =>
         executeStudioProviderAction({
           scope,
           request,
-          cachedCapabilities,
+          cachedCapabilities: capabilityProbes.getCached(),
           knownOpenScopes: Array.from(knownOpenScopes.values()),
           providerGenerations,
           store,
           supervisor,
           browser,
           clipboard,
-          refreshCapabilities,
+          refreshCapabilities: (force) => capabilityProbes.refresh(force),
           publishCapabilities: (_targetScope, capabilities) =>
             publishLiveCapabilities(capabilities),
         }),
