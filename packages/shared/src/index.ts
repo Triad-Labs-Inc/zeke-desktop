@@ -1147,6 +1147,18 @@ export {
   UnregisterPushDeviceRequest,
 } from "./PushDevices.ts";
 export {
+  type ParsedStudioFileUrl,
+  readStudioFileUrl,
+  studioFileHost,
+  studioFileKindForPath,
+  studioFileKinds,
+  type StudioFileKind,
+  studioFileScheme,
+  studioFileUrl,
+  studioMimeTypeForPath,
+  studioSafeServeMimeType,
+} from "./studioFileUrls.ts";
+export {
   type ApprovalLifecycleState,
   type ApprovalTransitionFailureReason,
   type ApprovalTransitionResult,
