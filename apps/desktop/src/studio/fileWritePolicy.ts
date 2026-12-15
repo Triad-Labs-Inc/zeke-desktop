@@ -121,9 +121,20 @@ export const checkProtectedStudioFolder = (
   canonicalProtectedRoots: ReadonlyArray<string>,
 ): ProtectedFolderReason | null => {
   for (const root of canonicalProtectedRoots) {
-    if (isWithinDirectoryCaseInsensitive(root, resolvedPath)) {
-      return "protected_studio_root";
+    if (!isWithinDirectoryCaseInsensitive(root, resolvedPath)) {
+      continue;
     }
+    // When a protected root encloses `workDir` (e.g. `~/.zeke/studio`), allow
+    // writes strictly inside the active `workDir` while protecting every other
+    // account, workspace, chat, `imports/`, and `library/` under that root.
+    if (
+      isWithinDirectory(root, canonicalWorkDir) &&
+      root !== canonicalWorkDir &&
+      isWithinDirectory(canonicalWorkDir, resolvedPath)
+    ) {
+      continue;
+    }
+    return "protected_studio_root";
   }
 
   const chatRoot = path.dirname(canonicalWorkDir);
@@ -182,14 +193,13 @@ const inspectWorkDirTarget = (
     canonicalWorkDir,
     canonicalProtectedRoots,
   );
+  const insideWorkDir = isWithinDirectory(canonicalWorkDir, walked.resolvedPath);
   const containmentDenial: PathContainmentDenialReason | null = walked.danglingSymlink
     ? "dangling_symlink_ancestor"
-    : walked.sawSymlink
-      ? isWithinDirectory(canonicalWorkDir, walked.resolvedPath)
+    : !insideWorkDir
+      ? "path_escapes_work_dir"
+      : walked.sawSymlink
         ? "symlink_target_forbidden"
-        : "path_escapes_work_dir"
-      : !isWithinDirectory(canonicalWorkDir, walked.resolvedPath)
-        ? "path_escapes_work_dir"
         : null;
 
   return {

@@ -8,13 +8,13 @@ import {
   openSync,
   type Stats,
 } from "node:fs";
-import { copyFile, type FileHandle, link, mkdir, open, rename, rm } from "node:fs/promises";
+import { type FileHandle, link, mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { assertContainedPath, StudioPathContainmentError } from "./pathContainment.ts";
 
 /**
- * Shared low-level symlink-safe filesystem and APFS copy-on-write primitives
- * for Electron main and the Studio runner.
+ * Shared low-level symlink-safe filesystem and handle-bound async copy
+ * primitives for Electron main and the Studio runner.
  *
  * Plain Node/TypeScript with zero Electron, Effect, or `node:sqlite` imports.
  */
@@ -166,18 +166,25 @@ const openFileNoFollowAsync = async (
   }
 };
 
-const fallbackCopyErrors = new Set(["EXDEV", "ENOTSUP", "EOPNOTSUPP", "EINVAL", "ENOSYS"]);
+const copyChunkBytes = 256 * 1024;
 
-export interface CopyFileCoWAsyncOptions {
-  readonly mode?: number;
-  readonly maxBytes?: number;
+export interface ExpectedFileIdentity {
+  readonly dev: number;
+  readonly ino: number;
 }
 
-export interface CopyFileCoWUniqueOptions extends CopyFileCoWAsyncOptions {
+export interface CopyFileSafeAsyncOptions {
+  readonly mode?: number;
+  readonly maxBytes?: number;
+  /** When set, verifies the `O_NOFOLLOW`-opened source handle still matches this `(dev, ino)` before copying. */
+  readonly expectedIdentity?: ExpectedFileIdentity;
+}
+
+export interface CopyFileUniqueOptions extends CopyFileSafeAsyncOptions {
   readonly maxCollisionAttempts?: number;
 }
 
-export interface CopyFileCoWUniqueResult {
+export interface CopyFileUniqueResult {
   readonly fileName: string;
   readonly dstPath: string;
   readonly sizeBytes: number;
@@ -185,71 +192,108 @@ export interface CopyFileCoWUniqueResult {
 
 const defaultMaxCollisionAttempts = 1000;
 
-const stageCoWCopyAsync = async (
+const writeAllBytes = async (
+  handle: FileHandle,
+  buffer: Uint8Array,
+  length: number,
+): Promise<void> => {
+  let offset = 0;
+  while (offset < length) {
+    const { bytesWritten } = await handle.write(buffer, offset, length - offset);
+    if (bytesWritten <= 0) {
+      throw new Error("Short write while copying Studio file.");
+    }
+    offset += bytesWritten;
+  }
+};
+
+/**
+ * Stages a copy into a private `.tmp-*` file inside `dstDir` while keeping the
+ * `O_NOFOLLOW | O_NONBLOCK` source handle open throughout the copy. Never
+ * reopens `srcPath` by pathname, closing the symlink-replacement TOCTOU window,
+ * and enforces `maxBytes` continuously as bytes are streamed.
+ */
+const stageVerifiedCopyAsync = async (
   srcPath: string,
   dstDir: string,
-  options?: CopyFileCoWAsyncOptions,
+  options?: CopyFileSafeAsyncOptions,
 ): Promise<{ readonly tmpPath: string; readonly sizeBytes: number }> => {
   const mode = options?.mode ?? 0o600;
   const maxBytes = options?.maxBytes ?? studioMaxFileBytes;
 
   const src = await openFileNoFollowAsync(srcPath);
+  let dstHandle: FileHandle | undefined;
+  let tmpPath: string | undefined;
   try {
+    if (
+      options?.expectedIdentity !== undefined &&
+      (src.stat.dev !== options.expectedIdentity.dev ||
+        src.stat.ino !== options.expectedIdentity.ino)
+    ) {
+      throw new StudioPathContainmentError({
+        reason: "symlink_rejected",
+        message: "Source file changed while preparing copy.",
+      });
+    }
     if (src.stat.size > maxBytes) {
       throw new StudioFileTooLargeError({ sizeBytes: src.stat.size, maxBytes });
     }
+
+    await mkdir(dstDir, { recursive: true, mode: 0o700 });
+    tmpPath = path.join(dstDir, `.tmp-${randomUUID()}`);
+    const dstFlags =
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+    dstHandle = await open(tmpPath, dstFlags, mode);
+
+    const buffer = Buffer.allocUnsafe(Math.min(copyChunkBytes, Math.max(1, maxBytes)));
+    let totalBytes = 0;
+    while (true) {
+      const { bytesRead } = await src.handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) {
+        break;
+      }
+      totalBytes += bytesRead;
+      if (totalBytes > maxBytes) {
+        throw new StudioFileTooLargeError({ sizeBytes: totalBytes, maxBytes });
+      }
+      await writeAllBytes(dstHandle, buffer, bytesRead);
+    }
+
+    if (process.platform !== "win32") {
+      await dstHandle.chmod(mode);
+    }
+    await dstHandle.close();
+    dstHandle = undefined;
+
+    return { tmpPath, sizeBytes: totalBytes };
+  } catch (error) {
+    if (dstHandle !== undefined) {
+      await dstHandle.close().catch(() => undefined);
+    }
+    if (tmpPath !== undefined) {
+      await rm(tmpPath, { force: true }).catch(() => undefined);
+    }
+    throw error;
   } finally {
     await src.handle.close().catch(() => undefined);
-  }
-
-  await mkdir(dstDir, { recursive: true, mode: 0o700 });
-  const tmpPath = path.join(dstDir, `.tmp-${randomUUID()}`);
-  try {
-    try {
-      await copyFile(srcPath, tmpPath, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
-    } catch (error) {
-      if (!fallbackCopyErrors.has(errnoCodeOf(error))) {
-        throw error;
-      }
-      await copyFile(srcPath, tmpPath, constants.COPYFILE_EXCL);
-    }
-
-    const copied = await openFileNoFollowAsync(tmpPath);
-    let sizeBytes: number;
-    try {
-      sizeBytes = copied.stat.size;
-      if (sizeBytes > maxBytes) {
-        throw new StudioFileTooLargeError({ sizeBytes, maxBytes });
-      }
-      if (process.platform !== "win32") {
-        await copied.handle.chmod(mode);
-      }
-    } finally {
-      await copied.handle.close().catch(() => undefined);
-    }
-
-    return { tmpPath, sizeBytes };
-  } catch (error) {
-    await rm(tmpPath, { force: true }).catch(() => undefined);
-    throw error;
   }
 };
 
 /**
- * Asynchronous off-main-thread APFS copy-on-write (`COPYFILE_FICLONE`) copy
- * running on Node's libuv thread pool so large file snapshots and exports
- * never block Electron's main event loop.
- *
- * Verifies the source and post-copy temporary file without following symlinks
- * or blocking on FIFOs, re-checks `stat.size <= maxBytes` after copying to
- * defeat TOCTOU file growth, and returns the verified byte count.
+ * Asynchronous handle-bound copy running on Node's libuv thread pool so large
+ * copies never block Electron's main event loop and can never follow a
+ * replacement symlink swapped in at `srcPath` after validation.
  */
-export const copyFileCoWAsync = async (
+export const copyFileSafeAsync = async (
   srcPath: string,
   dstPath: string,
-  options?: CopyFileCoWAsyncOptions,
+  options?: CopyFileSafeAsyncOptions,
 ): Promise<{ readonly sizeBytes: number }> => {
-  const { tmpPath, sizeBytes } = await stageCoWCopyAsync(srcPath, path.dirname(dstPath), options);
+  const { tmpPath, sizeBytes } = await stageVerifiedCopyAsync(
+    srcPath,
+    path.dirname(dstPath),
+    options,
+  );
   try {
     await rename(tmpPath, dstPath);
     return { sizeBytes };
@@ -260,20 +304,21 @@ export const copyFileCoWAsync = async (
 };
 
 /**
- * Atomically publishes a CoW copy into `dstDir` without ever overwriting an
- * existing file (eliminating concurrent rename TOCTOU races).
+ * Atomically publishes a handle-bound verified copy into `dstDir` without ever
+ * overwriting an existing file (eliminating concurrent rename races and
+ * symlink-replacement TOCTOU).
  *
- * Stages into a private `.tmp-*` file with `COPYFILE_FICLONE | COPYFILE_EXCL`,
- * verifies post-copy `sizeBytes <= maxBytes` and `chmod(mode)` via an
- * `O_NOFOLLOW | O_NONBLOCK` handle, then links to `baseName` (or `base-2.ext`,
- * `base-3.ext`, ...) via `fs.promises.link` retrying on `EEXIST`.
+ * Streams directly from an open `O_NOFOLLOW | O_NONBLOCK` source handle into a
+ * private `O_CREAT | O_EXCL | O_NOFOLLOW` `.tmp-*` file while enforcing
+ * `maxBytes`, then links to `baseName` (or `base-2.ext`, `base-3.ext`, ...)
+ * via `fs.promises.link` retrying on `EEXIST`.
  */
-export const copyFileCoWUniqueAsync = async (
+export const copyFileUniqueAsync = async (
   srcPath: string,
   dstDir: string,
   baseName: string,
-  options?: CopyFileCoWUniqueOptions,
-): Promise<CopyFileCoWUniqueResult> => {
+  options?: CopyFileUniqueOptions,
+): Promise<CopyFileUniqueResult> => {
   if (
     baseName.length === 0 ||
     baseName.includes("\0") ||
@@ -292,7 +337,7 @@ export const copyFileCoWUniqueAsync = async (
     1,
     Math.floor(options?.maxCollisionAttempts ?? defaultMaxCollisionAttempts),
   );
-  const { tmpPath, sizeBytes } = await stageCoWCopyAsync(srcPath, dstDir, options);
+  const { tmpPath, sizeBytes } = await stageVerifiedCopyAsync(srcPath, dstDir, options);
   try {
     const ext = path.extname(baseName);
     const stem = ext.length > 0 ? baseName.slice(0, -ext.length) : baseName;

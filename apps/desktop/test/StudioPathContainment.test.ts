@@ -19,8 +19,8 @@ import {
   verifyPathContainedInWorkDir,
 } from "../src/studio/fileWritePolicy.ts";
 import {
-  copyFileCoWAsync,
-  copyFileCoWUniqueAsync,
+  copyFileSafeAsync,
+  copyFileUniqueAsync,
   openFileNoFollow,
   resolveContainedImportFile,
   StudioFileTooLargeError,
@@ -476,33 +476,33 @@ describe("Shared Studio path containment & write policy", () => {
     expect(decision.decision).toBe("deny");
   });
 
-  it("copyFileCoWAsync and copyFileCoWUniqueAsync copy with 0600, suffix collisions (-2, -3), reject symlinks, and enforce maxBytes", async () => {
+  it("copyFileSafeAsync and copyFileUniqueAsync stream from verified handles with 0600, suffix collisions (-2, -3), reject symlinks/identity swaps, and enforce maxBytes", async () => {
     const dir = makeTempDir();
     const src = path.join(dir, "source.txt");
     const dst = path.join(dir, "nested", "copied.txt");
     writeFileSync(src, "hello studio");
 
-    const result = await copyFileCoWAsync(src, dst, { mode: 0o600, maxBytes: 1024 });
+    const result = await copyFileSafeAsync(src, dst, { mode: 0o600, maxBytes: 1024 });
     expect(result).toEqual({ sizeBytes: 12 });
     expect(readFileSync(dst, "utf8")).toBe("hello studio");
     expect(process.platform === "win32" ? 0o600 : lstatSync(dst).mode & 0o777).toBe(0o600);
 
-    // Exclusive publish via copyFileCoWUniqueAsync suffixes collisions without overwriting.
+    // Exclusive publish via copyFileUniqueAsync suffixes collisions without overwriting.
     const uniqueDir = path.join(dir, "unique");
     const src2 = path.join(dir, "source-2.txt");
     const src3 = path.join(dir, "source-3.txt");
     writeFileSync(src2, "second payload");
     writeFileSync(src3, "third payload!");
 
-    const u1 = await copyFileCoWUniqueAsync(src, uniqueDir, "report.pdf", {
+    const u1 = await copyFileUniqueAsync(src, uniqueDir, "report.pdf", {
       mode: 0o600,
       maxBytes: 1024,
     });
-    const u2 = await copyFileCoWUniqueAsync(src2, uniqueDir, "report.pdf", {
+    const u2 = await copyFileUniqueAsync(src2, uniqueDir, "report.pdf", {
       mode: 0o600,
       maxBytes: 1024,
     });
-    const u3 = await copyFileCoWUniqueAsync(src3, uniqueDir, "report.pdf", {
+    const u3 = await copyFileUniqueAsync(src3, uniqueDir, "report.pdf", {
       mode: 0o600,
       maxBytes: 1024,
     });
@@ -517,16 +517,32 @@ describe("Shared Studio path containment & write policy", () => {
     expect(readFileSync(u3.dstPath, "utf8")).toBe("third payload!");
     expect(process.platform === "win32" ? 0o600 : lstatSync(u2.dstPath).mode & 0o777).toBe(0o600);
 
+    // Rejects mismatched (dev, ino) if source file was swapped after validation.
+    const srcStat = lstatSync(src);
+    const src2Stat = lstatSync(src2);
+    await expect(
+      copyFileUniqueAsync(src2, uniqueDir, "swapped.txt", {
+        expectedIdentity: {
+          dev: srcStat.dev,
+          ino: srcStat.ino === src2Stat.ino ? -1 : srcStat.ino,
+        },
+      }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof StudioPathContainmentError && error.reason === "symlink_rejected",
+    );
+    expect(existsSync(path.join(uniqueDir, "swapped.txt"))).toBe(false);
+
     // Symlink source is rejected with StudioPathContainmentError(symlink_rejected) in both helpers.
     const symSrc = path.join(dir, "sym-source.txt");
     symlinkSync(src, symSrc);
     const symDst = path.join(dir, "sym-copied.txt");
-    await expect(copyFileCoWAsync(symSrc, symDst)).rejects.toSatisfy(
+    await expect(copyFileSafeAsync(symSrc, symDst)).rejects.toSatisfy(
       (error: unknown) =>
         error instanceof StudioPathContainmentError && error.reason === "symlink_rejected",
     );
     expect(existsSync(symDst)).toBe(false);
-    await expect(copyFileCoWUniqueAsync(symSrc, uniqueDir, "sym.txt")).rejects.toSatisfy(
+    await expect(copyFileUniqueAsync(symSrc, uniqueDir, "sym.txt")).rejects.toSatisfy(
       (error: unknown) =>
         error instanceof StudioPathContainmentError && error.reason === "symlink_rejected",
     );
@@ -534,12 +550,12 @@ describe("Shared Studio path containment & write policy", () => {
 
     // maxBytes enforcement rejects oversized files without creating dst in both helpers.
     const overDst = path.join(dir, "over-copied.txt");
-    await expect(copyFileCoWAsync(src, overDst, { maxBytes: 5 })).rejects.toBeInstanceOf(
+    await expect(copyFileSafeAsync(src, overDst, { maxBytes: 5 })).rejects.toBeInstanceOf(
       StudioFileTooLargeError,
     );
     expect(existsSync(overDst)).toBe(false);
     await expect(
-      copyFileCoWUniqueAsync(src, uniqueDir, "over.txt", { maxBytes: 5 }),
+      copyFileUniqueAsync(src, uniqueDir, "over.txt", { maxBytes: 5 }),
     ).rejects.toBeInstanceOf(StudioFileTooLargeError);
     expect(existsSync(path.join(uniqueDir, "over.txt"))).toBe(false);
 

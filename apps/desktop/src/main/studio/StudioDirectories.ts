@@ -5,7 +5,8 @@ import path from "node:path";
 import {
   assertSafeIdSegment,
   chmodDirNoFollow,
-  copyFileCoWUniqueAsync,
+  copyFileUniqueAsync,
+  type ExpectedFileIdentity,
   lstatIfExists,
   StudioFileTooLargeError,
   studioMaxFileBytes,
@@ -192,7 +193,7 @@ const validateAttachmentSource = (
   sourcePath: string,
   studioRoot: string,
   configuredStoreDir: string | undefined,
-): string => {
+): { readonly canonicalSrc: string; readonly identity: ExpectedFileIdentity } => {
   if (sourcePath.length === 0 || sourcePath.includes("\0") || !path.isAbsolute(sourcePath)) {
     throw new StudioDirectoryError({
       code: "invalid_attachment",
@@ -232,7 +233,10 @@ const validateAttachmentSource = (
       message: "Managed Studio database files cannot be attached.",
     });
   }
-  return canonicalSrc;
+  return {
+    canonicalSrc,
+    identity: { dev: leafStat.dev, ino: leafStat.ino },
+  };
 };
 
 const toDirectoryError = (error: unknown, fallbackMessage: string): StudioDirectoryError => {
@@ -269,7 +273,10 @@ const makeStudioDirectories = Effect.gen(function* () {
     extraProtectedRoots?: ReadonlyArray<string>,
   ): ReadonlyArray<string> => {
     const { importsRootDir, libraryRootDir } = buildScopeRoots(buildRoot, scope);
-    const roots = [importsRootDir, libraryRootDir];
+    // Include `config.studioRoot` so every other account's, workspace's, and
+    // chat's managed directories stay protected even in `full_access` mode
+    // while `fileWritePolicy` keeps only the active chat's `workDir` writable.
+    const roots = [config.studioRoot, importsRootDir, libraryRootDir];
     if (configuredStoreDir !== undefined) {
       roots.push(configuredStoreDir);
     }
@@ -399,7 +406,7 @@ const makeStudioDirectories = Effect.gen(function* () {
         catch: (error) => toDirectoryError(error, "Invalid Studio import identifier."),
       });
 
-      const resolvedSrc = yield* Effect.try({
+      const validated = yield* Effect.try({
         try: () => validateAttachmentSource(sourcePath, config.studioRoot, configuredStoreDir),
         catch: (error) =>
           error instanceof StudioDirectoryError
@@ -420,7 +427,7 @@ const makeStudioDirectories = Effect.gen(function* () {
           );
           return {
             importDir,
-            sanitizedName: sanitizeAttachmentName(path.basename(sourcePath)),
+            sanitizedName: sanitizeAttachmentName(sourcePath),
           };
         },
         catch: (error) => toDirectoryError(error, "Failed to prepare Studio imports directory."),
@@ -428,9 +435,10 @@ const makeStudioDirectories = Effect.gen(function* () {
 
       const copied = yield* Effect.tryPromise({
         try: () =>
-          copyFileCoWUniqueAsync(resolvedSrc, prepared.importDir, prepared.sanitizedName, {
+          copyFileUniqueAsync(validated.canonicalSrc, prepared.importDir, prepared.sanitizedName, {
             mode: 0o600,
             maxBytes: studioMaxFileBytes,
+            expectedIdentity: validated.identity,
           }),
         catch: (error) => toDirectoryError(error, "Failed to copy attachment into Studio imports."),
       });
