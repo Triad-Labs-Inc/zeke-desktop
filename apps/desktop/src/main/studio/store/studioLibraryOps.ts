@@ -34,6 +34,7 @@ import {
   assertOptionalId,
   assertOptionalIsoTimestamp,
   assertPositiveInt,
+  isStudioLibraryFileFilter,
   isStudioLibraryFileOrigin,
 } from "./studioValidation.ts";
 
@@ -134,6 +135,13 @@ const filterExtensionsByCategory: Readonly<
 const knownNonOtherExts: ReadonlyArray<string> = Object.values(filterExtensionsByCategory).flat();
 
 const sqlFilterClause = (filter: StudioLibraryFileFilter, alias = "f"): string => {
+  assertGuard(
+    "library_file",
+    "filter",
+    "invalid_library_file_filter",
+    isStudioLibraryFileFilter,
+    filter,
+  );
   if (filter === "all") {
     return "1 = 1";
   }

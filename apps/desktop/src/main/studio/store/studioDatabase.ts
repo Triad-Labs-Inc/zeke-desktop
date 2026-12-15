@@ -24,10 +24,11 @@ import {
   type UpsertLibraryFileInput,
 } from "./studioLibraryOps.ts";
 import {
-  studioExpectedTables,
+  studioExpectedSchema,
+  type StudioExpectedSchema,
   studioMigrations,
   studioSchemaVersion,
-  studioV1ExpectedTables,
+  studioV1ExpectedSchema,
 } from "./studioMigrations.ts";
 import { makeReconcileOps, type StartupReconciliationReport } from "./studioReconcile.ts";
 import { classifyStudioSqliteError, inStudioTransaction } from "./studioRows.ts";
@@ -97,10 +98,10 @@ const verifyQuickCheck = (database: DatabaseSync, dbPath: string): void => {
   }
 };
 
-const verifyTables = (
+const verifySchema = (
   database: DatabaseSync,
   dbPath: string,
-  expectedTables: ReadonlyArray<string>,
+  expectedSchema: StudioExpectedSchema,
 ): void => {
   const existingTables = new Set(
     database
@@ -108,9 +109,22 @@ const verifyTables = (
       .all()
       .map((row) => (typeof row.name === "string" ? row.name : "")),
   );
-  for (const expected of expectedTables) {
-    if (!existingTables.has(expected)) {
+  for (const tableName of Object.keys(expectedSchema)) {
+    if (!existingTables.has(tableName)) {
       throw new StudioStoreCorruptError({ dbPath, reason: "missing_expected_tables" });
+    }
+  }
+  for (const [tableName, expectedColumns] of Object.entries(expectedSchema)) {
+    const existingColumns = new Set(
+      database
+        .prepare(`PRAGMA table_info("${tableName}")`)
+        .all()
+        .map((row) => (typeof row.name === "string" ? row.name : "")),
+    );
+    for (const columnName of expectedColumns) {
+      if (!existingColumns.has(columnName)) {
+        throw new StudioStoreCorruptError({ dbPath, reason: "missing_expected_columns" });
+      }
     }
   }
 };
@@ -151,11 +165,11 @@ const assertSupportedLayout = (
     return foundVersion;
   }
   if (foundVersion === 1) {
-    verifyTables(database, dbPath, studioV1ExpectedTables);
+    verifySchema(database, dbPath, studioV1ExpectedSchema);
     verifyForeignKeys(database, dbPath);
     return foundVersion;
   }
-  verifyTables(database, dbPath, studioExpectedTables);
+  verifySchema(database, dbPath, studioExpectedSchema);
   return foundVersion;
 };
 
@@ -210,13 +224,95 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       }
       const nextVersion = version + 1;
       inStudioTransaction(opened, () => {
+        const currentVersion = readUserVersion(opened, dbPath);
+        if (currentVersion > studioSchemaVersion) {
+          throw new StudioStoreVersionError({
+            dbPath,
+            foundVersion: currentVersion,
+            supportedVersion: studioSchemaVersion,
+          });
+        }
+        if (currentVersion >= nextVersion) {
+          return;
+        }
         migrate(opened, dbPath);
         opened.exec(`PRAGMA user_version = ${nextVersion};`);
       });
     }
 
-    verifyTables(opened, dbPath, studioExpectedTables);
+    verifySchema(opened, dbPath, studioExpectedSchema);
     tightenStudioSideFiles(dbPath);
+
+    const database = opened;
+    const runOp = <A>(operation: string, work: () => A): A => {
+      try {
+        return work();
+      } catch (error) {
+        throw classifyStudioSqliteError(dbPath, operation, error);
+      }
+    };
+
+    const chat = makeChatOps({ db: database, dbPath, runOp });
+    const reconcile = makeReconcileOps({
+      db: database,
+      dbPath,
+      runOp,
+      readChunksText: chat.helpers.readChunksText,
+    });
+    const run = makeRunOps({
+      db: database,
+      dbPath,
+      runOp,
+      getChat: chat.helpers.getChat,
+      getMessage: chat.helpers.getMessage,
+      nextMessageSeq: chat.helpers.nextMessageSeq,
+      finalizeAssistantMessageInTx: chat.helpers.finalizeAssistantMessageInTx,
+    });
+    const runStream = makeRunStreamOps({
+      db: database,
+      dbPath,
+      runOp,
+      getRun: run.helpers.getRun,
+      runSummaryOf: run.helpers.runSummaryOf,
+      getMessage: chat.helpers.getMessage,
+      nextMessageSeq: chat.helpers.nextMessageSeq,
+    });
+    const approval = makeApprovalOps({
+      db: database,
+      dbPath,
+      runOp,
+      hasChat: chat.helpers.hasChat,
+      runSummaryOf: run.helpers.runSummaryOf,
+    });
+    const library = makeLibraryOps({
+      db: database,
+      dbPath,
+      runOp,
+      runSummaryOf: run.helpers.runSummaryOf,
+    });
+
+    return {
+      dbPath,
+      isOpen: () => database.isOpen,
+      close: () => {
+        if (database.isOpen) {
+          database.close();
+        }
+      },
+      checkpoint: () =>
+        runOp("checkpoint", () => {
+          if (!database.isOpen) {
+            return;
+          }
+          database.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+        }),
+      ...reconcile,
+      ...chat.ops,
+      ...run.ops,
+      ...runStream,
+      ...approval,
+      ...library,
+    };
   } catch (error) {
     if (db !== undefined && db.isOpen) {
       try {
@@ -227,76 +323,4 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
     }
     throw classifyStudioSqliteError(dbPath, "open", error);
   }
-
-  const database = db;
-
-  const runOp = <A>(operation: string, work: () => A): A => {
-    try {
-      return work();
-    } catch (error) {
-      throw classifyStudioSqliteError(dbPath, operation, error);
-    }
-  };
-
-  const chat = makeChatOps({ db: database, dbPath, runOp });
-  const reconcile = makeReconcileOps({
-    db: database,
-    dbPath,
-    runOp,
-    readChunksText: chat.helpers.readChunksText,
-  });
-  const run = makeRunOps({
-    db: database,
-    dbPath,
-    runOp,
-    getChat: chat.helpers.getChat,
-    getMessage: chat.helpers.getMessage,
-    nextMessageSeq: chat.helpers.nextMessageSeq,
-    finalizeAssistantMessageInTx: chat.helpers.finalizeAssistantMessageInTx,
-  });
-  const runStream = makeRunStreamOps({
-    db: database,
-    dbPath,
-    runOp,
-    getRun: run.helpers.getRun,
-    runSummaryOf: run.helpers.runSummaryOf,
-    getMessage: chat.helpers.getMessage,
-    nextMessageSeq: chat.helpers.nextMessageSeq,
-  });
-  const approval = makeApprovalOps({
-    db: database,
-    dbPath,
-    runOp,
-    hasChat: chat.helpers.hasChat,
-    runSummaryOf: run.helpers.runSummaryOf,
-  });
-  const library = makeLibraryOps({
-    db: database,
-    dbPath,
-    runOp,
-    runSummaryOf: run.helpers.runSummaryOf,
-  });
-
-  return {
-    dbPath,
-    isOpen: () => database.isOpen,
-    close: () => {
-      if (database.isOpen) {
-        database.close();
-      }
-    },
-    checkpoint: () =>
-      runOp("checkpoint", () => {
-        if (!database.isOpen) {
-          return;
-        }
-        database.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-      }),
-    ...reconcile,
-    ...chat.ops,
-    ...run.ops,
-    ...runStream,
-    ...approval,
-    ...library,
-  };
 };

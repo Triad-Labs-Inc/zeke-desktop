@@ -370,6 +370,50 @@ describe("StudioStore migrations & non-destructive preflight", () => {
         );
         assert.deepStrictEqual(readFileSync(dbPathFk), beforeFk);
         assert.isFalse(existsSync(`${dbPathFk}-wal`));
+
+        // Case 4: damaged user_version = 1 DB with all table names present but missing a required column.
+        const scopeV1Col = { accountId: "acct-v1-col", workspaceId: "ws-v1-col" };
+        const dbPathV1Col = studioDbPath(root, scopeV1Col);
+        const damagedV1Col = new DatabaseSync(dbPathV1Col);
+        studioMigrations[0]!(damagedV1Col, dbPathV1Col);
+        damagedV1Col.exec("PRAGMA user_version = 1;");
+        damagedV1Col.exec("DROP TABLE command_receipts;");
+        damagedV1Col.exec(
+          "CREATE TABLE command_receipts (client_request_id TEXT PRIMARY KEY) STRICT;",
+        );
+        damagedV1Col.close();
+        const beforeV1Col = readFileSync(dbPathV1Col);
+
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            const failure = yield* studio.openScope(scopeV1Col).pipe(Effect.flip);
+            assert.instanceOf(failure, StudioStoreCorruptError);
+            assert.strictEqual(failure.reason, "missing_expected_columns");
+          }),
+        );
+        assert.deepStrictEqual(readFileSync(dbPathV1Col), beforeV1Col);
+        assert.isFalse(existsSync(`${dbPathV1Col}-wal`));
+
+        // Case 5: damaged current-version DB with all table names present but missing a required column.
+        const scopeV2Col = { accountId: "acct-v2-col", workspaceId: "ws-v2-col" };
+        const dbPathV2Col = studioDbPath(root, scopeV2Col);
+        const damagedV2Col = new DatabaseSync(dbPathV2Col);
+        studioMigrations[0]!(damagedV2Col, dbPathV2Col);
+        studioMigrations[1]!(damagedV2Col, dbPathV2Col);
+        damagedV2Col.exec(`PRAGMA user_version = ${studioSchemaVersion};`);
+        damagedV2Col.exec("ALTER TABLE library_files DROP COLUMN original_path;");
+        damagedV2Col.close();
+        const beforeV2Col = readFileSync(dbPathV2Col);
+
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            const failure = yield* studio.openScope(scopeV2Col).pipe(Effect.flip);
+            assert.instanceOf(failure, StudioStoreCorruptError);
+            assert.strictEqual(failure.reason, "missing_expected_columns");
+          }),
+        );
+        assert.deepStrictEqual(readFileSync(dbPathV2Col), beforeV2Col);
+        assert.isFalse(existsSync(`${dbPathV2Col}-wal`));
       }),
   );
 

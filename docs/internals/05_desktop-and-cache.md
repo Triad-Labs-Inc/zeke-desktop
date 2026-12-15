@@ -38,28 +38,20 @@
 
 ## Local Studio store (`apps/desktop/src/main/studio/store`)
 
-- **Authoritative per-`(accountId, workspaceId)` SQLite:** Stored in
-  `<userData>/<serverFolder>/studio/<scopeHash>.sqlite` (`0600`, `WAL`, `synchronous=FULL`,
-  `checkpoint_fullfsync=ON`, `foreign_keys=ON`, `busy_timeout=5000`), where `scopeHash` is the first
-  32 hex chars of `sha256(JSON.stringify([accountId, workspaceId]))`.
-- **Isolated from `Cache`:** Never registered with `Cache.forgetAccount` or cache clean-ups. Sign-out
-  hides local Studio history without deleting it.
-- **Scoped private library:** `library_files`, `library_file_versions`, and `library_file_search_fts`
-  belong to the scope rather than to individual chats. Deleting a chat detaches `source_chat_id` and
-  `library_file_versions.run_id` while keeping files, original copies, versions, and FTS5 search
-  intact; explicit file deletion removes the file from active listings and search without deleting
-  its chat.
-- **Run deduplication and chunk compaction:** Send idempotency (`client_request_id`, `request_hash`)
-  lives directly on `runs`. Terminal status and finalized assistant messages commit in one
-  transaction, compacting temporary `message_chunks` rows once finalized.
-- **No silent wipes:** A read-only preflight refuses corrupt databases, foreign `user_version = 0`
-  files, and newer `PRAGMA user_version` files (including uncheckpointed WAL databases) with typed
-  recovery errors naming the intact file path rather than mutating or rebuilding over user history.
-- **Startup reconciliation:** Before any run dispatches on a newly opened scope, nonterminal and
-  `queued` runs transition to `interrupted`, partial assistant messages recover from ordered
-  `message_chunks` and compact them, unsettled approvals transition to `orphaned` (preserving any
-  recorded decision), and `warm`/`busy` provider sessions reset to `idle` (preserving
-  `native_session_ref`).
+- **Authoritative & isolated from `Cache`:** Each `(accountId, workspaceId)` scope has its own
+  owner-only local SQLite database ([studioStoreFiles.ts](../../apps/desktop/src/main/studio/store/studioStoreFiles.ts),
+  [studioDatabase.ts](../../apps/desktop/src/main/studio/store/studioDatabase.ts)). It is never
+  registered with `Cache.forgetAccount` or cache clean-ups; sign-out retains local Studio data and
+  only explicit account removal deletes it.
+- **Scope-owned private library:** Library files, originals, versions, and search entries belong to
+  the scope rather than individual chats ([studioLibraryOps.ts](../../apps/desktop/src/main/studio/store/studioLibraryOps.ts)).
+  Deleting a chat removes transient chat history and clears the source link while preserving library
+  files; explicit file deletion is a separate action that leaves chats intact.
+- **No silent wipes & safe crash recovery:** Corrupt, foreign, or future-version databases are
+  refused non-destructively via typed recovery errors naming the intact file path
+  ([studioDatabase.ts](../../apps/desktop/src/main/studio/store/studioDatabase.ts)). First scope
+  open reconciles unfinished runs, partial streamed text, unsettled approvals, and active sessions
+  without replaying side effects ([studioReconcile.ts](../../apps/desktop/src/main/studio/store/studioReconcile.ts)).
 
 ## macOS shell, updates, and releases
 

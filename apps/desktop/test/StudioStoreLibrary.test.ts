@@ -328,6 +328,15 @@ describe("StudioStore library & search", () => {
           );
 
           // Recording newer versions invalidates stale FTS and rejects stale expectedVersionId writes.
+          const v4Latest = yield* studio.recordLibraryFileVersion(scopeA, {
+            fileId: file.fileId,
+            versionNumber: 4,
+            snapshotPath: "library/q4/versions/v4.md",
+            sha256: "sha4",
+            sizeBytes: 256,
+            createdAt: "2026-01-01T00:04:00Z",
+          });
+          // Out-of-order older version inserts must not regress latestVersionId or sizeBytes.
           const v2 = yield* studio.recordLibraryFileVersion(scopeA, {
             fileId: file.fileId,
             versionNumber: 2,
@@ -345,14 +354,6 @@ describe("StudioStore library & search", () => {
             pinned: true,
             createdAt: "2026-01-01T00:03:00Z",
           });
-          const v4Latest = yield* studio.recordLibraryFileVersion(scopeA, {
-            fileId: file.fileId,
-            versionNumber: 4,
-            snapshotPath: "library/q4/versions/v4.md",
-            sha256: "sha4",
-            sizeBytes: 256,
-            createdAt: "2026-01-01T00:04:00Z",
-          });
           assert.deepStrictEqual(yield* studio.searchLibraryFiles(scopeA, "forecast"), []);
           yield* studio.indexLibraryFileContent(scopeA, {
             fileId: file.fileId,
@@ -361,7 +362,6 @@ describe("StudioStore library & search", () => {
           });
           assert.deepStrictEqual(yield* studio.searchLibraryFiles(scopeA, "Stale"), []);
 
-          // Out-of-order older version insert must not regress latestVersionId.
           const [listed] = yield* studio.listLibraryFiles(scopeA, { sourceChatId: chat.chatId });
           assert.strictEqual(listed?.latestVersionId, v4Latest.versionId);
           assert.strictEqual(listed?.sizeBytes, 256);

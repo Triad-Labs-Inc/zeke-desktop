@@ -4,6 +4,7 @@ import {
   StudioApprovalKind,
   StudioAttachmentRef,
   StudioChatStatus,
+  StudioLibraryFileFilter,
   StudioLibraryFileOrigin,
   StudioPlan,
   StudioProvider,
@@ -38,6 +39,7 @@ export const isStudioApprovalKind = Schema.is(StudioApprovalKind);
 export const isStudioApprovalDecision = Schema.is(StudioApprovalDecision);
 export const isStudioProvider = Schema.is(StudioProvider);
 export const isStudioProviderSessionStatus = Schema.is(StudioProviderSessionStatus);
+export const isStudioLibraryFileFilter = Schema.is(StudioLibraryFileFilter);
 export const isStudioLibraryFileOrigin = Schema.is(StudioLibraryFileOrigin);
 
 export const assertNonEmptyId = (
@@ -141,7 +143,7 @@ export const assertNonNegativeInt = (
   field: string,
   value: unknown,
 ): void => {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
     invalid(entity, field, "expected_non_negative_int");
   }
 };
@@ -161,7 +163,7 @@ export const assertPositiveInt = (
   field: string,
   value: unknown,
 ): void => {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
     invalid(entity, field, "expected_positive_int");
   }
 };
