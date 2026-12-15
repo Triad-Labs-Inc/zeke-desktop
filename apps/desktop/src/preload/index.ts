@@ -906,6 +906,8 @@ const api: ZekeApi = {
   updateStudioDraft: (request) => ipcRenderer.invoke(IpcChannel.updateStudioDraft, request),
   archiveStudioChat: (accountId, workspaceId, chatId) =>
     ipcRenderer.invoke(IpcChannel.archiveStudioChat, { accountId, workspaceId, chatId }),
+  deleteStudioChat: (accountId, workspaceId, chatId) =>
+    ipcRenderer.invoke(IpcChannel.deleteStudioChat, { accountId, workspaceId, chatId }),
   setStudioVisibleChat: (accountId, workspaceId, chatId) =>
     ipcRenderer.invoke(IpcChannel.setStudioVisibleChat, { accountId, workspaceId, chatId }),
   startStudioRun: (request) => ipcRenderer.invoke(IpcChannel.startStudioRun, request),
@@ -915,6 +917,26 @@ const api: ZekeApi = {
   getStudioCapabilities: (refresh) =>
     ipcRenderer.invoke(IpcChannel.getStudioCapabilities, refresh === undefined ? {} : { refresh }),
   triggerProviderAction: (request) => ipcRenderer.invoke(IpcChannel.triggerProviderAction, request),
+  pickStudioAttachments: (accountId, workspaceId, chatId, lastTarget) =>
+    ipcRenderer.invoke(IpcChannel.pickStudioAttachments, {
+      accountId,
+      workspaceId,
+      chatId,
+      ...(lastTarget !== undefined ? { lastTarget } : {}),
+    }),
+  restoreStudioArtifactVersion: (request) =>
+    ipcRenderer.invoke(IpcChannel.restoreStudioArtifactVersion, request),
+  saveStudioArtifactCopy: (request) =>
+    ipcRenderer.invoke(IpcChannel.saveStudioArtifactCopy, request),
+  revealStudioArtifact: (request) => ipcRenderer.invoke(IpcChannel.revealStudioArtifact, request),
+  openStudioArtifactExternal: (request) =>
+    ipcRenderer.invoke(IpcChannel.openStudioArtifactExternal, request),
+  rescanStudioArtifacts: (accountId, workspaceId, chatId) =>
+    ipcRenderer.invoke(IpcChannel.rescanStudioArtifacts, { accountId, workspaceId, chatId }),
+  hasStudioAccountData: (accountId) =>
+    ipcRenderer.invoke(IpcChannel.hasStudioAccountData, { accountId }),
+  deleteStudioAccountData: (accountId) =>
+    ipcRenderer.invoke(IpcChannel.deleteStudioAccountData, { accountId }),
   onStudioChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, event: StudioChangedEvent) => listener(event);
     ipcRenderer.on(IpcChannel.studioChanged, handler);

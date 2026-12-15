@@ -1,10 +1,12 @@
 import type {
   RunnerProviderCapability,
   RunTarget,
+  StudioAttachmentRef,
   StudioProvider,
   StudioReasoningEffort,
 } from "@zeke/shared";
-import { ArrowUpIcon, PaperclipIcon, SquareIcon } from "lucide-react";
+import { formatFileSize } from "@zeke/shared/fileSizes";
+import { ArrowUpIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   useCallback,
@@ -13,6 +15,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { StudioPickedAttachments } from "../../../studioIpc.ts";
 import { Button } from "../ui/button.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip.tsx";
 import { StudioModelPicker } from "./studio-model-picker.tsx";
@@ -41,6 +44,7 @@ export function StudioComposer({
   onDraftChange,
   onChangeTarget,
   onToggleFavorite,
+  onPickAttachments,
   onSend,
   onStop,
 }: {
@@ -57,12 +61,19 @@ export function StudioComposer({
   readonly onDraftChange: (chatId: string, draftText: string) => void;
   readonly onChangeTarget: (next: RunTarget) => void;
   readonly onToggleFavorite: (provider: StudioProvider, model: string) => void;
-  readonly onSend: (prompt: string) => Promise<boolean>;
+  readonly onPickAttachments?: () => Promise<StudioPickedAttachments>;
+  readonly onSend: (
+    prompt: string,
+    attachments?: ReadonlyArray<StudioAttachmentRef>,
+  ) => Promise<boolean>;
   readonly onStop: (runId: string) => Promise<void>;
 }) {
   const [text, setText] = useState(draftLoaded ? initialDraft : "");
+  const [attachments, setAttachments] = useState<ReadonlyArray<StudioAttachmentRef>>([]);
   const [dirty, setDirty] = useState(false);
   const [sending, setSending] = useState(false);
+  const [pickingFiles, setPickingFiles] = useState(false);
+  const [preservedCreatedChatId, setPreservedCreatedChatId] = useState<string | null>(null);
   const [stopGuardActive, setStopGuardActive] = useState(false);
   const composingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -102,12 +113,19 @@ export function StudioComposer({
   const [trackedChatId, setTrackedChatId] = useState<string | null>(chatId);
   const [hydratedChatId, setHydratedChatId] = useState<string | null>(draftLoaded ? chatId : null);
   if (trackedChatId !== chatId) {
-    const transitioningFromDraftlessNew = trackedChatId === null && chatId !== null && sending;
+    const transitioningFromDraftlessNew =
+      trackedChatId === null &&
+      chatId !== null &&
+      (sending || pickingFiles || preservedCreatedChatId === chatId);
     setTrackedChatId(chatId);
+    if (preservedCreatedChatId !== null) {
+      setPreservedCreatedChatId(null);
+    }
     if (!transitioningFromDraftlessNew) {
       setDirty(false);
       setHydratedChatId(draftLoaded ? chatId : null);
       setText(draftLoaded ? initialDraft : "");
+      setAttachments([]);
     } else {
       setHydratedChatId(chatId);
     }
@@ -175,6 +193,7 @@ export function StudioComposer({
     }
     const submittedText = text;
     const submittedChatId = chatId;
+    const submittedAttachments = attachments;
     const prompt = submittedText.trim();
     const droppedPending = pendingDraftRef.current;
     const submittedDraftVersion =
@@ -186,7 +205,10 @@ export function StudioComposer({
     pendingDraftRef.current = null;
     setSending(true);
     try {
-      const sent = await onSend(prompt);
+      const sent =
+        submittedAttachments.length > 0
+          ? await onSend(prompt, submittedAttachments)
+          : await onSend(prompt);
       if (!mountedRef.current) {
         return;
       }
@@ -195,7 +217,13 @@ export function StudioComposer({
         currentTextRef.current === submittedText;
       if (sent && stillOnSubmittedInput) {
         setText("");
+        setAttachments([]);
         setDirty(false);
+      } else if (
+        sent &&
+        (currentChatIdRef.current === submittedChatId || submittedChatId === null)
+      ) {
+        setAttachments([]);
       } else if (
         !sent &&
         droppedPending !== null &&
@@ -208,6 +236,35 @@ export function StudioComposer({
     } finally {
       if (mountedRef.current) {
         setSending(false);
+      }
+    }
+  };
+
+  const handleAttachClick = async () => {
+    if (onPickAttachments === undefined || pickingFiles || busyAction) {
+      return;
+    }
+    const startChatId = chatId;
+    setPickingFiles(true);
+    try {
+      const picked = await onPickAttachments();
+      const added = picked.attachments;
+      if (
+        mountedRef.current &&
+        added.length > 0 &&
+        (currentChatIdRef.current === startChatId ||
+          (startChatId === null && picked.chatId !== null))
+      ) {
+        if (startChatId === null && picked.chatId !== null) {
+          // Preserve typed prompt and newly picked attachments across the batched
+          // `null -> picked.chatId` transition even if `setPickingFiles(false)` runs in the same tick.
+          setPreservedCreatedChatId(picked.chatId);
+        }
+        setAttachments((prev) => [...prev, ...added]);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setPickingFiles(false);
       }
     }
   };
@@ -245,6 +302,38 @@ export function StudioComposer({
   return (
     <div className="border-t border-border bg-background px-6 py-4">
       <div className="mx-auto flex max-w-3xl flex-col rounded-xl border border-border bg-card p-3 shadow-xs focus-within:border-ring">
+        {attachments.length > 0 ? (
+          <ul aria-label="Attached files" className="mb-2 flex flex-wrap gap-1.5">
+            {attachments.map((file) => (
+              <li
+                key={file.relativePath}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-0.5 text-[12px]/4 text-foreground"
+              >
+                <PaperclipIcon
+                  aria-hidden="true"
+                  className="size-3 shrink-0 text-muted-foreground"
+                />
+                <span className="max-w-[180px] truncate font-medium">{file.name}</span>
+                <span className="text-[11px] text-muted-foreground">
+                  {formatFileSize(file.sizeBytes)}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${file.name}`}
+                  onClick={() =>
+                    setAttachments((prev) =>
+                      prev.filter((candidate) => candidate.relativePath !== file.relativePath),
+                    )
+                  }
+                  className="rounded-xs p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  <XIcon aria-hidden="true" className="size-3" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
         <textarea
           aria-label="Message Studio"
           rows={2}
@@ -274,15 +363,20 @@ export function StudioComposer({
                     type="button"
                     variant="ghost"
                     size="icon"
-                    aria-disabled="true"
+                    aria-disabled={
+                      onPickAttachments === undefined || pickingFiles || busyAction || undefined
+                    }
                     aria-label="Attach files"
-                    className="size-7 cursor-not-allowed text-muted-foreground opacity-50"
+                    onClick={() => {
+                      void handleAttachClick();
+                    }}
+                    className="size-7 text-muted-foreground hover:text-foreground aria-disabled:opacity-50"
                   />
                 }
               >
                 <PaperclipIcon aria-hidden="true" className="size-4" />
               </TooltipTrigger>
-              <TooltipContent side="top">File attachments</TooltipContent>
+              <TooltipContent side="top">Attach files (copied privately)</TooltipContent>
             </Tooltip>
 
             <StudioModelPicker

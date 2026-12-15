@@ -1,0 +1,545 @@
+import {
+  type StudioArtifact,
+  type StudioArtifactVersion,
+  studioMimeTypeForPath,
+  type StudioScope,
+} from "@zeke/shared";
+import { Data, Effect } from "effect";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
+import path from "node:path";
+import type { StudioStoreService } from "./store/StudioStore.ts";
+import type { StudioStoreError } from "./store/studioStoreErrors.ts";
+import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import {
+  assertAgentWritableWorkPath,
+  assertContainedPath,
+  assertSafeIdSegment,
+  copyFileCoW,
+  lstatIfExists,
+  openFileNoFollow,
+  type StudioChatPaths,
+  studioMaxFileBytes,
+  StudioPathContainmentError,
+} from "./studioPathContainment.ts";
+
+/**
+ * Post-run and external-edit artifact snapshotting, APFS copy-on-write
+ * versioning, retention pruning, and non-destructive Restore.
+ *
+ * Security & durability invariants:
+ * - Only regular files strictly inside `work/` are scanned; symlinks are
+ *   ignored completely and `sha256FileNoFollow` opens with `O_NOFOLLOW` +
+ *   `fstatSync(fd).isFile()`.
+ * - Snapshots are copied via `COPYFILE_FICLONE` into a temporary file,
+ *   re-hashed to prove zero TOCTOU symlink swap or mid-write skew, marked
+ *   read-only (`0o400`), and atomically renamed to
+ *   `.zeke-versions/<artifactId>/v<N><ext>`.
+ * - Unchanged files (same `sha256` as latest version) never create duplicate
+ *   version entries.
+ * - Transient per-file errors (e.g. a vanished temp file during atomic editor
+ *   saves) skip only that file rather than aborting the entire scan.
+ * - Retention keeps at most `studioMaxArtifactVersions` (20) versions per
+ *   artifact while ALWAYS preserving `v1` (`pinned = true`) and latest.
+ * - Restore copies the target historical snapshot back into `work/` and
+ *   records a brand-new latest version `v(max + 1)` without mutating history.
+ */
+
+export const studioMaxArtifactVersions = 20;
+const studioMaxScanFiles = 500;
+const studioMaxScanDepth = 12;
+
+export class StudioArtifactError extends Data.TaggedError("StudioArtifactError")<{
+  readonly code: "not_found" | "containment" | "io_error";
+  readonly message: string;
+}> {}
+
+export interface SnapshotScanSummary {
+  readonly scannedCount: number;
+  readonly createdVersions: ReadonlyArray<{
+    readonly artifact: StudioArtifact;
+    readonly version: StudioArtifactVersion;
+  }>;
+  readonly prunedVersionCount: number;
+}
+
+const ignoredDirNames = new Set([
+  ".git",
+  ".hg",
+  ".svn",
+  "node_modules",
+  "__pycache__",
+  ".venv",
+  ".zeke-versions",
+  ".DS_Store",
+]);
+
+const isIgnoredFileName = (name: string): boolean =>
+  name === ".DS_Store" ||
+  name.startsWith("~$") ||
+  name.startsWith(".tmp-") ||
+  name.endsWith(".tmp") ||
+  name.endsWith(".part") ||
+  name.endsWith(".crdownload");
+
+const safeExtensionFor = (relativePath: string): string => {
+  const ext = path.extname(relativePath).toLowerCase();
+  if (/^\.[a-z0-9]{1,16}$/.test(ext)) {
+    return ext;
+  }
+  return "";
+};
+
+const sha256FileNoFollow = (
+  filePath: string,
+): { readonly sha256: string; readonly sizeBytes: number } => {
+  const { fd, stat } = openFileNoFollow(filePath);
+  try {
+    if (stat.size > studioMaxFileBytes) {
+      throw new StudioArtifactError({
+        code: "io_error",
+        message: "File exceeds the 256 MB Studio snapshot limit.",
+      });
+    }
+    const hash = createHash("sha256");
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    let total = 0;
+    let bytesRead = readSync(fd, buf, 0, buf.length, null);
+    while (bytesRead > 0) {
+      total += bytesRead;
+      if (total > studioMaxFileBytes) {
+        throw new StudioArtifactError({
+          code: "io_error",
+          message: "File exceeds the 256 MB Studio snapshot limit.",
+        });
+      }
+      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+      bytesRead = readSync(fd, buf, 0, buf.length, null);
+    }
+    return { sha256: hash.digest("hex"), sizeBytes: total };
+  } finally {
+    closeSync(fd);
+  }
+};
+
+interface DiscoveredWorkFile {
+  readonly absolutePath: string;
+  readonly relativePath: string;
+  readonly displayName: string;
+}
+
+const collectWorkFiles = (chatPaths: StudioChatPaths): ReadonlyArray<DiscoveredWorkFile> => {
+  const workStat = lstatIfExists(chatPaths.workDir);
+  if (workStat === undefined || workStat.isSymbolicLink() || !workStat.isDirectory()) {
+    return [];
+  }
+  const workReal = realpathSync.native(chatPaths.workDir);
+  const discovered: Array<DiscoveredWorkFile> = [];
+
+  const walk = (dir: string, relPrefix: string, depth: number): void => {
+    if (depth > studioMaxScanDepth || discovered.length >= studioMaxScanFiles) {
+      return;
+    }
+    let entries: ReadonlyArray<string>;
+    try {
+      entries = readdirSync(dir).toSorted();
+    } catch {
+      return;
+    }
+    for (const name of entries) {
+      if (discovered.length >= studioMaxScanFiles) {
+        return;
+      }
+      if (ignoredDirNames.has(name) || isIgnoredFileName(name)) {
+        continue;
+      }
+      const fullPath = path.join(dir, name);
+      let stat: ReturnType<typeof lstatSync>;
+      try {
+        stat = lstatSync(fullPath);
+      } catch {
+        continue;
+      }
+      // Never follow symlinks inside work/.
+      if (stat.isSymbolicLink()) {
+        continue;
+      }
+      const rel = relPrefix.length > 0 ? `${relPrefix}/${name}` : name;
+      if (stat.isDirectory()) {
+        walk(fullPath, rel, depth + 1);
+        continue;
+      }
+      if (!stat.isFile() || stat.size > studioMaxFileBytes) {
+        continue;
+      }
+      try {
+        const verified = assertAgentWritableWorkPath(chatPaths, fullPath);
+        const relFromWork = path.relative(workReal, verified).split(path.sep).join("/");
+        if (relFromWork.length === 0 || relFromWork.length > 1024) {
+          continue;
+        }
+        discovered.push({
+          absolutePath: verified,
+          relativePath: relFromWork,
+          displayName: name.slice(0, 255),
+        });
+      } catch {
+        // Skip anything that fails containment.
+      }
+    }
+  };
+
+  walk(workReal, "", 0);
+  return discovered;
+};
+
+/**
+ * Computes version IDs to prune when total versions exceed `maxVersions`.
+ * `versionsDesc` is sorted newest-first (`version_number DESC`).
+ * Always preserves: latest (`versionsDesc[0]`), `v1`, and any `pinned` version.
+ */
+export const selectPrunableVersionIds = (
+  versionsDesc: ReadonlyArray<StudioArtifactVersion>,
+  maxVersions: number = studioMaxArtifactVersions,
+): ReadonlyArray<string> => {
+  if (versionsDesc.length <= maxVersions) {
+    return [];
+  }
+  const protectedIds = new Set<string>();
+  const latest = versionsDesc[0];
+  if (latest !== undefined) {
+    protectedIds.add(latest.versionId);
+  }
+  for (const v of versionsDesc) {
+    if (v.versionNumber === 1 || v.pinned) {
+      protectedIds.add(v.versionId);
+    }
+  }
+
+  const remainingSlots = Math.max(0, maxVersions - protectedIds.size);
+  const nonProtectedNewestFirst = versionsDesc.filter((v) => !protectedIds.has(v.versionId));
+  const toPrune = nonProtectedNewestFirst.slice(remainingSlots);
+  return toPrune.map((v) => v.versionId);
+};
+
+const pruneExcessVersions = (
+  store: StudioStoreService,
+  scope: StudioScope,
+  chatPaths: StudioChatPaths,
+  artifactId: string,
+  maxVersions: number,
+): Effect.Effect<number, StudioStoreError> =>
+  Effect.gen(function* () {
+    const versionsDesc = yield* store.listArtifactVersions(scope, artifactId);
+    const prunableIds = selectPrunableVersionIds(versionsDesc, maxVersions);
+    if (prunableIds.length === 0) {
+      return 0;
+    }
+    const deletedRows = yield* store.deleteArtifactVersions(scope, artifactId, prunableIds);
+    for (const row of deletedRows) {
+      try {
+        const verified = assertContainedPath(chatPaths.versionsDir, row.snapshotPath, {
+          rejectSymlinks: true,
+        });
+        rmSync(verified, { force: true });
+      } catch {
+        // Snapshot already missing or failed containment; row is already pruned.
+      }
+    }
+    return deletedRows.length;
+  });
+
+/**
+ * Stages a verified read-only (`0o400`) APFS CoW snapshot under `.zeke-versions/`
+ * and proves that the copied snapshot bytes match `expectedSha256` (closing any
+ * symlink TOCTOU or mid-write skew between hashing and copying).
+ */
+const writeVerifiedVersionSnapshot = (
+  chatPaths: StudioChatPaths,
+  artifactId: string,
+  versionNumber: number,
+  relativePath: string,
+  sourceAbsolutePath: string,
+  expectedSha256: string,
+): { readonly snapshotPath: string; readonly sizeBytes: number } => {
+  const safeArtifactId = assertSafeIdSegment(artifactId, "artifact");
+  const artifactVersionsDir = assertContainedPath(chatPaths.versionsDir, safeArtifactId, {
+    allowNonExistent: true,
+    rejectSymlinks: true,
+  });
+  mkdirSync(artifactVersionsDir, { recursive: true, mode: 0o700 });
+  const ext = safeExtensionFor(relativePath);
+  const stagedPath = assertContainedPath(
+    artifactVersionsDir,
+    `.stage-${versionNumber}-${randomUUID()}${ext}`,
+    { allowNonExistent: true, rejectSymlinks: true },
+  );
+  const finalPath = assertContainedPath(artifactVersionsDir, `v${versionNumber}${ext}`, {
+    allowNonExistent: true,
+    rejectSymlinks: true,
+  });
+  try {
+    // Re-check source leaf is not a symlink right before cloning.
+    const srcStat = lstatIfExists(sourceAbsolutePath);
+    if (srcStat === undefined || srcStat.isSymbolicLink() || !srcStat.isFile()) {
+      throw new StudioArtifactError({
+        code: "containment",
+        message: "Source file vanished or became a symlink before snapshotting.",
+      });
+    }
+    copyFileCoW(sourceAbsolutePath, stagedPath, 0o400);
+    const verified = sha256FileNoFollow(stagedPath);
+    if (verified.sha256 !== expectedSha256) {
+      throw new StudioArtifactError({
+        code: "io_error",
+        message: "Source file changed while snapshotting.",
+      });
+    }
+    renameSync(stagedPath, finalPath);
+    return { snapshotPath: realpathSync.native(finalPath), sizeBytes: verified.sizeBytes };
+  } catch (error) {
+    try {
+      rmSync(stagedPath, { force: true });
+    } catch {
+      // Ignore cleanup errors.
+    }
+    throw error;
+  }
+};
+
+export const snapshotChatWorkArtifacts = (
+  store: StudioStoreService,
+  directories: StudioDirectoriesService,
+  scope: StudioScope,
+  chatId: string,
+  runId: string | null,
+  maxVersions: number = studioMaxArtifactVersions,
+): Effect.Effect<SnapshotScanSummary, StudioStoreError | StudioArtifactError> =>
+  Effect.gen(function* () {
+    const chat = yield* store.getChat(scope, chatId);
+    if (chat === undefined || chat.deletedAt !== null) {
+      return { scannedCount: 0, createdVersions: [], prunedVersionCount: 0 };
+    }
+    const chatPaths = yield* Effect.try({
+      try: () => directories.chatPaths(scope, chatId),
+      catch: (error) =>
+        new StudioArtifactError({
+          code: error instanceof StudioPathContainmentError ? "containment" : "io_error",
+          message: error instanceof Error ? error.message : "Invalid Studio chat path.",
+        }),
+    });
+    const workStat = lstatIfExists(chatPaths.workDir);
+    if (workStat === undefined) {
+      return { scannedCount: 0, createdVersions: [], prunedVersionCount: 0 };
+    }
+    const ensured = yield* directories.ensureChatDirectories(scope, chatId).pipe(
+      Effect.mapError(
+        (err) =>
+          new StudioArtifactError({
+            code: err.code === "containment" ? "containment" : "io_error",
+            message: err.message,
+          }),
+      ),
+    );
+    const workFiles = collectWorkFiles(ensured);
+    if (workFiles.length === 0) {
+      return { scannedCount: 0, createdVersions: [], prunedVersionCount: 0 };
+    }
+
+    const [existingArtifacts, allChatVersions] = yield* Effect.all([
+      store.listArtifacts(scope, chatId),
+      store.listArtifactVersionsForChat(scope, chatId),
+    ]);
+    const byRelPath = new Map(existingArtifacts.map((a) => [a.relativePath, a]));
+    const latestVersionByArtifactId = new Map<string, StudioArtifactVersion>();
+    for (const version of allChatVersions) {
+      if (!latestVersionByArtifactId.has(version.artifactId)) {
+        latestVersionByArtifactId.set(version.artifactId, version);
+      }
+    }
+    const createdVersions: Array<{
+      readonly artifact: StudioArtifact;
+      readonly version: StudioArtifactVersion;
+    }> = [];
+    let prunedVersionCount = 0;
+
+    for (const file of workFiles) {
+      const hashed = yield* Effect.try(() => sha256FileNoFollow(file.absolutePath)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (hashed === null) {
+        // Skip transient vanished/unreadable files without aborting the rest of the scan.
+        continue;
+      }
+
+      const existing = byRelPath.get(file.relativePath);
+      const latestVersion =
+        existing !== undefined ? latestVersionByArtifactId.get(existing.artifactId) : undefined;
+
+      if (latestVersion !== undefined && latestVersion.sha256 === hashed.sha256) {
+        continue;
+      }
+
+      const targetArtifactId = existing?.artifactId ?? randomUUID();
+      const nextVersionNumber = (latestVersion?.versionNumber ?? 0) + 1;
+
+      // Write and verify the read-only snapshot BEFORE upserting SQLite rows so a
+      // snapshot failure never leaves an orphan `artifacts` row with 0 versions.
+      const written = yield* Effect.try(() =>
+        writeVerifiedVersionSnapshot(
+          ensured,
+          targetArtifactId,
+          nextVersionNumber,
+          file.relativePath,
+          file.absolutePath,
+          hashed.sha256,
+        ),
+      ).pipe(Effect.orElseSucceed(() => null));
+      if (written === null) {
+        continue;
+      }
+
+      const mimeType = studioMimeTypeForPath(file.relativePath);
+      const artifact = yield* store.upsertArtifact(scope, {
+        artifactId: targetArtifactId,
+        chatId,
+        relativePath: file.relativePath,
+        displayName: file.displayName,
+        mimeType,
+        sizeBytes: written.sizeBytes,
+      });
+      byRelPath.set(artifact.relativePath, artifact);
+
+      const version = yield* store.recordArtifactVersion(scope, {
+        artifactId: artifact.artifactId,
+        versionNumber: nextVersionNumber,
+        runId,
+        snapshotPath: written.snapshotPath,
+        sha256: hashed.sha256,
+        sizeBytes: written.sizeBytes,
+        pinned: nextVersionNumber === 1,
+      });
+      latestVersionByArtifactId.set(artifact.artifactId, version);
+
+      createdVersions.push({ artifact, version });
+      prunedVersionCount += yield* pruneExcessVersions(
+        store,
+        scope,
+        ensured,
+        artifact.artifactId,
+        maxVersions,
+      );
+    }
+
+    return {
+      scannedCount: workFiles.length,
+      createdVersions,
+      prunedVersionCount,
+    };
+  });
+
+export const restoreStudioArtifactVersion = (
+  store: StudioStoreService,
+  directories: StudioDirectoriesService,
+  scope: StudioScope,
+  artifactId: string,
+  versionNumber: number,
+  maxVersions: number = studioMaxArtifactVersions,
+): Effect.Effect<
+  { readonly artifact: StudioArtifact; readonly version: StudioArtifactVersion },
+  StudioStoreError | StudioArtifactError
+> =>
+  Effect.gen(function* () {
+    const artifact = yield* store.getArtifact(scope, artifactId);
+    if (artifact === undefined) {
+      return yield* Effect.fail(
+        new StudioArtifactError({ code: "not_found", message: "Studio file was not found." }),
+      );
+    }
+    const targetVersion = yield* store.getArtifactVersion(scope, artifactId, versionNumber);
+    if (targetVersion === undefined) {
+      return yield* Effect.fail(
+        new StudioArtifactError({
+          code: "not_found",
+          message: `Version v${versionNumber} was not found.`,
+        }),
+      );
+    }
+
+    const ensured = yield* directories.ensureChatDirectories(scope, artifact.chatId).pipe(
+      Effect.mapError(
+        (err) =>
+          new StudioArtifactError({
+            code: err.code === "containment" ? "containment" : "io_error",
+            message: err.message,
+          }),
+      ),
+    );
+
+    const existingVersions = yield* store.listArtifactVersions(scope, artifactId);
+    const currentMaxVersion = existingVersions[0]?.versionNumber ?? 0;
+    const nextVersionNumber = currentMaxVersion + 1;
+
+    const restored = yield* Effect.try({
+      try: () => {
+        const verifiedSnapshot = assertContainedPath(
+          ensured.versionsDir,
+          targetVersion.snapshotPath,
+          { rejectSymlinks: true },
+        );
+        const snapHashed = sha256FileNoFollow(verifiedSnapshot);
+
+        const workTarget = assertAgentWritableWorkPath(ensured, artifact.relativePath, {
+          allowNonExistent: true,
+        });
+        copyFileCoW(verifiedSnapshot, workTarget, 0o600);
+
+        const written = writeVerifiedVersionSnapshot(
+          ensured,
+          artifact.artifactId,
+          nextVersionNumber,
+          artifact.relativePath,
+          verifiedSnapshot,
+          snapHashed.sha256,
+        );
+        return {
+          newSnapshotPath: written.snapshotPath,
+          sha256: snapHashed.sha256,
+          sizeBytes: written.sizeBytes,
+        };
+      },
+      catch: (error) => {
+        if (error instanceof StudioArtifactError) {
+          return error;
+        }
+        return new StudioArtifactError({
+          code: error instanceof StudioPathContainmentError ? "containment" : "io_error",
+          message: error instanceof Error ? error.message : "Could not restore file version.",
+        });
+      },
+    });
+
+    const newVersion = yield* store.recordArtifactVersion(scope, {
+      artifactId: artifact.artifactId,
+      versionNumber: nextVersionNumber,
+      runId: null,
+      snapshotPath: restored.newSnapshotPath,
+      sha256: restored.sha256,
+      sizeBytes: restored.sizeBytes,
+      pinned: false,
+    });
+
+    yield* pruneExcessVersions(store, scope, ensured, artifact.artifactId, maxVersions);
+
+    const updatedArtifact = (yield* store.getArtifact(scope, artifactId)) ?? artifact;
+    return { artifact: updatedArtifact, version: newVersion };
+  });

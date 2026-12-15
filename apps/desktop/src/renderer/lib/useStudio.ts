@@ -1,13 +1,16 @@
 import type {
   RunTarget,
   StudioApprovalDecision,
+  StudioAttachmentRef,
   StudioProvider,
   StudioReasoningEffort,
   StudioScope,
 } from "@zeke/shared";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
+  StudioAnswer,
   StudioChatPage,
+  StudioPickedAttachments,
   StudioProviderActionKind,
   StudioProviderActionResult,
   StudioRecoverMode,
@@ -55,10 +58,15 @@ export interface StudioController {
   readonly selectChat: (chatId: string | null) => void;
   readonly createNewChat: () => Promise<void>;
   readonly archiveChat: (chatId: string) => Promise<void>;
+  readonly deleteChat: (chatId: string) => Promise<void>;
   readonly saveDraft: (chatId: string, draftText: string) => void;
   readonly setTarget: (next: RunTarget) => void;
   readonly toggleFavorite: (provider: StudioProvider, model: string) => void;
-  readonly sendPrompt: (prompt: string) => Promise<boolean>;
+  readonly pickAttachments: () => Promise<StudioPickedAttachments>;
+  readonly sendPrompt: (
+    prompt: string,
+    attachments?: ReadonlyArray<StudioAttachmentRef>,
+  ) => Promise<boolean>;
   readonly cancelRun: (runId: string) => Promise<void>;
   readonly decideApproval: (
     runId: string,
@@ -72,6 +80,10 @@ export interface StudioController {
     action: StudioProviderActionKind,
     authUrl?: string | null,
   ) => Promise<StudioProviderActionResult | null>;
+  readonly restoreArtifactVersion: (artifactId: string, versionNumber: number) => Promise<boolean>;
+  readonly saveArtifactCopy: (artifactId: string, versionNumber: number) => Promise<void>;
+  readonly revealArtifact: (artifactId: string, versionNumber: number) => Promise<void>;
+  readonly openArtifactExternal: (artifactId: string, versionNumber: number) => Promise<void>;
 }
 
 const sameScope = (a: StudioScope | null | undefined, b: StudioScope | null | undefined): boolean =>
@@ -117,7 +129,8 @@ export function useStudio(
     defaultRunTarget([], readStickyEfforts()),
   );
   const [notice, setNotice] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState(false);
+  const [busyCount, setBusyCount] = useState(0);
+  const busyAction = busyCount > 0;
 
   const lastRevisionRef = useRef(0);
   const hydratedScopeKeyRef = useRef<string | null>(null);
@@ -126,6 +139,7 @@ export function useStudio(
   const scopeGenRef = useRef(0);
   const visibleRef = useRef(isStudioVisible);
   const targetInitializedRef = useRef(false);
+  const draftSavedChatsRef = useRef(new Set<string>());
 
   const scopeAccountId = activeScope?.accountId ?? null;
   const scopeWorkspaceId = activeScope?.workspaceId ?? null;
@@ -449,75 +463,94 @@ export function useStudio(
     [loadChatPage],
   );
 
-  const createNewChat = useCallback(async () => {
-    const scope = scopeRef.current;
-    if (scope === null) {
-      return;
-    }
-    const startGen = scopeGenRef.current;
-    setBusyAction(true);
-    try {
-      const answer = await window.zeke.createStudioChat({
-        accountId: scope.accountId,
-        workspaceId: scope.workspaceId,
-        lastTarget: target,
-      });
-      if (scopeGenRef.current !== startGen || !sameScope(scopeRef.current, scope)) {
-        return;
+  const runScopedAction = useCallback(
+    async <T>(
+      run: (scope: StudioScope) => Promise<StudioAnswer<T>>,
+      fallbackError: string,
+      onSuccess?: (data: T, scope: StudioScope) => void,
+    ): Promise<T | null> => {
+      const scope = scopeRef.current;
+      if (scope === null) {
+        return null;
       }
-      if (!answer.ok) {
-        setNotice(answer.message);
-        return;
+      const startGen = scopeGenRef.current;
+      setBusyCount((count) => count + 1);
+      try {
+        const answer = await run(scope);
+        if (scopeGenRef.current !== startGen || !sameScope(scopeRef.current, scope)) {
+          return null;
+        }
+        if (!answer.ok) {
+          setNotice(answer.message);
+          return null;
+        }
+        onSuccess?.(answer.data, scope);
+        return answer.data;
+      } catch {
+        if (scopeGenRef.current === startGen && sameScope(scopeRef.current, scope)) {
+          setNotice(fallbackError);
+        }
+        return null;
+      } finally {
+        setBusyCount((count) => Math.max(0, count - 1));
       }
-      selectChat(answer.data.chatId);
-    } catch {
-      if (scopeGenRef.current === startGen && sameScope(scopeRef.current, scope)) {
-        setNotice("Studio could not create a new conversation.");
-      }
-    } finally {
-      setBusyAction(false);
-    }
-  }, [selectChat, target]);
+    },
+    [],
+  );
 
-  const archiveChat = useCallback(async (chatId: string) => {
-    const scope = scopeRef.current;
-    if (scope === null) {
-      return;
-    }
-    const startGen = scopeGenRef.current;
-    setBusyAction(true);
-    try {
-      const answer = await window.zeke.archiveStudioChat(
-        scope.accountId,
-        scope.workspaceId,
-        chatId,
+  const createNewChat = useCallback(async () => {
+    await runScopedAction(
+      (scope) =>
+        window.zeke.createStudioChat({
+          accountId: scope.accountId,
+          workspaceId: scope.workspaceId,
+          lastTarget: target,
+        }),
+      "Studio could not create a new conversation.",
+      (data) => selectChat(data.chatId),
+    );
+  }, [runScopedAction, selectChat, target]);
+
+  const archiveChat = useCallback(
+    async (chatId: string) => {
+      await runScopedAction(
+        (scope) => window.zeke.archiveStudioChat(scope.accountId, scope.workspaceId, chatId),
+        "Studio could not archive that conversation.",
+        () => {
+          if (selectedChatIdRef.current === chatId) {
+            setSelectedChatId(null);
+            selectedChatIdRef.current = null;
+            setChatPage(null);
+          }
+        },
       );
-      if (scopeGenRef.current !== startGen || !sameScope(scopeRef.current, scope)) {
-        return;
-      }
-      if (!answer.ok) {
-        setNotice(answer.message);
-        return;
-      }
-      if (selectedChatIdRef.current === chatId) {
-        setSelectedChatId(null);
-        selectedChatIdRef.current = null;
-        setChatPage(null);
-      }
-    } catch {
-      if (scopeGenRef.current === startGen && sameScope(scopeRef.current, scope)) {
-        setNotice("Studio could not archive that conversation.");
-      }
-    } finally {
-      setBusyAction(false);
-    }
-  }, []);
+    },
+    [runScopedAction],
+  );
+
+  const deleteChat = useCallback(
+    async (chatId: string) => {
+      await runScopedAction(
+        (scope) => window.zeke.deleteStudioChat(scope.accountId, scope.workspaceId, chatId),
+        "Studio could not move that conversation to Trash.",
+        () => {
+          if (selectedChatIdRef.current === chatId) {
+            setSelectedChatId(null);
+            selectedChatIdRef.current = null;
+            setChatPage(null);
+          }
+        },
+      );
+    },
+    [runScopedAction],
+  );
 
   const saveDraft = useCallback(
     (chatId: string, draftText: string) => {
       if (scopeAccountId === null || scopeWorkspaceId === null) {
         return;
       }
+      draftSavedChatsRef.current.add(chatId);
       void window.zeke
         .updateStudioDraft({
           accountId: scopeAccountId,
@@ -556,19 +589,70 @@ export function useStudio(
     });
   }, []);
 
+  const pickAttachments = useCallback(async (): Promise<StudioPickedAttachments> => {
+    const scope = scopeRef.current;
+    if (scope === null) {
+      return { chatId: null, attachments: [] };
+    }
+    const startGen = scopeGenRef.current;
+    const startingChatId = selectedChatIdRef.current;
+    setBusyCount((count) => count + 1);
+    try {
+      const picked = await window.zeke.pickStudioAttachments(
+        scope.accountId,
+        scope.workspaceId,
+        startingChatId,
+        target,
+      );
+      if (scopeGenRef.current !== startGen || !sameScope(scopeRef.current, scope)) {
+        return { chatId: null, attachments: [] };
+      }
+      if (!picked.ok) {
+        setNotice(picked.message);
+        return { chatId: null, attachments: [] };
+      }
+      if (picked.data.attachments.length === 0) {
+        return { chatId: picked.data.chatId, attachments: [] };
+      }
+      if (selectedChatIdRef.current !== startingChatId) {
+        return { chatId: null, attachments: [] };
+      }
+      if (startingChatId === null && picked.data.chatId !== null) {
+        const createdChatId = picked.data.chatId;
+        setSelectedChatId(createdChatId);
+        selectedChatIdRef.current = createdChatId;
+        void window.zeke
+          .setStudioVisibleChat(
+            scope.accountId,
+            scope.workspaceId,
+            visibleRef.current ? createdChatId : null,
+          )
+          .catch(() => undefined);
+      }
+      return picked.data;
+    } catch {
+      if (scopeGenRef.current === startGen && sameScope(scopeRef.current, scope)) {
+        setNotice("Studio could not attach those files.");
+      }
+      return { chatId: null, attachments: [] };
+    } finally {
+      setBusyCount((count) => Math.max(0, count - 1));
+    }
+  }, [target]);
+
   const sendPrompt = useCallback(
-    async (prompt: string): Promise<boolean> => {
+    async (prompt: string, attachments?: ReadonlyArray<StudioAttachmentRef>): Promise<boolean> => {
       const scope = scopeRef.current;
       const trimmed = prompt.trim();
       if (scope === null || trimmed.length === 0) {
         return false;
       }
       const startGen = scopeGenRef.current;
-      setBusyAction(true);
+      setBusyCount((count) => count + 1);
       setNotice(null);
       let newlyCreatedChatId: string | null = null;
       const persistFailedNewChatDraft = () => {
-        if (newlyCreatedChatId === null) {
+        if (newlyCreatedChatId === null || draftSavedChatsRef.current.has(newlyCreatedChatId)) {
           return;
         }
         void window.zeke
@@ -597,6 +681,7 @@ export function useStudio(
           }
           chatId = created.data.chatId;
           newlyCreatedChatId = chatId;
+          draftSavedChatsRef.current.delete(chatId);
           if (selectedChatIdRef.current === null) {
             setSelectedChatId(chatId);
             selectedChatIdRef.current = chatId;
@@ -617,6 +702,7 @@ export function useStudio(
           clientRequestId: makeClientRequestId(),
           prompt: trimmed,
           target,
+          ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
         });
         if (scopeGenRef.current !== startGen || !sameScope(scopeRef.current, scope)) {
           return false;
@@ -635,39 +721,26 @@ export function useStudio(
         }
         return false;
       } finally {
-        setBusyAction(false);
+        setBusyCount((count) => Math.max(0, count - 1));
       }
     },
     [loadChatPage, target],
   );
 
-  const cancelRun = useCallback(async (runId: string) => {
-    const scope = scopeRef.current;
-    if (scope === null) {
-      return;
-    }
-    const startGen = scopeGenRef.current;
-    setBusyAction(true);
-    try {
-      const answer = await window.zeke.cancelStudioRun({
-        accountId: scope.accountId,
-        workspaceId: scope.workspaceId,
-        runId,
-      });
-      if (scopeGenRef.current !== startGen || !sameScope(scopeRef.current, scope)) {
-        return;
-      }
-      if (!answer.ok) {
-        setNotice(answer.message);
-      }
-    } catch {
-      if (scopeGenRef.current === startGen && sameScope(scopeRef.current, scope)) {
-        setNotice("Studio could not stop that task.");
-      }
-    } finally {
-      setBusyAction(false);
-    }
-  }, []);
+  const cancelRun = useCallback(
+    async (runId: string) => {
+      await runScopedAction(
+        (scope) =>
+          window.zeke.cancelStudioRun({
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            runId,
+          }),
+        "Studio could not stop that task.",
+      );
+    },
+    [runScopedAction],
+  );
 
   const decideApproval = useCallback(
     async (
@@ -676,107 +749,123 @@ export function useStudio(
       decision: StudioApprovalDecision,
       decisionNote?: string | null,
     ) => {
-      const scope = scopeRef.current;
-      if (scope === null) {
-        return;
-      }
-      const startGen = scopeGenRef.current;
-      setBusyAction(true);
-      try {
-        const answer = await window.zeke.decideStudioApproval({
-          accountId: scope.accountId,
-          workspaceId: scope.workspaceId,
-          runId,
-          approvalId,
-          decision,
-          ...(decisionNote !== undefined ? { decisionNote } : {}),
-        });
-        if (scopeGenRef.current !== startGen || !sameScope(scopeRef.current, scope)) {
-          return;
-        }
-        if (!answer.ok) {
-          setNotice(answer.message);
-        }
-      } catch {
-        if (scopeGenRef.current === startGen && sameScope(scopeRef.current, scope)) {
-          setNotice("Studio could not submit your approval decision.");
-        }
-      } finally {
-        setBusyAction(false);
-      }
+      await runScopedAction(
+        (scope) =>
+          window.zeke.decideStudioApproval({
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            runId,
+            approvalId,
+            decision,
+            ...(decisionNote !== undefined ? { decisionNote } : {}),
+          }),
+        "Studio could not submit your approval decision.",
+      );
     },
-    [],
+    [runScopedAction],
   );
 
-  const recoverRun = useCallback(async (chatId: string, runId: string, mode: StudioRecoverMode) => {
-    const scope = scopeRef.current;
-    if (scope === null) {
-      return;
-    }
-    const startGen = scopeGenRef.current;
-    setBusyAction(true);
-    try {
-      const answer = await window.zeke.recoverStudioRun({
-        accountId: scope.accountId,
-        workspaceId: scope.workspaceId,
-        chatId,
-        runId,
-        mode,
-        clientRequestId: makeClientRequestId(),
-      });
-      if (scopeGenRef.current !== startGen || !sameScope(scopeRef.current, scope)) {
-        return;
-      }
-      if (!answer.ok) {
-        setNotice(answer.message);
-      }
-    } catch {
-      if (scopeGenRef.current === startGen && sameScope(scopeRef.current, scope)) {
-        setNotice("Studio could not recover that task.");
-      }
-    } finally {
-      setBusyAction(false);
-    }
-  }, []);
+  const recoverRun = useCallback(
+    async (chatId: string, runId: string, mode: StudioRecoverMode) => {
+      await runScopedAction(
+        (scope) =>
+          window.zeke.recoverStudioRun({
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            chatId,
+            runId,
+            mode,
+            clientRequestId: makeClientRequestId(),
+          }),
+        "Studio could not recover that task.",
+      );
+    },
+    [runScopedAction],
+  );
 
   const triggerProviderAction = useCallback(
-    async (
+    (
       provider: StudioProvider,
       action: StudioProviderActionKind,
       authUrl?: string | null,
-    ): Promise<StudioProviderActionResult | null> => {
-      const scope = scopeRef.current;
-      if (scope === null) {
-        return null;
-      }
-      const startGen = scopeGenRef.current;
-      setBusyAction(true);
-      try {
-        const answer = await window.zeke.triggerProviderAction({
-          accountId: scope.accountId,
-          workspaceId: scope.workspaceId,
-          provider,
-          action,
-          ...(authUrl !== undefined ? { authUrl } : {}),
-        });
-        if (scopeGenRef.current !== startGen || !sameScope(scopeRef.current, scope)) {
-          return null;
-        }
-        if (!answer.ok) {
-          setNotice(answer.message);
-          return null;
-        }
-        return answer.data;
-      } catch {
-        if (scopeGenRef.current === startGen && sameScope(scopeRef.current, scope)) {
-          setNotice("Studio could not complete that provider action.");
-        }
-        return null;
-      } finally {
-        setBusyAction(false);
-      }
+    ): Promise<StudioProviderActionResult | null> =>
+      runScopedAction(
+        (scope) =>
+          window.zeke.triggerProviderAction({
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            provider,
+            action,
+            ...(authUrl !== undefined ? { authUrl } : {}),
+          }),
+        "Studio could not complete that provider action.",
+      ),
+    [runScopedAction],
+  );
+
+  const restoreArtifactVersion = useCallback(
+    async (artifactId: string, versionNumber: number): Promise<boolean> => {
+      const result = await runScopedAction(
+        (scope) =>
+          window.zeke.restoreStudioArtifactVersion({
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            artifactId,
+            versionNumber,
+          }),
+        "Studio could not restore that version.",
+      );
+      return result !== null;
     },
-    [],
+    [runScopedAction],
+  );
+
+  const saveArtifactCopy = useCallback(
+    async (artifactId: string, versionNumber: number) => {
+      await runScopedAction(
+        (scope) =>
+          window.zeke.saveStudioArtifactCopy({
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            artifactId,
+            versionNumber,
+          }),
+        "Studio could not save a copy of that file.",
+      );
+    },
+    [runScopedAction],
+  );
+
+  const revealArtifact = useCallback(
+    async (artifactId: string, versionNumber: number) => {
+      await runScopedAction(
+        (scope) =>
+          window.zeke.revealStudioArtifact({
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            artifactId,
+            versionNumber,
+          }),
+        "Studio could not reveal that file in Finder.",
+      );
+    },
+    [runScopedAction],
+  );
+
+  const openArtifactExternal = useCallback(
+    async (artifactId: string, versionNumber: number) => {
+      await runScopedAction(
+        (scope) =>
+          window.zeke.openStudioArtifactExternal({
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            artifactId,
+            versionNumber,
+          }),
+        "Studio could not open that file.",
+      );
+    },
+    [runScopedAction],
   );
 
   const scopedSnapshot =
@@ -800,13 +889,19 @@ export function useStudio(
     selectChat,
     createNewChat,
     archiveChat,
+    deleteChat,
     saveDraft,
     setTarget,
     toggleFavorite,
+    pickAttachments,
     sendPrompt,
     cancelRun,
     decideApproval,
     recoverRun,
     triggerProviderAction,
+    restoreArtifactVersion,
+    saveArtifactCopy,
+    revealArtifact,
+    openArtifactExternal,
   };
 }

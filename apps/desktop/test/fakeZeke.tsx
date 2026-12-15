@@ -1572,6 +1572,8 @@ export function stubZeke(
       Promise.resolve({ ok: false, error: "studio_disabled", message: "Stub" }),
     archiveStudioChat: () =>
       Promise.resolve({ ok: false, error: "studio_disabled", message: "Stub" }),
+    deleteStudioChat: () =>
+      Promise.resolve({ ok: false, error: "studio_disabled", message: "Stub" }),
     setStudioVisibleChat: () => Promise.resolve(),
     startStudioRun: () => Promise.resolve({ ok: false, error: "studio_disabled", message: "Stub" }),
     cancelStudioRun: () => Promise.resolve({ ok: true, data: { cancelled: false } }),
@@ -1580,6 +1582,16 @@ export function stubZeke(
     getStudioCapabilities: () => Promise.resolve([]),
     triggerProviderAction: () =>
       Promise.resolve({ ok: false, error: "invalid_request", message: "Stub" }),
+    pickStudioAttachments: () =>
+      Promise.resolve({ ok: true, data: { chatId: null, attachments: [] } }),
+    restoreStudioArtifactVersion: () =>
+      Promise.resolve({ ok: false, error: "not_found", message: "Stub" }),
+    saveStudioArtifactCopy: () => Promise.resolve({ ok: true, data: { savedPath: null } }),
+    revealStudioArtifact: () => Promise.resolve({ ok: true, data: { revealed: true } }),
+    openStudioArtifactExternal: () => Promise.resolve({ ok: true, data: { opened: true } }),
+    rescanStudioArtifacts: () => Promise.resolve({ ok: true, data: { createdCount: 0 } }),
+    hasStudioAccountData: () => Promise.resolve(false),
+    deleteStudioAccountData: () => Promise.resolve({ ok: true, data: { trashedAccount: false } }),
     onStudioChanged: () => () => undefined,
     onStudioInvalidated: () => () => undefined,
   };

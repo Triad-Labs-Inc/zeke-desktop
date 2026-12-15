@@ -7,6 +7,7 @@ import type {
   StudioActivityItem,
   StudioApproval,
   StudioApprovalDecision,
+  StudioAttachmentRef,
   StudioPlan,
   StudioProvider,
   StudioReasoningEffort,
@@ -447,10 +448,19 @@ describe("Studio UI components (Paper Iteration 2)", () => {
       selectChat,
       createNewChat,
       archiveChat,
+      deleteChat: vi.fn<(chatId: string) => Promise<void>>(async () => undefined),
       saveDraft: vi.fn<(chatId: string, draftText: string) => void>(),
       setTarget: vi.fn<(next: RunTarget) => void>(),
       toggleFavorite: vi.fn<(provider: StudioProvider, model: string) => void>(),
-      sendPrompt: vi.fn<(prompt: string) => Promise<boolean>>(async () => true),
+      pickAttachments: vi.fn<
+        () => Promise<{
+          readonly chatId: string | null;
+          readonly attachments: ReadonlyArray<StudioAttachmentRef>;
+        }>
+      >(async () => ({ chatId: null, attachments: [] })),
+      sendPrompt: vi.fn<
+        (prompt: string, attachments?: ReadonlyArray<StudioAttachmentRef>) => Promise<boolean>
+      >(async () => true),
       cancelRun: vi.fn<(runId: string) => Promise<void>>(async () => undefined),
       decideApproval: vi.fn<
         (runId: string, approvalId: string, decision: StudioApprovalDecision) => Promise<void>
@@ -459,6 +469,18 @@ describe("Studio UI components (Paper Iteration 2)", () => {
         async () => undefined,
       ),
       triggerProviderAction: onAction,
+      restoreArtifactVersion: vi.fn<
+        (artifactId: string, versionNumber: number) => Promise<boolean>
+      >(async () => true),
+      saveArtifactCopy: vi.fn<(artifactId: string, versionNumber: number) => Promise<void>>(
+        async () => undefined,
+      ),
+      revealArtifact: vi.fn<(artifactId: string, versionNumber: number) => Promise<void>>(
+        async () => undefined,
+      ),
+      openArtifactExternal: vi.fn<(artifactId: string, versionNumber: number) => Promise<void>>(
+        async () => undefined,
+      ),
     };
 
     render(

@@ -5,9 +5,11 @@ import type {
   StudioApprovalDecision,
   StudioRun,
 } from "@zeke/shared";
+import { formatFileSize } from "@zeke/shared/fileSizes";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
-import { SparklesIcon } from "lucide-react";
+import { PaperclipIcon, SparklesIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef } from "react";
+import type { StudioArtifactWithVersions } from "../../../studioIpc.ts";
 import { modelLabelFor, studioProviderLabels } from "../../lib/studioModels.ts";
 import type { StudioController } from "../../lib/useStudio.ts";
 import { cn } from "../../lib/utils.ts";
@@ -16,6 +18,7 @@ import { PageHeader } from "../page-header.tsx";
 import { StudioActivityAndPlan } from "./studio-activity-and-plan.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
+import { StudioFileCard } from "./studio-file-card.tsx";
 import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
 
 const autoScrollThresholdPx = 80;
@@ -84,6 +87,7 @@ export function StudioPage({
   const runs = chatPage?.runs ?? [];
   const approvals = chatPage?.approvals ?? [];
   const activitiesByRun = chatPage?.activitiesByRun ?? {};
+  const artifacts = chatPage?.artifacts ?? [];
 
   const activeRun: StudioRun | undefined = runs.find((run) => !isTerminalRunStatus(run.status));
   const latestRun: StudioRun | undefined = runs.at(-1);
@@ -112,7 +116,32 @@ export function StudioPage({
   };
 
   const runsById = new Map(runs.map((r) => [r.runId, r]));
-  const renderedRunIds = new Set<string>();
+  const firstAssistantMessageIdByRun = new Map<string, string>();
+  for (const message of messages) {
+    if (
+      message.role === "assistant" &&
+      message.runId !== null &&
+      runsById.has(message.runId) &&
+      !firstAssistantMessageIdByRun.has(message.runId)
+    ) {
+      firstAssistantMessageIdByRun.set(message.runId, message.messageId);
+    }
+  }
+  const artifactsByRunId = new Map<string, Array<StudioArtifactWithVersions>>();
+  const unlinkedArtifacts: Array<StudioArtifactWithVersions> = [];
+  for (const item of artifacts) {
+    const latestRunId = item.versions[0]?.runId ?? null;
+    if (latestRunId !== null && runsById.has(latestRunId)) {
+      const list = artifactsByRunId.get(latestRunId);
+      if (list !== undefined) {
+        list.push(item);
+      } else {
+        artifactsByRunId.set(latestRunId, [item]);
+      }
+    } else {
+      unlinkedArtifacts.push(item);
+    }
+  }
   const activeNotice = studio.notice ?? studio.snapshot?.notice ?? null;
 
   if (studio.sidebarTab === "files") {
@@ -182,10 +211,11 @@ export function StudioPage({
               const showRunContext =
                 linkedRun !== undefined &&
                 message.role === "assistant" &&
-                !renderedRunIds.has(linkedRun.runId);
-              if (showRunContext && linkedRun !== undefined) {
-                renderedRunIds.add(linkedRun.runId);
-              }
+                firstAssistantMessageIdByRun.get(linkedRun.runId) === message.messageId;
+              const runArtifacts =
+                showRunContext && linkedRun !== undefined
+                  ? (artifactsByRunId.get(linkedRun.runId) ?? [])
+                  : [];
 
               return (
                 <div
@@ -196,8 +226,29 @@ export function StudioPage({
                   )}
                 >
                   {message.role === "user" ? (
-                    <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 whitespace-pre-wrap text-foreground">
-                      {message.content}
+                    <div className="flex max-w-[85%] flex-col items-end gap-1.5">
+                      {message.attachments.length > 0 ? (
+                        <ul
+                          aria-label="Message attachments"
+                          className="flex flex-wrap justify-end gap-1.5"
+                        >
+                          {message.attachments.map((file) => (
+                            <li
+                              key={file.relativePath}
+                              className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[12px]/4 text-muted-foreground"
+                            >
+                              <PaperclipIcon aria-hidden="true" className="size-3 shrink-0" />
+                              <span className="max-w-[180px] truncate text-foreground">
+                                {file.name}
+                              </span>
+                              <span className="text-[11px]">{formatFileSize(file.sizeBytes)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                      <div className="rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 whitespace-pre-wrap text-foreground">
+                        {message.content}
+                      </div>
                     </div>
                   ) : (
                     <div className="flex w-full flex-col gap-2.5">
@@ -215,6 +266,18 @@ export function StudioPage({
                           {message.content}
                         </div>
                       ) : null}
+
+                      {runArtifacts.map((item) => (
+                        <StudioFileCard
+                          key={item.artifact.artifactId}
+                          item={item}
+                          busy={studio.busyAction}
+                          onSaveCopy={studio.saveArtifactCopy}
+                          onReveal={studio.revealArtifact}
+                          onOpenExternal={studio.openArtifactExternal}
+                          onRestoreVersion={studio.restoreArtifactVersion}
+                        />
+                      ))}
                     </div>
                   )}
                 </div>
@@ -222,18 +285,46 @@ export function StudioPage({
             })
           )}
 
-          {/* Show active or awaiting-approval runs that have not streamed assistant text yet */}
+          {/* Show active, awaiting-approval, or artifact-producing runs that have not streamed assistant text yet */}
           {runs
-            .filter((run) => !renderedRunIds.has(run.runId))
-            .map((run) => (
-              <StudioRunContext
-                key={run.runId}
-                run={run}
-                activities={activitiesByRun[run.runId] ?? []}
-                approvals={approvals.filter((a) => a.runId === run.runId)}
-                onDecideApproval={studio.decideApproval}
-              />
-            ))}
+            .filter((run) => !firstAssistantMessageIdByRun.has(run.runId))
+            .map((run) => {
+              const runArtifacts = artifactsByRunId.get(run.runId) ?? [];
+              return (
+                <div key={run.runId} className="flex flex-col gap-2.5">
+                  <StudioRunContext
+                    run={run}
+                    activities={activitiesByRun[run.runId] ?? []}
+                    approvals={approvals.filter((a) => a.runId === run.runId)}
+                    onDecideApproval={studio.decideApproval}
+                  />
+                  {runArtifacts.map((item) => (
+                    <StudioFileCard
+                      key={item.artifact.artifactId}
+                      item={item}
+                      busy={studio.busyAction}
+                      onSaveCopy={studio.saveArtifactCopy}
+                      onReveal={studio.revealArtifact}
+                      onOpenExternal={studio.openArtifactExternal}
+                      onRestoreVersion={studio.restoreArtifactVersion}
+                    />
+                  ))}
+                </div>
+              );
+            })}
+
+          {/* Show chat files updated externally or restored without a linked run */}
+          {unlinkedArtifacts.map((item) => (
+            <StudioFileCard
+              key={item.artifact.artifactId}
+              item={item}
+              busy={studio.busyAction}
+              onSaveCopy={studio.saveArtifactCopy}
+              onReveal={studio.revealArtifact}
+              onOpenExternal={studio.openArtifactExternal}
+              onRestoreVersion={studio.restoreArtifactVersion}
+            />
+          ))}
 
           {showInterruptedBanner && latestRun !== undefined ? (
             <StudioInterruptedBanner
@@ -261,6 +352,7 @@ export function StudioPage({
         onDraftChange={studio.saveDraft}
         onChangeTarget={studio.setTarget}
         onToggleFavorite={studio.toggleFavorite}
+        onPickAttachments={studio.pickAttachments}
         onSend={studio.sendPrompt}
         onStop={studio.cancelRun}
       />

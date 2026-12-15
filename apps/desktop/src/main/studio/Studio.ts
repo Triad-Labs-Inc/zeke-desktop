@@ -16,28 +16,28 @@ import type {
 import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
 import { Clipboard } from "../members/Members.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
-import { finalizeRunInStore } from "./runnerEventCommitter.ts";
 import { RunnerSupervisor, type SupervisedStudioEvent } from "./RunnerSupervisor.ts";
 import { StudioStore } from "./store/StudioStore.ts";
 import { type StudioStoreError } from "./store/studioStoreErrors.ts";
-import { studioScopeHash } from "./store/studioStoreFiles.ts";
+import { snapshotChatWorkArtifacts } from "./StudioArtifacts.ts";
+import { StudioDirectories, StudioFileShell } from "./StudioDirectories.ts";
+import { makeStudioDispatcher } from "./studioDispatch.ts";
+import { StudioExternalWatcher } from "./studioExternalWatch.ts";
+import { makeChatFileLock, makeStudioFileOperations } from "./studioFileActions.ts";
+import { areRunAttachmentsContainedInInputs } from "./studioPathContainment.ts";
 import {
   buildStudioChatPage,
   buildStudioChatSummaries,
   deriveChatTitle,
-  ensureStudioChatWorkDir,
   formatStudioStoreError,
   isRecoveryStoreError,
-  storeErrorAnswer,
+  runStoreAnswer as runStoreAnswerWithHandler,
+  sameScope,
+  scopeKeyOf,
   type StudioService,
 } from "./studioProjection.ts";
 import { executeStudioProviderAction } from "./studioProviderActions.ts";
-import {
-  type ActiveRunEntry,
-  type QueuedRunEntry,
-  StudioRunScheduler,
-  studioMaxGlobalConcurrentRuns,
-} from "./studioScheduler.ts";
+import { StudioRunScheduler, studioMaxGlobalConcurrentRuns } from "./studioScheduler.ts";
 
 export { studioMaxGlobalConcurrentRuns, type StudioService };
 
@@ -75,22 +75,15 @@ export class StudioConfig extends Context.Service<
   StudioConfig,
   {
     readonly enabled: boolean;
-    readonly workStorageRoot: string;
   }
 >()("@zeke/desktop/StudioConfig") {}
-
-const scopeKeyOf = (scope: StudioScope): string =>
-  studioScopeHash(scope.accountId, scope.workspaceId);
-
-const sameScope = (a: StudioScope | null, b: StudioScope | null): boolean =>
-  a !== null && b !== null && a.accountId === b.accountId && a.workspaceId === b.workspaceId;
-
-const nowIso = () => new Date().toISOString();
 
 const makeStudio = Effect.gen(function* () {
   const accounts = yield* Accounts;
   const workspaces = yield* Workspaces;
   const store = yield* StudioStore;
+  const directories = yield* StudioDirectories;
+  const fileShell = yield* StudioFileShell;
   const supervisor = yield* RunnerSupervisor;
   const listener = yield* StudioListener;
   const browser = yield* SystemBrowser;
@@ -100,6 +93,11 @@ const makeStudio = Effect.gen(function* () {
   const mainContext = yield* Effect.context();
   const runFork = Effect.runForkWith(mainContext);
   const emitMutex = Semaphore.makeUnsafe(1);
+  const externalWatcher = new StudioExternalWatcher();
+  const snapshottedRunIds = new Set<string>();
+  const withChatFileLock = makeChatFileLock();
+
+  yield* Effect.addFinalizer(() => Effect.sync(() => externalWatcher.closeAll()));
 
   let revision = 0;
   let currentScope: StudioScope | null = null;
@@ -201,13 +199,7 @@ const makeStudio = Effect.gen(function* () {
     scope: StudioScope,
     effect: Effect.Effect<A, StudioStoreError>,
   ): Effect.Effect<StudioAnswer<A>> =>
-    effect.pipe(
-      Effect.map((data) => ({ ok: true as const, data })),
-      Effect.catch((err) => {
-        recordScopeError(scope, err);
-        return Effect.succeed(storeErrorAnswer(err));
-      }),
-    );
+    runStoreAnswerWithHandler(effect, (err) => recordScopeError(scope, err));
 
   const emitVisibleOrBackground = (
     scope: StudioScope,
@@ -262,137 +254,14 @@ const makeStudio = Effect.gen(function* () {
       }),
     );
 
-  const dispatchSingleQueued = (entry: QueuedRunEntry): Effect.Effect<void> =>
-    Effect.gen(function* () {
-      if (!scheduler.isStillStarting(entry.runId) || !knownOpenScopes.has(entry.scopeKey)) {
-        scheduler.completeStarting(entry.runId);
-        return;
-      }
-      // Look up latest reusable provider session matching provider + instance + non-retired status.
-      const sessions = yield* store
-        .listProviderSessionsForChat(entry.scope, entry.chatId)
-        .pipe(Effect.orElseSucceed(() => [] as const));
-      const reusable = sessions.find(
-        (s) =>
-          s.provider === entry.target.provider &&
-          s.providerInstanceId === entry.target.providerInstanceId &&
-          s.status !== "retired" &&
-          s.nativeSessionRef !== null,
-      );
-
-      yield* supervisor.start;
-      const ready = yield* supervisor.waitUntilReady(5_000);
-      if (!scheduler.isStillStarting(entry.runId) || !knownOpenScopes.has(entry.scopeKey)) {
-        scheduler.completeStarting(entry.runId);
-        return;
-      }
-
-      if (!ready) {
-        scheduler.completeStarting(entry.runId);
-        scheduler.releaseActive(entry.runId);
-        yield* finalizeRunInStore(store, entry.scope, {
-          runId: entry.runId,
-          status: "failed",
-          errorCode: "runner_unavailable",
-          errorMessage: "The local Studio runner could not start.",
-          finishedAt: nowIso(),
-        });
-        yield* emitVisibleOrBackground(entry.scope, entry.chatId);
-        yield* pumpScheduler;
-        return;
-      }
-
-      const dispatched = yield* supervisor.dispatchRun(entry.scope, {
-        runId: entry.runId,
-        chatId: entry.chatId,
-        prompt: entry.prompt,
-        workDir: entry.workDir,
-        inputsDir: null,
-        attachments: entry.attachments ?? [],
-        target: entry.target,
-        providerSessionId: reusable?.providerSessionId ?? null,
-        nativeSessionRef: reusable?.nativeSessionRef ?? null,
-        resumeGeneration: entry.resumeGeneration,
-      });
-
-      // Keep starting guard held through `dispatchRun`: if cancelled/revoked
-      // during `dispatchRun`, cancel/forget immediately and never leave a stray run.
-      if (!scheduler.completeStarting(entry.runId)) {
-        if (dispatched) {
-          if (knownOpenScopes.has(entry.scopeKey)) {
-            yield* supervisor.cancelRun(entry.runId, "cancelled_during_startup");
-          } else {
-            yield* supervisor.forgetRun(entry.runId, "cancelled_during_startup");
-          }
-        }
-        yield* pumpScheduler;
-        return;
-      }
-
-      if (!dispatched) {
-        scheduler.releaseActive(entry.runId);
-        yield* finalizeRunInStore(store, entry.scope, {
-          runId: entry.runId,
-          status: "interrupted",
-          errorCode: "runner_suspended_or_busy",
-          errorMessage: "Task could not start right now. Retry when ready.",
-          finishedAt: nowIso(),
-        });
-        yield* emitVisibleOrBackground(entry.scope, entry.chatId);
-        yield* pumpScheduler;
-        return;
-      }
-    });
-
-  /**
-   * Claims open scheduler slots synchronously and forks each dispatch into
-   * `serviceScope` so IPC mutations and `beforeSignOut` never block on
-   * `waitUntilReady(5_000)`.
-   */
-  const pumpScheduler: Effect.Effect<void> = Effect.gen(function* () {
-    while (true) {
-      const next = scheduler.popNextDispatchable();
-      if (next === undefined) {
-        break;
-      }
-      scheduler.markStarting(next);
-      yield* Effect.forkIn(dispatchSingleQueued(next), serviceScope);
-    }
+  const { finalizeCancelledInStore, pumpScheduler, cancelMatchingRuns } = makeStudioDispatcher({
+    store,
+    supervisor,
+    scheduler,
+    serviceScope,
+    knownOpenScopes,
+    emitVisibleOrBackground,
   });
-
-  const finalizeCancelledInStore = (scope: StudioScope, runId: string, reason: string) =>
-    finalizeRunInStore(store, scope, {
-      runId,
-      status: "cancelled",
-      errorCode: reason,
-      errorMessage: null,
-      finishedAt: nowIso(),
-    });
-
-  const cancelMatchingRuns = (
-    matchQueued: (entry: QueuedRunEntry) => boolean,
-    matchActive: (entry: ActiveRunEntry) => boolean,
-    reason: string,
-    options: { readonly forgetInSupervisor: boolean },
-  ): Effect.Effect<void> =>
-    Effect.gen(function* () {
-      for (const item of scheduler.queuedMatching(matchQueued)) {
-        scheduler.removeQueued(item.runId);
-        yield* finalizeCancelledInStore(item.scope, item.runId, reason);
-      }
-
-      for (const item of scheduler.activeMatching(matchActive)) {
-        if (scheduler.isStarting(item.runId)) {
-          scheduler.cancelStarting(item.runId);
-        } else {
-          scheduler.releaseActive(item.runId);
-          yield* options.forgetInSupervisor
-            ? supervisor.forgetRun(item.runId, reason)
-            : supervisor.cancelRun(item.runId, reason);
-        }
-        yield* finalizeCancelledInStore(item.scope, item.runId, reason);
-      }
-    });
 
   const cancelScopeRuns = (
     predicate: (scope: StudioScope) => boolean,
@@ -403,7 +272,6 @@ const makeStudio = Effect.gen(function* () {
         (entry) => predicate(entry.scope),
         (entry) => predicate(entry.scope),
         reason,
-        { forgetInSupervisor: true },
       );
 
       yield* emitMutex.withPermits(1)(
@@ -414,6 +282,7 @@ const makeStudio = Effect.gen(function* () {
           }
           for (const [key, scope] of Array.from(knownOpenScopes.entries())) {
             if (predicate(scope)) {
+              externalWatcher.closeMatchingScopes((k) => k === key);
               knownOpenScopes.delete(key);
               scopeNotices.delete(key);
               yield* store.closeScope(scope);
@@ -424,6 +293,16 @@ const makeStudio = Effect.gen(function* () {
 
       yield* pumpScheduler;
     });
+
+  const recordSnapshottedRun = (runId: string) => {
+    if (snapshottedRunIds.size >= 256) {
+      const oldest = snapshottedRunIds.values().next().value;
+      if (oldest !== undefined) {
+        snapshottedRunIds.delete(oldest);
+      }
+    }
+    snapshottedRunIds.add(runId);
+  };
 
   const handleSupervisorEvent = (event: SupervisedStudioEvent) => {
     if (event.kind === "committed") {
@@ -438,6 +317,25 @@ const makeStudio = Effect.gen(function* () {
               .pipe(Effect.orElseSucceed(() => undefined));
             if (run !== undefined && isTerminalRunStatus(run.status)) {
               scheduler.releaseActive(run.runId);
+              if (!snapshottedRunIds.has(run.runId)) {
+                recordSnapshottedRun(run.runId);
+                yield* withChatFileLock(
+                  event.scope,
+                  run.chatId,
+                  Effect.gen(function* () {
+                    if (!knownOpenScopes.has(scopeKeyOf(event.scope))) {
+                      return;
+                    }
+                    yield* snapshotChatWorkArtifacts(
+                      store,
+                      directories,
+                      event.scope,
+                      run.chatId,
+                      run.runId,
+                    ).pipe(Effect.ignore);
+                  }),
+                );
+              }
               yield* pumpScheduler;
             }
             yield* emitVisibleOrBackground(event.scope, run?.chatId ?? null);
@@ -641,29 +539,38 @@ const makeStudio = Effect.gen(function* () {
         };
       }
 
-      const workDirResult =
-        existingChat.workDir !== null
-          ? { ok: true as const, workDir: existingChat.workDir }
-          : yield* ensureStudioChatWorkDir(config.workStorageRoot, scope, request.chatId).pipe(
-              Effect.map((workDir) => ({ ok: true as const, workDir })),
-              Effect.catch((err) =>
-                Effect.succeed({
-                  ok: false as const,
-                  error: "internal_error" as const,
-                  message: err.message,
-                }),
-              ),
-            );
-      if (!workDirResult.ok) {
-        return workDirResult;
+      const dirResult = yield* directories.ensureChatDirectories(scope, request.chatId).pipe(
+        Effect.map((paths) => ({ ok: true as const, paths })),
+        Effect.catch((err) =>
+          Effect.succeed({
+            ok: false as const,
+            error: "internal_error" as const,
+            message: err.message,
+          }),
+        ),
+      );
+      if (!dirResult.ok) {
+        return dirResult;
       }
-      const workDir = workDirResult.workDir;
+      const { workDir, inputsDir } = dirResult.paths;
+      if (request.attachments !== undefined && request.attachments.length > 0) {
+        const attachmentsValid = yield* Effect.sync(() =>
+          areRunAttachmentsContainedInInputs(inputsDir, request.attachments ?? []),
+        );
+        if (!attachmentsValid) {
+          return {
+            ok: false as const,
+            error: "invalid_request" as const,
+            message: "One or more attached files are no longer available in this chat's inputs.",
+          };
+        }
+      }
       const needsTitle =
         existingChat.title === "New conversation" || existingChat.title.trim().length === 0;
       yield* store
         .updateChat(scope, {
           chatId: request.chatId,
-          ...(existingChat.workDir === null ? { workDir } : {}),
+          ...(existingChat.workDir !== workDir ? { workDir } : {}),
           ...(needsTitle ? { title: deriveChatTitle(request.prompt) } : {}),
           lastTarget: request.target,
         })
@@ -700,6 +607,7 @@ const makeStudio = Effect.gen(function* () {
           target: request.target,
           attachments: request.attachments,
           workDir,
+          inputsDir,
           resumeGeneration: extra?.resumeGeneration ?? 0,
         });
         yield* pumpScheduler;
@@ -828,11 +736,11 @@ const makeStudio = Effect.gen(function* () {
     archiveChat: (requestedScope, chatId) =>
       withValidatedScope(requestedScope, (scope) =>
         Effect.gen(function* () {
+          externalWatcher.closeChat(scopeKeyOf(scope), chatId);
           yield* cancelMatchingRuns(
             (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
             (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
             "chat_archived",
-            { forgetInSupervisor: false },
           );
           // Always pump freed global slots even if `updateChat` fails below.
           yield* pumpScheduler;
@@ -849,6 +757,53 @@ const makeStudio = Effect.gen(function* () {
           }
           return archived;
         }),
+      ),
+
+    deleteChat: (requestedScope, chatId) =>
+      withValidatedScope(requestedScope, (scope) =>
+        withChatFileLock(
+          scope,
+          chatId,
+          Effect.gen(function* () {
+            if (!knownOpenScopes.has(scopeKeyOf(scope))) {
+              return {
+                ok: false as const,
+                error: "scope_mismatch" as const,
+                message: "Studio scope is no longer active.",
+              };
+            }
+            const existing = yield* runStoreAnswer(scope, store.getChat(scope, chatId));
+            if (!existing.ok) {
+              return existing;
+            }
+            if (existing.data === undefined || existing.data.deletedAt !== null) {
+              return {
+                ok: false as const,
+                error: "not_found" as const,
+                message: "Conversation was not found.",
+              };
+            }
+            externalWatcher.closeChat(scopeKeyOf(scope), chatId);
+            const deleted = yield* runStoreAnswer(scope, store.softDeleteChat(scope, chatId));
+            if (!deleted.ok) {
+              return deleted;
+            }
+            yield* cancelMatchingRuns(
+              (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
+              (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
+              "chat_deleted",
+            );
+            yield* pumpScheduler;
+            const trashedFolder = yield* directories
+              .trashChatDirectory(scope, chatId)
+              .pipe(Effect.orElseSucceed(() => false));
+            if (visibleChatId === chatId) {
+              visibleChatId = null;
+            }
+            yield* emitVisibleOrBackground(scope, null, "chat_list_changed");
+            return { ok: true as const, data: { deleted: true, trashedFolder } };
+          }),
+        ),
       ),
 
     setVisibleChat: (requestedScope, chatId) =>
@@ -984,6 +939,39 @@ const makeStudio = Effect.gen(function* () {
             publishLiveCapabilities(capabilities),
         }),
       ),
+
+    ...makeStudioFileOperations({
+      enabled: config.enabled,
+      store,
+      directories,
+      fileShell,
+      externalWatcher,
+      serviceScope,
+      runFork,
+      knownOpenScopes,
+      getCurrentScope: () => currentScope,
+      resolveActiveScope,
+      isAccountSignedOut: (accountId) =>
+        accounts.view.pipe(
+          Effect.map(
+            (view) => view.accounts.find((a) => a.id === accountId)?.status === "signed-out",
+          ),
+        ),
+      hasActiveRunForChat: (scopeKey, chatId) => scheduler.hasActiveRunForChat(scopeKey, chatId),
+      withChatFileLock,
+      validateCallerScope: (requested) =>
+        validateCallerScope(requested).pipe(
+          Effect.map((check) =>
+            check.ok ? { ok: true as const, data: check.scope } : check.answer,
+          ),
+        ),
+      withValidatedScope: (requested, run) => withValidatedScope(requested, run),
+      recordScopeError,
+      emitVisibleOrBackground,
+      emitInvalidated,
+      cancelAccountScopes: (accountId) =>
+        cancelScopeRuns((s) => s.accountId === accountId, "account_signed_out"),
+    }),
   };
 
   return service;

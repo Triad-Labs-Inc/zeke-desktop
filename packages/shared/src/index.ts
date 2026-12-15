@@ -1259,3 +1259,13 @@ export {
   studioRunnerProtocolVersion,
   TextDeltaEvent,
 } from "./StudioRunnerProtocol.ts";
+export {
+  type ParsedStudioFileUrl,
+  readStudioFileUrl,
+  type StudioArtifactKind,
+  studioArtifactKindForPath,
+  studioFileHost,
+  studioFileUrl,
+  studioMimeTypeForPath,
+  studioSafeServeMimeType,
+} from "./studioFileUrls.ts";

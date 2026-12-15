@@ -17,6 +17,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "./ui/alert-dialog.tsx";
+import { Checkbox } from "./ui/checkbox.tsx";
 
 /** A signed-out account has nothing to end on the server; it is only forgotten. */
 export function signOutActionOf(account: Account) {
@@ -41,16 +42,25 @@ export function useSignOutConfirm(
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Kept after the question closes, so its text stays while it animates out.
   const [confirming, setConfirming] = useState<Account>();
+  const [confirmHasStudioData, setConfirmHasStudioData] = useState(false);
+  const [dialogGen, setDialogGen] = useState(0);
   const activeAccount =
     confirming === undefined
       ? undefined
       : (liveAccounts?.find((each) => each.id === confirming.id) ?? confirming);
 
-  const signOut = (account: Account) => {
-    if (needsSignOutConfirm(messages.view, account.id)) {
+  const signOut = async (account: Account) => {
+    const needsMessageConfirm = needsSignOutConfirm(messages.view, account.id);
+    const hasStudioData =
+      account.status === "signed-out"
+        ? await window.zeke.hasStudioAccountData(account.id).catch(() => false)
+        : false;
+    if (needsMessageConfirm || hasStudioData) {
       setConfirming(account);
+      setConfirmHasStudioData(hasStudioData);
+      setDialogGen((g) => g + 1);
       setConfirmOpen(true);
-      return Promise.resolve();
+      return undefined;
     }
     return signOutNow(account);
   };
@@ -59,9 +69,11 @@ export function useSignOutConfirm(
     <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
       {activeAccount === undefined ? null : (
         <SignOutConfirmContent
+          key={`${activeAccount.id}:${dialogGen}`}
           account={activeAccount}
           unsent={unsentCountOf(messages.view?.unsentCounts, activeAccount.id)}
           unchecked={messages.view?.uncheckedAccounts.includes(activeAccount.id) ?? false}
+          hasStudioData={confirmHasStudioData}
           onConfirm={() => signOutNow(activeAccount)}
         />
       )}
@@ -80,15 +92,37 @@ export function SignOutConfirmContent({
   account,
   unsent,
   unchecked,
+  hasStudioData = false,
   onConfirm,
 }: {
   account: Account;
   unsent: number;
   unchecked: boolean;
+  hasStudioData?: boolean;
   onConfirm: () => Promise<unknown>;
 }) {
   const signedOut = account.status === "signed-out";
   const action = signOutActionOf(account);
+  const [deleteStudioFiles, setDeleteStudioFiles] = useState(false);
+  const [studioError, setStudioError] = useState<string | null>(null);
+  const hasMessageWarning = unchecked || unsent > 0;
+
+  const handleConfirm = async () => {
+    if (signedOut && deleteStudioFiles) {
+      setStudioError(null);
+      const answer = await window.zeke.deleteStudioAccountData(account.id).catch(() => ({
+        ok: false as const,
+        error: "internal_error" as const,
+        message: "Studio could not move those files to Trash.",
+      }));
+      if (!answer.ok) {
+        setStudioError(answer.message);
+        throw new Error(answer.message);
+      }
+    }
+    return onConfirm();
+  };
+
   return (
     <AlertDialogContent>
       <AlertDialogHeader>
@@ -98,12 +132,32 @@ export function SignOutConfirmContent({
         <AlertDialogDescription>
           {unchecked
             ? uncheckedUnsentWarning(signedOut ? "Removing this account" : "Signing out")
-            : unsentWarning(unsent, signedOut ? "Removing this account" : "Signing out")}
+            : unsent > 0
+              ? unsentWarning(unsent, signedOut ? "Removing this account" : "Signing out")
+              : "This account has private Studio files saved on this Mac. They will stay on disk unless you choose to move them to Trash below."}
         </AlertDialogDescription>
       </AlertDialogHeader>
+      {signedOut && hasStudioData ? (
+        <div className="flex flex-col gap-1.5">
+          <label className="flex cursor-pointer items-center gap-2 text-[13px]/5 text-foreground">
+            <Checkbox
+              checked={deleteStudioFiles}
+              onCheckedChange={(checked) => setDeleteStudioFiles(checked === true)}
+            />
+            <span>Also move this account&apos;s local Studio files to Trash</span>
+          </label>
+          {studioError !== null ? (
+            <p role="alert" className="text-[12px]/4 text-destructive">
+              {studioError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       <AlertDialogFooter>
         <AlertDialogCancel>Cancel</AlertDialogCancel>
-        <AlertDialogAction action={onConfirm}>{action} anyway</AlertDialogAction>
+        <AlertDialogAction action={handleConfirm}>
+          {hasMessageWarning ? `${action} anyway` : action}
+        </AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>
   );

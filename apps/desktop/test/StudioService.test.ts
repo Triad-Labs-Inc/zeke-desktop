@@ -19,6 +19,11 @@ import {
   type SupervisedStudioEvent,
 } from "../src/main/studio/RunnerSupervisor.ts";
 import { Studio, StudioConfig, StudioListener } from "../src/main/studio/Studio.ts";
+import {
+  StudioDirectories,
+  StudioDirectoriesConfig,
+  StudioFileShell,
+} from "../src/main/studio/StudioDirectories.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import type { StudioChangedEvent, StudioInvalidatedEvent } from "../src/studioIpc.ts";
@@ -241,14 +246,36 @@ function createHarness(dir: string, options?: { readonly enabled?: boolean }) {
 
   const configLayer = Layer.succeed(StudioConfig, {
     enabled: options?.enabled ?? true,
-    workStorageRoot: path.join(dir, "work"),
   });
+
+  const fileShellLayer = Layer.succeed(StudioFileShell, {
+    trashItem: (filePath) =>
+      Effect.sync(() => {
+        rmSync(filePath, { recursive: true, force: true });
+      }),
+    showItemInFolder: () => Effect.void,
+    openPath: () => Effect.succeed(""),
+    pickFiles: () => Effect.succeed([]),
+    pickSavePath: () => Effect.succeed(null),
+  });
+
+  const directoriesLayer = StudioDirectories.layer.pipe(
+    Layer.provide([
+      fileShellLayer,
+      Layer.succeed(StudioDirectoriesConfig, {
+        studioRoot: path.join(dir, "studio-home"),
+        buildServerKey: "so.zeke.desktop:test",
+      }),
+    ]),
+  );
 
   const storeLayer = StudioStore.layer({ storageRoot: path.join(dir, "store") });
   const deps = Layer.mergeAll(
     accountsLayer,
     workspacesLayer,
     storeLayer,
+    directoriesLayer,
+    fileShellLayer,
     supervisorLayer,
     listenerLayer,
     browserLayer,
@@ -499,7 +526,7 @@ describe("Studio main-process orchestrator", () => {
           const archived = yield* studio.archiveChat(scopeA, chatIds[1]!);
           expect(archived.ok).toBe(true);
           yield* Effect.sleep("25 millis");
-          expect(h.state.cancelled.some((c) => c.runId === r1.data.run.runId)).toBe(true);
+          expect(h.state.forgotten.some((c) => c.runId === r1.data.run.runId)).toBe(true);
           expect(h.state.dispatched.map((d) => d.input.runId)).toEqual([
             r0a.data.run.runId,
             r1.data.run.runId,

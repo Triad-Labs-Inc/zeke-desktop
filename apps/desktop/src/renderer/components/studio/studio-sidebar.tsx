@@ -1,9 +1,27 @@
 import { unreadCountWords } from "@zeke/shared/unreadCounts";
-import { ArchiveIcon, FileTextIcon, Loader2Icon, MessageSquareIcon, PlusIcon } from "lucide-react";
+import {
+  ArchiveIcon,
+  FileTextIcon,
+  Loader2Icon,
+  MessageSquareIcon,
+  PlusIcon,
+  Trash2Icon,
+} from "lucide-react";
+import { useState } from "react";
 import type { StudioController } from "../../lib/useStudio.ts";
 import type { WorkspacePageController } from "../../lib/useWorkspacePage.ts";
 import { cn } from "../../lib/utils.ts";
 import { pageButtonClass, sectionHeadingClass } from "../sidebar.tsx";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "../ui/alert-dialog.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 
@@ -22,6 +40,12 @@ export function StudioSidebar({
 }) {
   const chats = studio.snapshot?.chats ?? [];
   const studioOnScreen = pages === undefined || pages.page === "studio";
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  // Kept after closing so the dialog text stays intact during its close animation.
+  const [confirmDelete, setConfirmDelete] = useState<{
+    readonly chatId: string;
+    readonly title: string;
+  } | null>(null);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -98,7 +122,7 @@ export function StudioSidebar({
                       pages?.closeSearch();
                       studio.selectChat(summary.chat.chatId);
                     }}
-                    className={cn(pageButtonClass, "pr-8")}
+                    className={cn(pageButtonClass, "pr-14")}
                   >
                     {isRunning ? (
                       <Loader2Icon
@@ -132,23 +156,67 @@ export function StudioSidebar({
                       </>
                     ) : null}
                   </button>
-                  <button
-                    type="button"
-                    aria-label={`Archive ${summary.chat.title}`}
-                    title="Archive conversation"
-                    onClick={() => {
-                      void studio.archiveChat(summary.chat.chatId);
-                    }}
-                    className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-xs text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover/studio-row:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
-                  >
-                    <ArchiveIcon aria-hidden="true" className="size-3" />
-                  </button>
+                  <div className="absolute top-1 right-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/studio-row:opacity-100 focus-within:opacity-100">
+                    <button
+                      type="button"
+                      disabled={studio.busyAction}
+                      aria-label={`Archive ${summary.chat.title}`}
+                      title="Archive conversation"
+                      onClick={() => {
+                        void studio.archiveChat(summary.chat.chatId);
+                      }}
+                      className="flex size-5 items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
+                    >
+                      <ArchiveIcon aria-hidden="true" className="size-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={studio.busyAction}
+                      aria-label={`Delete ${summary.chat.title}`}
+                      title="Move conversation to Trash"
+                      onClick={() => {
+                        setConfirmDelete({
+                          chatId: summary.chat.chatId,
+                          title: summary.chat.title,
+                        });
+                        setDeleteOpen(true);
+                      }}
+                      className="flex size-5 items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-destructive focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
+                    >
+                      <Trash2Icon aria-hidden="true" className="size-3" />
+                    </button>
+                  </div>
                 </li>
               );
             })}
           </ul>
         )}
       </div>
+
+      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        {confirmDelete !== null ? (
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                Move &ldquo;{confirmDelete.title}&rdquo; to Trash?
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                This removes the conversation from Studio and moves its private files and saved
+                versions to macOS Trash. Other conversations stay untouched.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                action={() => studio.deleteChat(confirmDelete.chatId)}
+              >
+                Move to Trash
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        ) : null}
+      </AlertDialog>
     </div>
   );
 }

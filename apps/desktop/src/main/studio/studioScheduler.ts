@@ -1,4 +1,5 @@
 import type { RunTarget, StudioScope } from "@zeke/shared";
+import { Deferred, Effect } from "effect";
 import type { StudioStartRunRequest } from "../../studioIpc.ts";
 
 /**
@@ -20,6 +21,7 @@ export interface QueuedRunEntry {
   readonly target: RunTarget;
   readonly attachments: StudioStartRunRequest["attachments"];
   readonly workDir: string;
+  readonly inputsDir: string;
   readonly resumeGeneration: number;
 }
 
@@ -37,6 +39,10 @@ export class StudioRunScheduler {
   private readonly activeRunByChat = new Map<string, string>();
   private readonly startingRunIds = new Set<string>();
   private readonly cancelledDuringStartup = new Set<string>();
+  private readonly dispatchingGates = new Map<
+    string,
+    { readonly entry: ActiveRunEntry; readonly gate: Deferred.Deferred<void> }
+  >();
   private readonly queuedOrder: Array<QueuedRunEntry> = [];
   private readonly maxGlobal: number;
 
@@ -107,15 +113,48 @@ export class StudioRunScheduler {
 
   /**
    * Completes the startup/dispatch window AFTER `supervisor.dispatchRun` has
-   * returned. Returns `false` if the run was cancelled while starting/dispatching.
+   * returned. Returns `false` if the run should keep running, or `true`
+   * if it was cancelled/deleted/revoked while starting/dispatching.
    */
   completeStarting(runId: string): boolean {
     this.startingRunIds.delete(runId);
-    if (this.cancelledDuringStartup.delete(runId) || !this.activeRunsById.has(runId)) {
+    const wasCancelled = this.cancelledDuringStartup.delete(runId);
+    if (wasCancelled || !this.activeRunsById.has(runId)) {
       this.releaseActive(runId);
-      return false;
+      return true;
     }
-    return true;
+    return false;
+  }
+
+  markDispatching(entry: ActiveRunEntry): void {
+    if (!this.dispatchingGates.has(entry.runId)) {
+      this.dispatchingGates.set(entry.runId, { entry, gate: Deferred.makeUnsafe<void>() });
+    }
+  }
+
+  completeDispatching(runId: string): void {
+    const slot = this.dispatchingGates.get(runId);
+    if (slot !== undefined) {
+      this.dispatchingGates.delete(runId);
+      Deferred.doneUnsafe(slot.gate, Effect.succeed(undefined));
+    }
+  }
+
+  waitForDispatchingToFinish(runId: string): Effect.Effect<void> {
+    const slot = this.dispatchingGates.get(runId);
+    return slot !== undefined ? Deferred.await(slot.gate) : Effect.void;
+  }
+
+  dispatchingMatching(
+    predicate: (entry: ActiveRunEntry) => boolean,
+  ): ReadonlyArray<ActiveRunEntry> {
+    const matches: Array<ActiveRunEntry> = [];
+    for (const slot of this.dispatchingGates.values()) {
+      if (predicate(slot.entry)) {
+        matches.push(slot.entry);
+      }
+    }
+    return matches;
   }
 
   isStarting(runId: string): boolean {
@@ -123,8 +162,14 @@ export class StudioRunScheduler {
   }
 
   cancelStarting(runId: string): ActiveRunEntry | undefined {
-    this.cancelledDuringStartup.add(runId);
+    if (this.startingRunIds.has(runId)) {
+      this.cancelledDuringStartup.add(runId);
+    }
     return this.releaseActive(runId);
+  }
+
+  hasActiveRunForChat(scopeKey: string, chatId: string): boolean {
+    return this.activeRunByChat.has(chatKeyOf(scopeKey, chatId));
   }
 
   releaseActive(runId: string): ActiveRunEntry | undefined {

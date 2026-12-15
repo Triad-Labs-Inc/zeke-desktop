@@ -3,14 +3,16 @@ import { readCustomEmojiPictureUrl } from "@zeke/shared/customEmojiPictures";
 import { readDocImageUrl } from "@zeke/shared/docImageRules";
 import { readDocLinkPreviewPictureUrl } from "@zeke/shared/docLinkPreviewRules";
 import { readLinkPreviewPictureUrl } from "@zeke/shared/linkPreviewPictures";
+import { readStudioFileUrl } from "@zeke/shared/studioFileUrls";
 import { readWorkspaceIconPictureUrl } from "@zeke/shared/workspaceIcons";
 import { fileContentTypes, type FileKind, mediaContentTypes } from "@zeke/shared/messageFileRules";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { CustomEmoji } from "../customEmoji/CustomEmoji.ts";
 import { DocMediaPictures } from "../docMediaPictures/DocMediaPictures.ts";
 import { LinkPreviewPictures } from "../linkPreviewPictures/LinkPreviewPictures.ts";
 import { SlackPictures } from "../slackPictures/SlackPictures.ts";
 import type { PictureAnswer } from "../pictureMemory/pictureMemory.ts";
+import { Studio } from "../studio/Studio.ts";
 import { WorkspaceIconPictures } from "../workspaceIcons/WorkspaceIconPictures.ts";
 import { type FileAnswer, type MediaAnswer, MessageFiles } from "./MessageFiles.ts";
 
@@ -120,6 +122,33 @@ export const answerFileRequest = (request: {
   readonly range?: string | null;
 }) =>
   Effect.gen(function* () {
+    const studioFile = readStudioFileUrl(request.url);
+    if (studioFile !== undefined) {
+      if (request.method !== "GET") {
+        return new Response(null, { status: 404 });
+      }
+      const studioOption = yield* Effect.serviceOption(Studio);
+      if (Option.isNone(studioOption)) {
+        return new Response(null, { status: 404 });
+      }
+      const served = yield* studioOption.value.serveArtifact(
+        studioFile.artifactId,
+        studioFile.versionNumber,
+      );
+      if (served.status !== "ok") {
+        return new Response(null, { status: 404 });
+      }
+      return new Response(served.stream as ConstructorParameters<typeof Response>[0], {
+        status: 200,
+        headers: {
+          "content-type": served.contentType,
+          "content-length": String(served.sizeBytes),
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-store",
+          "content-security-policy": "default-src 'none'; sandbox",
+        },
+      });
+    }
     const media = readMessageMediaUrl(request.url);
     if (media !== undefined) {
       return request.method === "GET"

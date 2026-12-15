@@ -5,6 +5,9 @@ import {
   type StudioApproval,
   StudioApprovalDecision,
   StudioApprovalId,
+  type StudioArtifact,
+  StudioArtifactId,
+  type StudioArtifactVersion,
   StudioAttachmentRef,
   type StudioChat,
   StudioChatId,
@@ -19,6 +22,7 @@ import {
   type StudioAnswer,
   type StudioChatPage,
   StudioIpcChannel,
+  type StudioPickedAttachments,
   type StudioProviderActionResult,
   type StudioSnapshot,
 } from "../../studioIpc.ts";
@@ -31,6 +35,18 @@ import { Studio } from "./Studio.ts";
 
 const ScopeFields = { accountId: AccountId, workspaceId: WorkspaceId };
 
+const safeIdRegex = /^[A-Za-z0-9_-]{1,128}$/;
+const SafeStudioChatId = StudioChatId.pipe(
+  Schema.check(
+    Schema.makeFilter((value) => safeIdRegex.test(value), { title: "SafeStudioChatId" }),
+  ),
+);
+const SafeStudioArtifactId = StudioArtifactId.pipe(
+  Schema.check(
+    Schema.makeFilter((value) => safeIdRegex.test(value), { title: "SafeStudioArtifactId" }),
+  ),
+);
+
 const NonBlankPrompt = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(100_000),
@@ -38,7 +54,7 @@ const NonBlankPrompt = Schema.String.check(
 );
 
 const decodeChatPage = Schema.decodeUnknownOption(
-  Schema.Struct({ ...ScopeFields, chatId: StudioChatId }),
+  Schema.Struct({ ...ScopeFields, chatId: SafeStudioChatId }),
 );
 const decodeCreateChat = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -50,18 +66,18 @@ const decodeCreateChat = Schema.decodeUnknownOption(
 const decodeUpdateDraft = Schema.decodeUnknownOption(
   Schema.Struct({
     ...ScopeFields,
-    chatId: StudioChatId,
+    chatId: SafeStudioChatId,
     draftText: Schema.String.check(Schema.isMaxLength(100_000)),
     lastTarget: Schema.optionalKey(Schema.NullOr(RunTarget)),
   }),
 );
 const decodeVisibleChat = Schema.decodeUnknownOption(
-  Schema.Struct({ ...ScopeFields, chatId: Schema.NullOr(StudioChatId) }),
+  Schema.Struct({ ...ScopeFields, chatId: Schema.NullOr(SafeStudioChatId) }),
 );
 const decodeStartRun = Schema.decodeUnknownOption(
   Schema.Struct({
     ...ScopeFields,
-    chatId: StudioChatId,
+    chatId: SafeStudioChatId,
     clientRequestId: StudioClientRequestId,
     prompt: NonBlankPrompt,
     target: RunTarget,
@@ -85,7 +101,7 @@ const decodeDecideApproval = Schema.decodeUnknownOption(
 const decodeRecoverRun = Schema.decodeUnknownOption(
   Schema.Struct({
     ...ScopeFields,
-    chatId: StudioChatId,
+    chatId: SafeStudioChatId,
     runId: StudioRunId,
     mode: Schema.Literals(["retry", "continue"]),
     clientRequestId: StudioClientRequestId,
@@ -108,6 +124,21 @@ const decodeProviderAction = Schema.decodeUnknownOption(
     authUrl: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2_048)))),
   }),
 );
+const decodePickAttachments = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...ScopeFields,
+    chatId: Schema.NullOr(SafeStudioChatId),
+    lastTarget: Schema.optionalKey(Schema.NullOr(RunTarget)),
+  }),
+);
+const decodeArtifactAction = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...ScopeFields,
+    artifactId: SafeStudioArtifactId,
+    versionNumber: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  }),
+);
+const decodeAccountAction = Schema.decodeUnknownOption(Schema.Struct({ accountId: AccountId }));
 
 export interface StudioIpcHandlers {
   readonly [StudioIpcChannel.getStudioSnapshot]: () => Effect.Effect<StudioSnapshot>;
@@ -123,6 +154,9 @@ export interface StudioIpcHandlers {
   readonly [StudioIpcChannel.archiveStudioChat]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
+  readonly [StudioIpcChannel.deleteStudioChat]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly deleted: boolean; readonly trashedFolder: boolean }>>;
   readonly [StudioIpcChannel.setStudioVisibleChat]: (input: unknown) => Effect.Effect<void>;
   readonly [StudioIpcChannel.startStudioRun]: (
     input: unknown,
@@ -142,6 +176,30 @@ export interface StudioIpcHandlers {
   readonly [StudioIpcChannel.triggerProviderAction]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioProviderActionResult>>;
+  readonly [StudioIpcChannel.pickStudioAttachments]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioPickedAttachments>>;
+  readonly [StudioIpcChannel.restoreStudioArtifactVersion]: (
+    input: unknown,
+  ) => Effect.Effect<
+    StudioAnswer<{ readonly artifact: StudioArtifact; readonly version: StudioArtifactVersion }>
+  >;
+  readonly [StudioIpcChannel.saveStudioArtifactCopy]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly savedPath: string | null }>>;
+  readonly [StudioIpcChannel.revealStudioArtifact]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly revealed: boolean }>>;
+  readonly [StudioIpcChannel.openStudioArtifactExternal]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly opened: boolean }>>;
+  readonly [StudioIpcChannel.rescanStudioArtifacts]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly createdCount: number }>>;
+  readonly [StudioIpcChannel.hasStudioAccountData]: (input: unknown) => Effect.Effect<boolean>;
+  readonly [StudioIpcChannel.deleteStudioAccountData]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly trashedAccount: boolean }>>;
 }
 
 const invalidRequest = (what: string): Effect.Effect<StudioAnswer<never>> =>
@@ -187,6 +245,10 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       studio.archiveChat({ accountId: req.accountId, workspaceId: req.workspaceId }, req.chatId),
     ),
 
+    [StudioIpcChannel.deleteStudioChat]: onValid(decodeChatPage, "delete chat request", (req) =>
+      studio.deleteChat({ accountId: req.accountId, workspaceId: req.workspaceId }, req.chatId),
+    ),
+
     [StudioIpcChannel.setStudioVisibleChat]: (input) => {
       const req = decodeVisibleChat(input);
       if (Option.isNone(req)) {
@@ -225,6 +287,64 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeProviderAction,
       "provider action",
       (req) => studio.triggerProviderAction(req),
+    ),
+
+    [StudioIpcChannel.pickStudioAttachments]: onValid(
+      decodePickAttachments,
+      "pick attachments request",
+      (req) =>
+        studio.pickAttachments(
+          { accountId: req.accountId, workspaceId: req.workspaceId },
+          req.chatId,
+          req.lastTarget,
+        ),
+    ),
+
+    [StudioIpcChannel.restoreStudioArtifactVersion]: onValid(
+      decodeArtifactAction,
+      "restore artifact version request",
+      (req) => studio.restoreArtifactVersion(req),
+    ),
+
+    [StudioIpcChannel.saveStudioArtifactCopy]: onValid(
+      decodeArtifactAction,
+      "save artifact copy request",
+      (req) => studio.saveArtifactCopy(req),
+    ),
+
+    [StudioIpcChannel.revealStudioArtifact]: onValid(
+      decodeArtifactAction,
+      "reveal artifact request",
+      (req) => studio.revealArtifact(req),
+    ),
+
+    [StudioIpcChannel.openStudioArtifactExternal]: onValid(
+      decodeArtifactAction,
+      "open artifact external request",
+      (req) => studio.openArtifactExternal(req),
+    ),
+
+    [StudioIpcChannel.rescanStudioArtifacts]: onValid(
+      decodeChatPage,
+      "rescan artifacts request",
+      (req) =>
+        studio.rescanChatArtifacts(
+          { accountId: req.accountId, workspaceId: req.workspaceId },
+          req.chatId,
+        ),
+    ),
+
+    [StudioIpcChannel.hasStudioAccountData]: (input) => {
+      const req = decodeAccountAction(input);
+      return Option.isSome(req)
+        ? studio.hasAccountData(req.value.accountId)
+        : Effect.succeed(false);
+    },
+
+    [StudioIpcChannel.deleteStudioAccountData]: onValid(
+      decodeAccountAction,
+      "delete studio account data request",
+      (req) => studio.deleteAccountData(req.accountId),
     ),
   };
   return handlers;

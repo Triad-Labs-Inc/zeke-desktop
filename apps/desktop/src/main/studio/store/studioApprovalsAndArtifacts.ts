@@ -556,6 +556,75 @@ export const makeApprovalsAndArtifactsOps = (args: {
         return rows.map((row) => decodeArtifactRow(dbPath, row));
       }),
 
+    getArtifact: (artifactId: string): StudioArtifact | undefined =>
+      runOp("get_artifact", () => {
+        const row = db
+          .prepare(
+            `SELECT a.*
+             FROM artifacts AS a
+             INNER JOIN chats AS c ON c.chat_id = a.chat_id
+             WHERE a.artifact_id = ? AND a.deleted_at IS NULL AND c.deleted_at IS NULL`,
+          )
+          .get(artifactId);
+        return row === undefined ? undefined : decodeArtifactRow(dbPath, row);
+      }),
+
+    getArtifactVersion: (
+      artifactId: string,
+      versionNumber: number,
+    ): StudioArtifactVersion | undefined =>
+      runOp("get_artifact_version", () => {
+        const row = db
+          .prepare("SELECT * FROM artifact_versions WHERE artifact_id = ? AND version_number = ?")
+          .get(artifactId, versionNumber);
+        return row === undefined ? undefined : decodeArtifactVersionRow(dbPath, row);
+      }),
+
+    deleteArtifactVersions: (
+      artifactId: string,
+      versionIds: ReadonlyArray<string>,
+    ): ReadonlyArray<StudioArtifactVersion> =>
+      runOp("delete_artifact_versions", () =>
+        inStudioTransaction(db, () => {
+          if (versionIds.length === 0) {
+            return [];
+          }
+          const artifactRow = db
+            .prepare("SELECT latest_version_id FROM artifacts WHERE artifact_id = ?")
+            .get(artifactId);
+          const latestVersionId =
+            artifactRow !== undefined && typeof artifactRow.latest_version_id === "string"
+              ? artifactRow.latest_version_id
+              : null;
+          const deleted: Array<StudioArtifactVersion> = [];
+          const selectStmt = db.prepare(
+            "SELECT * FROM artifact_versions WHERE artifact_id = ? AND version_id = ?",
+          );
+          const deleteStmt = db.prepare(
+            `DELETE FROM artifact_versions
+              WHERE artifact_id = ? AND version_id = ? AND version_number > 1 AND pinned = 0`,
+          );
+          for (const versionId of versionIds) {
+            if (versionId === latestVersionId) {
+              continue;
+            }
+            const existing = selectStmt.get(artifactId, versionId);
+            if (existing === undefined) {
+              continue;
+            }
+            const decoded = decodeArtifactVersionRow(dbPath, existing);
+            if (decoded.versionNumber <= 1 || decoded.pinned) {
+              continue;
+            }
+            const res = deleteStmt.run(artifactId, versionId);
+            if (res.changes > 0) {
+              deleted.push(decoded);
+            }
+          }
+          return deleted;
+        }),
+      ),
+
     listArtifactVersions: (artifactId: string): ReadonlyArray<StudioArtifactVersion> =>
       runOp("list_artifact_versions", () =>
         db
@@ -563,6 +632,21 @@ export const makeApprovalsAndArtifactsOps = (args: {
             "SELECT * FROM artifact_versions WHERE artifact_id = ? ORDER BY version_number DESC",
           )
           .all(artifactId)
+          .map((row) => decodeArtifactVersionRow(dbPath, row)),
+      ),
+
+    listArtifactVersionsForChat: (chatId: string): ReadonlyArray<StudioArtifactVersion> =>
+      runOp("list_artifact_versions_for_chat", () =>
+        db
+          .prepare(
+            `SELECT av.*
+             FROM artifact_versions AS av
+             INNER JOIN artifacts AS a ON a.artifact_id = av.artifact_id
+             INNER JOIN chats AS c ON c.chat_id = a.chat_id
+             WHERE a.chat_id = ? AND a.deleted_at IS NULL AND c.deleted_at IS NULL
+             ORDER BY av.artifact_id ASC, av.version_number DESC`,
+          )
+          .all(chatId)
           .map((row) => decodeArtifactVersionRow(dbPath, row)),
       ),
 

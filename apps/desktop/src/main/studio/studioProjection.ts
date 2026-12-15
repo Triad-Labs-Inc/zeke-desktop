@@ -1,23 +1,27 @@
 import {
   isTerminalRunStatus,
   type RunnerProviderCapability,
+  type RunTarget,
   StudioActivityItem,
   type StudioApproval,
+  type StudioArtifact,
+  type StudioArtifactVersion,
   type StudioChat,
   type StudioProvider,
   type StudioRun,
   type StudioScope,
 } from "@zeke/shared";
-import { Data, Effect, Option, Schema } from "effect";
-import { mkdirSync } from "node:fs";
-import path from "node:path";
+import { Effect, Option, Schema } from "effect";
 import type {
   StudioAnswer,
+  StudioArtifactActionRequest,
+  StudioArtifactWithVersions,
   StudioCancelRunRequest,
   StudioChatPage,
   StudioChatSummary,
   StudioCreateChatRequest,
   StudioDecideApprovalRequest,
+  StudioPickedAttachments,
   StudioProviderActionRequest,
   StudioProviderActionResult,
   StudioRecoverRunRequest,
@@ -26,6 +30,7 @@ import type {
   StudioUpdateDraftRequest,
 } from "../../studioIpc.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
+import { studioScopeHash } from "./store/studioStoreFiles.ts";
 import {
   StudioIdempotencyConflictError,
   StudioInvalidTransitionError,
@@ -35,48 +40,7 @@ import {
   StudioStoreIOError,
   StudioStoreVersionError,
 } from "./store/studioStoreErrors.ts";
-
-import { studioScopeHash } from "./store/studioStoreFiles.ts";
-
-export class StudioWorkDirError extends Data.TaggedError("StudioWorkDirError")<{
-  readonly message: string;
-}> {}
-
-const isSafePathSegment = (segment: string): boolean =>
-  segment.length > 0 &&
-  segment !== "." &&
-  segment !== ".." &&
-  !segment.includes("/") &&
-  !segment.includes("\\") &&
-  !segment.includes("\0");
-
-export const ensureStudioChatWorkDir = (
-  workStorageRoot: string,
-  scope: StudioScope,
-  chatId: string,
-): Effect.Effect<string, StudioWorkDirError> =>
-  Effect.try({
-    try: () => {
-      if (!isSafePathSegment(chatId)) {
-        throw new Error("Invalid Studio chat identifier.");
-      }
-      const dir = path.join(
-        workStorageRoot,
-        studioScopeHash(scope.accountId, scope.workspaceId),
-        chatId,
-        "work",
-      );
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-      return dir;
-    },
-    catch: (cause) =>
-      new StudioWorkDirError({
-        message:
-          cause instanceof Error
-            ? cause.message
-            : `Failed to prepare Studio work directory: ${String(cause)}`,
-      }),
-  });
+import type { StudioServedArtifact } from "./studioFileActions.ts";
 
 /**
  * Pure projection builders, error formatters, and provider-setup constants
@@ -99,6 +63,10 @@ export interface StudioService {
     scope: StudioScope,
     chatId: string,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
+  readonly deleteChat: (
+    scope: StudioScope,
+    chatId: string,
+  ) => Effect.Effect<StudioAnswer<{ readonly deleted: boolean; readonly trashedFolder: boolean }>>;
   readonly setVisibleChat: (scope: StudioScope, chatId: string | null) => Effect.Effect<void>;
   readonly startRun: (
     request: StudioStartRunRequest,
@@ -118,6 +86,37 @@ export interface StudioService {
   readonly triggerProviderAction: (
     request: StudioProviderActionRequest,
   ) => Effect.Effect<StudioAnswer<StudioProviderActionResult>>;
+  readonly pickAttachments: (
+    scope: StudioScope,
+    chatId: string | null,
+    lastTarget?: RunTarget | null,
+  ) => Effect.Effect<StudioAnswer<StudioPickedAttachments>>;
+  readonly restoreArtifactVersion: (
+    request: StudioArtifactActionRequest,
+  ) => Effect.Effect<
+    StudioAnswer<{ readonly artifact: StudioArtifact; readonly version: StudioArtifactVersion }>
+  >;
+  readonly saveArtifactCopy: (
+    request: StudioArtifactActionRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly savedPath: string | null }>>;
+  readonly revealArtifact: (
+    request: StudioArtifactActionRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly revealed: boolean }>>;
+  readonly openArtifactExternal: (
+    request: StudioArtifactActionRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly opened: boolean }>>;
+  readonly rescanChatArtifacts: (
+    scope: StudioScope,
+    chatId: string,
+  ) => Effect.Effect<StudioAnswer<{ readonly createdCount: number }>>;
+  readonly hasAccountData: (accountId: string) => Effect.Effect<boolean>;
+  readonly deleteAccountData: (
+    accountId: string,
+  ) => Effect.Effect<StudioAnswer<{ readonly trashedAccount: boolean }>>;
+  readonly serveArtifact: (
+    artifactId: string,
+    versionNumber: number,
+  ) => Effect.Effect<StudioServedArtifact>;
 }
 
 export const allowedProviderInstallUrls: Readonly<Record<StudioProvider, string>> = {
@@ -137,6 +136,24 @@ export const fallbackAuthCommands: Readonly<Record<StudioProvider, string>> = {
   codex: "codex login",
   antigravity: "agy login",
 };
+
+export const scopeKeyOf = (scope: StudioScope): string =>
+  studioScopeHash(scope.accountId, scope.workspaceId);
+
+export const sameScope = (a: StudioScope | null, b: StudioScope | null): boolean =>
+  a !== null && b !== null && a.accountId === b.accountId && a.workspaceId === b.workspaceId;
+
+export const runStoreAnswer = <T>(
+  effect: Effect.Effect<T, StudioStoreError>,
+  onError?: (error: StudioStoreError) => void,
+): Effect.Effect<StudioAnswer<T>> =>
+  effect.pipe(
+    Effect.map((data): StudioAnswer<T> => ({ ok: true, data })),
+    Effect.catch((error) => {
+      onError?.(error);
+      return Effect.succeed<StudioAnswer<T>>(storeErrorAnswer(error));
+    }),
+  );
 
 export const deriveChatTitle = (prompt: string): string => {
   const collapsed = prompt.replace(/\s+/g, " ").trim();
@@ -264,7 +281,7 @@ export const buildStudioChatPage = (
 ): Effect.Effect<StudioChatPage | null, StudioStoreError> =>
   Effect.gen(function* () {
     const chat = yield* store.getChat(scope, chatId);
-    if (chat === undefined) {
+    if (chat === undefined || chat.deletedAt !== null) {
       return null;
     }
     const messages = yield* store.listMessages(scope, chatId);
@@ -280,6 +297,23 @@ export const buildStudioChatPage = (
       approvals.push(...runApprovals);
     }
     const providerSessions = yield* store.listProviderSessionsForChat(scope, chatId);
+    const [rawArtifacts, allVersions] = yield* Effect.all([
+      store.listArtifacts(scope, chatId),
+      store.listArtifactVersionsForChat(scope, chatId),
+    ]);
+    const versionsByArtifact = new Map<string, Array<StudioArtifactVersion>>();
+    for (const version of allVersions) {
+      const list = versionsByArtifact.get(version.artifactId);
+      if (list !== undefined) {
+        list.push(version);
+      } else {
+        versionsByArtifact.set(version.artifactId, [version]);
+      }
+    }
+    const artifacts: Array<StudioArtifactWithVersions> = rawArtifacts.map((artifact) => ({
+      artifact,
+      versions: versionsByArtifact.get(artifact.artifactId) ?? [],
+    }));
     return {
       revision: rev,
       scope,
@@ -289,5 +323,6 @@ export const buildStudioChatPage = (
       activitiesByRun,
       approvals,
       providerSessions,
+      artifacts,
     };
   });

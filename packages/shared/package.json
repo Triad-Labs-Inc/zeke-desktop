@@ -66,6 +66,7 @@
     "./slackSharedChannels": "./src/slackSharedChannels.ts",
     "./slackText": "./src/slackText.ts",
     "./storagePool": "./src/storagePool.ts",
+    "./studioFileUrls": "./src/studioFileUrls.ts",
     "./studioState": "./src/studioState.ts",
     "./threadSummaries": "./src/threadSummaries.ts",
     "./unreadCounts": "./src/unreadCounts.ts",

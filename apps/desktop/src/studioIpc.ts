@@ -4,6 +4,8 @@ import type {
   StudioActivityItem,
   StudioApproval,
   StudioApprovalDecision,
+  StudioArtifact,
+  StudioArtifactVersion,
   StudioAttachmentRef,
   StudioChat,
   StudioMessage,
@@ -31,6 +33,7 @@ export const StudioIpcChannel = {
   createStudioChat: "studio:create-chat",
   updateStudioDraft: "studio:update-draft",
   archiveStudioChat: "studio:archive-chat",
+  deleteStudioChat: "studio:delete-chat",
   setStudioVisibleChat: "studio:set-visible-chat",
   startStudioRun: "studio:start-run",
   cancelStudioRun: "studio:cancel-run",
@@ -38,6 +41,14 @@ export const StudioIpcChannel = {
   recoverStudioRun: "studio:recover-run",
   getStudioCapabilities: "studio:get-capabilities",
   triggerProviderAction: "studio:trigger-provider-action",
+  pickStudioAttachments: "studio:pick-attachments",
+  restoreStudioArtifactVersion: "studio:restore-artifact-version",
+  saveStudioArtifactCopy: "studio:save-artifact-copy",
+  revealStudioArtifact: "studio:reveal-artifact",
+  openStudioArtifactExternal: "studio:open-artifact-external",
+  rescanStudioArtifacts: "studio:rescan-artifacts",
+  hasStudioAccountData: "studio:has-account-data",
+  deleteStudioAccountData: "studio:delete-account-data",
   /** Main -> window: compact revisioned patch for the visible chat or active scope. */
   studioChanged: "studio:changed",
   /** Main -> window: coarse invalidation for background chats, scope switches, or crashes. */
@@ -50,6 +61,7 @@ export const studioChannels = [
   StudioIpcChannel.createStudioChat,
   StudioIpcChannel.updateStudioDraft,
   StudioIpcChannel.archiveStudioChat,
+  StudioIpcChannel.deleteStudioChat,
   StudioIpcChannel.setStudioVisibleChat,
   StudioIpcChannel.startStudioRun,
   StudioIpcChannel.cancelStudioRun,
@@ -57,6 +69,14 @@ export const studioChannels = [
   StudioIpcChannel.recoverStudioRun,
   StudioIpcChannel.getStudioCapabilities,
   StudioIpcChannel.triggerProviderAction,
+  StudioIpcChannel.pickStudioAttachments,
+  StudioIpcChannel.restoreStudioArtifactVersion,
+  StudioIpcChannel.saveStudioArtifactCopy,
+  StudioIpcChannel.revealStudioArtifact,
+  StudioIpcChannel.openStudioArtifactExternal,
+  StudioIpcChannel.rescanStudioArtifacts,
+  StudioIpcChannel.hasStudioAccountData,
+  StudioIpcChannel.deleteStudioAccountData,
 ] as const;
 
 export type StudioChannel = (typeof studioChannels)[number];
@@ -85,6 +105,11 @@ export interface StudioSnapshot {
   readonly notice: string | null;
 }
 
+export interface StudioArtifactWithVersions {
+  readonly artifact: StudioArtifact;
+  readonly versions: ReadonlyArray<StudioArtifactVersion>;
+}
+
 export interface StudioChatPage {
   readonly revision: number;
   readonly scope: StudioScope;
@@ -94,6 +119,7 @@ export interface StudioChatPage {
   readonly activitiesByRun: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>;
   readonly approvals: ReadonlyArray<StudioApproval>;
   readonly providerSessions: ReadonlyArray<StudioProviderSession>;
+  readonly artifacts: ReadonlyArray<StudioArtifactWithVersions>;
 }
 
 export type StudioActionErrorCode =
@@ -199,6 +225,18 @@ export interface StudioProviderActionResult {
   readonly capabilities?: ReadonlyArray<RunnerProviderCapability>;
 }
 
+export interface StudioArtifactActionRequest {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly artifactId: string;
+  readonly versionNumber: number;
+}
+
+export interface StudioPickedAttachments {
+  readonly chatId: string | null;
+  readonly attachments: ReadonlyArray<StudioAttachmentRef>;
+}
+
 export interface StudioZekeApi {
   readonly getStudioSnapshot: () => Promise<StudioSnapshot>;
   readonly getStudioChatPage: (
@@ -217,6 +255,11 @@ export interface StudioZekeApi {
     workspaceId: string,
     chatId: string,
   ) => Promise<StudioAnswer<StudioChat>>;
+  readonly deleteStudioChat: (
+    accountId: string,
+    workspaceId: string,
+    chatId: string,
+  ) => Promise<StudioAnswer<{ readonly deleted: boolean; readonly trashedFolder: boolean }>>;
   readonly setStudioVisibleChat: (
     accountId: string,
     workspaceId: string,
@@ -240,6 +283,35 @@ export interface StudioZekeApi {
   readonly triggerProviderAction: (
     request: StudioProviderActionRequest,
   ) => Promise<StudioAnswer<StudioProviderActionResult>>;
+  readonly pickStudioAttachments: (
+    accountId: string,
+    workspaceId: string,
+    chatId: string | null,
+    lastTarget?: RunTarget | null,
+  ) => Promise<StudioAnswer<StudioPickedAttachments>>;
+  readonly restoreStudioArtifactVersion: (
+    request: StudioArtifactActionRequest,
+  ) => Promise<
+    StudioAnswer<{ readonly artifact: StudioArtifact; readonly version: StudioArtifactVersion }>
+  >;
+  readonly saveStudioArtifactCopy: (
+    request: StudioArtifactActionRequest,
+  ) => Promise<StudioAnswer<{ readonly savedPath: string | null }>>;
+  readonly revealStudioArtifact: (
+    request: StudioArtifactActionRequest,
+  ) => Promise<StudioAnswer<{ readonly revealed: boolean }>>;
+  readonly openStudioArtifactExternal: (
+    request: StudioArtifactActionRequest,
+  ) => Promise<StudioAnswer<{ readonly opened: boolean }>>;
+  readonly rescanStudioArtifacts: (
+    accountId: string,
+    workspaceId: string,
+    chatId: string,
+  ) => Promise<StudioAnswer<{ readonly createdCount: number }>>;
+  readonly hasStudioAccountData: (accountId: string) => Promise<boolean>;
+  readonly deleteStudioAccountData: (
+    accountId: string,
+  ) => Promise<StudioAnswer<{ readonly trashedAccount: boolean }>>;
   readonly onStudioChanged: (listener: (event: StudioChangedEvent) => void) => () => void;
   readonly onStudioInvalidated: (listener: (event: StudioInvalidatedEvent) => void) => () => void;
 }

@@ -10,6 +10,7 @@ import {
   powerMonitor,
 } from "electron";
 import { Context, Effect, Layer } from "effect";
+import { homedir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -180,6 +181,8 @@ import { RunnerSupervisor, type RunnerSupervisorService } from "./studio/RunnerS
 import { makeShutdownCoordinator } from "./studio/ShutdownCoordinator.ts";
 import { StudioStore, type StudioStoreService } from "./studio/store/StudioStore.ts";
 import { isStudioEnabled, Studio, StudioConfig } from "./studio/Studio.ts";
+import { StudioDirectories, StudioDirectoriesConfig } from "./studio/StudioDirectories.ts";
+import { electronStudioFileShell } from "./studio/electronStudioFileShell.ts";
 import { makeStudioIpcHandlers, type StudioIpcHandlers } from "./studio/studioIpcHandlers.ts";
 import { electronSlackListener } from "./slack/electronServices.ts";
 import { Slack } from "./slack/Slack.ts";
@@ -476,16 +479,26 @@ const servicesLayer = (
     Layer.provideMerge(docSync),
   );
   const docMedia = DocMedia.layer.pipe(Layer.provide([server, electronDocMediaShell]));
+  const studioDirectories = StudioDirectories.layer.pipe(
+    Layer.provide([
+      electronStudioFileShell,
+      Layer.succeed(StudioDirectoriesConfig, {
+        studioRoot: path.join(homedir(), ".zeke", "studio"),
+        buildServerKey: `${build}:${storage}`,
+      }),
+    ]),
+  );
   const studio = Studio.layer.pipe(
     Layer.provide([
       Layer.succeed(StudioStore, studioRuntime.store),
       Layer.succeed(RunnerSupervisor, studioRuntime.supervisor),
+      studioDirectories,
+      electronStudioFileShell,
       electronStudioListener(appPageUrl()),
       electronSystemBrowser,
       electronClipboard,
       Layer.succeed(StudioConfig, {
         enabled: isStudioEnabled(process.env),
-        workStorageRoot: path.join(storage, "studio-work"),
       }),
     ]),
   );
@@ -809,6 +822,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
           | CustomEmoji
           | WorkspaceIconPictures
           | DocMediaPictures
+          | Studio
         >(),
       );
       answerPicture.resolve((request) =>
