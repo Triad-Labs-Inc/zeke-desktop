@@ -9,9 +9,13 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import type { AdapterRunHandle, AdapterRunInput, HarnessAdapter } from "../HarnessAdapter.ts";
 import {
+  appendActivityDetailSuffix,
+  clampActivityDetail,
   clampStudioId,
   clampStudioTitle,
+  firstSingleLine,
   isRecord,
+  maxStudioActivityInlineChars,
   normalizePlanStepStatus,
   resolveEffectivePrompt,
   type SpawnedStdioTransport,
@@ -191,7 +195,20 @@ const mapCodexPlan = (params: Record<string, unknown>): StudioPlan | null => {
   return steps.length > 0 ? { updatedAt: new Date().toISOString(), steps } : null;
 };
 
-const mapCodexItemActivity = (
+const readCodexCommandText = (rawCommand: unknown): string => {
+  if (typeof rawCommand === "string") {
+    return rawCommand.trim();
+  }
+  if (Array.isArray(rawCommand)) {
+    return rawCommand
+      .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+      .join(" ")
+      .trim();
+  }
+  return "";
+};
+
+export const mapCodexItemActivity = (
   item: Record<string, unknown>,
   status: "running" | "completed" | "failed",
 ): StudioActivityItem | null => {
@@ -210,22 +227,53 @@ const mapCodexItemActivity = (
           : itemType === "reasoning"
             ? "thinking"
             : "tool";
-  const rawTitle =
-    itemType === "commandExecution" && typeof item.command === "string"
-      ? item.command
-      : itemType === "fileChange"
-        ? "Updating files"
-        : itemType === "webSearch"
-          ? "Searching the web"
-          : itemType;
+
+  let rawTitle = itemType === "reasoning" ? "Thinking" : itemType;
+  let detail: string | null = null;
+  if (itemType === "commandExecution") {
+    const command = readCodexCommandText(item.command);
+    if (command.length > 0) {
+      rawTitle = firstSingleLine(command);
+      if (command.includes("\n") || command.length > maxStudioActivityInlineChars) {
+        detail = clampActivityDetail(command);
+      }
+    } else {
+      rawTitle = "Run command";
+    }
+    if (status === "completed" && typeof item.exitCode === "number" && item.exitCode !== 0) {
+      detail = appendActivityDetailSuffix(detail, `Exit code ${item.exitCode}`);
+    }
+  } else if (itemType === "fileChange") {
+    const paths = extractCodexFileChangePaths(item);
+    if (paths.length === 1) {
+      rawTitle = `Update ${paths[0]}`;
+    } else if (paths.length > 1) {
+      rawTitle = `Update ${paths.length} files`;
+      detail = clampActivityDetail(paths.join(", "));
+    } else {
+      rawTitle = "Updating files";
+    }
+  } else if (itemType === "webSearch") {
+    const query = typeof item.query === "string" ? item.query.trim() : "";
+    rawTitle = query.length > 0 ? `WebSearch · ${firstSingleLine(query)}` : "Searching the web";
+  }
+
+  const resolvedStatus: StudioActivityItem["status"] =
+    status === "completed" &&
+    itemType === "commandExecution" &&
+    typeof item.exitCode === "number" &&
+    item.exitCode !== 0
+      ? "failed"
+      : status;
   const now = new Date().toISOString();
   return {
     id,
     kind,
     title: clampStudioTitle(rawTitle, itemType),
-    status,
+    ...(detail !== null ? { detail } : {}),
+    status: resolvedStatus,
     startedAt: now,
-    ...(status !== "running" ? { finishedAt: now } : {}),
+    ...(resolvedStatus !== "running" ? { finishedAt: now } : {}),
   };
 };
 

@@ -37,6 +37,7 @@ export {
   type ApprovalTransitionResult,
   cancelApprovalState,
   canonicalJsonStringify,
+  canonicalStudioActivityId,
   canTransitionApprovalStatus,
   canTransitionRunStatus,
   decideApprovalState,

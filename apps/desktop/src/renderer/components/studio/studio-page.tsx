@@ -173,6 +173,52 @@ function HighlightedStudioFileCard({
   );
 }
 
+function StudioTextlessRunBlock({
+  run,
+  activities,
+  approvals,
+  artifacts,
+  modelLabel,
+  activeReveal,
+  studio,
+}: {
+  readonly run: StudioRun;
+  readonly activities: ReadonlyArray<StudioActivityItem>;
+  readonly approvals: ReadonlyArray<StudioApproval>;
+  readonly artifacts: ReadonlyArray<StudioArtifactWithVersions>;
+  readonly modelLabel: string | null;
+  readonly activeReveal: StudioController["revealTarget"];
+  readonly studio: StudioController;
+}) {
+  const runHighlighted = activeReveal?.runId === run.runId;
+  return (
+    <div
+      data-studio-run-id={run.runId}
+      data-highlighted={runHighlighted ? "true" : undefined}
+      className={cn(
+        "flex w-full min-w-0 flex-col gap-2.5 rounded-xl transition-shadow",
+        runHighlighted ? "ring-2 ring-ring/60 ring-offset-4 ring-offset-background" : "",
+      )}
+    >
+      <StudioRunContext
+        run={run}
+        activities={activities}
+        approvals={approvals}
+        modelLabel={modelLabel}
+        onDecideApproval={studio.decideApproval}
+      />
+      {artifacts.map((item) => (
+        <HighlightedStudioFileCard
+          key={item.artifact.artifactId}
+          item={item}
+          highlighted={activeReveal?.artifactId === item.artifact.artifactId}
+          studio={studio}
+        />
+      ))}
+    </div>
+  );
+}
+
 /**
  * Main column for the Studio place matching Paper Iteration 2:
  * - Calm header with conversation title and active model/provider context.
@@ -230,9 +276,12 @@ function StudioChatView({
     activeRun === undefined && latestRun !== undefined && latestRun.status === "interrupted";
 
   const runsById = new Map(runs.map((r) => [r.runId, r]));
+  const userMessageIds = new Set<string>();
   const firstAssistantMessageIdByRun = new Map<string, string>();
   for (const message of messages) {
-    if (
+    if (message.role === "user") {
+      userMessageIds.add(message.messageId);
+    } else if (
       message.role === "assistant" &&
       message.runId !== null &&
       runsById.has(message.runId) &&
@@ -251,10 +300,16 @@ function StudioChatView({
     });
 
   const lastScrolledChatIdRef = useRef<string | null>(studio.selectedChatId);
+  const latestRunActivityCount =
+    latestRun !== undefined ? (activitiesByRun[latestRun.runId]?.length ?? 0) : 0;
+  const latestRunPlanCount = latestRun?.plan?.steps.length ?? 0;
   const scrollSignal =
     messages.length +
     (messages.at(-1)?.content.length ?? 0) +
     approvals.length +
+    latestRunActivityCount +
+    latestRunPlanCount +
+    (latestRun?.status === "failed" || latestRun?.status === "interrupted" ? 1 : 0) +
     (pendingHandoff !== null ? 1 : 0);
   const hasPendingReveal =
     studio.revealTarget !== null && studio.revealTarget.chatId === studio.selectedChatId;
@@ -327,6 +382,50 @@ function StudioChatView({
       }
     } else {
       unlinkedArtifacts.push(item);
+    }
+  }
+
+  const approvalsByRunId = new Map<string, Array<StudioApproval>>();
+  for (const approval of approvals) {
+    const list = approvalsByRunId.get(approval.runId);
+    if (list !== undefined) {
+      list.push(approval);
+    } else {
+      approvalsByRunId.set(approval.runId, [approval]);
+    }
+  }
+
+  // Anchor visible textless runs (stopped/failed/working/approval/artifact runs without an
+  // assistant message) directly below their originating user message so chronological order
+  // stays intact instead of dumping earlier turns at the bottom of the chat.
+  const textlessRunsByUserMessageId = new Map<string, Array<StudioRun>>();
+  const unanchoredTextlessRuns: Array<StudioRun> = [];
+  for (const run of runs) {
+    if (firstAssistantMessageIdByRun.has(run.runId)) {
+      continue;
+    }
+    const runActivities = activitiesByRun[run.runId] ?? [];
+    const runApprovals = approvalsByRunId.get(run.runId) ?? [];
+    const runArtifacts = artifactsByRunId.get(run.runId) ?? [];
+    const hasVisibleRunState =
+      !isTerminalRunStatus(run.status) ||
+      run.status === "failed" ||
+      runActivities.length > 0 ||
+      (run.plan !== null && run.plan.steps.length > 0) ||
+      runApprovals.length > 0 ||
+      runArtifacts.length > 0;
+    if (!hasVisibleRunState) {
+      continue;
+    }
+    if (userMessageIds.has(run.userMessageId)) {
+      const list = textlessRunsByUserMessageId.get(run.userMessageId);
+      if (list !== undefined) {
+        list.push(run);
+      } else {
+        textlessRunsByUserMessageId.set(run.userMessageId, [run]);
+      }
+    } else {
+      unanchoredTextlessRuns.push(run);
     }
   }
   const activeNotice = studio.notice ?? studio.snapshot?.notice ?? null;
@@ -503,6 +602,10 @@ function StudioChatView({
                   showRunContext && linkedRun !== undefined
                     ? (artifactsByRunId.get(linkedRun.runId) ?? [])
                     : [];
+                const anchoredTextlessRuns =
+                  message.role === "user"
+                    ? (textlessRunsByUserMessageId.get(message.messageId) ?? [])
+                    : [];
 
                 return (
                   <Fragment key={message.messageId}>
@@ -573,7 +676,7 @@ function StudioChatView({
                             <StudioRunContext
                               run={linkedRun}
                               activities={activitiesByRun[linkedRun.runId] ?? []}
-                              approvals={approvals.filter((a) => a.runId === linkedRun.runId)}
+                              approvals={approvalsByRunId.get(linkedRun.runId) ?? []}
                               modelLabel={
                                 hasMultipleModels
                                   ? formatProviderModelLabel(linkedRun.target, capabilities)
@@ -604,66 +707,42 @@ function StudioChatView({
                         </div>
                       )}
                     </div>
+                    {anchoredTextlessRuns.map((run) => (
+                      <StudioTextlessRunBlock
+                        key={run.runId}
+                        run={run}
+                        activities={activitiesByRun[run.runId] ?? []}
+                        approvals={approvalsByRunId.get(run.runId) ?? []}
+                        artifacts={artifactsByRunId.get(run.runId) ?? []}
+                        modelLabel={
+                          hasMultipleModels
+                            ? formatProviderModelLabel(run.target, capabilities)
+                            : null
+                        }
+                        activeReveal={activeReveal}
+                        studio={studio}
+                      />
+                    ))}
                   </Fragment>
                 );
               })
             )}
 
-            {/* Show active, failed, awaiting-approval, or artifact-producing runs without streamed text */}
-            {runs
-              .filter((run) => {
-                if (firstAssistantMessageIdByRun.has(run.runId)) {
-                  return false;
+            {/* Show textless runs with no matching user message (e.g. standalone recovery runs) */}
+            {unanchoredTextlessRuns.map((run) => (
+              <StudioTextlessRunBlock
+                key={run.runId}
+                run={run}
+                activities={activitiesByRun[run.runId] ?? []}
+                approvals={approvalsByRunId.get(run.runId) ?? []}
+                artifacts={artifactsByRunId.get(run.runId) ?? []}
+                modelLabel={
+                  hasMultipleModels ? formatProviderModelLabel(run.target, capabilities) : null
                 }
-                const runActivities = activitiesByRun[run.runId] ?? [];
-                const runApprovals = approvals.filter((a) => a.runId === run.runId);
-                const runArtifacts = artifactsByRunId.get(run.runId) ?? [];
-                return (
-                  !isTerminalRunStatus(run.status) ||
-                  run.status === "failed" ||
-                  runActivities.length > 0 ||
-                  (run.plan !== null && run.plan.steps.length > 0) ||
-                  runApprovals.length > 0 ||
-                  runArtifacts.length > 0
-                );
-              })
-              .map((run) => {
-                const runArtifacts = artifactsByRunId.get(run.runId) ?? [];
-                const runHighlighted = activeReveal?.runId === run.runId;
-                return (
-                  <div
-                    key={run.runId}
-                    data-studio-run-id={run.runId}
-                    data-highlighted={runHighlighted ? "true" : undefined}
-                    className={cn(
-                      "flex w-full min-w-0 flex-col gap-2.5 rounded-xl transition-shadow",
-                      runHighlighted
-                        ? "ring-2 ring-ring/60 ring-offset-4 ring-offset-background"
-                        : "",
-                    )}
-                  >
-                    <StudioRunContext
-                      run={run}
-                      activities={activitiesByRun[run.runId] ?? []}
-                      approvals={approvals.filter((a) => a.runId === run.runId)}
-                      modelLabel={
-                        hasMultipleModels
-                          ? formatProviderModelLabel(run.target, capabilities)
-                          : null
-                      }
-                      onDecideApproval={studio.decideApproval}
-                    />
-                    {runArtifacts.map((item) => (
-                      <HighlightedStudioFileCard
-                        key={item.artifact.artifactId}
-                        item={item}
-                        highlighted={activeReveal?.artifactId === item.artifact.artifactId}
-                        studio={studio}
-                      />
-                    ))}
-                  </div>
-                );
-              })}
+                activeReveal={activeReveal}
+                studio={studio}
+              />
+            ))}
 
             {/* Show chat files updated externally or restored without a linked run */}
             {unlinkedArtifacts.map((item) => (

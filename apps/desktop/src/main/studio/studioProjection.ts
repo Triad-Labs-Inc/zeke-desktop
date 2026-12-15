@@ -1,4 +1,5 @@
 import {
+  canonicalStudioActivityId,
   isTerminalRunStatus,
   type RunnerProviderCapability,
   type RunTarget,
@@ -223,6 +224,7 @@ export const extractActivitiesForRun = (
   events: ReadonlyArray<{ readonly kind: string; readonly payload: unknown }>,
 ): ReadonlyArray<StudioActivityItem> => {
   const byId = new Map<string, StudioActivityItem>();
+  const parentIds = new Set<string>();
   const orderedIds: Array<string> = [];
   for (const event of events) {
     if (event.kind !== "activity") {
@@ -233,10 +235,44 @@ export const extractActivitiesForRun = (
       continue;
     }
     const item = decoded.value;
-    if (!byId.has(item.id)) {
-      orderedIds.push(item.id);
+    const canonicalId = canonicalStudioActivityId(item.id);
+    const isHeartbeatEvent = canonicalId !== item.id;
+    const existing = byId.get(canonicalId);
+
+    if (
+      isHeartbeatEvent &&
+      existing !== undefined &&
+      (parentIds.has(canonicalId) || item.status === "running" || existing.status !== "running")
+    ) {
+      // Coalesce historical `<tool_use_id>-heartbeat-<n>` rows onto their parent activity
+      // while still allowing a heartbeat-only activity to receive its terminal completion row.
+      continue;
     }
-    byId.set(item.id, item);
+
+    if (!isHeartbeatEvent) {
+      parentIds.add(canonicalId);
+    }
+
+    if (existing === undefined) {
+      orderedIds.push(canonicalId);
+      byId.set(canonicalId, isHeartbeatEvent ? { ...item, id: canonicalId } : item);
+      continue;
+    }
+
+    const { finishedAt: incomingFinishedAt, ...incomingBase } = item;
+    const mergedDetail =
+      item.detail !== undefined && item.detail !== null && item.detail.trim().length > 0
+        ? item.detail
+        : existing.detail;
+    const mergedFinishedAt =
+      item.status === "running" ? undefined : (incomingFinishedAt ?? existing.finishedAt);
+    byId.set(canonicalId, {
+      ...incomingBase,
+      id: canonicalId,
+      startedAt: existing.startedAt,
+      ...(mergedDetail !== undefined ? { detail: mergedDetail } : {}),
+      ...(mergedFinishedAt !== undefined ? { finishedAt: mergedFinishedAt } : {}),
+    });
   }
   const items: Array<StudioActivityItem> = [];
   for (const id of orderedIds) {

@@ -9,6 +9,7 @@ import type {
 import { randomUUID } from "node:crypto";
 import type { AdapterRunHandle, AdapterRunInput, HarnessAdapter } from "../HarnessAdapter.ts";
 import {
+  clampActivityDetail,
   clampStudioId,
   clampStudioTitle,
   isRecord,
@@ -412,7 +413,18 @@ const resolveLoadedSessionId = (meta: unknown, fallback: string): string =>
     ? meta.sessionId.trim()
     : fallback;
 
-const handleAcpNotification = (input: AdapterRunInput, notification: JsonRpcNotification) => {
+export interface TrackedAcpToolCall {
+  readonly kind: StudioActivityItem["kind"];
+  readonly title: string;
+  readonly detail: string | null;
+  readonly startedAt: string;
+}
+
+export const handleAcpNotification = (
+  input: Pick<AdapterRunInput, "emitter">,
+  notification: JsonRpcNotification,
+  trackedTools: Map<string, TrackedAcpToolCall>,
+) => {
   if (notification.method !== "session/update" || !isRecord(notification.params)) {
     return;
   }
@@ -438,15 +450,16 @@ const handleAcpNotification = (input: AdapterRunInput, notification: JsonRpcNoti
   }
 
   if (sessionUpdate === "tool_call" || sessionUpdate === "tool_call_update") {
+    const id = clampStudioId(update.toolCallId);
+    const existing = trackedTools.get(id);
     const rawStatus = typeof update.status === "string" ? update.status : "in_progress";
     const status: StudioActivityItem["status"] =
       rawStatus === "completed" ? "completed" : rawStatus === "failed" ? "failed" : "running";
-    const rawKind =
-      typeof update.kind === "string" && update.kind.trim().length > 0
-        ? update.kind.trim()
-        : "tool";
-    const kind: StudioActivityItem["kind"] =
-      rawKind === "execute"
+    const explicitKind = typeof update.kind === "string" ? update.kind.trim() : "";
+    const hasExplicitKind = explicitKind.length > 0;
+    const rawKind = hasExplicitKind ? explicitKind : "tool";
+    const kind: StudioActivityItem["kind"] = hasExplicitKind
+      ? rawKind === "execute"
         ? "command"
         : rawKind === "read" || rawKind === "edit" || rawKind === "write" || rawKind === "delete"
           ? "file"
@@ -454,14 +467,42 @@ const handleAcpNotification = (input: AdapterRunInput, notification: JsonRpcNoti
             ? "search"
             : rawKind === "fetch"
               ? "web"
-              : "tool";
+              : "tool"
+      : (existing?.kind ?? "tool");
+
+    let detail: string | null = null;
+    if (isRecord(update.rawInput)) {
+      for (const key of ["command", "file_path", "path", "query", "url", "pattern"]) {
+        const value = update.rawInput[key];
+        if (typeof value === "string" && value.trim().length > 0) {
+          detail = clampActivityDetail(value);
+          break;
+        }
+      }
+    }
+    if (detail === null && Array.isArray(update.locations)) {
+      const locPaths = update.locations
+        .map((loc) => (isRecord(loc) && typeof loc.path === "string" ? loc.path.trim() : ""))
+        .filter((p) => p.length > 0);
+      if (locPaths.length > 0) {
+        detail = clampActivityDetail(locPaths.join(", "));
+      }
+    }
+    const mergedDetail = detail ?? existing?.detail ?? null;
+    const hasExplicitTitle = typeof update.title === "string" && update.title.trim().length > 0;
+    const title = hasExplicitTitle
+      ? clampStudioTitle(update.title, rawKind)
+      : (existing?.title ?? clampStudioTitle(undefined, rawKind));
     const now = new Date().toISOString();
+    const startedAt = existing?.startedAt ?? now;
+    trackedTools.set(id, { kind, title, detail: mergedDetail, startedAt });
     input.emitter.emitActivity({
-      id: clampStudioId(update.toolCallId),
+      id,
       kind,
-      title: clampStudioTitle(update.title, rawKind),
+      title,
+      ...(mergedDetail !== null ? { detail: mergedDetail } : {}),
       status,
-      startedAt: now,
+      startedAt,
       ...(status !== "running" ? { finishedAt: now } : {}),
     });
   }
@@ -596,6 +637,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 return { kind: "cancelled" };
               }
 
+              const trackedTools = new Map<string, TrackedAcpToolCall>();
               const rpc = createJsonRpcTransport({
                 stdin: proc.stdin,
                 stdout: proc.stdout,
@@ -611,7 +653,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                   ) {
                     return;
                   }
-                  handleAcpNotification(input, notification);
+                  handleAcpNotification(input, notification, trackedTools);
                 },
                 onServerRequest: (request) => {
                   if (!acceptingTurnUpdates || cancelRequested || input.abortSignal.aborted) {

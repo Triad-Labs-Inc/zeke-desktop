@@ -7,12 +7,7 @@ import {
   type SpawnedProcess,
   type SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
-import type {
-  RunnerProviderCapability,
-  StudioActivityKind,
-  StudioApprovalKind,
-  StudioPlanStep,
-} from "@zeke/shared";
+import type { RunnerProviderCapability, StudioApprovalKind, StudioPlanStep } from "@zeke/shared";
 import { isStudioReasoningEffort } from "@zeke/shared/studioState";
 import { Effect } from "effect";
 import { randomUUID } from "node:crypto";
@@ -21,14 +16,18 @@ import { PassThrough } from "node:stream";
 import type { AdapterRunHandle, AdapterRunInput, HarnessAdapter } from "../HarnessAdapter.ts";
 import {
   buildProviderChildEnv,
-  clampStudioId,
   clampStudioTitle,
   isRecord,
   resolveEffectivePrompt,
 } from "./adapterUtils.ts";
 import {
+  claudeActivityKindForTool,
+  claudeFileCreateOrWriteTools,
+  claudeFileEditTools,
   createClaudeAttemptStreamTracker,
+  describeClaudeToolActivity,
   extractClaudePlanFromToolUse,
+  extractClaudeTargetPathField,
 } from "./claudeStreamHelpers.ts";
 import { type CliDiscoveryDeps, createCapabilityProber } from "./cliDiscovery.ts";
 import { type CredentialLockService, makeCredentialLock } from "./credentialLock.ts";
@@ -87,33 +86,12 @@ const readOnlyLocalToolNames: ReadonlySet<string> = new Set([
 ]);
 
 const pathCheckedReadTools: ReadonlySet<string> = new Set(["Read", "Glob", "Grep", "LS"]);
-const fileCreateOrWriteTools: ReadonlySet<string> = new Set(["Write", "NotebookEdit"]);
-const fileEditTools: ReadonlySet<string> = new Set(["Edit", "MultiEdit"]);
-const pathInputKeys: ReadonlyArray<string> = [
-  "file_path",
-  "path",
-  "notebook_path",
-  "target_file",
-  "filename",
-];
-
-const extractTargetPathField = (
-  toolInput: Record<string, unknown>,
-): { readonly key: string; readonly value: string } | null => {
-  for (const key of pathInputKeys) {
-    const val = toolInput[key];
-    if (typeof val === "string" && val.trim().length > 0) {
-      return { key, value: val };
-    }
-  }
-  return null;
-};
 
 const approvalKindForTool = (toolName: string): StudioApprovalKind => {
   if (toolName === "Bash" || toolName === "Shell") {
     return "command";
   }
-  if (fileCreateOrWriteTools.has(toolName) || fileEditTools.has(toolName)) {
+  if (claudeFileCreateOrWriteTools.has(toolName) || claudeFileEditTools.has(toolName)) {
     return "file_write";
   }
   if (toolName.startsWith("Web")) {
@@ -123,27 +101,6 @@ const approvalKindForTool = (toolName: string): StudioApprovalKind => {
     return "tool";
   }
   return "other";
-};
-
-const activityKindForTool = (toolName: string): StudioActivityKind => {
-  if (toolName === "Bash" || toolName === "Shell") {
-    return "command";
-  }
-  if (
-    toolName === "Read" ||
-    toolName === "LS" ||
-    fileCreateOrWriteTools.has(toolName) ||
-    fileEditTools.has(toolName)
-  ) {
-    return "file";
-  }
-  if (toolName === "Glob" || toolName === "Grep") {
-    return "search";
-  }
-  if (toolName === "WebSearch" || toolName === "WebFetch") {
-    return "web";
-  }
-  return "tool";
 };
 
 const summarizeToolRequest = (
@@ -161,7 +118,7 @@ const summarizeToolRequest = (
           : "Claude wants to run a terminal command.",
     };
   }
-  if (fileCreateOrWriteTools.has(toolName) || fileEditTools.has(toolName)) {
+  if (claudeFileCreateOrWriteTools.has(toolName) || claudeFileEditTools.has(toolName)) {
     return {
       title: clampStudioTitle(targetPath !== null ? `Edit ${targetPath}` : "", "Modify a file"),
       plainSummary:
@@ -432,9 +389,10 @@ const evaluateClaudeToolPermission = async (
   }
 
   const mode = input.target.options.permissionMode;
-  const targetField = extractTargetPathField(toolInput);
+  const targetField = extractClaudeTargetPathField(toolInput);
   const targetPath = targetField?.value ?? null;
-  const isWriteTool = fileCreateOrWriteTools.has(toolName) || fileEditTools.has(toolName);
+  const isWriteTool =
+    claudeFileCreateOrWriteTools.has(toolName) || claudeFileEditTools.has(toolName);
 
   if (isWriteTool && targetField !== null) {
     const policy = evaluateStudioFileWritePolicy({
@@ -442,7 +400,7 @@ const evaluateClaudeToolPermission = async (
       inputsDir: input.inputsDir,
       targetPath: targetField.value,
       mode,
-      allowCreateInSupervised: fileCreateOrWriteTools.has(toolName),
+      allowCreateInSupervised: claudeFileCreateOrWriteTools.has(toolName),
     });
     if (policy.decision === "deny") {
       return {
@@ -793,17 +751,20 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                         input.emitter.emitPlan(plan);
                       } else {
                         const targetPath = isRecord(block.input)
-                          ? (extractTargetPathField(block.input)?.value ?? null)
+                          ? (extractClaudeTargetPathField(block.input)?.value ?? null)
                           : null;
                         const backgrounded =
                           isRecord(block.input) && block.input.run_in_background === true;
+                        const described = describeClaudeToolActivity(
+                          block.name,
+                          block.input,
+                          targetPath,
+                        );
                         streamTracker.recordToolUse({
-                          id: clampStudioId(block.id),
-                          kind: activityKindForTool(block.name),
-                          title: clampStudioTitle(
-                            targetPath !== null ? `${block.name} ${targetPath}` : block.name,
-                            "Tool call",
-                          ),
+                          id: block.id,
+                          kind: claudeActivityKindForTool(block.name),
+                          title: described.title,
+                          detail: described.detail,
                           backgrounded,
                         });
                       }
@@ -823,7 +784,11 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                       typeof block.tool_use_id === "string" &&
                       block.tool_use_id.length > 0
                     ) {
-                      streamTracker.recordToolResult(block.tool_use_id, block.is_error === true);
+                      streamTracker.recordToolResult(
+                        block.tool_use_id,
+                        block.is_error === true,
+                        block.content,
+                      );
                     }
                   }
                 }
@@ -838,6 +803,15 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                       typeof rawMessage.description === "string" ? rawMessage.description : "",
                     isBackgrounded: rawMessage.is_backgrounded === true,
                     ambient: rawMessage.ambient === true,
+                  });
+                } else if (subtype === "task_progress" && typeof rawMessage.task_id === "string") {
+                  streamTracker.recordTaskProgress({
+                    taskId: rawMessage.task_id,
+                    toolUseId:
+                      typeof rawMessage.tool_use_id === "string" ? rawMessage.tool_use_id : null,
+                    summary: typeof rawMessage.summary === "string" ? rawMessage.summary : null,
+                    description:
+                      typeof rawMessage.description === "string" ? rawMessage.description : "",
                   });
                 } else if (
                   subtype === "task_updated" &&
@@ -868,8 +842,8 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                     ? rawMessage.tool_name.trim()
                     : "Tool";
                 streamTracker.recordToolProgress({
-                  id: clampStudioId(rawMessage.tool_use_id),
-                  kind: activityKindForTool(toolName),
+                  id: rawMessage.tool_use_id,
+                  kind: claudeActivityKindForTool(toolName),
                   title: clampStudioTitle(toolName, "Tool"),
                 });
               } else if (rawMessage.type === "result") {

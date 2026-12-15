@@ -50,6 +50,67 @@ export const clampStudioTitle = (raw: unknown, fallback: string): string => {
   return fallback.slice(0, 500);
 };
 
+export const maxStudioActivityDetailChars = 600;
+export const maxStudioActivityInlineChars = 140;
+
+/** Clamps untrusted activity detail text to a bounded display length. */
+export const clampActivityDetail = (
+  raw: string,
+  maxChars = maxStudioActivityDetailChars,
+): string | null => {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (trimmed.length <= maxChars) {
+    return trimmed;
+  }
+  return maxChars <= 1
+    ? trimmed.slice(0, maxChars)
+    : `${trimmed.slice(0, maxChars - 1).trimEnd()}…`;
+};
+
+/**
+ * Appends a status/error suffix (e.g. `\nError: ...` or `\nExit code 1`) to an
+ * existing activity detail while reserving room for the suffix so long commands
+ * never push failure diagnostics past the 600-char cap.
+ */
+export const appendActivityDetailSuffix = (
+  existing: string | null,
+  suffix: string,
+  maxChars = maxStudioActivityDetailChars,
+): string | null => {
+  const cleanSuffix = suffix.trim();
+  if (cleanSuffix.length === 0) {
+    return existing !== null ? clampActivityDetail(existing, maxChars) : null;
+  }
+  if (existing === null || existing.trim().length === 0) {
+    return clampActivityDetail(cleanSuffix, maxChars);
+  }
+  const boundedSuffix = clampActivityDetail(cleanSuffix, maxChars) ?? cleanSuffix;
+  const separator = "\n";
+  const prefixBudget = maxChars - separator.length - boundedSuffix.length;
+  if (prefixBudget < 24) {
+    return boundedSuffix;
+  }
+  const boundedPrefix = clampActivityDetail(existing, prefixBudget);
+  return boundedPrefix !== null ? `${boundedPrefix}${separator}${boundedSuffix}` : boundedSuffix;
+};
+
+/** Extracts the first non-empty line of text, clamped for single-line activity titles. */
+export const firstSingleLine = (raw: string, maxChars = maxStudioActivityInlineChars): string => {
+  const firstLine =
+    raw
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line.length > 0) ?? "";
+  if (firstLine.length <= maxChars) {
+    return firstLine;
+  }
+  return `${firstLine.slice(0, maxChars - 1).trimEnd()}…`;
+};
+
 /** Maps provider plan-step statuses onto `StudioPlanStep["status"]`. */
 export const normalizePlanStepStatus = (raw: unknown): StudioPlanStep["status"] => {
   const value = typeof raw === "string" ? raw : "pending";

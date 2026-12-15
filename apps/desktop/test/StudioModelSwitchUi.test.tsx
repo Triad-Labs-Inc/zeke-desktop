@@ -19,6 +19,9 @@ import { installDialogShims } from "./fakeZeke.tsx";
 
 installDialogShims();
 
+const elementFollows = (before: Element, after: Element): boolean =>
+  Boolean(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING);
+
 afterEach(() => {
   cleanup();
 });
@@ -276,18 +279,21 @@ describe("StudioPage model-switch and context-handoff timeline indicators", () =
 
   it("renders Context handoff divider on cross-provider switches and ignores failed/cancelled/queued runs in baseline", () => {
     const runs = [
-      makeTimelineRun("r1", opusHigh),
+      makeTimelineRun("r1", opusHigh, { userMessageId: "u1" }),
       makeTimelineRun("r2", astraTarget, {
         status: "failed",
+        userMessageId: "u2",
         assistantMessageId: null,
       }),
       makeTimelineRun("r3", astraTarget, {
         status: "cancelled",
+        userMessageId: "u3",
         assistantMessageId: null,
       }),
-      makeTimelineRun("r4", astraTarget),
+      makeTimelineRun("r4", astraTarget, { userMessageId: "u4" }),
       makeTimelineRun("r5", sonnetMedium, {
         status: "queued",
+        userMessageId: "u5",
         assistantMessageId: null,
         startedAt: null,
         finishedAt: null,
@@ -316,17 +322,22 @@ describe("StudioPage model-switch and context-handoff timeline indicators", () =
     expect(container.querySelector('[data-studio-handoff="pending"]')).toBeNull();
     expect(container.querySelectorAll('[data-studio-same-provider-switch="true"]')).toHaveLength(0);
 
-    // Only runs with visible assistant/activity content render attribution — never silent cancelled r3.
+    // Only runs with visible assistant/activity content render attribution — in chronological order.
     const attributions = Array.from(
       container.querySelectorAll("[data-studio-run-model]"),
       (el) => el.textContent,
     );
     expect(attributions).toEqual([
       "Claude Code · Opus 5.5",
-      "Codex · GPT-6.3-Astra",
-      "Codex · GPT-6.3-Astra", // failed r2 renders its error banner via StudioRunContext
-      "Claude Code · Sonnet 5.5", // queued r5 renders its working indicator via StudioRunContext
+      "Codex · GPT-6.3-Astra", // failed r2 anchored directly below u2
+      "Codex · GPT-6.3-Astra", // completed r4
+      "Claude Code · Sonnet 5.5", // queued r5 anchored directly below u5
     ]);
+    expect(
+      Array.from(container.querySelectorAll("[data-studio-run-id]"), (el) =>
+        el.getAttribute("data-studio-run-id"),
+      ),
+    ).toEqual(["r1", "r2", "r4", "r5"]);
   });
 });
 
@@ -605,5 +616,133 @@ describe("Studio Markdown, approval card, and terminal activity rendering", () =
         configurable: true,
       });
     }
+  });
+
+  it("anchors textless stopped runs directly below their originating user message in chronological order", () => {
+    const r1 = makeTimelineRun("r1", claudeOpusHigh, {
+      status: "cancelled",
+      userMessageId: "u1",
+      assistantMessageId: null,
+    });
+    const r2 = makeTimelineRun("r2", claudeOpusHigh, {
+      status: "cancelled",
+      userMessageId: "u2",
+      assistantMessageId: null,
+    });
+    const r3 = makeTimelineRun("r3", claudeOpusHigh, {
+      status: "completed",
+      userMessageId: "u3",
+      assistantMessageId: "a3",
+    });
+    const messages = [
+      makeTimelineMessage("u1", "r1", "user", "Build Q4 deliverables"),
+      makeTimelineMessage("u2", "r2", "user", "continue"),
+      makeTimelineMessage("u3", "r3", "user", "what has happened?"),
+      makeTimelineMessage("a3", "r3", "assistant", "So far I've set up tooling."),
+    ];
+
+    const controller = makeTimelineController([r1, r2, r3], messages, claudeOpusHigh);
+    const enrichedController: StudioController = {
+      ...controller,
+      chatPage:
+        controller.chatPage !== null
+          ? {
+              ...controller.chatPage,
+              activitiesByRun: {
+                r1: [
+                  {
+                    id: "a-r1",
+                    kind: "command",
+                    title: "Bash · Install openpyxl",
+                    detail: "pip install openpyxl",
+                    status: "running",
+                    startedAt: "2026-12-15T15:50:26.000Z",
+                  },
+                ],
+                r2: [
+                  {
+                    id: "a-r2",
+                    kind: "command",
+                    title: "Bash · Build workbook",
+                    detail: "python3 build_q4.py",
+                    status: "running",
+                    startedAt: "2026-12-15T15:50:53.000Z",
+                  },
+                ],
+                r3: [],
+              },
+            }
+          : null,
+    };
+
+    const { container, getByText } = render(<StudioPage studio={enrichedController} />);
+    const runIdsInDomOrder = Array.from(container.querySelectorAll("[data-studio-run-id]"), (el) =>
+      el.getAttribute("data-studio-run-id"),
+    );
+    expect(runIdsInDomOrder).toEqual(["r1", "r2", "r3"]);
+
+    // Verify strict interleaving in the DOM: u1 < r1 < u2 < r2 < u3 < r3 (a3).
+    const u1El = getByText("Build Q4 deliverables");
+    const u2El = getByText("continue");
+    const u3El = getByText("what has happened?");
+    const a3El = getByText("So far I've set up tooling.");
+    const r1El = container.querySelector('[data-studio-run-id="r1"]')!;
+    const r2El = container.querySelector('[data-studio-run-id="r2"]')!;
+    const r3El = container.querySelector('[data-studio-run-id="r3"]')!;
+    expect(elementFollows(u1El, r1El)).toBe(true);
+    expect(elementFollows(r1El, u2El)).toBe(true);
+    expect(elementFollows(u2El, r2El)).toBe(true);
+    expect(elementFollows(r2El, u3El)).toBe(true);
+    expect(elementFollows(u3El, r3El)).toBe(true);
+    expect(elementFollows(u3El, a3El)).toBe(true);
+  });
+
+  it("shows live command detail for the active running tool and renders step detail + duration in Activity history", () => {
+    const runningRun = makeTimelineRun("r-live", claudeOpusHigh, {
+      status: "running",
+      assistantMessageId: null,
+      finishedAt: null,
+    });
+    const runningActivities: ReadonlyArray<StudioActivityItem> = [
+      {
+        id: "act-now",
+        kind: "command",
+        title: "Bash · Build Q4 financial model",
+        detail: "python3 scripts/build_q4.py\necho complete",
+        status: "running",
+        startedAt: "2026-12-15T15:50:13.000Z",
+      },
+      {
+        id: "act-done",
+        kind: "command",
+        title: "Bash · Install openpyxl",
+        detail: "pip install openpyxl",
+        status: "completed",
+        startedAt: "2026-12-15T15:50:00.000Z",
+        finishedAt: "2026-12-15T15:50:12.000Z",
+      },
+    ];
+
+    const { container, getByText } = render(
+      <StudioActivityAndPlan run={runningRun} activities={runningActivities} />,
+    );
+
+    // Live collapsed view prefers the still-running tool even when a later sibling already finished.
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      "Bash · Build Q4 financial model",
+    );
+    expect(container.querySelector('[data-studio-live-activity-detail="true"]')?.textContent).toBe(
+      "python3 scripts/build_q4.py",
+    );
+
+    // Expanding Activity history displays full detail blocks and settled duration.
+    fireEvent.click(getByText("Activity history"));
+    expect(container.querySelector('[data-studio-live-activity-detail="true"]')).toBeNull();
+    const details = Array.from(
+      container.querySelectorAll('[data-studio-activity-detail="true"]'),
+      (el) => el.textContent,
+    );
+    expect(details).toEqual(["python3 scripts/build_q4.py\necho complete", "pip install openpyxl"]);
+    expect(container.textContent).toContain("12s");
   });
 });

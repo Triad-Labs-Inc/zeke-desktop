@@ -341,3 +341,16 @@ export const canonicalJsonStringify = (value: unknown): string => {
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
   return `{${entries.map(([key, entryValue]) => `${JSON.stringify(key)}:${canonicalJsonStringify(entryValue)}`).join(",")}}`;
 };
+
+const activityHeartbeatSuffixPattern = /^(.+)-heartbeat-\d+$/;
+
+/**
+ * Maps periodic CLI heartbeat activity IDs (e.g. `toolu_abc-heartbeat-0`) back
+ * to their parent tool-call ID (`toolu_abc`) so long-running commands do not
+ * multiply into dozens of fake steps.
+ */
+export const canonicalStudioActivityId = (id: string): string => {
+  const match = activityHeartbeatSuffixPattern.exec(id);
+  const parent = match?.[1]?.trim();
+  return parent !== undefined && parent.length > 0 ? parent : id;
+};
