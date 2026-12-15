@@ -145,6 +145,7 @@ const makeStudio = Effect.gen(function* () {
 
   const validateCallerScope = (
     requested: StudioScope,
+    allowKnownAuthorized = false,
   ): Effect.Effect<
     | { readonly ok: true; readonly scope: StudioScope }
     | { readonly ok: false; readonly answer: StudioAnswer<never> }
@@ -161,27 +162,38 @@ const makeStudio = Effect.gen(function* () {
         };
       }
       const active = yield* resolveActiveScope;
-      if (active === null || !sameScope(active, requested)) {
-        return {
-          ok: false as const,
-          answer: {
-            ok: false as const,
-            error: "scope_mismatch" as const,
-            message: "This request does not match the active workspace.",
-          },
-        };
+      if (active !== null && sameScope(active, requested)) {
+        currentScope = active;
+        knownOpenScopes.set(scopeKeyOf(active), active);
+        return { ok: true as const, scope: active };
       }
-      currentScope = active;
-      knownOpenScopes.set(scopeKeyOf(active), active);
-      return { ok: true as const, scope: active };
+      if (allowKnownAuthorized && knownOpenScopes.has(scopeKeyOf(requested))) {
+        const membership = yield* workspaces.membershipOf(
+          requested.accountId,
+          requested.workspaceId,
+        );
+        const known = knownOpenScopes.get(scopeKeyOf(requested));
+        if (known !== undefined && membership !== "revoked") {
+          return { ok: true as const, scope: known };
+        }
+      }
+      return {
+        ok: false as const,
+        answer: {
+          ok: false as const,
+          error: "scope_mismatch" as const,
+          message: "This request does not match the active workspace.",
+        },
+      };
     });
 
   const withValidatedScope = <A>(
     requested: StudioScope,
     run: (scope: StudioScope) => Effect.Effect<StudioAnswer<A>>,
+    allowKnownAuthorized = false,
   ): Effect.Effect<StudioAnswer<A>> =>
     Effect.gen(function* () {
-      const check = yield* validateCallerScope(requested);
+      const check = yield* validateCallerScope(requested, allowKnownAuthorized);
       return check.ok ? yield* run(check.scope) : check.answer;
     });
 
@@ -486,6 +498,13 @@ const makeStudio = Effect.gen(function* () {
   const unsubscribeSupervisor = supervisor.subscribe(handleSupervisorEvent);
   yield* Effect.addFinalizer(() => Effect.sync(unsubscribeSupervisor));
 
+  const emitInvalidated = (scope: StudioScope | null, reason: StudioInvalidatedEvent["reason"]) =>
+    emitMutex.withPermits(1)(
+      Effect.suspend(() =>
+        listener.invalidated({ revision: nextRevision(), scope, chatId: null, reason }),
+      ),
+    );
+
   const syncScopeFromWorkspaces: Effect.Effect<void> = Effect.gen(function* () {
     if (!config.enabled) {
       return;
@@ -512,17 +531,7 @@ const makeStudio = Effect.gen(function* () {
           Effect.catch((error) => Effect.sync(() => recordScopeError(nextScope, error))),
         );
       }
-      yield* emitMutex.withPermits(1)(
-        Effect.gen(function* () {
-          const rev = nextRevision();
-          yield* listener.invalidated({
-            revision: rev,
-            scope: nextScope,
-            chatId: null,
-            reason: "scope_changed",
-          });
-        }),
-      );
+      yield* emitInvalidated(nextScope, "scope_changed");
     }
   });
 
@@ -533,17 +542,7 @@ const makeStudio = Effect.gen(function* () {
       const wasActiveAccount = currentScope?.accountId === session.accountId;
       yield* cancelScopeRuns((s) => s.accountId === session.accountId, "account_signed_out");
       if (wasActiveAccount) {
-        yield* emitMutex.withPermits(1)(
-          Effect.gen(function* () {
-            const rev = nextRevision();
-            yield* listener.invalidated({
-              revision: rev,
-              scope: currentScope,
-              chatId: null,
-              reason: "account_signed_out",
-            });
-          }),
-        );
+        yield* emitInvalidated(currentScope, "account_signed_out");
       }
     }),
   );
@@ -810,15 +809,20 @@ const makeStudio = Effect.gen(function* () {
       ),
 
     updateDraft: (request) =>
-      withValidatedScope(request, (scope) =>
-        runStoreAnswer(
-          scope,
-          store.updateChat(scope, {
-            chatId: request.chatId,
-            draftText: request.draftText,
-            ...(request.lastTarget !== undefined ? { lastTarget: request.lastTarget } : {}),
-          }),
-        ),
+      withValidatedScope(
+        request,
+        (scope) =>
+          runStoreAnswer(
+            scope,
+            store.updateChat(scope, {
+              chatId: request.chatId,
+              draftText: request.draftText,
+              ...(request.lastTarget !== undefined ? { lastTarget: request.lastTarget } : {}),
+            }),
+          ),
+        // Allow unmount draft flushes for a previously opened, still-authorized workspace
+        // right after `Workspaces.select` switches away within the 300ms debounce window.
+        true,
       ),
 
     archiveChat: (requestedScope, chatId) =>

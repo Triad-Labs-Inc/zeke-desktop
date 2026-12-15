@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type {
   RunnerProviderCapability,
@@ -524,5 +524,121 @@ describe("Studio UI components (Paper Iteration 2)", () => {
       />,
     );
     expect(textarea.value).toBe("saved draft for existing chat");
+  });
+
+  it("preserves follow-up text typed while send is pending and flushes drafts when send fails", async () => {
+    const user = userEvent.setup();
+    let resolveSend!: (ok: boolean) => void;
+    const onSend = vi.fn<(prompt: string) => Promise<boolean>>(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+    const onDraftChange = vi.fn<(chatId: string, draftText: string) => void>();
+
+    render(
+      <StudioComposer
+        chatId="chat-1"
+        initialDraft=""
+        draftLoaded={true}
+        target={baseTarget}
+        capabilities={readyCapabilities}
+        favorites={[]}
+        stickyEfforts={{}}
+        activeRunId={null}
+        providerReady={true}
+        busyAction={false}
+        onDraftChange={onDraftChange}
+        onChangeTarget={vi.fn<(next: RunTarget) => void>()}
+        onToggleFavorite={vi.fn<(provider: StudioProvider, model: string) => void>()}
+        onSend={onSend}
+        onStop={vi.fn<(runId: string) => Promise<void>>(async () => undefined)}
+      />,
+    );
+
+    const textarea = screen.getByLabelText<HTMLTextAreaElement>("Message Studio");
+    await user.type(textarea, "first prompt");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(onSend).toHaveBeenCalledWith("first prompt");
+
+    // User keeps typing a follow-up while onSend is still pending; resolving true must NOT erase it.
+    await user.type(textarea, " plus follow-up");
+    resolveSend(true);
+    await waitFor(() => {
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
+        false,
+      );
+    });
+    expect(textarea.value).toBe("first prompt plus follow-up");
+
+    // Simulate a failed send within the 300ms debounce window with no newer edits: draft flushes.
+    onDraftChange.mockClear();
+    await user.type(textarea, "!");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    resolveSend(false);
+    await waitFor(() => {
+      expect(onDraftChange).toHaveBeenCalledWith("chat-1", "first prompt plus follow-up!");
+    });
+    expect(textarea.value).toBe("first prompt plus follow-up!");
+
+    // If user edits text while a failed send is in flight, stale pre-send text must NOT be flushed.
+    onDraftChange.mockClear();
+    await user.type(textarea, " v2");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await user.type(textarea, " newer");
+    resolveSend(false);
+    await waitFor(() => {
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send message" }).disabled).toBe(
+        false,
+      );
+    });
+    expect(onDraftChange).not.toHaveBeenCalledWith("chat-1", "first prompt plus follow-up! v2");
+    expect(textarea.value).toBe("first prompt plus follow-up! v2 newer");
+  });
+
+  it("renders failed task errors with or without recorded activity", () => {
+    const failedRun = makeRun({
+      runId: "run-fail",
+      clientRequestId: "req-fail",
+      status: "failed",
+      errorCode: "runner_unavailable",
+      errorMessage: "The local Studio runner could not start.",
+      finishedAt: "2026-01-01T00:00:02.000Z",
+    });
+
+    const { rerender } = render(<StudioActivityAndPlan run={failedRun} activities={[]} />);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "The local Studio runner could not start.",
+    );
+
+    rerender(
+      <StudioActivityAndPlan
+        run={failedRun}
+        activities={[
+          {
+            id: "act-1",
+            kind: "command",
+            title: "Running build",
+            detail: null,
+            status: "failed",
+            startedAt: "2026-01-01T00:00:01.500Z",
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("Failed · 1 step")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "The local Studio runner could not start.",
+    );
+
+    // Blank errorMessage falls back cleanly.
+    rerender(
+      <StudioActivityAndPlan
+        run={makeRun({ status: "failed", errorMessage: "   " })}
+        activities={[]}
+      />,
+    );
+    expect(screen.getByRole("alert").textContent).toContain("This task failed before completing.");
   });
 });

@@ -65,6 +65,8 @@ export function StudioComposer({
   const [sending, setSending] = useState(false);
   const [stopGuardActive, setStopGuardActive] = useState(false);
   const composingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const draftVersionByChatRef = useRef(new Map<string, number>());
   const stopGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingDraftRef = useRef<{
@@ -125,15 +127,16 @@ export function StudioComposer({
     };
   }, [chatId, flushPendingDraftFor]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       if (stopGuardTimerRef.current !== null) {
         clearTimeout(stopGuardTimerRef.current);
       }
       flushPendingDraftFor(null);
-    },
-    [flushPendingDraftFor],
-  );
+    };
+  }, [flushPendingDraftFor]);
 
   const handleTextChange = (next: string) => {
     setDirty(true);
@@ -141,6 +144,8 @@ export function StudioComposer({
     if (chatId === null) {
       return;
     }
+    const nextVersion = (draftVersionByChatRef.current.get(chatId) ?? 0) + 1;
+    draftVersionByChatRef.current.set(chatId, nextVersion);
     const flush = onDraftChangeRef.current;
     pendingDraftRef.current = { chatId, text: next, flush };
     if (draftTimerRef.current !== null) {
@@ -171,6 +176,9 @@ export function StudioComposer({
     const submittedText = text;
     const submittedChatId = chatId;
     const prompt = submittedText.trim();
+    const droppedPending = pendingDraftRef.current;
+    const submittedDraftVersion =
+      droppedPending !== null ? (draftVersionByChatRef.current.get(droppedPending.chatId) ?? 0) : 0;
     if (draftTimerRef.current !== null) {
       clearTimeout(draftTimerRef.current);
       draftTimerRef.current = null;
@@ -179,15 +187,28 @@ export function StudioComposer({
     setSending(true);
     try {
       const sent = await onSend(prompt);
+      if (!mountedRef.current) {
+        return;
+      }
       const stillOnSubmittedInput =
-        currentChatIdRef.current === submittedChatId ||
-        (submittedChatId === null && currentTextRef.current === submittedText);
+        (currentChatIdRef.current === submittedChatId || submittedChatId === null) &&
+        currentTextRef.current === submittedText;
       if (sent && stillOnSubmittedInput) {
         setText("");
         setDirty(false);
+      } else if (
+        !sent &&
+        droppedPending !== null &&
+        (draftVersionByChatRef.current.get(droppedPending.chatId) ?? 0) === submittedDraftVersion
+      ) {
+        // Restore durability for an unsaved draft whose timer was cancelled for this failed send,
+        // only while still mounted and only if no newer edits superseded it on that chat.
+        droppedPending.flush(droppedPending.chatId, droppedPending.text);
       }
     } finally {
-      setSending(false);
+      if (mountedRef.current) {
+        setSending(false);
+      }
     }
   };
 

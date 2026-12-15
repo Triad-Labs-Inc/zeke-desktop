@@ -566,6 +566,20 @@ export function useStudio(
       const startGen = scopeGenRef.current;
       setBusyAction(true);
       setNotice(null);
+      let newlyCreatedChatId: string | null = null;
+      const persistFailedNewChatDraft = () => {
+        if (newlyCreatedChatId === null) {
+          return;
+        }
+        void window.zeke
+          .updateStudioDraft({
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            chatId: newlyCreatedChatId,
+            draftText: trimmed,
+          })
+          .catch(() => undefined);
+      };
       try {
         let chatId = selectedChatIdRef.current;
         if (chatId === null) {
@@ -582,6 +596,7 @@ export function useStudio(
             return false;
           }
           chatId = created.data.chatId;
+          newlyCreatedChatId = chatId;
           if (selectedChatIdRef.current === null) {
             setSelectedChatId(chatId);
             selectedChatIdRef.current = chatId;
@@ -607,6 +622,7 @@ export function useStudio(
           return false;
         }
         if (!started.ok) {
+          persistFailedNewChatDraft();
           setNotice(started.message);
           return false;
         }
@@ -614,6 +630,7 @@ export function useStudio(
         return true;
       } catch {
         if (scopeGenRef.current === startGen && sameScope(scopeRef.current, scope)) {
+          persistFailedNewChatDraft();
           setNotice("Studio could not send that message.");
         }
         return false;

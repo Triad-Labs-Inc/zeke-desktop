@@ -25,10 +25,13 @@ export function StudioActivityAndPlan({
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const isWorking = !isTerminalRunStatus(run.status);
+  const isFailed = run.status === "failed";
+  const isCancelled = run.status === "cancelled";
+  const isInterrupted = run.status === "interrupted";
   const latestActivity = activities.at(-1);
   const hasPlan = run.plan !== null && run.plan.steps.length > 0;
 
-  if (!isWorking && activities.length === 0 && !hasPlan) {
+  if (!isWorking && !isFailed && activities.length === 0 && !hasPlan) {
     return null;
   }
 
@@ -41,6 +44,15 @@ export function StudioActivityAndPlan({
           ? latestActivity.title
           : "Working…";
 
+  const stepSummary = `${activities.length} ${activities.length === 1 ? "step" : "steps"}`;
+  const completedHeadline = isFailed
+    ? `Failed · ${stepSummary}`
+    : isCancelled
+      ? `Stopped · ${stepSummary}`
+      : isInterrupted
+        ? `Interrupted · ${stepSummary}`
+        : stepSummary;
+
   return (
     <div className="flex flex-col gap-2">
       {isWorking || activities.length > 0 ? (
@@ -48,13 +60,15 @@ export function StudioActivityAndPlan({
           <div className="flex items-center gap-2 text-[12px]/4 text-muted-foreground">
             {isWorking ? (
               <Loader2Icon aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+            ) : isFailed ? (
+              <XCircleIcon aria-hidden="true" className="size-3.5 shrink-0 text-destructive" />
+            ) : isCancelled || isInterrupted ? (
+              <CircleDashedIcon aria-hidden="true" className="size-3.5 shrink-0" />
             ) : (
               <CheckCircle2Icon aria-hidden="true" className="size-3.5 shrink-0" />
             )}
             <span className="truncate font-medium text-foreground/90">
-              {isWorking
-                ? liveHeadline
-                : `${activities.length} ${activities.length === 1 ? "step" : "steps"}`}
+              {isWorking ? liveHeadline : completedHeadline}
             </span>
             {activities.length > 0 ? (
               <CollapsibleTrigger className="ml-auto inline-flex items-center gap-1 rounded-xs px-1.5 py-0.5 text-[12px]/4 text-muted-foreground hover:bg-accent hover:text-foreground">
@@ -89,6 +103,20 @@ export function StudioActivityAndPlan({
             </CollapsiblePanel>
           ) : null}
         </Collapsible>
+      ) : null}
+
+      {isFailed ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-[13px]/5 text-foreground"
+        >
+          <XCircleIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
+          <p className="min-w-0 flex-1 break-words">
+            {run.errorMessage !== null && run.errorMessage.trim().length > 0
+              ? run.errorMessage
+              : "This task failed before completing."}
+          </p>
+        </div>
       ) : null}
 
       {hasPlan ? <AgentPlanCard plan={run.plan} /> : null}

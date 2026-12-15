@@ -847,4 +847,77 @@ describe("Studio main-process orchestrator", () => {
       ),
     );
   });
+
+  it("allows unmount draft flush for a previously opened authorized workspace after switch, but rejects revoked or unopened scopes", async () => {
+    const h = createHarness(makeDir());
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const chatA = yield* studio.createChat({
+            accountId: scopeA.accountId,
+            workspaceId: scopeA.workspaceId,
+          });
+          expect(chatA.ok).toBe(true);
+          if (!chatA.ok) return;
+
+          // Confirmed but never-opened scopeB is still rejected before switching to it.
+          const confirmedUnopened = yield* studio.updateDraft({
+            accountId: scopeB.accountId,
+            workspaceId: scopeB.workspaceId,
+            chatId: chatA.data.chatId,
+            draftText: "should be rejected before opening scopeB",
+          });
+          expect(confirmedUnopened).toMatchObject({ ok: false, error: "scope_mismatch" });
+
+          // Switch active workspace from scopeA to scopeB before composer unmount flushes draft.
+          h.state.selectedScope = scopeB;
+          yield* h.notifyWorkspaceChange;
+
+          // Draft flush for still-authorized previously opened scopeA succeeds.
+          const savedA = yield* studio.updateDraft({
+            accountId: scopeA.accountId,
+            workspaceId: scopeA.workspaceId,
+            chatId: chatA.data.chatId,
+            draftText: "saved across workspace switch",
+          });
+          expect(savedA.ok).toBe(true);
+          const loadedA = yield* store.getChat(scopeA, chatA.data.chatId);
+          expect(loadedA?.draftText).toBe("saved across workspace switch");
+
+          // Never-opened unknown scope is rejected.
+          const unopened = yield* studio.updateDraft({
+            accountId: "acct-other",
+            workspaceId: "ws-other",
+            chatId: chatA.data.chatId,
+            draftText: "should be rejected",
+          });
+          expect(unopened).toMatchObject({ ok: false, error: "scope_mismatch" });
+
+          // Signing out scopeA's account rejects draft writes even before membership status changes.
+          yield* h.triggerSignOut(scopeA.accountId);
+          const afterSignOut = yield* studio.updateDraft({
+            accountId: scopeA.accountId,
+            workspaceId: scopeA.workspaceId,
+            chatId: chatA.data.chatId,
+            draftText: "should be rejected after sign-out",
+          });
+          expect(afterSignOut).toMatchObject({ ok: false, error: "scope_mismatch" });
+
+          // Revoking active scopeB rejects subsequent draft writes.
+          h.state.memberships.set(mKey(scopeB.accountId, scopeB.workspaceId), "revoked");
+          yield* h.notifyWorkspaceChange;
+          const afterRevoke = yield* studio.updateDraft({
+            accountId: scopeB.accountId,
+            workspaceId: scopeB.workspaceId,
+            chatId: chatA.data.chatId,
+            draftText: "should be rejected after revoke",
+          });
+          expect(afterRevoke).toMatchObject({ ok: false, error: "scope_mismatch" });
+        }).pipe(Effect.provide(h.fullLayer)),
+      ),
+    );
+  });
 });
