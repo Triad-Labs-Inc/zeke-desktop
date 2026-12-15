@@ -338,26 +338,22 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
             "# Slide 1 — unsaved external edit",
           );
 
-          // Budget exhaustion defers remaining files and automatically drains across >= 2
-          // continuation passes without oscillation (even when all 5 files share identical size/mtime).
+          // Budget exhaustion defers remaining files and automatically drains across >= 18
+          // continuation passes without stopping short or oscillating (proving large output sets
+          // up to `studioMaxScanFiles` all complete).
           const budgetChat = yield* store.createChat(scopeA, { title: "Budget Resume" });
           const budgetPaths = yield* directories.ensureChatDirectories(scopeA, budgetChat.chatId);
-          const aBin = path.join(budgetPaths.workDir, "a.bin");
-          const bBin = path.join(budgetPaths.workDir, "b.bin");
-          const cBin = path.join(budgetPaths.workDir, "c.bin");
-          const dBin = path.join(budgetPaths.workDir, "d.bin");
-          const reportMd = path.join(budgetPaths.workDir, "report.md");
           const fixedTime = new Date("2026-01-01T00:00:00.000Z");
-          writeFileSync(aBin, "A".repeat(20));
-          writeFileSync(bBin, "B".repeat(20));
-          writeFileSync(cBin, "C".repeat(20));
-          writeFileSync(dBin, "D".repeat(20));
-          writeFileSync(reportMd, "R".repeat(15));
-          for (const file of [aBin, bBin, cBin, dBin, reportMd]) {
-            utimesSync(file, fixedTime, fixedTime);
+          for (let i = 0; i < 19; i += 1) {
+            const p = path.join(budgetPaths.workDir, `file-${String(i).padStart(2, "0")}.bin`);
+            writeFileSync(p, String.fromCharCode(65 + i).repeat(20));
+            utimesSync(p, fixedTime, fixedTime);
           }
+          const reportMd = path.join(budgetPaths.workDir, "report.md");
+          writeFileSync(reportMd, "R".repeat(15));
+          utimesSync(reportMd, fixedTime, fixedTime);
 
-          // Initial full scan tracks all 5 files at v1.
+          // Initial full scan tracks all 20 files at v1.
           const initScan = yield* snapshotChatWorkArtifacts(
             store,
             directories,
@@ -365,26 +361,26 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
             budgetChat.chatId,
             null,
           );
-          expect(initScan.createdVersions.length).toBe(5);
+          expect(initScan.createdVersions.length).toBe(20);
 
-          // Overwrite report.md in-place with same size & equal mtime so a..d sort ahead of it.
+          // Overwrite report.md in-place with same size & equal mtime so all 19 filler files sort ahead of it.
           writeFileSync(reportMd, "X".repeat(15));
           utimesSync(reportMd, fixedTime, fixedTime);
 
-          // Scan 1 (40-byte budget): hashes a.bin (20B) + b.bin (20B) and defers c.bin, d.bin, report.md.
+          // Scan 1 (20-byte budget): hashes file-00.bin (20B) and defers the remaining 19 files.
           const bScan1 = yield* snapshotChatWorkArtifacts(
             store,
             directories,
             scopeA,
             budgetChat.chatId,
             null,
-            { maxVersions: 20, maxScanTotalBytes: 40 },
+            { maxVersions: 20, maxScanTotalBytes: 20 },
           );
           expect(bScan1.createdVersions.length).toBe(0);
           expect(bScan1.hasDeferredFiles).toBe(true);
 
-          // Automatic yielded continuation drain completes all 3 deferred files across 2+ passes
-          // (`c+d`, then `report.md`) without oscillation or manual rescan.
+          // Automatic yielded continuation drain completes all 19 deferred files across 19 passes
+          // without stopping short at 16 passes, oscillating, or needing another run/rescan.
           const drainScope = yield* Effect.scope;
           const drainCtx = yield* Effect.context();
           const drainLock = makeChatFileLock();
@@ -403,7 +399,7 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
                 drainNotifiedCount += 1;
               }),
             maxVersions: 20,
-            maxScanTotalBytes: 40,
+            maxScanTotalBytes: 20,
             yieldDelayMs: 1,
             onDrainComplete: () => Deferred.succeed(drainFinished, undefined).pipe(Effect.asVoid),
           });

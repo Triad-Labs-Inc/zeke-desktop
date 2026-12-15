@@ -47,7 +47,7 @@ import {
  */
 
 export const studioMaxArtifactVersions = 20;
-const studioMaxScanFiles = 500;
+export const studioMaxScanFiles = 500;
 const studioMaxScanDepth = 12;
 export const studioMaxScanTotalBytes = 512 * 1024 * 1024;
 const studioLargeUnchangedCacheMinBytes = 1024 * 1024;

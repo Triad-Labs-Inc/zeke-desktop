@@ -895,7 +895,10 @@ export const makeStudioFileOperations = (
               scope,
               chatId,
               null,
-              { shouldContinue: () => knownOpenScopes.has(sKey) },
+              {
+                shouldContinue: () =>
+                  knownOpenScopes.has(sKey) && !hasActiveRunForChat(sKey, chatId),
+              },
             ).pipe(
               Effect.map((data) => ({ ok: true as const, data })),
               Effect.catch((err) =>

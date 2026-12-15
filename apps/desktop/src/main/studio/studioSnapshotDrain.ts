@@ -1,11 +1,18 @@
 import type { StudioScope } from "@zeke/shared";
 import { Effect, type Scope } from "effect";
 import type { StudioStoreService } from "./store/StudioStore.ts";
-import { snapshotChatWorkArtifacts, type SnapshotScanSummary } from "./StudioArtifacts.ts";
+import {
+  snapshotChatWorkArtifacts,
+  type SnapshotScanSummary,
+  studioMaxScanFiles,
+} from "./StudioArtifacts.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 
 const maxTrackedDrainChats = 256;
-const maxDeferredDrainPasses = 16;
+// Match `studioMaxScanFiles` (500): each pass that progresses scans >= 1 new file
+// into `scannedInSweep`, so bounding passes by `studioMaxScanFiles` guarantees
+// termination while ensuring larger output sets never stop short of saving all files.
+const maxDeferredDrainPasses = studioMaxScanFiles;
 
 export interface DeferredSnapshotDrainerDeps {
   readonly store: StudioStoreService;
