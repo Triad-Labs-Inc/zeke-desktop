@@ -31,6 +31,12 @@ export interface ChildRegistrationInfo {
   readonly pid: number;
   readonly pgid: number;
   readonly binary: string;
+  /**
+   * Set to `true` for long-lived pooled provider daemons (e.g. shared
+   * `codex app-server --stdio`) whose lifecycle spans multiple turns rather
+   * than a single `StartRunCommand.runId`.
+   */
+  readonly sharedDaemon?: boolean;
 }
 
 export interface ChildExitInfo {
@@ -48,6 +54,7 @@ export interface SpawnTrackedOptions {
   readonly cwd: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly stdio?: StdioOptions;
+  readonly sharedDaemon?: boolean;
   readonly onExit?: (info: ChildExitInfo) => void;
 }
 
@@ -76,6 +83,11 @@ export interface ProcessHostService {
     graceMillis?: number,
     reason?: string,
   ) => Effect.Effect<void>;
+  /**
+   * Escalates OS termination (`SIGTERM -pgid` -> grace -> `SIGKILL -pgid`) for a
+   * single tracked child process group without re-entering `nativeInterrupt` hooks.
+   */
+  readonly terminateChild: (pgid: number, graceMillis?: number) => Effect.Effect<void>;
   readonly terminateAll: (graceMillis?: number) => Effect.Effect<void>;
   readonly hasTrackedChildren: (runId: string) => boolean;
   readonly hadAbnormalChildExit: (runId: string) => boolean;
@@ -372,6 +384,7 @@ export const makeProcessHost = (callbacks: ProcessHostCallbacks): ProcessHostSer
               pid,
               pgid,
               binary: options.command,
+              ...(options.sharedDaemon === true ? { sharedDaemon: true } : {}),
             });
             registeredWithMain = true;
           } catch (error) {
@@ -417,6 +430,9 @@ export const makeProcessHost = (callbacks: ProcessHostCallbacks): ProcessHostSer
 
     terminateRun: (runId, graceMillis, reason) =>
       Effect.promise(() => terminateRunPromise(runId, graceMillis, reason)),
+
+    terminateChild: (pgid, graceMillis = defaultKillGraceMillis) =>
+      Effect.promise(() => escalateKillProcessGroup(pgid, graceMillis)),
 
     terminateAll: (graceMillis = defaultKillGraceMillis) =>
       Effect.promise(async () => {

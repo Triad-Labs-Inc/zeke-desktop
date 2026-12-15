@@ -336,15 +336,16 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
   const processHost = makeProcessHost({
     registerAndAwaitAck: (info) =>
       new Promise<void>((resolve, reject) => {
-        const runEntry = activeRuns.get(info.runId);
-        if (
-          closed ||
-          shuttingDown ||
-          runEntry === undefined ||
-          runEntry.abortController.signal.aborted
-        ) {
+        if (closed || shuttingDown) {
           reject(new Error("run_cancelled_during_spawn"));
           return;
+        }
+        if (info.sharedDaemon !== true) {
+          const runEntry = activeRuns.get(info.runId);
+          if (runEntry === undefined || runEntry.abortController.signal.aborted) {
+            reject(new Error("run_cancelled_during_spawn"));
+            return;
+          }
         }
         const key = childAckKey(info.runId, info.pgid);
         const timer = setTimeout(() => {

@@ -1,6 +1,14 @@
 import { Effect } from "effect";
+import { makeAntigravityAdapter } from "./adapters/antigravityAdapter.ts";
+import { makeClaudeCodeAdapter } from "./adapters/claudeCodeAdapter.ts";
+import { makeCodexAdapter } from "./adapters/codexAdapter.ts";
+import { makeCredentialLock } from "./adapters/credentialLock.ts";
 import { makeFakeAdapter } from "./FakeAdapter.ts";
-import { makeHarnessRegistry, makeProviderSessions } from "./HarnessAdapter.ts";
+import {
+  type HarnessAdapter,
+  makeHarnessRegistry,
+  makeProviderSessions,
+} from "./HarnessAdapter.ts";
 import { type RunnerPort, startRunnerRuntime } from "./RunnerRuntime.ts";
 
 /**
@@ -91,7 +99,15 @@ const createElectronParentPort = (): RunnerPort | undefined => {
 
 const port = createElectronParentPort();
 if (port !== undefined) {
-  const adapters = process.env.ZEKE_STUDIO_ENABLE_FAKE_ADAPTER === "1" ? [makeFakeAdapter()] : [];
+  const credentialLock = makeCredentialLock();
+  const adapters: ReadonlyArray<HarnessAdapter> =
+    process.env.ZEKE_STUDIO_ENABLE_FAKE_ADAPTER === "1"
+      ? [makeFakeAdapter()]
+      : [
+          makeClaudeCodeAdapter({ credentialLock }),
+          makeCodexAdapter({ credentialLock }),
+          makeAntigravityAdapter({ credentialLock }),
+        ];
   startRunnerRuntime({
     port,
     registry: makeHarnessRegistry(adapters),
