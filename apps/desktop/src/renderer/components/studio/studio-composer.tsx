@@ -47,6 +47,7 @@ export function StudioComposer({
   onAttachmentsChange,
   onChangeTarget,
   onToggleFavorite,
+  onRefreshCapabilities,
   onPickAttachments,
   onSend,
   onStop,
@@ -70,6 +71,7 @@ export function StudioComposer({
   ) => void;
   readonly onChangeTarget: (next: RunTarget) => void;
   readonly onToggleFavorite: (provider: StudioProvider, model: string) => void;
+  readonly onRefreshCapabilities?: ((force?: boolean) => Promise<void>) | undefined;
   readonly onPickAttachments?: () => Promise<StudioPickedAttachments>;
   readonly onSend: (
     prompt: string,
@@ -447,6 +449,7 @@ export function StudioComposer({
               disabled={activeRunId !== null}
               onChangeTarget={onChangeTarget}
               onToggleFavorite={onToggleFavorite}
+              onRefreshCapabilities={onRefreshCapabilities}
             />
           </div>
 

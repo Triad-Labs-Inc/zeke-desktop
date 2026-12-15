@@ -1,7 +1,11 @@
 import type {
+  RunTarget,
+  StudioApprovalDecision,
   StudioArtifact,
   StudioArtifactVersion,
   StudioAttachmentRef,
+  StudioProvider,
+  StudioReasoningEffort,
   StudioScope,
 } from "@zeke/shared";
 import { studioArtifactKindForPath, studioFileUrl } from "@zeke/shared/studioFileUrls";
@@ -9,14 +13,85 @@ import { type RefObject, useCallback, useRef, useState } from "react";
 import type {
   StudioAnswer,
   StudioArtifactPreviewPayload,
+  StudioChatPage,
+  StudioPickedAttachments,
   StudioPrivateFileEntry,
   StudioPrivateFileFilter,
+  StudioProviderActionKind,
+  StudioProviderActionResult,
+  StudioRecoverMode,
   StudioSnapshot,
 } from "../../studioIpc.ts";
 import type {
   FilePreviewBytesResult,
   FilePreviewSource,
 } from "../components/file-preview/file-preview-types.ts";
+
+export type StudioSidebarTab = "chats" | "files";
+
+export interface StudioController {
+  readonly enabled: boolean;
+  readonly snapshot: StudioSnapshot | null;
+  readonly chatPage: StudioChatPage | null;
+  readonly selectedChatId: string | null;
+  readonly sidebarTab: StudioSidebarTab;
+  readonly previewTarget: StudioPreviewTarget | null;
+  readonly revealTarget: StudioRevealTarget | null;
+  readonly focusComposerToken: number;
+  readonly attachmentsByChat: Readonly<Record<string, ReadonlyArray<StudioAttachmentRef>>>;
+  readonly target: RunTarget;
+  readonly favorites: ReadonlyArray<string>;
+  readonly stickyEfforts: Readonly<Record<string, StudioReasoningEffort>>;
+  readonly notice: string | null;
+  readonly busyAction: boolean;
+  readonly setSidebarTab: (tab: StudioSidebarTab) => void;
+  readonly selectChat: (chatId: string | null) => void;
+  readonly createNewChat: () => Promise<void>;
+  readonly archiveChat: (chatId: string) => Promise<void>;
+  readonly deleteChat: (chatId: string) => Promise<void>;
+  readonly saveDraft: (chatId: string, draftText: string) => void;
+  readonly setChatAttachments: (
+    chatId: string,
+    attachments: ReadonlyArray<StudioAttachmentRef>,
+  ) => void;
+  readonly setTarget: (next: RunTarget) => void;
+  readonly toggleFavorite: (provider: StudioProvider, model: string) => void;
+  readonly pickAttachments: () => Promise<StudioPickedAttachments>;
+  readonly sendPrompt: (
+    prompt: string,
+    attachments?: ReadonlyArray<StudioAttachmentRef>,
+  ) => Promise<boolean>;
+  readonly cancelRun: (runId: string) => Promise<void>;
+  readonly decideApproval: (
+    runId: string,
+    approvalId: string,
+    decision: StudioApprovalDecision,
+    decisionNote?: string | null,
+  ) => Promise<void>;
+  readonly recoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
+  readonly triggerProviderAction: (
+    provider: StudioProvider,
+    action: StudioProviderActionKind,
+    authUrl?: string | null,
+  ) => Promise<StudioProviderActionResult | null>;
+  readonly refreshCapabilities: (force?: boolean) => Promise<void>;
+  readonly restoreArtifactVersion: (artifactId: string, versionNumber: number) => Promise<boolean>;
+  readonly saveArtifactCopy: (artifactId: string, versionNumber: number) => Promise<void>;
+  readonly revealArtifact: (artifactId: string, versionNumber: number) => Promise<void>;
+  readonly openArtifactExternal: (artifactId: string, versionNumber: number) => Promise<void>;
+  readonly openArtifactPreview: (artifactId: string, versionNumber: number) => void;
+  readonly closeArtifactPreview: () => void;
+  readonly readArtifactPreview: (
+    artifactId: string,
+    versionNumber: number,
+  ) => Promise<StudioAnswer<StudioArtifactPreviewPayload>>;
+  readonly searchFiles: (
+    query: string,
+    filter: StudioPrivateFileFilter,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioPrivateFileEntry>>>;
+  readonly openFileInConversation: (input: StudioOpenFileInConversationInput) => void;
+  readonly clearRevealTarget: (token?: number) => void;
+}
 
 export const sameScope = (
   a: StudioScope | null | undefined,

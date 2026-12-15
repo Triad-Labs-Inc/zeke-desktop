@@ -1,6 +1,5 @@
 import {
   isTerminalRunStatus,
-  type RunnerProviderCapability,
   type StudioProvider,
   type StudioRun,
   type StudioRunOrigin,
@@ -503,28 +502,27 @@ const makeStudio = Effect.gen(function* () {
 
   yield* syncScopeFromWorkspaces;
 
-  const publishLiveCapabilities = (
-    capabilities: ReadonlyArray<RunnerProviderCapability>,
-  ): Effect.Effect<void> =>
-    emitMutex.withPermits(1)(
-      Effect.gen(function* () {
-        if (currentScope === null) {
-          return;
-        }
-        const rev = nextRevision();
-        yield* listener.changed({
-          revision: rev,
-          scope: currentScope,
-          chatId: visibleChatId,
-          capabilities,
-        });
-      }),
-    );
-
   const capabilityProbes = createCapabilityProbeController({
     enabled: config.enabled,
     supervisor,
-    publishCapabilities: publishLiveCapabilities,
+    publishCapabilities: () =>
+      emitMutex.withPermits(1)(
+        Effect.gen(function* () {
+          // Read latest cached capabilities inside `emitMutex` so a higher revision
+          // can never publish older capabilities than an earlier revision.
+          const latest = capabilityProbes.getCached();
+          if (currentScope === null || latest.length === 0) {
+            return;
+          }
+          const rev = nextRevision();
+          yield* listener.changed({
+            revision: rev,
+            scope: currentScope,
+            chatId: visibleChatId,
+            capabilities: latest,
+          });
+        }),
+      ),
   });
 
   const triggerBackgroundCapabilityProbe: Effect.Effect<void> = Effect.forkIn(
@@ -901,12 +899,11 @@ const makeStudio = Effect.gen(function* () {
         }),
       ),
 
-    getCapabilities: (refresh = false) => capabilityProbes.refresh(refresh),
+    getCapabilities: (refresh = false) => capabilityProbes.refresh(refresh, { publish: true }),
 
     triggerProviderAction: (request) =>
-      withValidatedScope(request, (scope) =>
+      withValidatedScope(request, (_scope) =>
         executeStudioProviderAction({
-          scope,
           request,
           cachedCapabilities: capabilityProbes.getCached(),
           knownOpenScopes: Array.from(knownOpenScopes.values()),
@@ -915,9 +912,7 @@ const makeStudio = Effect.gen(function* () {
           supervisor,
           browser,
           clipboard,
-          refreshCapabilities: (force) => capabilityProbes.refresh(force),
-          publishCapabilities: (_targetScope, capabilities) =>
-            publishLiveCapabilities(capabilities),
+          refreshCapabilities: (force) => capabilityProbes.refresh(force, { publish: true }),
         }),
       ),
 

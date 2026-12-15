@@ -509,6 +509,7 @@ function StudioChatView({
           onAttachmentsChange={studio.setChatAttachments}
           onChangeTarget={studio.setTarget}
           onToggleFavorite={studio.toggleFavorite}
+          onRefreshCapabilities={studio.refreshCapabilities}
           onPickAttachments={studio.pickAttachments}
           onSend={studio.sendPrompt}
           onStop={studio.cancelRun}

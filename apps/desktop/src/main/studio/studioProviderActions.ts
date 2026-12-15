@@ -1,4 +1,9 @@
-import type { RunnerProviderCapability, StudioProvider, StudioScope } from "@zeke/shared";
+import type {
+  RunnerModelInfo,
+  RunnerProviderCapability,
+  StudioProvider,
+  StudioScope,
+} from "@zeke/shared";
 import { Effect } from "effect";
 import type {
   StudioAnswer,
@@ -29,7 +34,6 @@ import {
  *   before retiring pooled runner sessions and re-probing CLI capabilities.
  */
 export const executeStudioProviderAction = (deps: {
-  readonly scope: StudioScope;
   readonly request: StudioProviderActionRequest;
   readonly cachedCapabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly knownOpenScopes: ReadonlyArray<StudioScope>;
@@ -41,14 +45,9 @@ export const executeStudioProviderAction = (deps: {
   readonly refreshCapabilities: (
     force: boolean,
   ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
-  readonly publishCapabilities: (
-    scope: StudioScope,
-    capabilities: ReadonlyArray<RunnerProviderCapability>,
-  ) => Effect.Effect<void>;
 }): Effect.Effect<StudioAnswer<StudioProviderActionResult>> =>
   Effect.gen(function* () {
     const {
-      scope,
       request,
       cachedCapabilities,
       knownOpenScopes,
@@ -58,7 +57,6 @@ export const executeStudioProviderAction = (deps: {
       browser,
       clipboard,
       refreshCapabilities,
-      publishCapabilities,
     } = deps;
     const cap = cachedCapabilities.find((c) => c.provider === request.provider);
 
@@ -147,13 +145,84 @@ export const executeStudioProviderAction = (deps: {
       credentialGeneration: nextGen,
     });
     const capabilities = yield* refreshCapabilities(true);
-    yield* publishCapabilities(scope, capabilities);
     return { ok: true as const, data: { capabilities } };
   });
 
+const isMissingLiveModels = (cap: RunnerProviderCapability): boolean =>
+  cap.status === "ready" && (cap.modelInfos === undefined || cap.modelInfos.length === 0);
+
+const hasLiveModels = (
+  cap: RunnerProviderCapability,
+): cap is RunnerProviderCapability & { readonly modelInfos: ReadonlyArray<RunnerModelInfo> } =>
+  cap.status === "ready" && cap.modelInfos !== undefined && cap.modelInfos.length > 0;
+
+const sameReadyCliIdentity = (
+  prev: RunnerProviderCapability,
+  next: RunnerProviderCapability,
+): boolean =>
+  prev.binaryPath === next.binaryPath &&
+  prev.version === next.version &&
+  prev.configDir === next.configDir;
+
+const reconcileProviderCapability = (
+  prev: RunnerProviderCapability | undefined,
+  next: RunnerProviderCapability,
+): RunnerProviderCapability => {
+  if (
+    prev !== undefined &&
+    hasLiveModels(prev) &&
+    isMissingLiveModels(next) &&
+    sameReadyCliIdentity(prev, next)
+  ) {
+    return {
+      ...next,
+      models: prev.models,
+      modelInfos: prev.modelInfos,
+    };
+  }
+  return next;
+};
+
 /**
- * Generation-fenced capability probe controller so an earlier startup probe can
- * never overwrite or publish stale capabilities after a newer forced `recheck`.
+ * Merges full or partial `CapabilitiesReport` snapshots into the cached list:
+ * - Preserves unaffected providers during targeted missing-model retries.
+ * - Never downgrades a `"ready"` provider with discovered live `modelInfos`
+ *   back to static fallback models on a transient timeout, while always
+ *   applying status changes, new live models, or CLI/config updates.
+ */
+export const mergeProviderCapabilities = (
+  previous: ReadonlyArray<RunnerProviderCapability>,
+  incoming: ReadonlyArray<RunnerProviderCapability>,
+): ReadonlyArray<RunnerProviderCapability> => {
+  if (incoming.length === 0) {
+    return previous;
+  }
+  const incomingByProvider = new Map(incoming.map((c) => [c.provider, c] as const));
+  const merged: Array<RunnerProviderCapability> = [];
+  const seen = new Set<StudioProvider>();
+
+  for (const prev of previous) {
+    seen.add(prev.provider);
+    const next = incomingByProvider.get(prev.provider);
+    merged.push(next !== undefined ? reconcileProviderCapability(prev, next) : prev);
+  }
+  for (const next of incomingByProvider.values()) {
+    if (!seen.has(next.provider)) {
+      seen.add(next.provider);
+      merged.push(next);
+    }
+  }
+  return merged;
+};
+
+/**
+ * Generation-fenced capability probe controller:
+ * - Prevents earlier startup probes from overwriting newer forced `recheck` or
+ *   manual refresh results, and prevents non-forced background/picker probes
+ *   from cancelling an in-flight forced probe.
+ * - Tracks `"ready"` providers still missing live `modelInfos` and retries only
+ *   those providers (subject to post-completion cooldown) instead of locking
+ *   fallback models for the entire app session.
  */
 export const createCapabilityProbeController = (deps: {
   readonly enabled: boolean;
@@ -165,12 +234,33 @@ export const createCapabilityProbeController = (deps: {
     capabilities: ReadonlyArray<RunnerProviderCapability>,
   ) => Effect.Effect<void>;
   readonly probeTimeoutMillis?: number;
+  readonly missingModelRetryCooldownMillis?: number;
+  readonly now?: () => number;
 }) => {
-  const probeTimeoutMillis = deps.probeTimeoutMillis ?? 22_000;
+  // Worst-case sequential Antigravity budget: 5s `--version` + 5s `login --status`
+  // + 20s `agy acp` model discovery + 5s headroom so healthy Claude/Codex results
+  // are never dropped by a premature Main IPC timeout.
+  const probeTimeoutMillis = deps.probeTimeoutMillis ?? 35_000;
+  const missingModelRetryCooldownMillis = deps.missingModelRetryCooldownMillis ?? 15_000;
+  const now = deps.now ?? Date.now;
+
   let cached: ReadonlyArray<RunnerProviderCapability> = [];
   let probedOnce = false;
-  let backgroundInFlight = false;
   let probeGeneration = 0;
+  const activeGenerations = new Set<number>();
+  let lastMissingRetryAt: number | null = null;
+
+  const missingLiveModelProviders = (): ReadonlyArray<StudioProvider> =>
+    cached.filter(isMissingLiveModels).map((c) => c.provider);
+
+  const canRetryMissingLiveModels = (): boolean => {
+    if (missingLiveModelProviders().length === 0) {
+      return false;
+    }
+    return (
+      lastMissingRetryAt === null || now() - lastMissingRetryAt >= missingModelRetryCooldownMillis
+    );
+  };
 
   const refresh = (
     force: boolean,
@@ -180,40 +270,69 @@ export const createCapabilityProbeController = (deps: {
       if (!deps.enabled) {
         return [] as const;
       }
-      if (!force && probedOnce && cached.length > 0) {
-        return cached;
-      }
-      const myGen = ++probeGeneration;
-      yield* deps.supervisor.start;
-      const ready = yield* deps.supervisor.waitUntilReady(5_000);
-      if (!ready || myGen !== probeGeneration) {
-        return cached;
-      }
-      const probed = yield* deps.supervisor.probeCapabilities(undefined, probeTimeoutMillis);
-      if (myGen === probeGeneration && probed.length > 0) {
-        cached = probed;
-        probedOnce = true;
-        if (options?.publish === true) {
-          yield* deps.publishCapabilities(probed);
+
+      let providersToProbe: ReadonlyArray<StudioProvider> | undefined;
+      let isTargetedMissingRetry = false;
+
+      if (!force) {
+        if (activeGenerations.has(probeGeneration)) {
+          return cached;
+        }
+        if (probedOnce && cached.length > 0) {
+          const missing = missingLiveModelProviders();
+          if (missing.length === 0 || !canRetryMissingLiveModels()) {
+            return cached;
+          }
+          providersToProbe = missing;
+          isTargetedMissingRetry = true;
         }
       }
-      return cached;
+
+      const myGen = ++probeGeneration;
+      activeGenerations.add(myGen);
+      return yield* Effect.gen(function* () {
+        yield* deps.supervisor.start;
+        const ready = yield* deps.supervisor.waitUntilReady(5_000);
+        if (!ready || myGen !== probeGeneration) {
+          return cached;
+        }
+        const probed = yield* deps.supervisor.probeCapabilities(
+          providersToProbe,
+          probeTimeoutMillis,
+        );
+        if (myGen !== probeGeneration) {
+          return cached;
+        }
+        if (probed.length > 0) {
+          cached = mergeProviderCapabilities(cached, probed);
+          if (!isTargetedMissingRetry) {
+            probedOnce = true;
+          }
+          if (!cached.some(isMissingLiveModels)) {
+            lastMissingRetryAt = null;
+          } else if (force || isTargetedMissingRetry) {
+            lastMissingRetryAt = now();
+          }
+          if (options?.publish === true) {
+            yield* deps.publishCapabilities(cached);
+          }
+        } else if (force || isTargetedMissingRetry) {
+          // Supervisor-level timeout: engage cooldown so reopening the picker backs off.
+          lastMissingRetryAt = now();
+        }
+        return cached;
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            activeGenerations.delete(myGen);
+          }),
+        ),
+      );
     });
 
-  const runBackgroundProbe: Effect.Effect<void> = Effect.gen(function* () {
-    if (!deps.enabled || probedOnce || backgroundInFlight) {
-      return;
-    }
-    backgroundInFlight = true;
-    yield* refresh(false, { publish: true }).pipe(
-      Effect.asVoid,
-      Effect.ensuring(
-        Effect.sync(() => {
-          backgroundInFlight = false;
-        }),
-      ),
-    );
-  });
+  const runBackgroundProbe: Effect.Effect<void> = refresh(false, { publish: true }).pipe(
+    Effect.asVoid,
+  );
 
   return {
     getCached: (): ReadonlyArray<RunnerProviderCapability> => cached,

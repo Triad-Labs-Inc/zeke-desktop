@@ -137,6 +137,7 @@ const makeController = (overrides: Partial<StudioController> = {}): StudioContro
       authUrl?: string | null,
     ) => Promise<StudioProviderActionResult | null>
   >(async () => null),
+  refreshCapabilities: vi.fn<(force?: boolean) => Promise<void>>(async () => undefined),
   restoreArtifactVersion: vi.fn<(artifactId: string, versionNumber: number) => Promise<boolean>>(
     async () => true,
   ),

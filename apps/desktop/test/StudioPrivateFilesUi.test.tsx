@@ -374,6 +374,7 @@ function PrivateFilesJumpHarness() {
         authUrl?: string | null,
       ) => Promise<StudioProviderActionResult | null>
     >(async () => null),
+    refreshCapabilities: vi.fn<(force?: boolean) => Promise<void>>(async () => undefined),
     restoreArtifactVersion: vi.fn<(artifactId: string, versionNumber: number) => Promise<boolean>>(
       async () => true,
     ),
@@ -666,6 +667,7 @@ describe("Studio Private Files search, preview, and return-to-conversation with 
       decideApproval: noopAsync,
       recoverRun: noopAsync,
       triggerProviderAction: async () => null,
+      refreshCapabilities: noopAsync,
       restoreArtifactVersion: async () => true,
       saveArtifactCopy: noopAsync,
       revealArtifact: noopAsync,
@@ -730,6 +732,7 @@ describe("Studio Private Files search, preview, and return-to-conversation with 
       decideApproval: noopAsync,
       recoverRun: noopAsync,
       triggerProviderAction: async () => null,
+      refreshCapabilities: noopAsync,
       restoreArtifactVersion: async () => true,
       saveArtifactCopy: noopAsync,
       revealArtifact: noopAsync,

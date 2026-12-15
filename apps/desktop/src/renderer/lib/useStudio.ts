@@ -10,11 +10,8 @@ import type {
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   StudioAnswer,
-  StudioArtifactPreviewPayload,
   StudioChatPage,
   StudioPickedAttachments,
-  StudioPrivateFileEntry,
-  StudioPrivateFileFilter,
   StudioProviderActionKind,
   StudioProviderActionResult,
   StudioRecoverMode,
@@ -35,9 +32,11 @@ import {
   clearScopeFromSnapshot,
   makeClientRequestId,
   sameScope,
+  type StudioController,
   type StudioOpenFileInConversationInput,
   type StudioPreviewTarget,
   type StudioRevealTarget,
+  type StudioSidebarTab,
   useStudioFiles,
 } from "./useStudioFiles.ts";
 
@@ -57,72 +56,13 @@ import {
  *   so background streaming does not push full chat pages off-screen.
  */
 
-export type StudioSidebarTab = "chats" | "files";
-
-export type { StudioOpenFileInConversationInput, StudioPreviewTarget, StudioRevealTarget };
-
-export interface StudioController {
-  readonly enabled: boolean;
-  readonly snapshot: StudioSnapshot | null;
-  readonly chatPage: StudioChatPage | null;
-  readonly selectedChatId: string | null;
-  readonly sidebarTab: StudioSidebarTab;
-  readonly previewTarget: StudioPreviewTarget | null;
-  readonly revealTarget: StudioRevealTarget | null;
-  readonly focusComposerToken: number;
-  readonly attachmentsByChat: Readonly<Record<string, ReadonlyArray<StudioAttachmentRef>>>;
-  readonly target: RunTarget;
-  readonly favorites: ReadonlyArray<string>;
-  readonly stickyEfforts: Readonly<Record<string, StudioReasoningEffort>>;
-  readonly notice: string | null;
-  readonly busyAction: boolean;
-  readonly setSidebarTab: (tab: StudioSidebarTab) => void;
-  readonly selectChat: (chatId: string | null) => void;
-  readonly createNewChat: () => Promise<void>;
-  readonly archiveChat: (chatId: string) => Promise<void>;
-  readonly deleteChat: (chatId: string) => Promise<void>;
-  readonly saveDraft: (chatId: string, draftText: string) => void;
-  readonly setChatAttachments: (
-    chatId: string,
-    attachments: ReadonlyArray<StudioAttachmentRef>,
-  ) => void;
-  readonly setTarget: (next: RunTarget) => void;
-  readonly toggleFavorite: (provider: StudioProvider, model: string) => void;
-  readonly pickAttachments: () => Promise<StudioPickedAttachments>;
-  readonly sendPrompt: (
-    prompt: string,
-    attachments?: ReadonlyArray<StudioAttachmentRef>,
-  ) => Promise<boolean>;
-  readonly cancelRun: (runId: string) => Promise<void>;
-  readonly decideApproval: (
-    runId: string,
-    approvalId: string,
-    decision: StudioApprovalDecision,
-    decisionNote?: string | null,
-  ) => Promise<void>;
-  readonly recoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
-  readonly triggerProviderAction: (
-    provider: StudioProvider,
-    action: StudioProviderActionKind,
-    authUrl?: string | null,
-  ) => Promise<StudioProviderActionResult | null>;
-  readonly restoreArtifactVersion: (artifactId: string, versionNumber: number) => Promise<boolean>;
-  readonly saveArtifactCopy: (artifactId: string, versionNumber: number) => Promise<void>;
-  readonly revealArtifact: (artifactId: string, versionNumber: number) => Promise<void>;
-  readonly openArtifactExternal: (artifactId: string, versionNumber: number) => Promise<void>;
-  readonly openArtifactPreview: (artifactId: string, versionNumber: number) => void;
-  readonly closeArtifactPreview: () => void;
-  readonly readArtifactPreview: (
-    artifactId: string,
-    versionNumber: number,
-  ) => Promise<StudioAnswer<StudioArtifactPreviewPayload>>;
-  readonly searchFiles: (
-    query: string,
-    filter: StudioPrivateFileFilter,
-  ) => Promise<StudioAnswer<ReadonlyArray<StudioPrivateFileEntry>>>;
-  readonly openFileInConversation: (input: StudioOpenFileInConversationInput) => void;
-  readonly clearRevealTarget: (token?: number) => void;
-}
+export type {
+  StudioController,
+  StudioOpenFileInConversationInput,
+  StudioPreviewTarget,
+  StudioRevealTarget,
+  StudioSidebarTab,
+};
 
 export function useStudio(
   activeScope: StudioScope | null,
@@ -154,12 +94,17 @@ export function useStudio(
   const capabilitiesRef = useRef<ReadonlyArray<RunnerProviderCapability>>([]);
   const targetUserEditedRef = useRef(false);
   const targetLiveReconciledRef = useRef(false);
+  const capRefreshSeqRef = useRef(0);
   const draftSaveSeqByChatRef = useRef(new Map<string, number>());
 
   const reconcileTargetFromCapabilities = useCallback(
     (incoming: ReadonlyArray<RunnerProviderCapability>) => {
+      if (incoming.length === 0) {
+        return;
+      }
+      capRefreshSeqRef.current += 1;
       capabilitiesRef.current = incoming;
-      if (targetUserEditedRef.current || targetLiveReconciledRef.current || incoming.length === 0) {
+      if (targetUserEditedRef.current || targetLiveReconciledRef.current) {
         return;
       }
       const next = reconcileInitialTarget(targetRef.current, incoming, readStickyEfforts());
@@ -920,6 +865,28 @@ export function useStudio(
     [runScopedAction],
   );
 
+  const refreshCapabilities = useCallback(
+    async (force = false): Promise<void> => {
+      const startGen = scopeGenRef.current;
+      const reqSeq = ++capRefreshSeqRef.current;
+      try {
+        const next = await window.zeke.getStudioCapabilities(force);
+        if (
+          scopeGenRef.current !== startGen ||
+          capRefreshSeqRef.current !== reqSeq ||
+          next.length === 0
+        ) {
+          return;
+        }
+        setSnapshot((prev) => (prev === null ? prev : { ...prev, capabilities: next }));
+        reconcileTargetFromCapabilities(next);
+      } catch {
+        // Keep existing capabilities if refresh fails.
+      }
+    },
+    [reconcileTargetFromCapabilities],
+  );
+
   const scopedSnapshot =
     snapshot !== null && snapshot.scope !== null && !sameScope(snapshot.scope, activeScope)
       ? clearScopeFromSnapshot(snapshot)
@@ -966,6 +933,7 @@ export function useStudio(
     decideApproval,
     recoverRun,
     triggerProviderAction,
+    refreshCapabilities,
     restoreArtifactVersion: files.restoreArtifactVersion,
     saveArtifactCopy: files.saveArtifactCopy,
     revealArtifact: files.revealArtifact,

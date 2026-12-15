@@ -474,6 +474,7 @@ describe("Studio UI components (Paper Iteration 2)", () => {
         async () => undefined,
       ),
       triggerProviderAction: onAction,
+      refreshCapabilities: vi.fn<(force?: boolean) => Promise<void>>(async () => undefined),
       restoreArtifactVersion: vi.fn<
         (artifactId: string, versionNumber: number) => Promise<boolean>
       >(async () => true),

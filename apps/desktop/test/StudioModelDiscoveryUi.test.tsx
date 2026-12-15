@@ -418,4 +418,227 @@ describe("Studio live model catalog and picker UI", () => {
     expect(sentEarly.result.current.target.model).toBe("claude-sonnet-4-6");
     sentEarly.unmount();
   });
+
+  it("auto-retries missing live models when opening the picker and exposes a manual Refresh button", async () => {
+    const user = userEvent.setup();
+    const onChangeTarget = vi.fn<(next: RunTarget) => void>();
+    const onToggleFavorite = vi.fn<(provider: StudioProvider, model: string) => void>();
+    const onRefreshCapabilities = vi.fn<(force?: boolean) => Promise<void>>(async () => undefined);
+
+    const fallbackReadyAgy: ReadonlyArray<RunnerProviderCapability> = liveCapabilities.map((c) =>
+      c.provider === "antigravity"
+        ? {
+            ...c,
+            status: "ready",
+            binaryPath: "/Users/test/.local/bin/agy",
+            version: "1.5.30",
+            detail: "Signed in to Antigravity.",
+          }
+        : c,
+    );
+
+    const { rerender } = render(
+      <StudioModelPicker
+        target={defaultRunTarget(fallbackReadyAgy, {})}
+        capabilities={fallbackReadyAgy}
+        favorites={[]}
+        stickyEfforts={{}}
+        disabled={false}
+        onChangeTarget={onChangeTarget}
+        onToggleFavorite={onToggleFavorite}
+        onRefreshCapabilities={onRefreshCapabilities}
+      />,
+    );
+
+    // Opening the picker while Antigravity is ready without modelInfos triggers a non-forced refresh.
+    await user.click(screen.getByRole("button", { name: /Opus 5\.5/ }));
+    expect(onRefreshCapabilities).toHaveBeenCalledTimes(1);
+    expect(onRefreshCapabilities).toHaveBeenLastCalledWith(false);
+
+    // Clicking the manual Refresh button calls onRefreshCapabilities(true), keeps button focusable
+    // via aria-disabled/aria-busy (never native disabled), and deduplicates rapid clicks while pending.
+    let releaseManualRefresh!: () => void;
+    onRefreshCapabilities.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseManualRefresh = resolve;
+        }),
+    );
+    const refreshBtn = screen.getByRole("button", { name: "Refresh available models" });
+    await user.click(refreshBtn);
+    expect(onRefreshCapabilities).toHaveBeenCalledTimes(2);
+    expect(onRefreshCapabilities).toHaveBeenLastCalledWith(true);
+    expect(refreshBtn.hasAttribute("disabled")).toBe(false);
+    expect(refreshBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(refreshBtn.getAttribute("aria-busy")).toBe("true");
+    await user.click(refreshBtn);
+    expect(onRefreshCapabilities).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      releaseManualRefresh();
+      await Promise.resolve();
+    });
+    expect(refreshBtn.getAttribute("aria-disabled")).toBeNull();
+
+    // A rejecting onRefreshCapabilities callback is swallowed cleanly without breaking the picker.
+    onRefreshCapabilities.mockRejectedValueOnce(new Error("probe failed"));
+    await user.click(refreshBtn);
+    expect(onRefreshCapabilities).toHaveBeenCalledTimes(3);
+    expect(refreshBtn.getAttribute("aria-disabled")).toBeNull();
+
+    // Close picker, then re-render with all ready providers having live modelInfos.
+    await user.keyboard("{Escape}");
+    rerender(
+      <StudioModelPicker
+        target={defaultRunTarget(liveCapabilities, {})}
+        capabilities={liveCapabilities}
+        favorites={[]}
+        stickyEfforts={{}}
+        disabled={false}
+        onChangeTarget={onChangeTarget}
+        onToggleFavorite={onToggleFavorite}
+        onRefreshCapabilities={onRefreshCapabilities}
+      />,
+    );
+
+    // Reopening when every ready provider already has live modelInfos does not auto-trigger refresh.
+    await user.click(screen.getByRole("button", { name: /Opus 5\.5/ }));
+    expect(onRefreshCapabilities).toHaveBeenCalledTimes(3);
+
+    // Opening with empty capabilities triggers a non-forced refresh.
+    await user.keyboard("{Escape}");
+    rerender(
+      <StudioModelPicker
+        target={defaultRunTarget([], {})}
+        capabilities={[]}
+        favorites={[]}
+        stickyEfforts={{}}
+        disabled={false}
+        onChangeTarget={onChangeTarget}
+        onToggleFavorite={onToggleFavorite}
+        onRefreshCapabilities={onRefreshCapabilities}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /Claude Sonnet 4\.6/ }));
+    expect(onRefreshCapabilities).toHaveBeenCalledTimes(4);
+    expect(onRefreshCapabilities).toHaveBeenLastCalledWith(false);
+  });
+
+  it("wires useStudio.refreshCapabilities to getStudioCapabilities and drops stale responses superseded by studioChanged", async () => {
+    const scope = { accountId: "acc-1", workspaceId: "ws-1" };
+    let emitChanged:
+      | ((event: {
+          readonly revision: number;
+          readonly scope: { readonly accountId: string; readonly workspaceId: string };
+          readonly chatId: string | null;
+          readonly capabilities?: ReadonlyArray<RunnerProviderCapability>;
+        }) => void)
+      | undefined;
+
+    const agyLive: RunnerProviderCapability = {
+      provider: "antigravity",
+      status: "ready",
+      binaryPath: "/Users/test/.local/bin/agy",
+      version: "1.5.30",
+      minimumVersion: "1.5.1",
+      configDir: null,
+      models: ["gemini-4-neon"],
+      modelInfos: [
+        {
+          id: "gemini-4-neon",
+          label: "Gemini 4 Neon",
+          isDefault: true,
+          supportsEffort: true,
+          supportedEfforts: ["low", "medium", "high"],
+        },
+      ],
+      installCommand: "Download Antigravity",
+      authCommand: "agy login",
+      detail: "Signed in to Antigravity.",
+    };
+
+    let releaseRefresh!: (caps: ReadonlyArray<RunnerProviderCapability>) => void;
+    const getStudioCapabilities = vi.fn<typeof window.zeke.getStudioCapabilities>(
+      () =>
+        new Promise<ReadonlyArray<RunnerProviderCapability>>((resolve) => {
+          releaseRefresh = resolve;
+        }),
+    );
+
+    const { modelInfos: _omittedAgyInfos, ...agyFallbackBase } = agyLive;
+
+    stubZeke();
+    window.zeke = {
+      ...window.zeke,
+      getStudioSnapshot: vi.fn<typeof window.zeke.getStudioSnapshot>(async () => ({
+        enabled: true,
+        revision: 1,
+        scope,
+        chats: [],
+        capabilities: [
+          {
+            ...agyFallbackBase,
+            models: ["gemini-3.1-pro", "gemini-3-flash"],
+          },
+        ],
+        activeRunIds: [],
+        pendingApprovalCount: 0,
+        runnerPhase: "ready" as const,
+        notice: null,
+      })),
+      getStudioCapabilities,
+      onStudioChanged: vi.fn<typeof window.zeke.onStudioChanged>((cb) => {
+        emitChanged = cb;
+        return () => undefined;
+      }),
+      onStudioInvalidated: vi.fn<typeof window.zeke.onStudioInvalidated>(() => () => undefined),
+      setStudioVisibleChat: vi.fn<typeof window.zeke.setStudioVisibleChat>(async () => undefined),
+    };
+
+    const hook = renderHook(() => useStudio(scope, true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(hook.result.current.target.model).toBe("gemini-3.1-pro");
+
+    // 1. Direct IPC response upgrades capabilities and reconciles untouched target.
+    let pendingPromise!: Promise<void>;
+    act(() => {
+      pendingPromise = hook.result.current.refreshCapabilities(false);
+    });
+    expect(getStudioCapabilities).toHaveBeenCalledWith(false);
+    await act(async () => {
+      releaseRefresh([agyLive]);
+      await pendingPromise;
+    });
+    expect(hook.result.current.snapshot?.capabilities[0]?.modelInfos?.[0]?.id).toBe(
+      "gemini-4-neon",
+    );
+    expect(hook.result.current.target.model).toBe("gemini-4-neon");
+
+    // 2. If a newer studioChanged arrives before a manual refresh resolves, stale IPC return is dropped.
+    let stalePromise!: Promise<void>;
+    act(() => {
+      stalePromise = hook.result.current.refreshCapabilities(true);
+    });
+    expect(getStudioCapabilities).toHaveBeenLastCalledWith(true);
+
+    await act(async () => {
+      emitChanged?.({
+        revision: 2,
+        scope,
+        chatId: null,
+        capabilities: liveCapabilities,
+      });
+    });
+    await act(async () => {
+      releaseRefresh([agyLive]);
+      await stalePromise;
+    });
+    expect(hook.result.current.snapshot?.capabilities.map((c) => c.provider)).toEqual([
+      "claude-code",
+      "codex",
+      "antigravity",
+    ]);
+    hook.unmount();
+  });
 });

@@ -6,8 +6,14 @@ import type {
   StudioReasoningEffort,
 } from "@zeke/shared";
 import { studioProviders } from "@zeke/shared/studioState";
-import { AlertTriangleIcon, CheckIcon, ChevronDownIcon, StarIcon } from "lucide-react";
-import { useState } from "react";
+import {
+  AlertTriangleIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  RefreshCwIcon,
+  StarIcon,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import {
   modelLabelFor,
   modelsForProvider,
@@ -41,6 +47,7 @@ export function StudioModelPicker({
   disabled,
   onChangeTarget,
   onToggleFavorite,
+  onRefreshCapabilities,
 }: {
   readonly target: RunTarget;
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
@@ -49,12 +56,46 @@ export function StudioModelPicker({
   readonly disabled: boolean;
   readonly onChangeTarget: (next: RunTarget) => void;
   readonly onToggleFavorite: (provider: StudioProvider, model: string) => void;
+  readonly onRefreshCapabilities?: ((force?: boolean) => Promise<void>) | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<PickerTab>(target.provider);
+  const [refreshing, setRefreshing] = useState(false);
+  const mountedRef = useRef(true);
+  const refreshInFlightRef = useRef(false);
   const [showOverflowByProvider, setShowOverflowByProvider] = useState<
     Partial<Record<StudioProvider, boolean>>
   >({});
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const hasMissingLiveModels = capabilities.some(
+    (cap) =>
+      cap.status === "ready" && (cap.modelInfos === undefined || cap.modelInfos.length === 0),
+  );
+
+  const runRefresh = async (force: boolean) => {
+    if (onRefreshCapabilities === undefined || refreshInFlightRef.current) {
+      return;
+    }
+    refreshInFlightRef.current = true;
+    setRefreshing(true);
+    try {
+      await onRefreshCapabilities(force);
+    } catch {
+      // Keep existing model catalog if refresh rejects.
+    } finally {
+      refreshInFlightRef.current = false;
+      if (mountedRef.current) {
+        setRefreshing(false);
+      }
+    }
+  };
 
   const isFullAccess = target.options.permissionMode === "full_access";
   const currentModelChoices = modelsForProvider(target.provider, capabilities);
@@ -227,6 +268,9 @@ export function StudioModelPicker({
         if (nextOpen) {
           setTab(target.provider);
           setShowOverflowByProvider({});
+          if (capabilities.length === 0 || hasMissingLiveModels) {
+            void runRefresh(false);
+          }
         }
         setOpen(nextOpen);
       }}
@@ -268,7 +312,7 @@ export function StudioModelPicker({
         align="start"
         side="top"
         aria-label="Choose model, reasoning, and permissions"
-        className="w-[360px] p-0"
+        className="w-[384px] p-0"
       >
         <div className="flex flex-col">
           <Tabs<PickerTab>
@@ -280,27 +324,49 @@ export function StudioModelPicker({
             }}
             className="gap-0"
           >
-            <TabsList
-              aria-label="Model sources"
-              className="gap-1 border-b border-border px-2 pt-2 pb-1.5"
-            >
-              <TabsTrigger
-                value="favorites"
-                className="h-auto rounded-sm border-b-0 px-2 py-1 text-[12px]/4 data-selected:bg-accent"
+            <div className="flex items-center justify-between gap-1 border-b border-border px-2 pt-2 pb-1.5">
+              <TabsList
+                aria-label="Model sources"
+                className="min-w-0 flex-1 gap-1 overflow-x-auto border-b-0 p-0"
               >
-                Favorites
-              </TabsTrigger>
-              {studioProviders.map((provider) => (
                 <TabsTrigger
-                  key={provider}
-                  value={provider}
+                  value="favorites"
                   className="h-auto rounded-sm border-b-0 px-2 py-1 text-[12px]/4 data-selected:bg-accent"
                 >
-                  {studioProviderLabels[provider]}
-                  {statusBadgeFor(provider)}
+                  Favorites
                 </TabsTrigger>
-              ))}
-            </TabsList>
+                {studioProviders.map((provider) => (
+                  <TabsTrigger
+                    key={provider}
+                    value={provider}
+                    className="h-auto rounded-sm border-b-0 px-2 py-1 text-[12px]/4 data-selected:bg-accent"
+                  >
+                    {studioProviderLabels[provider]}
+                    {statusBadgeFor(provider)}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+              {onRefreshCapabilities !== undefined ? (
+                <button
+                  type="button"
+                  aria-label="Refresh available models"
+                  title="Refresh available models"
+                  aria-disabled={refreshing || undefined}
+                  aria-busy={refreshing || undefined}
+                  onClick={() => {
+                    if (!refreshing) {
+                      void runRefresh(true);
+                    }
+                  }}
+                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-disabled:pointer-events-none aria-disabled:opacity-50"
+                >
+                  <RefreshCwIcon
+                    aria-hidden="true"
+                    className={cn("size-3.5", refreshing && "animate-spin")}
+                  />
+                </button>
+              ) : null}
+            </div>
 
             <TabsContent value="favorites" className="max-h-48 overflow-y-auto p-1.5">
               {renderModelList(favoriteModels, "Star a model to pin it in Favorites.")}

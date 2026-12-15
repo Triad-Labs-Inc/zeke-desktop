@@ -23,12 +23,12 @@ import { createJsonRpcTransport } from "./jsonRpcTransport.ts";
  */
 
 export const defaultModelProbeTimeoutMillis = 4_000;
-export const antigravityModelProbeTimeoutMillis = 10_000;
+export const antigravityModelProbeTimeoutMillis = 20_000;
 
 /**
  * Antigravity's `agy acp` `session/new` handshake starts its local language
- * server (~4–6s on macOS), so it receives a larger discovery budget than
- * `claude` / `codex`.
+ * server (~4–6s warm on macOS, longer on cold start alongside `claude` and
+ * `codex`), so it receives a larger discovery budget.
  */
 export const defaultModelProbeTimeoutForProvider = (provider: StudioProvider): number =>
   provider === "antigravity" ? antigravityModelProbeTimeoutMillis : defaultModelProbeTimeoutMillis;
