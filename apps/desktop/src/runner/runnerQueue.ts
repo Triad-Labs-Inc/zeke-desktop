@@ -1,0 +1,372 @@
+import {
+  defaultRunnerLimits,
+  type RunnerLimits,
+  type RunnerToMainEnvelope,
+  type RunnerToMainMessage,
+  studioRunnerProtocolVersion,
+} from "@zeke/shared";
+
+/**
+ * Bounded outbound event queue and unacked sequence buffer for `RunnerRuntime`.
+ *
+ * Invariants:
+ * - `seq` is assigned ONLY when transmitting on the wire (`sendNow`), so
+ *   cumulative `Ack(ackedSeq)` never covers unsent buffered frames.
+ * - Strictly preserves per-run FIFO ordering under backpressure: while a run
+ *   has buffered frames, all subsequent run-scoped events (including
+ *   `ApprovalRequested`, `PlanUpdated`, and `RunTerminal`) enqueue behind them.
+ * - Control frames (`Hello`, `Ready`, `ChildRegistered`, `ChildExited`,
+ *   `LivenessReport`, `CapabilitiesReport`, `ShutdownComplete`, `RunnerError`)
+ *   bypass per-run queues using `controlReserveBytes` headroom.
+ * - A single oversized frame is allowed through when `unackedGlobalBytes === 0`
+ *   and `unackedRunBytes === 0` so head-of-line deadlock is impossible.
+ * - Queued memory is strictly bounded (`maxQueuedBytesPerRun` /
+ *   `maxQueuedBytesGlobal`): under sustained Main stall, sheddable streaming
+ *   frames (`TextDelta`, `ActivityEvent`) are shed with a single
+ *   `runner_queue_overflow` `RunnerError` per episode while lifecycle frames
+ *   (`RunStarted`, `ApprovalRequested`, `ApprovalSettled`, `PlanUpdated`,
+ *   `ProviderSessionBound`, `RunTerminal`) are never dropped.
+ */
+
+const minDefaultQueuedBytesPerRun = 4 * 1024 * 1024;
+const minDefaultQueuedBytesGlobal = 16 * 1024 * 1024;
+
+export const isControlBypassPayload = (payload: RunnerToMainMessage): boolean => {
+  switch (payload["_tag"]) {
+    case "Hello":
+    case "Ready":
+    case "ChildRegistered":
+    case "ChildExited":
+    case "LivenessReport":
+    case "CapabilitiesReport":
+    case "ShutdownComplete":
+    case "RunnerError":
+      return true;
+    case "RunStarted":
+    case "TextDelta":
+    case "ActivityEvent":
+    case "PlanUpdated":
+    case "ApprovalRequested":
+    case "ApprovalSettled":
+    case "ProviderSessionBound":
+    case "RunTerminal":
+      return false;
+    default: {
+      const exhaustive: never = payload;
+      return exhaustive;
+    }
+  }
+};
+
+const isSheddableStreamingPayload = (payload: RunnerToMainMessage): boolean =>
+  payload["_tag"] === "TextDelta" || payload["_tag"] === "ActivityEvent";
+
+const runIdOfPayload = (payload: RunnerToMainMessage): string | undefined =>
+  "runId" in payload && typeof payload.runId === "string" ? payload.runId : undefined;
+
+const estimatePayloadBytes = (payload: RunnerToMainMessage): number =>
+  Buffer.byteLength(JSON.stringify(payload), "utf8") + 64;
+
+interface PendingOutbound {
+  readonly payload: RunnerToMainMessage;
+  readonly envelopeEpoch: number;
+  readonly bytes: number;
+  readonly runId: string | undefined;
+}
+
+interface UnackedOutbound {
+  readonly bytes: number;
+  readonly runId: string | undefined;
+  readonly isTerminal: boolean;
+}
+
+interface RunFrameQueue {
+  items: Array<PendingOutbound>;
+  head: number;
+}
+
+const queueLength = (queue: RunFrameQueue): number => queue.items.length - queue.head;
+
+const peekQueue = (queue: RunFrameQueue): PendingOutbound | undefined =>
+  queue.head < queue.items.length ? queue.items[queue.head] : undefined;
+
+const shiftQueue = (queue: RunFrameQueue): PendingOutbound | undefined => {
+  if (queue.head >= queue.items.length) {
+    return undefined;
+  }
+  const item = queue.items[queue.head];
+  queue.head += 1;
+  if (queue.head > 64 && queue.head * 2 >= queue.items.length) {
+    queue.items = queue.items.slice(queue.head);
+    queue.head = 0;
+  }
+  return item;
+};
+
+export interface RunnerOutboundQueueOptions {
+  readonly sendEnvelope: (envelope: RunnerToMainEnvelope) => void;
+  readonly getEpoch: () => number;
+  readonly maxQueuedBytesPerRun?: number;
+  readonly maxQueuedBytesGlobal?: number;
+}
+
+export interface RunnerOutboundQueue {
+  readonly setLimits: (nextLimits: RunnerLimits) => void;
+  readonly emit: (payload: RunnerToMainMessage, envelopeEpoch?: number) => void;
+  readonly handleAck: (ackedSeq: number) => void;
+  readonly hasTerminalForRun: (runId: string) => boolean;
+  readonly waitForRunDrain: (deadlineMs: number) => Promise<void>;
+  readonly close: () => void;
+}
+
+export const makeRunnerOutboundQueue = (
+  options: RunnerOutboundQueueOptions,
+): RunnerOutboundQueue => {
+  let limits: RunnerLimits = defaultRunnerLimits;
+  let nextSeq = 0;
+  let closed = false;
+
+  const runQueues = new Map<string, RunFrameQueue>();
+  const queuedRunBytes = new Map<string, number>();
+  let queuedGlobalBytes = 0;
+
+  const unackedFrames = new Map<number, UnackedOutbound>();
+  const unackedRunBytes = new Map<string, number>();
+  let unackedGlobalBytes = 0;
+
+  const overflowReportedRuns = new Set<string>();
+  const drainWaiters = new Set<() => void>();
+
+  const perRunQueueCap = () =>
+    options.maxQueuedBytesPerRun ??
+    Math.max(minDefaultQueuedBytesPerRun, limits.maxInFlightBytesPerRun * 4);
+
+  const globalQueueCap = () =>
+    options.maxQueuedBytesGlobal ??
+    Math.max(minDefaultQueuedBytesGlobal, limits.maxInFlightBytesGlobal * 4);
+
+  const hasPendingRunTraffic = (): boolean => {
+    if (runQueues.size > 0) {
+      return true;
+    }
+    for (const frame of unackedFrames.values()) {
+      if (frame.runId !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const resolveDrainWaiters = () => {
+    for (const resolve of drainWaiters) {
+      resolve();
+    }
+    drainWaiters.clear();
+  };
+
+  const sendNow = (frame: PendingOutbound) => {
+    if (closed) {
+      return;
+    }
+    nextSeq += 1;
+    const envelope: RunnerToMainEnvelope = {
+      protocolVersion: studioRunnerProtocolVersion,
+      epoch: frame.envelopeEpoch,
+      seq: nextSeq,
+      payload: frame.payload,
+    };
+    unackedFrames.set(nextSeq, {
+      bytes: frame.bytes,
+      runId: frame.runId,
+      isTerminal: frame.payload["_tag"] === "RunTerminal",
+    });
+    unackedGlobalBytes += frame.bytes;
+    if (frame.runId !== undefined) {
+      unackedRunBytes.set(frame.runId, (unackedRunBytes.get(frame.runId) ?? 0) + frame.bytes);
+    }
+    options.sendEnvelope(envelope);
+  };
+
+  const canSendRunFrame = (frame: PendingOutbound): boolean => {
+    // Never head-of-line deadlock on a single oversized frame when nothing is in-flight.
+    const currentRunBytes = frame.runId === undefined ? 0 : (unackedRunBytes.get(frame.runId) ?? 0);
+    if (unackedGlobalBytes === 0 && currentRunBytes === 0) {
+      return true;
+    }
+    const globalStreamingLimit = Math.max(
+      1,
+      limits.maxInFlightBytesGlobal - limits.controlReserveBytes,
+    );
+    if (unackedGlobalBytes + frame.bytes > globalStreamingLimit) {
+      return false;
+    }
+    if (
+      frame.runId !== undefined &&
+      currentRunBytes + frame.bytes > limits.maxInFlightBytesPerRun
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  const enqueueRunFrame = (runId: string, frame: PendingOutbound) => {
+    const currentQueuedRun = queuedRunBytes.get(runId) ?? 0;
+    const exceedsCap =
+      currentQueuedRun + frame.bytes > perRunQueueCap() ||
+      queuedGlobalBytes + frame.bytes > globalQueueCap();
+
+    if (exceedsCap && isSheddableStreamingPayload(frame.payload)) {
+      if (!overflowReportedRuns.has(runId)) {
+        overflowReportedRuns.add(runId);
+        const overflowPayload: RunnerToMainMessage = {
+          _tag: "RunnerError",
+          runId,
+          code: "runner_queue_overflow",
+          message: "Outbound runner queue limit exceeded; streaming output was shed.",
+        };
+        sendNow({
+          payload: overflowPayload,
+          envelopeEpoch: frame.envelopeEpoch,
+          bytes: estimatePayloadBytes(overflowPayload),
+          runId,
+        });
+      }
+      return;
+    }
+
+    let queue = runQueues.get(runId);
+    if (queue === undefined) {
+      queue = { items: [], head: 0 };
+      runQueues.set(runId, queue);
+    }
+    queue.items.push(frame);
+    queuedRunBytes.set(runId, currentQueuedRun + frame.bytes);
+    queuedGlobalBytes += frame.bytes;
+  };
+
+  const drainRunQueues = () => {
+    for (const [runId, queue] of Array.from(runQueues.entries())) {
+      while (queueLength(queue) > 0) {
+        const head = peekQueue(queue);
+        if (head === undefined || !canSendRunFrame(head)) {
+          break;
+        }
+        shiftQueue(queue);
+        const nextQueued = Math.max(0, (queuedRunBytes.get(runId) ?? 0) - head.bytes);
+        if (nextQueued === 0) {
+          queuedRunBytes.delete(runId);
+        } else {
+          queuedRunBytes.set(runId, nextQueued);
+        }
+        queuedGlobalBytes = Math.max(0, queuedGlobalBytes - head.bytes);
+        sendNow(head);
+      }
+      if (queueLength(queue) === 0) {
+        runQueues.delete(runId);
+        queuedRunBytes.delete(runId);
+        overflowReportedRuns.delete(runId);
+      }
+    }
+  };
+
+  return {
+    setLimits: (nextLimits) => {
+      limits = nextLimits;
+    },
+
+    emit: (payload, envelopeEpoch = options.getEpoch()) => {
+      if (closed) {
+        return;
+      }
+      const runId = runIdOfPayload(payload);
+      const frame: PendingOutbound = {
+        payload,
+        envelopeEpoch,
+        bytes: estimatePayloadBytes(payload),
+        runId,
+      };
+
+      if (isControlBypassPayload(payload) || runId === undefined) {
+        sendNow(frame);
+        return;
+      }
+
+      const existingQueue = runQueues.get(runId);
+      if (existingQueue !== undefined && queueLength(existingQueue) > 0) {
+        enqueueRunFrame(runId, frame);
+        return;
+      }
+
+      if (!canSendRunFrame(frame)) {
+        enqueueRunFrame(runId, frame);
+        return;
+      }
+
+      sendNow(frame);
+    },
+
+    handleAck: (ackedSeq) => {
+      for (const [seq, frame] of unackedFrames) {
+        if (seq > ackedSeq) {
+          break;
+        }
+        unackedFrames.delete(seq);
+        unackedGlobalBytes = Math.max(0, unackedGlobalBytes - frame.bytes);
+        if (frame.runId !== undefined) {
+          const nextRunBytes = Math.max(0, (unackedRunBytes.get(frame.runId) ?? 0) - frame.bytes);
+          if (nextRunBytes === 0) {
+            unackedRunBytes.delete(frame.runId);
+          } else {
+            unackedRunBytes.set(frame.runId, nextRunBytes);
+          }
+        }
+      }
+      drainRunQueues();
+      if (!hasPendingRunTraffic()) {
+        resolveDrainWaiters();
+      }
+    },
+
+    hasTerminalForRun: (runId) => {
+      const queue = runQueues.get(runId);
+      if (queue !== undefined) {
+        for (let i = queue.head; i < queue.items.length; i += 1) {
+          if (queue.items[i]?.payload["_tag"] === "RunTerminal") {
+            return true;
+          }
+        }
+      }
+      for (const frame of unackedFrames.values()) {
+        if (frame.runId === runId && frame.isTerminal) {
+          return true;
+        }
+      }
+      return false;
+    },
+
+    waitForRunDrain: (deadlineMs) => {
+      drainRunQueues();
+      if (closed || !hasPendingRunTraffic()) {
+        return Promise.resolve();
+      }
+      const remaining = deadlineMs - Date.now();
+      if (remaining <= 0) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        const onDrained = () => {
+          clearTimeout(timer);
+          drainWaiters.delete(onDrained);
+          resolve();
+        };
+        const timer = setTimeout(onDrained, remaining);
+        drainWaiters.add(onDrained);
+      });
+    },
+
+    close: () => {
+      closed = true;
+      resolveDrainWaiters();
+    },
+  };
+};

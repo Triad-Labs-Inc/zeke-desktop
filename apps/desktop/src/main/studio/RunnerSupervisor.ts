@@ -1,0 +1,728 @@
+import {
+  defaultRunnerLimits,
+  type MainToRunnerEnvelope,
+  type MainToRunnerMessage,
+  type RunnerProviderCapability,
+  RunnerToMainEnvelope,
+  type RunnerToMainMessage,
+  studioRunnerProtocolVersion,
+} from "@zeke/shared";
+import { Context, Effect, Layer, Schema } from "effect";
+import { makeEpochPgidRegistry } from "./pgidRegistry.ts";
+import { makeDurableAckTracker } from "./runnerAckTracker.ts";
+import { commitRunPayload, finalizeTracksAsInterrupted } from "./runnerEventCommitter.ts";
+import { makeRunnerPowerLifecycle, type RunnerPowerLifecycle } from "./runnerPowerLifecycle.ts";
+import {
+  type LivenessAnswer,
+  makeCrashBackoffController,
+  makeProbeChannel,
+  safeErrorTag,
+} from "./runnerSupervisorControls.ts";
+import type {
+  ActiveRunTrack,
+  RunnerProcessHandle,
+  RunnerSupervisorOptions,
+  RunnerSupervisorPhase,
+  RunnerSupervisorService,
+  RunnerSupervisorState,
+  SupervisedStudioEvent,
+} from "./runnerSupervisorTypes.ts";
+import { StudioNotFoundError, StudioStore } from "./store/StudioStore.ts";
+
+/**
+ * Supervises the single long-lived Studio utility process (`runner.js`) from
+ * Electron's Main process.
+ *
+ * Guarantees:
+ * - Versioned, epoch-fenced handshake (`Hello` -> `Initialize(epoch, limits)` -> `Ready`).
+ * - Process generation fencing: every spawn and unexpected exit advances `epoch`
+ *   synchronously so stale-generation messages and exits are ignored.
+ * - Cumulative `Ack(seq)` is emitted ONLY after durable SQLite commit succeeds.
+ * - Tracks child PGIDs per `(epoch, runId)` (rejecting `pgid <= 1`, own/parent
+ *   PID, and the runner's own PID), acknowledging `ChildRegisteredAck` before
+ *   prompts run and reaping survivors on crash, sleep-stall, or shutdown.
+ * - Synchronously fences crashes, drains pre-crash commits before marking
+ *   remaining active runs `interrupted`, orphans unsettled approvals
+ *   (preserving decisions), and respawns with bounded backoff + circuit breaker.
+ */
+
+export {
+  defaultRunnerLimits,
+  type ActiveRunTrack,
+  type RunnerProcessFactory,
+  type RunnerProcessHandle,
+  type RunnerSupervisorOptions,
+  type RunnerSupervisorPhase,
+  type RunnerSupervisorService,
+  type RunnerSupervisorState,
+  type StartRunPayload,
+  type SupervisedStudioEvent,
+} from "./runnerSupervisorTypes.ts";
+
+const decodeRunnerEnvelope = Schema.decodeUnknownSync(RunnerToMainEnvelope);
+
+const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
+  Effect.gen(function* () {
+    const store = yield* StudioStore;
+    const effectContext = yield* Effect.context();
+    const runPromise = Effect.runPromiseWith(effectContext);
+    const runSync = Effect.runSyncWith(effectContext);
+    const limits = options.limits ?? defaultRunnerLimits;
+    const livenessTimeoutMillis = options.livenessTimeoutMillis ?? 3_000;
+    const pgids = makeEpochPgidRegistry(options.pgidKillGraceMillis ?? 500);
+    const crashBackoff = makeCrashBackoffController({
+      baseBackoffMillis: options.baseBackoffMillis ?? 250,
+      maxBackoffMillis: options.maxBackoffMillis ?? 4_000,
+      circuitMaxCrashes: options.circuitBreakerMaxCrashes ?? 5,
+      circuitWindowMillis: options.circuitBreakerWindowMillis ?? 60_000,
+    });
+
+    let phase: RunnerSupervisorPhase = "idle";
+    let epoch = 0;
+    let mainSeq = 0;
+    let currentRunnerPid: number | undefined;
+    let currentProcess: RunnerProcessHandle | undefined;
+    let unsubMessage: (() => void) | undefined;
+    let unsubExit: (() => void) | undefined;
+    let shutdownResolver: (() => void) | undefined;
+    let shutdownInFlight: Promise<void> | undefined;
+    let recoveryInFlight: Promise<void> = Promise.resolve();
+    let commitChain: Promise<void> = Promise.resolve();
+    let power: RunnerPowerLifecycle | undefined;
+
+    const activeRuns = new Map<string, ActiveRunTrack>();
+    const listeners = new Set<(event: SupervisedStudioEvent) => void>();
+    const readyWaiters = new Set<(ready: boolean) => void>();
+
+    const isShuttingDownOrStopped = () => phase === "shutting_down" || phase === "stopped";
+
+    const logSupervisorError = (context: string, error: unknown) => {
+      runSync(Effect.logError(`RunnerSupervisor ${context} failed: ${safeErrorTag(error)}`));
+    };
+
+    const notify = (event: SupervisedStudioEvent) => {
+      for (const listener of listeners) {
+        try {
+          listener(event);
+        } catch {
+          // Listener errors never break supervision.
+        }
+      }
+    };
+
+    const currentState = (): RunnerSupervisorState => ({
+      phase,
+      epoch,
+      suspended: power?.isSuspended() ?? false,
+      activeRunCount: activeRuns.size,
+      trackedPgidCount: pgids.count(),
+    });
+
+    const emitStateChanged = () => notify({ kind: "state_changed", state: currentState() });
+
+    const completeRun = (runId: string) => {
+      if (activeRuns.delete(runId)) {
+        emitStateChanged();
+      }
+    };
+
+    const getActiveTracksForEpoch = (targetEpoch: number): ReadonlyArray<ActiveRunTrack> =>
+      Array.from(activeRuns.values()).filter((track) => track.epoch === targetEpoch);
+
+    const isRunActiveInEpoch = (runId: string, targetEpoch: number): boolean => {
+      const track = activeRuns.get(runId);
+      return track !== undefined && track.epoch === targetEpoch;
+    };
+
+    const resolveReadyWaiters = (ready: boolean) => {
+      for (const resolve of readyWaiters) {
+        resolve(ready);
+      }
+      readyWaiters.clear();
+    };
+
+    const setPhase = (next: RunnerSupervisorPhase) => {
+      if (phase === next) {
+        return;
+      }
+      phase = next;
+      emitStateChanged();
+      if (next === "ready") {
+        resolveReadyWaiters(true);
+      } else if (next === "circuit_open" || next === "shutting_down" || next === "stopped") {
+        resolveReadyWaiters(false);
+      }
+    };
+
+    const enqueueCommit = (work: () => Promise<void>): Promise<void> => {
+      const task = commitChain.then(work).catch((error) => {
+        logSupervisorError("commit_chain", error);
+      });
+      commitChain = task;
+      return task;
+    };
+
+    const postToRunner = (payload: MainToRunnerMessage, targetEpoch = epoch): boolean => {
+      if (currentProcess === undefined) {
+        return false;
+      }
+      mainSeq += 1;
+      const envelope: MainToRunnerEnvelope = {
+        protocolVersion: studioRunnerProtocolVersion,
+        epoch: targetEpoch,
+        seq: mainSeq,
+        payload,
+      };
+      try {
+        currentProcess.send(envelope);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const livenessProbes = makeProbeChannel<LivenessAnswer>(postToRunner);
+    const capabilityProbes =
+      makeProbeChannel<ReadonlyArray<RunnerProviderCapability>>(postToRunner);
+
+    const ackTracker = makeDurableAckTracker<ActiveRunTrack>({
+      getCurrentEpoch: () => epoch,
+      isStopped: isShuttingDownOrStopped,
+      commit: (track, payload) => runPromise(commitRunPayload(store, track, payload)),
+      onCommitted: (track, payload) => {
+        if (payload["_tag"] === "RunTerminal") {
+          power?.forgetRun(payload.runId);
+          completeRun(payload.runId);
+        }
+        notify({ kind: "committed", scope: track.scope, runId: payload.runId });
+      },
+      onRunDrained: (drainedEpoch, runId) => {
+        power?.onRunDrained(drainedEpoch, runId);
+      },
+      sendAck: (targetEpoch, ackedSeq) => {
+        postToRunner({ _tag: "Ack", ackedSeq }, targetEpoch);
+      },
+      enqueueFlush: (flush) => {
+        void enqueueCommit(flush);
+      },
+      onError: logSupervisorError,
+    });
+
+    const drainCommitChain = async (): Promise<void> => {
+      let prev: Promise<void> | undefined;
+      while (prev !== commitChain) {
+        prev = commitChain;
+        await prev;
+      }
+    };
+
+    const drainCommitChainAndFlush = async (
+      targetEpoch?: number,
+      scheduleNext = false,
+    ): Promise<void> => {
+      await drainCommitChain();
+      await enqueueCommit(() => ackTracker.flush(targetEpoch, { scheduleNext }));
+    };
+
+    const powerLifecycle = makeRunnerPowerLifecycle({
+      store,
+      runPromise,
+      pgids,
+      getEpoch: () => epoch,
+      isShuttingDownOrStopped,
+      getActiveTracksForEpoch,
+      isRunActiveInEpoch,
+      completeRun,
+      hasPendingForRun: (targetEpoch, runId) => ackTracker.hasPendingForRun(targetEpoch, runId),
+      postToRunner,
+      probeLiveness: (runIds) =>
+        livenessProbes.send(
+          livenessTimeoutMillis,
+          { aliveRunIds: [], deadRunIds: runIds },
+          (probeId) => ({ _tag: "ProbeLiveness", probeId, runIds }),
+        ),
+      drainLivenessWaiters: (deadRunIds) => livenessProbes.drain({ aliveRunIds: [], deadRunIds }),
+      drainCommitChainAndFlush,
+      enqueueCommit,
+      onCommitted: (scope, runId) => notify({ kind: "committed", scope, runId }),
+      emitStateChanged,
+    });
+    power = powerLifecycle;
+
+    const commitRunnerPayload = async (
+      messageEpoch: number,
+      seq: number,
+      payload: RunnerToMainMessage,
+    ) => {
+      const ackControl = () => ackTracker.markControlProcessed(messageEpoch, seq, true);
+      switch (payload["_tag"]) {
+        case "Hello":
+          return;
+        case "Ready":
+          if (messageEpoch !== epoch) {
+            return;
+          }
+          if (!isShuttingDownOrStopped()) {
+            crashBackoff.onReady();
+            setPhase("ready");
+          }
+          ackControl();
+          return;
+        case "ChildRegistered":
+          if (messageEpoch !== epoch) {
+            return;
+          }
+          ackControl();
+          return;
+        case "ChildExited":
+          pgids.remove(messageEpoch, payload.runId, payload.pgid);
+          ackControl();
+          return;
+        case "LivenessReport":
+          livenessProbes.resolve(payload.probeId, {
+            aliveRunIds: payload.aliveRunIds,
+            deadRunIds: payload.deadRunIds,
+          });
+          ackControl();
+          return;
+        case "CapabilitiesReport":
+          capabilityProbes.resolve(payload.probeId, payload.capabilities);
+          ackControl();
+          return;
+        case "ShutdownComplete":
+          shutdownResolver?.();
+          shutdownResolver = undefined;
+          return;
+        case "RunnerError":
+          ackControl();
+          return;
+        case "RunStarted":
+        case "TextDelta":
+        case "ActivityEvent":
+        case "PlanUpdated":
+        case "ApprovalRequested":
+        case "ApprovalSettled":
+        case "ProviderSessionBound":
+        case "RunTerminal": {
+          const candidate = activeRuns.get(payload.runId);
+          const track =
+            candidate !== undefined && candidate.epoch === messageEpoch ? candidate : undefined;
+          await ackTracker.commitRunEvent(messageEpoch, seq, track, payload);
+          return;
+        }
+        default: {
+          const exhaustive: never = payload;
+          void exhaustive;
+          return;
+        }
+      }
+    };
+
+    const detachCurrentProcess = () => {
+      unsubMessage?.();
+      unsubMessage = undefined;
+      unsubExit?.();
+      unsubExit = undefined;
+      currentProcess = undefined;
+      currentRunnerPid = undefined;
+    };
+
+    const recoverDeadEpoch = async (deadEpoch: number) => {
+      await drainCommitChainAndFlush(deadEpoch, false);
+      ackTracker.dropEpoch(deadEpoch);
+      await pgids.killForEpoch(deadEpoch);
+      const remainingTracks = getActiveTracksForEpoch(deadEpoch);
+      if (remainingTracks.length > 0) {
+        for (const track of remainingTracks) {
+          activeRuns.delete(track.runId);
+        }
+        emitStateChanged();
+      }
+      await runPromise(
+        finalizeTracksAsInterrupted({
+          store,
+          tracks: remainingTracks,
+          errorCode: "runner_crashed",
+          errorMessage: "The Studio runner exited unexpectedly.",
+          onCommitted: (scope, runId) => notify({ kind: "committed", scope, runId }),
+        }),
+      );
+      notify({
+        kind: "runner_crashed",
+        epoch: deadEpoch,
+        interruptedRunIds: remainingTracks.map((t) => t.runId),
+      });
+    };
+
+    const spawnNewEpoch = () => {
+      if (isShuttingDownOrStopped() || phase === "circuit_open") {
+        return;
+      }
+      crashBackoff.cancelPendingTimer();
+      detachCurrentProcess();
+
+      epoch += 1;
+      powerLifecycle.clearDeferred();
+      ackTracker.resetEpoch();
+      const myEpoch = epoch;
+      setPhase("starting");
+
+      let handle: RunnerProcessHandle;
+      try {
+        handle = options.spawnRunner();
+      } catch (error) {
+        logSupervisorError("spawn_runner", error);
+        if (isShuttingDownOrStopped()) {
+          return;
+        }
+        const nextPhase = crashBackoff.recordCrashAndSchedule(() => {
+          if (phase === "restarting") {
+            spawnNewEpoch();
+          }
+        });
+        setPhase(nextPhase);
+        return;
+      }
+      currentProcess = handle;
+
+      unsubMessage = handle.onMessage((raw) => {
+        if (myEpoch !== epoch) {
+          return;
+        }
+        let envelope: RunnerToMainEnvelope;
+        try {
+          envelope = decodeRunnerEnvelope(raw);
+        } catch (error) {
+          logSupervisorError("decode_runner_envelope", error);
+          return;
+        }
+        if (envelope.payload["_tag"] === "Hello") {
+          if (currentRunnerPid !== undefined) {
+            return;
+          }
+          if (!isShuttingDownOrStopped()) {
+            currentRunnerPid = envelope.payload.runnerPid;
+            postToRunner({ _tag: "Initialize", limits }, myEpoch);
+          }
+          return;
+        }
+        if (envelope.epoch !== myEpoch) {
+          return;
+        }
+        if (envelope.payload["_tag"] === "ChildRegistered") {
+          const recorded =
+            currentRunnerPid !== undefined &&
+            envelope.payload.pgid !== currentRunnerPid &&
+            pgids.record(myEpoch, envelope.payload.runId, envelope.payload.pgid);
+          if (recorded && !isShuttingDownOrStopped()) {
+            postToRunner(
+              {
+                _tag: "ChildRegisteredAck",
+                runId: envelope.payload.runId,
+                pgid: envelope.payload.pgid,
+              },
+              myEpoch,
+            );
+          }
+        }
+        void enqueueCommit(() => commitRunnerPayload(myEpoch, envelope.seq, envelope.payload));
+      });
+
+      unsubExit = handle.onExit(() => {
+        if (myEpoch !== epoch) {
+          return;
+        }
+        detachCurrentProcess();
+        const deadEpoch = myEpoch;
+        // Advance epoch synchronously so NO new incoming messages from `deadEpoch` are accepted.
+        epoch += 1;
+        powerLifecycle.clearDeferred();
+        ackTracker.resetEpoch();
+
+        if (!isShuttingDownOrStopped()) {
+          setPhase("restarting");
+        }
+        livenessProbes.drain({
+          aliveRunIds: [],
+          deadRunIds: getActiveTracksForEpoch(deadEpoch).map((t) => t.runId),
+        });
+        capabilityProbes.drain([]);
+        shutdownResolver?.();
+        shutdownResolver = undefined;
+
+        if (isShuttingDownOrStopped()) {
+          return;
+        }
+
+        recoveryInFlight = recoverDeadEpoch(deadEpoch)
+          .catch((error) => {
+            logSupervisorError("recover_dead_epoch", error);
+          })
+          .finally(() => {
+            if (isShuttingDownOrStopped()) {
+              return;
+            }
+            const nextPhase = crashBackoff.recordCrashAndSchedule(() => {
+              if (phase === "restarting") {
+                spawnNewEpoch();
+              }
+            });
+            setPhase(nextPhase);
+          });
+      });
+    };
+
+    const waitUntilReadyEffect = (timeoutMillis = 5_000): Effect.Effect<boolean> =>
+      Effect.callback<boolean>((resume) => {
+        if (phase === "idle") {
+          spawnNewEpoch();
+        }
+        if (phase === "ready") {
+          resume(Effect.succeed(true));
+          return Effect.void;
+        }
+        if (isShuttingDownOrStopped() || phase === "circuit_open") {
+          resume(Effect.succeed(false));
+          return Effect.void;
+        }
+        let settled = false;
+        const onDone = (ok: boolean) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          clearTimeout(timer);
+          readyWaiters.delete(onDone);
+          resume(Effect.succeed(ok));
+        };
+        const timer = setTimeout(() => {
+          onDone(false);
+        }, timeoutMillis);
+        readyWaiters.add(onDone);
+        return Effect.sync(() => {
+          settled = true;
+          clearTimeout(timer);
+          readyWaiters.delete(onDone);
+        });
+      });
+
+    const shutdownPromise = (graceMillis = 2_000): Promise<void> => {
+      if (shutdownInFlight !== undefined) {
+        return shutdownInFlight;
+      }
+      if (phase === "stopped") {
+        return Promise.resolve();
+      }
+      setPhase("shutting_down");
+      crashBackoff.cancelPendingTimer();
+
+      shutdownInFlight = (async () => {
+        const activeEpoch = epoch;
+        if (currentProcess !== undefined) {
+          const done = new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+              shutdownResolver = undefined;
+              resolve();
+            }, graceMillis);
+            shutdownResolver = () => {
+              clearTimeout(timer);
+              shutdownResolver = undefined;
+              resolve();
+            };
+          });
+          if (
+            !postToRunner({ _tag: "Shutdown", reason: "app_shutdown", graceMillis }, activeEpoch)
+          ) {
+            shutdownResolver?.();
+          }
+          await done;
+        }
+
+        const proc = currentProcess;
+        detachCurrentProcess();
+        livenessProbes.drain({ aliveRunIds: [], deadRunIds: [] });
+        capabilityProbes.drain([]);
+        proc?.kill();
+
+        await recoveryInFlight;
+        await drainCommitChainAndFlush(undefined, false);
+        powerLifecycle.clearDeferred();
+        ackTracker.clearAll();
+        await pgids.killAll();
+
+        const remaining = Array.from(activeRuns.values());
+        if (remaining.length > 0) {
+          activeRuns.clear();
+          emitStateChanged();
+        }
+        await runPromise(
+          finalizeTracksAsInterrupted({
+            store,
+            tracks: remaining,
+            errorCode: "app_shutdown",
+            errorMessage: "Zeke shut down.",
+          }),
+        );
+        setPhase("stopped");
+        shutdownInFlight = undefined;
+      })();
+
+      return shutdownInFlight;
+    };
+
+    yield* Effect.addFinalizer(() => Effect.promise(() => shutdownPromise(1_000)));
+
+    const service: RunnerSupervisorService = {
+      start: Effect.promise(async () => {
+        await shutdownInFlight;
+        if (phase === "idle" || phase === "stopped") {
+          phase = "idle";
+          spawnNewEpoch();
+        }
+      }),
+      waitUntilReady: (timeoutMillis) => waitUntilReadyEffect(timeoutMillis),
+      state: currentState,
+      activeRunCount: () => activeRuns.size,
+
+      dispatchRun: (scope, payload) =>
+        Effect.gen(function* () {
+          if (
+            activeRuns.has(payload.runId) ||
+            powerLifecycle.isSuspended() ||
+            isShuttingDownOrStopped() ||
+            phase === "circuit_open"
+          ) {
+            return false;
+          }
+          const ready = yield* waitUntilReadyEffect();
+          if (
+            !ready ||
+            activeRuns.has(payload.runId) ||
+            powerLifecycle.isSuspended() ||
+            phase !== "ready"
+          ) {
+            return false;
+          }
+          const targetEpoch = epoch;
+          activeRuns.set(payload.runId, {
+            scope,
+            runId: payload.runId,
+            chatId: payload.chatId,
+            epoch: targetEpoch,
+          });
+          emitStateChanged();
+          if (!postToRunner({ _tag: "StartRun", ...payload }, targetEpoch)) {
+            activeRuns.delete(payload.runId);
+            emitStateChanged();
+            return false;
+          }
+          return true;
+        }),
+
+      cancelRun: (runId, reason) =>
+        Effect.promise(async () => {
+          const track = activeRuns.get(runId);
+          if (track !== undefined) {
+            const transitioned = await runPromise(
+              store.transitionRun(track.scope, { runId, to: "cancelling" }).pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              ),
+            );
+            if (transitioned) {
+              notify({ kind: "committed", scope: track.scope, runId });
+            }
+          }
+          postToRunner({ _tag: "CancelRun", runId, reason });
+        }),
+
+      forgetRun: (runId, reason) =>
+        Effect.promise(async () => {
+          completeRun(runId);
+          powerLifecycle.forgetRun(runId);
+          ackTracker.dropRun(runId);
+          postToRunner({ _tag: "CancelRun", runId, reason });
+          await drainCommitChain();
+          ackTracker.dropRun(runId);
+        }),
+
+      decideApproval: (scope, input) =>
+        Effect.gen(function* () {
+          const existing = yield* store.getApproval(scope, input.approvalId);
+          if (existing === undefined || existing.runId !== input.runId) {
+            return yield* new StudioNotFoundError({ entity: "approval", id: input.approvalId });
+          }
+          const updated = yield* store.decideApproval(scope, {
+            approvalId: input.approvalId,
+            decision: input.decision,
+            decisionNote: input.decisionNote ?? null,
+          });
+          const track = activeRuns.get(updated.runId);
+          if (track !== undefined && track.epoch === epoch) {
+            postToRunner({
+              _tag: "DecideApproval",
+              runId: updated.runId,
+              approvalId: input.approvalId,
+              decision: input.decision,
+              decisionNote: input.decisionNote ?? null,
+            });
+          }
+          notify({ kind: "committed", scope, runId: updated.runId });
+          return updated;
+        }),
+
+      probeCapabilities: (providers, timeoutMillis = 5_000) =>
+        Effect.gen(function* () {
+          const ready = yield* waitUntilReadyEffect(timeoutMillis);
+          if (!ready) {
+            return [];
+          }
+          return yield* capabilityProbes.sendEffect(timeoutMillis, [], (probeId) => ({
+            _tag: "ProbeCapabilities",
+            probeId,
+            ...(providers !== undefined ? { providers } : {}),
+          }));
+        }),
+
+      retireSessions: (input) =>
+        Effect.sync(() => {
+          postToRunner({
+            _tag: "RetireSessions",
+            provider: input.provider,
+            configDir: input.configDir,
+            credentialGeneration: input.credentialGeneration,
+          });
+        }),
+
+      onSuspend: Effect.promise(() => powerLifecycle.onSuspend()),
+      onResume: Effect.promise(() => powerLifecycle.onResume()),
+
+      resetCircuitBreaker: Effect.sync(() => {
+        if (phase === "shutting_down" || phase === "restarting") {
+          return;
+        }
+        if (phase === "circuit_open" || phase === "stopped" || phase === "idle") {
+          crashBackoff.reset();
+          phase = "idle";
+          spawnNewEpoch();
+        }
+      }),
+
+      shutdown: (graceMillis) => Effect.promise(() => shutdownPromise(graceMillis)),
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    };
+
+    return service;
+  });
+
+export class RunnerSupervisor extends Context.Service<RunnerSupervisor, RunnerSupervisorService>()(
+  "@zeke/desktop/RunnerSupervisor",
+) {
+  static readonly layer = (options: RunnerSupervisorOptions) =>
+    Layer.effect(RunnerSupervisor, makeRunnerSupervisor(options));
+}

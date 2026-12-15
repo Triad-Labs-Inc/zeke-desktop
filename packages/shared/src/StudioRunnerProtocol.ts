@@ -43,6 +43,12 @@ export const RunnerLimits = Schema.Struct({
 });
 export type RunnerLimits = typeof RunnerLimits.Type;
 
+export const defaultRunnerLimits: RunnerLimits = {
+  maxInFlightBytesPerRun: 1024 * 1024,
+  maxInFlightBytesGlobal: 8 * 1024 * 1024,
+  controlReserveBytes: 256 * 1024,
+};
+
 export const RunnerModelInfo = Schema.Struct({
   id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
