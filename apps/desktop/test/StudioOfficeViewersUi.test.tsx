@@ -10,13 +10,13 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { OfficeParseError } from "../src/office/ooxmlZip.ts";
+import { parsePptxDeck } from "../src/office/parsePptx.ts";
+import { parseXlsxWorkbook } from "../src/office/parseXlsx.ts";
 import { FilePreviewShell } from "../src/renderer/components/file-preview/file-preview-shell.tsx";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import { makeOfficeSession, officeWork } from "../src/renderer/lib/office/officeClient.ts";
 import { officeWorkerRefused } from "../src/renderer/lib/office/officeWorkerProtocol.ts";
-import { OfficeParseError } from "../src/renderer/lib/office/ooxmlZip.ts";
-import { parsePptxDeck } from "../src/renderer/lib/office/parsePptx.ts";
-import { parseXlsxWorkbook } from "../src/renderer/lib/office/parseXlsx.ts";
 import { type PdfDocument, pdfWork } from "../src/renderer/lib/pdf.ts";
 import type {
   StudioController,
@@ -187,6 +187,9 @@ function StudioSplitPreviewHarness({
     chatPage,
     sidebarTab: "chats",
     previewTarget,
+    revealTarget: null,
+    focusComposerToken: 0,
+    attachmentsByChat: {},
     target: baseTarget,
     favorites: [],
     stickyEfforts: {},
@@ -198,6 +201,7 @@ function StudioSplitPreviewHarness({
     archiveChat: vi.fn<(chatId: string) => Promise<void>>(async () => undefined),
     deleteChat: vi.fn<(chatId: string) => Promise<void>>(async () => undefined),
     saveDraft: vi.fn<(chatId: string, draftText: string) => void>(),
+    setChatAttachments: vi.fn<StudioController["setChatAttachments"]>(),
     setTarget: vi.fn<(next: RunTarget) => void>(),
     toggleFavorite: vi.fn<(provider: StudioProvider, model: string) => void>(),
     pickAttachments: vi.fn<() => Promise<StudioPickedAttachments>>(async () => ({
@@ -242,6 +246,9 @@ function StudioSplitPreviewHarness({
       setPreviewTarget({ chatId: "chat-1", artifactId, versionNumber }),
     closeArtifactPreview: () => setPreviewTarget(null),
     readArtifactPreview: readPreview,
+    searchFiles: vi.fn<StudioController["searchFiles"]>(async () => ({ ok: true, data: [] })),
+    openFileInConversation: vi.fn<StudioController["openFileInConversation"]>(),
+    clearRevealTarget: vi.fn<StudioController["clearRevealTarget"]>(),
   };
 
   return <StudioPage studio={controller} />;

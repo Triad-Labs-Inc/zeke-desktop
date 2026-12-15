@@ -28,6 +28,8 @@ import {
   type RecordApprovalDecisionInput,
   type RecordArtifactVersionInput,
   type RetireProviderSessionsFilter,
+  type ScopeArtifactWithChat,
+  type UnindexedArtifactEntry,
   type UpsertArtifactInput,
   type UpsertProviderSessionInput,
 } from "./studioApprovalsAndArtifacts.ts";
@@ -65,6 +67,8 @@ export type {
   RecordApprovalDecisionInput,
   RecordArtifactVersionInput,
   RetireProviderSessionsFilter,
+  ScopeArtifactWithChat,
+  UnindexedArtifactEntry,
   UpsertArtifactInput,
   UpsertProviderSessionInput,
 };

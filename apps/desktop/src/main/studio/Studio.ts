@@ -20,11 +20,16 @@ import { RunnerSupervisor, type SupervisedStudioEvent } from "./RunnerSupervisor
 import { StudioStore } from "./store/StudioStore.ts";
 import { type StudioStoreError } from "./store/studioStoreErrors.ts";
 import { snapshotChatWorkArtifacts } from "./StudioArtifacts.ts";
+import { makeStudioArtifactIndexer } from "./studioArtifactIndexer.ts";
 import { makeDeferredSnapshotDrainer } from "./studioSnapshotDrain.ts";
 import { StudioDirectories, StudioFileShell } from "./StudioDirectories.ts";
 import { makeStudioDispatcher, prepareRecoveryRunInput } from "./studioDispatch.ts";
 import { StudioExternalWatcher } from "./studioExternalWatch.ts";
-import { makeChatFileLock, makeStudioFileOperations } from "./studioFileActions.ts";
+import {
+  deleteStudioChatAction,
+  makeChatFileLock,
+  makeStudioFileOperations,
+} from "./studioFileActions.ts";
 import { areRunAttachmentsContainedInInputs } from "./studioPathContainment.ts";
 import {
   buildStudioChatPage,
@@ -86,7 +91,20 @@ const makeStudio = Effect.gen(function* () {
   const deletingChatKeys = new Set<string>();
   const withChatFileLock = makeChatFileLock();
 
-  yield* Effect.addFinalizer(() => Effect.sync(() => externalWatcher.closeAll()));
+  const artifactIndexer = makeStudioArtifactIndexer({
+    store,
+    directories,
+    serviceScope,
+    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+    runFork,
+  });
+
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      externalWatcher.closeAll();
+      artifactIndexer.dispose();
+    }),
+  );
 
   let revision = 0;
   let currentScope: StudioScope | null = null;
@@ -262,6 +280,9 @@ const makeStudio = Effect.gen(function* () {
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
     hasActiveRunForChat: (sKey, chatId) => scheduler.hasActiveRunForChat(sKey, chatId),
     emitVisibleOrBackground,
+    onCreatedVersions: (scope, createdVersions) => {
+      artifactIndexer.enqueueVersions(scope, createdVersions);
+    },
   });
 
   const cancelScopeRuns = (
@@ -285,6 +306,7 @@ const makeStudio = Effect.gen(function* () {
             if (predicate(scope)) {
               externalWatcher.closeMatchingScopes((k) => k === key);
               deferredDrainer.cancelScope(key);
+              artifactIndexer.cancelScope(key);
               knownOpenScopes.delete(key);
               scopeNotices.delete(key);
               yield* store.closeScope(scope);
@@ -343,6 +365,9 @@ const makeStudio = Effect.gen(function* () {
                 }),
               ).pipe(Effect.ensuring(Effect.sync(() => scheduler.releaseActive(run.runId))));
               yield* pumpScheduler;
+              if (scanSummary !== null) {
+                artifactIndexer.enqueueVersions(event.scope, scanSummary.createdVersions);
+              }
               deferredDrainer.schedule(
                 event.scope,
                 eventScopeKey,
@@ -439,6 +464,7 @@ const makeStudio = Effect.gen(function* () {
         knownOpenScopes.set(scopeKeyOf(nextScope), nextScope);
         yield* store.openScope(nextScope).pipe(
           Effect.tap(() => Effect.sync(() => clearScopeNotice(nextScope))),
+          Effect.tap(() => artifactIndexer.enqueueBackfill(nextScope)),
           Effect.catch((error) => Effect.sync(() => recordScopeError(nextScope, error))),
         );
       }
@@ -657,9 +683,11 @@ const makeStudio = Effect.gen(function* () {
         };
       }
       const sKey = scopeKeyOf(scope);
+      const wasKnownOpen = knownOpenScopes.has(sKey);
       knownOpenScopes.set(sKey, scope);
       const openErr = yield* store.openScope(scope).pipe(
         Effect.tap(() => Effect.sync(() => clearScopeNotice(scope))),
+        Effect.tap(() => (wasKnownOpen ? Effect.void : artifactIndexer.enqueueBackfill(scope))),
         Effect.as<StudioStoreError | null>(null),
         Effect.catch((error) => {
           recordScopeError(scope, error);
@@ -787,74 +815,31 @@ const makeStudio = Effect.gen(function* () {
         withChatFileLock(
           scope,
           chatId,
-          Effect.gen(function* () {
-            const sKey = scopeKeyOf(scope);
-            if (!knownOpenScopes.has(sKey)) {
-              return {
-                ok: false as const,
-                error: "scope_mismatch" as const,
-                message: "Studio scope is no longer active.",
-              };
-            }
-            const existing = yield* runStoreAnswer(scope, store.getChat(scope, chatId));
-            if (!existing.ok) {
-              return existing;
-            }
-            if (existing.data === undefined || existing.data.deletedAt !== null) {
-              return {
-                ok: false as const,
-                error: "not_found" as const,
-                message: "Conversation was not found.",
-              };
-            }
-            const chatDeleteKey = `${sKey}:${chatId}`;
-            deletingChatKeys.add(chatDeleteKey);
-            return yield* Effect.gen(function* () {
-              externalWatcher.closeChat(sKey, chatId);
-              deferredDrainer.cancel(sKey, chatId);
+          deleteStudioChatAction({
+            scope,
+            chatId,
+            knownOpenScopes,
+            deletingChatKeys,
+            store,
+            directories,
+            externalWatcher,
+            deferredDrainer,
+            artifactIndexer,
+            cancelChatRuns: Effect.gen(function* () {
               yield* cancelMatchingRuns(
                 (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
                 (entry) => sameScope(entry.scope, scope) && entry.chatId === chatId,
                 "chat_deleted",
               );
               yield* pumpScheduler;
-
-              // Move files to Trash BEFORE hiding the chat in SQLite so a failed
-              // OS Trash move reports a real error and leaves the chat retryable.
-              const trashResult = yield* directories.trashChatDirectory(scope, chatId).pipe(
-                Effect.map((trashedFolder) => ({ ok: true as const, trashedFolder })),
-                Effect.catch(() =>
-                  Effect.succeed({
-                    ok: false as const,
-                    error: "internal_error" as const,
-                    message:
-                      "Could not move this conversation's files to Trash. Close any app using its files and try deleting again.",
-                  }),
-                ),
-              );
-              if (!trashResult.ok) {
-                yield* emitVisibleOrBackground(scope, chatId);
-                return trashResult;
-              }
-              const deleted = yield* runStoreAnswer(scope, store.softDeleteChat(scope, chatId));
-              if (!deleted.ok) {
-                return deleted;
-              }
-              if (visibleChatId === chatId) {
+            }),
+            clearVisibleChatIfMatches: (id) => {
+              if (visibleChatId === id) {
                 visibleChatId = null;
               }
-              yield* emitVisibleOrBackground(scope, null, "chat_list_changed");
-              return {
-                ok: true as const,
-                data: { deleted: true, trashedFolder: trashResult.trashedFolder },
-              };
-            }).pipe(
-              Effect.ensuring(
-                Effect.sync(() => {
-                  deletingChatKeys.delete(chatDeleteKey);
-                }),
-              ),
-            );
+            },
+            recordScopeError,
+            emitVisibleOrBackground,
           }),
         ),
       ),
@@ -970,6 +955,7 @@ const makeStudio = Effect.gen(function* () {
         ),
       hasActiveRunForChat: (scopeKey, chatId) => scheduler.hasActiveRunForChat(scopeKey, chatId),
       deferredDrainer,
+      artifactIndexer,
       withChatFileLock,
       validateCallerScope: (requested) =>
         validateCallerScope(requested).pipe(

@@ -933,6 +933,7 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.openStudioArtifactExternal, request),
   readStudioArtifactPreview: (request) =>
     ipcRenderer.invoke(IpcChannel.readStudioArtifactPreview, request),
+  searchStudioFiles: (request) => ipcRenderer.invoke(IpcChannel.searchStudioFiles, request),
   rescanStudioArtifacts: (accountId, workspaceId, chatId) =>
     ipcRenderer.invoke(IpcChannel.rescanStudioArtifacts, { accountId, workspaceId, chatId }),
   hasStudioAccountData: (accountId) =>

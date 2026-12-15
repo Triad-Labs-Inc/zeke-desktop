@@ -23,9 +23,11 @@ import type {
   StudioCreateChatRequest,
   StudioDecideApprovalRequest,
   StudioPickedAttachments,
+  StudioPrivateFileEntry,
   StudioProviderActionRequest,
   StudioProviderActionResult,
   StudioRecoverRunRequest,
+  StudioSearchFilesRequest,
   StudioSnapshot,
   StudioStartRunRequest,
   StudioUpdateDraftRequest,
@@ -109,6 +111,9 @@ export interface StudioService {
   readonly readArtifactPreview: (
     request: StudioArtifactActionRequest,
   ) => Effect.Effect<StudioAnswer<StudioArtifactPreviewPayload>>;
+  readonly searchFiles: (
+    request: StudioSearchFilesRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioPrivateFileEntry>>>;
   readonly rescanChatArtifacts: (
     scope: StudioScope,
     chatId: string,

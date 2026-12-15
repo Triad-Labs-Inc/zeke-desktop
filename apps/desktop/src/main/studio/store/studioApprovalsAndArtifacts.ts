@@ -12,6 +12,7 @@ import {
   type StudioApprovalKind,
   type StudioArtifact,
   type StudioArtifactVersion,
+  type StudioChatStatus,
   studioNonTerminalApprovalStatuses,
   type StudioProvider,
   type StudioProviderSession,
@@ -20,14 +21,17 @@ import {
 } from "@zeke/shared";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { studioSnippetCloseSentinel, studioSnippetOpenSentinel } from "../../../studioIpc.ts";
 import {
   decodeApprovalRow,
   decodeArtifactRow,
   decodeArtifactVersionRow,
+  decodeChatStatus,
   decodeProviderSessionRow,
   inStudioTransaction,
   readTextColumn,
   requireRow,
+  type SqlRow,
 } from "./studioRows.ts";
 import { StudioInvalidTransitionError, StudioNotFoundError } from "./studioStoreErrors.ts";
 
@@ -112,6 +116,18 @@ export interface ArtifactSearchHit {
   readonly snippet: string;
 }
 
+export interface ScopeArtifactWithChat {
+  readonly artifact: StudioArtifact;
+  readonly chatTitle: string;
+  readonly chatStatus: StudioChatStatus;
+  readonly versions: ReadonlyArray<StudioArtifactVersion>;
+}
+
+export interface UnindexedArtifactEntry {
+  readonly artifact: StudioArtifact;
+  readonly latestVersion: StudioArtifactVersion;
+}
+
 const nowIso = () => new Date().toISOString();
 
 const nonTerminalApprovalSql = studioNonTerminalApprovalStatuses.map((s) => `'${s}'`).join(", ");
@@ -124,19 +140,33 @@ const approvalLifecycleOf = (approval: StudioApproval): ApprovalLifecycleState =
   decisionNote: approval.decisionNote,
 });
 
+const maxFtsQueryTokens = 16;
+const versionLookupChunkSize = 200;
+
 /**
  * Turns arbitrary user search text into safe quoted FTS5 literal phrase tokens
- * so punctuation (`.`, `-`, `/`, `"`, `:`, `(`, `*`) or bare boolean operators
- * can never trigger FTS5 syntax errors or column injection.
+ * so punctuation (`.`, `-`, `/`, `"`, `:`, `(`, `*`), NUL bytes, or bare
+ * boolean operators can never trigger FTS5 syntax errors or column injection.
  */
 const sanitizeFtsQuery = (raw: string): string | undefined => {
   const tokens = raw
+    .replaceAll("\0", " ")
     .trim()
     .split(/\s+/)
     .filter((token) => /[\p{L}\p{N}]/u.test(token))
-    .map((token) => `"${token.replaceAll('"', '""')}"`);
+    .slice(0, maxFtsQueryTokens)
+    .map((token) => `"${token.replaceAll('"', '""')}"*`);
   return tokens.length === 0 ? undefined : tokens.join(" ");
 };
+
+const clampSqlLimit = (limit: number, fallback: number, max: number): number =>
+  Number.isFinite(limit) ? Math.max(0, Math.min(Math.trunc(limit), max)) : fallback;
+
+const stripSearchSentinels = (text: string): string =>
+  text
+    .replaceAll(studioSnippetOpenSentinel, "")
+    .replaceAll(studioSnippetCloseSentinel, "")
+    .replaceAll("\0", " ");
 
 export const makeApprovalsAndArtifactsOps = (args: {
   readonly db: DatabaseSync;
@@ -152,6 +182,46 @@ export const makeApprovalsAndArtifactsOps = (args: {
   const getApprovalSync = (approvalId: string): StudioApproval | undefined => {
     const row = db.prepare("SELECT * FROM approvals WHERE approval_id = ?").get(approvalId);
     return row === undefined ? undefined : decodeApprovalRow(dbPath, row);
+  };
+
+  const hydrateScopeArtifactRows = (
+    artifactRows: ReadonlyArray<SqlRow>,
+  ): ReadonlyArray<ScopeArtifactWithChat> => {
+    if (artifactRows.length === 0) {
+      return [];
+    }
+    const decodedItems = artifactRows.map((row) => ({
+      artifact: decodeArtifactRow(dbPath, row),
+      chatTitle: readTextColumn(dbPath, row.chat_title, "corrupt_chat_title"),
+      chatStatus: decodeChatStatus(dbPath, row.chat_status),
+    }));
+    const artifactIds = decodedItems.map((item) => item.artifact.artifactId);
+    const versionsByArtifact = new Map<string, Array<StudioArtifactVersion>>();
+    for (let i = 0; i < artifactIds.length; i += versionLookupChunkSize) {
+      const chunk = artifactIds.slice(i, i + versionLookupChunkSize);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const versionRows = db
+        .prepare(
+          `SELECT *
+             FROM artifact_versions
+            WHERE artifact_id IN (${placeholders})
+            ORDER BY artifact_id ASC, version_number DESC`,
+        )
+        .all(...chunk);
+      for (const row of versionRows) {
+        const decoded = decodeArtifactVersionRow(dbPath, row);
+        const list = versionsByArtifact.get(decoded.artifactId);
+        if (list === undefined) {
+          versionsByArtifact.set(decoded.artifactId, [decoded]);
+        } else {
+          list.push(decoded);
+        }
+      }
+    }
+    return decodedItems.map((item) => ({
+      ...item,
+      versions: versionsByArtifact.get(item.artifact.artifactId) ?? [],
+    }));
   };
 
   const applyApprovalTransition = (
@@ -650,19 +720,125 @@ export const makeApprovalsAndArtifactsOps = (args: {
           .map((row) => decodeArtifactVersionRow(dbPath, row)),
       ),
 
+    listScopeArtifactsWithChats: (limit = 500): ReadonlyArray<ScopeArtifactWithChat> =>
+      runOp("list_scope_artifacts_with_chats", () => {
+        const safeLimit = clampSqlLimit(limit, 500, 1_000);
+        if (safeLimit === 0) {
+          return [];
+        }
+        const artifactRows = db
+          .prepare(
+            `SELECT a.*, c.title AS chat_title, c.status AS chat_status
+               FROM artifacts AS a
+               INNER JOIN chats AS c ON c.chat_id = a.chat_id
+              WHERE a.deleted_at IS NULL AND c.deleted_at IS NULL
+              ORDER BY a.updated_at DESC
+              LIMIT ?`,
+          )
+          .all(safeLimit);
+        return hydrateScopeArtifactRows(artifactRows);
+      }),
+
+    listScopeArtifactsByIds: (
+      artifactIds: ReadonlyArray<string>,
+    ): ReadonlyArray<ScopeArtifactWithChat> =>
+      runOp("list_scope_artifacts_by_ids", () => {
+        const uniqueIds = Array.from(new Set(artifactIds)).filter((id) => id.length > 0);
+        if (uniqueIds.length === 0) {
+          return [];
+        }
+        const artifactRows: Array<SqlRow> = [];
+        for (let i = 0; i < uniqueIds.length; i += versionLookupChunkSize) {
+          const chunk = uniqueIds.slice(i, i + versionLookupChunkSize);
+          const placeholders = chunk.map(() => "?").join(", ");
+          const rows = db
+            .prepare(
+              `SELECT a.*, c.title AS chat_title, c.status AS chat_status
+                 FROM artifacts AS a
+                 INNER JOIN chats AS c ON c.chat_id = a.chat_id
+                WHERE a.artifact_id IN (${placeholders})
+                  AND a.deleted_at IS NULL
+                  AND c.deleted_at IS NULL`,
+            )
+            .all(...chunk);
+          artifactRows.push(...rows);
+        }
+        return hydrateScopeArtifactRows(artifactRows);
+      }),
+
+    listUnindexedArtifacts: (limit = 200): ReadonlyArray<UnindexedArtifactEntry> =>
+      runOp("list_unindexed_artifacts", () => {
+        const safeLimit = clampSqlLimit(limit, 200, 500);
+        if (safeLimit === 0) {
+          return [];
+        }
+        const rows = db
+          .prepare(
+            `SELECT a.*,
+                    av.version_id AS v_version_id,
+                    av.artifact_id AS v_artifact_id,
+                    av.version_number AS v_version_number,
+                    av.run_id AS v_run_id,
+                    av.snapshot_path AS v_snapshot_path,
+                    av.sha256 AS v_sha256,
+                    av.size_bytes AS v_size_bytes,
+                    av.pinned AS v_pinned,
+                    av.created_at AS v_created_at
+               FROM artifacts AS a
+               INNER JOIN chats AS c ON c.chat_id = a.chat_id
+               INNER JOIN artifact_versions AS av ON av.version_id = a.latest_version_id
+              WHERE a.deleted_at IS NULL
+                AND c.deleted_at IS NULL
+                AND a.latest_version_id IS NOT NULL
+                AND NOT EXISTS (
+                  SELECT 1 FROM artifact_search_fts AS fts WHERE fts.artifact_id = a.artifact_id
+                )
+              ORDER BY a.updated_at DESC
+              LIMIT ?`,
+          )
+          .all(safeLimit);
+        return rows.map((row) => ({
+          artifact: decodeArtifactRow(dbPath, row),
+          latestVersion: decodeArtifactVersionRow(dbPath, {
+            version_id: row.v_version_id ?? null,
+            artifact_id: row.v_artifact_id ?? null,
+            version_number: row.v_version_number ?? null,
+            run_id: row.v_run_id ?? null,
+            snapshot_path: row.v_snapshot_path ?? null,
+            sha256: row.v_sha256 ?? null,
+            size_bytes: row.v_size_bytes ?? null,
+            pinned: row.v_pinned ?? null,
+            created_at: row.v_created_at ?? null,
+          }),
+        }));
+      }),
+
     indexArtifactSearch: (input: IndexArtifactSearchInput): void =>
       runOp("index_artifact_search", () =>
         inStudioTransaction(db, () => {
           db.prepare("DELETE FROM artifact_search_fts WHERE artifact_id = ?").run(input.artifactId);
+          // Refuse to re-insert an artifact whose chat or artifact was deleted while indexing ran.
+          const active = db
+            .prepare(
+              `SELECT 1
+                 FROM artifacts AS a
+                 INNER JOIN chats AS c ON c.chat_id = a.chat_id
+                WHERE a.artifact_id = ? AND a.chat_id = ?
+                  AND a.deleted_at IS NULL AND c.deleted_at IS NULL`,
+            )
+            .get(input.artifactId, input.chatId);
+          if (active === undefined) {
+            return;
+          }
           db.prepare(
             `INSERT INTO artifact_search_fts (artifact_id, chat_id, display_name, relative_path, content)
              VALUES (?, ?, ?, ?, ?)`,
           ).run(
             input.artifactId,
             input.chatId,
-            input.displayName,
-            input.relativePath,
-            input.content,
+            stripSearchSentinels(input.displayName),
+            stripSearchSentinels(input.relativePath),
+            stripSearchSentinels(input.content),
           );
         }),
       ),
@@ -675,16 +851,14 @@ export const makeApprovalsAndArtifactsOps = (args: {
     searchArtifacts: (query: string, limit = 50): ReadonlyArray<ArtifactSearchHit> =>
       runOp("search_artifacts", () => {
         const sanitized = sanitizeFtsQuery(query);
-        const safeLimit = Number.isFinite(limit)
-          ? Math.max(0, Math.min(Math.trunc(limit), 500))
-          : 50;
+        const safeLimit = clampSqlLimit(limit, 50, 500);
         if (sanitized === undefined || safeLimit === 0) {
           return [];
         }
         return db
           .prepare(
             `SELECT fts.artifact_id, fts.chat_id, fts.display_name, fts.relative_path,
-                    snippet(artifact_search_fts, 4, '[', ']', '...', 18) AS snippet
+                    snippet(artifact_search_fts, 4, ?, ?, '...', 18) AS snippet
              FROM artifact_search_fts AS fts
              INNER JOIN artifacts AS a ON a.artifact_id = fts.artifact_id
              INNER JOIN chats AS c ON c.chat_id = a.chat_id
@@ -694,7 +868,7 @@ export const makeApprovalsAndArtifactsOps = (args: {
              ORDER BY bm25(artifact_search_fts)
              LIMIT ?`,
           )
-          .all(sanitized, safeLimit)
+          .all(studioSnippetOpenSentinel, studioSnippetCloseSentinel, sanitized, safeLimit)
           .map((row) => ({
             artifactId: readTextColumn(dbPath, row.artifact_id, "corrupt_fts_artifact_id"),
             chatId: readTextColumn(dbPath, row.chat_id, "corrupt_fts_chat_id"),

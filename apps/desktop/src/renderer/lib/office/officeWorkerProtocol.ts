@@ -1,6 +1,6 @@
-import type { OfficeParseErrorCode } from "./ooxmlZip.ts";
-import type { ParsedPptxDeck } from "./parsePptx.ts";
-import type { ParsedXlsxWorkbook } from "./parseXlsx.ts";
+import type { OfficeParseErrorCode } from "../../../office/ooxmlZip.ts";
+import type { ParsedPptxDeck } from "../../../office/parsePptx.ts";
+import type { ParsedXlsxWorkbook } from "../../../office/parseXlsx.ts";
 
 /**
  * Pure protocol constants and message types shared between `officeClient.ts`

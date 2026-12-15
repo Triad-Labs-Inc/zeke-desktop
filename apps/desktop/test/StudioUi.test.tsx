@@ -440,6 +440,9 @@ describe("Studio UI components (Paper Iteration 2)", () => {
       chatPage: null,
       sidebarTab: "chats",
       previewTarget: null,
+      revealTarget: null,
+      focusComposerToken: 0,
+      attachmentsByChat: {},
       target: baseTarget,
       favorites: [],
       stickyEfforts: {},
@@ -451,6 +454,7 @@ describe("Studio UI components (Paper Iteration 2)", () => {
       archiveChat,
       deleteChat: vi.fn<(chatId: string) => Promise<void>>(async () => undefined),
       saveDraft: vi.fn<(chatId: string, draftText: string) => void>(),
+      setChatAttachments: vi.fn<StudioController["setChatAttachments"]>(),
       setTarget: vi.fn<(next: RunTarget) => void>(),
       toggleFavorite: vi.fn<(provider: StudioProvider, model: string) => void>(),
       pickAttachments: vi.fn<
@@ -489,6 +493,9 @@ describe("Studio UI components (Paper Iteration 2)", () => {
         error: "not_found",
         message: "Not found",
       })),
+      searchFiles: vi.fn<StudioController["searchFiles"]>(async () => ({ ok: true, data: [] })),
+      openFileInConversation: vi.fn<StudioController["openFileInConversation"]>(),
+      clearRevealTarget: vi.fn<StudioController["clearRevealTarget"]>(),
     };
 
     render(

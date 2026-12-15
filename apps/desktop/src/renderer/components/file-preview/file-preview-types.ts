@@ -44,6 +44,7 @@ export interface FilePreviewActions {
   readonly onReveal?: () => Promise<void>;
   readonly onOpenExternal?: () => Promise<void>;
   readonly onSaveCopy?: () => Promise<void>;
+  readonly onOpenConversation?: () => void;
   readonly onClose: () => void;
 }
 

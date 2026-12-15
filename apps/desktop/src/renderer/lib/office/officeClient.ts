@@ -1,7 +1,7 @@
-import { OfficeParseError } from "./ooxmlZip.ts";
+import { OfficeParseError } from "../../../office/ooxmlZip.ts";
+import type { ParsedPptxDeck } from "../../../office/parsePptx.ts";
+import type { ParsedXlsxWorkbook } from "../../../office/parseXlsx.ts";
 import { officeWorkerRefused, type OfficeWorkerResponse } from "./officeWorkerProtocol.ts";
-import type { ParsedPptxDeck } from "./parsePptx.ts";
-import type { ParsedXlsxWorkbook } from "./parseXlsx.ts";
 
 /**
  * Browser client for the sandboxed `blob:` Office Web Worker (`officeWorker.ts`).

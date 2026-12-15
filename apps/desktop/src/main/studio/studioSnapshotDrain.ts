@@ -27,6 +27,10 @@ export interface DeferredSnapshotDrainerDeps {
   readonly isScopeOpen: (scopeKey: string) => boolean;
   readonly hasActiveRunForChat: (scopeKey: string, chatId: string) => boolean;
   readonly emitVisibleOrBackground: (scope: StudioScope, chatId: string) => Effect.Effect<void>;
+  readonly onCreatedVersions?: (
+    scope: StudioScope,
+    createdVersions: SnapshotScanSummary["createdVersions"],
+  ) => void;
   readonly maxVersions?: number;
   readonly maxScanTotalBytes?: number;
   readonly yieldDelayMs?: number;
@@ -145,6 +149,7 @@ export const makeDeferredSnapshotDrainer = (
                 scannedInSweep.add(rel);
               }
               if (nextSummary.createdVersions.length > 0 && isCurrent()) {
+                deps.onCreatedVersions?.(scope, nextSummary.createdVersions);
                 yield* deps.emitVisibleOrBackground(scope, chatId);
               }
               if (!nextSummary.hasDeferredFiles || nextSummary.scannedCount === 0) {

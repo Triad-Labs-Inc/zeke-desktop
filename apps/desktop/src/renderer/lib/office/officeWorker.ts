@@ -6,14 +6,14 @@
 // (`fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `importScripts`, etc.)
 // from `globalThis` BEFORE any ZIP/XML/XLSX/PPTX parser module runs.
 import { networkLeft } from "../pdfWorkerNetwork.ts";
-import { OfficeParseError, type OfficeParseErrorCode } from "./ooxmlZip.ts";
+import { OfficeParseError, type OfficeParseErrorCode } from "../../../office/ooxmlZip.ts";
+import { parsePptxDeck, type ParsedPptxDeck } from "../../../office/parsePptx.ts";
+import { parseXlsxWorkbook } from "../../../office/parseXlsx.ts";
 import {
   officeWorkerRefused,
   type OfficeWorkerRequest,
   type OfficeWorkerResponse,
 } from "./officeWorkerProtocol.ts";
-import { parsePptxDeck, type ParsedPptxDeck } from "./parsePptx.ts";
-import { parseXlsxWorkbook } from "./parseXlsx.ts";
 
 const collectPptxTransferables = (deck: ParsedPptxDeck): Array<Transferable> => {
   const buffers = new Set<ArrayBuffer>();

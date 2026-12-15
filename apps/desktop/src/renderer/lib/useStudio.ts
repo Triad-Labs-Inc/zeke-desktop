@@ -12,6 +12,8 @@ import type {
   StudioArtifactPreviewPayload,
   StudioChatPage,
   StudioPickedAttachments,
+  StudioPrivateFileEntry,
+  StudioPrivateFileFilter,
   StudioProviderActionKind,
   StudioProviderActionResult,
   StudioRecoverMode,
@@ -25,6 +27,12 @@ import {
   writeStickyEfforts,
   writeStudioFavorites,
 } from "./studioModels.ts";
+import {
+  type StudioOpenFileInConversationInput,
+  type StudioPreviewTarget,
+  type StudioRevealTarget,
+  useStudioFiles,
+} from "./useStudioFiles.ts";
 
 /**
  * Renderer controller for Agentic Studio (plain React 19, zero Effect).
@@ -44,11 +52,7 @@ import {
 
 export type StudioSidebarTab = "chats" | "files";
 
-export interface StudioPreviewTarget {
-  readonly chatId: string;
-  readonly artifactId: string;
-  readonly versionNumber: number;
-}
+export type { StudioOpenFileInConversationInput, StudioPreviewTarget, StudioRevealTarget };
 
 export interface StudioController {
   readonly enabled: boolean;
@@ -57,6 +61,9 @@ export interface StudioController {
   readonly selectedChatId: string | null;
   readonly sidebarTab: StudioSidebarTab;
   readonly previewTarget: StudioPreviewTarget | null;
+  readonly revealTarget: StudioRevealTarget | null;
+  readonly focusComposerToken: number;
+  readonly attachmentsByChat: Readonly<Record<string, ReadonlyArray<StudioAttachmentRef>>>;
   readonly target: RunTarget;
   readonly favorites: ReadonlyArray<string>;
   readonly stickyEfforts: Readonly<Record<string, StudioReasoningEffort>>;
@@ -68,6 +75,10 @@ export interface StudioController {
   readonly archiveChat: (chatId: string) => Promise<void>;
   readonly deleteChat: (chatId: string) => Promise<void>;
   readonly saveDraft: (chatId: string, draftText: string) => void;
+  readonly setChatAttachments: (
+    chatId: string,
+    attachments: ReadonlyArray<StudioAttachmentRef>,
+  ) => void;
   readonly setTarget: (next: RunTarget) => void;
   readonly toggleFavorite: (provider: StudioProvider, model: string) => void;
   readonly pickAttachments: () => Promise<StudioPickedAttachments>;
@@ -98,6 +109,12 @@ export interface StudioController {
     artifactId: string,
     versionNumber: number,
   ) => Promise<StudioAnswer<StudioArtifactPreviewPayload>>;
+  readonly searchFiles: (
+    query: string,
+    filter: StudioPrivateFileFilter,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioPrivateFileEntry>>>;
+  readonly openFileInConversation: (input: StudioOpenFileInConversationInput) => void;
+  readonly clearRevealTarget: (token?: number) => void;
 }
 
 const sameScope = (a: StudioScope | null | undefined, b: StudioScope | null | undefined): boolean =>
@@ -134,8 +151,7 @@ export function useStudio(
   const [snapshot, setSnapshot] = useState<StudioSnapshot | null>(null);
   const [chatPage, setChatPage] = useState<StudioChatPage | null>(null);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
-  const [sidebarTab, setSidebarTab] = useState<StudioSidebarTab>("chats");
-  const [previewTarget, setPreviewTarget] = useState<StudioPreviewTarget | null>(null);
+  const [sidebarTab, setSidebarTabState] = useState<StudioSidebarTab>("chats");
   const [favorites, setFavorites] = useState<ReadonlyArray<string>>(() => readStudioFavorites());
   const [stickyEfforts, setStickyEfforts] = useState<
     Readonly<Record<string, StudioReasoningEffort>>
@@ -163,6 +179,61 @@ export function useStudio(
       ? `${scopeAccountId}:${scopeWorkspaceId}`
       : null;
 
+  const runScopedAction = useCallback(
+    async <T>(
+      run: (scope: StudioScope) => Promise<StudioAnswer<T>>,
+      fallbackError: string,
+      onSuccess?: (data: T, scope: StudioScope) => void,
+    ): Promise<T | null> => {
+      const scope = scopeRef.current;
+      if (scope === null) {
+        return null;
+      }
+      const startGen = scopeGenRef.current;
+      setBusyCount((count) => count + 1);
+      try {
+        const answer = await run(scope);
+        if (scopeGenRef.current !== startGen || !sameScope(scopeRef.current, scope)) {
+          return null;
+        }
+        if (!answer.ok) {
+          setNotice(answer.message);
+          return null;
+        }
+        onSuccess?.(answer.data, scope);
+        return answer.data;
+      } catch {
+        if (scopeGenRef.current === startGen && sameScope(scopeRef.current, scope)) {
+          setNotice(fallbackError);
+        }
+        return null;
+      } finally {
+        setBusyCount((count) => Math.max(0, count - 1));
+      }
+    },
+    [],
+  );
+
+  const files = useStudioFiles({ scopeRef, selectedChatIdRef, runScopedAction });
+  const {
+    setPreviewTarget,
+    setRevealTarget,
+    requestComposerFocus,
+    clearComposerFocus,
+    setChatAttachments,
+  } = files;
+  const revealTokenRef = useRef(0);
+
+  const setSidebarTab = useCallback(
+    (tab: StudioSidebarTab) => {
+      setSidebarTabState(tab);
+      if (tab === "files") {
+        clearComposerFocus();
+      }
+    },
+    [clearComposerFocus],
+  );
+
   // Synchronously clear all scope-bound state during render on Zeke account/workspace
   // switch so zero stale chats, drafts, or approval counts from the prior scope flash.
   const [trackedScopeKey, setTrackedScopeKey] = useState<string | null>(scopeKey);
@@ -170,7 +241,7 @@ export function useStudio(
     setTrackedScopeKey(scopeKey);
     setSelectedChatId(null);
     setChatPage(null);
-    setPreviewTarget(null);
+    files.resetForScopeChange();
     setNotice(null);
     setSnapshot(clearScopeFromSnapshot);
   }
@@ -222,6 +293,8 @@ export function useStudio(
             setTargetState(answer.data.chat.lastTarget);
           }
         } else if (answer.error === "not_found") {
+          setSelectedChatId(null);
+          selectedChatIdRef.current = null;
           setChatPage(null);
         } else if (answer.error !== "scope_mismatch") {
           setNotice(answer.message);
@@ -293,16 +366,9 @@ export function useStudio(
 
       const activeChatId = selectedChatIdRef.current;
       if (next.scope !== null && activeChatId !== null) {
-        const stillExists = next.chats.some((c) => c.chat.chatId === activeChatId);
-        if (stillExists) {
-          await loadChatPage(next.scope.accountId, next.scope.workspaceId, activeChatId, {
-            restoreTarget: false,
-          });
-        } else {
-          setSelectedChatId(null);
-          selectedChatIdRef.current = null;
-          setChatPage(null);
-        }
+        await loadChatPage(next.scope.accountId, next.scope.workspaceId, activeChatId, {
+          restoreTarget: false,
+        });
       }
 
       if (sawNewerPushBeforeHydration && scopeGenRef.current === startGen) {
@@ -435,29 +501,32 @@ export function useStudio(
     };
   }, [scopeKey, refreshSnapshot]);
 
-  // Keep main-process visible-chat tracking in sync with whether Studio is on screen so
-  // leaving Studio stops full-page streaming pushes until the user returns.
+  // Keep main-process visible-chat tracking in sync with whether a Studio chat is
+  // on screen so leaving Studio or browsing Private Files stops off-screen streaming pushes.
   useEffect(() => {
     visibleRef.current = isStudioVisible;
     if (scopeAccountId === null || scopeWorkspaceId === null) {
       return;
     }
-    const visibleChat = isStudioVisible ? selectedChatIdRef.current : null;
+    const visibleChat =
+      isStudioVisible && sidebarTab === "chats" ? selectedChatIdRef.current : null;
     void window.zeke
       .setStudioVisibleChat(scopeAccountId, scopeWorkspaceId, visibleChat)
       .catch(() => undefined);
-  }, [isStudioVisible, scopeAccountId, scopeWorkspaceId]);
+  }, [isStudioVisible, sidebarTab, scopeAccountId, scopeWorkspaceId]);
 
   const selectChat = useCallback(
     (chatId: string | null) => {
       const changed = selectedChatIdRef.current !== chatId;
       setSelectedChatId(chatId);
       selectedChatIdRef.current = chatId;
-      setSidebarTab("chats");
+      setSidebarTabState("chats");
+      clearComposerFocus();
       if (changed) {
         // Clear previous chat immediately so its draft, messages, and split preview never flash into the next chat.
         setChatPage(null);
         setPreviewTarget(null);
+        setRevealTarget(null);
       }
       const scope = scopeRef.current;
       if (scope === null) {
@@ -477,42 +546,46 @@ export function useStudio(
       }
       void loadChatPage(scope.accountId, scope.workspaceId, chatId, { restoreTarget: true });
     },
-    [loadChatPage],
+    [clearComposerFocus, loadChatPage, setPreviewTarget, setRevealTarget],
   );
 
-  const runScopedAction = useCallback(
-    async <T>(
-      run: (scope: StudioScope) => Promise<StudioAnswer<T>>,
-      fallbackError: string,
-      onSuccess?: (data: T, scope: StudioScope) => void,
-    ): Promise<T | null> => {
+  const openFileInConversation = useCallback(
+    (input: StudioOpenFileInConversationInput) => {
+      const changed = selectedChatIdRef.current !== input.chatId;
+      setSelectedChatId(input.chatId);
+      selectedChatIdRef.current = input.chatId;
+      setSidebarTabState("chats");
+      setPreviewTarget({
+        chatId: input.chatId,
+        artifactId: input.artifactId,
+        versionNumber: input.versionNumber,
+      });
+      revealTokenRef.current += 1;
+      setRevealTarget({
+        chatId: input.chatId,
+        artifactId: input.artifactId,
+        runId: input.runId,
+        token: revealTokenRef.current,
+      });
+      requestComposerFocus();
+      if (changed) {
+        setChatPage(null);
+      }
       const scope = scopeRef.current;
       if (scope === null) {
-        return null;
+        setChatPage(null);
+        return;
       }
-      const startGen = scopeGenRef.current;
-      setBusyCount((count) => count + 1);
-      try {
-        const answer = await run(scope);
-        if (scopeGenRef.current !== startGen || !sameScope(scopeRef.current, scope)) {
-          return null;
-        }
-        if (!answer.ok) {
-          setNotice(answer.message);
-          return null;
-        }
-        onSuccess?.(answer.data, scope);
-        return answer.data;
-      } catch {
-        if (scopeGenRef.current === startGen && sameScope(scopeRef.current, scope)) {
-          setNotice(fallbackError);
-        }
-        return null;
-      } finally {
-        setBusyCount((count) => Math.max(0, count - 1));
-      }
+      void window.zeke
+        .setStudioVisibleChat(
+          scope.accountId,
+          scope.workspaceId,
+          visibleRef.current ? input.chatId : null,
+        )
+        .catch(() => undefined);
+      void loadChatPage(scope.accountId, scope.workspaceId, input.chatId, { restoreTarget: true });
     },
-    [],
+    [loadChatPage, requestComposerFocus, setPreviewTarget, setRevealTarget],
   );
 
   const createNewChat = useCallback(async () => {
@@ -534,6 +607,7 @@ export function useStudio(
         (scope) => window.zeke.archiveStudioChat(scope.accountId, scope.workspaceId, chatId),
         "Studio could not archive that conversation.",
         () => {
+          setChatAttachments(chatId, []);
           if (selectedChatIdRef.current === chatId) {
             setSelectedChatId(null);
             selectedChatIdRef.current = null;
@@ -542,7 +616,7 @@ export function useStudio(
         },
       );
     },
-    [runScopedAction],
+    [runScopedAction, setChatAttachments],
   );
 
   const deleteChat = useCallback(
@@ -551,6 +625,7 @@ export function useStudio(
         (scope) => window.zeke.deleteStudioChat(scope.accountId, scope.workspaceId, chatId),
         "Studio could not move that conversation to Trash.",
         () => {
+          setChatAttachments(chatId, []);
           if (selectedChatIdRef.current === chatId) {
             setSelectedChatId(null);
             selectedChatIdRef.current = null;
@@ -559,7 +634,7 @@ export function useStudio(
         },
       );
     },
-    [runScopedAction],
+    [runScopedAction, setChatAttachments],
   );
 
   const saveDraft = useCallback(
@@ -568,6 +643,16 @@ export function useStudio(
         return;
       }
       draftSavedChatsRef.current.add(chatId);
+      // Keep the loaded chatPage draft in sync optimistically so switching
+      // `Chats -> Files -> Open conversation` on the same chat preserves the draft immediately.
+      setChatPage((prev) =>
+        prev !== null &&
+        prev.chat.chatId === chatId &&
+        prev.scope.accountId === scopeAccountId &&
+        prev.scope.workspaceId === scopeWorkspaceId
+          ? { ...prev, chat: { ...prev.chat, draftText } }
+          : prev,
+      );
       void window.zeke
         .updateStudioDraft({
           accountId: scopeAccountId,
@@ -729,6 +814,9 @@ export function useStudio(
           setNotice(started.message);
           return false;
         }
+        // Clear persisted composer attachments on confirmed run start even if the user
+        // switched tabs or chats while `startStudioRun` was in flight.
+        setChatAttachments(chatId, []);
         await loadChatPage(scope.accountId, scope.workspaceId, chatId, { restoreTarget: false });
         return true;
       } catch {
@@ -741,7 +829,7 @@ export function useStudio(
         setBusyCount((count) => Math.max(0, count - 1));
       }
     },
-    [loadChatPage, target],
+    [loadChatPage, setChatAttachments, target],
   );
 
   const cancelRun = useCallback(
@@ -820,128 +908,20 @@ export function useStudio(
     [runScopedAction],
   );
 
-  const restoreArtifactVersion = useCallback(
-    async (artifactId: string, versionNumber: number): Promise<boolean> => {
-      const result = await runScopedAction(
-        (scope) =>
-          window.zeke.restoreStudioArtifactVersion({
-            accountId: scope.accountId,
-            workspaceId: scope.workspaceId,
-            artifactId,
-            versionNumber,
-          }),
-        "Studio could not restore that version.",
-      );
-      if (result !== null) {
-        setPreviewTarget((prev) =>
-          prev !== null && prev.artifactId === artifactId
-            ? { ...prev, versionNumber: result.version.versionNumber }
-            : prev,
-        );
-      }
-      return result !== null;
-    },
-    [runScopedAction],
-  );
-
-  const openArtifactPreview = useCallback((artifactId: string, versionNumber: number) => {
-    const chatId = selectedChatIdRef.current;
-    if (chatId === null) {
-      return;
-    }
-    setPreviewTarget({ chatId, artifactId, versionNumber });
-  }, []);
-
-  const closeArtifactPreview = useCallback(() => {
-    setPreviewTarget(null);
-  }, []);
-
-  const readArtifactPreview = useCallback(
-    async (
-      artifactId: string,
-      versionNumber: number,
-    ): Promise<StudioAnswer<StudioArtifactPreviewPayload>> => {
-      const scope = scopeRef.current;
-      if (scope === null) {
-        return {
-          ok: false,
-          error: "scope_mismatch",
-          message: "Select a workspace to preview files.",
-        };
-      }
-      try {
-        return await window.zeke.readStudioArtifactPreview({
-          accountId: scope.accountId,
-          workspaceId: scope.workspaceId,
-          artifactId,
-          versionNumber,
-        });
-      } catch {
-        return {
-          ok: false,
-          error: "internal_error",
-          message: "Studio could not load this file for preview.",
-        };
-      }
-    },
-    [],
-  );
-
-  const saveArtifactCopy = useCallback(
-    async (artifactId: string, versionNumber: number) => {
-      await runScopedAction(
-        (scope) =>
-          window.zeke.saveStudioArtifactCopy({
-            accountId: scope.accountId,
-            workspaceId: scope.workspaceId,
-            artifactId,
-            versionNumber,
-          }),
-        "Studio could not save a copy of that file.",
-      );
-    },
-    [runScopedAction],
-  );
-
-  const revealArtifact = useCallback(
-    async (artifactId: string, versionNumber: number) => {
-      await runScopedAction(
-        (scope) =>
-          window.zeke.revealStudioArtifact({
-            accountId: scope.accountId,
-            workspaceId: scope.workspaceId,
-            artifactId,
-            versionNumber,
-          }),
-        "Studio could not reveal that file in Finder.",
-      );
-    },
-    [runScopedAction],
-  );
-
-  const openArtifactExternal = useCallback(
-    async (artifactId: string, versionNumber: number) => {
-      await runScopedAction(
-        (scope) =>
-          window.zeke.openStudioArtifactExternal({
-            accountId: scope.accountId,
-            workspaceId: scope.workspaceId,
-            artifactId,
-            versionNumber,
-          }),
-        "Studio could not open that file.",
-      );
-    },
-    [runScopedAction],
-  );
-
   const scopedSnapshot =
     snapshot !== null && snapshot.scope !== null && !sameScope(snapshot.scope, activeScope)
       ? clearScopeFromSnapshot(snapshot)
       : snapshot;
 
   const activePreviewTarget =
-    previewTarget !== null && previewTarget.chatId === selectedChatId ? previewTarget : null;
+    files.previewTarget !== null && files.previewTarget.chatId === selectedChatId
+      ? files.previewTarget
+      : null;
+
+  const activeRevealTarget =
+    files.revealTarget !== null && files.revealTarget.chatId === selectedChatId
+      ? files.revealTarget
+      : null;
 
   return {
     // Default false until hydrated so `ZEKE_STUDIO_ENABLED=0` never flashes the Studio icon.
@@ -951,6 +931,9 @@ export function useStudio(
     selectedChatId,
     sidebarTab,
     previewTarget: activePreviewTarget,
+    revealTarget: activeRevealTarget,
+    focusComposerToken: files.focusComposerToken,
+    attachmentsByChat: files.attachmentsByChat,
     target,
     favorites,
     stickyEfforts,
@@ -962,6 +945,7 @@ export function useStudio(
     archiveChat,
     deleteChat,
     saveDraft,
+    setChatAttachments: files.setChatAttachments,
     setTarget,
     toggleFavorite,
     pickAttachments,
@@ -970,12 +954,15 @@ export function useStudio(
     decideApproval,
     recoverRun,
     triggerProviderAction,
-    restoreArtifactVersion,
-    saveArtifactCopy,
-    revealArtifact,
-    openArtifactExternal,
-    openArtifactPreview,
-    closeArtifactPreview,
-    readArtifactPreview,
+    restoreArtifactVersion: files.restoreArtifactVersion,
+    saveArtifactCopy: files.saveArtifactCopy,
+    revealArtifact: files.revealArtifact,
+    openArtifactExternal: files.openArtifactExternal,
+    openArtifactPreview: files.openArtifactPreview,
+    closeArtifactPreview: files.closeArtifactPreview,
+    readArtifactPreview: files.readArtifactPreview,
+    searchFiles: files.searchFiles,
+    openFileInConversation,
+    clearRevealTarget: files.clearRevealTarget,
   };
 }

@@ -6,6 +6,7 @@ import {
   FolderOpenIcon,
   HistoryIcon,
   LoaderCircleIcon,
+  MessageSquareIcon,
   MinusIcon,
   PlusIcon,
   RotateCcwIcon,
@@ -462,6 +463,20 @@ function FilePreviewShellContent({
                 <PlusIcon aria-hidden="true" />
               </Button>
             </div>
+          ) : null}
+
+          {actions.onOpenConversation !== undefined ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              disabled={busy}
+              onClick={actions.onOpenConversation}
+              className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            >
+              <MessageSquareIcon aria-hidden="true" />
+              Open conversation
+            </Button>
           ) : null}
 
           {actions.onReveal !== undefined ? (

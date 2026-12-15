@@ -24,6 +24,7 @@ import {
   type StudioChatPage,
   StudioIpcChannel,
   type StudioPickedAttachments,
+  type StudioPrivateFileEntry,
   type StudioProviderActionResult,
   type StudioSnapshot,
 } from "../../studioIpc.ts";
@@ -139,6 +140,22 @@ const decodeArtifactAction = Schema.decodeUnknownOption(
     versionNumber: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   }),
 );
+const decodeSearchFiles = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...ScopeFields,
+    query: Schema.String.check(Schema.isMaxLength(500)),
+    filter: Schema.Literals([
+      "all",
+      "pdf",
+      "spreadsheet",
+      "presentation",
+      "markdown",
+      "image",
+      "other",
+    ]),
+    limit: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  }),
+);
 const decodeAccountAction = Schema.decodeUnknownOption(Schema.Struct({ accountId: AccountId }));
 
 export interface StudioIpcHandlers {
@@ -197,6 +214,9 @@ export interface StudioIpcHandlers {
   readonly [StudioIpcChannel.readStudioArtifactPreview]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioArtifactPreviewPayload>>;
+  readonly [StudioIpcChannel.searchStudioFiles]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioPrivateFileEntry>>>;
   readonly [StudioIpcChannel.rescanStudioArtifacts]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly createdCount: number }>>;
@@ -332,6 +352,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeArtifactAction,
       "read artifact preview request",
       (req) => studio.readArtifactPreview(req),
+    ),
+
+    [StudioIpcChannel.searchStudioFiles]: onValid(
+      decodeSearchFiles,
+      "search studio files request",
+      (req) => studio.searchFiles(req),
     ),
 
     [StudioIpcChannel.rescanStudioArtifacts]: onValid(

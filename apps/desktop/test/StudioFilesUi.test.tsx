@@ -94,6 +94,9 @@ const makeController = (overrides: Partial<StudioController> = {}): StudioContro
   chatPage: null,
   sidebarTab: "chats",
   previewTarget: null,
+  revealTarget: null,
+  focusComposerToken: 0,
+  attachmentsByChat: {},
   target: baseTarget,
   favorites: [],
   stickyEfforts: {},
@@ -105,6 +108,7 @@ const makeController = (overrides: Partial<StudioController> = {}): StudioContro
   archiveChat: vi.fn<(chatId: string) => Promise<void>>(async () => undefined),
   deleteChat: vi.fn<(chatId: string) => Promise<void>>(async () => undefined),
   saveDraft: vi.fn<(chatId: string, draftText: string) => void>(),
+  setChatAttachments: vi.fn<StudioController["setChatAttachments"]>(),
   setTarget: vi.fn<(next: RunTarget) => void>(),
   toggleFavorite: vi.fn<(provider: StudioProvider, model: string) => void>(),
   pickAttachments: vi.fn<() => Promise<StudioPickedAttachments>>(async () => ({
@@ -152,6 +156,9 @@ const makeController = (overrides: Partial<StudioController> = {}): StudioContro
     error: "not_found",
     message: "Not found",
   })),
+  searchFiles: vi.fn<StudioController["searchFiles"]>(async () => ({ ok: true, data: [] })),
+  openFileInConversation: vi.fn<StudioController["openFileInConversation"]>(),
+  clearRevealTarget: vi.fn<StudioController["clearRevealTarget"]>(),
   ...overrides,
 });
 

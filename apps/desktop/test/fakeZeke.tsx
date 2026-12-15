@@ -1591,6 +1591,7 @@ export function stubZeke(
     openStudioArtifactExternal: () => Promise.resolve({ ok: true, data: { opened: true } }),
     readStudioArtifactPreview: () =>
       Promise.resolve({ ok: false, error: "not_found", message: "Stub" }),
+    searchStudioFiles: () => Promise.resolve({ ok: true, data: [] }),
     rescanStudioArtifacts: () => Promise.resolve({ ok: true, data: { createdCount: 0 } }),
     hasStudioAccountData: () => Promise.resolve(false),
     deleteStudioAccountData: () => Promise.resolve({ ok: true, data: { trashedAccount: false } }),

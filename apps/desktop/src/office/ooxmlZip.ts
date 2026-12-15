@@ -135,15 +135,16 @@ const inflateRawBounded = async (
 
   try {
     for (;;) {
-      const { value, done } = await reader.read();
-      if (done) {
+      const result = await reader.read();
+      if (result.done) {
         break;
       }
-      if (value === undefined || value.byteLength === 0) {
+      const chunk: unknown = result.value;
+      if (!(chunk instanceof Uint8Array) || chunk.byteLength === 0) {
         continue;
       }
-      total += value.byteLength;
-      onDecompressedChunk(value.byteLength);
+      total += chunk.byteLength;
+      onDecompressedChunk(chunk.byteLength);
       if (total > maxBytes) {
         await reader.cancel().catch(() => undefined);
         throw new OfficeParseError(
@@ -151,7 +152,7 @@ const inflateRawBounded = async (
           "Archive entry exceeds the safe decompressed preview limit.",
         );
       }
-      chunks.push(value);
+      chunks.push(chunk);
     }
   } catch (error) {
     await reader.cancel().catch(() => undefined);

@@ -16,6 +16,7 @@ import {
   snapshotChatWorkArtifacts,
   StudioArtifactError,
 } from "./StudioArtifacts.ts";
+import type { StudioArtifactIndexer } from "./studioArtifactIndexer.ts";
 import type { StudioDirectoriesService, StudioFileShellService } from "./StudioDirectories.ts";
 import type { StudioExternalWatcher } from "./studioExternalWatch.ts";
 import {
@@ -40,6 +41,7 @@ import {
   storeErrorAnswer,
   type StudioService,
 } from "./studioProjection.ts";
+import { searchStudioFilesInScope } from "./studioSearchActions.ts";
 import type { DeferredSnapshotDrainer } from "./studioSnapshotDrain.ts";
 
 export { serveStudioArtifactBytes, type StudioServedArtifact };
@@ -359,6 +361,7 @@ export interface StudioFileOperationsDeps {
   ) => Effect.Effect<void>;
   readonly cancelAccountScopes: (accountId: string) => Effect.Effect<void>;
   readonly deferredDrainer: DeferredSnapshotDrainer;
+  readonly artifactIndexer: StudioArtifactIndexer;
 }
 
 export const makeStudioFileOperations = (
@@ -371,6 +374,7 @@ export const makeStudioFileOperations = (
   | "revealArtifact"
   | "openArtifactExternal"
   | "readArtifactPreview"
+  | "searchFiles"
   | "rescanChatArtifacts"
   | "hasAccountData"
   | "deleteAccountData"
@@ -397,6 +401,7 @@ export const makeStudioFileOperations = (
     emitInvalidated,
     cancelAccountScopes,
     deferredDrainer,
+    artifactIndexer,
   } = deps;
 
   return {
@@ -582,6 +587,7 @@ export const makeStudioFileOperations = (
             }),
           );
           if (restored.ok) {
+            artifactIndexer.enqueue(scope, restored.data.artifact, restored.data.version);
             yield* emitVisibleOrBackground(scope, restored.data.artifact.chatId);
           }
           return restored;
@@ -673,6 +679,7 @@ export const makeStudioFileOperations = (
                         summary.createdVersions.length > 0 &&
                         knownOpenScopes.has(watchedKey)
                       ) {
+                        artifactIndexer.enqueueVersions(watchedScope, summary.createdVersions);
                         yield* emitVisibleOrBackground(watchedScope, watchedChatId);
                       }
                       deferredDrainer.schedule(
@@ -702,6 +709,11 @@ export const makeStudioFileOperations = (
           request.versionNumber,
           (err) => recordScopeError(scope, err),
         ),
+      ),
+
+    searchFiles: (request) =>
+      withValidatedScope(request, (scope) =>
+        searchStudioFilesInScope(store, scope, request, (err) => recordScopeError(scope, err)),
       ),
 
     rescanChatArtifacts: (requestedScope, chatId) =>
@@ -771,6 +783,7 @@ export const makeStudioFileOperations = (
               return summary;
             }
             if (summary.data.createdVersions.length > 0) {
+              artifactIndexer.enqueueVersions(scope, summary.data.createdVersions);
               yield* emitVisibleOrBackground(scope, chatId);
             }
             deferredDrainer.schedule(scope, sKey, chatId, null, summary.data);
@@ -849,3 +862,94 @@ export const makeStudioFileOperations = (
       }),
   };
 };
+
+/**
+ * Moves a chat's managed folder to the OS Trash before soft-deleting it in SQLite
+ * (which also deletes its `artifact_search_fts` entries transactionally) so a
+ * failed Trash move leaves the chat retryable.
+ */
+export const deleteStudioChatAction = (deps: {
+  readonly scope: StudioScope;
+  readonly chatId: string;
+  readonly knownOpenScopes: ReadonlyMap<string, StudioScope>;
+  readonly deletingChatKeys: Set<string>;
+  readonly store: StudioStoreService;
+  readonly directories: StudioDirectoriesService;
+  readonly externalWatcher: StudioExternalWatcher;
+  readonly deferredDrainer: DeferredSnapshotDrainer;
+  readonly artifactIndexer: StudioArtifactIndexer;
+  readonly cancelChatRuns: Effect.Effect<void>;
+  readonly clearVisibleChatIfMatches: (chatId: string) => void;
+  readonly recordScopeError: (scope: StudioScope, error: StudioStoreError) => void;
+  readonly emitVisibleOrBackground: (
+    scope: StudioScope,
+    chatId: string | null,
+    backgroundReason?: StudioInvalidatedEvent["reason"],
+  ) => Effect.Effect<void>;
+}): Effect.Effect<StudioAnswer<{ readonly deleted: boolean; readonly trashedFolder: boolean }>> =>
+  Effect.gen(function* () {
+    const { scope, chatId } = deps;
+    const sKey = scopeKeyOf(scope);
+    if (!deps.knownOpenScopes.has(sKey)) {
+      return {
+        ok: false as const,
+        error: "scope_mismatch" as const,
+        message: "Studio scope is no longer active.",
+      };
+    }
+    const existing = yield* runStoreAnswer(deps.store.getChat(scope, chatId), (err) =>
+      deps.recordScopeError(scope, err),
+    );
+    if (!existing.ok) {
+      return existing;
+    }
+    if (existing.data === undefined || existing.data.deletedAt !== null) {
+      return {
+        ok: false as const,
+        error: "not_found" as const,
+        message: "Conversation was not found.",
+      };
+    }
+    const chatDeleteKey = `${sKey}:${chatId}`;
+    deps.deletingChatKeys.add(chatDeleteKey);
+    return yield* Effect.gen(function* () {
+      deps.externalWatcher.closeChat(sKey, chatId);
+      deps.deferredDrainer.cancel(sKey, chatId);
+      deps.artifactIndexer.cancelChat(sKey, chatId);
+      yield* deps.cancelChatRuns;
+
+      const trashResult = yield* deps.directories.trashChatDirectory(scope, chatId).pipe(
+        Effect.map((trashedFolder) => ({ ok: true as const, trashedFolder })),
+        Effect.catch(() =>
+          Effect.succeed({
+            ok: false as const,
+            error: "internal_error" as const,
+            message:
+              "Could not move this conversation's files to Trash. Close any app using its files and try deleting again.",
+          }),
+        ),
+      );
+      if (!trashResult.ok) {
+        yield* deps.emitVisibleOrBackground(scope, chatId);
+        return trashResult;
+      }
+      const deleted = yield* runStoreAnswer(deps.store.softDeleteChat(scope, chatId), (err) =>
+        deps.recordScopeError(scope, err),
+      );
+      if (!deleted.ok) {
+        return deleted;
+      }
+      deps.clearVisibleChatIfMatches(chatId);
+      yield* deps.emitVisibleOrBackground(scope, null, "chat_list_changed");
+      return {
+        ok: true as const,
+        data: { deleted: true, trashedFolder: trashResult.trashedFolder },
+      };
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          deps.deletingChatKeys.delete(chatDeleteKey);
+        }),
+      ),
+    );
+  });

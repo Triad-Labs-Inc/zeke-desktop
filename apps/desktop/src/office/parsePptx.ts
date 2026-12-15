@@ -90,6 +90,8 @@ export interface ParsedPptxDeck {
 export interface ParsePptxOptions {
   readonly zipLimits?: ZipSecurityLimits;
   readonly maxSlides?: number;
+  /** Set `false` for text-only indexing to skip decompressing `ppt/media/*` image bytes. */
+  readonly includeMedia?: boolean;
 }
 
 const detectSafeRasterMime = (
@@ -302,6 +304,7 @@ interface ImageBudgetState {
   count: number;
   bytes: number;
   truncated: boolean;
+  readonly includeMedia: boolean;
   readonly cache: Map<string, CachedRasterMedia | null>;
 }
 
@@ -358,6 +361,21 @@ const parseSlideTree = async (
         elements.push(table);
       }
     } else if (child.local === "pic") {
+      const nvPicPr = xmlChild(child, "nvPicPr");
+      const cNvPr = nvPicPr !== undefined ? xmlChild(nvPicPr, "cNvPr") : undefined;
+      const rawAlt = cNvPr?.attrs.descr || cNvPr?.attrs.name || "";
+      if (!imageBudget.includeMedia) {
+        if (rawAlt.length > 0) {
+          elements.push({
+            kind: "image",
+            box: null,
+            mimeType: "image/png",
+            bytes: new Uint8Array(0),
+            alt: rawAlt.slice(0, 200),
+          });
+        }
+        continue;
+      }
       if (imageBudget.count >= pptxMaxImagesTotal || imageBudget.bytes >= pptxMaxTotalImageBytes) {
         imageBudget.truncated = true;
         continue;
@@ -410,9 +428,7 @@ const parseSlideTree = async (
         continue;
       }
 
-      const nvPicPr = xmlChild(child, "nvPicPr");
-      const cNvPr = nvPicPr !== undefined ? xmlChild(nvPicPr, "cNvPr") : undefined;
-      const alt = (cNvPr?.attrs.descr || cNvPr?.attrs.name || "Slide image").slice(0, 200);
+      const alt = (rawAlt || "Slide image").slice(0, 200);
 
       elements.push({
         kind: "image",
@@ -520,6 +536,7 @@ export const parsePptxDeck = async (
     count: 0,
     bytes: 0,
     truncated: sldIds.length > maxSlides,
+    includeMedia: options.includeMedia ?? true,
     cache: new Map(),
   };
 

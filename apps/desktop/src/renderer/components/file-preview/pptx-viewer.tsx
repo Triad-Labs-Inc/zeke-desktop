@@ -7,13 +7,13 @@ import {
   StickyNoteIcon,
 } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useState } from "react";
-import { officeWork } from "../../lib/office/officeClient.ts";
-import { OfficeParseError } from "../../lib/office/ooxmlZip.ts";
+import { OfficeParseError } from "../../../office/ooxmlZip.ts";
 import type {
   ParsedPptxDeck,
   ParsedPptxSlide,
   ParsedSlideElement,
-} from "../../lib/office/parsePptx.ts";
+} from "../../../office/parsePptx.ts";
+import { officeWork } from "../../lib/office/officeClient.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog, DialogContent } from "../ui/dialog.tsx";

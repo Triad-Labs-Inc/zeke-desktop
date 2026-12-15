@@ -6,13 +6,16 @@ import type {
   StudioRun,
 } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
-import { studioArtifactKindForPath, studioFileUrl } from "@zeke/shared/studioFileUrls";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { PaperclipIcon, SparklesIcon } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import type { StudioArtifactWithVersions } from "../../../studioIpc.ts";
 import { modelLabelFor, studioProviderLabels } from "../../lib/studioModels.ts";
 import type { StudioController } from "../../lib/useStudio.ts";
+import {
+  buildStudioPreviewSource,
+  makeStudioPreviewBytesReader,
+} from "../../lib/useStudioFiles.ts";
 import { cn } from "../../lib/utils.ts";
 import { FilePreviewShell } from "../file-preview/file-preview-shell.tsx";
 import type { FilePreviewActions, FilePreviewSource } from "../file-preview/file-preview-types.ts";
@@ -22,6 +25,7 @@ import { StudioActivityAndPlan } from "./studio-activity-and-plan.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
 import { StudioFileCard } from "./studio-file-card.tsx";
+import { StudioFilesView } from "./studio-files-view.tsx";
 import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
 
 const autoScrollThresholdPx = 80;
@@ -55,6 +59,34 @@ function StudioRunContext({
   );
 }
 
+function HighlightedStudioFileCard({
+  item,
+  highlighted,
+  studio,
+}: {
+  readonly item: StudioArtifactWithVersions;
+  readonly highlighted: boolean;
+  readonly studio: StudioController;
+}) {
+  return (
+    <div
+      data-studio-artifact-id={item.artifact.artifactId}
+      data-highlighted={highlighted ? "true" : undefined}
+      className={cn("rounded-xl transition-shadow", highlighted ? "ring-2 ring-ring" : "")}
+    >
+      <StudioFileCard
+        item={item}
+        busy={studio.busyAction}
+        onSaveCopy={studio.saveArtifactCopy}
+        onReveal={studio.revealArtifact}
+        onOpenExternal={studio.openArtifactExternal}
+        onRestoreVersion={studio.restoreArtifactVersion}
+        onPreview={studio.openArtifactPreview}
+      />
+    </div>
+  );
+}
+
 /**
  * Main column for the Studio place matching Paper Iteration 2:
  * - Calm header with conversation title and active model/provider context.
@@ -64,6 +96,19 @@ function StudioRunContext({
  * - Consent-guided provider setup card whenever the chosen CLI is not ready.
  */
 export function StudioPage({
+  studio,
+  notices,
+}: {
+  readonly studio: StudioController;
+  readonly notices?: ReactNode;
+}) {
+  if (studio.sidebarTab === "files") {
+    return <StudioFilesView studio={studio} notices={notices} />;
+  }
+  return <StudioChatView studio={studio} notices={notices} />;
+}
+
+function StudioChatView({
   studio,
   notices,
 }: {
@@ -99,15 +144,55 @@ export function StudioPage({
 
   const lastScrolledChatIdRef = useRef<string | null>(studio.selectedChatId);
   const scrollSignal = messages.length + (messages.at(-1)?.content.length ?? 0) + approvals.length;
+  const hasPendingReveal =
+    studio.revealTarget !== null && studio.revealTarget.chatId === studio.selectedChatId;
+  const activeReveal =
+    chatPage !== null &&
+    studio.revealTarget !== null &&
+    studio.revealTarget.chatId === chatPage.chat.chatId
+      ? studio.revealTarget
+      : null;
+
   useEffect(() => {
     if (lastScrolledChatIdRef.current !== studio.selectedChatId) {
       lastScrolledChatIdRef.current = studio.selectedChatId;
-      stickToBottomRef.current = true;
+      stickToBottomRef.current = !hasPendingReveal;
+    }
+    if (hasPendingReveal) {
+      // Disengage bottom-sticking so clearing the highlight ring after 2.6s never yanks scroll back down.
+      stickToBottomRef.current = false;
+      return;
     }
     if (scrollSignal > 0 && stickToBottomRef.current) {
       scrollEndRef.current?.scrollIntoView?.({ block: "end" });
     }
-  }, [studio.selectedChatId, scrollSignal]);
+  }, [studio.selectedChatId, scrollSignal, hasPendingReveal]);
+
+  const { clearRevealTarget } = studio;
+  useEffect(() => {
+    if (activeReveal === null) {
+      return undefined;
+    }
+    const container = scrollContainerRef.current;
+    if (container !== null) {
+      const targetEl =
+        Array.from(container.querySelectorAll<HTMLElement>("[data-studio-artifact-id]")).find(
+          (el) => el.dataset.studioArtifactId === activeReveal.artifactId,
+        ) ??
+        (activeReveal.runId !== null
+          ? Array.from(container.querySelectorAll<HTMLElement>("[data-studio-run-id]")).find(
+              (el) => el.dataset.studioRunId === activeReveal.runId,
+            )
+          : undefined);
+      targetEl?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    }
+    const timer = setTimeout(() => {
+      clearRevealTarget(activeReveal.token);
+    }, 2_600);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [activeReveal, clearRevealTarget]);
 
   const handleTimelineScroll = () => {
     const el = scrollContainerRef.current;
@@ -168,48 +253,19 @@ export function StudioPage({
     closeArtifactPreview,
   } = studio;
 
-  const readPreviewBytes = useCallback(
-    async (artifactId: string, versionNumber?: number) => {
-      const answer = await readArtifactPreview(artifactId, versionNumber ?? 1);
-      if (!answer.ok) {
-        return { ok: false as const, message: answer.message };
-      }
-      return {
-        ok: true as const,
-        bytes: answer.data.bytes,
-        ...(answer.data.companionPdf !== undefined
-          ? { companionPdfBytes: answer.data.companionPdf.bytes }
-          : {}),
-      };
-    },
+  const readPreviewBytes = useMemo(
+    () => makeStudioPreviewBytesReader(readArtifactPreview),
     [readArtifactPreview],
   );
 
   const previewSource: FilePreviewSource | null =
     previewArtifactItem !== undefined && previewVersionNumber !== undefined
-      ? (() => {
-          const { artifact, versions: itemVersions } = previewArtifactItem;
-          const latestVersionNumber = itemVersions[0]?.versionNumber;
-          const kind = studioArtifactKindForPath(artifact.relativePath);
-          return {
-            id: artifact.artifactId,
-            displayName: artifact.displayName,
-            subtitlePath: artifact.relativePath,
-            mimeType: artifact.mimeType,
-            sizeBytes: artifact.sizeBytes,
-            activeVersionNumber: previewVersionNumber,
-            versions: itemVersions.map((v) => ({
-              versionNumber: v.versionNumber,
-              sizeBytes: v.sizeBytes,
-              isLatest: v.versionNumber === latestVersionNumber,
-              isInitial: v.versionNumber === 1,
-            })),
-            ...(kind === "image"
-              ? { imageUrl: studioFileUrl(artifact.artifactId, previewVersionNumber) }
-              : {}),
-            readBytes: readPreviewBytes,
-          };
-        })()
+      ? buildStudioPreviewSource({
+          artifact: previewArtifactItem.artifact,
+          versions: previewArtifactItem.versions,
+          activeVersionNumber: previewVersionNumber,
+          readBytes: readPreviewBytes,
+        })
       : null;
 
   const previewActions: FilePreviewActions | null =
@@ -228,22 +284,6 @@ export function StudioPage({
           onClose: closeArtifactPreview,
         }
       : null;
-
-  if (studio.sidebarTab === "files") {
-    return (
-      <main aria-label="Studio" className="flex min-h-0 flex-1 flex-col bg-background">
-        <PageHeader title="Private files" />
-        {notices}
-        <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-          <p className="text-[14px]/6 font-medium text-foreground">No private files yet</p>
-          <p className="mt-1 max-w-md text-[13px]/5 text-muted-foreground">
-            Documents, spreadsheets, and slide decks created in your Studio conversations will
-            appear here.
-          </p>
-        </div>
-      </main>
-    );
-  }
 
   const headerTitle =
     chatPage !== null && chatPage.chat.title.trim().length > 0
@@ -342,7 +382,24 @@ export function StudioPage({
                         </div>
                       </div>
                     ) : (
-                      <div className="flex w-full flex-col gap-2.5">
+                      <div
+                        data-studio-run-id={linkedRun?.runId}
+                        data-highlighted={
+                          activeReveal !== null &&
+                          linkedRun !== undefined &&
+                          activeReveal.runId === linkedRun.runId
+                            ? "true"
+                            : undefined
+                        }
+                        className={cn(
+                          "flex w-full flex-col gap-2.5 rounded-xl transition-shadow",
+                          activeReveal !== null &&
+                            linkedRun !== undefined &&
+                            activeReveal.runId === linkedRun.runId
+                            ? "ring-2 ring-ring/60 ring-offset-4 ring-offset-background"
+                            : "",
+                        )}
+                      >
                         {showRunContext && linkedRun !== undefined ? (
                           <StudioRunContext
                             run={linkedRun}
@@ -359,15 +416,11 @@ export function StudioPage({
                         ) : null}
 
                         {runArtifacts.map((item) => (
-                          <StudioFileCard
+                          <HighlightedStudioFileCard
                             key={item.artifact.artifactId}
                             item={item}
-                            busy={studio.busyAction}
-                            onSaveCopy={studio.saveArtifactCopy}
-                            onReveal={studio.revealArtifact}
-                            onOpenExternal={studio.openArtifactExternal}
-                            onRestoreVersion={studio.restoreArtifactVersion}
-                            onPreview={studio.openArtifactPreview}
+                            highlighted={activeReveal?.artifactId === item.artifact.artifactId}
+                            studio={studio}
                           />
                         ))}
                       </div>
@@ -382,8 +435,19 @@ export function StudioPage({
               .filter((run) => !firstAssistantMessageIdByRun.has(run.runId))
               .map((run) => {
                 const runArtifacts = artifactsByRunId.get(run.runId) ?? [];
+                const runHighlighted = activeReveal?.runId === run.runId;
                 return (
-                  <div key={run.runId} className="flex flex-col gap-2.5">
+                  <div
+                    key={run.runId}
+                    data-studio-run-id={run.runId}
+                    data-highlighted={runHighlighted ? "true" : undefined}
+                    className={cn(
+                      "flex flex-col gap-2.5 rounded-xl transition-shadow",
+                      runHighlighted
+                        ? "ring-2 ring-ring/60 ring-offset-4 ring-offset-background"
+                        : "",
+                    )}
+                  >
                     <StudioRunContext
                       run={run}
                       activities={activitiesByRun[run.runId] ?? []}
@@ -391,15 +455,11 @@ export function StudioPage({
                       onDecideApproval={studio.decideApproval}
                     />
                     {runArtifacts.map((item) => (
-                      <StudioFileCard
+                      <HighlightedStudioFileCard
                         key={item.artifact.artifactId}
                         item={item}
-                        busy={studio.busyAction}
-                        onSaveCopy={studio.saveArtifactCopy}
-                        onReveal={studio.revealArtifact}
-                        onOpenExternal={studio.openArtifactExternal}
-                        onRestoreVersion={studio.restoreArtifactVersion}
-                        onPreview={studio.openArtifactPreview}
+                        highlighted={activeReveal?.artifactId === item.artifact.artifactId}
+                        studio={studio}
                       />
                     ))}
                   </div>
@@ -408,15 +468,11 @@ export function StudioPage({
 
             {/* Show chat files updated externally or restored without a linked run */}
             {unlinkedArtifacts.map((item) => (
-              <StudioFileCard
+              <HighlightedStudioFileCard
                 key={item.artifact.artifactId}
                 item={item}
-                busy={studio.busyAction}
-                onSaveCopy={studio.saveArtifactCopy}
-                onReveal={studio.revealArtifact}
-                onOpenExternal={studio.openArtifactExternal}
-                onRestoreVersion={studio.restoreArtifactVersion}
-                onPreview={studio.openArtifactPreview}
+                highlighted={activeReveal?.artifactId === item.artifact.artifactId}
+                studio={studio}
               />
             ))}
 
@@ -436,6 +492,12 @@ export function StudioPage({
           chatId={studio.selectedChatId}
           initialDraft={chatPage?.chat.draftText ?? ""}
           draftLoaded={chatPage !== null}
+          persistedAttachments={
+            studio.selectedChatId !== null
+              ? studio.attachmentsByChat[studio.selectedChatId]
+              : undefined
+          }
+          focusRequestToken={studio.focusComposerToken}
           target={studio.target}
           capabilities={capabilities}
           favorites={studio.favorites}
@@ -444,6 +506,7 @@ export function StudioPage({
           providerReady={providerReady}
           busyAction={studio.busyAction}
           onDraftChange={studio.saveDraft}
+          onAttachmentsChange={studio.setChatAttachments}
           onChangeTarget={studio.setTarget}
           onToggleFavorite={studio.toggleFavorite}
           onPickAttachments={studio.pickAttachments}

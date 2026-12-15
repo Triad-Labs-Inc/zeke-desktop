@@ -1,13 +1,13 @@
 import { CheckIcon, CopyIcon, LoaderCircleIcon } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { copyToClipboard } from "../../lib/clipboard.ts";
-import { officeWork } from "../../lib/office/officeClient.ts";
-import { OfficeParseError } from "../../lib/office/ooxmlZip.ts";
+import { OfficeParseError } from "../../../office/ooxmlZip.ts";
 import {
   type ParsedXlsxCell,
   type ParsedXlsxWorkbook,
   xlsxColIndexToLetters,
-} from "../../lib/office/parseXlsx.ts";
+} from "../../../office/parseXlsx.ts";
+import { copyToClipboard } from "../../lib/clipboard.ts";
+import { officeWork } from "../../lib/office/officeClient.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 

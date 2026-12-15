@@ -34,6 +34,8 @@ export function StudioComposer({
   chatId,
   initialDraft,
   draftLoaded,
+  persistedAttachments,
+  focusRequestToken = 0,
   target,
   capabilities,
   favorites,
@@ -42,6 +44,7 @@ export function StudioComposer({
   providerReady,
   busyAction,
   onDraftChange,
+  onAttachmentsChange,
   onChangeTarget,
   onToggleFavorite,
   onPickAttachments,
@@ -51,6 +54,8 @@ export function StudioComposer({
   readonly chatId: string | null;
   readonly initialDraft: string;
   readonly draftLoaded: boolean;
+  readonly persistedAttachments?: ReadonlyArray<StudioAttachmentRef> | undefined;
+  readonly focusRequestToken?: number;
   readonly target: RunTarget;
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly favorites: ReadonlyArray<string>;
@@ -59,6 +64,10 @@ export function StudioComposer({
   readonly providerReady: boolean;
   readonly busyAction: boolean;
   readonly onDraftChange: (chatId: string, draftText: string) => void;
+  readonly onAttachmentsChange?: (
+    chatId: string,
+    attachments: ReadonlyArray<StudioAttachmentRef>,
+  ) => void;
   readonly onChangeTarget: (next: RunTarget) => void;
   readonly onToggleFavorite: (provider: StudioProvider, model: string) => void;
   readonly onPickAttachments?: () => Promise<StudioPickedAttachments>;
@@ -69,7 +78,11 @@ export function StudioComposer({
   readonly onStop: (runId: string) => Promise<void>;
 }) {
   const [text, setText] = useState(draftLoaded ? initialDraft : "");
-  const [attachments, setAttachments] = useState<ReadonlyArray<StudioAttachmentRef>>([]);
+  const [attachments, setAttachments] = useState<ReadonlyArray<StudioAttachmentRef>>(
+    () => persistedAttachments ?? [],
+  );
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const handledFocusTokenRef = useRef(0);
   const [dirty, setDirty] = useState(false);
   const [sending, setSending] = useState(false);
   const [pickingFiles, setPickingFiles] = useState(false);
@@ -87,10 +100,12 @@ export function StudioComposer({
   } | null>(null);
   const currentChatIdRef = useRef<string | null>(chatId);
   const currentTextRef = useRef(text);
+  const currentAttachmentsRef = useRef(attachments);
   const onDraftChangeRef = useRef(onDraftChange);
   useLayoutEffect(() => {
     currentChatIdRef.current = chatId;
     currentTextRef.current = text;
+    currentAttachmentsRef.current = attachments;
     onDraftChangeRef.current = onDraftChange;
   });
 
@@ -112,6 +127,9 @@ export function StudioComposer({
   // never wipes the user's prompt.
   const [trackedChatId, setTrackedChatId] = useState<string | null>(chatId);
   const [hydratedChatId, setHydratedChatId] = useState<string | null>(draftLoaded ? chatId : null);
+  const [lastHydratedDraft, setLastHydratedDraft] = useState<string>(
+    draftLoaded ? initialDraft : "",
+  );
   if (trackedChatId !== chatId) {
     const transitioningFromDraftlessNew =
       trackedChatId === null &&
@@ -124,17 +142,40 @@ export function StudioComposer({
     if (!transitioningFromDraftlessNew) {
       setDirty(false);
       setHydratedChatId(draftLoaded ? chatId : null);
+      setLastHydratedDraft(draftLoaded ? initialDraft : "");
       setText(draftLoaded ? initialDraft : "");
-      setAttachments([]);
+      setAttachments(persistedAttachments ?? []);
     } else {
       setHydratedChatId(chatId);
+      setLastHydratedDraft(initialDraft);
     }
-  } else if (draftLoaded && hydratedChatId !== chatId) {
+  } else if (
+    draftLoaded &&
+    (hydratedChatId !== chatId || (!dirty && initialDraft !== lastHydratedDraft))
+  ) {
     setHydratedChatId(chatId);
+    setLastHydratedDraft(initialDraft);
     if (!dirty) {
       setText(initialDraft);
     }
   }
+
+  useEffect(() => {
+    if (
+      focusRequestToken <= 0 ||
+      !draftLoaded ||
+      handledFocusTokenRef.current === focusRequestToken
+    ) {
+      return;
+    }
+    handledFocusTokenRef.current = focusRequestToken;
+    const el = textareaRef.current;
+    if (el !== null) {
+      el.focus();
+      const end = el.value.length;
+      el.setSelectionRange?.(end, end);
+    }
+  }, [focusRequestToken, draftLoaded]);
 
   useEffect(() => {
     const currentChatId = chatId;
@@ -215,15 +256,22 @@ export function StudioComposer({
       const stillOnSubmittedInput =
         (currentChatIdRef.current === submittedChatId || submittedChatId === null) &&
         currentTextRef.current === submittedText;
+      const clearedChatId = submittedChatId ?? currentChatIdRef.current;
       if (sent && stillOnSubmittedInput) {
         setText("");
         setAttachments([]);
+        if (clearedChatId !== null) {
+          onAttachmentsChange?.(clearedChatId, []);
+        }
         setDirty(false);
       } else if (
         sent &&
         (currentChatIdRef.current === submittedChatId || submittedChatId === null)
       ) {
         setAttachments([]);
+        if (clearedChatId !== null) {
+          onAttachmentsChange?.(clearedChatId, []);
+        }
       } else if (
         !sent &&
         droppedPending !== null &&
@@ -260,7 +308,13 @@ export function StudioComposer({
           // `null -> picked.chatId` transition even if `setPickingFiles(false)` runs in the same tick.
           setPreservedCreatedChatId(picked.chatId);
         }
-        setAttachments((prev) => [...prev, ...added]);
+        const targetChatId = startChatId ?? picked.chatId;
+        const next = [...currentAttachmentsRef.current, ...added];
+        currentAttachmentsRef.current = next;
+        setAttachments(next);
+        if (targetChatId !== null) {
+          onAttachmentsChange?.(targetChatId, next);
+        }
       }
     } finally {
       if (mountedRef.current) {
@@ -320,11 +374,16 @@ export function StudioComposer({
                 <button
                   type="button"
                   aria-label={`Remove ${file.name}`}
-                  onClick={() =>
-                    setAttachments((prev) =>
-                      prev.filter((candidate) => candidate.relativePath !== file.relativePath),
-                    )
-                  }
+                  onClick={() => {
+                    const next = currentAttachmentsRef.current.filter(
+                      (candidate) => candidate.relativePath !== file.relativePath,
+                    );
+                    currentAttachmentsRef.current = next;
+                    setAttachments(next);
+                    if (chatId !== null) {
+                      onAttachmentsChange?.(chatId, next);
+                    }
+                  }}
                   className="rounded-xs p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <XIcon aria-hidden="true" className="size-3" />
@@ -335,6 +394,7 @@ export function StudioComposer({
         ) : null}
 
         <textarea
+          ref={textareaRef}
           aria-label="Message Studio"
           rows={2}
           value={text}

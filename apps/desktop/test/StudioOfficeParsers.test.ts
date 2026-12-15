@@ -13,9 +13,9 @@ import {
   StudioFileShell,
 } from "../src/main/studio/StudioDirectories.ts";
 import { readStudioArtifactPreviewBytes } from "../src/main/studio/studioPreviewReader.ts";
-import { OfficeParseError, openSafeZip } from "../src/renderer/lib/office/ooxmlZip.ts";
-import { parsePptxDeck } from "../src/renderer/lib/office/parsePptx.ts";
-import { parseXlsxWorkbook } from "../src/renderer/lib/office/parseXlsx.ts";
+import { OfficeParseError, openSafeZip } from "../src/office/ooxmlZip.ts";
+import { parsePptxDeck } from "../src/office/parsePptx.ts";
+import { parseXlsxWorkbook } from "../src/office/parseXlsx.ts";
 import { buildTestZip, makeSamplePptx, makeSampleXlsx } from "./studioOfficeFixtures.ts";
 
 const compressDeflate = (raw: Uint8Array): Uint8Array => new Uint8Array(deflateRawSync(raw));

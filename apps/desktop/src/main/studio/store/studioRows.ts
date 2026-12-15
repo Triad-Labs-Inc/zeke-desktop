@@ -3,6 +3,7 @@ import {
   StudioArtifact,
   StudioArtifactVersion,
   StudioChat,
+  StudioChatStatus,
   StudioMessage,
   StudioMessageChunk,
   StudioProviderSession,
@@ -38,6 +39,7 @@ const corruptSqliteCodes = new Set([
 ]);
 
 const decodeChat = Schema.decodeUnknownSync(StudioChat);
+const decodeChatStatusSchema = Schema.decodeUnknownSync(StudioChatStatus);
 const decodeMessage = Schema.decodeUnknownSync(StudioMessage);
 const decodeMessageChunk = Schema.decodeUnknownSync(StudioMessageChunk);
 const decodeRun = Schema.decodeUnknownSync(StudioRun);
@@ -110,6 +112,11 @@ const decodeSafe = <A>(
     return corruptRow(dbPath, reason);
   }
 };
+
+export const decodeChatStatus = (
+  dbPath: string,
+  value: SQLOutputValue | undefined,
+): StudioChatStatus => decodeSafe(dbPath, "corrupt_chat_status", decodeChatStatusSchema, value);
 
 export const decodeChatRow = (dbPath: string, row: SqlRow): StudioChat =>
   decodeSafe(dbPath, "corrupt_chat_row", decodeChat, {

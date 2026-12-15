@@ -8,16 +8,26 @@ import type {
   StudioArtifactVersion,
   StudioAttachmentRef,
   StudioChat,
+  StudioChatStatus,
   StudioMessage,
   StudioProvider,
   StudioProviderSession,
   StudioRun,
   StudioScope,
 } from "@zeke/shared";
+import type { StudioArtifactKind } from "@zeke/shared/studioFileUrls";
 
 /** Lifecycle phase of the supervised local Studio runner utility process. */
 export type RunnerSupervisorPhase =
   "idle" | "starting" | "ready" | "restarting" | "circuit_open" | "shutting_down" | "stopped";
+
+/**
+ * Private Use Area delimiters wrapping matched FTS5 terms inside Studio search
+ * snippets. Stripped from indexed content so literal `[...]` brackets in
+ * Markdown, JSON, or code never falsely highlight in Private Files results.
+ */
+export const studioSnippetOpenSentinel = "\uE000";
+export const studioSnippetCloseSentinel = "\uE001";
 
 /**
  * Shared IPC contracts for Agentic Studio, separated from `ipc.ts` (which
@@ -47,6 +57,7 @@ export const StudioIpcChannel = {
   revealStudioArtifact: "studio:reveal-artifact",
   openStudioArtifactExternal: "studio:open-artifact-external",
   readStudioArtifactPreview: "studio:read-artifact-preview",
+  searchStudioFiles: "studio:search-files",
   rescanStudioArtifacts: "studio:rescan-artifacts",
   hasStudioAccountData: "studio:has-account-data",
   deleteStudioAccountData: "studio:delete-account-data",
@@ -76,6 +87,7 @@ export const studioChannels = [
   StudioIpcChannel.revealStudioArtifact,
   StudioIpcChannel.openStudioArtifactExternal,
   StudioIpcChannel.readStudioArtifactPreview,
+  StudioIpcChannel.searchStudioFiles,
   StudioIpcChannel.rescanStudioArtifacts,
   StudioIpcChannel.hasStudioAccountData,
   StudioIpcChannel.deleteStudioAccountData,
@@ -249,6 +261,29 @@ export interface StudioArtifactPreviewPayload {
   };
 }
 
+export type StudioPrivateFileFilter =
+  "all" | "pdf" | "spreadsheet" | "presentation" | "markdown" | "image" | "other";
+
+export interface StudioSearchFilesRequest {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly query: string;
+  readonly filter: StudioPrivateFileFilter;
+  readonly limit?: number;
+}
+
+export interface StudioPrivateFileEntry {
+  readonly artifact: StudioArtifact;
+  readonly versions: ReadonlyArray<StudioArtifactVersion>;
+  readonly latestVersion: StudioArtifactVersion | null;
+  readonly chatId: string;
+  readonly chatTitle: string;
+  readonly chatStatus: StudioChatStatus;
+  readonly producingRunId: string | null;
+  readonly kind: StudioArtifactKind;
+  readonly snippet: string | null;
+}
+
 export interface StudioPickedAttachments {
   readonly chatId: string | null;
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;
@@ -323,6 +358,9 @@ export interface StudioZekeApi {
   readonly readStudioArtifactPreview: (
     request: StudioArtifactActionRequest,
   ) => Promise<StudioAnswer<StudioArtifactPreviewPayload>>;
+  readonly searchStudioFiles: (
+    request: StudioSearchFilesRequest,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioPrivateFileEntry>>>;
   readonly rescanStudioArtifacts: (
     accountId: string,
     workspaceId: string,

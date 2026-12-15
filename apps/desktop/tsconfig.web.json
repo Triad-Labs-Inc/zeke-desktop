@@ -7,6 +7,7 @@
   },
   "include": [
     "src/renderer",
+    "src/office",
     "src/ipc.ts",
     "src/titleBar.ts",
     "src/sidebarWidth.ts",
