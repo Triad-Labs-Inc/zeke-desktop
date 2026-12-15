@@ -15,6 +15,7 @@ import type { SystemBrowser } from "../accounts/Accounts.ts";
 import type { Clipboard } from "../members/Members.ts";
 import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
+import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
 import {
   allowedProviderInstallUrls,
   fallbackAuthCommands,
@@ -185,7 +186,11 @@ const reconcileProviderCapability = (
 
 /**
  * Merges full or partial `CapabilitiesReport` snapshots into the cached list:
- * - Preserves unaffected providers during targeted missing-model retries.
+ * - Full probes (`partial !== true`): emit `incoming` in canonical order,
+ *   reconciling against `previous` and evicting any provider absent from `incoming`
+ *   (so stale disk-seeded providers cannot survive a failed/removed adapter).
+ * - Partial retries (`partial === true`): update only targeted providers in place
+ *   while preserving unaffected providers.
  * - Never downgrades a `"ready"` provider with discovered live `modelInfos`
  *   back to static fallback models on a transient timeout, while always
  *   applying status changes, new live models, or CLI/config updates.
@@ -193,14 +198,23 @@ const reconcileProviderCapability = (
 export const mergeProviderCapabilities = (
   previous: ReadonlyArray<RunnerProviderCapability>,
   incoming: ReadonlyArray<RunnerProviderCapability>,
+  options?: { readonly partial?: boolean },
 ): ReadonlyArray<RunnerProviderCapability> => {
   if (incoming.length === 0) {
     return previous;
   }
   const incomingByProvider = new Map(incoming.map((c) => [c.provider, c] as const));
+  if (options?.partial !== true) {
+    const previousByProvider = new Map(previous.map((c) => [c.provider, c] as const));
+    const merged: Array<RunnerProviderCapability> = [];
+    for (const next of incomingByProvider.values()) {
+      merged.push(reconcileProviderCapability(previousByProvider.get(next.provider), next));
+    }
+    return merged;
+  }
+
   const merged: Array<RunnerProviderCapability> = [];
   const seen = new Set<StudioProvider>();
-
   for (const prev of previous) {
     seen.add(prev.provider);
     const next = incomingByProvider.get(prev.provider);
@@ -235,6 +249,7 @@ export const createCapabilityProbeController = (deps: {
   ) => Effect.Effect<void>;
   readonly probeTimeoutMillis?: number;
   readonly missingModelRetryCooldownMillis?: number;
+  readonly modelCache?: StudioModelCacheStore;
   readonly now?: () => number;
 }) => {
   // Worst-case sequential Antigravity budget: 5s `--version` + 5s `login --status`
@@ -244,7 +259,11 @@ export const createCapabilityProbeController = (deps: {
   const missingModelRetryCooldownMillis = deps.missingModelRetryCooldownMillis ?? 15_000;
   const now = deps.now ?? Date.now;
 
-  let cached: ReadonlyArray<RunnerProviderCapability> = [];
+  // Seed with last-known-good discovered models from disk (when enabled) so cold
+  // startup displays real models immediately while `probedOnce = false` still
+  // triggers a live CLI auth + model verification probe in the background.
+  let cached: ReadonlyArray<RunnerProviderCapability> =
+    deps.enabled && deps.modelCache !== undefined ? deps.modelCache.load() : [];
   let probedOnce = false;
   let probeGeneration = 0;
   const activeGenerations = new Set<number>();
@@ -253,14 +272,8 @@ export const createCapabilityProbeController = (deps: {
   const missingLiveModelProviders = (): ReadonlyArray<StudioProvider> =>
     cached.filter(isMissingLiveModels).map((c) => c.provider);
 
-  const canRetryMissingLiveModels = (): boolean => {
-    if (missingLiveModelProviders().length === 0) {
-      return false;
-    }
-    return (
-      lastMissingRetryAt === null || now() - lastMissingRetryAt >= missingModelRetryCooldownMillis
-    );
-  };
+  const isCooldownElapsed = (): boolean =>
+    lastMissingRetryAt === null || now() - lastMissingRetryAt >= missingModelRetryCooldownMillis;
 
   const refresh = (
     force: boolean,
@@ -280,7 +293,7 @@ export const createCapabilityProbeController = (deps: {
         }
         if (probedOnce && cached.length > 0) {
           const missing = missingLiveModelProviders();
-          if (missing.length === 0 || !canRetryMissingLiveModels()) {
+          if (missing.length === 0 || !isCooldownElapsed()) {
             return cached;
           }
           providersToProbe = missing;
@@ -304,7 +317,9 @@ export const createCapabilityProbeController = (deps: {
           return cached;
         }
         if (probed.length > 0) {
-          cached = mergeProviderCapabilities(cached, probed);
+          cached = mergeProviderCapabilities(cached, probed, {
+            partial: isTargetedMissingRetry,
+          });
           if (!isTargetedMissingRetry) {
             probedOnce = true;
           }
@@ -313,8 +328,13 @@ export const createCapabilityProbeController = (deps: {
           } else if (force || isTargetedMissingRetry) {
             lastMissingRetryAt = now();
           }
-          if (options?.publish === true) {
+          if (options?.publish === true && myGen === probeGeneration) {
             yield* deps.publishCapabilities(cached);
+          }
+          if (deps.modelCache !== undefined) {
+            // Read latest monotonic `cached` inside the serialized write chain so
+            // overlapping generations can never overwrite newer state on disk.
+            yield* deps.modelCache.save(() => cached);
           }
         } else if (force || isTargetedMissingRetry) {
           // Supervisor-level timeout: engage cooldown so reopening the picker backs off.

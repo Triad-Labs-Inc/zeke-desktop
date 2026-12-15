@@ -181,6 +181,7 @@ import {
 import { RunnerSupervisor, type RunnerSupervisorService } from "./studio/RunnerSupervisor.ts";
 import { makeShutdownCoordinator } from "./studio/ShutdownCoordinator.ts";
 import { StudioStore, type StudioStoreService } from "./studio/store/StudioStore.ts";
+import { makeFileStudioModelCache } from "./studio/studioCapabilityCache.ts";
 import { isStudioEnabled, Studio, StudioConfig } from "./studio/Studio.ts";
 import { StudioDirectories, StudioDirectoriesConfig } from "./studio/StudioDirectories.ts";
 import { electronStudioFileShell } from "./studio/electronStudioFileShell.ts";
@@ -503,6 +504,7 @@ const servicesLayer = (
         spawnIndexWorker: makeElectronIndexWorkerFactory(
           path.join(import.meta.dirname, "studioIndexWorker.js"),
         ),
+        modelCache: makeFileStudioModelCache(path.join(storage, "studio-model-cache.json")),
       }),
     ]),
   );

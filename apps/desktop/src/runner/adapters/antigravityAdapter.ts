@@ -2,9 +2,9 @@ import type {
   RunnerProviderCapability,
   StudioActivityItem,
   StudioApprovalKind,
-  StudioPermissionMode,
   StudioPlan,
   StudioPlanStep,
+  StudioReasoningEffort,
 } from "@zeke/shared";
 import { randomUUID } from "node:crypto";
 import type { AdapterRunHandle, AdapterRunInput, HarnessAdapter } from "../HarnessAdapter.ts";
@@ -25,7 +25,12 @@ import {
   type JsonRpcServerRequest,
   type JsonRpcTransport,
 } from "./jsonRpcTransport.ts";
-import { classifyAcpConfigOption } from "./modelDiscovery.ts";
+import {
+  classifyAcpConfigOption,
+  flattenAcpSelectOptions,
+  maxEffortWireAliases,
+  parseAcpModelDiscovery,
+} from "./modelDiscovery.ts";
 import { evaluateStudioFileWritePolicy, validateGoogleAuthUrl } from "./pathContainment.ts";
 
 /**
@@ -58,19 +63,88 @@ export interface AntigravityAdapterOptions {
   }) => Promise<SpawnedStdioTransport>;
 }
 
-const mapAcpModeId = (mode: StudioPermissionMode): string => {
-  switch (mode) {
-    case "supervised":
-      return "default";
-    case "allow_edits":
-      return "auto_edit";
-    case "full_access":
-      return "yolo";
-    default: {
-      const exhaustive: never = mode;
-      return exhaustive;
+const supervisedAcpModeCandidates: ReadonlyArray<string> = ["default", "ask", "supervised"];
+
+const extractAdvertisedAcpModeIds = (sessionMeta: unknown): ReadonlyArray<string> => {
+  if (!isRecord(sessionMeta)) {
+    return [];
+  }
+  const rawModes =
+    isRecord(sessionMeta.modes) && Array.isArray(sessionMeta.modes.availableModes)
+      ? sessionMeta.modes.availableModes
+      : Array.isArray(sessionMeta.availableModes)
+        ? sessionMeta.availableModes
+        : null;
+  if (rawModes === null) {
+    return [];
+  }
+  const ids: Array<string> = [];
+  for (const entry of rawModes) {
+    if (typeof entry === "string" && entry.trim().length > 0) {
+      ids.push(entry.trim());
+    } else if (isRecord(entry)) {
+      const rawId =
+        typeof entry.id === "string"
+          ? entry.id
+          : typeof entry.modeId === "string"
+            ? entry.modeId
+            : "";
+      if (rawId.trim().length > 0) {
+        ids.push(rawId.trim());
+      }
     }
   }
+  return ids;
+};
+
+/**
+ * Selects the ACP session's supervised/ask mode (`default` on `agy 1.5.30`)
+ * regardless of Zeke's Studio permission tier so `agy` ALWAYS routes file
+ * writes and tool executions through `session/request_permission`. Zeke's own
+ * `handleAcpPermissionRequest` enforces `supervised` / `allow_edits` /
+ * `full_access` and keeps protected folders (`inputs/`, `.zeke-versions/`)
+ * locked across all tiers (matching `claudeCodeAdapter.ts`).
+ */
+export const resolveAcpSupervisedModeId = (sessionMeta: unknown): string => {
+  const advertised = extractAdvertisedAcpModeIds(sessionMeta);
+  if (advertised.length > 0) {
+    const byLower = new Map(advertised.map((id) => [id.toLowerCase(), id] as const));
+    for (const candidate of supervisedAcpModeCandidates) {
+      const matched = byLower.get(candidate.toLowerCase());
+      if (matched !== undefined) {
+        return matched;
+      }
+    }
+  }
+  return "default";
+};
+
+/**
+ * Translates Studio's canonical `reasoningEffort` (`low | medium | high | max`)
+ * to the exact option value advertised by the ACP `thought_level` config option
+ * (mapping `max` -> `xhigh` when `agy` advertises `xhigh`).
+ */
+export const resolveAcpEffortValue = (
+  effort: StudioReasoningEffort,
+  advertisedValues: ReadonlyArray<string>,
+): string => {
+  if (advertisedValues.length === 0) {
+    return effort;
+  }
+  const byLower = new Map(advertisedValues.map((value) => [value.toLowerCase(), value] as const));
+  const exact = byLower.get(effort);
+  if (exact !== undefined) {
+    return exact;
+  }
+  if (effort === "max") {
+    for (const alias of maxEffortWireAliases) {
+      const matched = byLower.get(alias);
+      if (matched !== undefined) {
+        return matched;
+      }
+    }
+  }
+  return effort;
 };
 
 /** Extracts every target path referenced by an ACP tool call so multi-file operations cannot hide an escape. */
@@ -85,7 +159,21 @@ const extractAcpTargetPaths = (params: Record<string, unknown>): ReadonlyArray<s
     }
   }
   if (isRecord(toolCall.rawInput)) {
-    for (const key of ["path", "file_path", "targetPath", "filename"]) {
+    for (const key of [
+      "path",
+      "file_path",
+      "filePath",
+      "targetPath",
+      "filename",
+      "source",
+      "destination",
+      "from",
+      "to",
+      "old_path",
+      "new_path",
+      "oldPath",
+      "newPath",
+    ]) {
       const val = toolCall.rawInput[key];
       if (typeof val === "string" && val.trim().length > 0) {
         paths.push(val.trim());
@@ -137,14 +225,19 @@ const extractAcpPlan = (update: Record<string, unknown>): StudioPlan | null => {
   return steps.length > 0 ? { updatedAt: new Date().toISOString(), steps } : null;
 };
 
-const extractAcpConfigIds = (
+const extractAcpConfigInfo = (
   payload: unknown,
-): { readonly modelConfigId: string | null; readonly thoughtLevelConfigId: string | null } => {
+): {
+  readonly modelConfigId: string | null;
+  readonly thoughtLevelConfigId: string | null;
+  readonly thoughtLevelValues: ReadonlyArray<string>;
+} => {
   if (!isRecord(payload) || !Array.isArray(payload.configOptions)) {
-    return { modelConfigId: null, thoughtLevelConfigId: null };
+    return { modelConfigId: null, thoughtLevelConfigId: null, thoughtLevelValues: [] };
   }
   let modelConfigId: string | null = null;
   let thoughtLevelConfigId: string | null = null;
+  let thoughtLevelValues: ReadonlyArray<string> = [];
   for (const opt of payload.configOptions) {
     const classified = classifyAcpConfigOption(opt);
     if (classified === null) {
@@ -154,26 +247,50 @@ const extractAcpConfigIds = (
       modelConfigId = classified.id;
     } else if (classified.kind === "thought_level" && thoughtLevelConfigId === null) {
       thoughtLevelConfigId = classified.id;
+      if (isRecord(opt)) {
+        thoughtLevelValues = flattenAcpSelectOptions(opt.options)
+          .map((entry) =>
+            typeof entry.value === "string"
+              ? entry.value.trim()
+              : typeof entry.id === "string"
+                ? entry.id.trim()
+                : "",
+          )
+          .filter((value) => value.length > 0);
+      }
     }
   }
-  return { modelConfigId, thoughtLevelConfigId };
+  return { modelConfigId, thoughtLevelConfigId, thoughtLevelValues };
 };
 
 const pickAcpOptionId = (
   options: ReadonlyArray<unknown>,
   decision: "approved" | "denied",
+  allowAlways = false,
 ): string | null => {
-  const allowKinds = new Set(["allow_once", "allow_always", "allow"]);
-  const denyKinds = new Set(["reject_once", "reject_always", "reject", "deny"]);
-  const targets = decision === "approved" ? allowKinds : denyKinds;
+  // Always prefer single-use `allow_once` over `allow_always` so Zeke's per-call
+  // containment callback continues firing on subsequent file writes.
+  const priority =
+    decision === "approved"
+      ? allowAlways
+        ? ["allow_once", "allow", "allow_always"]
+        : ["allow_once", "allow"]
+      : ["reject_once", "reject", "deny", "reject_always"];
+  const byKind = new Map<string, string>();
   for (const opt of options) {
     if (!isRecord(opt)) {
       continue;
     }
-    const kind = typeof opt.kind === "string" ? opt.kind : "";
+    const kind = typeof opt.kind === "string" ? opt.kind.trim().toLowerCase() : "";
     const optionId = typeof opt.optionId === "string" ? opt.optionId : "";
-    if (optionId.length > 0 && targets.has(kind)) {
-      return optionId;
+    if (optionId.length > 0 && kind.length > 0 && !byKind.has(kind)) {
+      byKind.set(kind, optionId);
+    }
+  }
+  for (const kind of priority) {
+    const matched = byKind.get(kind);
+    if (matched !== undefined) {
+      return matched;
     }
   }
   return null;
@@ -204,11 +321,12 @@ const handleAcpPermissionRequest = async (
   const params = isRecord(request.params) ? request.params : {};
   const acpOptions = Array.isArray(params.options) ? params.options : [];
   const toolCall = isRecord(params.toolCall) ? params.toolCall : {};
-  const toolKind = typeof toolCall.kind === "string" ? toolCall.kind : "other";
+  const toolKind = typeof toolCall.kind === "string" ? toolCall.kind.trim().toLowerCase() : "other";
   const title = clampStudioTitle(toolCall.title, "Approve action");
   const targetPaths = extractAcpTargetPaths(params);
   const primaryPath = targetPaths[0] ?? null;
-  const isFileWrite = toolKind === "edit" || toolKind === "write" || toolKind === "delete";
+  const isFileWrite =
+    toolKind === "edit" || toolKind === "write" || toolKind === "delete" || toolKind === "move";
 
   const rejectResult = () => {
     const denyId = pickAcpOptionId(acpOptions, "denied");
@@ -216,8 +334,8 @@ const handleAcpPermissionRequest = async (
       ? { outcome: { outcome: "selected", optionId: denyId } }
       : { outcome: { outcome: "cancelled" } };
   };
-  const allowResult = () => {
-    const allowId = pickAcpOptionId(acpOptions, "approved");
+  const allowResult = (allowAlwaysFallback = false) => {
+    const allowId = pickAcpOptionId(acpOptions, "approved", allowAlwaysFallback);
     return allowId !== null
       ? { outcome: { outcome: "selected", optionId: allowId } }
       : { outcome: { outcome: "cancelled" } };
@@ -250,6 +368,13 @@ const handleAcpPermissionRequest = async (
     }
   }
 
+  // In `full_access`, auto-approve non-file-write tools (commands, fetch, etc.)
+  // inside Zeke's own callback while keeping file writes without parseable target
+  // paths fail-closed so protected folders (`inputs/`, `.zeke-versions/`) stay locked.
+  if (mode === "full_access" && !isFileWrite) {
+    return allowResult();
+  }
+
   const approvalKind: StudioApprovalKind =
     toolKind === "execute"
       ? "command"
@@ -273,7 +398,7 @@ const handleAcpPermissionRequest = async (
       targetPath: primaryPath,
     });
     input.emitter.emitApprovalSettled(approvalId);
-    return outcome.decision === "approved" ? allowResult() : rejectResult();
+    return outcome.decision === "approved" ? allowResult(!isFileWrite) : rejectResult();
   } catch {
     input.emitter.emitApprovalSettled(approvalId);
     return { outcome: { outcome: "cancelled" } };
@@ -353,13 +478,25 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
-      await credentialLock.withWriteLock(
-        { provider: "antigravity", configDir },
-        async () => {
-          prober.invalidate();
-        },
-        credentialGeneration,
-      );
+      const envConfigDir =
+        configDir === null
+          ? (options.configDir ??
+            (options.discoveryDeps?.baseEnv ?? process.env).ANTIGRAVITY_HOME ??
+            null)
+          : null;
+      const targets =
+        envConfigDir !== null && envConfigDir !== configDir
+          ? [configDir, envConfigDir]
+          : [configDir];
+      for (const targetConfigDir of targets) {
+        await credentialLock.withWriteLock(
+          { provider: "antigravity", configDir: targetConfigDir },
+          async () => {
+            prober.invalidate();
+          },
+          credentialGeneration,
+        );
+      }
     },
 
     startRun: async (input: AdapterRunInput): Promise<AdapterRunHandle> => {
@@ -368,6 +505,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 
+      const probeEpoch = prober.currentEpoch();
       const capability = await prober.probeForRun();
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
@@ -426,8 +564,10 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                   readonly kind: "ready";
                   readonly transport: JsonRpcTransport;
                   readonly sessionId: string;
+                  readonly resolvedModeId: string;
                   readonly modelConfigId: string | null;
                   readonly thoughtLevelConfigId: string | null;
+                  readonly thoughtLevelValues: ReadonlyArray<string>;
                 }
             > => {
               if (cancelRequested || input.abortSignal.aborted) {
@@ -522,11 +662,29 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 }
               }
 
+              if (cancelRequested || input.abortSignal.aborted) {
+                return { kind: "cancelled" };
+              }
+
               if (acpSessionId === undefined) {
                 throw new Error("antigravity_session_id_missing");
               }
 
-              const { modelConfigId, thoughtLevelConfigId } = extractAcpConfigIds(sessionMeta);
+              const discoveredFromSession = parseAcpModelDiscovery(initResp, sessionMeta);
+              if (discoveredFromSession.length > 0) {
+                prober.recordDiscoveredModels(
+                  discoveredFromSession,
+                  {
+                    binaryPath,
+                    version: capability.version,
+                    configDir: antigravityHome,
+                  },
+                  probeEpoch,
+                );
+              }
+              const { modelConfigId, thoughtLevelConfigId, thoughtLevelValues } =
+                extractAcpConfigInfo(sessionMeta);
+              const resolvedModeId = resolveAcpSupervisedModeId(sessionMeta);
 
               const providerSessionId = input.providerSessionId ?? randomUUID();
               input.emitter.emitProviderSessionBound({
@@ -540,8 +698,10 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 kind: "ready",
                 transport: rpc,
                 sessionId: acpSessionId,
+                resolvedModeId,
                 modelConfigId,
                 thoughtLevelConfigId,
+                thoughtLevelValues,
               };
             },
           );
@@ -564,13 +724,13 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             return;
           }
 
-          // Best-effort ACP mode mapping (supervised -> default, allow_edits -> auto_edit, full_access -> yolo).
+          // Best-effort ACP mode mapping matched against advertised `modes.availableModes`.
           try {
             await session.transport.request(
               "session/set_mode",
               {
                 sessionId: session.sessionId,
-                modeId: mapAcpModeId(input.target.options.permissionMode),
+                modeId: session.resolvedModeId,
               },
               rpcTimeoutMillis,
             );
@@ -580,6 +740,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
 
           // Best-effort ACP config option selection when advertised by `session/new` or `session/load`.
           let thoughtLevelConfigId = session.thoughtLevelConfigId;
+          let thoughtLevelValues = session.thoughtLevelValues;
           if (
             session.modelConfigId !== null &&
             input.target.model.length > 0 &&
@@ -597,7 +758,9 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 rpcTimeoutMillis,
               );
               if (isRecord(updated) && Array.isArray(updated.configOptions)) {
-                thoughtLevelConfigId = extractAcpConfigIds(updated).thoughtLevelConfigId;
+                const refreshed = extractAcpConfigInfo(updated);
+                thoughtLevelConfigId = refreshed.thoughtLevelConfigId;
+                thoughtLevelValues = refreshed.thoughtLevelValues;
               }
             } catch {
               // Older ACP builds rely on `model` in `session/prompt`.
@@ -616,7 +779,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 {
                   sessionId: session.sessionId,
                   configId: thoughtLevelConfigId,
-                  value: effort,
+                  value: resolveAcpEffortValue(effort, thoughtLevelValues),
                 },
                 rpcTimeoutMillis,
               );

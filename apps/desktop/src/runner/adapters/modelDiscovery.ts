@@ -197,6 +197,19 @@ const sanitizeText = (raw: unknown, maxLength: number): string | null => {
   return cleaned.slice(0, maxLength);
 };
 
+export const maxEffortWireAliases: ReadonlyArray<string> = ["xhigh", "extra_high", "extra-high"];
+
+const normalizeDiscoveredEffort = (raw: string): StudioReasoningEffort | null => {
+  const normalized = raw.trim().toLowerCase();
+  if (isStudioReasoningEffort(normalized)) {
+    return normalized;
+  }
+  if (maxEffortWireAliases.includes(normalized)) {
+    return "max";
+  }
+  return null;
+};
+
 const parseSupportedEfforts = (raw: unknown): ReadonlyArray<StudioReasoningEffort> | undefined => {
   if (!Array.isArray(raw)) {
     return undefined;
@@ -210,10 +223,12 @@ const parseSupportedEfforts = (raw: unknown): ReadonlyArray<StudioReasoningEffor
           ? item.reasoningEffort
           : isRecord(item) && typeof item.value === "string"
             ? item.value
-            : null;
+            : isRecord(item) && typeof item.id === "string"
+              ? item.id
+              : null;
     if (candidate !== null) {
-      const normalized = candidate.trim().toLowerCase();
-      if (isStudioReasoningEffort(normalized)) {
+      const normalized = normalizeDiscoveredEffort(candidate);
+      if (normalized !== null) {
         found.add(normalized);
       }
     }
@@ -347,7 +362,9 @@ export const parseCodexModelList = (rawResult: unknown): ReadonlyArray<RunnerMod
   return finalizeModels(parsed);
 };
 
-const flattenAcpSelectOptions = (rawOptions: unknown): ReadonlyArray<Record<string, unknown>> => {
+export const flattenAcpSelectOptions = (
+  rawOptions: unknown,
+): ReadonlyArray<Record<string, unknown>> => {
   if (!Array.isArray(rawOptions)) {
     return [];
   }
@@ -422,8 +439,8 @@ const extractVariantEffortsByBaseModel = (
     if (!baseModelIds.has(base)) {
       continue;
     }
-    const suffix = modelId.slice(dashIndex + 1).toLowerCase();
-    if (!isStudioReasoningEffort(suffix)) {
+    const suffix = normalizeDiscoveredEffort(modelId.slice(dashIndex + 1));
+    if (suffix === null) {
       continue;
     }
     let set = byBase.get(base);
@@ -442,6 +459,9 @@ const extractVariantEffortsByBaseModel = (
   }
   return normalized;
 };
+
+const extractAcpModelId = (entry: Record<string, unknown>): string | null =>
+  sanitizeText(entry.modelId, 200) ?? sanitizeText(entry.value, 200) ?? sanitizeText(entry.id, 200);
 
 const extractAcpModelEntries = (
   payload: unknown,
@@ -492,10 +512,7 @@ const extractAcpModelEntries = (
   if (configEntries.length > 0) {
     const baseModelIds = new Set<string>();
     for (const entry of configEntries) {
-      const id =
-        sanitizeText(entry.modelId, 200) ??
-        sanitizeText(entry.value, 200) ??
-        sanitizeText(entry.id, 200);
+      const id = extractAcpModelId(entry);
       if (id !== null) {
         baseModelIds.add(id);
       }
@@ -551,10 +568,7 @@ export const parseAcpModelDiscovery = (
 
   const parsed: Array<RunnerModelInfo> = [];
   for (const entry of chosen.entries) {
-    const id =
-      sanitizeText(entry.modelId, 200) ??
-      sanitizeText(entry.value, 200) ??
-      sanitizeText(entry.id, 200);
+    const id = extractAcpModelId(entry);
     if (id === null) {
       continue;
     }

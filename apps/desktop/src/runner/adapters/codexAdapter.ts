@@ -821,7 +821,9 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           });
 
           try {
-            const effort = input.target.options.reasoningEffort;
+            const rawEffort = input.target.options.reasoningEffort;
+            // Codex app-server advertises `xhigh` (not `max`) for maximum reasoning effort.
+            const effort = rawEffort === "max" ? "xhigh" : rawEffort;
             const startResp = await server.transport.request(
               "turn/start",
               {

@@ -20,6 +20,7 @@ import type {
 import {
   defaultRunTarget,
   isProviderLiveReady,
+  modelsForProvider,
   normalizeTargetEffort,
   readStickyEfforts,
   readStudioFavorites,
@@ -104,13 +105,24 @@ export function useStudio(
       }
       capRefreshSeqRef.current += 1;
       capabilitiesRef.current = incoming;
-      if (targetUserEditedRef.current || targetLiveReconciledRef.current) {
+      if (targetUserEditedRef.current) {
+        return;
+      }
+      const currentCap = incoming.find((c) => c.provider === targetRef.current.provider);
+      const currentInvalidated =
+        currentCap?.status !== "ready" ||
+        !modelsForProvider(targetRef.current.provider, incoming).some(
+          (m) => m.model === targetRef.current.model,
+        );
+      if (targetLiveReconciledRef.current && !currentInvalidated) {
         return;
       }
       const next = reconcileInitialTarget(targetRef.current, incoming, readStickyEfforts());
-      if (isProviderLiveReady(next.provider, incoming)) {
-        targetLiveReconciledRef.current = true;
-      }
+      const nextCap = incoming.find((c) => c.provider === next.provider);
+      // Only latch reconciliation once backed by a verified live probe (`detail !== null`),
+      // and reset the latch if an invalidated target falls back to a non-live provider.
+      targetLiveReconciledRef.current =
+        isProviderLiveReady(next.provider, incoming) && nextCap?.detail !== null;
       targetRef.current = next;
       setTargetState(next);
     },

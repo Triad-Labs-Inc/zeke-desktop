@@ -314,7 +314,7 @@ describe("Live CLI model parsers", () => {
           label: "Gemini 4 Neon",
           isDefault: true,
           supportsEffort: true,
-          supportedEfforts: ["low", "medium", "high"],
+          supportedEfforts: ["low", "medium", "high", "max"],
         },
         {
           id: "gemini-pro-orchestrator-neon",

@@ -48,6 +48,7 @@ import {
   createCapabilityProbeController,
   executeStudioProviderAction,
 } from "./studioProviderActions.ts";
+import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
 import { StudioRunScheduler, studioMaxGlobalConcurrentRuns } from "./studioScheduler.ts";
 
 export { studioMaxGlobalConcurrentRuns, type StudioService };
@@ -74,6 +75,7 @@ export class StudioConfig extends Context.Service<
   {
     readonly enabled: boolean;
     readonly spawnIndexWorker?: ExtractionWorkerFactory;
+    readonly modelCache?: StudioModelCacheStore;
   }
 >()("@zeke/desktop/StudioConfig") {}
 
@@ -505,6 +507,7 @@ const makeStudio = Effect.gen(function* () {
   const capabilityProbes = createCapabilityProbeController({
     enabled: config.enabled,
     supervisor,
+    ...(config.modelCache !== undefined ? { modelCache: config.modelCache } : {}),
     publishCapabilities: () =>
       emitMutex.withPermits(1)(
         Effect.gen(function* () {

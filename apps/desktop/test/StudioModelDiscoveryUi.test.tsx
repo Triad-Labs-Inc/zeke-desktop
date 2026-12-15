@@ -640,5 +640,56 @@ describe("Studio live model catalog and picker UI", () => {
       "antigravity",
     ]);
     hook.unmount();
+
+    // 3. Unverified disk-seeded capabilities (`detail: null`) do NOT permanently latch
+    // targetLiveReconciledRef: if real startup verification reports Claude signed_out,
+    // an untouched composer switches to ready Codex cleanly.
+    const unverifiedSeed = liveCapabilities.map((cap) => ({ ...cap, detail: null }));
+    const verifiedAfterSignOut: ReadonlyArray<RunnerProviderCapability> = liveCapabilities.map(
+      (cap) => {
+        if (cap.provider !== "claude-code") {
+          return cap;
+        }
+        const { modelInfos: _omittedClaude, ...rest } = cap;
+        return {
+          ...rest,
+          status: "signed_out",
+          models: ["claude-sonnet-4-6"],
+          detail: "Sign in with `claude auth login`.",
+        };
+      },
+    );
+    window.zeke = {
+      ...window.zeke,
+      getStudioSnapshot: vi.fn<typeof window.zeke.getStudioSnapshot>(async () => ({
+        enabled: true,
+        revision: 1,
+        scope,
+        chats: [],
+        capabilities: unverifiedSeed,
+        activeRunIds: [],
+        pendingApprovalCount: 0,
+        runnerPhase: "ready" as const,
+        notice: null,
+      })),
+    };
+    const diskSeeded = renderHook(() => useStudio(scope, true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(diskSeeded.result.current.target.provider).toBe("claude-code");
+    expect(diskSeeded.result.current.target.model).toBe("claude-opus-5-5");
+
+    await act(async () => {
+      emitChanged?.({
+        revision: 2,
+        scope,
+        chatId: null,
+        capabilities: verifiedAfterSignOut,
+      });
+    });
+    expect(diskSeeded.result.current.target.provider).toBe("codex");
+    expect(diskSeeded.result.current.target.model).toBe("gpt-6.3-astra");
+    diskSeeded.unmount();
   });
 });

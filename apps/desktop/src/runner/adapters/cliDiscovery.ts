@@ -421,10 +421,32 @@ export const probeProviderCapability = async (
   });
 };
 
+export interface ProbedCliIdentity {
+  readonly binaryPath: string | null;
+  readonly version: string | null;
+  readonly configDir: string | null;
+}
+
+const cliIdentityKeyOf = (identity: ProbedCliIdentity): string =>
+  `${identity.binaryPath ?? ""}\0${identity.version ?? ""}\0${identity.configDir ?? ""}`;
+
+const withModelInfos = (
+  capability: RunnerProviderCapability,
+  modelInfos: ReadonlyArray<RunnerModelInfo>,
+): RunnerProviderCapability => ({
+  ...capability,
+  models: modelInfos.map((m) => m.id),
+  modelInfos,
+});
+
 /**
  * Short-lived `"ready"` capability cache so follow-up turns do not pay
  * sequential OS subprocess spawns on every prompt, while explicit
  * `probeCapability()` calls and `retireSessions` / errors always invalidate it.
+ *
+ * Cached `modelInfos` are keyed by `(binaryPath, version, configDir)` so CLI
+ * upgrades or profile switches never carry over stale models from an earlier
+ * binary/version, and `recordDiscoveredModels` requires matching `invalidationEpoch`.
  */
 export const createCapabilityProber = (options: {
   readonly provider: StudioProvider;
@@ -436,7 +458,38 @@ export const createCapabilityProber = (options: {
   let invalidationEpoch = 0;
   let cachedReady:
     { readonly capability: RunnerProviderCapability; readonly expiresAt: number } | undefined;
-  let lastModelInfos: ReadonlyArray<RunnerModelInfo> | undefined;
+  let lastModels:
+    { readonly identity: string; readonly modelInfos: ReadonlyArray<RunnerModelInfo> } | undefined;
+
+  const commitProbeResult = (
+    startEpoch: number,
+    capability: RunnerProviderCapability,
+  ): RunnerProviderCapability => {
+    if (startEpoch !== invalidationEpoch) {
+      return capability;
+    }
+    if (capability.status !== "ready") {
+      cachedReady = undefined;
+      lastModels = undefined;
+      return capability;
+    }
+    const identity = cliIdentityKeyOf(capability);
+    if (capability.modelInfos !== undefined && capability.modelInfos.length > 0) {
+      lastModels = { identity, modelInfos: capability.modelInfos };
+      cachedReady = { capability, expiresAt: Date.now() + readyTtlMillis };
+      return capability;
+    }
+    if (lastModels !== undefined && lastModels.identity !== identity) {
+      // CLI binary, version, or configDir changed: never attach prior version's models.
+      lastModels = undefined;
+    }
+    const merged =
+      lastModels !== undefined && lastModels.modelInfos.length > 0
+        ? withModelInfos(capability, lastModels.modelInfos)
+        : capability;
+    cachedReady = { capability: merged, expiresAt: Date.now() + readyTtlMillis };
+    return merged;
+  };
 
   const probeFresh = async (): Promise<RunnerProviderCapability> => {
     const startEpoch = invalidationEpoch;
@@ -445,31 +498,11 @@ export const createCapabilityProber = (options: {
       includeModels: true,
       ...(options.deps !== undefined ? { deps: options.deps } : {}),
     });
-    if (startEpoch === invalidationEpoch && capability.status === "ready") {
-      if (capability.modelInfos !== undefined && capability.modelInfos.length > 0) {
-        lastModelInfos = capability.modelInfos;
-        cachedReady = { capability, expiresAt: Date.now() + readyTtlMillis };
-        return capability;
-      }
-      const merged: RunnerProviderCapability =
-        lastModelInfos !== undefined && lastModelInfos.length > 0
-          ? {
-              ...capability,
-              models: lastModelInfos.map((m) => m.id),
-              modelInfos: lastModelInfos,
-            }
-          : capability;
-      cachedReady = { capability: merged, expiresAt: Date.now() + readyTtlMillis };
-      return merged;
-    }
-    if (startEpoch === invalidationEpoch) {
-      cachedReady = undefined;
-      lastModelInfos = undefined;
-    }
-    return capability;
+    return commitProbeResult(startEpoch, capability);
   };
 
   return {
+    currentEpoch: (): number => invalidationEpoch,
     probeFresh,
     probeForRun: async (): Promise<RunnerProviderCapability> => {
       if (cachedReady !== undefined && Date.now() < cachedReady.expiresAt) {
@@ -481,28 +514,32 @@ export const createCapabilityProber = (options: {
         includeModels: false,
         ...(options.deps !== undefined ? { deps: options.deps } : {}),
       });
-      if (startEpoch === invalidationEpoch && capability.status === "ready") {
-        const merged: RunnerProviderCapability =
-          lastModelInfos !== undefined && lastModelInfos.length > 0
-            ? {
-                ...capability,
-                models: lastModelInfos.map((m) => m.id),
-                modelInfos: lastModelInfos,
-              }
-            : capability;
-        cachedReady = { capability: merged, expiresAt: Date.now() + readyTtlMillis };
-        return merged;
+      return commitProbeResult(startEpoch, capability);
+    },
+    recordDiscoveredModels: (
+      models: ReadonlyArray<RunnerModelInfo>,
+      identity: ProbedCliIdentity,
+      expectedEpoch: number,
+    ) => {
+      if (models.length === 0 || expectedEpoch !== invalidationEpoch) {
+        return;
       }
-      if (startEpoch === invalidationEpoch) {
-        cachedReady = undefined;
-        lastModelInfos = undefined;
+      const identityKey = cliIdentityKeyOf(identity);
+      if (cachedReady !== undefined && cliIdentityKeyOf(cachedReady.capability) !== identityKey) {
+        return;
       }
-      return capability;
+      lastModels = { identity: identityKey, modelInfos: models };
+      if (cachedReady !== undefined) {
+        cachedReady = {
+          ...cachedReady,
+          capability: withModelInfos(cachedReady.capability, models),
+        };
+      }
     },
     invalidate: () => {
       invalidationEpoch += 1;
       cachedReady = undefined;
-      lastModelInfos = undefined;
+      lastModels = undefined;
     },
   };
 };
