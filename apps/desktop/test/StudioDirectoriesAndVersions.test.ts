@@ -36,6 +36,7 @@ import {
   StudioDirectoriesConfig,
   StudioDirectoryError,
   StudioFileShell,
+  studioRootForBuild,
 } from "../src/main/studio/StudioDirectories.ts";
 import {
   assertAgentWritableWorkPath,
@@ -916,6 +917,15 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
           expect(trashedPaths.length).toBeGreaterThan(0);
         }).pipe(Effect.provide(fullLayer)),
       ),
+    );
+  });
+
+  it("isolates development Studio data under ~/.zeke-dev/studio and keeps installed builds in ~/.zeke/studio", () => {
+    expect(studioRootForBuild("/Users/test", "development")).toBe(
+      path.join("/Users/test", ".zeke-dev", "studio"),
+    );
+    expect(studioRootForBuild("/Users/test", "installed")).toBe(
+      path.join("/Users/test", ".zeke", "studio"),
     );
   });
 });

@@ -23,7 +23,10 @@ import {
 import { cn } from "../../lib/utils.ts";
 import { FilePreviewShell } from "../file-preview/file-preview-shell.tsx";
 import type { FilePreviewActions, FilePreviewSource } from "../file-preview/file-preview-types.ts";
-import { MarkdownContent } from "../file-preview/markdown-content.tsx";
+import {
+  MarkdownContent,
+  type MarkdownLocalLinkResolution,
+} from "../file-preview/markdown-content.tsx";
 import { Notice } from "../notice.tsx";
 import { PageHeader } from "../page-header.tsx";
 import { StudioActivityAndPlan } from "./studio-activity-and-plan.tsx";
@@ -35,8 +38,47 @@ import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
 
 const autoScrollThresholdPx = 80;
 
+const emptyArtifacts: ReadonlyArray<StudioArtifactWithVersions> = [];
+
 const openStudioExternalLink = (url: string): void => {
   void window.zeke?.openMessageLink?.(url);
+};
+
+const normalizePosixPath = (value: string): string =>
+  value.replace(/\\/g, "/").replace(/\/+/g, "/");
+
+const stripWorkDirPrefix = (
+  normalizedPath: string,
+  normalizedWorkDir: string | null,
+): string | null => {
+  if (normalizedWorkDir !== null && normalizedWorkDir.length > 0) {
+    const prefix = `${normalizedWorkDir}/`;
+    if (
+      normalizedPath.startsWith(prefix) ||
+      normalizedPath.toLowerCase().startsWith(prefix.toLowerCase())
+    ) {
+      return normalizedPath.slice(prefix.length);
+    }
+  }
+  if (!normalizedPath.startsWith("/") && !/^[a-zA-Z]:\//.test(normalizedPath)) {
+    return normalizedPath.replace(/^(?:\.\/)+/, "");
+  }
+  return null;
+};
+
+const shouldShortenPathLabel = (label: string, normalizedWorkDir: string | null): boolean => {
+  const trimmed = label.trim();
+  if (/^file:\/\//i.test(trimmed)) {
+    return true;
+  }
+  if (normalizedWorkDir !== null && normalizedWorkDir.length > 0) {
+    const normalizedLabel = normalizePosixPath(trimmed);
+    const prefix = `${normalizedWorkDir}/`;
+    if (normalizedLabel.toLowerCase().startsWith(prefix.toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
 };
 
 function StudioContextHandoffDivider({
@@ -179,7 +221,8 @@ function StudioChatView({
   const runs = chatPage?.runs ?? [];
   const approvals = chatPage?.approvals ?? [];
   const activitiesByRun = chatPage?.activitiesByRun ?? {};
-  const artifacts = chatPage?.artifacts ?? [];
+  const artifacts = chatPage?.artifacts ?? emptyArtifacts;
+  const chatWorkDir = chatPage?.chat.workDir ?? null;
 
   const activeRun: StudioRun | undefined = runs.find((run) => !isTerminalRunStatus(run.status));
   const latestRun: StudioRun | undefined = runs.at(-1);
@@ -313,6 +356,63 @@ function StudioChatView({
     () => makeStudioPreviewBytesReader(readArtifactPreview),
     [readArtifactPreview],
   );
+
+  const resolveStudioLocalLink = useMemo(() => {
+    const normalizedWorkDir =
+      chatWorkDir !== null && chatWorkDir.trim().length > 0
+        ? normalizePosixPath(chatWorkDir.trim()).replace(/\/+$/, "")
+        : null;
+    const byExactPath = new Map<string, StudioArtifactWithVersions>();
+    const byLowerPath = new Map<string, StudioArtifactWithVersions>();
+    for (const item of artifacts) {
+      const rel = normalizePosixPath(item.artifact.relativePath).replace(/^\/+/, "");
+      byExactPath.set(rel, item);
+      byLowerPath.set(rel.toLowerCase(), item);
+    }
+    const findArtifact = (candidate: string): StudioArtifactWithVersions | undefined =>
+      byExactPath.get(candidate) ?? byLowerPath.get(candidate.toLowerCase());
+
+    return (filePath: string, label: string): MarkdownLocalLinkResolution => {
+      const normalizedPath = normalizePosixPath(filePath);
+      const relCandidate = stripWorkDirPrefix(normalizedPath, normalizedWorkDir);
+      let matched: StudioArtifactWithVersions | undefined;
+      if (relCandidate !== null) {
+        matched = findArtifact(relCandidate);
+        if (matched === undefined && relCandidate.startsWith("work/")) {
+          matched = findArtifact(relCandidate.slice("work/".length));
+        }
+      }
+      if (matched === undefined) {
+        const workMarker = "/work/";
+        const workIdx = normalizedPath.lastIndexOf(workMarker);
+        if (workIdx !== -1) {
+          const afterWork = normalizedPath.slice(workIdx + workMarker.length);
+          if (afterWork.length > 0) {
+            matched = findArtifact(afterWork);
+          }
+        }
+      }
+      if (matched !== undefined) {
+        const latestVersion = matched.versions[0]?.versionNumber;
+        const artifactId = matched.artifact.artifactId;
+        return {
+          ...(shouldShortenPathLabel(label, normalizedWorkDir)
+            ? { label: matched.artifact.displayName }
+            : {}),
+          title: matched.artifact.relativePath,
+          ...(latestVersion !== undefined
+            ? { onOpen: () => openArtifactPreview(artifactId, latestVersion) }
+            : {}),
+        };
+      }
+
+      const displayPath = relCandidate ?? normalizedPath;
+      return {
+        ...(shouldShortenPathLabel(label, normalizedWorkDir) ? { label: displayPath } : {}),
+        title: displayPath,
+      };
+    };
+  }, [artifacts, chatWorkDir, openArtifactPreview]);
 
   const previewSource: FilePreviewSource | null =
     previewArtifactItem !== undefined && previewVersionNumber !== undefined
@@ -489,6 +589,7 @@ function StudioChatView({
                               className="gap-2 text-[14px]/6"
                               showCopyButton
                               onOpenLink={openStudioExternalLink}
+                              resolveLocalLink={resolveStudioLocalLink}
                             />
                           ) : null}
 

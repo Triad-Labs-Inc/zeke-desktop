@@ -183,7 +183,11 @@ import { makeShutdownCoordinator } from "./studio/ShutdownCoordinator.ts";
 import { StudioStore, type StudioStoreService } from "./studio/store/StudioStore.ts";
 import { makeFileStudioModelCache } from "./studio/studioCapabilityCache.ts";
 import { isStudioEnabled, Studio, StudioConfig } from "./studio/Studio.ts";
-import { StudioDirectories, StudioDirectoriesConfig } from "./studio/StudioDirectories.ts";
+import {
+  StudioDirectories,
+  StudioDirectoriesConfig,
+  studioRootForBuild,
+} from "./studio/StudioDirectories.ts";
 import { electronStudioFileShell } from "./studio/electronStudioFileShell.ts";
 import { makeStudioIpcHandlers, type StudioIpcHandlers } from "./studio/studioIpcHandlers.ts";
 import { electronSlackListener } from "./slack/electronServices.ts";
@@ -485,7 +489,7 @@ const servicesLayer = (
     Layer.provide([
       electronStudioFileShell,
       Layer.succeed(StudioDirectoriesConfig, {
-        studioRoot: path.join(homedir(), ".zeke", "studio"),
+        studioRoot: studioRootForBuild(homedir(), build),
         buildServerKey: `${build}:${storage}`,
       }),
     ]),

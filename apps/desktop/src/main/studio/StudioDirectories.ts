@@ -58,8 +58,15 @@ export class StudioFileShell extends Context.Service<StudioFileShell, StudioFile
   "@zeke/desktop/StudioFileShell",
 ) {}
 
+/**
+ * Resolves the Studio workspace root for a build: development runs stay under
+ * `~/.zeke-dev/studio` so local dev data never mixes with installed `~/.zeke/studio`.
+ */
+export const studioRootForBuild = (homeDir: string, build: "development" | "installed"): string =>
+  path.join(homeDir, build === "development" ? ".zeke-dev" : ".zeke", "studio");
+
 export interface StudioDirectoriesConfigValue {
-  /** Base root (default `~/.zeke/studio`, configurable for tests). */
+  /** Base root (`~/.zeke-dev/studio` in dev, `~/.zeke/studio` in installed builds, configurable for tests). */
   readonly studioRoot: string;
   /** Stable per-build + server-folder identifier hashed into `<buildServerHash>`. */
   readonly buildServerKey: string;

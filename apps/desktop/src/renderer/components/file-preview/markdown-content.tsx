@@ -54,15 +54,83 @@ const renderInlineCodeOnly = (text: string): ReadonlyArray<ReactNode> => {
   return nodes;
 };
 
+export interface MarkdownLocalLinkResolution {
+  readonly label?: string;
+  readonly title: string;
+  readonly onOpen?: () => void;
+}
+
+export interface InlineMarkdownOptions {
+  readonly onOpenLink?: (url: string) => void;
+  readonly resolveLocalLink?: (
+    filePath: string,
+    label: string,
+    rawTarget: string,
+  ) => MarkdownLocalLinkResolution | null;
+}
+
+const stripFileLineColSuffix = (value: string): string => {
+  const match = /^(.*[/\\][^/\\:]+|[^/\\:]+\.[a-zA-Z0-9_-]+):\d+(?::\d+)?$/.exec(value);
+  return match !== null ? match[1]! : value;
+};
+
 /**
- * Strict O(n) single-pass inline Markdown scanner (code, bold, italic, and
- * non-navigating underlined links). Monotonic cursor indices guarantee that
- * repeated unclosed delimiters (e.g. `[a](` repeated thousands of times)
- * never re-scan the remaining line.
+ * Extracts a clean local filesystem path from a Markdown link target (`file://`
+ * URL, absolute path, or workspace-relative path), while returning `null` for
+ * refused or unknown URI schemes (`javascript:`, `data:`, `vbscript:`, etc.)
+ * and remote `file://host/...` targets.
  */
-export const renderInlineMarkdown = (
+export const parseLocalFileLinkTarget = (rawTarget: string): string | null => {
+  const trimmed = rawTarget.trim();
+  if (trimmed.length === 0 || trimmed.startsWith("#")) {
+    return null;
+  }
+
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "file:") {
+        return null;
+      }
+      if (parsed.hostname.length > 0 && parsed.hostname.toLowerCase() !== "localhost") {
+        return null;
+      }
+      let decodedPath: string;
+      try {
+        decodedPath = decodeURIComponent(parsed.pathname);
+      } catch {
+        decodedPath = parsed.pathname;
+      }
+      if (/^\/[a-zA-Z]:\//.test(decodedPath)) {
+        decodedPath = decodedPath.slice(1);
+      }
+      const cleaned = stripFileLineColSuffix(decodedPath);
+      return cleaned.length > 0 ? cleaned : null;
+    } catch {
+      return null;
+    }
+  }
+
+  const hashIdx = trimmed.indexOf("#");
+  const withoutHash = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+  if (withoutHash.length === 0) {
+    return null;
+  }
+
+  const withoutLine = stripFileLineColSuffix(withoutHash);
+  if (/^[a-zA-Z]:[\\/]/.test(withoutLine)) {
+    return withoutLine;
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(withoutLine)) {
+    return null;
+  }
+  return withoutLine;
+};
+
+const renderInlineTokens = (
   text: string,
-  onOpenLink?: (url: string) => void,
+  options: InlineMarkdownOptions | undefined,
+  allowEmphasis: boolean,
 ): ReadonlyArray<ReactNode> => {
   const nodes: Array<ReactNode> = [];
   const len = text.length;
@@ -108,14 +176,14 @@ export const renderInlineMarkdown = (
       continue;
     }
 
-    if (ch === "*" && text[i + 1] === "*" && !isWhitespace(text[i + 2])) {
+    if (allowEmphasis && ch === "*" && text[i + 1] === "*" && !isWhitespace(text[i + 2])) {
       nextBold = findNext(nextBold, "**", i + 2);
       if (nextBold > i + 2 && !isWhitespace(text[nextBold - 1])) {
         flushPlain(i);
         key += 1;
         nodes.push(
           <strong key={key} className="font-semibold text-foreground">
-            {renderInlineCodeOnly(text.slice(i + 2, nextBold))}
+            {renderInlineTokens(text.slice(i + 2, nextBold), options, false)}
           </strong>,
         );
         i = nextBold + 2;
@@ -126,14 +194,14 @@ export const renderInlineMarkdown = (
       continue;
     }
 
-    if (ch === "*" && text[i + 1] !== "*" && !isWhitespace(text[i + 1])) {
+    if (allowEmphasis && ch === "*" && text[i + 1] !== "*" && !isWhitespace(text[i + 1])) {
       nextItalic = findNext(nextItalic, "*", i + 1);
       if (nextItalic > i + 1 && !isWhitespace(text[nextItalic - 1])) {
         flushPlain(i);
         key += 1;
         nodes.push(
           <em key={key} className="italic">
-            {renderInlineCodeOnly(text.slice(i + 1, nextItalic))}
+            {renderInlineTokens(text.slice(i + 1, nextItalic), options, false)}
           </em>,
         );
         i = nextItalic + 1;
@@ -158,53 +226,86 @@ export const renderInlineMarkdown = (
               const label = text.slice(i + 1, nextCloseBracket);
               const rawTarget = text.slice(nextCloseBracket + 2, nextCloseParen).trim();
               const safeUrl = safeLinkUrl(rawTarget);
-              if (onOpenLink !== undefined && safeUrl !== undefined) {
+              if (safeUrl !== undefined) {
                 flushPlain(i);
                 key += 1;
-                nodes.push(
-                  <a
-                    key={key}
-                    href={safeUrl}
-                    title={safeUrl}
-                    rel="noreferrer"
-                    className="underline decoration-muted-foreground/60 underline-offset-2 hover:decoration-foreground"
-                    onClick={(event) => {
-                      event.preventDefault();
-                      onOpenLink(safeUrl);
-                    }}
-                    onAuxClick={(event) => {
-                      if (event.button === 1) {
+                if (options?.onOpenLink !== undefined) {
+                  const openLink = options.onOpenLink;
+                  nodes.push(
+                    <a
+                      key={key}
+                      href={safeUrl}
+                      title={safeUrl}
+                      rel="noreferrer"
+                      className="underline decoration-muted-foreground/60 underline-offset-2 hover:decoration-foreground"
+                      onClick={(event) => {
                         event.preventDefault();
-                        onOpenLink(safeUrl);
-                      }
-                    }}
-                  >
-                    {label}
-                  </a>,
-                );
+                        openLink(safeUrl);
+                      }}
+                      onAuxClick={(event) => {
+                        if (event.button === 1) {
+                          event.preventDefault();
+                          openLink(safeUrl);
+                        }
+                      }}
+                    >
+                      {renderInlineCodeOnly(label)}
+                    </a>,
+                  );
+                } else {
+                  // Read-only file previews keep links non-navigating while showing safe addresses on hover.
+                  nodes.push(
+                    <span
+                      key={key}
+                      title={safeUrl}
+                      className="underline decoration-muted-foreground/60 underline-offset-2"
+                    >
+                      {renderInlineCodeOnly(label)}
+                    </span>,
+                  );
+                }
                 i = nextCloseParen + 1;
                 plainStart = i;
                 continue;
               }
-              if (onOpenLink === undefined) {
+
+              const localPath = parseLocalFileLinkTarget(rawTarget);
+              if (localPath !== null) {
                 flushPlain(i);
                 key += 1;
-                // Read-only file previews keep links non-navigating while showing safe addresses on hover.
-                nodes.push(
-                  <span
-                    key={key}
-                    title={safeUrl}
-                    className="underline decoration-muted-foreground/60 underline-offset-2"
-                  >
-                    {label}
-                  </span>,
-                );
+                const resolved = options?.resolveLocalLink?.(localPath, label, rawTarget) ?? null;
+                const displayLabel = resolved?.label ?? label;
+                const displayTitle = resolved?.title ?? localPath;
+                if (resolved?.onOpen !== undefined) {
+                  const openLocal = resolved.onOpen;
+                  nodes.push(
+                    <button
+                      key={key}
+                      type="button"
+                      title={displayTitle}
+                      onClick={openLocal}
+                      className="inline cursor-pointer align-baseline underline decoration-muted-foreground/60 underline-offset-2 hover:decoration-foreground focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                    >
+                      {renderInlineCodeOnly(displayLabel)}
+                    </button>,
+                  );
+                } else {
+                  nodes.push(
+                    <span
+                      key={key}
+                      title={displayTitle}
+                      className="underline decoration-muted-foreground/50 decoration-dotted underline-offset-2"
+                    >
+                      {renderInlineCodeOnly(displayLabel)}
+                    </span>,
+                  );
+                }
                 i = nextCloseParen + 1;
                 plainStart = i;
                 continue;
               }
-              // Interactive replies with non-http(s)/mailto link targets (e.g. relative file paths
-              // or refused schemes) stay selectable plain text so the address is never hidden.
+
+              // Refused or unknown URI schemes (e.g. javascript:, data:) stay selectable plain text.
             }
           }
         }
@@ -219,6 +320,17 @@ export const renderInlineMarkdown = (
   flushPlain(len);
   return nodes;
 };
+
+/**
+ * Strict O(n) single-pass inline Markdown scanner (code, bold, italic, and
+ * safe web/file links). Monotonic cursor indices guarantee that repeated
+ * unclosed delimiters (e.g. `[a](` repeated thousands of times) never re-scan
+ * the remaining line.
+ */
+export const renderInlineMarkdown = (
+  text: string,
+  options?: InlineMarkdownOptions,
+): ReadonlyArray<ReactNode> => renderInlineTokens(text, options, true);
 
 export type MarkdownBlock =
   | { readonly kind: "heading"; readonly level: number; readonly text: string }
@@ -330,12 +442,12 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
 
 const renderParagraphLines = (
   lines: ReadonlyArray<string>,
-  onOpenLink?: (url: string) => void,
+  inlineOptions?: InlineMarkdownOptions,
 ): ReadonlyArray<ReactNode> =>
   lines.map((line, lineIdx) => (
     <Fragment key={lineIdx}>
       {lineIdx > 0 ? "\n" : null}
-      {renderInlineMarkdown(line, onOpenLink)}
+      {renderInlineMarkdown(line, inlineOptions)}
     </Fragment>
   ));
 
@@ -367,9 +479,9 @@ const renderMarkdownHeading = (
   level: number,
   text: string,
   key: number,
-  onOpenLink?: (url: string) => void,
+  inlineOptions?: InlineMarkdownOptions,
 ): ReactNode => {
-  const content = renderInlineMarkdown(text, onOpenLink);
+  const content = renderInlineMarkdown(text, inlineOptions);
   switch (level) {
     case 1:
       return (
@@ -409,18 +521,32 @@ export const MarkdownContent = memo(function MarkdownContent({
   className,
   showCopyButton = false,
   onOpenLink,
+  resolveLocalLink,
 }: {
   readonly text: string;
   readonly className?: string;
   readonly showCopyButton?: boolean;
   readonly onOpenLink?: ((url: string) => void) | undefined;
+  readonly resolveLocalLink?:
+    | ((filePath: string, label: string, rawTarget: string) => MarkdownLocalLinkResolution | null)
+    | undefined;
 }) {
   const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
+  const inlineOptions = useMemo<InlineMarkdownOptions | undefined>(
+    () =>
+      onOpenLink !== undefined || resolveLocalLink !== undefined
+        ? {
+            ...(onOpenLink !== undefined ? { onOpenLink } : {}),
+            ...(resolveLocalLink !== undefined ? { resolveLocalLink } : {}),
+          }
+        : undefined,
+    [onOpenLink, resolveLocalLink],
+  );
   return (
     <div className={cn("flex min-w-0 flex-col gap-3 wrap-anywhere text-foreground", className)}>
       {blocks.map((block, idx) => {
         if (block.kind === "heading") {
-          return renderMarkdownHeading(block.level, block.text, idx, onOpenLink);
+          return renderMarkdownHeading(block.level, block.text, idx, inlineOptions);
         }
         if (block.kind === "code") {
           return showCopyButton ? (
@@ -437,7 +563,7 @@ export const MarkdownContent = memo(function MarkdownContent({
               key={idx}
               className="rounded-md border border-border bg-muted/30 px-3.5 py-2 whitespace-pre-wrap text-muted-foreground italic"
             >
-              {renderParagraphLines(block.lines, onOpenLink)}
+              {renderParagraphLines(block.lines, inlineOptions)}
             </blockquote>
           );
         }
@@ -449,7 +575,7 @@ export const MarkdownContent = memo(function MarkdownContent({
               className={block.ordered ? "list-decimal space-y-1 pl-5" : "list-disc space-y-1 pl-5"}
             >
               {block.items.map((item, itemIdx) => (
-                <li key={itemIdx}>{renderInlineMarkdown(item, onOpenLink)}</li>
+                <li key={itemIdx}>{renderInlineMarkdown(item, inlineOptions)}</li>
               ))}
             </ListTag>
           );
@@ -459,7 +585,7 @@ export const MarkdownContent = memo(function MarkdownContent({
         }
         return (
           <p key={idx} className="whitespace-pre-wrap">
-            {renderParagraphLines(block.lines, onOpenLink)}
+            {renderParagraphLines(block.lines, inlineOptions)}
           </p>
         );
       })}

@@ -9,6 +9,7 @@ import type {
 } from "@zeke/shared";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseLocalFileLinkTarget } from "../src/renderer/components/file-preview/markdown-content.tsx";
 import { TextPreview } from "../src/renderer/components/file-preview/text-preview.tsx";
 import { StudioActivityAndPlan } from "../src/renderer/components/studio/studio-activity-and-plan.tsx";
 import { StudioApprovalCard } from "../src/renderer/components/studio/studio-approval-card.tsx";
@@ -457,29 +458,104 @@ describe("Studio Markdown, approval card, and terminal activity rendering", () =
     expect(activityContainer.querySelector(".animate-spin")).toBeNull();
   });
 
-  it("opens safe http(s) links in Studio replies via openMessageLink and preserves unsafe/relative targets as text", () => {
+  it("renders web, file://, bold, and local file links cleanly, opens Studio artifacts in preview, and keeps refused schemes as text", () => {
     const openMessageLink = vi.fn<(url: string) => Promise<unknown>>(async () => ({ ok: true }));
+    const openArtifactPreview = vi.fn<(artifactId: string, versionNumber?: number) => void>();
     const previousZeke = window.zeke;
     Object.defineProperty(window, "zeke", {
       value: { ...previousZeke, openMessageLink },
       configurable: true,
     });
     try {
+      const workDir = "/Users/test/.zeke-dev/studio/b1/a1/s1/chat-1/work";
       const runs = [makeTimelineRun("r1", claudeOpusHigh)];
       const messages = [
-        makeTimelineMessage("u1", "r1", "user", "Share docs"),
+        makeTimelineMessage("u1", "r1", "user", "Share deliverables"),
         makeTimelineMessage(
           "a1",
           "r1",
           "assistant",
-          "Read [documentation](https://example.com/guide), [local](work/notes.md), or [bad](javascript:alert(1)).",
+          [
+            `Created [beta-signups.csv](file://${workDir}/q4-launch/beta-signups.csv) and read [documentation](https://example.com/guide).`,
+            "",
+            `1. **[q4-financial-model.xlsx](file://${workDir}/q4-launch/q4-financial-model.xlsx)** (15.9 KB)`,
+            `- Draft script: [generate.py](file://${workDir}/q4-launch/generate.py) or [local](work/notes.md).`,
+            `- Unsafe: [bad](javascript:alert(1)) and [bad2](javascript:123).`,
+          ].join("\n"),
         ),
       ];
+      const baseController = makeTimelineController(runs, messages, claudeOpusHigh);
+      const studioWithArtifacts: StudioController = {
+        ...baseController,
+        openArtifactPreview,
+        chatPage:
+          baseController.chatPage !== null
+            ? {
+                ...baseController.chatPage,
+                chat: { ...baseController.chatPage.chat, workDir },
+                artifacts: [
+                  {
+                    artifact: {
+                      artifactId: "art-csv",
+                      chatId: "chat-1",
+                      relativePath: "q4-launch/beta-signups.csv",
+                      displayName: "beta-signups.csv",
+                      mimeType: "text/csv",
+                      sizeBytes: 1200,
+                      latestVersionId: "v1",
+                      createdAt: "2026-12-15T10:00:00.000Z",
+                      updatedAt: "2026-12-15T10:00:00.000Z",
+                      deletedAt: null,
+                    },
+                    versions: [
+                      {
+                        versionId: "v1",
+                        artifactId: "art-csv",
+                        versionNumber: 2,
+                        runId: "r1",
+                        snapshotPath: ".zeke-versions/art-csv/v2.csv",
+                        sha256: "abc",
+                        sizeBytes: 1200,
+                        pinned: false,
+                        createdAt: "2026-12-15T10:00:00.000Z",
+                      },
+                    ],
+                  },
+                  {
+                    artifact: {
+                      artifactId: "art-xlsx",
+                      chatId: "chat-1",
+                      relativePath: "q4-launch/q4-financial-model.xlsx",
+                      displayName: "q4-financial-model.xlsx",
+                      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                      sizeBytes: 15900,
+                      latestVersionId: "v2",
+                      createdAt: "2026-12-15T10:00:00.000Z",
+                      updatedAt: "2026-12-15T10:00:00.000Z",
+                      deletedAt: null,
+                    },
+                    versions: [
+                      {
+                        versionId: "v2",
+                        artifactId: "art-xlsx",
+                        versionNumber: 1,
+                        runId: "r1",
+                        snapshotPath: ".zeke-versions/art-xlsx/v1.xlsx",
+                        sha256: "def",
+                        sizeBytes: 15900,
+                        pinned: false,
+                        createdAt: "2026-12-15T10:00:00.000Z",
+                      },
+                    ],
+                  },
+                ],
+              }
+            : null,
+      };
 
-      const { container } = render(
-        <StudioPage studio={makeTimelineController(runs, messages, claudeOpusHigh)} />,
-      );
+      const { container } = render(<StudioPage studio={studioWithArtifacts} />);
 
+      // Safe https link opens via openMessageLink.
       const anchors = Array.from(container.querySelectorAll("a"));
       expect(anchors).toHaveLength(1);
       expect(anchors[0]?.textContent).toBe("documentation");
@@ -488,9 +564,41 @@ describe("Studio Markdown, approval card, and terminal activity rendering", () =
       fireEvent.click(anchors[0]!);
       expect(openMessageLink).toHaveBeenCalledWith("https://example.com/guide");
 
-      // Non-http(s)/mailto targets stay visible as selectable text rather than hiding their address.
-      expect(container.textContent).toContain("[local](work/notes.md)");
+      // file:// links matching Studio artifacts render as clean buttons (including inside **bold**)
+      // instead of raw `[name](file:///...)` Markdown, and open the artifact preview on click.
+      expect(container.textContent).not.toContain("file:///");
+      const csvButton = container.querySelector('button[title="q4-launch/beta-signups.csv"]');
+      expect(csvButton?.textContent).toBe("beta-signups.csv");
+      fireEvent.click(csvButton!);
+      expect(openArtifactPreview).toHaveBeenCalledWith("art-csv", 2);
+
+      const xlsxButton = container.querySelector(
+        'strong > button[title="q4-launch/q4-financial-model.xlsx"]',
+      );
+      expect(xlsxButton?.textContent).toBe("q4-financial-model.xlsx");
+      fireEvent.click(xlsxButton!);
+      expect(openArtifactPreview).toHaveBeenCalledWith("art-xlsx", 1);
+
+      // Non-artifact local file links render their clean label with relative path on hover.
+      const scriptSpan = container.querySelector('span[title="q4-launch/generate.py"]');
+      expect(scriptSpan?.textContent).toBe("generate.py");
+      const relativeSpan = container.querySelector('span[title="work/notes.md"]');
+      expect(relativeSpan?.textContent).toBe("local");
+
+      // Refused schemes stay plain selectable text and never enter href or buttons.
       expect(container.textContent).toContain("[bad](javascript:alert(1))");
+      expect(container.textContent).toContain("[bad2](javascript:123)");
+
+      // Unit checks on local file link target parsing.
+      expect(parseLocalFileLinkTarget("file:///Users/test/my%20doc.md#L10-L20")).toBe(
+        "/Users/test/my doc.md",
+      );
+      expect(parseLocalFileLinkTarget("/abs/path/http.ts:42:10")).toBe("/abs/path/http.ts");
+      expect(parseLocalFileLinkTarget("http.ts:42")).toBe("http.ts");
+      expect(parseLocalFileLinkTarget("file://evil.example/share/a.txt")).toBeNull();
+      expect(parseLocalFileLinkTarget("javascript:alert(1)")).toBeNull();
+      expect(parseLocalFileLinkTarget("javascript:123")).toBeNull();
+      expect(parseLocalFileLinkTarget("data:text/html,<script>alert(1)</script>")).toBeNull();
     } finally {
       Object.defineProperty(window, "zeke", {
         value: previousZeke,
