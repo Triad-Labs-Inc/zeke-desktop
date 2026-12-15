@@ -49,7 +49,26 @@ import {
 export const studioMaxArtifactVersions = 20;
 const studioMaxScanFiles = 500;
 const studioMaxScanDepth = 12;
-const studioMaxScanTotalBytes = 512 * 1024 * 1024;
+export const studioMaxScanTotalBytes = 512 * 1024 * 1024;
+const maxTrackedDeferredChats = 256;
+
+// Tracks files skipped due to the per-scan byte budget so subsequent scans
+// resume with deferred files first and every eligible file is eventually saved.
+const deferredScanPathsByChat = new Map<string, ReadonlySet<string>>();
+
+const setDeferredScanPaths = (chatDir: string, paths: ReadonlySet<string>) => {
+  deferredScanPathsByChat.delete(chatDir);
+  if (paths.size === 0) {
+    return;
+  }
+  if (deferredScanPathsByChat.size >= maxTrackedDeferredChats) {
+    const oldest = deferredScanPathsByChat.keys().next().value;
+    if (oldest !== undefined) {
+      deferredScanPathsByChat.delete(oldest);
+    }
+  }
+  deferredScanPathsByChat.set(chatDir, paths);
+};
 
 export class StudioArtifactError extends Data.TaggedError("StudioArtifactError")<{
   readonly code: "not_found" | "containment" | "io_error";
@@ -151,14 +170,30 @@ interface DiscoveredWorkFile {
   readonly absolutePath: string;
   readonly relativePath: string;
   readonly displayName: string;
+  readonly sizeBytes: number;
+  readonly mtimeMs: number;
 }
 
+const isRegularNonSymlinkFile = (filePath: string): boolean => {
+  try {
+    const stat = lstatSync(filePath);
+    return !stat.isSymbolicLink() && stat.isFile();
+  } catch {
+    return false;
+  }
+};
+
 const collectWorkFiles = (chatPaths: StudioChatPaths): ReadonlyArray<DiscoveredWorkFile> => {
-  const workStat = lstatIfExists(chatPaths.workDir);
-  if (workStat === undefined || workStat.isSymbolicLink() || !workStat.isDirectory()) {
+  let workReal: string;
+  try {
+    const workStat = lstatIfExists(chatPaths.workDir);
+    if (workStat === undefined || workStat.isSymbolicLink() || !workStat.isDirectory()) {
+      return [];
+    }
+    workReal = realpathSync.native(chatPaths.workDir);
+  } catch {
     return [];
   }
-  const workReal = realpathSync.native(chatPaths.workDir);
   const discovered: Array<DiscoveredWorkFile> = [];
 
   const walk = (dir: string, relPrefix: string, depth: number): void => {
@@ -207,6 +242,8 @@ const collectWorkFiles = (chatPaths: StudioChatPaths): ReadonlyArray<DiscoveredW
           absolutePath: verified,
           relativePath: relFromWork,
           displayName: name.slice(0, 255),
+          sizeBytes: stat.size,
+          mtimeMs: stat.mtimeMs,
         });
       } catch {
         // Skip anything that fails containment.
@@ -335,22 +372,29 @@ export const snapshotChatWorkArtifacts = (
   chatId: string,
   runId: string | null,
   maxVersions: number = studioMaxArtifactVersions,
+  maxScanTotalBytes: number = studioMaxScanTotalBytes,
+  shouldContinue?: () => boolean,
 ): Effect.Effect<SnapshotScanSummary, StudioStoreError | StudioArtifactError> =>
   Effect.gen(function* () {
+    if (shouldContinue?.() === false) {
+      return { scannedCount: 0, createdVersions: [], prunedVersionCount: 0 };
+    }
     const chat = yield* store.getChat(scope, chatId);
     if (chat === undefined || chat.deletedAt !== null) {
       return { scannedCount: 0, createdVersions: [], prunedVersionCount: 0 };
     }
-    const chatPaths = yield* Effect.try({
-      try: () => directories.chatPaths(scope, chatId),
+    const workExists = yield* Effect.try({
+      try: () => {
+        const chatPaths = directories.chatPaths(scope, chatId);
+        return lstatIfExists(chatPaths.workDir) !== undefined;
+      },
       catch: (error) =>
         new StudioArtifactError({
           code: error instanceof StudioPathContainmentError ? "containment" : "io_error",
           message: error instanceof Error ? error.message : "Invalid Studio chat path.",
         }),
     });
-    const workStat = lstatIfExists(chatPaths.workDir);
-    if (workStat === undefined) {
+    if (!workExists) {
       return { scannedCount: 0, createdVersions: [], prunedVersionCount: 0 };
     }
     const ensured = yield* directories.ensureChatDirectories(scope, chatId).pipe(
@@ -364,6 +408,7 @@ export const snapshotChatWorkArtifacts = (
     );
     const workFiles = collectWorkFiles(ensured);
     if (workFiles.length === 0) {
+      deferredScanPathsByChat.delete(ensured.chatDir);
       return { scannedCount: 0, createdVersions: [], prunedVersionCount: 0 };
     }
 
@@ -378,25 +423,63 @@ export const snapshotChatWorkArtifacts = (
         latestVersionByArtifactId.set(version.artifactId, version);
       }
     }
+    const previousDeferred = deferredScanPathsByChat.get(ensured.chatDir) ?? new Set<string>();
+    const priorityOf = (file: DiscoveredWorkFile): number => {
+      if (previousDeferred.has(file.relativePath)) {
+        return 0;
+      }
+      const existing = byRelPath.get(file.relativePath);
+      if (existing === undefined) {
+        return 1;
+      }
+      const latest = latestVersionByArtifactId.get(existing.artifactId);
+      if (latest === undefined || latest.sizeBytes !== file.sizeBytes) {
+        return 2;
+      }
+      return 3;
+    };
+    const orderedWorkFiles = workFiles.toSorted((a, b) => {
+      const pDiff = priorityOf(a) - priorityOf(b);
+      if (pDiff !== 0) {
+        return pDiff;
+      }
+      if (b.mtimeMs !== a.mtimeMs) {
+        return b.mtimeMs - a.mtimeMs;
+      }
+      return a.relativePath.localeCompare(b.relativePath);
+    });
+
     const createdVersions: Array<{
       readonly artifact: StudioArtifact;
       readonly version: StudioArtifactVersion;
     }> = [];
+    const nextDeferred = new Set<string>();
     let prunedVersionCount = 0;
-    let remainingScanBytes = studioMaxScanTotalBytes;
+    let remainingScanBytes = Math.max(1, maxScanTotalBytes);
+    let scannedCount = 0;
 
-    for (const file of workFiles) {
-      if (remainingScanBytes <= 0) {
-        break;
+    for (const file of orderedWorkFiles) {
+      if (shouldContinue?.() === false) {
+        return { scannedCount, createdVersions, prunedVersionCount };
+      }
+      if (remainingScanBytes <= 0 || file.sizeBytes > remainingScanBytes) {
+        // Defer over-budget files to the next scan instead of aborting so smaller
+        // eligible files can still be saved now and deferred files run first next time.
+        nextDeferred.add(file.relativePath);
+        continue;
       }
       const perFileLimit = Math.min(studioMaxFileBytes, remainingScanBytes);
       const hashed = yield* Effect.tryPromise(() =>
         sha256FileNoFollowAsync(file.absolutePath, perFileLimit),
       ).pipe(Effect.orElseSucceed(() => null));
       if (hashed === null) {
-        // Skip transient vanished/unreadable/over-budget files without aborting the rest of the scan.
+        // File vanished, became unreadable, or grew past the remaining budget mid-read.
+        if (isRegularNonSymlinkFile(file.absolutePath)) {
+          nextDeferred.add(file.relativePath);
+        }
         continue;
       }
+      scannedCount += 1;
       remainingScanBytes -= hashed.sizeBytes;
 
       const existing = byRelPath.get(file.relativePath);
@@ -424,6 +507,9 @@ export const snapshotChatWorkArtifacts = (
       ).pipe(Effect.orElseSucceed(() => null));
       if (written === null) {
         continue;
+      }
+      if (shouldContinue?.() === false) {
+        return { scannedCount, createdVersions, prunedVersionCount };
       }
 
       const mimeType = studioMimeTypeForPath(file.relativePath);
@@ -458,8 +544,10 @@ export const snapshotChatWorkArtifacts = (
       );
     }
 
+    setDeferredScanPaths(ensured.chatDir, nextDeferred);
+
     return {
-      scannedCount: workFiles.length,
+      scannedCount,
       createdVersions,
       prunedVersionCount,
     };

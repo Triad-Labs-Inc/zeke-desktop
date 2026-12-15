@@ -8,6 +8,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -334,6 +335,60 @@ describe("StudioDirectories, path containment, APFS versions & zeke-file://studi
           expect(readFileSync(v26UnsavedPreserved!.snapshotPath, "utf8")).toBe(
             "# Slide 1 — unsaved external edit",
           );
+
+          // Budget exhaustion defers remaining files and resumes with them first on the next scan,
+          // even when all files are already tracked at identical size/mtime (proving zero starvation).
+          const budgetChat = yield* store.createChat(scopeA, { title: "Budget Resume" });
+          const budgetPaths = yield* directories.ensureChatDirectories(scopeA, budgetChat.chatId);
+          const aBin = path.join(budgetPaths.workDir, "a.bin");
+          const bBin = path.join(budgetPaths.workDir, "b.bin");
+          const reportMd = path.join(budgetPaths.workDir, "report.md");
+          const fixedTime = new Date("2026-01-01T00:00:00.000Z");
+          writeFileSync(aBin, "A".repeat(20));
+          writeFileSync(bBin, "B".repeat(20));
+          writeFileSync(reportMd, "R".repeat(15));
+          utimesSync(aBin, fixedTime, fixedTime);
+          utimesSync(bBin, fixedTime, fixedTime);
+          utimesSync(reportMd, fixedTime, fixedTime);
+
+          // Initial full scan tracks all 3 files at v1.
+          const initScan = yield* snapshotChatWorkArtifacts(
+            store,
+            directories,
+            scopeA,
+            budgetChat.chatId,
+            null,
+          );
+          expect(initScan.createdVersions.length).toBe(3);
+
+          // Overwrite report.md in-place with same size & equal mtime so a.bin & b.bin sort ahead of it.
+          writeFileSync(reportMd, "X".repeat(15));
+          utimesSync(reportMd, fixedTime, fixedTime);
+
+          // Scan 1 (40-byte budget): hashes a.bin (20B) + b.bin (20B) and defers report.md.
+          const bScan1 = yield* snapshotChatWorkArtifacts(
+            store,
+            directories,
+            scopeA,
+            budgetChat.chatId,
+            null,
+            20,
+            40,
+          );
+          expect(bScan1.createdVersions.length).toBe(0);
+
+          // Scan 2 (40-byte budget): resumes with deferred report.md FIRST and saves v2!
+          const bScan2 = yield* snapshotChatWorkArtifacts(
+            store,
+            directories,
+            scopeA,
+            budgetChat.chatId,
+            null,
+            20,
+            40,
+          );
+          expect(bScan2.createdVersions.map((c) => c.artifact.relativePath)).toEqual(["report.md"]);
+          expect(bScan2.createdVersions[0]?.version.versionNumber).toBe(2);
         }).pipe(Effect.provide(Layer.merge(dirsLayer, storeLayer))),
       ),
     );

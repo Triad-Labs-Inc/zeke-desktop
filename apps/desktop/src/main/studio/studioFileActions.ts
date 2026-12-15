@@ -810,6 +810,11 @@ export const makeStudioFileOperations = (
                             watchedScope,
                             watchedChatId,
                             null,
+                            undefined,
+                            undefined,
+                            () =>
+                              knownOpenScopes.has(watchedKey) &&
+                              !hasActiveRunForChat(watchedKey, watchedChatId),
                           ).pipe(Effect.orElseSucceed(() => null));
                         }),
                       );
@@ -877,6 +882,9 @@ export const makeStudioFileOperations = (
               scope,
               chatId,
               null,
+              undefined,
+              undefined,
+              () => knownOpenScopes.has(sKey),
             ).pipe(
               Effect.map((data) => ({ ok: true as const, data })),
               Effect.catch((err) =>

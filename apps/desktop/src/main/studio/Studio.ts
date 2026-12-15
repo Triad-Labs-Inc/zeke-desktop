@@ -317,27 +317,34 @@ const makeStudio = Effect.gen(function* () {
             const run = yield* store
               .getRun(event.scope, event.runId)
               .pipe(Effect.orElseSucceed(() => undefined));
-            if (run !== undefined && isTerminalRunStatus(run.status)) {
-              scheduler.releaseActive(run.runId);
-              if (!snapshottedRunIds.has(run.runId)) {
-                recordSnapshottedRun(run.runId);
-                yield* withChatFileLock(
-                  event.scope,
-                  run.chatId,
-                  Effect.gen(function* () {
-                    if (!knownOpenScopes.has(scopeKeyOf(event.scope))) {
-                      return;
-                    }
-                    yield* snapshotChatWorkArtifacts(
-                      store,
-                      directories,
-                      event.scope,
-                      run.chatId,
-                      run.runId,
-                    ).pipe(Effect.ignore);
-                  }),
-                );
-              }
+            if (
+              run !== undefined &&
+              isTerminalRunStatus(run.status) &&
+              !snapshottedRunIds.has(run.runId)
+            ) {
+              recordSnapshottedRun(run.runId);
+              const eventScopeKey = scopeKeyOf(event.scope);
+              // Keep the chat's active scheduler slot held until the post-run async snapshot
+              // completes so duplicate `committed` events or sibling chats cannot overlap `work/`.
+              yield* withChatFileLock(
+                event.scope,
+                run.chatId,
+                Effect.gen(function* () {
+                  if (!knownOpenScopes.has(eventScopeKey)) {
+                    return;
+                  }
+                  yield* snapshotChatWorkArtifacts(
+                    store,
+                    directories,
+                    event.scope,
+                    run.chatId,
+                    run.runId,
+                    undefined,
+                    undefined,
+                    () => knownOpenScopes.has(eventScopeKey),
+                  ).pipe(Effect.ignore);
+                }),
+              ).pipe(Effect.ensuring(Effect.sync(() => scheduler.releaseActive(run.runId))));
               yield* pumpScheduler;
             }
             yield* emitVisibleOrBackground(event.scope, run?.chatId ?? null);
