@@ -35,6 +35,7 @@ import {
 } from "./studioApprovalsAndArtifacts.ts";
 import { studioExpectedTables, studioMigrations, studioSchemaVersion } from "./studioMigrations.ts";
 import {
+  clampSqlLimit,
   classifyStudioSqliteError,
   decodeChatRow,
   decodeMessageChunkRow,
@@ -946,6 +947,28 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
           .all(runId, afterSeq)
           .map((row) => decodeRunEventRow(dbPath, row)),
       ),
+
+    listRecentRunEventsByKind: (
+      runId: string,
+      kind: string,
+      limit: number,
+    ): ReadonlyArray<StudioRunEvent> =>
+      runOp("list_recent_run_events_by_kind", () => {
+        const clampedLimit = clampSqlLimit(limit, 0, 256);
+        if (clampedLimit === 0) {
+          return [];
+        }
+        return database
+          .prepare(
+            `SELECT * FROM run_events
+             WHERE run_id = ? AND kind = ?
+             ORDER BY seq DESC
+             LIMIT ?`,
+          )
+          .all(runId, kind, clampedLimit)
+          .toReversed()
+          .map((row) => decodeRunEventRow(dbPath, row));
+      }),
 
     ...extras,
   };

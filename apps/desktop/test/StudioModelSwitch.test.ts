@@ -439,6 +439,34 @@ describe("buildCrossProviderContextHandoff", () => {
     assert.notInclude(longHandoff, "/\u2060\u2060check");
     assert.include(longHandoff, "[Files updated: memo.md (v1)]");
     assert.include(longHandoff, "[Plan: [x] Parse Q3 numbers; [~] Draft executive memo]");
+
+    // Six 200-char activity titles must never starve `[Files updated]` or `[Plan]`.
+    const sixLongActivities = Array.from({ length: 6 }, (_, idx) => ({
+      id: `long-act-${idx}`,
+      kind: "command" as const,
+      title: `command-${idx}-${"z".repeat(200)}`,
+      status: "completed" as const,
+      startedAt: "2026-01-01T00:00:01.000Z",
+    }));
+    const balancedHandoff = buildCrossProviderContextHandoff({
+      currentRunId: "run-2",
+      reusableProviderSessionId: null,
+      runs: [r1, r2],
+      messages: [
+        makeMessage("u-1", "run-1", "user", "Run big workflow"),
+        makeMessage("a-1", "run-1", "assistant", "Done."),
+        makeMessage("u-2", "run-2", "user", "review"),
+      ],
+      activitiesByRun: { "run-1": sixLongActivities },
+      artifactsByRun: { "run-1": ["memo.md (v1)", "q3-model.xlsx (v2)"] },
+    });
+    assert.isNotNull(balancedHandoff);
+    assert.include(balancedHandoff, "[Actions: …; ");
+    assert.include(balancedHandoff, "command-5-");
+    assert.notInclude(balancedHandoff, "command-0-");
+    assert.notInclude(balancedHandoff, "[truncated]");
+    assert.include(balancedHandoff, "[Files updated: memo.md (v1), q3-model.xlsx (v2)]");
+    assert.include(balancedHandoff, "[Plan: [x] Parse Q3 numbers; [~] Draft executive memo]");
   });
 
   it("avoids false handoff on same-provider retries after interrupted/cancelled turns and preserves queued replies", () => {
@@ -554,8 +582,8 @@ describe("buildCrossProviderContextHandoff", () => {
     assert.isNotNull(handoff);
     assert.strictEqual(handoff.match(/--- END CONVERSATION HISTORY ---/g)?.length, 1);
     assert.include(handoff, "[history-marker]");
-    assert.include(handoff, "[truncated]");
-    assert.isBelow(handoff.length, 6_000);
+    assert.include(handoff, "…]");
+    assert.isBelow(handoff.length, 2_000);
   });
 });
 
@@ -601,6 +629,23 @@ describe("makeStudioDispatcher cross-provider handoff integration", () => {
         });
         yield* store.bindRunProviderSession(scope, run1.run.runId, "sess-claude-1");
         yield* store.transitionRun(scope, { runId: run1.run.runId, to: "running" });
+        // Seed >24 historical + non-activity events to verify bounded `listRecentRunEventsByKind`.
+        for (let i = 0; i < 30; i += 1) {
+          yield* store.appendRunEvent(scope, {
+            runId: run1.run.runId,
+            kind: i % 2 === 0 ? "activity" : "notice",
+            payload:
+              i % 2 === 0
+                ? {
+                    id: `act-old-${i}`,
+                    kind: "search",
+                    title: `old-search-${i}`,
+                    status: "completed",
+                    startedAt: "2026-01-01T00:00:00.500Z",
+                  }
+                : { text: `non-activity-${i}` },
+          });
+        }
         yield* store.appendRunEvent(scope, {
           runId: run1.run.runId,
           kind: "activity",
@@ -612,6 +657,26 @@ describe("makeStudioDispatcher cross-provider handoff integration", () => {
             startedAt: "2026-01-01T00:00:01.000Z",
           },
         });
+        const recentActivities = yield* store.listRecentRunEventsByKind(
+          scope,
+          run1.run.runId,
+          "activity",
+          5,
+        );
+        assert.strictEqual(recentActivities.length, 5);
+        assert.isTrue(recentActivities.every((e) => e.kind === "activity"));
+        const firstAct = recentActivities[0];
+        const lastAct = recentActivities[4];
+        assert.isDefined(firstAct);
+        assert.isDefined(lastAct);
+        assert.isBelow(firstAct.seq, lastAct.seq);
+        assert.include(JSON.stringify(lastAct.payload), "pnpm test");
+        for (const badLimit of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+          assert.deepEqual(
+            yield* store.listRecentRunEventsByKind(scope, run1.run.runId, "activity", badLimit),
+            [],
+          );
+        }
         const art = yield* store.upsertArtifact(scope, {
           chatId: chat.chatId,
           relativePath: "summary.md",
@@ -693,7 +758,9 @@ describe("makeStudioDispatcher cross-provider handoff integration", () => {
         assert.isDefined(dispatched);
         assert.include(dispatched.prompt, "Yo! What is 2+2?");
         assert.include(dispatched.prompt, "2 + 2 = 4.");
-        assert.include(dispatched.prompt, "[Actions: command: pnpm test (completed)]");
+        assert.include(dispatched.prompt, "[Actions: ");
+        assert.include(dispatched.prompt, "command: pnpm test (completed)");
+        assert.notInclude(dispatched.prompt, "old-search-0");
         assert.include(dispatched.prompt, "[Files updated: summary.md (v1)]");
         assert.include(dispatched.prompt, "Current user request:\nsubtract 3");
 
@@ -741,7 +808,9 @@ describe("makeStudioDispatcher cross-provider handoff integration", () => {
         assert.isNotNull(dispatched3.fallbackPrompt);
         assert.include(dispatched3.fallbackPrompt, "Yo! What is 2+2?");
         assert.include(dispatched3.fallbackPrompt, "2 + 2 = 4.");
-        assert.include(dispatched3.fallbackPrompt, "[Actions: command: pnpm test (completed)]");
+        assert.include(dispatched3.fallbackPrompt, "[Actions: ");
+        assert.include(dispatched3.fallbackPrompt, "command: pnpm test (completed)");
+        assert.notInclude(dispatched3.fallbackPrompt, "old-search-0");
         assert.include(dispatched3.fallbackPrompt, "[Files updated: summary.md (v1)]");
         assert.include(dispatched3.fallbackPrompt, "Current user request:\nadd 10");
         yield* store.closeAll;

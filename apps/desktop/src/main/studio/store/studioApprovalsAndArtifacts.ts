@@ -27,6 +27,7 @@ import {
   studioSnippetOpenSentinel,
 } from "../../../studioIpc.ts";
 import {
+  clampSqlLimit,
   decodeApprovalRow,
   decodeArtifactRow,
   decodeArtifactVersionRow,
@@ -169,9 +170,6 @@ const sanitizeFtsQuery = (raw: string): string | undefined => {
     .map((token) => `"${token.replaceAll('"', '""')}"*`);
   return tokens.length === 0 ? undefined : tokens.join(" ");
 };
-
-const clampSqlLimit = (limit: number, fallback: number, max: number): number =>
-  Number.isFinite(limit) ? Math.max(0, Math.min(Math.trunc(limit), max)) : fallback;
 
 const sqlExtMatch = (alias: string, exts: ReadonlyArray<string>): string =>
   `(${exts

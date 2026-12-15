@@ -181,6 +181,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       finalizeAssistantMessage: lift((db) => db.finalizeAssistantMessage),
       appendRunEvent: lift((db) => db.appendRunEvent),
       listRunEvents: lift((db) => db.listRunEvents),
+      listRecentRunEventsByKind: lift((db) => db.listRecentRunEventsByKind),
       createApproval: lift((db) => db.createApproval),
       getApproval: lift((db) => db.getApproval),
       listApprovalsForRun: lift((db) => db.listApprovalsForRun),

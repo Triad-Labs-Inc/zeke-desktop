@@ -24,6 +24,11 @@ const maxHandoffChars = 24_000;
 const maxHandoffMessageChars = 4_000;
 const maxHandoffMetadataChars = 1_200;
 const maxHandoffHeaderValueChars = 160;
+const maxWorkItemLabelChars = 80;
+const maxActionsSectionChars = 420;
+const maxArtifactsSectionChars = 340;
+const maxPlanSectionChars = 300;
+const maxAttachmentsSectionChars = 400;
 const maxActivitiesPerRun = 6;
 const maxArtifactsPerRun = 6;
 const maxPlanStepsPerRun = 5;
@@ -44,10 +49,54 @@ const neutralizeHistoryMarkers = (raw: string): string =>
 export const quoteSlashCommands = (raw: string): string =>
   raw.replace(/(?<=^|\s)\/(?!\u2060)(?=[^\s/]+(?:\s|$))/gu, "/\u2060");
 
-const sanitizeInlineLabel = (raw: string): string =>
+const sanitizeInlineLabel = (raw: string, maxChars = maxHandoffHeaderValueChars): string =>
   quoteSlashCommands(neutralizeHistoryMarkers(raw.replace(/\p{Cc}+/gu, " ")))
     .trim()
-    .slice(0, maxHandoffHeaderValueChars);
+    .slice(0, maxChars);
+
+const formatBoundedMetadataLine = (
+  prefix: string,
+  entries: ReadonlyArray<string>,
+  separator: string,
+  maxLineChars: number,
+  keep: "first" | "last" = "first",
+): string | null => {
+  if (entries.length === 0) {
+    return null;
+  }
+  const ordered = keep === "last" ? entries.toReversed() : entries;
+  const ellipsisMarker = keep === "last" ? `…${separator}` : `${separator}…`;
+  const kept: Array<string> = [];
+  let used = prefix.length + 1; // prefix + closing "]"
+  let truncated = false;
+
+  for (let i = 0; i < ordered.length; i += 1) {
+    const entry = ordered[i];
+    if (entry === undefined) {
+      continue;
+    }
+    const hasMoreAfter = i < ordered.length - 1;
+    const reserve = hasMoreAfter ? ellipsisMarker.length : 0;
+    const cost = entry.length + (kept.length > 0 ? separator.length : 0);
+    if (kept.length > 0 && used + cost + reserve > maxLineChars) {
+      truncated = true;
+      break;
+    }
+    if (kept.length === 0 && used + cost + reserve > maxLineChars) {
+      const lead = keep === "last" && hasMoreAfter ? ellipsisMarker : "";
+      const avail = Math.max(16, maxLineChars - used - lead.length - 1);
+      return `${prefix}${lead}${entry.slice(0, avail)}…]`;
+    }
+    kept.push(entry);
+    used += cost;
+  }
+
+  if (keep === "last") {
+    kept.reverse();
+    return `${prefix}${truncated ? ellipsisMarker : ""}${kept.join(separator)}]`;
+  }
+  return `${prefix}${kept.join(separator)}${truncated ? ellipsisMarker : ""}]`;
+};
 
 const sanitizeTranscriptText = (raw: string, maxChars = maxHandoffMessageChars): string => {
   const normalized = quoteSlashCommands(neutralizeHistoryMarkers(raw.trim()));
@@ -95,7 +144,7 @@ const summarizeRunWork = (
       if (item === undefined) {
         continue;
       }
-      const title = sanitizeInlineLabel(item.title);
+      const title = sanitizeInlineLabel(item.title, maxWorkItemLabelChars);
       if (title.length === 0) {
         continue;
       }
@@ -108,7 +157,16 @@ const summarizeRunWork = (
     }
     if (compact.length > 0) {
       compact.reverse();
-      lines.push(`[Actions: ${compact.join("; ")}]`);
+      const line = formatBoundedMetadataLine(
+        "[Actions: ",
+        compact,
+        "; ",
+        maxActionsSectionChars,
+        "last",
+      );
+      if (line !== null) {
+        lines.push(line);
+      }
     }
   }
 
@@ -119,14 +177,20 @@ const summarizeRunWork = (
       if (safeArtifacts.length >= maxArtifactsPerRun) {
         break;
       }
-      const safe = sanitizeInlineLabel(rawName);
+      const safe = sanitizeInlineLabel(rawName, maxWorkItemLabelChars);
       if (safe.length > 0 && !seen.has(safe)) {
         seen.add(safe);
         safeArtifacts.push(safe);
       }
     }
-    if (safeArtifacts.length > 0) {
-      lines.push(`[Files updated: ${safeArtifacts.join(", ")}]`);
+    const line = formatBoundedMetadataLine(
+      "[Files updated: ",
+      safeArtifacts,
+      ", ",
+      maxArtifactsSectionChars,
+    );
+    if (line !== null) {
+      lines.push(line);
     }
   }
 
@@ -135,11 +199,12 @@ const summarizeRunWork = (
       .slice(0, maxPlanStepsPerRun)
       .map((step) => {
         const mark = step.status === "completed" ? "x" : step.status === "in_progress" ? "~" : " ";
-        return `[${mark}] ${sanitizeInlineLabel(step.label)}`;
+        return `[${mark}] ${sanitizeInlineLabel(step.label, maxWorkItemLabelChars)}`;
       })
       .filter((s) => s.length > 4);
-    if (stepSummary.length > 0) {
-      lines.push(`[Plan: ${stepSummary.join("; ")}]`);
+    const line = formatBoundedMetadataLine("[Plan: ", stepSummary, "; ", maxPlanSectionChars);
+    if (line !== null) {
+      lines.push(line);
     }
   }
 
@@ -333,8 +398,14 @@ export const buildCrossProviderContextHandoff = (
       const safeNames = msg.attachments
         .map((a) => sanitizeInlineLabel(a.name))
         .filter((name) => name.length > 0);
-      if (safeNames.length > 0) {
-        metadataLines.push(`[Attached files: ${safeNames.join(", ")}]`);
+      const attachmentLine = formatBoundedMetadataLine(
+        "[Attached files: ",
+        safeNames,
+        ", ",
+        maxAttachmentsSectionChars,
+      );
+      if (attachmentLine !== null) {
+        metadataLines.push(attachmentLine);
       }
     }
     if (

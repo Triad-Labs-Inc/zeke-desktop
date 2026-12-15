@@ -53,6 +53,7 @@ export interface StudioDispatchDeps {
 
 const nowIso = () => new Date().toISOString();
 const maxHandoffActivityRuns = 12;
+const maxHandoffActivityEventsPerRun = 24;
 
 /**
  * Formats the prompt delivered to local CLI provider adapters so attached
@@ -193,7 +194,12 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         if (priorTerminalRuns.length > 0) {
           for (const run of priorTerminalRuns) {
             const events = yield* store
-              .listRunEvents(entry.scope, run.runId)
+              .listRecentRunEventsByKind(
+                entry.scope,
+                run.runId,
+                "activity",
+                maxHandoffActivityEventsPerRun,
+              )
               .pipe(Effect.orElseSucceed(() => [] as const));
             const activities = extractActivitiesForRun(events);
             if (activities.length > 0) {

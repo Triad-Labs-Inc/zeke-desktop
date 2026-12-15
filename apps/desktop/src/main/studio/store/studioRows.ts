@@ -290,6 +290,9 @@ export const classifyStudioSqliteError = (
   return new StudioStoreIOError({ dbPath, operation });
 };
 
+export const clampSqlLimit = (limit: number, fallback: number, max: number): number =>
+  Number.isFinite(limit) ? Math.max(0, Math.min(Math.trunc(limit), max)) : fallback;
+
 /** Runs `work` atomically inside `BEGIN IMMEDIATE ... COMMIT`. */
 export const inStudioTransaction = <A>(database: DatabaseSync, work: () => A): A => {
   database.exec("BEGIN IMMEDIATE");
