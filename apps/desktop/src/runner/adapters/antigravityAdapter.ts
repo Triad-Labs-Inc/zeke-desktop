@@ -405,6 +405,11 @@ const handleAcpPermissionRequest = async (
   }
 };
 
+const resolveLoadedSessionId = (meta: unknown, fallback: string): string =>
+  isRecord(meta) && typeof meta.sessionId === "string" && meta.sessionId.trim().length > 0
+    ? meta.sessionId.trim()
+    : fallback;
+
 const handleAcpNotification = (input: AdapterRunInput, notification: JsonRpcNotification) => {
   if (notification.method !== "session/update" || !isRecord(notification.params)) {
     return;
@@ -550,6 +555,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
       }
 
       const done = (async () => {
+        let acceptingTurnUpdates = false;
         try {
           // Hold credential read lock only during spawn + initialize + session bind, never across
           // multi-minute `session/prompt` streaming or approval waits.
@@ -590,8 +596,24 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
               const rpc = createJsonRpcTransport({
                 stdin: proc.stdin,
                 stdout: proc.stdout,
-                onNotification: (notification) => handleAcpNotification(input, notification),
+                onNotification: (notification) => {
+                  if (!acceptingTurnUpdates || cancelRequested || input.abortSignal.aborted) {
+                    return;
+                  }
+                  if (
+                    acpSessionId !== undefined &&
+                    isRecord(notification.params) &&
+                    typeof notification.params.sessionId === "string" &&
+                    notification.params.sessionId !== acpSessionId
+                  ) {
+                    return;
+                  }
+                  handleAcpNotification(input, notification);
+                },
                 onServerRequest: (request) => {
+                  if (!acceptingTurnUpdates || cancelRequested || input.abortSignal.aborted) {
+                    return { outcome: { outcome: "cancelled" } };
+                  }
                   if (request.method === "session/request_permission") {
                     return handleAcpPermissionRequest(input, request);
                   }
@@ -631,7 +653,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                     { sessionId: input.nativeSessionRef, cwd: input.workDir, mcpServers: [] },
                     rpcTimeoutMillis,
                   );
-                  acpSessionId = input.nativeSessionRef;
+                  acpSessionId = resolveLoadedSessionId(sessionMeta, input.nativeSessionRef);
                 } catch {
                   try {
                     sessionMeta = await rpc.request(
@@ -639,7 +661,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                       { sessionId: input.nativeSessionRef, cwd: input.workDir, mcpServers: [] },
                       rpcTimeoutMillis,
                     );
-                    acpSessionId = input.nativeSessionRef;
+                    acpSessionId = resolveLoadedSessionId(sessionMeta, input.nativeSessionRef);
                   } catch {
                     acpSessionId = undefined;
                   }
@@ -793,15 +815,23 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             return;
           }
 
-          const promptResp = await session.transport.request(
-            "session/prompt",
-            {
-              sessionId: session.sessionId,
-              prompt: [{ type: "text", text: input.prompt }],
-              ...(input.target.model.length > 0 ? { model: input.target.model } : {}),
-            },
-            30 * 60 * 1_000,
-          );
+          // ACP replays prior conversation chunks/tools during `session/load`; only forward
+          // `session/update` notifications while `session/prompt` is active for this turn.
+          acceptingTurnUpdates = true;
+          let promptResp: unknown;
+          try {
+            promptResp = await session.transport.request(
+              "session/prompt",
+              {
+                sessionId: session.sessionId,
+                prompt: [{ type: "text", text: input.prompt }],
+                ...(input.target.model.length > 0 ? { model: input.target.model } : {}),
+              },
+              30 * 60 * 1_000,
+            );
+          } finally {
+            acceptingTurnUpdates = false;
+          }
 
           const stopReason =
             isRecord(promptResp) && typeof promptResp.stopReason === "string"

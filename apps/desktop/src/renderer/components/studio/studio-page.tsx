@@ -8,9 +8,9 @@ import type {
 import { formatFileSize } from "@zeke/shared/fileSizes";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { PaperclipIcon, SparklesIcon } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { Fragment, type ReactNode, useEffect, useMemo, useRef } from "react";
 import type { StudioArtifactWithVersions } from "../../../studioIpc.ts";
-import { modelLabelFor, studioProviderLabels } from "../../lib/studioModels.ts";
+import { modelLabelFor, studioModelKey, studioProviderLabels } from "../../lib/studioModels.ts";
 import type { StudioController } from "../../lib/useStudio.ts";
 import {
   buildStudioPreviewSource,
@@ -30,15 +30,46 @@ import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
 
 const autoScrollThresholdPx = 80;
 
+const formatRunTargetLabel = (
+  target: Pick<StudioRun["target"], "provider" | "model">,
+  capabilities: ReadonlyArray<RunnerProviderCapability>,
+): string =>
+  `${studioProviderLabels[target.provider]} · ${modelLabelFor(target.provider, target.model, capabilities)}`;
+
+function StudioModelSwitchDivider({
+  label,
+  pending = false,
+}: {
+  readonly label: string;
+  readonly pending?: boolean;
+}) {
+  return (
+    <div
+      role="separator"
+      aria-label={pending ? `Next message will use ${label}` : `Switched to ${label}`}
+      data-studio-model-switch={pending ? "pending" : "committed"}
+      className="flex items-center gap-3 py-1 text-[11px]/4 text-muted-foreground"
+    >
+      <div className="h-px flex-1 bg-border" />
+      <span className="shrink-0">
+        {pending ? `Next message · ${label}` : `Switched to ${label}`}
+      </span>
+      <div className="h-px flex-1 bg-border" />
+    </div>
+  );
+}
+
 function StudioRunContext({
   run,
   activities,
   approvals,
+  modelLabel,
   onDecideApproval,
 }: {
   readonly run: StudioRun;
   readonly activities: ReadonlyArray<StudioActivityItem>;
   readonly approvals: ReadonlyArray<StudioApproval>;
+  readonly modelLabel?: string | null;
   readonly onDecideApproval: (
     runId: string,
     approvalId: string,
@@ -47,6 +78,14 @@ function StudioRunContext({
 }) {
   return (
     <div className="flex flex-col gap-2">
+      {modelLabel !== undefined && modelLabel !== null ? (
+        <div
+          data-studio-run-model={modelLabel}
+          className="text-[11px]/4 font-medium text-muted-foreground"
+        >
+          {modelLabel}
+        </div>
+      ) : null}
       <StudioActivityAndPlan run={run} activities={activities} />
       {approvals.map((approval) => (
         <StudioApprovalCard
@@ -142,8 +181,48 @@ function StudioChatView({
   const showInterruptedBanner =
     activeRun === undefined && latestRun !== undefined && latestRun.status === "interrupted";
 
+  const runsById = new Map(runs.map((r) => [r.runId, r]));
+  const firstAssistantMessageIdByRun = new Map<string, string>();
+  const modelSwitchLabelByMessageId = new Map<string, string>();
+  const distinctTargetKeys = new Set<string>();
+  const seenRunIds = new Set<string>();
+  let previousRunTargetKey: string | null = null;
+  for (const message of messages) {
+    if (message.runId !== null && runsById.has(message.runId)) {
+      if (!seenRunIds.has(message.runId)) {
+        seenRunIds.add(message.runId);
+        const run = runsById.get(message.runId);
+        if (run !== undefined) {
+          const targetKey = studioModelKey(run.target.provider, run.target.model);
+          distinctTargetKeys.add(targetKey);
+          if (previousRunTargetKey !== null && previousRunTargetKey !== targetKey) {
+            modelSwitchLabelByMessageId.set(
+              message.messageId,
+              formatRunTargetLabel(run.target, capabilities),
+            );
+          }
+          previousRunTargetKey = targetKey;
+        }
+      }
+      if (message.role === "assistant" && !firstAssistantMessageIdByRun.has(message.runId)) {
+        firstAssistantMessageIdByRun.set(message.runId, message.messageId);
+      }
+    }
+  }
+  const hasMultipleModels = distinctTargetKeys.size > 1;
+  const pendingModelSwitchLabel =
+    activeRun === undefined &&
+    previousRunTargetKey !== null &&
+    previousRunTargetKey !== studioModelKey(studio.target.provider, studio.target.model)
+      ? formatRunTargetLabel(studio.target, capabilities)
+      : null;
+
   const lastScrolledChatIdRef = useRef<string | null>(studio.selectedChatId);
-  const scrollSignal = messages.length + (messages.at(-1)?.content.length ?? 0) + approvals.length;
+  const scrollSignal =
+    messages.length +
+    (messages.at(-1)?.content.length ?? 0) +
+    approvals.length +
+    (pendingModelSwitchLabel !== null ? 1 : 0);
   const hasPendingReveal =
     studio.revealTarget !== null && studio.revealTarget.chatId === studio.selectedChatId;
   const activeReveal =
@@ -202,19 +281,6 @@ function StudioChatView({
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     stickToBottomRef.current = distanceFromBottom <= autoScrollThresholdPx;
   };
-
-  const runsById = new Map(runs.map((r) => [r.runId, r]));
-  const firstAssistantMessageIdByRun = new Map<string, string>();
-  for (const message of messages) {
-    if (
-      message.role === "assistant" &&
-      message.runId !== null &&
-      runsById.has(message.runId) &&
-      !firstAssistantMessageIdByRun.has(message.runId)
-    ) {
-      firstAssistantMessageIdByRun.set(message.runId, message.messageId);
-    }
-  }
   const artifactsByRunId = new Map<string, Array<StudioArtifactWithVersions>>();
   const unlinkedArtifacts: Array<StudioArtifactWithVersions> = [];
   for (const item of artifacts) {
@@ -296,10 +362,7 @@ function StudioChatView({
       className="relative flex min-h-0 flex-1 flex-row overflow-hidden bg-background"
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <PageHeader
-          title={headerTitle}
-          meta={`${studioProviderLabels[studio.target.provider]} · ${modelLabelFor(studio.target.provider, studio.target.model, capabilities)}`}
-        />
+        <PageHeader title={headerTitle} meta={formatRunTargetLabel(studio.target, capabilities)} />
         {notices}
 
         {activeNotice !== null ? (
@@ -337,6 +400,7 @@ function StudioChatView({
             ) : (
               messages.map((message) => {
                 const linkedRun = message.runId !== null ? runsById.get(message.runId) : undefined;
+                const modelSwitchLabel = modelSwitchLabelByMessageId.get(message.messageId);
                 const showRunContext =
                   linkedRun !== undefined &&
                   message.role === "assistant" &&
@@ -347,92 +411,116 @@ function StudioChatView({
                     : [];
 
                 return (
-                  <div
-                    key={message.messageId}
-                    className={cn(
-                      "flex flex-col gap-2.5",
-                      message.role === "user" ? "items-end" : "items-start",
-                    )}
-                  >
-                    {message.role === "user" ? (
-                      <div className="flex max-w-[85%] flex-col items-end gap-1.5">
-                        {message.attachments.length > 0 ? (
-                          <ul
-                            aria-label="Message attachments"
-                            className="flex flex-wrap justify-end gap-1.5"
-                          >
-                            {message.attachments.map((file) => (
-                              <li
-                                key={file.relativePath}
-                                className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[12px]/4 text-muted-foreground"
-                              >
-                                <PaperclipIcon aria-hidden="true" className="size-3 shrink-0" />
-                                <span className="max-w-[180px] truncate text-foreground">
-                                  {file.name}
-                                </span>
-                                <span className="text-[11px]">
-                                  {formatFileSize(file.sizeBytes)}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : null}
-                        <div className="rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 whitespace-pre-wrap text-foreground">
-                          {message.content}
-                        </div>
-                      </div>
-                    ) : (
-                      <div
-                        data-studio-run-id={linkedRun?.runId}
-                        data-highlighted={
-                          activeReveal !== null &&
-                          linkedRun !== undefined &&
-                          activeReveal.runId === linkedRun.runId
-                            ? "true"
-                            : undefined
-                        }
-                        className={cn(
-                          "flex w-full flex-col gap-2.5 rounded-xl transition-shadow",
-                          activeReveal !== null &&
-                            linkedRun !== undefined &&
-                            activeReveal.runId === linkedRun.runId
-                            ? "ring-2 ring-ring/60 ring-offset-4 ring-offset-background"
-                            : "",
-                        )}
-                      >
-                        {showRunContext && linkedRun !== undefined ? (
-                          <StudioRunContext
-                            run={linkedRun}
-                            activities={activitiesByRun[linkedRun.runId] ?? []}
-                            approvals={approvals.filter((a) => a.runId === linkedRun.runId)}
-                            onDecideApproval={studio.decideApproval}
-                          />
-                        ) : null}
-
-                        {message.content.length > 0 ? (
-                          <div className="text-[14px]/6 whitespace-pre-wrap text-foreground">
+                  <Fragment key={message.messageId}>
+                    {modelSwitchLabel !== undefined ? (
+                      <StudioModelSwitchDivider label={modelSwitchLabel} />
+                    ) : null}
+                    <div
+                      className={cn(
+                        "flex flex-col gap-2.5",
+                        message.role === "user" ? "items-end" : "items-start",
+                      )}
+                    >
+                      {message.role === "user" ? (
+                        <div className="flex max-w-[85%] flex-col items-end gap-1.5">
+                          {message.attachments.length > 0 ? (
+                            <ul
+                              aria-label="Message attachments"
+                              className="flex flex-wrap justify-end gap-1.5"
+                            >
+                              {message.attachments.map((file) => (
+                                <li
+                                  key={file.relativePath}
+                                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[12px]/4 text-muted-foreground"
+                                >
+                                  <PaperclipIcon aria-hidden="true" className="size-3 shrink-0" />
+                                  <span className="max-w-[180px] truncate text-foreground">
+                                    {file.name}
+                                  </span>
+                                  <span className="text-[11px]">
+                                    {formatFileSize(file.sizeBytes)}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                          <div className="rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 whitespace-pre-wrap text-foreground">
                             {message.content}
                           </div>
-                        ) : null}
+                        </div>
+                      ) : (
+                        <div
+                          data-studio-run-id={linkedRun?.runId}
+                          data-highlighted={
+                            activeReveal !== null &&
+                            linkedRun !== undefined &&
+                            activeReveal.runId === linkedRun.runId
+                              ? "true"
+                              : undefined
+                          }
+                          className={cn(
+                            "flex w-full flex-col gap-2.5 rounded-xl transition-shadow",
+                            activeReveal !== null &&
+                              linkedRun !== undefined &&
+                              activeReveal.runId === linkedRun.runId
+                              ? "ring-2 ring-ring/60 ring-offset-4 ring-offset-background"
+                              : "",
+                          )}
+                        >
+                          {showRunContext && linkedRun !== undefined ? (
+                            <StudioRunContext
+                              run={linkedRun}
+                              activities={activitiesByRun[linkedRun.runId] ?? []}
+                              approvals={approvals.filter((a) => a.runId === linkedRun.runId)}
+                              modelLabel={
+                                hasMultipleModels
+                                  ? formatRunTargetLabel(linkedRun.target, capabilities)
+                                  : null
+                              }
+                              onDecideApproval={studio.decideApproval}
+                            />
+                          ) : null}
 
-                        {runArtifacts.map((item) => (
-                          <HighlightedStudioFileCard
-                            key={item.artifact.artifactId}
-                            item={item}
-                            highlighted={activeReveal?.artifactId === item.artifact.artifactId}
-                            studio={studio}
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                          {message.content.length > 0 ? (
+                            <div className="text-[14px]/6 whitespace-pre-wrap text-foreground">
+                              {message.content}
+                            </div>
+                          ) : null}
+
+                          {runArtifacts.map((item) => (
+                            <HighlightedStudioFileCard
+                              key={item.artifact.artifactId}
+                              item={item}
+                              highlighted={activeReveal?.artifactId === item.artifact.artifactId}
+                              studio={studio}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </Fragment>
                 );
               })
             )}
 
-            {/* Show active, awaiting-approval, or artifact-producing runs that have not streamed assistant text yet */}
+            {/* Show active, failed, awaiting-approval, or artifact-producing runs without streamed text */}
             {runs
-              .filter((run) => !firstAssistantMessageIdByRun.has(run.runId))
+              .filter((run) => {
+                if (firstAssistantMessageIdByRun.has(run.runId)) {
+                  return false;
+                }
+                const runActivities = activitiesByRun[run.runId] ?? [];
+                const runApprovals = approvals.filter((a) => a.runId === run.runId);
+                const runArtifacts = artifactsByRunId.get(run.runId) ?? [];
+                return (
+                  !isTerminalRunStatus(run.status) ||
+                  run.status === "failed" ||
+                  runActivities.length > 0 ||
+                  (run.plan !== null && run.plan.steps.length > 0) ||
+                  runApprovals.length > 0 ||
+                  runArtifacts.length > 0
+                );
+              })
               .map((run) => {
                 const runArtifacts = artifactsByRunId.get(run.runId) ?? [];
                 const runHighlighted = activeReveal?.runId === run.runId;
@@ -452,6 +540,9 @@ function StudioChatView({
                       run={run}
                       activities={activitiesByRun[run.runId] ?? []}
                       approvals={approvals.filter((a) => a.runId === run.runId)}
+                      modelLabel={
+                        hasMultipleModels ? formatRunTargetLabel(run.target, capabilities) : null
+                      }
                       onDecideApproval={studio.decideApproval}
                     />
                     {runArtifacts.map((item) => (
@@ -482,6 +573,10 @@ function StudioChatView({
                 busy={studio.busyAction}
                 onRecover={studio.recoverRun}
               />
+            ) : null}
+
+            {pendingModelSwitchLabel !== null ? (
+              <StudioModelSwitchDivider label={pendingModelSwitchLabel} pending />
             ) : null}
 
             <div ref={scrollEndRef} />
