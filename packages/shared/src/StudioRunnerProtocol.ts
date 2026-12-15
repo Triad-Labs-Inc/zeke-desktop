@@ -88,6 +88,7 @@ export const StartRunCommand = Schema.TaggedStruct("StartRun", {
   runId: StudioRunId,
   chatId: StudioChatId,
   prompt: Schema.String,
+  fallbackPrompt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   workDir: Schema.String.check(Schema.isMinLength(1)),
   inputsDir: Schema.optionalKey(Schema.NullOr(Schema.String)),
   attachments: Schema.Array(StudioAttachmentRef),

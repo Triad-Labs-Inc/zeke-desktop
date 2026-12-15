@@ -27,6 +27,7 @@ import {
   clampStudioTitle,
   isRecord,
   normalizePlanStepStatus,
+  resolveEffectivePrompt,
 } from "./adapterUtils.ts";
 import { type CliDiscoveryDeps, createCapabilityProber } from "./cliDiscovery.ts";
 import { type CredentialLockService, makeCredentialLock } from "./credentialLock.ts";
@@ -604,6 +605,19 @@ const mapReasoningEffort = (
 ): "low" | "medium" | "high" | "max" | undefined =>
   isStudioReasoningEffort(effort) ? effort : undefined;
 
+const isClaudeResumeSessionMissingError = (message: string): boolean => {
+  if (
+    /authentication_failed|oauth_org_not_allowed|billing_error|rate_limit|account_on_hold|not logged in|login required|unauthorized/i.test(
+      message,
+    )
+  ) {
+    return false;
+  }
+  return /no conversation found|session\b[^\n]*\bnot found|could not (?:find|resume) (?:conversation|session)|invalid session|unknown session|failed to resume/i.test(
+    message,
+  );
+};
+
 export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): HarnessAdapter => {
   const credentialLock = options.credentialLock ?? makeCredentialLock();
   const queryRunner = options.queryRunner ?? defaultQueryRunner;
@@ -681,11 +695,9 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
       }
 
       const done = (async () => {
-        let emittedDeltaThisTurn = false;
+        let emittedAnyOutput = false;
+        let startedEmitted = false;
         let terminalEmitted = false;
-        let emittedSessionRef: string | null = null;
-        let sessionBindingSuppressed = false;
-        const providerSessionId = input.providerSessionId ?? randomUUID();
         let currentPlanSteps: ReadonlyArray<StudioPlanStep> = [];
 
         const emitTerminalOnce = (info: {
@@ -703,193 +715,268 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
           input.emitter.emitTerminal(info);
         };
 
-        try {
-          // Hold the credential read lock only during setup/spawn handshake, never across
-          // multi-minute streaming or interactive approval waits.
-          const setup = await credentialLock.withReadLock(
-            { provider: "claude-code", configDir },
-            async (gen) => {
-              if (cancelRequested || input.abortSignal.aborted) {
-                return null;
-              }
-              input.emitter.emitStarted();
+        const runAttempt = async (
+          resumeSessionRef: string | null,
+          promptText: string,
+          attemptProviderSessionId: string,
+        ): Promise<"done" | "retry_fresh"> => {
+          let emittedDeltaThisTurn = false;
+          let emittedSessionRef: string | null = null;
+          let sessionBindingSuppressed = false;
+          let retryFresh = false;
 
-              const canUseTool: CanUseTool = (toolName, toolInput, toolOptions) =>
-                evaluateClaudeToolPermission(input, toolName, toolInput, toolOptions.signal);
+          try {
+            // Hold the credential read lock only during setup/spawn handshake, never across
+            // multi-minute streaming or interactive approval waits.
+            const setup = await credentialLock.withReadLock(
+              { provider: "claude-code", configDir },
+              async (gen) => {
+                if (cancelRequested || input.abortSignal.aborted) {
+                  return null;
+                }
+                if (!startedEmitted) {
+                  startedEmitted = true;
+                  input.emitter.emitStarted();
+                }
 
-              const effort = mapReasoningEffort(input.target.options.reasoningEffort);
-              const sdkOptions: ClaudeSdkOptions = {
-                abortController: sdkAbort,
-                cwd: input.workDir,
-                env: buildClaudeChildEnv(configDir),
-                model: input.target.model,
-                pathToClaudeCodeExecutable: binaryPath,
-                permissionMode: "default",
-                includePartialMessages: true,
-                persistSession: true,
-                canUseTool,
-                spawnClaudeCodeProcess: (spawnOpts) =>
-                  createTrackedSdkProcessProxy(input, spawnOpts, configDir),
-                ...(effort !== undefined ? { effort } : {}),
-                ...(input.nativeSessionRef !== null ? { resume: input.nativeSessionRef } : {}),
-              };
+                const canUseTool: CanUseTool = (toolName, toolInput, toolOptions) =>
+                  evaluateClaudeToolPermission(input, toolName, toolInput, toolOptions.signal);
 
-              const stream = queryRunner({ prompt: input.prompt, options: sdkOptions });
-              activeQuery = stream;
-              return { stream, gen };
-            },
-          );
+                const effort = mapReasoningEffort(input.target.options.reasoningEffort);
+                const sdkOptions: ClaudeSdkOptions = {
+                  abortController: sdkAbort,
+                  cwd: input.workDir,
+                  env: buildClaudeChildEnv(configDir),
+                  model: input.target.model,
+                  pathToClaudeCodeExecutable: binaryPath,
+                  permissionMode: "default",
+                  includePartialMessages: true,
+                  persistSession: true,
+                  canUseTool,
+                  spawnClaudeCodeProcess: (spawnOpts) =>
+                    createTrackedSdkProcessProxy(input, spawnOpts, configDir),
+                  ...(effort !== undefined ? { effort } : {}),
+                  ...(resumeSessionRef !== null ? { resume: resumeSessionRef } : {}),
+                };
 
-          if (setup === null || cancelRequested || sdkAbort.signal.aborted) {
-            emitTerminalOnce({ status: "cancelled" });
-            return;
-          }
+                const stream = queryRunner({ prompt: promptText, options: sdkOptions });
+                activeQuery = stream;
+                return { stream, gen };
+              },
+            );
 
-          for await (const rawMessage of setup.stream) {
-            if (cancelRequested || sdkAbort.signal.aborted) {
-              break;
+            if (setup === null || cancelRequested || sdkAbort.signal.aborted) {
+              emitTerminalOnce({ status: "cancelled" });
+              return "done";
             }
-            if (!isRecord(rawMessage)) {
-              continue;
-            }
 
-            if (
-              !sessionBindingSuppressed &&
-              typeof rawMessage.session_id === "string" &&
-              rawMessage.session_id.length > 0 &&
-              rawMessage.session_id !== emittedSessionRef
-            ) {
-              const incomingSessionId = rawMessage.session_id;
-              // Re-check credential generation under a brief read lock so a delayed
-              // first message can never resurrect a session retired after `queryRunner` returned.
-              await credentialLock.withReadLock(
-                { provider: "claude-code", configDir },
-                async (currentGen) => {
-                  if (currentGen !== setup.gen) {
-                    sessionBindingSuppressed = true;
-                    return;
-                  }
-                  if (cancelRequested || sdkAbort.signal.aborted) {
-                    return;
-                  }
-                  emittedSessionRef = incomingSessionId;
-                  input.emitter.emitProviderSessionBound({
-                    providerSessionId,
-                    nativeSessionRef: incomingSessionId,
-                    configDir,
-                    credentialGeneration: setup.gen,
-                  });
-                },
-              );
+            for await (const rawMessage of setup.stream) {
               if (cancelRequested || sdkAbort.signal.aborted) {
                 break;
               }
-            }
-
-            if (rawMessage.type === "stream_event") {
-              const event = rawMessage.event;
-              if (
-                isRecord(event) &&
-                event.type === "content_block_delta" &&
-                isRecord(event.delta) &&
-                event.delta.type === "text_delta" &&
-                typeof event.delta.text === "string" &&
-                event.delta.text.length > 0
-              ) {
-                emittedDeltaThisTurn = true;
-                input.emitter.emitTextDelta(event.delta.text);
+              if (!isRecord(rawMessage)) {
+                continue;
               }
-            } else if (rawMessage.type === "assistant") {
-              const content = isRecord(rawMessage.message) ? rawMessage.message.content : undefined;
-              if (Array.isArray(content)) {
-                for (const block of content) {
-                  if (!isRecord(block)) {
-                    continue;
-                  }
-                  if (
-                    block.type === "text" &&
-                    typeof block.text === "string" &&
-                    block.text.length > 0 &&
-                    !emittedDeltaThisTurn
-                  ) {
-                    input.emitter.emitTextDelta(block.text);
-                  } else if (block.type === "tool_use" && typeof block.name === "string") {
-                    const plan = extractClaudePlanFromToolUse(
-                      block.name,
-                      block.input,
-                      currentPlanSteps,
-                    );
-                    if (plan !== null) {
-                      currentPlanSteps = plan.steps;
-                      input.emitter.emitPlan(plan);
-                    } else {
-                      const targetPath = isRecord(block.input)
-                        ? (extractTargetPathField(block.input)?.value ?? null)
-                        : null;
-                      const item: StudioActivityItem = {
-                        id: clampStudioId(block.id),
-                        kind: activityKindForTool(block.name),
-                        title: clampStudioTitle(
-                          targetPath !== null ? `${block.name} ${targetPath}` : block.name,
-                          "Tool call",
-                        ),
-                        status: "running",
-                        startedAt: new Date().toISOString(),
-                      };
-                      input.emitter.emitActivity(item);
+
+              const isErrorResultMessage =
+                rawMessage.type === "result" &&
+                (rawMessage.is_error === true || rawMessage.subtype !== "success");
+
+              if (
+                !isErrorResultMessage &&
+                !sessionBindingSuppressed &&
+                typeof rawMessage.session_id === "string" &&
+                rawMessage.session_id.length > 0 &&
+                rawMessage.session_id !== emittedSessionRef
+              ) {
+                const incomingSessionId = rawMessage.session_id;
+                // Re-check credential generation under a brief read lock so a delayed
+                // first message can never resurrect a session retired after `queryRunner` returned.
+                await credentialLock.withReadLock(
+                  { provider: "claude-code", configDir },
+                  async (currentGen) => {
+                    if (currentGen !== setup.gen) {
+                      sessionBindingSuppressed = true;
+                      return;
+                    }
+                    if (cancelRequested || sdkAbort.signal.aborted) {
+                      return;
+                    }
+                    emittedSessionRef = incomingSessionId;
+                    input.emitter.emitProviderSessionBound({
+                      providerSessionId: attemptProviderSessionId,
+                      nativeSessionRef: incomingSessionId,
+                      configDir,
+                      credentialGeneration: setup.gen,
+                    });
+                  },
+                );
+                if (cancelRequested || sdkAbort.signal.aborted) {
+                  break;
+                }
+              }
+
+              if (rawMessage.type === "stream_event") {
+                const event = rawMessage.event;
+                if (
+                  isRecord(event) &&
+                  event.type === "content_block_delta" &&
+                  isRecord(event.delta) &&
+                  event.delta.type === "text_delta" &&
+                  typeof event.delta.text === "string" &&
+                  event.delta.text.length > 0
+                ) {
+                  emittedDeltaThisTurn = true;
+                  emittedAnyOutput = true;
+                  input.emitter.emitTextDelta(event.delta.text);
+                }
+              } else if (rawMessage.type === "assistant") {
+                const content = isRecord(rawMessage.message)
+                  ? rawMessage.message.content
+                  : undefined;
+                if (Array.isArray(content)) {
+                  for (const block of content) {
+                    if (!isRecord(block)) {
+                      continue;
+                    }
+                    if (
+                      block.type === "text" &&
+                      typeof block.text === "string" &&
+                      block.text.length > 0 &&
+                      !emittedDeltaThisTurn
+                    ) {
+                      emittedAnyOutput = true;
+                      input.emitter.emitTextDelta(block.text);
+                    } else if (block.type === "tool_use" && typeof block.name === "string") {
+                      emittedAnyOutput = true;
+                      const plan = extractClaudePlanFromToolUse(
+                        block.name,
+                        block.input,
+                        currentPlanSteps,
+                      );
+                      if (plan !== null) {
+                        currentPlanSteps = plan.steps;
+                        input.emitter.emitPlan(plan);
+                      } else {
+                        const targetPath = isRecord(block.input)
+                          ? (extractTargetPathField(block.input)?.value ?? null)
+                          : null;
+                        const item: StudioActivityItem = {
+                          id: clampStudioId(block.id),
+                          kind: activityKindForTool(block.name),
+                          title: clampStudioTitle(
+                            targetPath !== null ? `${block.name} ${targetPath}` : block.name,
+                            "Tool call",
+                          ),
+                          status: "running",
+                          startedAt: new Date().toISOString(),
+                        };
+                        input.emitter.emitActivity(item);
+                      }
                     }
                   }
                 }
-              }
-              emittedDeltaThisTurn = false;
-            } else if (rawMessage.type === "tool_progress") {
-              const toolName =
-                typeof rawMessage.tool_name === "string" && rawMessage.tool_name.trim().length > 0
-                  ? rawMessage.tool_name.trim()
-                  : "Tool";
-              input.emitter.emitActivity({
-                id: clampStudioId(rawMessage.tool_use_id),
-                kind: activityKindForTool(toolName),
-                title: clampStudioTitle(toolName, "Tool"),
-                status: "running",
-                startedAt: new Date().toISOString(),
-              });
-            } else if (rawMessage.type === "result") {
-              const subtype = typeof rawMessage.subtype === "string" ? rawMessage.subtype : "error";
-              const isError = rawMessage.is_error === true;
-              if (subtype === "success" && !isError) {
-                emitTerminalOnce({ status: "completed" });
-              } else {
-                const errMessage =
-                  Array.isArray(rawMessage.errors) && rawMessage.errors.length > 0
-                    ? String(rawMessage.errors[0])
-                    : typeof rawMessage.result === "string" && rawMessage.result.trim().length > 0
-                      ? rawMessage.result.trim()
-                      : `Claude Code ended with ${subtype}.`;
-                emitTerminalOnce({
-                  status: cancelRequested || sdkAbort.signal.aborted ? "cancelled" : "failed",
-                  errorCode: isError && subtype === "success" ? "claude_result_error" : subtype,
-                  errorMessage: errMessage,
+                emittedDeltaThisTurn = false;
+              } else if (rawMessage.type === "tool_progress") {
+                emittedAnyOutput = true;
+                const toolName =
+                  typeof rawMessage.tool_name === "string" && rawMessage.tool_name.trim().length > 0
+                    ? rawMessage.tool_name.trim()
+                    : "Tool";
+                input.emitter.emitActivity({
+                  id: clampStudioId(rawMessage.tool_use_id),
+                  kind: activityKindForTool(toolName),
+                  title: clampStudioTitle(toolName, "Tool"),
+                  status: "running",
+                  startedAt: new Date().toISOString(),
                 });
+              } else if (rawMessage.type === "result") {
+                const subtype =
+                  typeof rawMessage.subtype === "string" ? rawMessage.subtype : "error";
+                const isError = rawMessage.is_error === true;
+                if (subtype === "success" && !isError) {
+                  emitTerminalOnce({ status: "completed" });
+                } else {
+                  const errMessage =
+                    Array.isArray(rawMessage.errors) && rawMessage.errors.length > 0
+                      ? String(rawMessage.errors[0])
+                      : typeof rawMessage.result === "string" && rawMessage.result.trim().length > 0
+                        ? rawMessage.result.trim()
+                        : `Claude Code ended with ${subtype}.`;
+                  if (
+                    resumeSessionRef !== null &&
+                    !emittedAnyOutput &&
+                    !cancelRequested &&
+                    !sdkAbort.signal.aborted &&
+                    isClaudeResumeSessionMissingError(errMessage)
+                  ) {
+                    retryFresh = true;
+                    break;
+                  }
+                  emitTerminalOnce({
+                    status: cancelRequested || sdkAbort.signal.aborted ? "cancelled" : "failed",
+                    errorCode: isError && subtype === "success" ? "claude_result_error" : subtype,
+                    errorMessage: errMessage,
+                  });
+                }
               }
             }
-          }
 
-          if (cancelRequested || sdkAbort.signal.aborted) {
-            emitTerminalOnce({ status: "cancelled" });
-          } else {
-            emitTerminalOnce({ status: "completed" });
+            if (retryFresh) {
+              return cancelRequested || sdkAbort.signal.aborted ? "done" : "retry_fresh";
+            }
+            if (cancelRequested || sdkAbort.signal.aborted) {
+              emitTerminalOnce({ status: "cancelled" });
+            } else {
+              emitTerminalOnce({ status: "completed" });
+            }
+            return "done";
+          } catch (error) {
+            if (retryFresh && !cancelRequested && !sdkAbort.signal.aborted) {
+              return "retry_fresh";
+            }
+            const errMessage =
+              error instanceof Error ? error.message : "Claude Code execution failed.";
+            if (
+              resumeSessionRef !== null &&
+              !emittedAnyOutput &&
+              !cancelRequested &&
+              !sdkAbort.signal.aborted &&
+              isClaudeResumeSessionMissingError(errMessage)
+            ) {
+              return "retry_fresh";
+            }
+            if (cancelRequested || sdkAbort.signal.aborted) {
+              emitTerminalOnce({ status: "cancelled" });
+            } else {
+              emitTerminalOnce({
+                status: "failed",
+                errorCode: "claude_sdk_error",
+                errorMessage: errMessage,
+              });
+            }
+            return "done";
           }
-        } catch (error) {
-          if (cancelRequested || sdkAbort.signal.aborted) {
+        };
+
+        try {
+          const outcome = await runAttempt(
+            input.nativeSessionRef,
+            input.prompt,
+            input.providerSessionId ?? randomUUID(),
+          );
+          if (outcome === "retry_fresh") {
+            activeQuery?.close?.();
+            activeQuery = undefined;
+            if (cancelRequested || sdkAbort.signal.aborted) {
+              emitTerminalOnce({ status: "cancelled" });
+            } else {
+              // Mint a fresh `providerSessionId` on fresh retry so a failed/cancelled retry
+              // never overwrites the old session row with an empty native session.
+              await runAttempt(null, resolveEffectivePrompt(input, true), randomUUID());
+            }
+          } else if (!terminalEmitted && (cancelRequested || sdkAbort.signal.aborted)) {
             emitTerminalOnce({ status: "cancelled" });
-          } else {
-            emitTerminalOnce({
-              status: "failed",
-              errorCode: "claude_sdk_error",
-              errorMessage:
-                error instanceof Error ? error.message : "Claude Code execution failed.",
-            });
           }
         } finally {
           input.abortSignal.removeEventListener("abort", onOuterAbort);

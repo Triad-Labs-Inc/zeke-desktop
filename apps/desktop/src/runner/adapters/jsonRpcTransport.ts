@@ -61,6 +61,9 @@ export class JsonRpcTransportError extends Error {
   }
 }
 
+export const isJsonRpcTransportFailure = (transport: JsonRpcTransport, error: unknown): boolean =>
+  transport.isClosed() || (error instanceof JsonRpcTransportError && error.code === -32001);
+
 const isJsonRpcId = (value: unknown): value is JsonRpcId =>
   typeof value === "string" || typeof value === "number";
 

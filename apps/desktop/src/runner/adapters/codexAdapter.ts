@@ -13,6 +13,7 @@ import {
   clampStudioTitle,
   isRecord,
   normalizePlanStepStatus,
+  resolveEffectivePrompt,
   type SpawnedStdioTransport,
   spawnTrackedStdioChild,
   studioClientVersion,
@@ -26,10 +27,10 @@ import {
 } from "./credentialLock.ts";
 import {
   createJsonRpcTransport,
+  isJsonRpcTransportFailure,
   type JsonRpcNotification,
   type JsonRpcServerRequest,
   type JsonRpcTransport,
-  JsonRpcTransportError,
 } from "./jsonRpcTransport.ts";
 import { evaluateStudioFileWritePolicy } from "./pathContainment.ts";
 
@@ -283,9 +284,6 @@ const defaultSpawnCodexServer = (options: {
 
 const codexServerKeyOf = (binaryPath: string, codexHome: string | null): string =>
   `${canonicalizeBinaryPath(binaryPath)}::${canonicalizeConfigDir(codexHome)}`;
-
-const isCodexTransportFailure = (server: PooledCodexServer, error: unknown): boolean =>
-  server.transport.isClosed() || (error instanceof JsonRpcTransportError && error.code === -32001);
 
 export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdapter => {
   const credentialLock = options.credentialLock ?? makeCredentialLock();
@@ -710,6 +708,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
               }
 
               let threadId: string | undefined;
+              let fellBackToFreshSession = false;
               if (input.nativeSessionRef !== null) {
                 try {
                   const resumed = await server.transport.request(
@@ -735,10 +734,11 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
                     threadId = input.nativeSessionRef;
                   }
                 } catch (resumeError) {
-                  if (isCodexTransportFailure(server, resumeError)) {
+                  if (isJsonRpcTransportFailure(server.transport, resumeError)) {
                     throw resumeError;
                   }
                   threadId = undefined;
+                  fellBackToFreshSession = true;
                 }
               }
 
@@ -772,7 +772,13 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
                 throw new Error("codex_thread_id_missing");
               }
 
-              const providerSessionId = input.providerSessionId ?? randomUUID();
+              // Mint a fresh `providerSessionId` when falling back to a brand-new native thread
+              // so a failed/cancelled fallback turn never overwrites the old session row and
+              // fools future turns into assuming the empty thread already has Turn 1's context.
+              const providerSessionId =
+                fellBackToFreshSession || input.providerSessionId === null
+                  ? randomUUID()
+                  : input.providerSessionId;
               input.emitter.emitProviderSessionBound({
                 providerSessionId,
                 nativeSessionRef: threadId,
@@ -780,7 +786,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
                 credentialGeneration: gen,
               });
 
-              return { server, threadId };
+              return { server, threadId, fellBackToFreshSession };
             },
           );
 
@@ -789,7 +795,8 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             return;
           }
 
-          const { server, threadId } = prepared;
+          const { server, threadId, fellBackToFreshSession } = prepared;
+          const effectivePrompt = resolveEffectivePrompt(input, fellBackToFreshSession);
           const turnFinished = new Promise<{
             readonly status: "completed" | "cancelled" | "failed";
             readonly errorCode?: string;
@@ -828,7 +835,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
               "turn/start",
               {
                 threadId,
-                input: [{ type: "text", text: input.prompt, text_elements: [] }],
+                input: [{ type: "text", text: effectivePrompt, text_elements: [] }],
                 cwd: input.workDir,
                 model: input.target.model,
                 approvalPolicy: policy.approvalPolicy,
@@ -886,7 +893,10 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           }
           input.emitter.emitTerminal(finalResult);
         } catch (error) {
-          if (activeServer !== undefined && isCodexTransportFailure(activeServer, error)) {
+          if (
+            activeServer !== undefined &&
+            isJsonRpcTransportFailure(activeServer.transport, error)
+          ) {
             await retireServer(activeServer.key, activeServer, "rpc_timeout_or_closed");
           }
           if (cancelRequested || input.abortSignal.aborted) {

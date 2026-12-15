@@ -548,6 +548,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
         runId: command.runId,
         chatId: command.chatId,
         prompt: command.prompt,
+        fallbackPrompt: command.fallbackPrompt ?? null,
         workDir: command.workDir,
         inputsDir: command.inputsDir ?? null,
         attachments: command.attachments,

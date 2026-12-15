@@ -57,6 +57,12 @@ export interface AdapterRunInput {
   readonly runId: string;
   readonly chatId: string;
   readonly prompt: string;
+  /**
+   * Full conversation-handoff prompt delivered instead of `prompt` if a same-provider
+   * native session resume (`--resume`, `thread/resume`, `session/resume`/`session/load`)
+   * fails and the adapter falls back to starting a fresh native session.
+   */
+  readonly fallbackPrompt?: string | null;
   readonly workDir: string;
   readonly inputsDir: string | null;
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;

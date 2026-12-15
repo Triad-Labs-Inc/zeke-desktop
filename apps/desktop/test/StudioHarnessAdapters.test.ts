@@ -676,7 +676,11 @@ describe("Antigravity ACP Adapter (multi-location containment, authUrl, cancel)"
           const method = typeof msg.method === "string" ? msg.method : undefined;
           if (method === "initialize") {
             send({ jsonrpc: "2.0", id, result: { protocolVersion: 1 } });
-          } else if (method === "session/load" || method === "session/set_mode") {
+          } else if (
+            method === "session/resume" ||
+            method === "session/load" ||
+            method === "session/set_mode"
+          ) {
             send({ jsonrpc: "2.0", id, result: {} });
           } else if (method === "session/prompt") {
             // Multi-location: locations[0] is safe, locations[1] escapes -> MUST reject without prompting!

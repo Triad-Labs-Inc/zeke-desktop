@@ -16,6 +16,15 @@ export const studioClientVersion: string = desktopPackageJson.version;
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** Selects `fallbackPrompt` when an adapter fell back to a fresh native session after resume failed. */
+export const resolveEffectivePrompt = (
+  input: Pick<AdapterRunInput, "prompt" | "fallbackPrompt">,
+  useFallback: boolean,
+): string =>
+  useFallback && typeof input.fallbackPrompt === "string" && input.fallbackPrompt.length > 0
+    ? input.fallbackPrompt
+    : input.prompt;
+
 /** Clamps untrusted provider IDs to `StudioNonEmptyId` (1..128 chars). */
 export const clampStudioId = (raw: unknown, fallback?: string): string => {
   if (typeof raw === "string") {

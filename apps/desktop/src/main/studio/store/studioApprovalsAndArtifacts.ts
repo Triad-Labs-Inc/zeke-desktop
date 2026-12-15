@@ -503,7 +503,9 @@ export const makeApprovalsAndArtifactsOps = (args: {
     listProviderSessionsForChat: (chatId: string): ReadonlyArray<StudioProviderSession> =>
       runOp("list_provider_sessions_for_chat", () =>
         db
-          .prepare("SELECT * FROM provider_sessions WHERE chat_id = ? ORDER BY updated_at DESC")
+          .prepare(
+            "SELECT * FROM provider_sessions WHERE chat_id = ? ORDER BY updated_at DESC, rowid DESC",
+          )
           .all(chatId)
           .map((row) => decodeProviderSessionRow(dbPath, row)),
       ),

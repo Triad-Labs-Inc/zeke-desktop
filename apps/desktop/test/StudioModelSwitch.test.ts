@@ -16,6 +16,7 @@ import { afterEach, assert, describe, it } from "vitest";
 import {
   buildCrossProviderContextHandoff,
   makeStudioDispatcher,
+  quoteSlashCommands,
   type StudioDispatchDeps,
 } from "../src/main/studio/studioDispatch.ts";
 import { StudioRunScheduler } from "../src/main/studio/studioScheduler.ts";
@@ -304,9 +305,140 @@ describe("buildCrossProviderContextHandoff", () => {
       messages: manyMessages,
     });
     assert.isNotNull(bounded);
-    assert.include(bounded, "[Earlier turns omitted for length.]");
-    assert.notInclude(bounded, "user-turn-1\n");
+    // Original first user goal is pinned while middle turns are omitted for length.
+    assert.include(bounded, "user-turn-1\n");
+    assert.include(bounded, "[Middle turns omitted for length.]");
+    assert.notInclude(bounded, "user-turn-4\n");
     assert.include(bounded, "assistant-turn-15");
+  });
+
+  it("neutralizes slash commands in history without corrupting URLs or multi-segment file paths", () => {
+    assert.strictEqual(quoteSlashCommands("/help"), "/\u2060help");
+    // Idempotency: quoting an already-quoted slash command must not insert a second U+2060.
+    assert.strictEqual(quoteSlashCommands(quoteSlashCommands("/help")), "/\u2060help");
+    assert.strictEqual(
+      quoteSlashCommands("please run /compact now"),
+      "please run /\u2060compact now",
+    );
+    assert.strictEqual(
+      quoteSlashCommands("visit https://example.com/foo and /usr/local/bin/node"),
+      "visit https://example.com/foo and /usr/local/bin/node",
+    );
+
+    const opusTarget = makeTarget("claude-code", "claude-opus-4-6");
+    const agyTarget = makeTarget("antigravity", "gemini-4-neon");
+    const r1 = makeRun("run-1", opusTarget, { providerSessionId: "sess-claude" });
+    const r2 = makeRun("run-2", agyTarget, {
+      status: "queued",
+      assistantMessageId: null,
+      finishedAt: null,
+    });
+    const handoff = buildCrossProviderContextHandoff({
+      currentRunId: "run-2",
+      reusableProviderSessionId: null,
+      runs: [r1, r2],
+      messages: [
+        makeMessage("u-1", "run-1", "user", "/plan then /compact https://example.com/docs"),
+        makeMessage("a-1", "run-1", "assistant", "Check /usr/local/bin/node or run /reset"),
+        makeMessage("u-2", "run-2", "user", "continue"),
+      ],
+    });
+    assert.isNotNull(handoff);
+    assert.include(handoff, "/\u2060plan then /\u2060compact https://example.com/docs");
+    assert.include(handoff, "Check /usr/local/bin/node or run /\u2060reset");
+  });
+
+  it("includes compact per-run tool activities, updated files, and plan summaries in handoff", () => {
+    const opusTarget = makeTarget("claude-code", "claude-opus-4-6");
+    const astraTarget = makeTarget("codex", "gpt-6.3-astra");
+    const r1 = makeRun("run-1", opusTarget, {
+      providerSessionId: "sess-claude",
+      plan: {
+        steps: [
+          { id: "s1", label: "Parse Q3 numbers", status: "completed" },
+          { id: "s2", label: "Draft executive memo", status: "in_progress" },
+        ],
+        updatedAt: "2026-01-01T00:00:01.000Z",
+      },
+    });
+    const r2 = makeRun("run-2", astraTarget, {
+      status: "queued",
+      assistantMessageId: null,
+      finishedAt: null,
+    });
+
+    const handoff = buildCrossProviderContextHandoff({
+      currentRunId: "run-2",
+      reusableProviderSessionId: null,
+      runs: [r1, r2],
+      messages: [
+        makeMessage("u-1", "run-1", "user", "Analyze q3.csv and write memo.md"),
+        makeMessage("a-1", "run-1", "assistant", "Done analyzing Q3 revenue."),
+        makeMessage("u-2", "run-2", "user", "add YoY table"),
+      ],
+      activitiesByRun: {
+        "run-1": [
+          {
+            id: "act-1",
+            kind: "command",
+            title: "pnpm test",
+            status: "completed",
+            startedAt: "2026-01-01T00:00:01.000Z",
+          },
+          {
+            id: "act-2",
+            kind: "file",
+            title: "Write memo.md",
+            status: "completed",
+            startedAt: "2026-01-01T00:00:01.500Z",
+          },
+        ],
+      },
+      artifactsByRun: {
+        "run-1": ["memo.md (v1)"],
+      },
+    });
+
+    assert.isNotNull(handoff);
+    assert.include(
+      handoff,
+      "[Actions: command: pnpm test (completed); file: Write memo.md (completed)]",
+    );
+    assert.include(handoff, "[Files updated: memo.md (v1)]");
+    assert.include(handoff, "[Plan: [x] Parse Q3 numbers; [~] Draft executive memo]");
+
+    // Long (>4,000-char) assistant reply truncates prose while preserving all work summaries
+    // and never double-inserts U+2060 on slash tokens inside activity titles.
+    const longHandoff = buildCrossProviderContextHandoff({
+      currentRunId: "run-2",
+      reusableProviderSessionId: null,
+      runs: [r1, r2],
+      messages: [
+        makeMessage("u-1", "run-1", "user", "Analyze q3.csv"),
+        makeMessage("a-1", "run-1", "assistant", "L".repeat(5_000)),
+        makeMessage("u-2", "run-2", "user", "next step"),
+      ],
+      activitiesByRun: {
+        "run-1": [
+          {
+            id: "act-slash",
+            kind: "command",
+            title: "run /check script",
+            status: "completed",
+            startedAt: "2026-01-01T00:00:01.000Z",
+          },
+        ],
+      },
+      artifactsByRun: {
+        "run-1": ["memo.md (v1)"],
+      },
+    });
+    assert.isNotNull(longHandoff);
+    assert.include(longHandoff, "[truncated]");
+    assert.include(longHandoff, "[Actions: command: run /\u2060check script (completed)]");
+    assert.notInclude(longHandoff, "/\u2060\u2060check");
+    assert.include(longHandoff, "[Files updated: memo.md (v1)]");
+    assert.include(longHandoff, "[Plan: [x] Parse Q3 numbers; [~] Draft executive memo]");
   });
 
   it("avoids false handoff on same-provider retries after interrupted/cancelled turns and preserves queued replies", () => {
@@ -432,7 +564,11 @@ describe("makeStudioDispatcher cross-provider handoff integration", () => {
     const storageRoot = makeTempDir("zeke-studio-handoff-");
     const workDir = makeTempDir("zeke-studio-work-");
     const scope: StudioScope = { accountId: "acct-1", workspaceId: "ws-1" };
-    const dispatchedPrompts: Array<{ readonly runId: string; readonly prompt: string }> = [];
+    const dispatchedPrompts: Array<{
+      readonly runId: string;
+      readonly prompt: string;
+      readonly fallbackPrompt: string | null;
+    }> = [];
 
     const serviceScope = Scope.makeUnsafe();
 
@@ -465,6 +601,33 @@ describe("makeStudioDispatcher cross-provider handoff integration", () => {
         });
         yield* store.bindRunProviderSession(scope, run1.run.runId, "sess-claude-1");
         yield* store.transitionRun(scope, { runId: run1.run.runId, to: "running" });
+        yield* store.appendRunEvent(scope, {
+          runId: run1.run.runId,
+          kind: "activity",
+          payload: {
+            id: "act-sql-1",
+            kind: "command",
+            title: "pnpm test",
+            status: "completed",
+            startedAt: "2026-01-01T00:00:01.000Z",
+          },
+        });
+        const art = yield* store.upsertArtifact(scope, {
+          chatId: chat.chatId,
+          relativePath: "summary.md",
+          displayName: "summary.md",
+          mimeType: "text/markdown",
+          sizeBytes: 64,
+        });
+        yield* store.recordArtifactVersion(scope, {
+          artifactId: art.artifactId,
+          versionNumber: 1,
+          runId: run1.run.runId,
+          snapshotPath: path.join(workDir, ".zeke-versions", art.artifactId, "v1.md"),
+          sha256: "a".repeat(64),
+          sizeBytes: 64,
+          pinned: true,
+        });
         const chunk = yield* store.appendMessageChunk(scope, {
           runId: run1.run.runId,
           delta: "2 + 2 = 4.",
@@ -489,7 +652,11 @@ describe("makeStudioDispatcher cross-provider handoff integration", () => {
           waitUntilReady: () => Effect.succeed(true),
           dispatchRun: (_scope, req) =>
             Effect.sync(() => {
-              dispatchedPrompts.push({ runId: req.runId, prompt: req.prompt });
+              dispatchedPrompts.push({
+                runId: req.runId,
+                prompt: req.prompt,
+                fallbackPrompt: req.fallbackPrompt ?? null,
+              });
               markDispatched();
               return true;
             }),
@@ -526,6 +693,8 @@ describe("makeStudioDispatcher cross-provider handoff integration", () => {
         assert.isDefined(dispatched);
         assert.include(dispatched.prompt, "Yo! What is 2+2?");
         assert.include(dispatched.prompt, "2 + 2 = 4.");
+        assert.include(dispatched.prompt, "[Actions: command: pnpm test (completed)]");
+        assert.include(dispatched.prompt, "[Files updated: summary.md (v1)]");
         assert.include(dispatched.prompt, "Current user request:\nsubtract 3");
 
         // Stored user message in SQLite stays clean without handoff wrapper.
@@ -534,6 +703,47 @@ describe("makeStudioDispatcher cross-provider handoff integration", () => {
           (m) => m.runId === run2.run.runId && m.role === "user",
         );
         assert.strictEqual(turn2User?.content, "subtract 3");
+
+        // Same-provider Turn 3 (Claude Code resuming `sess-claude-1`) keeps clean `prompt`
+        // (with no Turn 1 duplication) while pre-building a full `fallbackPrompt` in case
+        // native resume fails inside the adapter.
+        yield* store.transitionRun(scope, { runId: run2.run.runId, to: "running" });
+        yield* store.transitionRun(scope, { runId: run2.run.runId, to: "cancelled" });
+        scheduler.releaseActive(run2.run.runId);
+
+        const run3 = yield* store.startRun(scope, {
+          chatId: chat.chatId,
+          clientRequestId: "req-3",
+          prompt: "add 10",
+          target: makeTarget("claude-code", "claude-opus-4-6"),
+        });
+        const dispatched3Done = new Promise<void>((resolve) => {
+          markDispatched = resolve;
+        });
+        scheduler.enqueue({
+          scope,
+          scopeKey: "acct-1::ws-1",
+          chatId: chat.chatId,
+          runId: run3.run.runId,
+          prompt: "add 10",
+          workDir,
+          inputsDir: path.join(workDir, "inputs"),
+          attachments: [],
+          target: makeTarget("claude-code", "claude-opus-4-6"),
+          resumeGeneration: 0,
+        });
+        yield* dispatcher.pumpScheduler;
+        yield* Effect.promise(() => dispatched3Done);
+
+        const dispatched3 = dispatchedPrompts[1];
+        assert.isDefined(dispatched3);
+        assert.strictEqual(dispatched3.prompt, "add 10");
+        assert.isNotNull(dispatched3.fallbackPrompt);
+        assert.include(dispatched3.fallbackPrompt, "Yo! What is 2+2?");
+        assert.include(dispatched3.fallbackPrompt, "2 + 2 = 4.");
+        assert.include(dispatched3.fallbackPrompt, "[Actions: command: pnpm test (completed)]");
+        assert.include(dispatched3.fallbackPrompt, "[Files updated: summary.md (v1)]");
+        assert.include(dispatched3.fallbackPrompt, "Current user request:\nadd 10");
         yield* store.closeAll;
       }).pipe(
         Effect.provide(StudioStore.layer({ storageRoot })),
@@ -578,6 +788,13 @@ describe("makeAntigravityAdapter ACP session/load replay suppression", () => {
           }
           if (method === "initialize") {
             send({ jsonrpc: "2.0", id, result: { protocolVersion: 1 } });
+          } else if (method === "session/resume") {
+            // Simulate older ACP build without `session/resume` so adapter falls back to `session/load`.
+            send({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32601, message: "method not found" },
+            });
           } else if (method === "session/load") {
             // Official `agy acp` replays prior conversation turns during `session/load`.
             send({

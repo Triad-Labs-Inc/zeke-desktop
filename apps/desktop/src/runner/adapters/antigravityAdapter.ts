@@ -13,6 +13,7 @@ import {
   clampStudioTitle,
   isRecord,
   normalizePlanStepStatus,
+  resolveEffectivePrompt,
   type SpawnedStdioTransport,
   spawnTrackedStdioChild,
   studioClientVersion,
@@ -21,6 +22,7 @@ import { type CliDiscoveryDeps, createCapabilityProber } from "./cliDiscovery.ts
 import { type CredentialLockService, makeCredentialLock } from "./credentialLock.ts";
 import {
   createJsonRpcTransport,
+  isJsonRpcTransportFailure,
   type JsonRpcNotification,
   type JsonRpcServerRequest,
   type JsonRpcTransport,
@@ -570,6 +572,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                   readonly kind: "ready";
                   readonly transport: JsonRpcTransport;
                   readonly sessionId: string;
+                  readonly fellBackToFreshSession: boolean;
                   readonly resolvedModeId: string;
                   readonly modelConfigId: string | null;
                   readonly thoughtLevelConfigId: string | null;
@@ -646,25 +649,36 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
               }
 
               let sessionMeta: unknown = undefined;
+              let fellBackToFreshSession = false;
               if (input.nativeSessionRef !== null) {
-                try {
-                  sessionMeta = await rpc.request(
-                    "session/load",
-                    { sessionId: input.nativeSessionRef, cwd: input.workDir, mcpServers: [] },
-                    rpcTimeoutMillis,
-                  );
-                  acpSessionId = resolveLoadedSessionId(sessionMeta, input.nativeSessionRef);
-                } catch {
+                // Prefer `session/resume` over `session/load` so `agy` avoids replaying
+                // historical turns; fail fast on transport close/timeout/cancellation instead
+                // of cascading 30s timeouts while holding the credential read lock.
+                for (const method of ["session/resume", "session/load"] as const) {
+                  if (cancelRequested || input.abortSignal.aborted) {
+                    return { kind: "cancelled" };
+                  }
                   try {
                     sessionMeta = await rpc.request(
-                      "session/resume",
+                      method,
                       { sessionId: input.nativeSessionRef, cwd: input.workDir, mcpServers: [] },
                       rpcTimeoutMillis,
                     );
                     acpSessionId = resolveLoadedSessionId(sessionMeta, input.nativeSessionRef);
-                  } catch {
+                    break;
+                  } catch (resumeError) {
+                    if (
+                      cancelRequested ||
+                      input.abortSignal.aborted ||
+                      isJsonRpcTransportFailure(rpc, resumeError)
+                    ) {
+                      throw resumeError;
+                    }
                     acpSessionId = undefined;
                   }
+                }
+                if (acpSessionId === undefined) {
+                  fellBackToFreshSession = true;
                 }
               }
 
@@ -708,7 +722,12 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 extractAcpConfigInfo(sessionMeta);
               const resolvedModeId = resolveAcpSupervisedModeId(sessionMeta);
 
-              const providerSessionId = input.providerSessionId ?? randomUUID();
+              // Mint a fresh `providerSessionId` on `session/new` fallback so a failed/cancelled
+              // fallback turn never overwrites the old session row with an empty native session.
+              const providerSessionId =
+                fellBackToFreshSession || input.providerSessionId === null
+                  ? randomUUID()
+                  : input.providerSessionId;
               input.emitter.emitProviderSessionBound({
                 providerSessionId,
                 nativeSessionRef: acpSessionId,
@@ -720,6 +739,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 kind: "ready",
                 transport: rpc,
                 sessionId: acpSessionId,
+                fellBackToFreshSession,
                 resolvedModeId,
                 modelConfigId,
                 thoughtLevelConfigId,
@@ -815,6 +835,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             return;
           }
 
+          const effectivePrompt = resolveEffectivePrompt(input, session.fellBackToFreshSession);
           // ACP replays prior conversation chunks/tools during `session/load`; only forward
           // `session/update` notifications while `session/prompt` is active for this turn.
           acceptingTurnUpdates = true;
@@ -824,7 +845,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
               "session/prompt",
               {
                 sessionId: session.sessionId,
-                prompt: [{ type: "text", text: input.prompt }],
+                prompt: [{ type: "text", text: effectivePrompt }],
                 ...(input.target.model.length > 0 ? { model: input.target.model } : {}),
               },
               30 * 60 * 1_000,

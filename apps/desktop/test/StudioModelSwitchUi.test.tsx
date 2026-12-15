@@ -20,8 +20,22 @@ const liveCapabilities: ReadonlyArray<RunnerProviderCapability> = [
     version: "2.1.346",
     minimumVersion: "2.0.0",
     configDir: null,
-    models: ["claude-opus-5-5"],
-    modelInfos: [{ id: "claude-opus-5-5", label: "Opus 5.5", isDefault: true }],
+    models: ["claude-sonnet-5-5", "claude-opus-5-5"],
+    modelInfos: [
+      {
+        id: "claude-sonnet-5-5",
+        label: "Sonnet 5.5",
+        isDefault: true,
+        supportsEffort: true,
+        supportedEfforts: ["low", "medium", "high"],
+      },
+      {
+        id: "claude-opus-5-5",
+        label: "Opus 5.5",
+        supportsEffort: true,
+        supportedEfforts: ["low", "medium", "high", "max"],
+      },
+    ],
     installCommand: "curl -fsSL https://claude.ai/install.sh | bash",
     authCommand: "claude auth login",
     detail: "Signed in.",
@@ -178,11 +192,25 @@ const makeTimelineController = (
   clearRevealTarget: () => undefined,
 });
 
-describe("StudioPage model-switch timeline indicators", () => {
-  const opusTarget: RunTarget = {
+describe("StudioPage model-switch and context-handoff timeline indicators", () => {
+  const sonnetMedium: RunTarget = {
+    provider: "claude-code",
+    providerInstanceId: "default",
+    model: "claude-sonnet-5-5",
+    options: { reasoningEffort: "medium", permissionMode: "supervised" },
+  };
+  const sonnetHigh: RunTarget = {
+    ...sonnetMedium,
+    options: { reasoningEffort: "high", permissionMode: "supervised" },
+  };
+  const opusMedium: RunTarget = {
     provider: "claude-code",
     providerInstanceId: "default",
     model: "claude-opus-5-5",
+    options: { reasoningEffort: "medium", permissionMode: "supervised" },
+  };
+  const opusHigh: RunTarget = {
+    ...opusMedium,
     options: { reasoningEffort: "high", permissionMode: "supervised" },
   };
   const astraTarget: RunTarget = {
@@ -192,65 +220,101 @@ describe("StudioPage model-switch timeline indicators", () => {
     options: { reasoningEffort: "low", permissionMode: "supervised" },
   };
 
-  it("shows no switch dividers on single-model chats and shows pending divider before sending on a new model", () => {
-    const opusLow: RunTarget = {
-      ...opusTarget,
-      options: { reasoningEffort: "low", permissionMode: "supervised" },
-    };
-    const runs = [makeTimelineRun("r1", opusLow), makeTimelineRun("r2", opusTarget)];
+  it("shows compact right-aligned notes for same-provider model/effort switches and no pending handoff divider", () => {
+    const runs = [
+      makeTimelineRun("r1", sonnetMedium),
+      makeTimelineRun("r2", sonnetHigh),
+      makeTimelineRun("r3", opusHigh),
+      makeTimelineRun("r4", sonnetMedium),
+    ];
     const messages = [
-      makeTimelineMessage("u1", "r1", "user", "Hi"),
-      makeTimelineMessage("a1", "r1", "assistant", "Hello!"),
-      makeTimelineMessage("u2", "r2", "user", "What is 2+2?"),
-      makeTimelineMessage("a2", "r2", "assistant", "4."),
+      makeTimelineMessage("u1", "r1", "user", "Turn 1"),
+      makeTimelineMessage("a1", "r1", "assistant", "Reply 1"),
+      makeTimelineMessage("u2", "r2", "user", "Turn 2"),
+      makeTimelineMessage("a2", "r2", "assistant", "Reply 2"),
+      makeTimelineMessage("u3", "r3", "user", "Turn 3"),
+      makeTimelineMessage("a3", "r3", "assistant", "Reply 3"),
+      makeTimelineMessage("u4", "r4", "user", "Turn 4"),
+      makeTimelineMessage("a4", "r4", "assistant", "Reply 4"),
     ];
 
-    // Changing only reasoning effort does not render a model-switch divider or per-reply labels.
+    // Switching to another model on the SAME provider (Opus High) must NOT show a pending handoff divider.
     const { container, rerender } = render(
-      <StudioPage studio={makeTimelineController(runs, messages, opusTarget)} />,
+      <StudioPage studio={makeTimelineController(runs, messages, opusHigh)} />,
     );
-    expect(container.querySelectorAll("[data-studio-model-switch]")).toHaveLength(0);
-    expect(container.querySelectorAll("[data-studio-run-model]")).toHaveLength(0);
+    expect(container.querySelectorAll("[data-studio-handoff]")).toHaveLength(0);
 
-    // Switching the composer to Codex Astra shows a pending switch divider cleanly.
+    const sameProviderNotes = Array.from(
+      container.querySelectorAll('[data-studio-same-provider-switch="true"]'),
+      (el) => el.textContent,
+    );
+    expect(sameProviderNotes).toEqual([
+      "Medium → High",
+      "Sonnet 5.5 → Opus 5.5",
+      "Opus 5.5 High → Sonnet 5.5 Medium",
+    ]);
+
+    // Switching composer to a DIFFERENT provider (Codex Astra) shows `Context handoff pending · From → To`.
     rerender(<StudioPage studio={makeTimelineController(runs, messages, astraTarget)} />);
-    const pending = container.querySelector('[data-studio-model-switch="pending"]');
+    const pending = container.querySelector('[data-studio-handoff="pending"]');
     expect(pending).toBeTruthy();
-    expect(pending?.textContent).toBe("Next message · Codex · GPT-6.3-Astra");
-    expect(container.querySelectorAll("[data-studio-run-model]")).toHaveLength(0);
+    expect(pending?.textContent).toBe(
+      "Context handoff pending · Claude Code · Sonnet 5.5 → Codex · GPT-6.3-Astra",
+    );
   });
 
-  it("renders committed switch dividers and per-run model attribution without floating labels on empty cancelled runs", () => {
+  it("renders Context handoff divider on cross-provider switches and ignores failed/cancelled/queued runs in baseline", () => {
     const runs = [
-      makeTimelineRun("r1", opusTarget),
+      makeTimelineRun("r1", opusHigh),
       makeTimelineRun("r2", astraTarget, {
+        status: "failed",
+        assistantMessageId: null,
+      }),
+      makeTimelineRun("r3", astraTarget, {
         status: "cancelled",
         assistantMessageId: null,
       }),
-      makeTimelineRun("r3", astraTarget),
+      makeTimelineRun("r4", astraTarget),
+      makeTimelineRun("r5", sonnetMedium, {
+        status: "queued",
+        assistantMessageId: null,
+        startedAt: null,
+        finishedAt: null,
+      }),
     ];
     const messages = [
       makeTimelineMessage("u1", "r1", "user", "Yo! What is 2+2?"),
       makeTimelineMessage("a1", "r1", "assistant", "2 + 2 = 4."),
-      makeTimelineMessage("u2", "r2", "user", "stopped before first token"),
-      makeTimelineMessage("u3", "r3", "user", "subtract 3"),
-      makeTimelineMessage("a3", "r3", "assistant", "1"),
+      makeTimelineMessage("u2", "r2", "user", "failed before response"),
+      makeTimelineMessage("u3", "r3", "user", "stopped before first token"),
+      makeTimelineMessage("u4", "r4", "user", "subtract 3"),
+      makeTimelineMessage("a4", "r4", "assistant", "1"),
+      makeTimelineMessage("u5", "r5", "user", "queued next turn"),
     ];
 
     const { container } = render(
       <StudioPage studio={makeTimelineController(runs, messages, astraTarget)} />,
     );
 
-    const committed = container.querySelectorAll('[data-studio-model-switch="committed"]');
+    // Failed r2, cancelled r3, and queued r5 do not break or duplicate the handoff chain.
+    const committed = container.querySelectorAll('[data-studio-handoff="committed"]');
     expect(committed).toHaveLength(1);
-    expect(committed[0]?.textContent).toBe("Switched to Codex · GPT-6.3-Astra");
-    expect(container.querySelector('[data-studio-model-switch="pending"]')).toBeNull();
+    expect(committed[0]?.textContent).toBe(
+      "Context handoff · Claude Code · Opus 5.5 → Codex · GPT-6.3-Astra",
+    );
+    expect(container.querySelector('[data-studio-handoff="pending"]')).toBeNull();
+    expect(container.querySelectorAll('[data-studio-same-provider-switch="true"]')).toHaveLength(0);
 
-    // Only runs with visible assistant/activity content render attribution — never the empty cancelled run r2.
+    // Only runs with visible assistant/activity content render attribution — never silent cancelled r3.
     const attributions = Array.from(
       container.querySelectorAll("[data-studio-run-model]"),
       (el) => el.textContent,
     );
-    expect(attributions).toEqual(["Claude Code · Opus 5.5", "Codex · GPT-6.3-Astra"]);
+    expect(attributions).toEqual([
+      "Claude Code · Opus 5.5",
+      "Codex · GPT-6.3-Astra",
+      "Codex · GPT-6.3-Astra", // failed r2 renders its error banner via StudioRunContext
+      "Claude Code · Sonnet 5.5", // queued r5 renders its working indicator via StudioRunContext
+    ]);
   });
 });

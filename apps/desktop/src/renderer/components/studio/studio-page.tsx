@@ -10,7 +10,11 @@ import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { PaperclipIcon, SparklesIcon } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useMemo, useRef } from "react";
 import type { StudioArtifactWithVersions } from "../../../studioIpc.ts";
-import { modelLabelFor, studioModelKey, studioProviderLabels } from "../../lib/studioModels.ts";
+import {
+  computeStudioTimelineSwitches,
+  formatProviderModelLabel,
+  type StudioContextHandoffMarker,
+} from "../../lib/studioModelSwitch.ts";
 import type { StudioController } from "../../lib/useStudio.ts";
 import {
   buildStudioPreviewSource,
@@ -30,30 +34,26 @@ import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
 
 const autoScrollThresholdPx = 80;
 
-const formatRunTargetLabel = (
-  target: Pick<StudioRun["target"], "provider" | "model">,
-  capabilities: ReadonlyArray<RunnerProviderCapability>,
-): string =>
-  `${studioProviderLabels[target.provider]} · ${modelLabelFor(target.provider, target.model, capabilities)}`;
-
-function StudioModelSwitchDivider({
-  label,
+function StudioContextHandoffDivider({
+  handoff,
   pending = false,
 }: {
-  readonly label: string;
+  readonly handoff: StudioContextHandoffMarker;
   readonly pending?: boolean;
 }) {
+  const transition = `${handoff.fromLabel} → ${handoff.toLabel}`;
+  const text = pending
+    ? `Context handoff pending · ${transition}`
+    : `Context handoff · ${transition}`;
   return (
     <div
       role="separator"
-      aria-label={pending ? `Next message will use ${label}` : `Switched to ${label}`}
-      data-studio-model-switch={pending ? "pending" : "committed"}
+      aria-label={text}
+      data-studio-handoff={pending ? "pending" : "committed"}
       className="flex items-center gap-3 py-1 text-[11px]/4 text-muted-foreground"
     >
       <div className="h-px flex-1 bg-border" />
-      <span className="shrink-0">
-        {pending ? `Next message · ${label}` : `Switched to ${label}`}
-      </span>
+      <span className="shrink-0">{text}</span>
       <div className="h-px flex-1 bg-border" />
     </div>
   );
@@ -183,46 +183,31 @@ function StudioChatView({
 
   const runsById = new Map(runs.map((r) => [r.runId, r]));
   const firstAssistantMessageIdByRun = new Map<string, string>();
-  const modelSwitchLabelByMessageId = new Map<string, string>();
-  const distinctTargetKeys = new Set<string>();
-  const seenRunIds = new Set<string>();
-  let previousRunTargetKey: string | null = null;
   for (const message of messages) {
-    if (message.runId !== null && runsById.has(message.runId)) {
-      if (!seenRunIds.has(message.runId)) {
-        seenRunIds.add(message.runId);
-        const run = runsById.get(message.runId);
-        if (run !== undefined) {
-          const targetKey = studioModelKey(run.target.provider, run.target.model);
-          distinctTargetKeys.add(targetKey);
-          if (previousRunTargetKey !== null && previousRunTargetKey !== targetKey) {
-            modelSwitchLabelByMessageId.set(
-              message.messageId,
-              formatRunTargetLabel(run.target, capabilities),
-            );
-          }
-          previousRunTargetKey = targetKey;
-        }
-      }
-      if (message.role === "assistant" && !firstAssistantMessageIdByRun.has(message.runId)) {
-        firstAssistantMessageIdByRun.set(message.runId, message.messageId);
-      }
+    if (
+      message.role === "assistant" &&
+      message.runId !== null &&
+      runsById.has(message.runId) &&
+      !firstAssistantMessageIdByRun.has(message.runId)
+    ) {
+      firstAssistantMessageIdByRun.set(message.runId, message.messageId);
     }
   }
-  const hasMultipleModels = distinctTargetKeys.size > 1;
-  const pendingModelSwitchLabel =
-    activeRun === undefined &&
-    previousRunTargetKey !== null &&
-    previousRunTargetKey !== studioModelKey(studio.target.provider, studio.target.model)
-      ? formatRunTargetLabel(studio.target, capabilities)
-      : null;
+  const { handoffByMessageId, sameProviderSwitchByMessageId, pendingHandoff, hasMultipleModels } =
+    computeStudioTimelineSwitches({
+      runs,
+      messages,
+      capabilities,
+      composerTarget: studio.target,
+      hasActiveRun: activeRun !== undefined,
+    });
 
   const lastScrolledChatIdRef = useRef<string | null>(studio.selectedChatId);
   const scrollSignal =
     messages.length +
     (messages.at(-1)?.content.length ?? 0) +
     approvals.length +
-    (pendingModelSwitchLabel !== null ? 1 : 0);
+    (pendingHandoff !== null ? 1 : 0);
   const hasPendingReveal =
     studio.revealTarget !== null && studio.revealTarget.chatId === studio.selectedChatId;
   const activeReveal =
@@ -362,7 +347,10 @@ function StudioChatView({
       className="relative flex min-h-0 flex-1 flex-row overflow-hidden bg-background"
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <PageHeader title={headerTitle} meta={formatRunTargetLabel(studio.target, capabilities)} />
+        <PageHeader
+          title={headerTitle}
+          meta={formatProviderModelLabel(studio.target, capabilities)}
+        />
         {notices}
 
         {activeNotice !== null ? (
@@ -400,7 +388,8 @@ function StudioChatView({
             ) : (
               messages.map((message) => {
                 const linkedRun = message.runId !== null ? runsById.get(message.runId) : undefined;
-                const modelSwitchLabel = modelSwitchLabelByMessageId.get(message.messageId);
+                const handoffMarker = handoffByMessageId.get(message.messageId);
+                const sameProviderSwitchNote = sameProviderSwitchByMessageId.get(message.messageId);
                 const showRunContext =
                   linkedRun !== undefined &&
                   message.role === "assistant" &&
@@ -412,8 +401,8 @@ function StudioChatView({
 
                 return (
                   <Fragment key={message.messageId}>
-                    {modelSwitchLabel !== undefined ? (
-                      <StudioModelSwitchDivider label={modelSwitchLabel} />
+                    {handoffMarker !== undefined ? (
+                      <StudioContextHandoffDivider handoff={handoffMarker} />
                     ) : null}
                     <div
                       className={cn(
@@ -423,6 +412,14 @@ function StudioChatView({
                     >
                       {message.role === "user" ? (
                         <div className="flex max-w-[85%] flex-col items-end gap-1.5">
+                          {sameProviderSwitchNote !== undefined ? (
+                            <div
+                              data-studio-same-provider-switch="true"
+                              className="text-right text-[11px]/4 text-muted-foreground"
+                            >
+                              {sameProviderSwitchNote}
+                            </div>
+                          ) : null}
                           {message.attachments.length > 0 ? (
                             <ul
                               aria-label="Message attachments"
@@ -474,7 +471,7 @@ function StudioChatView({
                               approvals={approvals.filter((a) => a.runId === linkedRun.runId)}
                               modelLabel={
                                 hasMultipleModels
-                                  ? formatRunTargetLabel(linkedRun.target, capabilities)
+                                  ? formatProviderModelLabel(linkedRun.target, capabilities)
                                   : null
                               }
                               onDecideApproval={studio.decideApproval}
@@ -541,7 +538,9 @@ function StudioChatView({
                       activities={activitiesByRun[run.runId] ?? []}
                       approvals={approvals.filter((a) => a.runId === run.runId)}
                       modelLabel={
-                        hasMultipleModels ? formatRunTargetLabel(run.target, capabilities) : null
+                        hasMultipleModels
+                          ? formatProviderModelLabel(run.target, capabilities)
+                          : null
                       }
                       onDecideApproval={studio.decideApproval}
                     />
@@ -575,8 +574,8 @@ function StudioChatView({
               />
             ) : null}
 
-            {pendingModelSwitchLabel !== null ? (
-              <StudioModelSwitchDivider label={pendingModelSwitchLabel} pending />
+            {pendingHandoff !== null ? (
+              <StudioContextHandoffDivider handoff={pendingHandoff} pending />
             ) : null}
 
             <div ref={scrollEndRef} />
