@@ -283,6 +283,9 @@ export function PptxViewer({
   );
 
   const handleStageKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (presenting || event.defaultPrevented) {
+      return;
+    }
     if (event.key === "ArrowRight" || event.key === "ArrowDown" || event.key === "PageDown") {
       event.preventDefault();
       stepSlide(1);
@@ -301,12 +304,19 @@ export function PptxViewer({
         return;
       }
       event.preventDefault();
+      event.stopPropagation();
       stepSlide(1);
-    } else if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+    } else if (
+      event.key === "ArrowRight" ||
+      event.key === "ArrowDown" ||
+      event.key === "PageDown"
+    ) {
       event.preventDefault();
+      event.stopPropagation();
       stepSlide(1);
-    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp" || event.key === "PageUp") {
       event.preventDefault();
+      event.stopPropagation();
       stepSlide(-1);
     }
   };
@@ -464,6 +474,26 @@ export function PptxViewer({
         </div>
       </div>
 
+      {state.deck.truncated ? (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-[11px]/4 text-muted-foreground"
+        >
+          <span>Preview truncated for large presentation.</span>
+          {onOpenExternal !== undefined ? (
+            <button
+              type="button"
+              onClick={() => {
+                void onOpenExternal();
+              }}
+              className="font-medium text-foreground underline underline-offset-2"
+            >
+              Open externally
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* Main thumbnail rail + slide stage */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <aside
@@ -503,8 +533,15 @@ export function PptxViewer({
         </aside>
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-muted/25">
-          <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-5">
-            <div className="w-full" style={{ maxWidth: `${Math.round(680 * zoom)}px` }}>
+          <div className="min-h-0 flex-1 overflow-auto p-5">
+            <div
+              data-testid="pptx-slide-zoom-frame"
+              className="mx-auto shrink-0"
+              style={{
+                width: `${Math.round(zoom * 100)}%`,
+                maxWidth: `${Math.round(680 * zoom)}px`,
+              }}
+            >
               <SlideCanvas
                 slide={currentSlide}
                 aspectRatio={state.deck.aspectRatio}

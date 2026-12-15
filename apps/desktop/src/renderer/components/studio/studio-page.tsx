@@ -253,7 +253,7 @@ export function StudioPage({
   return (
     <main
       aria-label="Studio"
-      className="flex min-h-0 flex-1 flex-row overflow-hidden bg-background"
+      className="relative flex min-h-0 flex-1 flex-row overflow-hidden bg-background"
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <PageHeader

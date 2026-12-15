@@ -36,10 +36,12 @@ import { XlsxViewer } from "./xlsx-viewer.tsx";
 const minPaneWidthPx = 360;
 const maxPaneWidthPx = 920;
 const defaultPaneWidthPx = 560;
+const minAdjacentWidthPx = 320;
 const minZoom = 0.5;
 const maxZoom = 2;
 
-const clampWidth = (px: number): number => Math.max(minPaneWidthPx, Math.min(maxPaneWidthPx, px));
+const clampWidth = (px: number, minWidth: number, maxWidth: number): number =>
+  Math.max(minWidth, Math.min(maxWidth, px));
 const clampZoom = (z: number): number =>
   Math.round(Math.max(minZoom, Math.min(maxZoom, z)) * 100) / 100;
 
@@ -127,14 +129,51 @@ export function FilePreviewShell({
   readonly actions: FilePreviewActions;
   readonly busy?: boolean;
 }) {
+  const asideRef = useRef<HTMLElement | null>(null);
   const [paneWidth, setPaneWidth] = useState(defaultPaneWidthPx);
+  const [containerWidth, setContainerWidth] = useState<number | null>(null);
   const dragStateRef = useRef<{ readonly startX: number; readonly startWidth: number } | null>(
     null,
   );
 
+  useEffect(() => {
+    const parent = asideRef.current?.parentElement;
+    if (parent === null || parent === undefined) {
+      return undefined;
+    }
+    if (typeof ResizeObserver === "undefined") {
+      return undefined;
+    }
+    const observer = new ResizeObserver((entries) => {
+      const entryWidth = entries[0]?.contentRect.width;
+      const measured = Math.round(
+        entryWidth !== undefined && entryWidth > 0 ? entryWidth : parent.clientWidth,
+      );
+      if (measured > 0) {
+        setContainerWidth(measured);
+      }
+    });
+    observer.observe(parent);
+    return () => observer.disconnect();
+  }, []);
+
+  const hasContainerMeasurement = containerWidth !== null && containerWidth > 0;
+  // On narrow windows where split view cannot leave `minAdjacentWidthPx` for the
+  // chat/editor beside the preview, switch to an inset overlay so controls never clip.
+  const isOverlay = hasContainerMeasurement && containerWidth < minPaneWidthPx + minAdjacentWidthPx;
+  const effectiveMinWidth = hasContainerMeasurement
+    ? Math.min(minPaneWidthPx, containerWidth)
+    : minPaneWidthPx;
+  const effectiveMaxWidth = !hasContainerMeasurement
+    ? maxPaneWidthPx
+    : isOverlay
+      ? Math.min(maxPaneWidthPx, containerWidth)
+      : Math.min(maxPaneWidthPx, Math.max(minPaneWidthPx, containerWidth - minAdjacentWidthPx));
+  const effectiveWidth = clampWidth(paneWidth, effectiveMinWidth, effectiveMaxWidth);
+
   const handleResizePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
-    dragStateRef.current = { startX: event.clientX, startWidth: paneWidth };
+    dragStateRef.current = { startX: event.clientX, startWidth: effectiveWidth };
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
@@ -143,7 +182,13 @@ export function FilePreviewShell({
     if (drag === null) {
       return;
     }
-    setPaneWidth(clampWidth(drag.startWidth + (drag.startX - event.clientX)));
+    setPaneWidth(
+      clampWidth(
+        drag.startWidth + (drag.startX - event.clientX),
+        effectiveMinWidth,
+        effectiveMaxWidth,
+      ),
+    );
   };
 
   const endResizeDrag = (event: PointerEvent<HTMLDivElement>) => {
@@ -158,27 +203,33 @@ export function FilePreviewShell({
   const handleResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "ArrowLeft") {
       event.preventDefault();
-      setPaneWidth((w) => clampWidth(w + 32));
+      setPaneWidth(clampWidth(effectiveWidth + 32, effectiveMinWidth, effectiveMaxWidth));
     } else if (event.key === "ArrowRight") {
       event.preventDefault();
-      setPaneWidth((w) => clampWidth(w - 32));
+      setPaneWidth(clampWidth(effectiveWidth - 32, effectiveMinWidth, effectiveMaxWidth));
     }
   };
 
   return (
     <aside
+      ref={asideRef}
       aria-label={`Preview: ${source.displayName}`}
-      style={{ width: `${paneWidth}px` }}
-      className="relative flex min-h-0 shrink-0 flex-col border-l border-border bg-background"
+      data-layout={isOverlay ? "overlay" : "split"}
+      style={{ width: `${effectiveWidth}px` }}
+      className={
+        isOverlay
+          ? "absolute inset-y-0 right-0 z-30 flex min-h-0 flex-col border-l border-border bg-background shadow-lg"
+          : "relative flex min-h-0 shrink-0 flex-col border-l border-border bg-background"
+      }
     >
       {/* Drag / keyboard resize handle */}
       <div
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize file preview"
-        aria-valuemin={minPaneWidthPx}
-        aria-valuemax={maxPaneWidthPx}
-        aria-valuenow={paneWidth}
+        aria-valuemin={effectiveMinWidth}
+        aria-valuemax={effectiveMaxWidth}
+        aria-valuenow={effectiveWidth}
         tabIndex={0}
         onPointerDown={handleResizePointerDown}
         onPointerMove={handleResizePointerMove}

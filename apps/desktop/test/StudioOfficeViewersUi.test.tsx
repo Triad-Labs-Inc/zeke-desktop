@@ -734,4 +734,174 @@ describe("Shared File Preview Shell & XLSX/PPTX/Markdown viewers in Studio", () 
     expect(second.status).toBe("rejected");
     expect(second.status === "rejected" && second.reason instanceof OfficeParseError).toBe(true);
   });
+
+  it("renders adversarial unfinished Markdown links in linear time without freezing", async () => {
+    const adversarial = `${"[a](".repeat(25_000)}\n\n${"[a](".repeat(10_000)} tail [real](https://example.com)`;
+    const bytes = new TextEncoder().encode(adversarial);
+    const start = performance.now();
+    render(
+      <FilePreviewShell
+        source={{
+          id: "md-dos",
+          displayName: "hostile.md",
+          mimeType: "text/markdown",
+          sizeBytes: bytes.byteLength,
+          readBytes: async () => ({ ok: true, bytes }),
+        }}
+        actions={{ onClose: () => undefined }}
+      />,
+    );
+
+    expect(await screen.findByText("real")).toBeTruthy();
+    expect(performance.now() - start).toBeLessThan(1500);
+  });
+
+  it("advances one slide per ArrowRight in presentation mode, zooms slides, and displays truncation warning", async () => {
+    const user = userEvent.setup();
+    const onOpenExternal = vi.fn<() => Promise<void>>(async () => undefined);
+    officeWork.parsePptx = async () => ({
+      aspectRatio: 16 / 9,
+      truncated: true,
+      slides: [
+        { index: 1, title: "Intro", elements: [], notes: "" },
+        { index: 2, title: "Middle", elements: [], notes: "" },
+        { index: 3, title: "End", elements: [], notes: "" },
+      ],
+    });
+
+    const bytes = new Uint8Array([1, 2, 3]);
+    render(
+      <FilePreviewShell
+        source={{
+          id: "pptx-3",
+          displayName: "deck.pptx",
+          mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+          sizeBytes: bytes.byteLength,
+          readBytes: async () => ({ ok: true, bytes }),
+        }}
+        actions={{ onClose: () => undefined, onOpenExternal }}
+      />,
+    );
+
+    expect(await screen.findByText("Preview truncated for large presentation.")).toBeTruthy();
+    const zoomFrame = screen.getByTestId("pptx-slide-zoom-frame");
+    expect(zoomFrame.style.width).toBe("100%");
+
+    await user.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(zoomFrame.style.width).toBe("115%");
+
+    await user.click(screen.getByRole("button", { name: "Present" }));
+    const dialog = screen.getByRole("dialog", { name: "Presentation mode" });
+    dialog.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getAllByText(/Slide 2 of 3/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Slide 3 of 3/)).toBeNull();
+  });
+
+  it("scrolls selected XLSX cells into view on keyboard movement and respects container width caps", async () => {
+    const user = userEvent.setup();
+    officeWork.parseXlsx = async () => ({
+      totalCells: 40,
+      truncated: false,
+      sheets: [
+        {
+          name: "Big",
+          rowCount: 40,
+          colCount: 2,
+          frozenRows: 1,
+          frozenCols: 0,
+          colWidths: {},
+          truncated: false,
+          cells: Array.from({ length: 40 }, (_u, row) => ({
+            row,
+            col: 0,
+            ref: `A${row + 1}`,
+            display: `Row ${row + 1}`,
+            kind: "string" as const,
+            align: "left" as const,
+          })),
+        },
+      ],
+    });
+
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const resizeTriggers: Array<(width: number) => void> = [];
+    class FakeResizeObserver implements ResizeObserver {
+      private readonly cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+      }
+      observe(target: Element) {
+        resizeTriggers.push((width: number) => {
+          const entry: ResizeObserverEntry = {
+            target,
+            borderBoxSize: [],
+            contentBoxSize: [],
+            devicePixelContentBoxSize: [],
+            contentRect: {
+              x: 0,
+              y: 0,
+              width,
+              height: 600,
+              top: 0,
+              right: width,
+              bottom: 600,
+              left: 0,
+              toJSON: () => ({}),
+            },
+          };
+          this.cb([entry], this);
+        });
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+
+    try {
+      const bytes = new Uint8Array([1, 2, 3]);
+      render(
+        <div className="relative flex">
+          <FilePreviewShell
+            source={{
+              id: "xlsx-scroll",
+              displayName: "big.xlsx",
+              mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              sizeBytes: bytes.byteLength,
+              readBytes: async () => ({ ok: true, bytes }),
+            }}
+            actions={{ onClose: () => undefined }}
+          />
+        </div>,
+      );
+
+      const grid = await screen.findByRole("grid", { name: "Spreadsheet Big" });
+      Object.defineProperty(grid, "clientHeight", { configurable: true, value: 140 });
+      grid.focus();
+      for (let step = 0; step < 10; step += 1) {
+        await user.keyboard("{ArrowDown}");
+      }
+      expect(grid.scrollTop).toBeGreaterThan(0);
+
+      // Verify container-aware split width clamping (724px leaves 320px for chat -> 404px)
+      // and narrow-window overlay mode (< 680px).
+      const aside = screen.getByRole("complementary", { name: "Preview: big.xlsx" });
+      for (const trigger of resizeTriggers) {
+        trigger(724);
+      }
+      await waitFor(() => {
+        expect(aside.style.width).toBe("404px");
+        expect(aside.getAttribute("data-layout")).toBe("split");
+      });
+
+      for (const trigger of resizeTriggers) {
+        trigger(600);
+      }
+      await waitFor(() => {
+        expect(aside.getAttribute("data-layout")).toBe("overlay");
+      });
+    } finally {
+      vi.stubGlobal("ResizeObserver", originalResizeObserver);
+    }
+  });
 });

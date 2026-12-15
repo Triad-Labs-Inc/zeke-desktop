@@ -84,56 +84,133 @@ const parseDelimitedTable = (
   return { rows, truncated };
 };
 
+/**
+ * Strict O(n) single-pass inline Markdown scanner (code, bold, italic, and
+ * non-navigating underlined links). Monotonic cursor indices guarantee that
+ * repeated unclosed delimiters (e.g. `[a](` repeated thousands of times)
+ * never re-scan the remaining paragraph.
+ */
 const renderInlineMarkdown = (text: string): ReadonlyArray<ReactNode> => {
   const nodes: Array<ReactNode> = [];
-  const tokenRegex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[([^\][]+)\]\(([^)]+)\))/g;
-  let lastIndex = 0;
+  const len = text.length;
+  let plainStart = 0;
+  let i = 0;
   let key = 0;
 
-  for (const match of text.matchAll(tokenRegex)) {
-    const idx = match.index ?? 0;
-    if (idx > lastIndex) {
-      nodes.push(text.slice(lastIndex, idx));
+  let nextBacktick = -2;
+  let nextBold = -2;
+  let nextItalic = -2;
+  let nextOpenBracket = -2;
+  let nextCloseBracket = -2;
+  let nextOpenParen = -2;
+  let nextCloseParen = -2;
+
+  const findNext = (cached: number, needle: string, from: number): number =>
+    cached === -1 || cached >= from ? cached : text.indexOf(needle, from);
+
+  const flushPlain = (end: number) => {
+    if (end > plainStart) {
+      nodes.push(text.slice(plainStart, end));
     }
-    const token = match[0];
-    key += 1;
-    if (token.startsWith("`") && token.endsWith("`")) {
-      nodes.push(
-        <code
-          key={key}
-          className="rounded bg-muted px-1 py-0.5 font-mono text-[12px]/4 text-foreground"
-        >
-          {token.slice(1, -1)}
-        </code>,
-      );
-    } else if (token.startsWith("**") && token.endsWith("**")) {
-      nodes.push(
-        <strong key={key} className="font-semibold text-foreground">
-          {token.slice(2, -2)}
-        </strong>,
-      );
-    } else if (token.startsWith("*") && token.endsWith("*")) {
-      nodes.push(
-        <em key={key} className="italic">
-          {token.slice(1, -1)}
-        </em>,
-      );
-    } else if (match[2] !== undefined) {
-      // Render links as calm non-navigating underlined text (never auto-navigate on preview click).
-      nodes.push(
-        <span key={key} className="underline decoration-muted-foreground/60 underline-offset-2">
-          {match[2]}
-        </span>,
-      );
-    } else {
-      nodes.push(token);
+  };
+
+  while (i < len) {
+    const ch = text[i];
+
+    if (ch === "`") {
+      nextBacktick = findNext(nextBacktick, "`", i + 1);
+      if (nextBacktick > i + 1) {
+        flushPlain(i);
+        key += 1;
+        nodes.push(
+          <code
+            key={key}
+            className="rounded bg-muted px-1 py-0.5 font-mono text-[12px]/4 text-foreground"
+          >
+            {text.slice(i + 1, nextBacktick)}
+          </code>,
+        );
+        i = nextBacktick + 1;
+        plainStart = i;
+        continue;
+      }
+      i += 1;
+      continue;
     }
-    lastIndex = idx + token.length;
+
+    if (ch === "*" && text[i + 1] === "*") {
+      nextBold = findNext(nextBold, "**", i + 2);
+      if (nextBold > i + 2) {
+        flushPlain(i);
+        key += 1;
+        nodes.push(
+          <strong key={key} className="font-semibold text-foreground">
+            {text.slice(i + 2, nextBold)}
+          </strong>,
+        );
+        i = nextBold + 2;
+        plainStart = i;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === "*") {
+      nextItalic = findNext(nextItalic, "*", i + 1);
+      if (nextItalic > i + 1) {
+        flushPlain(i);
+        key += 1;
+        nodes.push(
+          <em key={key} className="italic">
+            {text.slice(i + 1, nextItalic)}
+          </em>,
+        );
+        i = nextItalic + 1;
+        plainStart = i;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === "[") {
+      nextCloseBracket = findNext(nextCloseBracket, "]", i + 1);
+      if (nextCloseBracket > i + 1 && text[nextCloseBracket + 1] === "(") {
+        nextOpenBracket = findNext(nextOpenBracket, "[", i + 1);
+        const labelHasNestedOpen = nextOpenBracket !== -1 && nextOpenBracket < nextCloseBracket;
+        if (!labelHasNestedOpen) {
+          nextCloseParen = findNext(nextCloseParen, ")", nextCloseBracket + 2);
+          if (nextCloseParen > nextCloseBracket + 2) {
+            nextOpenParen = findNext(nextOpenParen, "(", nextCloseBracket + 2);
+            const urlHasNestedOpen = nextOpenParen !== -1 && nextOpenParen < nextCloseParen;
+            if (!urlHasNestedOpen) {
+              flushPlain(i);
+              key += 1;
+              // Render links as calm non-navigating underlined text (never auto-navigate on preview click).
+              nodes.push(
+                <span
+                  key={key}
+                  className="underline decoration-muted-foreground/60 underline-offset-2"
+                >
+                  {text.slice(i + 1, nextCloseBracket)}
+                </span>,
+              );
+              i = nextCloseParen + 1;
+              plainStart = i;
+              continue;
+            }
+          }
+        }
+      }
+      i += 1;
+      continue;
+    }
+
+    i += 1;
   }
 
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
-  }
+  flushPlain(len);
   return nodes;
 };
 

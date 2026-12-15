@@ -301,6 +301,7 @@ interface CachedRasterMedia {
 interface ImageBudgetState {
   count: number;
   bytes: number;
+  truncated: boolean;
   readonly cache: Map<string, CachedRasterMedia | null>;
 }
 
@@ -315,13 +316,25 @@ const parseSlideTree = async (
   imageBudget: ImageBudgetState,
   depth: number,
 ): Promise<void> => {
-  if (depth > maxGroupDepth || elements.length >= pptxMaxElementsPerSlide) {
+  if (depth > maxGroupDepth) {
+    if (container.children.length > 0) {
+      imageBudget.truncated = true;
+    }
     return;
   }
 
   for (const child of container.children) {
     if (elements.length >= pptxMaxElementsPerSlide) {
-      return;
+      if (
+        child.local === "sp" ||
+        child.local === "graphicFrame" ||
+        child.local === "pic" ||
+        child.local === "grpSp"
+      ) {
+        imageBudget.truncated = true;
+        return;
+      }
+      continue;
     }
 
     if (child.local === "sp") {
@@ -346,6 +359,7 @@ const parseSlideTree = async (
       }
     } else if (child.local === "pic") {
       if (imageBudget.count >= pptxMaxImagesTotal || imageBudget.bytes >= pptxMaxTotalImageBytes) {
+        imageBudget.truncated = true;
         continue;
       }
       const blipFill = xmlChild(child, "blipFill");
@@ -374,7 +388,10 @@ const parseSlideTree = async (
         let rawMedia: Uint8Array;
         try {
           rawMedia = await zip.readEntryBytes(mediaPath, remainingImageBytes);
-        } catch {
+        } catch (error) {
+          if (error instanceof OfficeParseError && error.code === "uncompressed_cap") {
+            imageBudget.truncated = true;
+          }
           imageBudget.cache.set(mediaPath, null);
           continue;
         }
@@ -497,10 +514,14 @@ export const parsePptxDeck = async (
   const sldIdLst = xmlChild(presDoc, "sldIdLst");
   const sldIds = sldIdLst !== undefined ? xmlChildren(sldIdLst, "sldId") : [];
   const maxSlides = options.maxSlides ?? pptxMaxSlides;
-  const truncated = sldIds.length > maxSlides;
 
   const slides: Array<ParsedPptxSlide> = [];
-  const imageBudget: ImageBudgetState = { count: 0, bytes: 0, cache: new Map() };
+  const imageBudget: ImageBudgetState = {
+    count: 0,
+    bytes: 0,
+    truncated: sldIds.length > maxSlides,
+    cache: new Map(),
+  };
 
   for (const sldId of sldIds.slice(0, maxSlides)) {
     const relId = xmlNamespacedAttr(sldId, "id");
@@ -564,5 +585,5 @@ export const parsePptxDeck = async (
     throw new OfficeParseError("unsupported_format", "Presentation contains no readable slides.");
   }
 
-  return { aspectRatio, slides, truncated };
+  return { aspectRatio, slides, truncated: imageBudget.truncated };
 };

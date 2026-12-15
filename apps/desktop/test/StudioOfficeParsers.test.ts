@@ -416,7 +416,110 @@ describe("Sandboxed OOXML XLSX/PPTX parsers & security caps", () => {
       },
     });
     expect(deck.slides).toHaveLength(1);
+    expect(deck.truncated).toBe(true);
     expect(deck.slides[0]?.title).toBe("Safe Title");
     expect(deck.slides[0]?.elements.filter((e) => e.kind === "image")).toHaveLength(0);
+  });
+
+  it("formats scientific notation, elapsed durations (>24h), time-of-day, and datetime seconds accurately in XLSX", async () => {
+    const specialXlsx = buildTestZip([
+      {
+        name: "xl/workbook.xml",
+        content: `<?xml version="1.0"?>
+          <workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <sheets><sheet name="Formats" sheetId="1" r:id="rId1"/></sheets>
+          </workbook>`,
+      },
+      {
+        name: "xl/_rels/workbook.xml.rels",
+        content: `<?xml version="1.0"?>
+          <Relationships>
+            <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+          </Relationships>`,
+      },
+      {
+        name: "xl/styles.xml",
+        content: `<?xml version="1.0"?>
+          <styleSheet>
+            <numFmts count="2">
+              <numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm:ss"/>
+              <numFmt numFmtId="165" formatCode="[m]:ss"/>
+            </numFmts>
+            <cellXfs count="6">
+              <xf numFmtId="0"/>
+              <xf numFmtId="11"/>
+              <xf numFmtId="46"/>
+              <xf numFmtId="21"/>
+              <xf numFmtId="164"/>
+              <xf numFmtId="165"/>
+            </cellXfs>
+          </styleSheet>`,
+      },
+      {
+        name: "xl/worksheets/sheet1.xml",
+        content: `<?xml version="1.0"?>
+          <worksheet>
+            <sheetData>
+              <row r="1">
+                <c r="A1" s="1"><v>0.000001</v></c>
+                <c r="B1" s="1"><v>12345</v></c>
+                <c r="C1" s="2"><v>1.5003472222222222</v></c>
+                <c r="D1" s="3"><v>0.5208912037037037</v></c>
+                <c r="E1" s="4"><v>46096.520891203704</v></c>
+                <c r="F1" s="5"><v>0.052083333333333336</v></c>
+              </row>
+            </sheetData>
+          </worksheet>`,
+      },
+    ]);
+
+    const workbook = await parseXlsxWorkbook(specialXlsx);
+    const byRef = new Map(workbook.sheets[0]!.cells.map((c) => [c.ref, c.display]));
+    expect(byRef.get("A1")).toBe("1.00E-06");
+    expect(byRef.get("B1")).toBe("1.23E+04");
+    expect(byRef.get("C1")).toBe("36:00:30");
+    expect(byRef.get("D1")).toBe("12:30:05");
+    expect(byRef.get("E1")).toBe("2026-03-15 12:30:05");
+    expect(byRef.get("F1")).toBe("75:00");
+  });
+
+  it("marks PPTX decks truncated when slide count or per-slide element limits drop content", async () => {
+    const truncatedBySlides = await parsePptxDeck(makeSamplePptx(compressDeflate), {
+      maxSlides: 1,
+    });
+    expect(truncatedBySlides.slides).toHaveLength(1);
+    expect(truncatedBySlides.truncated).toBe(true);
+
+    const manyShapes = Array.from(
+      { length: 260 },
+      (_u, i) => `<p:sp><p:txBody><a:p><a:r><a:t>Item ${i}</a:t></a:r></a:p></p:txBody></p:sp>`,
+    ).join("");
+    const densePptx = buildTestZip([
+      {
+        name: "ppt/presentation.xml",
+        content: `<?xml version="1.0"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+          </p:presentation>`,
+      },
+      {
+        name: "ppt/_rels/presentation.xml.rels",
+        content: `<?xml version="1.0"?>
+          <Relationships>
+            <Relationship Id="rId1" Target="slides/slide1.xml"/>
+          </Relationships>`,
+      },
+      {
+        name: "ppt/slides/slide1.xml",
+        content: `<?xml version="1.0"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>${manyShapes}</p:spTree></p:cSld>
+          </p:sld>`,
+      },
+    ]);
+
+    const truncatedByElements = await parsePptxDeck(densePptx);
+    expect(truncatedByElements.truncated).toBe(true);
+    expect(truncatedByElements.slides[0]?.elements.length).toBe(250);
   });
 });

@@ -89,7 +89,8 @@ const builtInNumFmts: Readonly<Record<number, string>> = {
   44: "$#,##0.00",
   45: "mm:ss",
   46: "[h]:mm:ss",
-  47: "mmss.0",
+  47: "mm:ss.0",
+  48: "##0.0E+0",
 };
 
 export const xlsxColIndexToLetters = (colIndex: number): string => {
@@ -117,24 +118,138 @@ const parseCellRef = (ref: string): { readonly row: number; readonly col: number
   return { row: rowNum - 1, col: col - 1 };
 };
 
-const stripQuotedAndColors = (fmt: string): string =>
-  fmt
-    .replace(/"[^"]*"/g, "")
-    .replace(/\[[^\]]*\]/g, "")
-    .replace(/\\./g, "");
+const stripQuotedAndEscapes = (fmt: string): string =>
+  fmt.replace(/"[^"]*"/g, "").replace(/\\./g, "");
 
-const isDateFormat = (numFmtId: number, formatCode: string | undefined): boolean => {
-  if ((numFmtId >= 14 && numFmtId <= 22) || (numFmtId >= 45 && numFmtId <= 47)) {
-    return true;
+const stripQuotedAndColors = (fmt: string): string =>
+  stripQuotedAndEscapes(fmt).replace(/\[[^\]]*\]/g, "");
+
+type TemporalFormatKind =
+  | { readonly kind: "none" }
+  | {
+      readonly kind: "elapsed";
+      readonly unit: "h" | "m" | "s";
+      readonly hasMinutes: boolean;
+      readonly hasSeconds: boolean;
+    }
+  | {
+      readonly kind: "time";
+      readonly hasHours: boolean;
+      readonly hasSeconds: boolean;
+      readonly amPm: boolean;
+    }
+  | {
+      readonly kind: "date";
+      readonly includeTime: boolean;
+      readonly includeSeconds: boolean;
+    };
+
+const classifyTemporalFormat = (
+  numFmtId: number,
+  formatCode: string | undefined,
+): TemporalFormatKind => {
+  const effective = formatCode ?? builtInNumFmts[numFmtId] ?? "General";
+  if (effective === "General" || effective === "@") {
+    return { kind: "none" };
   }
-  if (formatCode === undefined || formatCode === "General") {
-    return false;
+  const primaryRaw = stripQuotedAndEscapes(effective.split(";")[0] ?? "");
+  const elapsedMatch = /\[(h+|m+|s+)\]/i.exec(primaryRaw);
+  if (numFmtId === 46 || elapsedMatch !== null) {
+    const unitChar = (elapsedMatch?.[1]?.[0] ?? "h").toLowerCase();
+    const unit: "h" | "m" | "s" = unitChar === "m" ? "m" : unitChar === "s" ? "s" : "h";
+    const afterBrackets = primaryRaw.replace(/\[[^\]]*\]/g, "");
+    const hasMinutes = unit === "h" && /m/i.test(afterBrackets);
+    const hasSeconds = unit !== "s" && /s/i.test(afterBrackets);
+    return { kind: "elapsed", unit, hasMinutes, hasSeconds };
   }
-  const primary = stripQuotedAndColors(formatCode.split(";")[0] ?? "");
-  return /[ymdhs]/i.test(primary) && !/[#0]/.test(primary.replace(/\.0+/, ""));
+
+  const primary = stripQuotedAndColors(effective.split(";")[0] ?? "");
+  const builtInTemporal = (numFmtId >= 14 && numFmtId <= 22) || numFmtId === 45 || numFmtId === 47;
+  const looksTemporal =
+    builtInTemporal || (/[ymdhs]/i.test(primary) && !/[#0]/.test(primary.replace(/\.0+/, "")));
+  if (!looksTemporal) {
+    return { kind: "none" };
+  }
+
+  const lower = primary.toLowerCase();
+  const withoutAmPm = lower.replace(/am\/pm|a\/p/g, "");
+  const amPm = lower !== withoutAmPm;
+  const hasHours = /h/.test(withoutAmPm);
+  const hasSeconds = /s/.test(withoutAmPm);
+  const hasDateTokens = /[yd]/.test(withoutAmPm);
+  const hasTimeTokens = hasHours || hasSeconds || numFmtId === 45 || numFmtId === 47;
+
+  if (hasTimeTokens && !hasDateTokens) {
+    return { kind: "time", hasHours, hasSeconds, amPm };
+  }
+  return { kind: "date", includeTime: hasTimeTokens, includeSeconds: hasSeconds };
 };
 
-const formatExcelSerialDate = (serial: number, date1904: boolean, includeTime: boolean): string => {
+const formatElapsedDuration = (
+  serial: number,
+  spec: Extract<TemporalFormatKind, { readonly kind: "elapsed" }>,
+): string => {
+  if (!Number.isFinite(serial)) {
+    return String(serial);
+  }
+  const sign = serial < 0 ? "-" : "";
+  const totalSeconds = Math.round(Math.abs(serial) * 86_400);
+  if (spec.unit === "s") {
+    return `${sign}${totalSeconds}`;
+  }
+  if (spec.unit === "m") {
+    const totalMinutes = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return spec.hasSeconds
+      ? `${sign}${totalMinutes}:${String(secs).padStart(2, "0")}`
+      : `${sign}${totalMinutes}`;
+  }
+  const totalHours = Math.floor(totalSeconds / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+  if (spec.hasSeconds) {
+    return `${sign}${totalHours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  if (spec.hasMinutes) {
+    return `${sign}${totalHours}:${String(mins).padStart(2, "0")}`;
+  }
+  return `${sign}${totalHours}`;
+};
+
+const formatTimeOfDay = (
+  serial: number,
+  spec: Extract<TemporalFormatKind, { readonly kind: "time" }>,
+): string => {
+  if (!Number.isFinite(serial)) {
+    return String(serial);
+  }
+  const totalSeconds = Math.round(serial * 86_400);
+  const daySeconds = ((totalSeconds % 86_400) + 86_400) % 86_400;
+  const hours24 = Math.floor(daySeconds / 3600);
+  const mins = Math.floor((daySeconds % 3600) / 60);
+  const secs = daySeconds % 60;
+
+  if (!spec.hasHours) {
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  if (spec.amPm) {
+    const suffix = hours24 >= 12 ? "PM" : "AM";
+    const hours12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
+    const base = `${hours12}:${String(mins).padStart(2, "0")}`;
+    return spec.hasSeconds
+      ? `${base}:${String(secs).padStart(2, "0")} ${suffix}`
+      : `${base} ${suffix}`;
+  }
+  const base = `${String(hours24).padStart(2, "0")}:${String(mins).padStart(2, "0")}`;
+  return spec.hasSeconds ? `${base}:${String(secs).padStart(2, "0")}` : base;
+};
+
+const formatExcelSerialDate = (
+  serial: number,
+  date1904: boolean,
+  includeTime: boolean,
+  includeSeconds: boolean,
+): string => {
   if (!Number.isFinite(serial)) {
     return String(serial);
   }
@@ -152,7 +267,24 @@ const formatExcelSerialDate = (serial: number, date1904: boolean, includeTime: b
   }
   const hh = String(d.getUTCHours()).padStart(2, "0");
   const mi = String(d.getUTCMinutes()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
+  if (!includeSeconds) {
+    return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
+  }
+  const ss = String(d.getUTCSeconds()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}`;
+};
+
+const formatScientificValue = (
+  value: number,
+  decimals: number,
+  expDigits: number,
+  explicitPlus: boolean,
+): string => {
+  const [mantissa, rawExp = "+0"] = value.toExponential(decimals).split("e");
+  const isNegExp = rawExp.startsWith("-");
+  const sign = isNegExp ? "-" : explicitPlus ? "+" : "";
+  const digits = rawExp.replace(/^[+-]/, "").padStart(Math.max(2, expDigits), "0");
+  return `${mantissa}E${sign}${digits}`;
 };
 
 const extractCurrencySymbol = (formatCode: string): string | null => {
@@ -192,9 +324,23 @@ const formatNumericValue = (
     return { display: String(value), kind: "number" };
   }
   const effectiveCode = formatCode ?? builtInNumFmts[numFmtId] ?? "General";
-  if (isDateFormat(numFmtId, effectiveCode)) {
-    const includeTime = /[h:s]/i.test(stripQuotedAndColors(effectiveCode));
-    return { display: formatExcelSerialDate(value, date1904, includeTime), kind: "date" };
+  const temporal = classifyTemporalFormat(numFmtId, effectiveCode);
+  if (temporal.kind === "elapsed") {
+    return { display: formatElapsedDuration(value, temporal), kind: "date" };
+  }
+  if (temporal.kind === "time") {
+    return { display: formatTimeOfDay(value, temporal), kind: "date" };
+  }
+  if (temporal.kind === "date") {
+    return {
+      display: formatExcelSerialDate(
+        value,
+        date1904,
+        temporal.includeTime,
+        temporal.includeSeconds,
+      ),
+      kind: "date",
+    };
   }
 
   const primary = effectiveCode.split(";")[0] ?? "General";
@@ -205,6 +351,23 @@ const formatNumericValue = (
   }
 
   const stripped = stripQuotedAndColors(primary);
+  const sciMatch = /[eE]([+-])(0+)/.exec(stripped);
+  if (sciMatch !== null || numFmtId === 11 || numFmtId === 48) {
+    const mantissaPart = sciMatch !== null ? stripped.slice(0, sciMatch.index) : stripped;
+    const sciDecimals = countDecimalPlaces(mantissaPart);
+    const expDigits = sciMatch?.[2]?.length ?? 2;
+    const explicitPlus = sciMatch?.[1] !== "-";
+    return {
+      display: formatScientificValue(value, sciDecimals, expDigits, explicitPlus),
+      kind: "number",
+    };
+  }
+
+  // Preserve raw number for unsupported fraction formats (e.g. `# ?/?`) rather than rounding to integer.
+  if (stripped.includes("?") || stripped.includes("/")) {
+    return { display: String(Number(value.toPrecision(12))), kind: "number" };
+  }
+
   const decimals = countDecimalPlaces(stripped);
   const useGrouping = stripped.includes(",");
 

@@ -140,6 +140,56 @@ export function XlsxViewer({
     });
   }, [activeCell]);
 
+  const scrollCellIntoView = useCallback(
+    (nextRow: number, nextCol: number) => {
+      const el = scrollerRef.current;
+      if (el === null || activeSheet === undefined) {
+        return;
+      }
+      const displayRows = Math.max(activeSheet.rowCount, 1);
+      const displayCols = Math.max(activeSheet.colCount, 1);
+      const sheetFrozenRows = Math.min(activeSheet.frozenRows, displayRows);
+      const sheetFrozenCols = Math.min(activeSheet.frozenCols, displayCols);
+      const rowH = Math.max(22, Math.round(rowHeightPx * zoom));
+
+      if (nextRow >= sheetFrozenRows && el.clientHeight > 0) {
+        const frozenTopPx = rowH * (1 + sheetFrozenRows);
+        const visibleScrollHeight = Math.max(rowH, el.clientHeight - frozenTopPx);
+        const cellTop = (nextRow - sheetFrozenRows) * rowH;
+        const cellBottom = cellTop + rowH;
+        if (cellTop < el.scrollTop) {
+          el.scrollTop = cellTop;
+          setScrollTop(cellTop);
+        } else if (cellBottom > el.scrollTop + visibleScrollHeight) {
+          const targetTop = cellBottom - visibleScrollHeight;
+          el.scrollTop = targetTop;
+          setScrollTop(targetTop);
+        }
+      }
+
+      if (nextCol >= sheetFrozenCols && el.clientWidth > 0) {
+        let frozenLeftPx = rowHeaderWidthPx;
+        for (let c = 0; c < sheetFrozenCols; c += 1) {
+          frozenLeftPx += Math.round((activeSheet.colWidths[c] ?? defaultColWidthPx) * zoom);
+        }
+        let cellLeft = frozenLeftPx;
+        for (let c = sheetFrozenCols; c < nextCol; c += 1) {
+          cellLeft += Math.round((activeSheet.colWidths[c] ?? defaultColWidthPx) * zoom);
+        }
+        const cellWidth = Math.round((activeSheet.colWidths[nextCol] ?? defaultColWidthPx) * zoom);
+        const relLeft = cellLeft - frozenLeftPx;
+        const relRight = relLeft + cellWidth;
+        const visibleScrollWidth = Math.max(cellWidth, el.clientWidth - frozenLeftPx);
+        if (relLeft < el.scrollLeft) {
+          el.scrollLeft = relLeft;
+        } else if (relRight > el.scrollLeft + visibleScrollWidth) {
+          el.scrollLeft = relRight - visibleScrollWidth;
+        }
+      }
+    },
+    [activeSheet, zoom],
+  );
+
   const handleGridKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (activeSheet === undefined) {
       return;
@@ -151,19 +201,25 @@ export function XlsxViewer({
       copySelectedValue();
       return;
     }
+    let nextRow = selectedCell.row;
+    let nextCol = selectedCell.col;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setSelectedCell((prev) => ({ row: Math.min(maxRow, prev.row + 1), col: prev.col }));
+      nextRow = Math.min(maxRow, selectedCell.row + 1);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setSelectedCell((prev) => ({ row: Math.max(0, prev.row - 1), col: prev.col }));
+      nextRow = Math.max(0, selectedCell.row - 1);
     } else if (event.key === "ArrowRight") {
       event.preventDefault();
-      setSelectedCell((prev) => ({ row: prev.row, col: Math.min(maxCol, prev.col + 1) }));
+      nextCol = Math.min(maxCol, selectedCell.col + 1);
     } else if (event.key === "ArrowLeft") {
       event.preventDefault();
-      setSelectedCell((prev) => ({ row: prev.row, col: Math.max(0, prev.col - 1) }));
+      nextCol = Math.max(0, selectedCell.col - 1);
+    } else {
+      return;
     }
+    setSelectedCell({ row: nextRow, col: nextCol });
+    scrollCellIntoView(nextRow, nextCol);
   };
 
   if (state.status === "loading") {
