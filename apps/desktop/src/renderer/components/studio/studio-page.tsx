@@ -248,8 +248,10 @@ function StudioChatView({
   readonly notices?: ReactNode;
 }) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const timelineContentRef = useRef<HTMLDivElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+  const lastObservedHeightRef = useRef<number | null>(null);
 
   const capabilities = studio.snapshot?.capabilities ?? [];
   const selectedCapability: RunnerProviderCapability | undefined = capabilities.find(
@@ -300,17 +302,43 @@ function StudioChatView({
     });
 
   const lastScrolledChatIdRef = useRef<string | null>(studio.selectedChatId);
-  const latestRunActivityCount =
-    latestRun !== undefined ? (activitiesByRun[latestRun.runId]?.length ?? 0) : 0;
+  let activityCount = 0;
+  let activityTitleChars = 0;
+  let activityDetailChars = 0;
+  let activityFailedCount = 0;
+  for (const runActivities of Object.values(activitiesByRun)) {
+    activityCount += runActivities.length;
+    for (const activity of runActivities) {
+      activityTitleChars += activity.title.length;
+      activityDetailChars += activity.detail?.length ?? 0;
+      if (activity.status === "failed") {
+        activityFailedCount += 1;
+      }
+    }
+  }
   const latestRunPlanCount = latestRun?.plan?.steps.length ?? 0;
-  const scrollSignal =
-    messages.length +
-    (messages.at(-1)?.content.length ?? 0) +
-    approvals.length +
-    latestRunActivityCount +
-    latestRunPlanCount +
-    (latestRun?.status === "failed" || latestRun?.status === "interrupted" ? 1 : 0) +
-    (pendingHandoff !== null ? 1 : 0);
+  const hasScrollableContent =
+    messages.length > 0 ||
+    approvals.length > 0 ||
+    activityCount > 0 ||
+    latestRunPlanCount > 0 ||
+    latestRun?.status === "failed" ||
+    latestRun?.status === "interrupted" ||
+    pendingHandoff !== null;
+  const scrollKey = hasScrollableContent
+    ? [
+        messages.length,
+        messages.at(-1)?.content.length ?? 0,
+        approvals.length,
+        activityCount,
+        activityTitleChars,
+        activityDetailChars,
+        activityFailedCount,
+        latestRunPlanCount,
+        latestRun?.status ?? "",
+        pendingHandoff !== null ? 1 : 0,
+      ].join(":")
+    : null;
   const hasPendingReveal =
     studio.revealTarget !== null && studio.revealTarget.chatId === studio.selectedChatId;
   const activeReveal =
@@ -323,17 +351,44 @@ function StudioChatView({
   useEffect(() => {
     if (lastScrolledChatIdRef.current !== studio.selectedChatId) {
       lastScrolledChatIdRef.current = studio.selectedChatId;
+      lastObservedHeightRef.current = null;
       stickToBottomRef.current = !hasPendingReveal;
     }
     if (hasPendingReveal) {
       // Disengage bottom-sticking so clearing the highlight ring after 2.6s never yanks scroll back down.
+      lastObservedHeightRef.current = null;
       stickToBottomRef.current = false;
       return;
     }
-    if (scrollSignal > 0 && stickToBottomRef.current) {
+    if (scrollKey !== null && stickToBottomRef.current) {
       scrollEndRef.current?.scrollIntoView?.({ block: "end" });
     }
-  }, [studio.selectedChatId, scrollSignal, hasPendingReveal]);
+  }, [studio.selectedChatId, scrollKey, hasPendingReveal]);
+
+  useEffect(() => {
+    if (hasPendingReveal || typeof ResizeObserver === "undefined") {
+      return undefined;
+    }
+    const content = timelineContentRef.current;
+    if (content === null) {
+      return undefined;
+    }
+    lastObservedHeightRef.current = null;
+    const observer = new ResizeObserver((entries) => {
+      const nextHeight =
+        entries.at(-1)?.contentRect.height ?? content.getBoundingClientRect().height;
+      const previousHeight = lastObservedHeightRef.current;
+      lastObservedHeightRef.current = nextHeight;
+      if (previousHeight !== null && nextHeight > previousHeight && stickToBottomRef.current) {
+        scrollEndRef.current?.scrollIntoView?.({ block: "end" });
+      }
+    });
+    observer.observe(content);
+    return () => {
+      lastObservedHeightRef.current = null;
+      observer.disconnect();
+    };
+  }, [hasPendingReveal]);
 
   const { clearRevealTarget } = studio;
   useEffect(() => {
@@ -568,7 +623,10 @@ function StudioChatView({
           onScroll={handleTimelineScroll}
           className="min-h-0 flex-1 overflow-y-auto px-6 py-6"
         >
-          <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-5">
+          <div
+            ref={timelineContentRef}
+            className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-5"
+          >
             {selectedCapability !== undefined && selectedCapability.status !== "ready" ? (
               <StudioProviderSetupCard
                 capability={selectedCapability}

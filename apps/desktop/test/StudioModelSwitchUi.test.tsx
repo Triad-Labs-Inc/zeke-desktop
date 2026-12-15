@@ -745,4 +745,153 @@ describe("Studio Markdown, approval card, and terminal activity rendering", () =
     expect(details).toEqual(["python3 scripts/build_q4.py\necho complete", "pip install openpyxl"]);
     expect(container.textContent).toContain("12s");
   });
+
+  it("auto-scrolls when an existing activity gains detail or timeline height grows, unless the user scrolled up", () => {
+    const scrollIntoView = vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>();
+    const previousScrollDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "scrollIntoView",
+    );
+    const previousResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    let observedTarget: Element | null = null;
+    const noopObserver: ResizeObserver = {
+      observe() {},
+      unobserve() {},
+      disconnect() {},
+    };
+    class FakeResizeObserver implements ResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe(target: Element): void {
+        observedTarget = target;
+      }
+      unobserve(): void {}
+      disconnect(): void {
+        resizeCallback = null;
+        observedTarget = null;
+      }
+    }
+
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      value: scrollIntoView,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      value: FakeResizeObserver,
+      configurable: true,
+    });
+
+    try {
+      const runningRun = makeTimelineRun("r1", claudeOpusHigh, {
+        status: "running",
+        userMessageId: "u1",
+        assistantMessageId: null,
+        finishedAt: null,
+      });
+      const messages = [makeTimelineMessage("u1", "r1", "user", "Run check")];
+      const withActivity = (activity: StudioActivityItem): StudioController => {
+        const base = makeTimelineController([runningRun], messages, claudeOpusHigh);
+        return {
+          ...base,
+          chatPage:
+            base.chatPage !== null
+              ? { ...base.chatPage, activitiesByRun: { r1: [activity] } }
+              : null,
+        };
+      };
+
+      const initialActivity: StudioActivityItem = {
+        id: "tool-1",
+        kind: "command",
+        title: "Bash",
+        status: "running",
+        startedAt: "2026-12-15T15:50:00.000Z",
+      };
+
+      const { container, rerender } = render(<StudioPage studio={withActivity(initialActivity)} />);
+      scrollIntoView.mockClear();
+
+      // Updating an existing activity in place (count unchanged) keeps bottom pinned.
+      rerender(
+        <StudioPage
+          studio={withActivity({
+            ...initialActivity,
+            title: "Bash · Run tests",
+            detail: "pnpm test",
+          })}
+        />,
+      );
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "end" });
+      scrollIntoView.mockClear();
+
+      // ResizeObserver ignores initial measurement and shrink, but scrolls on height growth.
+      expect(resizeCallback).not.toBeNull();
+      expect(observedTarget).not.toBeNull();
+      const emitHeight = (height: number) => {
+        if (resizeCallback === null || observedTarget === null) {
+          return;
+        }
+        const rect: DOMRectReadOnly = {
+          bottom: height,
+          height,
+          left: 0,
+          right: 0,
+          top: 0,
+          width: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        };
+        const entry: ResizeObserverEntry = {
+          borderBoxSize: [],
+          contentBoxSize: [],
+          contentRect: rect,
+          devicePixelContentBoxSize: [],
+          target: observedTarget,
+        };
+        resizeCallback([entry], noopObserver);
+      };
+      emitHeight(200);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      emitHeight(180);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      emitHeight(320);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      scrollIntoView.mockClear();
+
+      // Scrolling up disengages stick-to-bottom for both activity detail updates and height growth.
+      const scrollContainer = container.querySelector(".overflow-y-auto")!;
+      Object.defineProperty(scrollContainer, "scrollHeight", { value: 1000, configurable: true });
+      Object.defineProperty(scrollContainer, "clientHeight", { value: 400, configurable: true });
+      Object.defineProperty(scrollContainer, "scrollTop", { value: 100, configurable: true });
+      fireEvent.scroll(scrollContainer);
+
+      rerender(
+        <StudioPage
+          studio={withActivity({
+            ...initialActivity,
+            title: "Bash · Run tests",
+            detail: "pnpm test\nError: exit code 1",
+            status: "failed",
+          })}
+        />,
+      );
+      emitHeight(480);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+    } finally {
+      if (previousScrollDescriptor !== undefined) {
+        Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previousScrollDescriptor);
+      } else {
+        delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      }
+      Object.defineProperty(globalThis, "ResizeObserver", {
+        value: previousResizeObserver,
+        configurable: true,
+      });
+    }
+  });
 });
