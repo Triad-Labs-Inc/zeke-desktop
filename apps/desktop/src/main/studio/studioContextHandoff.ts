@@ -54,6 +54,19 @@ const sanitizeInlineLabel = (raw: string, maxChars = maxHandoffHeaderValueChars)
     .trim()
     .slice(0, maxChars);
 
+const shortenPathLabelKeepingTail = (fullLabel: string, maxChars: number): string => {
+  if (fullLabel.length <= maxChars) {
+    return fullLabel;
+  }
+  const tailBudget = Math.max(16, maxChars - 1);
+  const rawTail = fullLabel.slice(-tailBudget);
+  const slashIdx = rawTail.indexOf("/");
+  if (slashIdx > 0 && slashIdx < rawTail.length - 1) {
+    return `…${rawTail.slice(slashIdx)}`;
+  }
+  return `…${rawTail}`;
+};
+
 const formatBoundedMetadataLine = (
   prefix: string,
   entries: ReadonlyArray<string>,
@@ -177,10 +190,10 @@ const summarizeRunWork = (
       if (safeArtifacts.length >= maxArtifactsPerRun) {
         break;
       }
-      const safe = sanitizeInlineLabel(rawName, maxWorkItemLabelChars);
-      if (safe.length > 0 && !seen.has(safe)) {
-        seen.add(safe);
-        safeArtifacts.push(safe);
+      const fullSafe = sanitizeInlineLabel(rawName, 512);
+      if (fullSafe.length > 0 && !seen.has(fullSafe)) {
+        seen.add(fullSafe);
+        safeArtifacts.push(shortenPathLabelKeepingTail(fullSafe, maxWorkItemLabelChars));
       }
     }
     const line = formatBoundedMetadataLine(

@@ -1,8 +1,6 @@
 import type {
   RunTarget,
-  StudioActivityItem,
   StudioMessage,
-  StudioPlan,
   StudioProvider,
   StudioRun,
   StudioScope,
@@ -11,7 +9,6 @@ import { Effect, Exit, Scope } from "effect";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PassThrough } from "node:stream";
 import { afterEach, assert, describe, it } from "vitest";
 import {
   buildCrossProviderContextHandoff,
@@ -21,9 +18,6 @@ import {
 } from "../src/main/studio/studioDispatch.ts";
 import { StudioRunScheduler } from "../src/main/studio/studioScheduler.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
-import { makeAntigravityAdapter } from "../src/runner/adapters/antigravityAdapter.ts";
-import type { AdapterRunEmitter, AdapterRunInput } from "../src/runner/HarnessAdapter.ts";
-import { makeProcessHost } from "../src/runner/ProcessHost.ts";
 
 const tempDirs: Array<string> = [];
 
@@ -96,48 +90,6 @@ const makeMessage = (
   updatedAt: "2026-01-01T00:00:00.000Z",
   ...overrides,
 });
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const makeMockRpcPair = (
-  onClientMessage: (msg: Record<string, unknown>, send: (payload: unknown) => void) => void,
-) => {
-  const stdin = new PassThrough();
-  const stdout = new PassThrough();
-  const send = (payload: unknown) => {
-    stdout.write(`${JSON.stringify(payload)}\n`);
-  };
-  let buf = "";
-  stdin.on("data", (chunk: Buffer | string) => {
-    buf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    while (true) {
-      const nl = buf.indexOf("\n");
-      if (nl < 0) {
-        break;
-      }
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
-      if (line.length === 0) {
-        continue;
-      }
-      const parsed: unknown = JSON.parse(line);
-      if (isRecord(parsed)) {
-        onClientMessage(parsed, send);
-      }
-    }
-  });
-  return {
-    stdin,
-    stdout,
-    stderr: new PassThrough(),
-    pid: 99999,
-    terminate: async () => {
-      stdin.end();
-      stdout.end();
-    },
-  };
-};
 
 describe("buildCrossProviderContextHandoff", () => {
   it("returns null on a brand-new chat and on consecutive same-provider turns", () => {
@@ -440,7 +392,7 @@ describe("buildCrossProviderContextHandoff", () => {
     assert.include(longHandoff, "[Files updated: memo.md (v1)]");
     assert.include(longHandoff, "[Plan: [x] Parse Q3 numbers; [~] Draft executive memo]");
 
-    // Six 200-char activity titles must never starve `[Files updated]` or `[Plan]`.
+    // Six 200-char actions never starve `[Files updated]`/`[Plan]`, and long shared dir prefixes keep both filenames.
     const sixLongActivities = Array.from({ length: 6 }, (_, idx) => ({
       id: `long-act-${idx}`,
       kind: "command" as const,
@@ -448,6 +400,8 @@ describe("buildCrossProviderContextHandoff", () => {
       status: "completed" as const,
       startedAt: "2026-01-01T00:00:01.000Z",
     }));
+    const sharedDir =
+      "reports/2026/q3/emea/finance/consolidated/appendix/subregion-west-division/final-review";
     const balancedHandoff = buildCrossProviderContextHandoff({
       currentRunId: "run-2",
       reusableProviderSessionId: null,
@@ -458,14 +412,17 @@ describe("buildCrossProviderContextHandoff", () => {
         makeMessage("u-2", "run-2", "user", "review"),
       ],
       activitiesByRun: { "run-1": sixLongActivities },
-      artifactsByRun: { "run-1": ["memo.md (v1)", "q3-model.xlsx (v2)"] },
+      artifactsByRun: {
+        "run-1": [`${sharedDir}/revenue-summary.xlsx (v2)`, `${sharedDir}/margin-bridge.xlsx (v1)`],
+      },
     });
     assert.isNotNull(balancedHandoff);
     assert.include(balancedHandoff, "[Actions: …; ");
     assert.include(balancedHandoff, "command-5-");
     assert.notInclude(balancedHandoff, "command-0-");
     assert.notInclude(balancedHandoff, "[truncated]");
-    assert.include(balancedHandoff, "[Files updated: memo.md (v1), q3-model.xlsx (v2)]");
+    assert.include(balancedHandoff, "revenue-summary.xlsx (v2)");
+    assert.include(balancedHandoff, "margin-bridge.xlsx (v1)");
     assert.include(balancedHandoff, "[Plan: [x] Parse Q3 numbers; [~] Draft executive memo]");
   });
 
@@ -819,181 +776,5 @@ describe("makeStudioDispatcher cross-provider handoff integration", () => {
         Effect.ensuring(Scope.close(serviceScope, Exit.void)),
       ),
     );
-  });
-});
-
-describe("makeAntigravityAdapter ACP session/load replay suppression", () => {
-  it("ignores historical agent_message_chunk, tool_call, and plan replays during session/load", async () => {
-    const workDir = makeTempDir("zeke-agy-replay-");
-    const deltas: Array<string> = [];
-    const activities: Array<StudioActivityItem> = [];
-    const plans: Array<StudioPlan> = [];
-    let terminalStatus: string | null = null;
-
-    let prePromptPermOutcome: unknown = null;
-    let approvalPrompts = 0;
-
-    const adapter = makeAntigravityAdapter({
-      discoveryDeps: {
-        resolvedPath: () => "/usr/local/bin",
-        findBinary: () => "/usr/local/bin/agy",
-        execProbe: async (_bin, args) => ({
-          exitCode: 0,
-          stdout: args[0] === "--version" ? "agy 1.5.1" : "Authenticated",
-          stderr: "",
-          timedOut: false,
-        }),
-        discoverModels: async () => [
-          { id: "gemini-4-neon", label: "Gemini 4 Neon", isDefault: true },
-        ],
-      },
-      spawnAcp: async () =>
-        makeMockRpcPair((msg, send) => {
-          const id = msg.id;
-          const method = typeof msg.method === "string" ? msg.method : undefined;
-          if (id === "pre-prompt-perm" && method === undefined) {
-            prePromptPermOutcome = msg.result;
-            return;
-          }
-          if (method === "initialize") {
-            send({ jsonrpc: "2.0", id, result: { protocolVersion: 1 } });
-          } else if (method === "session/resume") {
-            // Simulate older ACP build without `session/resume` so adapter falls back to `session/load`.
-            send({
-              jsonrpc: "2.0",
-              id,
-              error: { code: -32601, message: "method not found" },
-            });
-          } else if (method === "session/load") {
-            // Official `agy acp` replays prior conversation turns during `session/load`.
-            send({
-              jsonrpc: "2.0",
-              method: "session/update",
-              params: {
-                sessionId: "sess-1",
-                update: {
-                  sessionUpdate: "agent_message_chunk",
-                  content: { type: "text", text: "Hey! How can I help you today?" },
-                },
-              },
-            });
-            send({
-              jsonrpc: "2.0",
-              method: "session/update",
-              params: {
-                sessionId: "sess-1",
-                update: {
-                  sessionUpdate: "tool_call",
-                  toolCallId: "old-tool",
-                  kind: "read",
-                  title: "Old historical read",
-                  status: "completed",
-                },
-              },
-            });
-            send({
-              jsonrpc: "2.0",
-              method: "session/update",
-              params: {
-                sessionId: "sess-1",
-                update: {
-                  sessionUpdate: "plan",
-                  entries: [{ id: "old-step", content: "Old step", status: "completed" }],
-                },
-              },
-            });
-            // Permission requests during `session/load` must fail closed without prompting the user.
-            send({
-              jsonrpc: "2.0",
-              id: "pre-prompt-perm",
-              method: "session/request_permission",
-              params: {
-                toolCall: { kind: "execute", title: "Replay command" },
-                options: [{ optionId: "opt-allow", kind: "allow_once" }],
-              },
-            });
-            // Return canonicalized sessionId from `session/load`.
-            send({ jsonrpc: "2.0", id, result: { sessionId: "sess-1-canonical" } });
-          } else if (method === "session/set_mode" || method === "session/set_config_option") {
-            send({ jsonrpc: "2.0", id, result: {} });
-          } else if (method === "session/prompt") {
-            // Mismatched sessionId update must also be ignored.
-            send({
-              jsonrpc: "2.0",
-              method: "session/update",
-              params: {
-                sessionId: "other-session",
-                update: {
-                  sessionUpdate: "agent_message_chunk",
-                  content: { type: "text", text: "WRONG SESSION" },
-                },
-              },
-            });
-            send({
-              jsonrpc: "2.0",
-              method: "session/update",
-              params: {
-                sessionId: "sess-1-canonical",
-                update: {
-                  sessionUpdate: "agent_message_chunk",
-                  content: { type: "text", text: "You just said Hye!" },
-                },
-              },
-            });
-            send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
-          }
-        }),
-    });
-
-    const emitter: AdapterRunEmitter = {
-      emitStarted: () => undefined,
-      emitTextDelta: (text) => {
-        deltas.push(text);
-      },
-      emitActivity: (item) => {
-        activities.push(item);
-      },
-      emitPlan: (plan) => {
-        plans.push(plan);
-      },
-      emitProviderSessionBound: () => undefined,
-      requestApproval: async () => {
-        approvalPrompts += 1;
-        return { decision: "denied", decisionNote: null };
-      },
-      emitApprovalSettled: () => undefined,
-      emitTerminal: (info) => {
-        terminalStatus = info.status;
-      },
-    };
-
-    const runInput: AdapterRunInput = {
-      runId: "run-replay-test",
-      chatId: "chat-1",
-      prompt: "What did I just ask you?",
-      workDir,
-      inputsDir: path.join(workDir, "inputs"),
-      attachments: [],
-      target: makeTarget("antigravity", "gemini-4-neon"),
-      providerSessionId: "ps-1",
-      nativeSessionRef: "sess-1",
-      resumeGeneration: 0,
-      abortSignal: new AbortController().signal,
-      processHost: makeProcessHost({
-        registerAndAwaitAck: async () => undefined,
-        notifyExited: () => undefined,
-      }),
-      emitter,
-    };
-
-    const handle = await adapter.startRun(runInput);
-    await handle.done;
-
-    assert.strictEqual(terminalStatus, "completed");
-    assert.deepEqual(deltas, ["You just said Hye!"]);
-    assert.strictEqual(activities.length, 0);
-    assert.strictEqual(plans.length, 0);
-    assert.strictEqual(approvalPrompts, 0);
-    assert.deepEqual(prePromptPermOutcome, { outcome: { outcome: "cancelled" } });
   });
 });

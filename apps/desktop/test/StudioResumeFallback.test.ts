@@ -1,4 +1,4 @@
-import type { RunTarget, StudioProvider } from "@zeke/shared";
+import type { RunTarget, StudioActivityItem, StudioPlan, StudioProvider } from "@zeke/shared";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -504,5 +504,159 @@ describe("Native-session resume fallback to recovery handoff across all 3 adapte
     ).done;
     assert.strictEqual(run4.getState().terminal?.status, "failed");
     assert.strictEqual(calls.length, 6);
+  });
+});
+
+describe("makeAntigravityAdapter ACP session/load replay suppression", () => {
+  it("ignores historical agent_message_chunk, tool_call, and plan replays during session/load", async () => {
+    const workDir = makeTempDir("zeke-agy-replay-");
+    const deltas: Array<string> = [];
+    const activities: Array<StudioActivityItem> = [];
+    const plans: Array<StudioPlan> = [];
+    let terminalStatus: string | null = null;
+    let prePromptPermOutcome: unknown = null;
+    let approvalPrompts = 0;
+
+    const adapter = makeAntigravityAdapter({
+      discoveryDeps: readyDeps("antigravity"),
+      spawnAcp: async () =>
+        makeMockRpcPair((msg, send) => {
+          const id = msg.id;
+          const method = typeof msg.method === "string" ? msg.method : undefined;
+          if (id === "pre-prompt-perm" && method === undefined) {
+            prePromptPermOutcome = msg.result;
+            return;
+          }
+          if (method === "initialize") {
+            send({ jsonrpc: "2.0", id, result: { protocolVersion: 1 } });
+          } else if (method === "session/resume") {
+            send({ jsonrpc: "2.0", id, error: { code: -32601, message: "method not found" } });
+          } else if (method === "session/load") {
+            send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "sess-1",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "Hey! How can I help you today?" },
+                },
+              },
+            });
+            send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "sess-1",
+                update: {
+                  sessionUpdate: "tool_call",
+                  toolCallId: "old-tool",
+                  kind: "read",
+                  title: "Old historical read",
+                  status: "completed",
+                },
+              },
+            });
+            send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "sess-1",
+                update: {
+                  sessionUpdate: "plan",
+                  entries: [{ id: "old-step", content: "Old step", status: "completed" }],
+                },
+              },
+            });
+            send({
+              jsonrpc: "2.0",
+              id: "pre-prompt-perm",
+              method: "session/request_permission",
+              params: {
+                toolCall: { kind: "execute", title: "Replay command" },
+                options: [{ optionId: "opt-allow", kind: "allow_once" }],
+              },
+            });
+            send({ jsonrpc: "2.0", id, result: { sessionId: "sess-1-canonical" } });
+          } else if (method === "session/set_mode" || method === "session/set_config_option") {
+            send({ jsonrpc: "2.0", id, result: {} });
+          } else if (method === "session/prompt") {
+            send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "other-session",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "WRONG SESSION" },
+                },
+              },
+            });
+            send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "sess-1-canonical",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "You just said Hye!" },
+                },
+              },
+            });
+            send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+          }
+        }),
+    });
+
+    const emitter: AdapterRunEmitter = {
+      emitStarted: () => undefined,
+      emitTextDelta: (text) => {
+        deltas.push(text);
+      },
+      emitActivity: (item) => {
+        activities.push(item);
+      },
+      emitPlan: (plan) => {
+        plans.push(plan);
+      },
+      emitProviderSessionBound: () => undefined,
+      requestApproval: async () => {
+        approvalPrompts += 1;
+        return { decision: "denied", decisionNote: null };
+      },
+      emitApprovalSettled: () => undefined,
+      emitTerminal: (info) => {
+        terminalStatus = info.status;
+      },
+    };
+
+    const runInput: AdapterRunInput = {
+      runId: "run-replay-test",
+      chatId: "chat-1",
+      prompt: "What did I just ask you?",
+      workDir,
+      inputsDir: path.join(workDir, "inputs"),
+      attachments: [],
+      target: makeTarget("antigravity", "gemini-4-neon"),
+      providerSessionId: "ps-1",
+      nativeSessionRef: "sess-1",
+      resumeGeneration: 0,
+      abortSignal: new AbortController().signal,
+      processHost: makeProcessHost({
+        registerAndAwaitAck: async () => undefined,
+        notifyExited: () => undefined,
+      }),
+      emitter,
+    };
+
+    const handle = await adapter.startRun(runInput);
+    await handle.done;
+
+    assert.strictEqual(terminalStatus, "completed");
+    assert.deepEqual(deltas, ["You just said Hye!"]);
+    assert.strictEqual(activities.length, 0);
+    assert.strictEqual(plans.length, 0);
+    assert.strictEqual(approvalPrompts, 0);
+    assert.deepEqual(prePromptPermOutcome, { outcome: { outcome: "cancelled" } });
   });
 });
