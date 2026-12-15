@@ -1,11 +1,12 @@
 import type { RunnerProviderCapability } from "@zeke/shared";
 import { Effect } from "effect";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, assert, describe, it } from "vitest";
 import type { RunnerSupervisorService } from "../src/main/studio/RunnerSupervisor.ts";
 import { createCapabilityProbeController } from "../src/main/studio/studioProviderActions.ts";
+import { isProcessGroupAlive } from "../src/runner/ProcessHost.ts";
 import {
   type CliExecResult,
   createCapabilityProber,
@@ -16,6 +17,7 @@ import {
   parseAcpModelDiscovery,
   parseClaudeInitModels,
   parseCodexModelList,
+  terminateActiveModelProbes,
 } from "../src/runner/adapters/modelDiscovery.ts";
 
 const tempDirs: Array<string> = [];
@@ -41,6 +43,7 @@ const ok = (stdout: string): CliExecResult => ({
 });
 
 afterEach(() => {
+  terminateActiveModelProbes();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir !== undefined) {
@@ -441,6 +444,74 @@ describe("Live NDJSON subprocess model probes", () => {
     });
     assert.isNull(floodModels);
   });
+
+  it("keeps detached process groups tracked and kills surviving descendant workers after wrapper exit", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    const dir = makeTempDir();
+    const readyFile = path.join(dir, "worker-ready.json");
+
+    // Wrapper spawns a descendant worker in the same detached process group,
+    // waits until the worker has installed its SIGTERM handler and written
+    // `{ pgid, workerPid }`, then exits while the worker remains alive.
+    const fakeWrapper = writeExecutableScript(
+      dir,
+      "fake-wrapper",
+      `
+      const { spawn } = require("node:child_process");
+      const fs = require("node:fs");
+      const readyPath = ${JSON.stringify(readyFile)};
+      const workerCode = [
+        "const fs = require('node:fs');",
+        "process.on('SIGTERM', () => {});",
+        "fs.writeFileSync(" + JSON.stringify(readyPath) + ", process.ppid + ':' + process.pid, 'utf8');",
+        "setInterval(() => {}, 60000);",
+      ].join("\\n");
+      const worker = spawn(process.execPath, ["-e", workerCode], { stdio: "ignore" });
+      worker.unref();
+      const poll = setInterval(() => {
+        if (fs.existsSync(readyPath)) {
+          clearInterval(poll);
+          process.exit(0);
+        }
+      }, 10);
+      `,
+    );
+
+    const models = await defaultDiscoverProviderModels("claude-code", {
+      binaryPath: fakeWrapper,
+      env: process.env,
+      timeoutMillis: 3_000,
+    });
+    assert.isNull(models);
+
+    const [pgidRaw, workerPidRaw] = readFileSync(readyFile, "utf8").trim().split(":");
+    const pgid = Number(pgidRaw);
+    const workerPid = Number(workerPidRaw);
+    assert.isAbove(pgid, 1);
+    assert.isAbove(workerPid, 1);
+
+    // Worker ignores SIGTERM and MUST still be alive in the wrapper's PGID
+    // before Runner shutdown calls `terminateActiveModelProbes()`.
+    assert.isTrue(isProcessGroupAlive(pgid));
+    assert.doesNotThrow(() => process.kill(workerPid, 0));
+
+    terminateActiveModelProbes();
+    const deadline = Date.now() + 1_000;
+    let alive = true;
+    while (Date.now() < deadline) {
+      try {
+        process.kill(workerPid, 0);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      } catch {
+        alive = false;
+        break;
+      }
+    }
+    assert.isFalse(alive);
+    assert.isFalse(isProcessGroupAlive(pgid));
+  });
 });
 
 describe("createCapabilityProbeController generation fencing", () => {
@@ -466,6 +537,10 @@ describe("createCapabilityProbeController generation fencing", () => {
     };
 
     let releaseFirst!: (caps: ReadonlyArray<RunnerProviderCapability>) => void;
+    let markFirstStarted!: () => void;
+    const firstProbeStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve;
+    });
     let probeCall = 0;
     const published: Array<ReadonlyArray<RunnerProviderCapability>> = [];
     const fakeSupervisor: Pick<
@@ -477,6 +552,7 @@ describe("createCapabilityProbeController generation fencing", () => {
       probeCapabilities: () => {
         probeCall += 1;
         if (probeCall === 1) {
+          markFirstStarted();
           return Effect.promise(
             () =>
               new Promise<ReadonlyArray<RunnerProviderCapability>>((resolve) => {
@@ -498,8 +574,7 @@ describe("createCapabilityProbeController generation fencing", () => {
     });
 
     const bgPromise = Effect.runPromise(controller.runBackgroundProbe);
-    // Let the background probe start and suspend on probeCall === 1.
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await firstProbeStarted;
 
     // Trigger a newer forced recheck (probeCall === 2) that finishes immediately with `ready`.
     const forced = await Effect.runPromise(controller.refresh(true));

@@ -24,6 +24,7 @@ installDialogShims();
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
   vi.restoreAllMocks();
 });
 
@@ -265,7 +266,31 @@ describe("Studio live model catalog and picker UI", () => {
     expect(untouched.result.current.target.model).toBe("claude-opus-5-5");
     untouched.unmount();
 
-    // Case 2: Explicit user choice before background capabilities arrive is NEVER clobbered.
+    // Case 2: Explicit user choice before background capabilities arrive is NEVER clobbered,
+    // and sendPrompt normalizes away unsupported reasoningEffort before startStudioRun.
+    const startRunSpy = vi.fn<typeof window.zeke.startStudioRun>(async () => ({
+      ok: false as const,
+      error: "internal_error" as const,
+      message: "Stopped in test",
+    }));
+    window.zeke = {
+      ...window.zeke,
+      createStudioChat: vi.fn<typeof window.zeke.createStudioChat>(async () => ({
+        ok: true as const,
+        data: {
+          chatId: "chat-user-picked",
+          title: "New conversation",
+          status: "active" as const,
+          workDir: "/tmp/work",
+          draftText: "",
+          lastTarget: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          deletedAt: null,
+        },
+      })),
+      startStudioRun: startRunSpy,
+    };
     const userPicked = renderHook(() => useStudio(scope, true));
     await act(async () => {
       await Promise.resolve();
@@ -292,6 +317,105 @@ describe("Studio live model catalog and picker UI", () => {
       normalizeTargetEffort(userPicked.result.current.target, liveCapabilities).options
         .reasoningEffort,
     ).toBeUndefined();
+    await act(async () => {
+      await userPicked.result.current.sendPrompt("Verify normalized effort");
+    });
+    expect(startRunSpy).toHaveBeenCalledTimes(1);
+    expect(startRunSpy.mock.calls[0]?.[0]?.target.options.reasoningEffort).toBeUndefined();
     userPicked.unmount();
+
+    // Case 3: If selected provider (Claude) is on fallback while another provider (Codex) has
+    // live models, do NOT lock out a later successful Claude recheck from upgrading to Opus 5.5.
+    const partialCaps: ReadonlyArray<RunnerProviderCapability> = liveCapabilities.map((c) => {
+      if (c.provider === "claude-code") {
+        const { modelInfos: _omitted, ...rest } = c;
+        return { ...rest, status: "ready", models: ["claude-sonnet-4-6"] };
+      }
+      return c;
+    });
+    window.zeke = {
+      ...window.zeke,
+      getStudioSnapshot: vi.fn<typeof window.zeke.getStudioSnapshot>(async () => ({
+        enabled: true,
+        revision: 1,
+        scope,
+        chats: [],
+        capabilities: partialCaps,
+        activeRunIds: [],
+        pendingApprovalCount: 0,
+        runnerPhase: "ready" as const,
+        notice: null,
+      })),
+    };
+    const partialHook = renderHook(() => useStudio(scope, true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(partialHook.result.current.target.model).toBe("claude-sonnet-4-6");
+
+    await act(async () => {
+      emitChanged?.({
+        revision: 2,
+        scope,
+        chatId: null,
+        capabilities: liveCapabilities,
+      });
+    });
+    expect(partialHook.result.current.target.model).toBe("claude-opus-5-5");
+    partialHook.unmount();
+
+    // Case 4: Sending a prompt while capabilities are still loading commits the target so
+    // late-arriving discovery never silently swaps the conversation to another model.
+    window.zeke = {
+      ...window.zeke,
+      getStudioSnapshot: vi.fn<typeof window.zeke.getStudioSnapshot>(async () => ({
+        enabled: true,
+        revision: 1,
+        scope,
+        chats: [],
+        capabilities: [],
+        activeRunIds: [],
+        pendingApprovalCount: 0,
+        runnerPhase: "ready" as const,
+        notice: null,
+      })),
+      createStudioChat: vi.fn<typeof window.zeke.createStudioChat>(async () => ({
+        ok: true as const,
+        data: {
+          chatId: "chat-early",
+          title: "New conversation",
+          status: "active" as const,
+          workDir: "/tmp/work",
+          draftText: "",
+          lastTarget: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          deletedAt: null,
+        },
+      })),
+      startStudioRun: vi.fn<typeof window.zeke.startStudioRun>(async () => ({
+        ok: false as const,
+        error: "internal_error" as const,
+        message: "Still starting",
+      })),
+    };
+    const sentEarly = renderHook(() => useStudio(scope, true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(sentEarly.result.current.target.model).toBe("claude-sonnet-4-6");
+    await act(async () => {
+      await sentEarly.result.current.sendPrompt("Hello before capabilities arrive");
+    });
+    await act(async () => {
+      emitChanged?.({
+        revision: 2,
+        scope,
+        chatId: null,
+        capabilities: liveCapabilities,
+      });
+    });
+    expect(sentEarly.result.current.target.model).toBe("claude-sonnet-4-6");
+    sentEarly.unmount();
   });
 });

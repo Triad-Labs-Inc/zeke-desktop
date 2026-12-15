@@ -248,12 +248,13 @@ export const defaultRunTarget = (
   };
 };
 
-export const hasLiveReadyModels = (
+export const isProviderLiveReady = (
+  provider: StudioProvider,
   capabilities: ReadonlyArray<RunnerProviderCapability>,
-): boolean =>
-  capabilities.some(
-    (c) => c.status === "ready" && c.modelInfos !== undefined && c.modelInfos.length > 0,
-  );
+): boolean => {
+  const cap = capabilities.find((c) => c.provider === provider);
+  return cap?.status === "ready" && cap.modelInfos !== undefined && cap.modelInfos.length > 0;
+};
 
 export const normalizeTargetEffort = (
   target: RunTarget,

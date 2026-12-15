@@ -4,6 +4,7 @@ import { type ChildProcessByStdio, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { isProcessGroupAlive, isSafeTargetPgid, killProcessGroup } from "../ProcessHost.ts";
 import { isRecord, studioClientVersion } from "./adapterUtils.ts";
 import { createJsonRpcTransport } from "./jsonRpcTransport.ts";
 
@@ -48,29 +49,38 @@ interface ActiveProbeHandle {
 const activeProbes = new Set<ActiveProbeHandle>();
 let processExitHookInstalled = false;
 
-const isSafeExternalPid = (pid: number | undefined): pid is number =>
-  typeof pid === "number" && Number.isInteger(pid) && pid > 1 && pid !== process.pid;
-
 const isChildExited = (child: ChildProcessByStdio<Writable, Readable, Readable>): boolean =>
   child.exitCode !== null || child.signalCode !== null;
 
+/**
+ * Returns true while either the direct child OR any descendant worker remaining
+ * in its detached POSIX process group is still alive.
+ */
+const isProbeAlive = (handle: ActiveProbeHandle): boolean => {
+  const pid = handle.child.pid;
+  if (pid === undefined || !isSafeTargetPgid(pid)) {
+    return false;
+  }
+  if (!isChildExited(handle.child)) {
+    return true;
+  }
+  return handle.detached && isProcessGroupAlive(pid);
+};
+
 const sendSignalToProbe = (handle: ActiveProbeHandle, signal: NodeJS.Signals): void => {
   const pid = handle.child.pid;
-  if (!isSafeExternalPid(pid)) {
+  if (pid === undefined || !isSafeTargetPgid(pid)) {
     return;
   }
-  if (handle.detached) {
-    try {
-      process.kill(-pid, signal);
-      return;
-    } catch {
-      // Fall back to direct child kill.
-    }
+  if (handle.detached && killProcessGroup(pid, signal)) {
+    return;
   }
-  try {
-    handle.child.kill(signal);
-  } catch {
-    // Process already exited.
+  if (!isChildExited(handle.child)) {
+    try {
+      handle.child.kill(signal);
+    } catch {
+      // Process already exited.
+    }
   }
 };
 
@@ -81,7 +91,7 @@ const ensureProcessExitHook = (): void => {
   processExitHookInstalled = true;
   process.once("exit", () => {
     for (const handle of activeProbes) {
-      if (!isChildExited(handle.child)) {
+      if (isProbeAlive(handle)) {
         sendSignalToProbe(handle, "SIGKILL");
       }
     }
@@ -116,7 +126,7 @@ const clearHandleKillTimer = (handle: ActiveProbeHandle): void => {
 
 const terminateProbeHandle = (handle: ActiveProbeHandle, forceKill = false): void => {
   destroyProbeStreams(handle.child);
-  if (isChildExited(handle.child) || !isSafeExternalPid(handle.child.pid)) {
+  if (!isProbeAlive(handle)) {
     handle.terminating = true;
     clearHandleKillTimer(handle);
     activeProbes.delete(handle);
@@ -134,13 +144,14 @@ const terminateProbeHandle = (handle: ActiveProbeHandle, forceKill = false): voi
   }
   handle.terminating = true;
   sendSignalToProbe(handle, "SIGTERM");
-  // Keep `handle` in `activeProbes` until `exit` so Runner shutdown or process
-  // exit can immediately escalate any grace-window probe to SIGKILL.
+  // Keep `handle` in `activeProbes` until the entire process group exits so
+  // Runner shutdown, process exit, or the grace timer still SIGKILLs workers.
   const killTimer = setTimeout(() => {
     handle.killTimer = undefined;
-    if (!isChildExited(handle.child)) {
+    if (isProbeAlive(handle)) {
       sendSignalToProbe(handle, "SIGKILL");
     }
+    activeProbes.delete(handle);
   }, probeKillGraceMillis);
   killTimer.unref();
   handle.killTimer = killTimer;
@@ -479,12 +490,17 @@ const spawnTrackedProbeChild = (
     child.stderr.on("error", () => undefined);
     // Always drain stderr so verbose CLI diagnostics never deadlock the pipe.
     child.stderr.on("data", () => undefined);
-    const cleanupHandle = () => {
+    child.once("exit", () => {
+      // Keep the handle tracked if a detached CLI wrapper left descendant workers alive in -pgid.
+      if (!isProbeAlive(handle)) {
+        clearHandleKillTimer(handle);
+        activeProbes.delete(handle);
+      }
+    });
+    child.once("error", () => {
       clearHandleKillTimer(handle);
       activeProbes.delete(handle);
-    };
-    child.once("exit", cleanupHandle);
-    child.once("error", cleanupHandle);
+    });
     return handle;
   } catch {
     return null;

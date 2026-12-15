@@ -22,7 +22,7 @@ import type {
 } from "../../studioIpc.ts";
 import {
   defaultRunTarget,
-  hasLiveReadyModels,
+  isProviderLiveReady,
   normalizeTargetEffort,
   readStickyEfforts,
   readStudioFavorites,
@@ -32,6 +32,9 @@ import {
   writeStudioFavorites,
 } from "./studioModels.ts";
 import {
+  clearScopeFromSnapshot,
+  makeClientRequestId,
+  sameScope,
   type StudioOpenFileInConversationInput,
   type StudioPreviewTarget,
   type StudioRevealTarget,
@@ -121,33 +124,6 @@ export interface StudioController {
   readonly clearRevealTarget: (token?: number) => void;
 }
 
-const sameScope = (a: StudioScope | null | undefined, b: StudioScope | null | undefined): boolean =>
-  a !== null &&
-  a !== undefined &&
-  b !== null &&
-  b !== undefined &&
-  a.accountId === b.accountId &&
-  a.workspaceId === b.workspaceId;
-
-const makeClientRequestId = (): string => {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-};
-
-const clearScopeFromSnapshot = (prev: StudioSnapshot | null): StudioSnapshot | null =>
-  prev === null
-    ? null
-    : {
-        ...prev,
-        scope: null,
-        chats: [],
-        activeRunIds: [],
-        pendingApprovalCount: 0,
-        notice: null,
-      };
-
 export function useStudio(
   activeScope: StudioScope | null,
   isStudioVisible = true,
@@ -174,6 +150,7 @@ export function useStudio(
   const scopeGenRef = useRef(0);
   const visibleRef = useRef(isStudioVisible);
   const sidebarTabRef = useRef<StudioSidebarTab>("chats");
+  const targetRef = useRef<RunTarget>(target);
   const capabilitiesRef = useRef<ReadonlyArray<RunnerProviderCapability>>([]);
   const targetUserEditedRef = useRef(false);
   const targetLiveReconciledRef = useRef(false);
@@ -185,11 +162,12 @@ export function useStudio(
       if (targetUserEditedRef.current || targetLiveReconciledRef.current || incoming.length === 0) {
         return;
       }
-      if (hasLiveReadyModels(incoming)) {
+      const next = reconcileInitialTarget(targetRef.current, incoming, readStickyEfforts());
+      if (isProviderLiveReady(next.provider, incoming)) {
         targetLiveReconciledRef.current = true;
       }
-      const sticky = readStickyEfforts();
-      setTargetState((prev) => reconcileInitialTarget(prev, incoming, sticky));
+      targetRef.current = next;
+      setTargetState(next);
     },
     [],
   );
@@ -315,6 +293,7 @@ export function useStudio(
           });
           if (options?.restoreTarget === true && answer.data.chat.lastTarget !== null) {
             targetUserEditedRef.current = true;
+            targetRef.current = answer.data.chat.lastTarget;
             setTargetState(answer.data.chat.lastTarget);
           }
         } else if (answer.error === "not_found") {
@@ -682,6 +661,7 @@ export function useStudio(
 
   const setTarget = useCallback((next: RunTarget) => {
     targetUserEditedRef.current = true;
+    targetRef.current = next;
     setTargetState(next);
     const effort = next.options.reasoningEffort;
     if (effort !== undefined) {
@@ -765,6 +745,7 @@ export function useStudio(
       if (scope === null || trimmed.length === 0) {
         return false;
       }
+      targetUserEditedRef.current = true;
       const startGen = scopeGenRef.current;
       setBusyCount((count) => count + 1);
       setNotice(null);

@@ -11,11 +11,42 @@ import type {
   StudioArtifactPreviewPayload,
   StudioPrivateFileEntry,
   StudioPrivateFileFilter,
+  StudioSnapshot,
 } from "../../studioIpc.ts";
 import type {
   FilePreviewBytesResult,
   FilePreviewSource,
 } from "../components/file-preview/file-preview-types.ts";
+
+export const sameScope = (
+  a: StudioScope | null | undefined,
+  b: StudioScope | null | undefined,
+): boolean =>
+  a !== null &&
+  a !== undefined &&
+  b !== null &&
+  b !== undefined &&
+  a.accountId === b.accountId &&
+  a.workspaceId === b.workspaceId;
+
+export const makeClientRequestId = (): string => {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+};
+
+export const clearScopeFromSnapshot = (prev: StudioSnapshot | null): StudioSnapshot | null =>
+  prev === null
+    ? null
+    : {
+        ...prev,
+        scope: null,
+        chats: [],
+        activeRunIds: [],
+        pendingApprovalCount: 0,
+        notice: null,
+      };
 
 export const makeStudioPreviewBytesReader =
   (
