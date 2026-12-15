@@ -70,6 +70,7 @@ const requiredFiles = [
   "package.json",
   "out/main/index.js",
   "out/main/runner.js",
+  "out/main/studioIndexWorker.js",
   "out/preload/index.cjs",
   "out/renderer/index.html",
 ];

@@ -5,6 +5,7 @@ import { sendToAppWindows } from "../appWindows.ts";
 import type { RunnerProcessFactory } from "./RunnerSupervisor.ts";
 import type { ShutdownIntent } from "./ShutdownCoordinator.ts";
 import { StudioListener } from "./Studio.ts";
+import type { ExtractionWorkerFactory } from "./studioArtifactIndexer.ts";
 
 /**
  * Electron-specific adapters for Studio's supervised runner utility process,
@@ -46,6 +47,33 @@ export const makeElectronRunnerFactory =
         return () => child.off("exit", handler);
       },
       kill: () => {
+        child.kill();
+      },
+    };
+  };
+
+export const makeElectronIndexWorkerFactory =
+  (workerScriptPath: string): ExtractionWorkerFactory =>
+  () => {
+    const child = utilityProcess.fork(workerScriptPath, [], {
+      serviceName: "Zeke Studio indexer",
+    });
+    // Prevent uncaught ERR_UNHANDLED_ERROR on child V8 FatalError; Electron still emits "exit".
+    child.on("error", () => undefined);
+    return {
+      send: (message) => {
+        // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Electron UtilityProcess.postMessage takes no targetOrigin
+        child.postMessage(message);
+      },
+      onMessage: (handler) => {
+        child.on("message", handler);
+        return () => child.off("message", handler);
+      },
+      onExit: (handler) => {
+        child.on("exit", handler);
+        return () => child.off("exit", handler);
+      },
+      terminate: () => {
         child.kill();
       },
     };

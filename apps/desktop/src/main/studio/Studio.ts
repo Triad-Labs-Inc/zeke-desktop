@@ -20,7 +20,10 @@ import { RunnerSupervisor, type SupervisedStudioEvent } from "./RunnerSupervisor
 import { StudioStore } from "./store/StudioStore.ts";
 import { type StudioStoreError } from "./store/studioStoreErrors.ts";
 import { snapshotChatWorkArtifacts } from "./StudioArtifacts.ts";
-import { makeStudioArtifactIndexer } from "./studioArtifactIndexer.ts";
+import {
+  type ExtractionWorkerFactory,
+  makeStudioArtifactIndexer,
+} from "./studioArtifactIndexer.ts";
 import { makeDeferredSnapshotDrainer } from "./studioSnapshotDrain.ts";
 import { StudioDirectories, StudioFileShell } from "./StudioDirectories.ts";
 import { makeStudioDispatcher, prepareRecoveryRunInput } from "./studioDispatch.ts";
@@ -68,6 +71,7 @@ export class StudioConfig extends Context.Service<
   StudioConfig,
   {
     readonly enabled: boolean;
+    readonly spawnIndexWorker?: ExtractionWorkerFactory;
   }
 >()("@zeke/desktop/StudioConfig") {}
 
@@ -91,21 +95,6 @@ const makeStudio = Effect.gen(function* () {
   const deletingChatKeys = new Set<string>();
   const withChatFileLock = makeChatFileLock();
 
-  const artifactIndexer = makeStudioArtifactIndexer({
-    store,
-    directories,
-    serviceScope,
-    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
-    runFork,
-  });
-
-  yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
-      externalWatcher.closeAll();
-      artifactIndexer.dispose();
-    }),
-  );
-
   let revision = 0;
   let currentScope: StudioScope | null = null;
   let visibleChatId: string | null = null;
@@ -121,6 +110,34 @@ const makeStudio = Effect.gen(function* () {
     revision += 1;
     return revision;
   };
+
+  const emitScopeIndexed = (scope: StudioScope): Effect.Effect<void> =>
+    emitMutex.withPermits(1)(
+      Effect.gen(function* () {
+        if (!sameScope(currentScope, scope) || !knownOpenScopes.has(scopeKeyOf(scope))) {
+          return;
+        }
+        const rev = nextRevision();
+        yield* listener.changed({ revision: rev, scope, chatId: null });
+      }),
+    );
+
+  const artifactIndexer = makeStudioArtifactIndexer({
+    store,
+    directories,
+    serviceScope,
+    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+    runFork,
+    ...(config.spawnIndexWorker !== undefined ? { spawnWorker: config.spawnIndexWorker } : {}),
+    onIndexedBatch: emitScopeIndexed,
+  });
+
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      externalWatcher.closeAll();
+      artifactIndexer.dispose();
+    }),
+  );
 
   const recordScopeError = (scope: StudioScope, error: StudioStoreError) => {
     if (isRecoveryStoreError(error)) {

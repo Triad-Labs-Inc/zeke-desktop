@@ -873,4 +873,97 @@ describe("Studio Private Files search, preview, and return-to-conversation with 
     expect(await screen.findByRole("textbox", { name: "Message Studio" })).toBeTruthy();
     expect(screen.queryByText("source-brief.pdf")).toBeNull();
   });
+
+  it("preserves unsaved text when a send fails after switching to Files while the request is pending", async () => {
+    const user = userEvent.setup();
+    let persistedDraft = "older draft";
+    let resolveStartRun:
+      ((value: Awaited<ReturnType<typeof window.zeke.startStudioRun>>) => void) | null = null;
+
+    const q4Page = (): StudioChatPage => ({
+      revision: 1,
+      scope: { accountId: "acct-1", workspaceId: "ws-1" },
+      chat: {
+        chatId: "chat-q4",
+        title: "Q4 Financial Review",
+        status: "active",
+        workDir: "/studio/work",
+        draftText: persistedDraft,
+        lastTarget: baseTarget,
+        createdAt: "2026-03-10T10:00:00.000Z",
+        updatedAt: "2026-03-15T12:00:00.000Z",
+        deletedAt: null,
+      },
+      messages: [],
+      runs: [],
+      activitiesByRun: {},
+      approvals: [],
+      providerSessions: [],
+      artifacts: [],
+    });
+
+    stubZeke();
+    window.zeke = {
+      ...window.zeke,
+      getStudioSnapshot: async () => ({
+        enabled: true,
+        revision: 1,
+        scope: { accountId: "acct-1", workspaceId: "ws-1" },
+        chats: [],
+        capabilities: readyCapabilities,
+        activeRunIds: [],
+        pendingApprovalCount: 0,
+        runnerPhase: "ready",
+        notice: null,
+      }),
+      getStudioChatPage: async () => ({ ok: true, data: q4Page() }),
+      updateStudioDraft: async (req: StudioUpdateDraftRequest) => {
+        persistedDraft = req.draftText;
+        return { ok: true, data: q4Page().chat };
+      },
+      startStudioRun: () =>
+        new Promise((resolve) => {
+          resolveStartRun = resolve;
+        }),
+      searchStudioFiles: async (req: StudioSearchFilesRequest) =>
+        mockSearchFiles(req.query, req.filter),
+    };
+
+    render(<RealUseStudioHarness />);
+    await user.click(screen.getByRole("button", { name: "Load Q4" }));
+    const composer = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+      name: "Message Studio",
+    });
+    expect(composer.value).toBe("older draft");
+
+    // Edit text and immediately send within the 300ms draft-save debounce window.
+    await user.clear(composer);
+    await user.type(composer, "Latest prompt that fails off-tab");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => {
+      expect(resolveStartRun).not.toBeNull();
+    });
+
+    // Switch to Files while `startStudioRun` is still pending (unmounting StudioComposer).
+    await user.click(screen.getByRole("button", { name: "Go Files" }));
+    expect(await screen.findByText("summary.md")).toBeTruthy();
+
+    // Fail `startStudioRun` while composer is unmounted.
+    resolveStartRun!({
+      ok: false,
+      error: "internal_error",
+      message: "Runner temporarily unavailable.",
+    });
+
+    await waitFor(() => {
+      expect(persistedDraft).toBe("Latest prompt that fails off-tab");
+    });
+
+    // Return to chat-q4 -> latest unsent text is preserved intact (not reverted to "older draft").
+    await user.click(screen.getByRole("button", { name: "Load Q4" }));
+    const restoredComposer = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+      name: "Message Studio",
+    });
+    expect(restoredComposer.value).toBe("Latest prompt that fails off-tab");
+  });
 });

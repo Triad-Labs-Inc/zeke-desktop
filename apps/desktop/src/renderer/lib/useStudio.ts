@@ -169,8 +169,9 @@ export function useStudio(
   const scopeRef = useRef<StudioScope | null>(activeScope);
   const scopeGenRef = useRef(0);
   const visibleRef = useRef(isStudioVisible);
+  const sidebarTabRef = useRef<StudioSidebarTab>("chats");
   const targetInitializedRef = useRef(false);
-  const draftSavedChatsRef = useRef(new Set<string>());
+  const draftSaveSeqByChatRef = useRef(new Map<string, number>());
 
   const scopeAccountId = activeScope?.accountId ?? null;
   const scopeWorkspaceId = activeScope?.workspaceId ?? null;
@@ -226,6 +227,7 @@ export function useStudio(
 
   const setSidebarTab = useCallback(
     (tab: StudioSidebarTab) => {
+      sidebarTabRef.current = tab;
       setSidebarTabState(tab);
       if (tab === "files") {
         clearComposerFocus();
@@ -256,6 +258,7 @@ export function useStudio(
         : null;
     selectedChatIdRef.current = null;
     hydratedScopeKeyRef.current = null;
+    draftSaveSeqByChatRef.current.clear();
   }, [scopeAccountId, scopeWorkspaceId]);
 
   useEffect(() => {
@@ -505,6 +508,7 @@ export function useStudio(
   // on screen so leaving Studio or browsing Private Files stops off-screen streaming pushes.
   useEffect(() => {
     visibleRef.current = isStudioVisible;
+    sidebarTabRef.current = sidebarTab;
     if (scopeAccountId === null || scopeWorkspaceId === null) {
       return;
     }
@@ -520,6 +524,7 @@ export function useStudio(
       const changed = selectedChatIdRef.current !== chatId;
       setSelectedChatId(chatId);
       selectedChatIdRef.current = chatId;
+      sidebarTabRef.current = "chats";
       setSidebarTabState("chats");
       clearComposerFocus();
       if (changed) {
@@ -554,6 +559,7 @@ export function useStudio(
       const changed = selectedChatIdRef.current !== input.chatId;
       setSelectedChatId(input.chatId);
       selectedChatIdRef.current = input.chatId;
+      sidebarTabRef.current = "chats";
       setSidebarTabState("chats");
       setPreviewTarget({
         chatId: input.chatId,
@@ -642,7 +648,10 @@ export function useStudio(
       if (scopeAccountId === null || scopeWorkspaceId === null) {
         return;
       }
-      draftSavedChatsRef.current.add(chatId);
+      draftSaveSeqByChatRef.current.set(
+        chatId,
+        (draftSaveSeqByChatRef.current.get(chatId) ?? 0) + 1,
+      );
       // Keep the loaded chatPage draft in sync optimistically so switching
       // `Chats -> Files -> Open conversation` on the same chat preserves the draft immediately.
       setChatPage((prev) =>
@@ -727,7 +736,7 @@ export function useStudio(
           .setStudioVisibleChat(
             scope.accountId,
             scope.workspaceId,
-            visibleRef.current ? createdChatId : null,
+            visibleRef.current && sidebarTabRef.current === "chats" ? createdChatId : null,
           )
           .catch(() => undefined);
       }
@@ -752,16 +761,30 @@ export function useStudio(
       const startGen = scopeGenRef.current;
       setBusyCount((count) => count + 1);
       setNotice(null);
-      let newlyCreatedChatId: string | null = null;
-      const persistFailedNewChatDraft = () => {
-        if (newlyCreatedChatId === null || draftSavedChatsRef.current.has(newlyCreatedChatId)) {
+      let targetChatId: string | null = null;
+      let draftSeqAtSend = 0;
+      const persistFailedSendDraft = () => {
+        if (
+          targetChatId === null ||
+          (draftSaveSeqByChatRef.current.get(targetChatId) ?? 0) !== draftSeqAtSend
+        ) {
           return;
         }
+        const chatIdToSave = targetChatId;
+        draftSaveSeqByChatRef.current.set(chatIdToSave, draftSeqAtSend + 1);
+        setChatPage((prev) =>
+          prev !== null &&
+          prev.chat.chatId === chatIdToSave &&
+          prev.scope.accountId === scope.accountId &&
+          prev.scope.workspaceId === scope.workspaceId
+            ? { ...prev, chat: { ...prev.chat, draftText: trimmed } }
+            : prev,
+        );
         void window.zeke
           .updateStudioDraft({
             accountId: scope.accountId,
             workspaceId: scope.workspaceId,
-            chatId: newlyCreatedChatId,
+            chatId: chatIdToSave,
             draftText: trimmed,
           })
           .catch(() => undefined);
@@ -782,8 +805,6 @@ export function useStudio(
             return false;
           }
           chatId = created.data.chatId;
-          newlyCreatedChatId = chatId;
-          draftSavedChatsRef.current.delete(chatId);
           if (selectedChatIdRef.current === null) {
             setSelectedChatId(chatId);
             selectedChatIdRef.current = chatId;
@@ -791,11 +812,13 @@ export function useStudio(
               .setStudioVisibleChat(
                 scope.accountId,
                 scope.workspaceId,
-                visibleRef.current ? chatId : null,
+                visibleRef.current && sidebarTabRef.current === "chats" ? chatId : null,
               )
               .catch(() => undefined);
           }
         }
+        targetChatId = chatId;
+        draftSeqAtSend = draftSaveSeqByChatRef.current.get(chatId) ?? 0;
 
         const started = await window.zeke.startStudioRun({
           accountId: scope.accountId,
@@ -810,7 +833,7 @@ export function useStudio(
           return false;
         }
         if (!started.ok) {
-          persistFailedNewChatDraft();
+          persistFailedSendDraft();
           setNotice(started.message);
           return false;
         }
@@ -821,7 +844,7 @@ export function useStudio(
         return true;
       } catch {
         if (scopeGenRef.current === startGen && sameScope(scopeRef.current, scope)) {
-          persistFailedNewChatDraft();
+          persistFailedSendDraft();
           setNotice("Studio could not send that message.");
         }
         return false;

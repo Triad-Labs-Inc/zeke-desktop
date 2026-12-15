@@ -77,7 +77,7 @@ export const searchStudioFilesInScope = (
         : defaultSearchLimit;
 
     if (trimmedQuery.length === 0) {
-      const allScoped = yield* store.listScopeArtifactsWithChats(scope, maxSearchLimit);
+      const allScoped = yield* store.listScopeArtifactsWithChats(scope, safeLimit, request.filter);
       const entries: Array<StudioPrivateFileEntry> = [];
       for (const item of allScoped) {
         const kind = studioArtifactKindForPath(item.artifact.relativePath);
@@ -92,7 +92,7 @@ export const searchStudioFilesInScope = (
       return { ok: true as const, data: entries };
     }
 
-    const hits = yield* store.searchArtifacts(scope, trimmedQuery, maxSearchLimit);
+    const hits = yield* store.searchArtifacts(scope, trimmedQuery, safeLimit, request.filter);
     if (hits.length === 0) {
       return { ok: true as const, data: [] };
     }

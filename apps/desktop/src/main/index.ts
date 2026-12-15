@@ -175,6 +175,7 @@ import { ServerApi } from "./ServerApi.ts";
 import {
   confirmActiveStudioRuns,
   electronStudioListener,
+  makeElectronIndexWorkerFactory,
   makeElectronRunnerFactory,
 } from "./studio/electronRunner.ts";
 import { RunnerSupervisor, type RunnerSupervisorService } from "./studio/RunnerSupervisor.ts";
@@ -499,6 +500,9 @@ const servicesLayer = (
       electronClipboard,
       Layer.succeed(StudioConfig, {
         enabled: isStudioEnabled(process.env),
+        spawnIndexWorker: makeElectronIndexWorkerFactory(
+          path.join(import.meta.dirname, "studioIndexWorker.js"),
+        ),
       }),
     ]),
   );

@@ -21,7 +21,11 @@ import {
 } from "@zeke/shared";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { studioSnippetCloseSentinel, studioSnippetOpenSentinel } from "../../../studioIpc.ts";
+import {
+  type StudioPrivateFileFilter,
+  studioSnippetCloseSentinel,
+  studioSnippetOpenSentinel,
+} from "../../../studioIpc.ts";
 import {
   decodeApprovalRow,
   decodeArtifactRow,
@@ -106,6 +110,8 @@ export interface IndexArtifactSearchInput {
   readonly displayName: string;
   readonly relativePath: string;
   readonly content: string;
+  /** When provided, refuses to write if a newer version has already superseded this one. */
+  readonly expectedVersionId?: string;
 }
 
 export interface ArtifactSearchHit {
@@ -126,6 +132,11 @@ export interface ScopeArtifactWithChat {
 export interface UnindexedArtifactEntry {
   readonly artifact: StudioArtifact;
   readonly latestVersion: StudioArtifactVersion;
+}
+
+export interface UnindexedArtifactCursor {
+  readonly updatedAt: string;
+  readonly artifactId: string;
 }
 
 const nowIso = () => new Date().toISOString();
@@ -161,6 +172,41 @@ const sanitizeFtsQuery = (raw: string): string | undefined => {
 
 const clampSqlLimit = (limit: number, fallback: number, max: number): number =>
   Number.isFinite(limit) ? Math.max(0, Math.min(Math.trunc(limit), max)) : fallback;
+
+const sqlExtMatch = (alias: string, exts: ReadonlyArray<string>): string =>
+  `(${exts
+    .map(
+      (ext) =>
+        `(lower(${alias}.relative_path) LIKE '%_.${ext}' AND lower(${alias}.relative_path) NOT LIKE '%/.${ext}')`,
+    )
+    .join(" OR ")})`;
+
+const filterExtensionsByCategory: Readonly<
+  Record<Exclude<StudioPrivateFileFilter, "all" | "other">, ReadonlyArray<string>>
+> = {
+  pdf: ["pdf"],
+  spreadsheet: ["xlsx", "xls", "csv", "tsv"],
+  presentation: ["pptx", "ppt"],
+  markdown: ["md", "markdown"],
+  image: ["png", "jpg", "jpeg", "gif", "webp"],
+};
+
+const knownNonOtherExts: ReadonlyArray<string> = Object.values(filterExtensionsByCategory).flat();
+
+const sqlFilterBuilders: Readonly<Record<StudioPrivateFileFilter, (alias: string) => string>> = {
+  all: () => "1 = 1",
+  pdf: (alias) => sqlExtMatch(alias, filterExtensionsByCategory.pdf),
+  spreadsheet: (alias) => sqlExtMatch(alias, filterExtensionsByCategory.spreadsheet),
+  presentation: (alias) => sqlExtMatch(alias, filterExtensionsByCategory.presentation),
+  markdown: (alias) => sqlExtMatch(alias, filterExtensionsByCategory.markdown),
+  image: (alias) => sqlExtMatch(alias, filterExtensionsByCategory.image),
+  other: (alias) => `NOT ${sqlExtMatch(alias, knownNonOtherExts)}`,
+};
+
+const sqlFilterClauseForPrivateFileFilter = (
+  filter: StudioPrivateFileFilter,
+  alias: string,
+): string => sqlFilterBuilders[filter](alias);
 
 const stripSearchSentinels = (text: string): string =>
   text
@@ -593,6 +639,12 @@ export const makeApprovalsAndArtifactsOps = (args: {
             db.prepare(
               "UPDATE artifacts SET latest_version_id = ?, size_bytes = ?, updated_at = ? WHERE artifact_id = ?",
             ).run(versionId, input.sizeBytes, createdAt, input.artifactId);
+            // Invalidate any stale FTS5 row from an older version atomically so
+            // searches never serve superseded contents and restart backfill always
+            // re-indexes if the app exits before background extraction finishes.
+            db.prepare("DELETE FROM artifact_search_fts WHERE artifact_id = ?").run(
+              input.artifactId,
+            );
           }
           return decodeArtifactVersionRow(
             dbPath,
@@ -720,18 +772,24 @@ export const makeApprovalsAndArtifactsOps = (args: {
           .map((row) => decodeArtifactVersionRow(dbPath, row)),
       ),
 
-    listScopeArtifactsWithChats: (limit = 500): ReadonlyArray<ScopeArtifactWithChat> =>
+    listScopeArtifactsWithChats: (
+      limit = 500,
+      filter: StudioPrivateFileFilter = "all",
+    ): ReadonlyArray<ScopeArtifactWithChat> =>
       runOp("list_scope_artifacts_with_chats", () => {
         const safeLimit = clampSqlLimit(limit, 500, 1_000);
         if (safeLimit === 0) {
           return [];
         }
+        const filterSql = sqlFilterClauseForPrivateFileFilter(filter, "a");
         const artifactRows = db
           .prepare(
             `SELECT a.*, c.title AS chat_title, c.status AS chat_status
                FROM artifacts AS a
                INNER JOIN chats AS c ON c.chat_id = a.chat_id
-              WHERE a.deleted_at IS NULL AND c.deleted_at IS NULL
+              WHERE a.deleted_at IS NULL
+                AND c.deleted_at IS NULL
+                AND ${filterSql}
               ORDER BY a.updated_at DESC
               LIMIT ?`,
           )
@@ -766,37 +824,68 @@ export const makeApprovalsAndArtifactsOps = (args: {
         return hydrateScopeArtifactRows(artifactRows);
       }),
 
-    listUnindexedArtifacts: (limit = 200): ReadonlyArray<UnindexedArtifactEntry> =>
+    listUnindexedArtifacts: (
+      limit = 200,
+      after?: UnindexedArtifactCursor,
+    ): ReadonlyArray<UnindexedArtifactEntry> =>
       runOp("list_unindexed_artifacts", () => {
         const safeLimit = clampSqlLimit(limit, 200, 500);
         if (safeLimit === 0) {
           return [];
         }
-        const rows = db
-          .prepare(
-            `SELECT a.*,
-                    av.version_id AS v_version_id,
-                    av.artifact_id AS v_artifact_id,
-                    av.version_number AS v_version_number,
-                    av.run_id AS v_run_id,
-                    av.snapshot_path AS v_snapshot_path,
-                    av.sha256 AS v_sha256,
-                    av.size_bytes AS v_size_bytes,
-                    av.pinned AS v_pinned,
-                    av.created_at AS v_created_at
-               FROM artifacts AS a
-               INNER JOIN chats AS c ON c.chat_id = a.chat_id
-               INNER JOIN artifact_versions AS av ON av.version_id = a.latest_version_id
-              WHERE a.deleted_at IS NULL
-                AND c.deleted_at IS NULL
-                AND a.latest_version_id IS NOT NULL
-                AND NOT EXISTS (
-                  SELECT 1 FROM artifact_search_fts AS fts WHERE fts.artifact_id = a.artifact_id
+        const rows =
+          after === undefined
+            ? db
+                .prepare(
+                  `SELECT a.*,
+                          av.version_id AS v_version_id,
+                          av.artifact_id AS v_artifact_id,
+                          av.version_number AS v_version_number,
+                          av.run_id AS v_run_id,
+                          av.snapshot_path AS v_snapshot_path,
+                          av.sha256 AS v_sha256,
+                          av.size_bytes AS v_size_bytes,
+                          av.pinned AS v_pinned,
+                          av.created_at AS v_created_at
+                     FROM artifacts AS a
+                     INNER JOIN chats AS c ON c.chat_id = a.chat_id
+                     INNER JOIN artifact_versions AS av ON av.version_id = a.latest_version_id
+                    WHERE a.deleted_at IS NULL
+                      AND c.deleted_at IS NULL
+                      AND a.latest_version_id IS NOT NULL
+                      AND NOT EXISTS (
+                        SELECT 1 FROM artifact_search_fts AS fts WHERE fts.artifact_id = a.artifact_id
+                      )
+                    ORDER BY a.updated_at DESC, a.artifact_id ASC
+                    LIMIT ?`,
                 )
-              ORDER BY a.updated_at DESC
-              LIMIT ?`,
-          )
-          .all(safeLimit);
+                .all(safeLimit)
+            : db
+                .prepare(
+                  `SELECT a.*,
+                          av.version_id AS v_version_id,
+                          av.artifact_id AS v_artifact_id,
+                          av.version_number AS v_version_number,
+                          av.run_id AS v_run_id,
+                          av.snapshot_path AS v_snapshot_path,
+                          av.sha256 AS v_sha256,
+                          av.size_bytes AS v_size_bytes,
+                          av.pinned AS v_pinned,
+                          av.created_at AS v_created_at
+                     FROM artifacts AS a
+                     INNER JOIN chats AS c ON c.chat_id = a.chat_id
+                     INNER JOIN artifact_versions AS av ON av.version_id = a.latest_version_id
+                    WHERE a.deleted_at IS NULL
+                      AND c.deleted_at IS NULL
+                      AND a.latest_version_id IS NOT NULL
+                      AND (a.updated_at < ? OR (a.updated_at = ? AND a.artifact_id > ?))
+                      AND NOT EXISTS (
+                        SELECT 1 FROM artifact_search_fts AS fts WHERE fts.artifact_id = a.artifact_id
+                      )
+                    ORDER BY a.updated_at DESC, a.artifact_id ASC
+                    LIMIT ?`,
+                )
+                .all(after.updatedAt, after.updatedAt, after.artifactId, safeLimit);
         return rows.map((row) => ({
           artifact: decodeArtifactRow(dbPath, row),
           latestVersion: decodeArtifactVersionRow(dbPath, {
@@ -816,20 +905,22 @@ export const makeApprovalsAndArtifactsOps = (args: {
     indexArtifactSearch: (input: IndexArtifactSearchInput): void =>
       runOp("index_artifact_search", () =>
         inStudioTransaction(db, () => {
-          db.prepare("DELETE FROM artifact_search_fts WHERE artifact_id = ?").run(input.artifactId);
-          // Refuse to re-insert an artifact whose chat or artifact was deleted while indexing ran.
+          // Refuse to write if the chat/artifact was deleted OR superseded by a newer version while indexing ran.
+          const expectedVersionId = input.expectedVersionId ?? null;
           const active = db
             .prepare(
               `SELECT 1
                  FROM artifacts AS a
                  INNER JOIN chats AS c ON c.chat_id = a.chat_id
                 WHERE a.artifact_id = ? AND a.chat_id = ?
-                  AND a.deleted_at IS NULL AND c.deleted_at IS NULL`,
+                  AND a.deleted_at IS NULL AND c.deleted_at IS NULL
+                  AND (? IS NULL OR a.latest_version_id = ?)`,
             )
-            .get(input.artifactId, input.chatId);
+            .get(input.artifactId, input.chatId, expectedVersionId, expectedVersionId);
           if (active === undefined) {
             return;
           }
+          db.prepare("DELETE FROM artifact_search_fts WHERE artifact_id = ?").run(input.artifactId);
           db.prepare(
             `INSERT INTO artifact_search_fts (artifact_id, chat_id, display_name, relative_path, content)
              VALUES (?, ?, ?, ?, ?)`,
@@ -848,13 +939,18 @@ export const makeApprovalsAndArtifactsOps = (args: {
         db.prepare("DELETE FROM artifact_search_fts WHERE chat_id = ?").run(chatId);
       }),
 
-    searchArtifacts: (query: string, limit = 50): ReadonlyArray<ArtifactSearchHit> =>
+    searchArtifacts: (
+      query: string,
+      limit = 50,
+      filter: StudioPrivateFileFilter = "all",
+    ): ReadonlyArray<ArtifactSearchHit> =>
       runOp("search_artifacts", () => {
         const sanitized = sanitizeFtsQuery(query);
         const safeLimit = clampSqlLimit(limit, 50, 500);
         if (sanitized === undefined || safeLimit === 0) {
           return [];
         }
+        const filterSql = sqlFilterClauseForPrivateFileFilter(filter, "a");
         return db
           .prepare(
             `SELECT fts.artifact_id, fts.chat_id, fts.display_name, fts.relative_path,
@@ -865,6 +961,7 @@ export const makeApprovalsAndArtifactsOps = (args: {
              WHERE artifact_search_fts MATCH ?
                AND a.deleted_at IS NULL
                AND c.deleted_at IS NULL
+               AND ${filterSql}
              ORDER BY bm25(artifact_search_fts)
              LIMIT ?`,
           )

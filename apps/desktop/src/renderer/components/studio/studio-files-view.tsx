@@ -56,8 +56,6 @@ const iconByArtifactKind: Readonly<Record<StudioArtifactKind, typeof FileIcon>> 
   other: FileIcon,
 };
 
-const iconForArtifactKind = (kind: StudioArtifactKind) => iconByArtifactKind[kind];
-
 /**
  * Renders FTS5 `snippet(...)` matches delimited by Private Use Area sentinels
  * as plain React `<mark>` nodes without ever injecting HTML or colliding with
@@ -139,7 +137,12 @@ export function StudioFilesView({
   const [refreshCount, setRefreshCount] = useState(0);
   const filterButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const searchSeqRef = useRef(0);
-  const lastSearchEpochRef = useRef(0);
+  const lastSearchParamsRef = useRef<{
+    readonly scopeKey: string;
+    readonly query: string;
+    readonly filter: StudioPrivateFileFilter;
+    readonly epoch: number;
+  } | null>(null);
 
   // Reset search query & selection synchronously when the active workspace changes.
   const [trackedScopeKey, setTrackedScopeKey] = useState(scopeKey);
@@ -190,9 +193,22 @@ export function StudioFilesView({
   const searchEpoch = revision + refreshCount;
   useEffect(() => {
     if (scopeKey.length === 0) {
+      lastSearchParamsRef.current = null;
       return undefined;
     }
-    lastSearchEpochRef.current = searchEpoch;
+    const prev = lastSearchParamsRef.current;
+    const isSilentRefresh =
+      prev !== null &&
+      prev.scopeKey === scopeKey &&
+      prev.query === debouncedQuery &&
+      prev.filter === filter &&
+      prev.epoch !== searchEpoch;
+    lastSearchParamsRef.current = {
+      scopeKey,
+      query: debouncedQuery,
+      filter,
+      epoch: searchEpoch,
+    };
     searchSeqRef.current += 1;
     const reqSeq = searchSeqRef.current;
     let cancelled = false;
@@ -202,7 +218,9 @@ export function StudioFilesView({
       }
       setLoading(false);
       if (!answer.ok) {
-        setErrorMessage(answer.message);
+        if (!isSilentRefresh) {
+          setErrorMessage(answer.message);
+        }
         return;
       }
       setErrorMessage(null);
@@ -420,7 +438,7 @@ export function StudioFilesView({
           ) : (
             <ul aria-label="Private files list" className="mx-auto flex max-w-3xl flex-col gap-2">
               {results.map((entry) => {
-                const Icon = iconForArtifactKind(entry.kind);
+                const Icon = iconByArtifactKind[entry.kind];
                 const latestNumber = entry.latestVersion?.versionNumber ?? 1;
                 const isSelected = selectedEntry?.artifact.artifactId === entry.artifact.artifactId;
                 const updatedLabel = formatUpdatedLabel(entry.artifact.updatedAt);
