@@ -388,7 +388,12 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
               );
             }
           };
-          if (isShuttingDownOrStopped() || track === undefined || handler === undefined) {
+          if (
+            messageEpoch !== epoch ||
+            isShuttingDownOrStopped() ||
+            track === undefined ||
+            handler === undefined
+          ) {
             sendReply({
               ok: false,
               error: "not_found",
@@ -404,7 +409,9 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
                 runId: track.runId,
                 request: payload.request,
                 isActive: () =>
-                  activeRuns.get(track.runId)?.epoch === messageEpoch && !isShuttingDownOrStopped(),
+                  epoch === messageEpoch &&
+                  activeRuns.get(track.runId)?.epoch === messageEpoch &&
+                  !isShuttingDownOrStopped(),
               }),
             )
               .then(sendReply)
@@ -498,6 +505,10 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       // Flush pre-crash writes with retry scheduling active so SQLITE_BUSY writes
       // from `deadEpoch` are retained and retried rather than discarded.
       await drainCommitChainAndFlush(deadEpoch);
+      // Fence and drain all tracked in-flight document operations from `deadEpoch`
+      // (`epoch` was already incremented synchronously on crash) before killing
+      // descendants or releasing interrupted runs in the scheduler.
+      await docOpTracker.drainAll();
       await pgids.killForEpoch(deadEpoch);
       const interruptedRunIds: Array<string> = [];
       await enqueueCommit(async () => {

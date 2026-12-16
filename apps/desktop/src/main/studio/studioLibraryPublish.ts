@@ -20,7 +20,7 @@ import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioD
 import { extractIndexableTextAsync, isRichOffThreadIndexableFile } from "./studioTextExtract.ts";
 
 export class StudioPromotionError extends Data.TaggedError("StudioPromotionError")<{
-  readonly code: "containment" | "io_error" | "concurrent_change";
+  readonly code: "containment" | "io_error" | "concurrent_change" | "version_conflict";
   readonly message: string;
 }> {}
 

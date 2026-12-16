@@ -91,6 +91,7 @@ export {
 } from "./studioSlidesTypes.ts";
 
 export {
+  checkStudioSlidesExportBudget,
   formatStudioCompanionPdfMarker,
   isSafeStudioRasterDataUrl,
   parseStudioCompanionPdfMarker,
@@ -104,6 +105,11 @@ export {
   type StudioCompanionPdfVerificationFailureReason,
   type StudioCompanionPdfVerificationResult,
   type StudioSlideResolvedAsset,
+  studioMaxSlidesExportChartDataPoints,
+  studioMaxSlidesExportChartInstances,
+  studioMaxSlidesExportTableCells,
+  type StudioSlidesExportBudgetResult,
+  StudioSlidesPrintLimitError,
   verifyCompanionPdfProvenance,
 } from "./studioSlidesSvg.ts";
 

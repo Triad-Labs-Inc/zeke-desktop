@@ -22,14 +22,15 @@ import {
   type StudioScope,
   validateStudioChartSpec,
 } from "@zeke/shared";
-import type { Effect } from "effect";
+import { Effect } from "effect";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, createReadStream } from "node:fs";
 import { open, rm } from "node:fs/promises";
-import { openFileNoFollow } from "../../studio/fsHelpers.ts";
+import { lstatIfExists, openFileNoFollow } from "../../studio/fsHelpers.ts";
 import { assertContainedPath } from "../../studio/pathContainment.ts";
-import type { StudioStoreService } from "./store/StudioStore.ts";
+import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import { resolveContainedLibraryFile } from "./studioPreviewReader.ts";
 
 /**
  * Pure structural validation, patch application, handler registry, and
@@ -735,3 +736,85 @@ export const classifyRawDocumentValidationFailure = (raw: unknown): StudioDocume
   }
   return failDocOp("invalid_payload", "Invalid document operation payload.");
 };
+
+export const authorizeDocumentAssets = (args: {
+  readonly store: StudioStoreService;
+  readonly directories: StudioDirectoriesService;
+  readonly scope: StudioScope;
+  readonly doc: StudioDocumentEnvelope;
+  readonly extraLibraryFileIds: ReadonlySet<string>;
+  readonly onStoreError?: (scope: StudioScope, error: StudioStoreError) => void;
+}): Effect.Effect<{ readonly ok: true } | StudioDocumentOpFailureWire> =>
+  Effect.gen(function* () {
+    const { store, directories, scope, doc, extraLibraryFileIds, onStoreError } = args;
+    const assetIds = new Set<string>();
+    const verifiedLibraryFileIds = new Set<string>();
+
+    const verifyLibraryFile = (
+      libraryFileId: string,
+      label: string,
+    ): Effect.Effect<{ readonly ok: true } | StudioDocumentOpFailureWire> =>
+      Effect.gen(function* () {
+        if (!isSafeLibraryAssetFileId(libraryFileId)) {
+          return failDocOp(
+            "unauthorized_asset",
+            "Document assets must reference a verified workspace library file ID.",
+          );
+        }
+        if (verifiedLibraryFileIds.has(libraryFileId)) {
+          return { ok: true as const };
+        }
+        const resolved = yield* resolveContainedLibraryFile({
+          store,
+          directories,
+          scope,
+          fileId: libraryFileId,
+          ...(onStoreError !== undefined
+            ? { onStoreError: (err) => onStoreError(scope, err) }
+            : {}),
+        });
+        if (!resolved.ok) {
+          if (resolved.error === "not_found" || resolved.error === "invalid_request") {
+            return failDocOp(
+              "unauthorized_asset",
+              `${label} references a missing, deleted, escaped, or out-of-scope library file.`,
+            );
+          }
+          return failDocOp("storage_error", "Could not verify document asset authorization.");
+        }
+        const stat = lstatIfExists(resolved.data.absolutePath);
+        if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) {
+          return failDocOp(
+            "unauthorized_asset",
+            `${label} failed on-disk regular-file containment verification.`,
+          );
+        }
+        verifiedLibraryFileIds.add(libraryFileId);
+        return { ok: true as const };
+      });
+
+    for (const asset of doc.assets) {
+      const check = yield* verifyLibraryFile(asset.libraryFileId, `Asset "${asset.assetId}"`);
+      if (!check.ok) {
+        return check;
+      }
+      assetIds.add(asset.assetId);
+    }
+
+    for (const extraId of extraLibraryFileIds) {
+      const check = yield* verifyLibraryFile(extraId, `Embedded library reference "${extraId}"`);
+      if (!check.ok) {
+        return check;
+      }
+    }
+
+    for (const element of doc.elements) {
+      if (element.assetId !== undefined && !assetIds.has(element.assetId)) {
+        return failDocOp(
+          "unauthorized_asset",
+          `Element "${element.id}" references an unauthorized or missing asset.`,
+        );
+      }
+    }
+    return { ok: true as const };
+  });

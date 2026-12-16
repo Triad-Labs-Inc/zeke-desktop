@@ -1,4 +1,5 @@
 import {
+  checkStudioSlidesExportBudget,
   isSafeStudioRasterDataUrl,
   renderStudioSlidesPrintHtml,
   sanitizeDocumentFileStem,
@@ -10,6 +11,7 @@ import {
   type StudioLibraryFileVersion,
   type StudioSlideResolvedAsset,
   type StudioSlidesDeck,
+  StudioSlidesPrintLimitError,
   verifyCompanionPdfProvenance,
 } from "@zeke/shared";
 import { Data, Effect } from "effect";
@@ -313,6 +315,16 @@ export const exportSlidesToPdfEffect = (args: {
   readonly printer?: StudioSlidesPdfPrinter;
 }): Effect.Effect<StudioSlidesPdfExportOutput, StudioSlidesPdfExportError> =>
   Effect.gen(function* () {
+    const budget = checkStudioSlidesExportBudget(args.deck, args.charts);
+    if (!budget.ok) {
+      return yield* Effect.fail(
+        new StudioSlidesPdfExportError({
+          code: "limit_exceeded",
+          message: budget.message,
+        }),
+      );
+    }
+
     const provenanceBase: StudioCompanionPdfProvenance = {
       schemaVersion: studioCompanionPdfProvenanceVersion,
       sourceFileId: args.file.fileId,
@@ -354,13 +366,27 @@ export const exportSlidesToPdfEffect = (args: {
       assetsByUrl.set(assetUrl, { bytes: rawBytes, mimeType: verifiedMime });
     }
 
-    const html = renderStudioSlidesPrintHtml({
-      title: args.title,
-      deck: args.deck,
-      charts: args.charts,
-      resolvedAssets: args.resolvedAssets,
-      assetHrefById,
-      provenance: provenanceBase,
+    const html = yield* Effect.try({
+      try: () =>
+        renderStudioSlidesPrintHtml({
+          title: args.title,
+          deck: args.deck,
+          charts: args.charts,
+          resolvedAssets: args.resolvedAssets,
+          assetHrefById,
+          provenance: provenanceBase,
+          maxBytes: studioMaxSlidesPrintHtmlBytes,
+        }),
+      catch: (error) =>
+        error instanceof StudioSlidesPrintLimitError
+          ? new StudioSlidesPdfExportError({
+              code: "limit_exceeded",
+              message: error.message,
+            })
+          : new StudioSlidesPdfExportError({
+              code: "storage_error",
+              message: "Could not assemble slides print document.",
+            }),
     });
 
     if (Buffer.byteLength(html, "utf8") > studioMaxSlidesPrintHtmlBytes) {

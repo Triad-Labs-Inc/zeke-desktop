@@ -1,0 +1,108 @@
+diff --git a/dist/pptxgen.cjs.js b/dist/pptxgen.cjs.js
+index 143dfa3e7fb54054153bad16b6c991697c0d31e7..ab19608bd4d4205d9b4bff35056e4d595d63ce0d 100644
+--- a/dist/pptxgen.cjs.js
++++ b/dist/pptxgen.cjs.js
+@@ -3133,15 +3133,15 @@ function createExcelWorksheet(chartObject, zip) {
+                     data[0].values.forEach((val, idx) => {
+                         // Leading col is reserved for the 'X-Axis' value, so hard-code it, then loop over col values
+                         strSheetXml += `<row r="${idx + 2}" spans="1:${intBubbleCols}">`;
+-                        strSheetXml += `<c r="A${idx + 2}"><v>${val}</v></c>`;
++                        strSheetXml += `<c r="A${idx + 2}"><v>${val ?? ''}</v></c>`;
+                         // Add Y-Axis 1->N (idy=0 = Xaxis)
+                         let idxColLtr = 2;
+                         for (let idy = 1; idy < data.length; idy++) {
+                             // y-value
+-                            strSheetXml += `<c r="${getExcelColName(idxColLtr)}${idx + 2}"><v>${data[idy].values[idx] || ''}</v></c>`;
++                            strSheetXml += `<c r="${getExcelColName(idxColLtr)}${idx + 2}"><v>${data[idy].values[idx] ?? ''}</v></c>`;
+                             idxColLtr++;
+                             // y-size
+-                            strSheetXml += `<c r="${getExcelColName(idxColLtr)}${idx + 2}"><v>${data[idy].sizes[idx] || ''}</v></c>`;
++                            strSheetXml += `<c r="${getExcelColName(idxColLtr)}${idx + 2}"><v>${data[idy].sizes[idx] ?? ''}</v></c>`;
+                             idxColLtr++;
+                         }
+                         strSheetXml += '</row>';
+@@ -3178,10 +3178,10 @@ function createExcelWorksheet(chartObject, zip) {
+                     data[0].values.forEach((val, idx) => {
+                         // Leading col is reserved for the 'X-Axis' value, so hard-code it, then loop over col values
+                         strSheetXml += `<row r="${idx + 2}" spans="1:${data.length}">`;
+-                        strSheetXml += `<c r="A${idx + 2}"><v>${val}</v></c>`;
++                        strSheetXml += `<c r="A${idx + 2}"><v>${val ?? ''}</v></c>`;
+                         // Add Y-Axis 1->N
+                         for (let idy = 1; idy < data.length; idy++) {
+-                            strSheetXml += `<c r="${getExcelColName(idy + 1)}${idx + 2}"><v>${data[idy].values[idx] || data[idy].values[idx] === 0 ? data[idy].values[idx] : ''}</v></c>`;
++                            strSheetXml += `<c r="${getExcelColName(idy + 1)}${idx + 2}"><v>${data[idy].values[idx] ?? ''}</v></c>`;
+                         }
+                         strSheetXml += '</row>';
+                     });
+@@ -3226,7 +3226,7 @@ function createExcelWorksheet(chartObject, zip) {
+                                 strSheetXml += '</c>';
+                             }
+                             for (let idy = 0; idy < data.length; idy++) {
+-                                strSheetXml += `<c r="${getExcelColName(data[0].labels.length + idy + 1)}${idx + 2}"><v>${data[idy].values[idx] || ''}</v></c>`;
++                                strSheetXml += `<c r="${getExcelColName(data[0].labels.length + idy + 1)}${idx + 2}"><v>${data[idy].values[idx] ?? ''}</v></c>`;
+                             }
+                             strSheetXml += '</row>';
+                         });
+@@ -3328,7 +3328,7 @@ function createExcelWorksheet(chartObject, zip) {
+                             // WIP: FIXME:
+                             // C: add a col for each data value
+                             for (let idy = 0; idy < TOT_SER; idy++) {
+-                                strSheetXml += `<c r="${getExcelColName(TOT_LVL + idy + 1)}${idx + 2}"><v>${data[idy].values[idx] || 0}</v></c>`;
++                                strSheetXml += `<c r="${getExcelColName(TOT_LVL + idy + 1)}${idx + 2}"><v>${data[idy].values[idx] ?? ''}</v></c>`;
+                             }
+                             // D: Done
+                             strSheetXml += '</row>';
+diff --git a/dist/pptxgen.es.js b/dist/pptxgen.es.js
+index 449038cbf3d367c7e5a51bf692793a25bd06a86e..3b36d98fc5bdec7d5c9a07605ec519fdaca2b95e 100644
+--- a/dist/pptxgen.es.js
++++ b/dist/pptxgen.es.js
+@@ -3131,15 +3131,15 @@ function createExcelWorksheet(chartObject, zip) {
+                     data[0].values.forEach((val, idx) => {
+                         // Leading col is reserved for the 'X-Axis' value, so hard-code it, then loop over col values
+                         strSheetXml += `<row r="${idx + 2}" spans="1:${intBubbleCols}">`;
+-                        strSheetXml += `<c r="A${idx + 2}"><v>${val}</v></c>`;
++                        strSheetXml += `<c r="A${idx + 2}"><v>${val ?? ''}</v></c>`;
+                         // Add Y-Axis 1->N (idy=0 = Xaxis)
+                         let idxColLtr = 2;
+                         for (let idy = 1; idy < data.length; idy++) {
+                             // y-value
+-                            strSheetXml += `<c r="${getExcelColName(idxColLtr)}${idx + 2}"><v>${data[idy].values[idx] || ''}</v></c>`;
++                            strSheetXml += `<c r="${getExcelColName(idxColLtr)}${idx + 2}"><v>${data[idy].values[idx] ?? ''}</v></c>`;
+                             idxColLtr++;
+                             // y-size
+-                            strSheetXml += `<c r="${getExcelColName(idxColLtr)}${idx + 2}"><v>${data[idy].sizes[idx] || ''}</v></c>`;
++                            strSheetXml += `<c r="${getExcelColName(idxColLtr)}${idx + 2}"><v>${data[idy].sizes[idx] ?? ''}</v></c>`;
+                             idxColLtr++;
+                         }
+                         strSheetXml += '</row>';
+@@ -3176,10 +3176,10 @@ function createExcelWorksheet(chartObject, zip) {
+                     data[0].values.forEach((val, idx) => {
+                         // Leading col is reserved for the 'X-Axis' value, so hard-code it, then loop over col values
+                         strSheetXml += `<row r="${idx + 2}" spans="1:${data.length}">`;
+-                        strSheetXml += `<c r="A${idx + 2}"><v>${val}</v></c>`;
++                        strSheetXml += `<c r="A${idx + 2}"><v>${val ?? ''}</v></c>`;
+                         // Add Y-Axis 1->N
+                         for (let idy = 1; idy < data.length; idy++) {
+-                            strSheetXml += `<c r="${getExcelColName(idy + 1)}${idx + 2}"><v>${data[idy].values[idx] || data[idy].values[idx] === 0 ? data[idy].values[idx] : ''}</v></c>`;
++                            strSheetXml += `<c r="${getExcelColName(idy + 1)}${idx + 2}"><v>${data[idy].values[idx] ?? ''}</v></c>`;
+                         }
+                         strSheetXml += '</row>';
+                     });
+@@ -3224,7 +3224,7 @@ function createExcelWorksheet(chartObject, zip) {
+                                 strSheetXml += '</c>';
+                             }
+                             for (let idy = 0; idy < data.length; idy++) {
+-                                strSheetXml += `<c r="${getExcelColName(data[0].labels.length + idy + 1)}${idx + 2}"><v>${data[idy].values[idx] || ''}</v></c>`;
++                                strSheetXml += `<c r="${getExcelColName(data[0].labels.length + idy + 1)}${idx + 2}"><v>${data[idy].values[idx] ?? ''}</v></c>`;
+                             }
+                             strSheetXml += '</row>';
+                         });
+@@ -3326,7 +3326,7 @@ function createExcelWorksheet(chartObject, zip) {
+                             // WIP: FIXME:
+                             // C: add a col for each data value
+                             for (let idy = 0; idy < TOT_SER; idy++) {
+-                                strSheetXml += `<c r="${getExcelColName(TOT_LVL + idy + 1)}${idx + 2}"><v>${data[idy].values[idx] || 0}</v></c>`;
++                                strSheetXml += `<c r="${getExcelColName(TOT_LVL + idy + 1)}${idx + 2}"><v>${data[idy].values[idx] ?? ''}</v></c>`;
+                             }
+                             // D: Done
+                             strSheetXml += '</row>';

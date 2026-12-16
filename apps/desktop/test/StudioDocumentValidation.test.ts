@@ -591,5 +591,73 @@ describe("Studio Document Validation, Asset Authorization & Claude SDK MCP (#385
       { source: "managed", name: studioDocumentMcpServerName },
     );
     assert.strictEqual(spoofed.behavior, "deny");
+
+    // Missing MCP server provenance (e.g. older Claude CLI) must fail closed and route through ordinary approval.
+    const missingProvenance = await evaluateClaudeToolPermission(
+      permInput,
+      `mcp__${studioDocumentMcpServerName}__${studioDocumentToolNames.patch}`,
+      { fileId: "doc-1", expectedBaseVersionNumber: 1, ops: [] },
+      new AbortController().signal,
+      undefined,
+    );
+    assert.strictEqual(missingProvenance.behavior, "deny");
   });
+
+  it.effect(
+    "reconciles unrecorded external edits before optimistic patch checks and latest export provenance",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const dirs = yield* StudioDirectories;
+
+          const created = yield* studio.createDocument({
+            kind: "slides",
+            title: "Original Deck",
+            relativePath: "original.slides.json",
+          });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+          const fileId = created.data.file.fileId;
+
+          // Simulate an external editor saving directly to `current/` before the
+          // filesystem watcher's 750ms debounce fires.
+          const currentAbs = path.join(dirs.scopeDir(scopeA), created.data.file.storagePath);
+          const externalDoc = { ...created.data.document, title: "External Editor Title" };
+          writeFileSync(currentAbs, `${JSON.stringify(externalDoc, null, 2)}\n`, "utf8");
+
+          // Patching against stale v1 MUST fail with `version_conflict`, advance latest to v2,
+          // and keep the external edit intact in live `current/`.
+          const stalePatch = yield* studio.patchDocument({
+            fileId,
+            expectedBaseVersionNumber: 1,
+            ops: [{ op: "set_title", title: "Stale Agent Overwrite" }],
+          });
+          assert.isFalse(stalePatch.ok);
+          if (stalePatch.ok) return;
+          assert.strictEqual(stalePatch.error, "version_conflict");
+          assert.strictEqual(stalePatch.latestVersion?.versionNumber, 2);
+
+          const liveAfterConflict = Schema.decodeUnknownSync(StudioDocumentEnvelopeSchema)(
+            JSON.parse(readFileSync(currentAbs, "utf8")),
+          );
+          assert.strictEqual(liveAfterConflict.title, "External Editor Title");
+
+          // Latest read and latest export must both reflect v2 and carry matching v2 provenance.
+          const latestRead = yield* studio.readDocument({ fileId });
+          assert.isTrue(latestRead.ok);
+          if (!latestRead.ok) return;
+          assert.strictEqual(latestRead.data.version.versionNumber, 2);
+          assert.strictEqual(latestRead.data.document.title, "External Editor Title");
+
+          const latestExport = yield* studio.exportDocument({ fileId, format: "json" });
+          assert.isTrue(latestExport.ok);
+          if (!latestExport.ok) return;
+          assert.strictEqual(latestExport.data.versionNumber, 2);
+          assert.strictEqual(latestExport.data.versionId, latestRead.data.version.versionId);
+          assert.include(latestExport.data.contentUtf8 ?? "", "External Editor Title");
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
 });

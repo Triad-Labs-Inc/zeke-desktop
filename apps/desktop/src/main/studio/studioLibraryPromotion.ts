@@ -331,6 +331,14 @@ export interface PromoteFileVersionArgs {
    */
   readonly preferCoWFromSource?: boolean;
   readonly pruneMaxVersions?: number;
+  /**
+   * Optional optimistic live-file guard: when set, verifies live `current/`
+   * still hashes to `expectedLiveSha256` before committing. If live `current/`
+   * diverged (e.g., an external edit saved right before commit), preserves any
+   * unrecorded bytes in history and fails with `StudioPromotionError({ code: "version_conflict" })`
+   * instead of overwriting the external edit.
+   */
+  readonly expectedLiveSha256?: string;
   readonly fileLock?: StudioLibraryFileLock;
   /** Invoked after staging verified files and immediately before SQLite commits. */
   readonly beforeCommit?: () => Effect.Effect<void, StudioPromotionError>;
@@ -537,7 +545,12 @@ export const promoteFileVersionToLibrary = (
         const isKnownCommitted =
           liveHash.sha256 === args.expectedSha256 ||
           existingVersions.some((v) => v.sha256 === liveHash.sha256);
-        if (!isKnownCommitted) {
+        const liveDivergedFromExpected =
+          args.expectedLiveSha256 !== undefined && liveHash.sha256 !== args.expectedLiveSha256;
+        if (
+          !isKnownCommitted ||
+          (liveDivergedFromExpected && liveHash.sha256 !== latestVersion?.sha256)
+        ) {
           const preserved = yield* promoteFileVersionToLibrary({
             store,
             directories,
@@ -560,6 +573,14 @@ export const promoteFileVersionToLibrary = (
           existingFile = preserved.file;
           existingVersions = [preserved.version, ...existingVersions];
           latestVersion = preserved.version;
+        }
+        if (liveDivergedFromExpected) {
+          return yield* Effect.fail(
+            new StudioPromotionError({
+              code: "version_conflict",
+              message: "Live Studio library file changed externally before commit.",
+            }),
+          );
         }
       }
     }

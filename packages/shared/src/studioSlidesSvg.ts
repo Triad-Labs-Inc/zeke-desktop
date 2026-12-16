@@ -732,6 +732,104 @@ export const verifyCompanionPdfProvenance = (
   return { ok: true };
 };
 
+export const studioMaxSlidesExportChartInstances = 64;
+export const studioMaxSlidesExportChartDataPoints = 64_000;
+export const studioMaxSlidesExportTableCells = 20_000;
+
+export type StudioSlidesExportBudgetResult =
+  { readonly ok: true } | { readonly ok: false; readonly message: string };
+
+/**
+ * O(elements) pre-materialization expansion guard preventing a small deck with
+ * many repeated chart/table references from exploding into hundreds of megabytes
+ * of SVG markup or embedded OOXML workbooks before output size checks run.
+ */
+export const checkStudioSlidesExportBudget = (
+  deck: StudioSlidesDeck,
+  charts: ReadonlyArray<StudioChartSpec>,
+): StudioSlidesExportBudgetResult => {
+  const chartById = new Map<string, StudioChartSpec>();
+  for (const chart of charts) {
+    if (!chartById.has(chart.id)) {
+      chartById.set(chart.id, chart);
+    }
+  }
+
+  let chartInstances = 0;
+  let chartDataPoints = 0;
+  let tableCells = 0;
+
+  for (const slide of deck.slides) {
+    for (const el of slide.elements) {
+      if (el.kind === "chart") {
+        chartInstances += 1;
+        if (chartInstances > studioMaxSlidesExportChartInstances) {
+          return {
+            ok: false,
+            message: `Slides export exceeds maximum of ${studioMaxSlidesExportChartInstances} chart placements.`,
+          };
+        }
+        const spec = el.chart ?? (el.chartId !== undefined ? chartById.get(el.chartId) : undefined);
+        if (spec !== undefined) {
+          let points = 0;
+          for (const series of spec.series) {
+            points += series.values.length;
+          }
+          chartDataPoints += Math.max(points, spec.categories.length);
+          if (chartDataPoints > studioMaxSlidesExportChartDataPoints) {
+            return {
+              ok: false,
+              message: `Slides export exceeds maximum of ${studioMaxSlidesExportChartDataPoints} cumulative chart data points.`,
+            };
+          }
+        }
+      } else if (el.kind === "table") {
+        for (const row of el.rows) {
+          tableCells += row.length;
+        }
+        if (tableCells > studioMaxSlidesExportTableCells) {
+          return {
+            ok: false,
+            message: `Slides export exceeds maximum of ${studioMaxSlidesExportTableCells} cumulative table cells.`,
+          };
+        }
+      }
+    }
+  }
+
+  return { ok: true };
+};
+
+export class StudioSlidesPrintLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StudioSlidesPrintLimitError";
+  }
+}
+
+const utf8ByteLengthOf = (text: string): number => {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+};
+
 export interface RenderStudioSlidesPrintHtmlArgs {
   readonly title: string;
   readonly deck: StudioSlidesDeck;
@@ -739,6 +837,7 @@ export interface RenderStudioSlidesPrintHtmlArgs {
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
   readonly assetHrefById?: Readonly<Record<string, string>>;
   readonly provenance?: StudioCompanionPdfProvenance;
+  readonly maxBytes?: number;
 }
 
 const printCsp = "default-src 'none'; img-src data: zeke-slides-print:; style-src 'unsafe-inline';";
@@ -749,27 +848,14 @@ const printCsp = "default-src 'none'; img-src data: zeke-slides-print:; style-sr
  * external fetches, strict CSP).
  */
 export const renderStudioSlidesPrintHtml = (args: RenderStudioSlidesPrintHtmlArgs): string => {
-  const { title, deck, charts, resolvedAssets, assetHrefById, provenance } = args;
-  const pages = deck.slides
-    .map((slide, slideIndex) => {
-      const svg = renderStudioSlideSvg({
-        slide,
-        theme: deck.theme,
-        charts,
-        resolvedAssets,
-        ...(assetHrefById !== undefined ? { assetHrefById } : {}),
-        slideIndex,
-      });
-      return `<section class="slide-page" data-slide-id="${escapeSvgText(slide.id)}">${svg}</section>`;
-    })
-    .join("");
+  const { title, deck, charts, resolvedAssets, assetHrefById, provenance, maxBytes } = args;
 
   const provenanceMeta =
     provenance !== undefined
       ? `<meta name="keywords" content="${escapeSvgText(formatStudioCompanionPdfMarker(provenance))}">`
       : "";
 
-  return [
+  const head = [
     `<!DOCTYPE html>`,
     `<html lang="en">`,
     `<head>`,
@@ -788,8 +874,33 @@ export const renderStudioSlidesPrintHtml = (args: RenderStudioSlidesPrintHtmlArg
     `</style>`,
     `</head>`,
     `<body>`,
-    pages,
-    `</body>`,
-    `</html>`,
   ].join("");
+  const tail = `</body></html>`;
+
+  const chunks: Array<string> = [head];
+  let totalBytes = utf8ByteLengthOf(head) + utf8ByteLengthOf(tail);
+  if (maxBytes !== undefined && totalBytes > maxBytes) {
+    throw new StudioSlidesPrintLimitError("Slides print document exceeds maximum export size.");
+  }
+
+  for (let slideIndex = 0; slideIndex < deck.slides.length; slideIndex += 1) {
+    const slide = deck.slides[slideIndex]!;
+    const svg = renderStudioSlideSvg({
+      slide,
+      theme: deck.theme,
+      charts,
+      resolvedAssets,
+      ...(assetHrefById !== undefined ? { assetHrefById } : {}),
+      slideIndex,
+    });
+    const section = `<section class="slide-page" data-slide-id="${escapeSvgText(slide.id)}">${svg}</section>`;
+    totalBytes += utf8ByteLengthOf(section);
+    if (maxBytes !== undefined && totalBytes > maxBytes) {
+      throw new StudioSlidesPrintLimitError("Slides print document exceeds maximum export size.");
+    }
+    chunks.push(section);
+  }
+
+  chunks.push(tail);
+  return chunks.join("");
 };
