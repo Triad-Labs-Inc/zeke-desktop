@@ -9,6 +9,7 @@ import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { StudioAnswer, StudioZekeApi } from "../../studioIpc.ts";
+import { createStudioFileStoreActions } from "./studioFileActions.ts";
 import {
   buildRunTarget,
   modelsForProvider,
@@ -203,6 +204,17 @@ export const createStudioStore = (
       }));
       syncMainVisibility();
     };
+
+    const fileActions = createStudioFileStoreActions({
+      getApi,
+      get,
+      set,
+      syncMainVisibility,
+      fetchChatPage: sync.fetchChatPage,
+      onResetHandoff: () => {
+        handoffPreviewSeq += 1;
+      },
+    });
 
     const actions: StudioStoreActions = {
       setScope: (nextScope) => {
@@ -504,6 +516,7 @@ export const createStudioStore = (
         const expectedScope = state.scope;
         const sourceDraftKey = draftKeyOf(state.selectedChatId);
         const submittedDraft = state.draftsByChat[sourceDraftKey] ?? rawPrompt;
+        const submittedAttachments = state.pendingAttachmentsByChat[sourceDraftKey] ?? [];
         const target =
           targetOverride ??
           buildRunTarget(
@@ -517,19 +530,30 @@ export const createStudioStore = (
 
         const restoreSubmittedDraft = (targetKey: string) => {
           set((prev) => {
-            // Preserve any new text typed after pressing Send; restore only if still blank.
-            if ((prev.draftsByChat[targetKey] ?? "").length > 0) {
+            const hasNewDraft = (prev.draftsByChat[targetKey] ?? "").length > 0;
+            const hasNewAttachments = (prev.pendingAttachmentsByChat[targetKey] ?? []).length > 0;
+            if (hasNewDraft && hasNewAttachments) {
               return prev;
             }
             return {
-              draftsByChat: { ...prev.draftsByChat, [targetKey]: submittedDraft },
+              ...(!hasNewDraft
+                ? { draftsByChat: { ...prev.draftsByChat, [targetKey]: submittedDraft } }
+                : {}),
+              ...(!hasNewAttachments && submittedAttachments.length > 0
+                ? {
+                    pendingAttachmentsByChat: {
+                      ...prev.pendingAttachmentsByChat,
+                      [targetKey]: submittedAttachments,
+                    },
+                  }
+                : {}),
             };
           });
         };
 
         sendInFlight = true;
-        // Optimistically clear ONLY the submitted draft right away so any new text
-        // typed while `createStudioChat`/`startStudioRun` is pending is never erased.
+        // Optimistically clear ONLY the submitted draft and attachments right away so
+        // anything added while `createStudioChat`/`startStudioRun` is pending is kept.
         set((prev) => ({
           sending: true,
           actionError: null,
@@ -537,6 +561,14 @@ export const createStudioStore = (
             prev.draftsByChat[sourceDraftKey] === ""
               ? prev.draftsByChat
               : { ...prev.draftsByChat, [sourceDraftKey]: "" },
+          ...(submittedAttachments.length > 0
+            ? {
+                pendingAttachmentsByChat: {
+                  ...prev.pendingAttachmentsByChat,
+                  [sourceDraftKey]: [],
+                },
+              }
+            : {}),
         }));
         let activeChatId: string | null = state.selectedChatId;
         try {
@@ -556,6 +588,7 @@ export const createStudioStore = (
             const nextChatId = activeChatId;
             set((prev) => {
               const typedWhileCreating = prev.draftsByChat[newChatDraftKey] ?? "";
+              const attachedWhileCreating = prev.pendingAttachmentsByChat[newChatDraftKey] ?? [];
               return {
                 selectedChatId: nextChatId,
                 draftsByChat: {
@@ -563,6 +596,15 @@ export const createStudioStore = (
                   [newChatDraftKey]: "",
                   ...(typedWhileCreating.length > 0 ? { [nextChatId]: typedWhileCreating } : {}),
                 },
+                ...(attachedWhileCreating.length > 0
+                  ? {
+                      pendingAttachmentsByChat: {
+                        ...prev.pendingAttachmentsByChat,
+                        [newChatDraftKey]: [],
+                        [nextChatId]: attachedWhileCreating,
+                      },
+                    }
+                  : {}),
               };
             });
             syncMainVisibility();
@@ -580,6 +622,7 @@ export const createStudioStore = (
             clientRequestId: makeClientRequestId(),
             prompt,
             target,
+            ...(submittedAttachments.length > 0 ? { attachments: submittedAttachments } : {}),
             expectedScope,
           });
           if (get().scopeGeneration !== gen) {
@@ -789,6 +832,8 @@ export const createStudioStore = (
           onSuccess: () => onChatRemoved(chatId),
         });
       },
+
+      ...fileActions,
 
       refreshCapabilities: async (force = false) => {
         const api = getApi();

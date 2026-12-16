@@ -487,7 +487,8 @@ describe("Shared Studio path containment & write policy", () => {
     writeFileSync(src, "hello studio");
 
     const result = await copyFileSafeAsync(src, dst, { mode: 0o600, maxBytes: 1024 });
-    expect(result).toEqual({ sizeBytes: 12 });
+    expect(result.sizeBytes).toBe(12);
+    expect(result.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(readFileSync(dst, "utf8")).toBe("hello studio");
     expect(process.platform === "win32" ? 0o600 : lstatSync(dst).mode & 0o777).toBe(0o600);
 

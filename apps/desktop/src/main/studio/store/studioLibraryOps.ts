@@ -80,6 +80,32 @@ export interface RecordLibraryFileVersionInput {
   readonly createdAt?: string;
 }
 
+export interface CommitLibraryFileWithVersionInput {
+  readonly file: UpsertLibraryFileInput;
+  readonly version:
+    | {
+        readonly mode: "insert";
+        readonly versionId?: string;
+        readonly versionNumber: number;
+        readonly runId?: string | null;
+        readonly snapshotPath: string;
+        readonly sha256: string;
+        readonly sizeBytes: number;
+        readonly pinned?: boolean;
+        readonly createdAt?: string;
+      }
+    | {
+        readonly mode: "update_snapshot_path";
+        readonly versionNumber: number;
+        readonly snapshotPath: string;
+      };
+}
+
+export interface CommitLibraryFileWithVersionResult {
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion;
+}
+
 export interface IndexLibraryFileContentInput {
   readonly fileId: string;
   readonly displayName?: string;
@@ -97,6 +123,25 @@ export interface SearchLibraryFilesOptions {
 }
 
 const maxFtsQueryTokens = 16;
+
+const validateUpsertFileInput = (input: UpsertLibraryFileInput): void => {
+  assertOptionalId("library_file", "fileId", input.fileId);
+  assertNullableId("library_file", "sourceChatId", input.sourceChatId);
+  assertGuard(
+    "library_file",
+    "origin",
+    "invalid_library_file_origin",
+    isStudioLibraryFileOrigin,
+    input.origin,
+  );
+  assertBoundedString("library_file", "relativePath", input.relativePath, 1, 1024);
+  assertBoundedString("library_file", "storagePath", input.storagePath, 1, 1024);
+  assertNullableBoundedString("library_file", "originalPath", input.originalPath, 1, 1024);
+  assertBoundedString("library_file", "displayName", input.displayName, 1, 255);
+  assertBoundedString("library_file", "mimeType", input.mimeType, 1, 255);
+  assertNonNegativeInt("library_file", "sizeBytes", input.sizeBytes);
+  assertOptionalIsoTimestamp("library_file", "at", input.at);
+};
 
 /**
  * Turns arbitrary user search text into safe quoted FTS5 literal phrase tokens
@@ -216,6 +261,12 @@ export const makeLibraryOps = (args: {
   const selectVersionStmt = db.prepare(
     "SELECT * FROM library_file_versions WHERE file_id = ? AND version_number = ?",
   );
+  const updateVersionSnapshotPathStmt = db.prepare(
+    `UPDATE library_file_versions
+        SET snapshot_path = ?
+      WHERE file_id = ? AND version_number = ?
+      RETURNING *`,
+  );
   const listVersionsStmt = db.prepare(
     "SELECT * FROM library_file_versions WHERE file_id = ? ORDER BY version_number DESC",
   );
@@ -254,101 +305,198 @@ export const makeLibraryOps = (args: {
     return readTextColumn(dbPath, row.title, "corrupt_chat_title");
   };
 
+  const upsertLibraryFileInTx = (input: UpsertLibraryFileInput): StudioLibraryFile => {
+    const at = input.at ?? nowIso();
+    const sourceChatId = input.sourceChatId ?? null;
+
+    // Never fall back to `(sourceChatId, relativePath)` when an explicit `fileId` is provided:
+    // doing so would silently overwrite a different file's `storagePath`.
+    let existingRow = input.fileId !== undefined ? selectFileByIdStmt.get(input.fileId) : undefined;
+    if (existingRow === undefined && input.fileId === undefined && sourceChatId !== null) {
+      existingRow = selectActiveFileByChatPathStmt.get(sourceChatId, input.relativePath);
+    }
+
+    if (existingRow === undefined) {
+      const chatTitle = sourceChatId !== null ? lookupChatTitle(sourceChatId) : null;
+      const sourceChatTitle =
+        input.sourceChatTitle !== undefined ? input.sourceChatTitle : chatTitle;
+      const fileId = input.fileId ?? randomUUID();
+      const row = insertFileStmt.get(
+        fileId,
+        sourceChatId,
+        sourceChatTitle,
+        input.origin,
+        input.relativePath,
+        input.storagePath,
+        input.originalPath ?? null,
+        input.displayName,
+        input.mimeType,
+        input.sizeBytes,
+        at,
+        at,
+      );
+      return decodeLibraryFileRow(
+        dbPath,
+        requireRow(dbPath, row, "missing_library_file_after_insert"),
+      );
+    }
+
+    const existing = decodeLibraryFileRow(dbPath, existingRow);
+    const nextSourceChatId =
+      input.sourceChatId === undefined ? existing.sourceChatId : input.sourceChatId;
+    const chatTitle = nextSourceChatId !== null ? lookupChatTitle(nextSourceChatId) : null;
+    const nextSourceChatTitle =
+      input.sourceChatTitle !== undefined
+        ? input.sourceChatTitle
+        : nextSourceChatId !== null &&
+            (nextSourceChatId !== existing.sourceChatId || existing.sourceChatTitle === null)
+          ? chatTitle
+          : existing.sourceChatTitle;
+    const nextOriginalPath =
+      input.originalPath === undefined ? existing.originalPath : input.originalPath;
+
+    const row = updateFileStmt.get(
+      nextSourceChatId,
+      nextSourceChatTitle,
+      input.origin,
+      input.relativePath,
+      input.storagePath,
+      nextOriginalPath,
+      input.displayName,
+      input.mimeType,
+      input.sizeBytes,
+      at,
+      existing.fileId,
+    );
+    if (
+      existing.displayName !== input.displayName ||
+      existing.relativePath !== input.relativePath
+    ) {
+      updateFtsMetadataStmt.run(
+        stripSearchSentinels(input.displayName),
+        stripSearchSentinels(input.relativePath),
+        existing.fileId,
+      );
+    }
+    return decodeLibraryFileRow(
+      dbPath,
+      requireRow(dbPath, row, "missing_library_file_after_update"),
+    );
+  };
+
+  const recordVersionInTx = (input: RecordLibraryFileVersionInput): StudioLibraryFileVersion => {
+    if (hasFileStmt.get(input.fileId) === undefined) {
+      throw new StudioNotFoundError({ entity: "library_file", id: input.fileId });
+    }
+    if (
+      input.runId !== undefined &&
+      input.runId !== null &&
+      runSummaryOf(input.runId) === undefined
+    ) {
+      throw new StudioNotFoundError({ entity: "run", id: input.runId });
+    }
+    const maxVersionRow = maxVersionNumStmt.get(input.fileId);
+    const currentMaxVersion =
+      typeof maxVersionRow?.max_version === "number" ? maxVersionRow.max_version : 0;
+
+    const versionId = input.versionId ?? randomUUID();
+    const createdAt = input.createdAt ?? nowIso();
+    const row = insertVersionStmt.get(
+      versionId,
+      input.fileId,
+      input.versionNumber,
+      input.runId ?? null,
+      input.snapshotPath,
+      input.sha256,
+      input.sizeBytes,
+      input.pinned ? 1 : 0,
+      createdAt,
+    );
+
+    if (input.versionNumber > currentMaxVersion) {
+      updateFileLatestVersionStmt.run(versionId, input.sizeBytes, createdAt, input.fileId);
+      // Invalidate any stale FTS5 row from an older version atomically.
+      deleteFtsStmt.run(input.fileId);
+    }
+
+    return decodeLibraryFileVersionRow(
+      dbPath,
+      requireRow(dbPath, row, "missing_library_file_version_after_insert"),
+    );
+  };
+
   return {
     upsertLibraryFile: (input: UpsertLibraryFileInput): StudioLibraryFile =>
       runOp("upsert_library_file", () => {
-        assertOptionalId("library_file", "fileId", input.fileId);
-        assertNullableId("library_file", "sourceChatId", input.sourceChatId);
-        assertGuard(
-          "library_file",
-          "origin",
-          "invalid_library_file_origin",
-          isStudioLibraryFileOrigin,
-          input.origin,
-        );
-        assertBoundedString("library_file", "relativePath", input.relativePath, 1, 1024);
-        assertBoundedString("library_file", "storagePath", input.storagePath, 1, 1024);
-        assertNullableBoundedString("library_file", "originalPath", input.originalPath, 1, 1024);
-        assertBoundedString("library_file", "displayName", input.displayName, 1, 255);
-        assertBoundedString("library_file", "mimeType", input.mimeType, 1, 255);
-        assertNonNegativeInt("library_file", "sizeBytes", input.sizeBytes);
-        assertOptionalIsoTimestamp("library_file", "at", input.at);
+        validateUpsertFileInput(input);
+        return inStudioTransaction(db, () => upsertLibraryFileInTx(input));
+      }),
+
+    commitLibraryFileWithVersion: (
+      input: CommitLibraryFileWithVersionInput,
+    ): CommitLibraryFileWithVersionResult =>
+      runOp("commit_library_file_with_version", () => {
+        validateUpsertFileInput(input.file);
+        if (input.version.mode === "insert") {
+          assertOptionalId("library_file_version", "versionId", input.version.versionId);
+          assertPositiveInt("library_file_version", "versionNumber", input.version.versionNumber);
+          assertNullableId("library_file_version", "runId", input.version.runId);
+          assertBoundedString(
+            "library_file_version",
+            "snapshotPath",
+            input.version.snapshotPath,
+            1,
+            1024,
+          );
+          assertNonEmptyId("library_file_version", "sha256", input.version.sha256);
+          assertNonNegativeInt("library_file_version", "sizeBytes", input.version.sizeBytes);
+          assertOptionalIsoTimestamp("library_file_version", "createdAt", input.version.createdAt);
+        } else {
+          assertPositiveInt("library_file_version", "versionNumber", input.version.versionNumber);
+          assertBoundedString(
+            "library_file_version",
+            "snapshotPath",
+            input.version.snapshotPath,
+            1,
+            1024,
+          );
+        }
         return inStudioTransaction(db, () => {
-          const at = input.at ?? nowIso();
-          const sourceChatId = input.sourceChatId ?? null;
-
-          let existingRow =
-            input.fileId !== undefined ? selectFileByIdStmt.get(input.fileId) : undefined;
-          if (existingRow === undefined && sourceChatId !== null) {
-            existingRow = selectActiveFileByChatPathStmt.get(sourceChatId, input.relativePath);
-          }
-
-          if (existingRow === undefined) {
-            const chatTitle = sourceChatId !== null ? lookupChatTitle(sourceChatId) : null;
-            const sourceChatTitle =
-              input.sourceChatTitle !== undefined ? input.sourceChatTitle : chatTitle;
-            const fileId = input.fileId ?? randomUUID();
-            const row = insertFileStmt.get(
-              fileId,
-              sourceChatId,
-              sourceChatTitle,
-              input.origin,
-              input.relativePath,
-              input.storagePath,
-              input.originalPath ?? null,
-              input.displayName,
-              input.mimeType,
-              input.sizeBytes,
-              at,
-              at,
-            );
-            return decodeLibraryFileRow(
-              dbPath,
-              requireRow(dbPath, row, "missing_library_file_after_insert"),
-            );
-          }
-
-          const existing = decodeLibraryFileRow(dbPath, existingRow);
-          const nextSourceChatId =
-            input.sourceChatId === undefined ? existing.sourceChatId : input.sourceChatId;
-          const chatTitle = nextSourceChatId !== null ? lookupChatTitle(nextSourceChatId) : null;
-          const nextSourceChatTitle =
-            input.sourceChatTitle !== undefined
-              ? input.sourceChatTitle
-              : nextSourceChatId !== null &&
-                  (nextSourceChatId !== existing.sourceChatId || existing.sourceChatTitle === null)
-                ? chatTitle
-                : existing.sourceChatTitle;
-          const nextOriginalPath =
-            input.originalPath === undefined ? existing.originalPath : input.originalPath;
-
-          const row = updateFileStmt.get(
-            nextSourceChatId,
-            nextSourceChatTitle,
-            input.origin,
-            input.relativePath,
-            input.storagePath,
-            nextOriginalPath,
-            input.displayName,
-            input.mimeType,
-            input.sizeBytes,
-            at,
-            existing.fileId,
-          );
-          if (
-            existing.displayName !== input.displayName ||
-            existing.relativePath !== input.relativePath
-          ) {
-            updateFtsMetadataStmt.run(
-              stripSearchSentinels(input.displayName),
-              stripSearchSentinels(input.relativePath),
-              existing.fileId,
-            );
-          }
-          return decodeLibraryFileRow(
-            dbPath,
-            requireRow(dbPath, row, "missing_library_file_after_update"),
-          );
+          const upserted = upsertLibraryFileInTx(input.file);
+          const version =
+            input.version.mode === "insert"
+              ? recordVersionInTx({
+                  fileId: upserted.fileId,
+                  versionNumber: input.version.versionNumber,
+                  snapshotPath: input.version.snapshotPath,
+                  sha256: input.version.sha256,
+                  sizeBytes: input.version.sizeBytes,
+                  ...(input.version.versionId !== undefined
+                    ? { versionId: input.version.versionId }
+                    : {}),
+                  ...(input.version.runId !== undefined ? { runId: input.version.runId } : {}),
+                  ...(input.version.pinned !== undefined ? { pinned: input.version.pinned } : {}),
+                  ...(input.version.createdAt !== undefined
+                    ? { createdAt: input.version.createdAt }
+                    : {}),
+                })
+              : (() => {
+                  const row = updateVersionSnapshotPathStmt.get(
+                    input.version.snapshotPath,
+                    upserted.fileId,
+                    input.version.versionNumber,
+                  );
+                  if (row === undefined) {
+                    throw new StudioNotFoundError({
+                      entity: "library_file",
+                      id: `${upserted.fileId}:v${input.version.versionNumber}`,
+                    });
+                  }
+                  return decodeLibraryFileVersionRow(dbPath, row);
+                })();
+          const latestRow = selectFileByIdStmt.get(upserted.fileId);
+          const file = latestRow !== undefined ? decodeLibraryFileRow(dbPath, latestRow) : upserted;
+          return { file, version };
         });
       }),
 
@@ -413,46 +561,7 @@ export const makeLibraryOps = (args: {
         assertNonEmptyId("library_file_version", "sha256", input.sha256);
         assertNonNegativeInt("library_file_version", "sizeBytes", input.sizeBytes);
         assertOptionalIsoTimestamp("library_file_version", "createdAt", input.createdAt);
-        return inStudioTransaction(db, () => {
-          if (hasFileStmt.get(input.fileId) === undefined) {
-            throw new StudioNotFoundError({ entity: "library_file", id: input.fileId });
-          }
-          if (
-            input.runId !== undefined &&
-            input.runId !== null &&
-            runSummaryOf(input.runId) === undefined
-          ) {
-            throw new StudioNotFoundError({ entity: "run", id: input.runId });
-          }
-          const maxVersionRow = maxVersionNumStmt.get(input.fileId);
-          const currentMaxVersion =
-            typeof maxVersionRow?.max_version === "number" ? maxVersionRow.max_version : 0;
-
-          const versionId = input.versionId ?? randomUUID();
-          const createdAt = input.createdAt ?? nowIso();
-          const row = insertVersionStmt.get(
-            versionId,
-            input.fileId,
-            input.versionNumber,
-            input.runId ?? null,
-            input.snapshotPath,
-            input.sha256,
-            input.sizeBytes,
-            input.pinned ? 1 : 0,
-            createdAt,
-          );
-
-          if (input.versionNumber > currentMaxVersion) {
-            updateFileLatestVersionStmt.run(versionId, input.sizeBytes, createdAt, input.fileId);
-            // Invalidate any stale FTS5 row from an older version atomically.
-            deleteFtsStmt.run(input.fileId);
-          }
-
-          return decodeLibraryFileVersionRow(
-            dbPath,
-            requireRow(dbPath, row, "missing_library_file_version_after_insert"),
-          );
-        });
+        return inStudioTransaction(db, () => recordVersionInTx(input));
       }),
 
     getLibraryFileVersion: (
@@ -462,6 +571,27 @@ export const makeLibraryOps = (args: {
       runOp("get_library_file_version", () => {
         const row = selectVersionStmt.get(fileId, versionNumber);
         return row === undefined ? undefined : decodeLibraryFileVersionRow(dbPath, row);
+      }),
+
+    updateLibraryFileVersionSnapshotPath: (
+      fileId: string,
+      versionNumber: number,
+      snapshotPath: string,
+    ): StudioLibraryFileVersion =>
+      runOp("update_library_file_version_snapshot_path", () => {
+        assertNonEmptyId("library_file_version", "fileId", fileId);
+        assertPositiveInt("library_file_version", "versionNumber", versionNumber);
+        assertBoundedString("library_file_version", "snapshotPath", snapshotPath, 1, 1024);
+        return inStudioTransaction(db, () => {
+          const row = updateVersionSnapshotPathStmt.get(snapshotPath, fileId, versionNumber);
+          if (row === undefined) {
+            throw new StudioNotFoundError({
+              entity: "library_file",
+              id: `${fileId}:v${versionNumber}`,
+            });
+          }
+          return decodeLibraryFileVersionRow(dbPath, row);
+        });
       }),
 
     listLibraryFileVersions: (fileId: string): ReadonlyArray<StudioLibraryFileVersion> =>

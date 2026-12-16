@@ -2,6 +2,8 @@ import type {
   RunnerProviderCapability,
   StudioActivityItem,
   StudioApproval,
+  StudioAttachmentRef,
+  StudioLibraryFile,
   StudioMessage,
   StudioPermissionMode,
   StudioRun,
@@ -28,7 +30,24 @@ export interface ScopePatchTarget {
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly runnerPhase: RunnerSupervisorPhase;
   readonly notice: string | null;
+  readonly libraryFiles?: ReadonlyArray<StudioLibraryFile>;
 }
+
+const upsertLibraryFile = (
+  files: ReadonlyArray<StudioLibraryFile>,
+  incoming: StudioLibraryFile,
+): ReadonlyArray<StudioLibraryFile> => {
+  const without = files.filter((item) => item.fileId !== incoming.fileId);
+  if (incoming.deletedAt !== null) {
+    return without;
+  }
+  const next = [incoming, ...without];
+  next.sort((a, b) => {
+    const cmp = b.updatedAt.localeCompare(a.updatedAt);
+    return cmp !== 0 ? cmp : a.fileId.localeCompare(b.fileId);
+  });
+  return next;
+};
 
 const upsertChatSummary = (
   chats: ReadonlyArray<StudioChatSummary>,
@@ -96,6 +115,7 @@ export const applyScopePatches = (
   let capabilities = current.capabilities;
   let runnerPhase = current.runnerPhase;
   let notice = current.notice;
+  let libraryFiles = current.libraryFiles;
   let capabilitiesChanged = false;
   const deletedChatIds: Array<string> = [];
 
@@ -108,6 +128,15 @@ export const applyScopePatches = (
         chats = chats.filter((entry) => entry.chat.chatId !== patch.chatId);
         activeRuns = activeRuns.filter((run) => run.chatId !== patch.chatId);
         pendingApprovals = pendingApprovals.filter((a) => a.chatId !== patch.chatId);
+        if (
+          patch.detachLibraryFiles !== false &&
+          libraryFiles !== undefined &&
+          libraryFiles.some((file) => file.sourceChatId === patch.chatId)
+        ) {
+          libraryFiles = libraryFiles.map((file) =>
+            file.sourceChatId === patch.chatId ? { ...file, sourceChatId: null } : file,
+          );
+        }
         deletedChatIds.push(patch.chatId);
         break;
       case "run_upserted":
@@ -127,6 +156,9 @@ export const applyScopePatches = (
       case "runner_error":
         notice = patch.message;
         break;
+      case "library_file_upserted":
+        libraryFiles = upsertLibraryFile(libraryFiles ?? [], patch.file);
+        break;
       case "text_delta":
       case "message_upserted":
       case "activity_appended":
@@ -143,6 +175,7 @@ export const applyScopePatches = (
       capabilities,
       runnerPhase,
       notice,
+      ...(libraryFiles !== undefined ? { libraryFiles } : {}),
     },
     deletedChatIds,
     capabilitiesChanged,
@@ -229,6 +262,7 @@ export interface RemovableChatSlice {
   readonly chatErrors: Readonly<Record<string, string | null>>;
   readonly dirtyChats: Readonly<Record<string, boolean>>;
   readonly draftsByChat: Readonly<Record<string, string>>;
+  readonly pendingAttachmentsByChat?: Readonly<Record<string, ReadonlyArray<StudioAttachmentRef>>>;
   readonly pendingHandoff: StudioPendingHandoff | null;
   readonly loadingHandoffPreview: boolean;
 }
@@ -256,6 +290,8 @@ export const removeChatsFromState = (
   const nextErrors = { ...prev.chatErrors };
   const nextDirty = { ...prev.dirtyChats };
   const nextDrafts = { ...prev.draftsByChat };
+  const nextPendingAttachments =
+    prev.pendingAttachmentsByChat !== undefined ? { ...prev.pendingAttachmentsByChat } : undefined;
 
   for (const id of idSet) {
     delete nextPages[id];
@@ -264,6 +300,9 @@ export const removeChatsFromState = (
     delete nextErrors[id];
     delete nextDirty[id];
     delete nextDrafts[id];
+    if (nextPendingAttachments !== undefined) {
+      delete nextPendingAttachments[id];
+    }
   }
 
   const selectionCleared = prev.selectedChatId !== null && idSet.has(prev.selectedChatId);
@@ -281,6 +320,9 @@ export const removeChatsFromState = (
       chatErrors: nextErrors,
       dirtyChats: nextDirty,
       draftsByChat: nextDrafts,
+      ...(nextPendingAttachments !== undefined
+        ? { pendingAttachmentsByChat: nextPendingAttachments }
+        : {}),
       selectedChatId: selectionCleared ? null : prev.selectedChatId,
       ...(selectionCleared ? { selectedPermissionMode: "supervised" as const } : {}),
       ...(handoffCleared ? { pendingHandoff: null, loadingHandoffPreview: false } : {}),
@@ -317,6 +359,7 @@ export const applyChatPatches = (
   let approvals = page.approvals;
   let activities = page.activities;
   let handoffReceipts = page.handoffReceipts;
+  let libraryFiles = page.libraryFiles;
 
   for (const patch of patches) {
     switch (patch.kind) {
@@ -347,6 +390,11 @@ export const applyChatPatches = (
       case "handoff_receipt_recorded":
         handoffReceipts = { ...handoffReceipts, [patch.receipt.runId]: patch.receipt };
         break;
+      case "library_file_upserted":
+        if (patch.file.sourceChatId === page.chatId) {
+          libraryFiles = upsertLibraryFile(libraryFiles ?? [], patch.file);
+        }
+        break;
       case "chat_upserted":
         if (patch.summary.chat.chatId === page.chatId) {
           chat = patch.summary.chat;
@@ -369,5 +417,6 @@ export const applyChatPatches = (
     approvals,
     activities,
     handoffReceipts,
+    ...(libraryFiles !== undefined ? { libraryFiles } : {}),
   };
 };

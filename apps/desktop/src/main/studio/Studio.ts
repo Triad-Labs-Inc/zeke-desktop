@@ -3,8 +3,11 @@ import {
   type RunnerSupervisorPhase,
   sameStudioScope,
   type StudioApproval,
+  type StudioAttachmentRef,
   type StudioChat,
   type StudioHandoffPreview,
+  type StudioLibraryFile,
+  type StudioLibrarySearchMatch,
   type StudioRun,
   type StudioScope,
 } from "@zeke/shared";
@@ -17,11 +20,17 @@ import type {
   StudioCreateChatRequest,
   StudioDecideApprovalRequest,
   StudioHandoffPreviewRequest,
+  StudioImportAttachmentsRequest,
   StudioInvalidatedEvent,
+  StudioListLibraryFilesRequest,
+  StudioPickAttachmentsRequest,
   StudioProviderActionRequest,
   StudioProviderActionResult,
   StudioRecoverRunRequest,
+  StudioSearchLibraryFilesRequest,
   StudioSnapshot,
+  StudioStartNewChatWithFileRequest,
+  StudioStartNewChatWithFileResult,
   StudioStartRunRequest,
   StudioUpdateDraftRequest,
 } from "../../studioIpc.ts";
@@ -35,6 +44,10 @@ import { StudioDirectories } from "./StudioDirectories.ts";
 import { makeStudioCapabilities } from "./studioCapabilities.ts";
 import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
+import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
+import { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
+import { makeStudioFileOperations } from "./studioFileOperations.ts";
+import { recoverInterruptedScopeStorage } from "./studioLegacyMigration.ts";
 import { runScopedStudioProviderAction } from "./studioProviderActions.ts";
 import {
   buildEmptyStudioSnapshot,
@@ -136,6 +149,21 @@ export interface StudioService {
   readonly deleteAccountData: (
     accountId: string,
   ) => Effect.Effect<StudioAnswer<{ readonly trashedAccount: boolean }>>;
+  readonly pickAttachments: (
+    request: StudioPickAttachmentsRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>;
+  readonly importAttachments: (
+    request: StudioImportAttachmentsRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>;
+  readonly listLibraryFiles: (
+    request?: StudioListLibraryFilesRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
+  readonly searchLibraryFiles: (
+    request: StudioSearchLibraryFilesRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibrarySearchMatch>>>;
+  readonly startNewChatWithFile: (
+    request: StudioStartNewChatWithFileRequest,
+  ) => Effect.Effect<StudioAnswer<StudioStartNewChatWithFileResult>>;
   /** Count of active, starting, and queued Studio tasks across supervisor and scheduler. */
   readonly activeRunCount: () => number;
 }
@@ -160,6 +188,7 @@ const makeStudio = Effect.gen(function* () {
 
   const scopeSyncMutex = Semaphore.makeUnsafe(1);
   const scheduler = new StudioRunScheduler(studioMaxGlobalConcurrentRuns);
+  const stagedTracker = new StudioStagedAttachmentTracker();
   const knownOpenScopes = new Map<string, StudioScope>();
   const scopeNotices = new Map<string, string>();
   const deletingChatKeys = new Set<string>();
@@ -208,6 +237,19 @@ const makeStudio = Effect.gen(function* () {
   ): Effect.Effect<StudioAnswer<A>> =>
     runStoreAnswerWithHandler(effect, (err) => recordScopeError(scope, err));
 
+  const fileCapture = makeStudioFileCaptureController({
+    store,
+    directories,
+    projection,
+    serviceScope,
+    stagedTracker,
+    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+    isChatDeleting: (sKey, chatId) => deletingChatKeys.has(chatDeleteKey(sKey, chatId)),
+    hasActiveRunForChat: (sKey, chatId) =>
+      scheduler.activeMatching((entry) => entry.scopeKey === sKey && entry.chatId === chatId)
+        .length > 0,
+  });
+
   const dispatcher = makeStudioDispatcher({
     store,
     directories,
@@ -216,6 +258,8 @@ const makeStudio = Effect.gen(function* () {
     projection,
     serviceScope,
     knownOpenScopes,
+    stagedTracker,
+    withChatFileLock: fileCapture.withChatFileLock,
     isChatDeleting: (sKey, chatId) => deletingChatKeys.has(chatDeleteKey(sKey, chatId)),
     onStoreError: recordScopeError,
     getProviderSessionPolicy: (provider) => capabilities.getPolicy(provider),
@@ -271,9 +315,15 @@ const makeStudio = Effect.gen(function* () {
       }
       knownOpenScopes.set(sKey, scope);
       scopeNotices.delete(sKey);
+      const recovery = yield* recoverInterruptedScopeStorage(store, directories, scope, {
+        stagedTracker,
+        fileLock: fileCapture.fileLock,
+      });
       if (
         opened.report.interruptedRunIds.length > 0 ||
-        opened.report.orphanedApprovalIds.length > 0
+        opened.report.orphanedApprovalIds.length > 0 ||
+        recovery.migration.migratedFileIds.length > 0 ||
+        recovery.recoveredOutputFileIds.length > 0
       ) {
         yield* projection.emitScopeInvalidated(scope, "reconciled");
       }
@@ -284,6 +334,8 @@ const makeStudio = Effect.gen(function* () {
     Effect.gen(function* () {
       const sKey = scopeKeyOf(scope);
       yield* dispatcher.cancelMatchingRuns((entry) => entry.scopeKey === sKey, reason, false);
+      yield* fileCapture.cancelScopeAndAwait(sKey);
+      stagedTracker.clearScope(sKey);
       knownOpenScopes.delete(sKey);
       scopeNotices.delete(sKey);
       projection.resetScope(scope);
@@ -434,6 +486,7 @@ const makeStudio = Effect.gen(function* () {
               yield* capabilities.retireProviderOnSessionRetired(event.detail.run.target.provider);
             }
             scheduler.releaseActive(event.runId);
+            yield* fileCapture.schedulePostRunCapture(event.scope, event.chatId, event.runId);
             yield* dispatcher.pumpScheduler;
           }
           yield* projection.emitCommittedDetail(
@@ -583,6 +636,9 @@ const makeStudio = Effect.gen(function* () {
       serviceClosed = true;
       unsubscribeSupervisor();
       yield* Effect.promise(() => supervisorEventChain);
+      for (const sKey of Array.from(knownOpenScopes.keys())) {
+        yield* fileCapture.cancelScopeAndAwait(sKey);
+      }
     }),
   );
 
@@ -615,6 +671,18 @@ const makeStudio = Effect.gen(function* () {
       runnerPhase,
       notice,
     });
+
+  const fileOps = makeStudioFileOperations({
+    enabled: config.enabled,
+    store,
+    directories,
+    projection,
+    stagedTracker,
+    fileLock: fileCapture.fileLock,
+    resolveActiveScope,
+    withActiveScope,
+    recordScopeError,
+  });
 
   const service: StudioService = {
     getSnapshot: scopeSyncMutex.withPermits(1)(
@@ -741,7 +809,9 @@ const makeStudio = Effect.gen(function* () {
               visibleChatId = null;
             }
             projection.clearHiddenDirty(scope, chatId);
-            yield* projection.emitScopePatches(scope, [{ kind: "chat_deleted", chatId }]);
+            yield* projection.emitScopePatches(scope, [
+              { kind: "chat_deleted", chatId, detachLibraryFiles: false },
+            ]);
           }
           return updated;
         }),
@@ -759,10 +829,15 @@ const makeStudio = Effect.gen(function* () {
               "chat_deleted",
               false,
             );
+            const verifiedCapture = yield* fileCapture.drainAndVerifyBeforeDelete(scope, chatId);
+            if (!verifiedCapture.ok) {
+              return verifiedCapture;
+            }
             const deleted = yield* runStoreAnswer(scope, store.deleteChat(scope, chatId));
             if (!deleted.ok) {
               return deleted;
             }
+            stagedTracker.clearChat(sKey, chatId);
             const trashedFolder = yield* directories
               .trashChatWorkDir(scope, chatId)
               .pipe(Effect.orElseSucceed(() => false));
@@ -770,7 +845,9 @@ const makeStudio = Effect.gen(function* () {
               visibleChatId = null;
             }
             projection.clearHiddenDirty(scope, chatId);
-            yield* projection.emitScopePatches(scope, [{ kind: "chat_deleted", chatId }]);
+            yield* projection.emitScopePatches(scope, [
+              { kind: "chat_deleted", chatId, detachLibraryFiles: true },
+            ]);
             return { ok: true as const, data: { deleted: true, trashedFolder } };
           }).pipe(Effect.ensuring(Effect.sync(() => deletingChatKeys.delete(delKey))));
         }),
@@ -897,6 +974,11 @@ const makeStudio = Effect.gen(function* () {
         }),
       ),
 
+    pickAttachments: fileOps.pickAttachments,
+    importAttachments: fileOps.importAttachments,
+    listLibraryFiles: fileOps.listLibraryFiles,
+    searchLibraryFiles: fileOps.searchLibraryFiles,
+    startNewChatWithFile: fileOps.startNewChatWithFile,
     activeRunCount: () => Math.max(supervisor.activeRunCount(), scheduler.activeAndQueuedCount()),
   };
 

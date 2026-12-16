@@ -1,8 +1,11 @@
 import type {
   RunnerProviderCapability,
   StudioApproval,
+  StudioAttachmentRef,
   StudioChat,
   StudioHandoffPreview,
+  StudioLibraryFile,
+  StudioLibrarySearchMatch,
   StudioRun,
   StudioScope,
 } from "@zeke/shared";
@@ -12,6 +15,7 @@ import type {
   StudioChatPage,
   StudioInvalidatedEvent,
   StudioSnapshot,
+  StudioStartNewChatWithFileResult,
   StudioZekeApi,
 } from "../src/studioIpc.ts";
 
@@ -268,6 +272,75 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       }
       const existed = accountData.delete(accountId);
       return Promise.resolve({ ok: true, data: { trashedAccount: existed } });
+    },
+    pickStudioAttachments: (request) => {
+      record("pickStudioAttachments", request);
+      if (options.studioHandlers?.pickStudioAttachments !== undefined) {
+        return options.studioHandlers.pickStudioAttachments(request);
+      }
+      return Promise.resolve<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>({
+        ok: true,
+        data: [],
+      });
+    },
+    importStudioAttachments: (request) => {
+      record("importStudioAttachments", request);
+      if (options.studioHandlers?.importStudioAttachments !== undefined) {
+        return options.studioHandlers.importStudioAttachments(request);
+      }
+      return Promise.resolve<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>({
+        ok: true,
+        data: [],
+      });
+    },
+    listStudioLibraryFiles: (request) => {
+      record("listStudioLibraryFiles", request);
+      if (options.studioHandlers?.listStudioLibraryFiles !== undefined) {
+        return options.studioHandlers.listStudioLibraryFiles(request);
+      }
+      return Promise.resolve<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>({
+        ok: true,
+        data: currentSnapshot.libraryFiles ?? [],
+      });
+    },
+    searchStudioLibraryFiles: (request) => {
+      record("searchStudioLibraryFiles", request);
+      if (options.studioHandlers?.searchStudioLibraryFiles !== undefined) {
+        return options.studioHandlers.searchStudioLibraryFiles(request);
+      }
+      return Promise.resolve<StudioAnswer<ReadonlyArray<StudioLibrarySearchMatch>>>({
+        ok: true,
+        data: [],
+      });
+    },
+    startNewStudioChatWithFile: (request) => {
+      record("startNewStudioChatWithFile", request);
+      if (options.studioHandlers?.startNewStudioChatWithFile !== undefined) {
+        return options.studioHandlers.startNewStudioChatWithFile(request);
+      }
+      const now = new Date().toISOString();
+      const chat: StudioChat = {
+        chatId: `chat-file-${studioCalls.length}`,
+        title: request.title ?? "New conversation",
+        status: "active",
+        workDir: null,
+        draftText: "",
+        lastTarget: request.lastTarget ?? null,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      };
+      const attachment: StudioAttachmentRef = {
+        fileId: request.fileId,
+        name: "file.txt",
+        relativePath: `library/${request.fileId}/current/file.txt`,
+        mimeType: "text/plain",
+        sizeBytes: 0,
+      };
+      return Promise.resolve<StudioAnswer<StudioStartNewChatWithFileResult>>({
+        ok: true,
+        data: { chat, attachment },
+      });
     },
     onStudioChanged: (listener) => {
       changedListeners.add(listener);

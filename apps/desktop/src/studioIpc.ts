@@ -8,6 +8,10 @@ import type {
   StudioChat,
   StudioHandoffPreview,
   StudioHandoffReceipt,
+  StudioLibraryFile,
+  StudioLibraryFileFilter,
+  StudioLibraryFileOrigin,
+  StudioLibrarySearchMatch,
   StudioMessage,
   StudioProvider,
   StudioRun,
@@ -40,6 +44,11 @@ export const StudioIpcChannel = {
   triggerStudioProviderAction: "studio:trigger-provider-action",
   hasStudioAccountData: "studio:has-account-data",
   deleteStudioAccountData: "studio:delete-account-data",
+  pickStudioAttachments: "studio:pick-attachments",
+  importStudioAttachments: "studio:import-attachments",
+  listStudioLibraryFiles: "studio:list-library-files",
+  searchStudioLibraryFiles: "studio:search-library-files",
+  startNewStudioChatWithFile: "studio:start-new-chat-with-file",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
   studioChanged: "studio:changed",
   /** Main -> window: coarse invalidation for hidden chats, scope switches, or crashes. */
@@ -63,6 +72,11 @@ export const studioChannels = [
   StudioIpcChannel.triggerStudioProviderAction,
   StudioIpcChannel.hasStudioAccountData,
   StudioIpcChannel.deleteStudioAccountData,
+  StudioIpcChannel.pickStudioAttachments,
+  StudioIpcChannel.importStudioAttachments,
+  StudioIpcChannel.listStudioLibraryFiles,
+  StudioIpcChannel.searchStudioLibraryFiles,
+  StudioIpcChannel.startNewStudioChatWithFile,
 ] as const;
 
 export type StudioChannel = (typeof studioChannels)[number];
@@ -131,6 +145,7 @@ export interface StudioSnapshot {
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly runnerPhase: RunnerSupervisorPhase;
   readonly notice: string | null;
+  readonly libraryFiles?: ReadonlyArray<StudioLibraryFile>;
 }
 
 export interface StudioChatPage {
@@ -143,6 +158,7 @@ export interface StudioChatPage {
   readonly approvals: ReadonlyArray<StudioApproval>;
   readonly activities: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>;
   readonly handoffReceipts: Readonly<Record<string, StudioHandoffReceipt>>;
+  readonly libraryFiles?: ReadonlyArray<StudioLibraryFile>;
 }
 
 export type StudioPatch =
@@ -161,6 +177,8 @@ export type StudioPatch =
   | {
       readonly kind: "chat_deleted";
       readonly chatId: string;
+      /** Defaults to `true` for permanent chat deletion; `false` when archiving a chat. */
+      readonly detachLibraryFiles?: boolean;
     }
   | {
       readonly kind: "message_upserted";
@@ -200,6 +218,10 @@ export type StudioPatch =
       readonly runId: string | null;
       readonly code: string;
       readonly message: string;
+    }
+  | {
+      readonly kind: "library_file_upserted";
+      readonly file: StudioLibraryFile;
     };
 
 export interface StudioChangedEvent {
@@ -293,6 +315,50 @@ export interface StudioProviderActionResult {
   readonly capabilities?: ReadonlyArray<RunnerProviderCapability>;
 }
 
+export interface StudioPickAttachmentsRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string | null;
+}
+
+export interface StudioImportAttachmentsRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string | null;
+  readonly filePaths: ReadonlyArray<string>;
+}
+
+/**
+ * Renderer-facing drag-and-drop request: accepts only genuine browser `File`
+ * objects so preload resolves local paths via `webUtils.getPathForFile(file)`
+ * and the untrusted renderer can never pass arbitrary filesystem path strings.
+ */
+export interface StudioImportDroppedFilesRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string | null;
+  readonly files: ReadonlyArray<File>;
+}
+
+export interface StudioListLibraryFilesRequest extends StudioExpectedScopeGuard {
+  readonly sourceChatId?: string | null;
+  readonly origin?: StudioLibraryFileOrigin;
+  readonly filter?: StudioLibraryFileFilter;
+  readonly limit?: number;
+}
+
+export interface StudioSearchLibraryFilesRequest extends StudioExpectedScopeGuard {
+  readonly query: string;
+  readonly filter?: StudioLibraryFileFilter;
+  readonly sourceChatId?: string | null;
+  readonly limit?: number;
+}
+
+export interface StudioStartNewChatWithFileRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  readonly title?: string;
+  readonly lastTarget?: RunTarget | null;
+}
+
+export interface StudioStartNewChatWithFileResult {
+  readonly chat: StudioChat;
+  readonly attachment: StudioAttachmentRef;
+}
+
 export interface StudioZekeApi {
   readonly getStudioSnapshot: () => Promise<StudioSnapshot>;
   readonly getStudioChatPage: (
@@ -342,6 +408,21 @@ export interface StudioZekeApi {
   readonly deleteStudioAccountData: (
     accountId: string,
   ) => Promise<StudioAnswer<{ readonly trashedAccount: boolean }>>;
+  readonly pickStudioAttachments: (
+    request: StudioPickAttachmentsRequest,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>;
+  readonly importStudioAttachments: (
+    request: StudioImportDroppedFilesRequest,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>;
+  readonly listStudioLibraryFiles: (
+    request?: StudioListLibraryFilesRequest,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
+  readonly searchStudioLibraryFiles: (
+    request: StudioSearchLibraryFilesRequest,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioLibrarySearchMatch>>>;
+  readonly startNewStudioChatWithFile: (
+    request: StudioStartNewChatWithFileRequest,
+  ) => Promise<StudioAnswer<StudioStartNewChatWithFileResult>>;
   readonly onStudioChanged: (listener: (event: StudioChangedEvent) => void) => () => void;
   readonly onStudioInvalidated: (listener: (event: StudioInvalidatedEvent) => void) => () => void;
 }

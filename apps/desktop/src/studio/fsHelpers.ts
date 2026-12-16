@@ -1,14 +1,17 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
+  createReadStream,
   fchmodSync,
   fstatSync,
   lstatSync,
   openSync,
+  readdirSync,
+  rmSync,
   type Stats,
 } from "node:fs";
-import { type FileHandle, link, mkdir, open, rename, rm } from "node:fs/promises";
+import { chmod, type FileHandle, link, mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { assertContainedPath, StudioPathContainmentError } from "./pathContainment.ts";
 
@@ -175,11 +178,75 @@ export interface ExpectedFileIdentity {
   readonly ino: number;
 }
 
+export interface HashedFileResult {
+  readonly sha256: string;
+  readonly sizeBytes: number;
+  readonly dev: number;
+  readonly ino: number;
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+  readonly hashStartedAtMs: number;
+  readonly sizeMatchedStat: boolean;
+}
+
+/**
+ * Streams a regular file (opened with `O_NOFOLLOW | O_NONBLOCK`) on Node's
+ * libuv thread pool to compute its SHA-256 digest without blocking Electron's
+ * main event loop or following symlinks/FIFOs.
+ */
+export const sha256FileNoFollowAsync = async (
+  filePath: string,
+  maxBytes: number = studioMaxFileBytes,
+): Promise<HashedFileResult> => {
+  const hashStartedAtMs = Date.now();
+  const { fd, stat } = openFileNoFollow(filePath);
+  if (stat.size > maxBytes) {
+    closeSync(fd);
+    throw new StudioFileTooLargeError({ sizeBytes: stat.size, maxBytes });
+  }
+  const hash = createHash("sha256");
+  let total = 0;
+  let stream: ReturnType<typeof createReadStream>;
+  try {
+    stream = createReadStream("", { fd, autoClose: true, highWaterMark: 64 * 1024 });
+  } catch (error) {
+    try {
+      closeSync(fd);
+    } catch {
+      // Already closed.
+    }
+    throw error;
+  }
+  for await (const chunk of stream) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      stream.destroy();
+      throw new StudioFileTooLargeError({ sizeBytes: total, maxBytes });
+    }
+    hash.update(buf);
+  }
+  return {
+    sha256: hash.digest("hex"),
+    sizeBytes: total,
+    dev: stat.dev,
+    ino: stat.ino,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    hashStartedAtMs,
+    sizeMatchedStat: total === stat.size,
+  };
+};
+
 export interface CopyFileSafeAsyncOptions {
   readonly mode?: number;
   readonly maxBytes?: number;
   /** When set, verifies the `O_NOFOLLOW`-opened source handle still matches this `(dev, ino)` before copying. */
   readonly expectedIdentity?: ExpectedFileIdentity;
+  /** When set, verifies the copied bytes match this SHA-256 hex digest before atomic publish. */
+  readonly expectedSha256?: string;
+  /** When `true`, re-reads and hashes the staged temp file on disk before atomic publish. */
+  readonly verifyReadBack?: boolean;
 }
 
 export interface CopyFileUniqueOptions extends CopyFileSafeAsyncOptions {
@@ -190,6 +257,7 @@ export interface CopyFileUniqueResult {
   readonly fileName: string;
   readonly dstPath: string;
   readonly sizeBytes: number;
+  readonly sha256: string;
 }
 
 const defaultMaxCollisionAttempts = 1000;
@@ -219,7 +287,7 @@ const stageVerifiedCopyAsync = async (
   srcPath: string,
   dstDir: string,
   options?: CopyFileSafeAsyncOptions,
-): Promise<{ readonly tmpPath: string; readonly sizeBytes: number }> => {
+): Promise<{ readonly tmpPath: string; readonly sizeBytes: number; readonly sha256: string }> => {
   const mode = options?.mode ?? 0o600;
   const maxBytes = options?.maxBytes ?? studioMaxFileBytes;
 
@@ -245,8 +313,11 @@ const stageVerifiedCopyAsync = async (
     tmpPath = path.join(dstDir, `.tmp-${randomUUID()}`);
     const dstFlags =
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
-    dstHandle = await open(tmpPath, dstFlags, mode);
+    // Keep staged file owner-readable while hashing if read-back verification is requested.
+    const stageMode = options?.verifyReadBack === true ? mode | 0o400 : mode;
+    dstHandle = await open(tmpPath, dstFlags, stageMode);
 
+    const hash = createHash("sha256");
     const buffer = Buffer.allocUnsafe(Math.min(copyChunkBytes, Math.max(1, maxBytes)));
     let totalBytes = 0;
     while (true) {
@@ -258,16 +329,32 @@ const stageVerifiedCopyAsync = async (
       if (totalBytes > maxBytes) {
         throw new StudioFileTooLargeError({ sizeBytes: totalBytes, maxBytes });
       }
+      hash.update(buffer.subarray(0, bytesRead));
       await writeAllBytes(dstHandle, buffer, bytesRead);
     }
 
+    const sha256 = hash.digest("hex");
+    if (options?.expectedSha256 !== undefined && sha256 !== options.expectedSha256) {
+      throw new Error("Source file content changed while copying.");
+    }
+
     if (process.platform !== "win32") {
-      await dstHandle.chmod(mode);
+      await dstHandle.chmod(stageMode);
     }
     await dstHandle.close();
     dstHandle = undefined;
 
-    return { tmpPath, sizeBytes: totalBytes };
+    if (options?.verifyReadBack === true) {
+      const readBack = await sha256FileNoFollowAsync(tmpPath, maxBytes);
+      if (readBack.sizeBytes !== totalBytes || readBack.sha256 !== sha256) {
+        throw new Error("Copied Studio file failed read-back integrity verification.");
+      }
+      if (process.platform !== "win32" && mode !== stageMode) {
+        await chmod(tmpPath, mode);
+      }
+    }
+
+    return { tmpPath, sizeBytes: totalBytes, sha256 };
   } catch (error) {
     if (dstHandle !== undefined) {
       await dstHandle.close().catch(() => undefined);
@@ -290,18 +377,52 @@ export const copyFileSafeAsync = async (
   srcPath: string,
   dstPath: string,
   options?: CopyFileSafeAsyncOptions,
-): Promise<{ readonly sizeBytes: number }> => {
-  const { tmpPath, sizeBytes } = await stageVerifiedCopyAsync(
+): Promise<{ readonly sizeBytes: number; readonly sha256: string }> => {
+  const { tmpPath, sizeBytes, sha256 } = await stageVerifiedCopyAsync(
     srcPath,
     path.dirname(dstPath),
     options,
   );
   try {
     await rename(tmpPath, dstPath);
-    return { sizeBytes };
+    return { sizeBytes, sha256 };
   } catch (error) {
     await rm(tmpPath, { force: true }).catch(() => undefined);
     throw error;
+  }
+};
+
+/**
+ * Stages a verified handle-bound copy into a private `.tmp-*` file inside
+ * `dstDir` and returns its path so the caller can commit SQLite metadata before
+ * atomically publishing via `rename`. Caller must unlink `tmpPath` on error.
+ */
+export const stageVerifiedCopyToDirAsync = (
+  srcPath: string,
+  dstDir: string,
+  options?: CopyFileSafeAsyncOptions,
+): Promise<{ readonly tmpPath: string; readonly sizeBytes: number; readonly sha256: string }> =>
+  stageVerifiedCopyAsync(srcPath, dstDir, options);
+
+/**
+ * Atomically publishes a handle-bound verified copy to the exact path `dstPath`
+ * without ever overwriting an existing file (`link` fails with `EEXIST`).
+ */
+export const copyFileExclusiveAsync = async (
+  srcPath: string,
+  dstPath: string,
+  options?: CopyFileSafeAsyncOptions,
+): Promise<{ readonly sizeBytes: number; readonly sha256: string }> => {
+  const { tmpPath, sizeBytes, sha256 } = await stageVerifiedCopyAsync(
+    srcPath,
+    path.dirname(dstPath),
+    options,
+  );
+  try {
+    await link(tmpPath, dstPath);
+    return { sizeBytes, sha256 };
+  } finally {
+    await rm(tmpPath, { force: true }).catch(() => undefined);
   }
 };
 
@@ -339,7 +460,7 @@ export const copyFileUniqueAsync = async (
     1,
     Math.floor(options?.maxCollisionAttempts ?? defaultMaxCollisionAttempts),
   );
-  const { tmpPath, sizeBytes } = await stageVerifiedCopyAsync(srcPath, dstDir, options);
+  const { tmpPath, sizeBytes, sha256 } = await stageVerifiedCopyAsync(srcPath, dstDir, options);
   try {
     const ext = path.extname(baseName);
     const stem = ext.length > 0 ? baseName.slice(0, -ext.length) : baseName;
@@ -348,7 +469,7 @@ export const copyFileUniqueAsync = async (
       const dstPath = assertContainedPath(dstDir, fileName, { allowNonExistent: true });
       try {
         await link(tmpPath, dstPath);
-        return { fileName, dstPath, sizeBytes };
+        return { fileName, dstPath, sizeBytes, sha256 };
       } catch (error) {
         if (isErrno(error, "EEXIST")) {
           continue;
@@ -362,6 +483,54 @@ export const copyFileUniqueAsync = async (
   } finally {
     await rm(tmpPath, { force: true }).catch(() => undefined);
   }
+};
+
+/**
+ * Removes orphaned `.tmp-*` and `.stage-*` regular files inside `rootDir`
+ * without ever following symlinks. Used during startup recovery after crashes
+ * or interrupted imports/captures.
+ */
+export const cleanupStaleTempFiles = (rootDir: string, maxDepth = 8): number => {
+  let removed = 0;
+  const walk = (dir: string, depth: number): void => {
+    if (depth > maxDepth) {
+      return;
+    }
+    const dirStat = lstatIfExists(dir);
+    if (dirStat === undefined || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      return;
+    }
+    let entries: ReadonlyArray<string>;
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of entries) {
+      const fullPath = path.join(dir, name);
+      let stat: Stats | undefined;
+      try {
+        stat = lstatIfExists(fullPath);
+      } catch {
+        continue;
+      }
+      if (stat === undefined || stat.isSymbolicLink()) {
+        continue;
+      }
+      if (stat.isDirectory()) {
+        walk(fullPath, depth + 1);
+      } else if (stat.isFile() && (name.startsWith(".tmp-") || name.startsWith(".stage-"))) {
+        try {
+          rmSync(fullPath, { force: true });
+          removed += 1;
+        } catch {
+          // Best-effort sweep.
+        }
+      }
+    }
+  };
+  walk(rootDir, 0);
+  return removed;
 };
 
 /**

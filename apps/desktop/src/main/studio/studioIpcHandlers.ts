@@ -9,7 +9,12 @@ import {
   type StudioChat,
   StudioChatId,
   StudioClientRequestId,
+  StudioFileId,
   type StudioHandoffPreview,
+  type StudioLibraryFile,
+  StudioLibraryFileFilter,
+  StudioLibraryFileOrigin,
+  type StudioLibrarySearchMatch,
   StudioProvider,
   type StudioRun,
   StudioRunId,
@@ -24,6 +29,7 @@ import {
   type StudioProviderActionResult,
   studioProviderActionKinds,
   type StudioSnapshot,
+  type StudioStartNewChatWithFileResult,
 } from "../../studioIpc.ts";
 import { Studio } from "./Studio.ts";
 import { isSafeIdSegment } from "../../studio/fsHelpers.ts";
@@ -38,6 +44,9 @@ import { isSafeIdSegment } from "../../studio/fsHelpers.ts";
 
 const SafeStudioChatId = StudioChatId.pipe(
   Schema.check(Schema.makeFilter((value) => isSafeIdSegment(value), { title: "SafeStudioChatId" })),
+);
+const SafeStudioFileId = StudioFileId.pipe(
+  Schema.check(Schema.makeFilter((value) => isSafeIdSegment(value), { title: "SafeStudioFileId" })),
 );
 
 const ExpectedScopeSchema = Schema.Struct({
@@ -168,6 +177,60 @@ const decodeProviderAction = Schema.decodeUnknownOption(
 
 const decodeAccountAction = Schema.decodeUnknownOption(Schema.Struct({ accountId: AccountId }));
 
+const decodePickAttachments = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: Schema.NullOr(SafeStudioChatId),
+    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+  }),
+);
+
+const decodeImportAttachments = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: Schema.NullOr(SafeStudioChatId),
+    filePaths: Schema.Array(
+      Schema.String.check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(4_096),
+        Schema.makeFilter((value) => !value.includes("\0"), { title: "SafeFilePath" }),
+      ),
+    ).check(Schema.isMaxLength(32)),
+    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+  }),
+);
+
+const decodeListLibraryFiles = Schema.decodeUnknownOption(
+  Schema.Struct({
+    sourceChatId: Schema.optionalKey(Schema.NullOr(SafeStudioChatId)),
+    origin: Schema.optionalKey(StudioLibraryFileOrigin),
+    filter: Schema.optionalKey(StudioLibraryFileFilter),
+    limit: Schema.optionalKey(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(1_000)),
+    ),
+    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+  }),
+);
+
+const decodeSearchLibraryFiles = Schema.decodeUnknownOption(
+  Schema.Struct({
+    query: Schema.String.check(Schema.isMaxLength(500)),
+    filter: Schema.optionalKey(StudioLibraryFileFilter),
+    sourceChatId: Schema.optionalKey(Schema.NullOr(SafeStudioChatId)),
+    limit: Schema.optionalKey(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(500)),
+    ),
+    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+  }),
+);
+
+const decodeStartNewChatWithFile = Schema.decodeUnknownOption(
+  Schema.Struct({
+    fileId: SafeStudioFileId,
+    title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+    lastTarget: Schema.optionalKey(Schema.NullOr(RunTarget)),
+    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+  }),
+);
+
 const invalidRequest = (what: string): Effect.Effect<StudioAnswer<never>> =>
   Effect.succeed({
     ok: false as const,
@@ -229,6 +292,21 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.deleteStudioAccountData]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly trashedAccount: boolean }>>;
+  readonly [StudioIpcChannel.pickStudioAttachments]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>;
+  readonly [StudioIpcChannel.importStudioAttachments]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>;
+  readonly [StudioIpcChannel.listStudioLibraryFiles]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
+  readonly [StudioIpcChannel.searchStudioLibraryFiles]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibrarySearchMatch>>>;
+  readonly [StudioIpcChannel.startNewStudioChatWithFile]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioStartNewChatWithFileResult>>;
 } & Record<StudioChannel, (input: unknown) => Effect.Effect<unknown>>;
 
 export const makeStudioIpcHandlers = Effect.gen(function* () {
@@ -316,6 +394,36 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeAccountAction,
       "delete studio account data request",
       (req) => studio.deleteAccountData(req.accountId),
+    ),
+
+    [StudioIpcChannel.pickStudioAttachments]: onValid(
+      decodePickAttachments,
+      "pick attachments request",
+      (req) => studio.pickAttachments(req),
+    ),
+
+    [StudioIpcChannel.importStudioAttachments]: onValid(
+      decodeImportAttachments,
+      "import attachments request",
+      (req) => studio.importAttachments(req),
+    ),
+
+    [StudioIpcChannel.listStudioLibraryFiles]: onValid(
+      decodeListLibraryFiles,
+      "list library files request",
+      (req) => studio.listLibraryFiles(req),
+    ),
+
+    [StudioIpcChannel.searchStudioLibraryFiles]: onValid(
+      decodeSearchLibraryFiles,
+      "search library files request",
+      (req) => studio.searchLibraryFiles(req),
+    ),
+
+    [StudioIpcChannel.startNewStudioChatWithFile]: onValid(
+      decodeStartNewChatWithFile,
+      "start new chat with file request",
+      (req) => studio.startNewChatWithFile(req),
     ),
   };
   return handlers;

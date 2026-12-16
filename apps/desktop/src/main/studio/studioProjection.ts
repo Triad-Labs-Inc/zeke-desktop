@@ -6,6 +6,7 @@ import {
   type StudioApproval,
   type StudioChat,
   StudioHandoffReceipt,
+  type StudioLibraryFile,
   type StudioRun,
   type StudioRunEvent,
   type StudioScope,
@@ -78,6 +79,7 @@ export const buildEmptyStudioSnapshot = (args: {
   capabilities: args.capabilities,
   runnerPhase: args.runnerPhase,
   notice: args.notice,
+  libraryFiles: [],
 });
 
 export const scopeKeyOf = (scope: StudioScope): string =>
@@ -233,16 +235,19 @@ export const buildStudioScopeData = (
     readonly chats: ReadonlyArray<StudioChatSummary>;
     readonly activeRuns: ReadonlyArray<StudioRun>;
     readonly pendingApprovals: ReadonlyArray<StudioApproval>;
+    readonly libraryFiles: ReadonlyArray<StudioLibraryFile>;
   },
   StudioStoreError
 > =>
   Effect.gen(function* () {
-    const [allChats, activeRuns, pendingApprovals, latestStatusByChat] = yield* Effect.all([
-      store.listChats(scope),
-      store.listActiveRuns(scope),
-      store.listApprovals(scope, { pendingOnly: true }),
-      store.listLatestRunStatusByChat(scope),
-    ]);
+    const [allChats, activeRuns, pendingApprovals, latestStatusByChat, libraryFiles] =
+      yield* Effect.all([
+        store.listChats(scope),
+        store.listActiveRuns(scope),
+        store.listApprovals(scope, { pendingOnly: true }),
+        store.listLatestRunStatusByChat(scope),
+        store.listLibraryFiles(scope),
+      ]);
     const activeChats = allChats.filter((chat) => chat.status === "active");
     const activeRunByChat = new Map<string, StudioRun>();
     for (const run of activeRuns) {
@@ -262,7 +267,7 @@ export const buildStudioScopeData = (
       hasInterruptedRun: latestStatusByChat.get(chat.chatId) === "interrupted",
     }));
 
-    return { chats, activeRuns, pendingApprovals };
+    return { chats, activeRuns, pendingApprovals, libraryFiles };
   });
 
 export const buildStudioChatPage = (
@@ -276,10 +281,11 @@ export const buildStudioChatPage = (
     if (chat === undefined || chat.deletedAt !== null) {
       return null;
     }
-    const [messages, runs, approvals] = yield* Effect.all([
+    const [messages, runs, approvals, libraryFiles] = yield* Effect.all([
       store.listMessages(scope, chatId),
       store.listRuns(scope, chatId),
       store.listApprovals(scope, { chatId }),
+      store.listLibraryFiles(scope, { sourceChatId: chatId }),
     ]);
     const activities: Record<string, ReadonlyArray<StudioActivityItem>> = {};
     const handoffReceipts: Record<string, StudioHandoffReceipt> = {};
@@ -301,6 +307,7 @@ export const buildStudioChatPage = (
       approvals,
       activities,
       handoffReceipts,
+      libraryFiles,
     };
   });
 
@@ -582,6 +589,7 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           capabilities: args.capabilities,
           runnerPhase: args.runnerPhase,
           notice: args.notice,
+          libraryFiles: data.libraryFiles,
         };
       }),
     );

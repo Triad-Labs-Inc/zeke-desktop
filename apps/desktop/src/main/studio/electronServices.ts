@@ -151,6 +151,7 @@ export const studioServiceLayer = (options: {
           studioRoot: studioRootForBuild(homedir(), options.build),
           buildServerKey: `${options.build}:${options.storageFolder}`,
           storeDir: path.join(options.storageRoot, studioFolderName),
+          deniedSourceRoots: [options.storageRoot, app.getPath("userData")],
         }),
       ),
       electronStudioFileShell,

@@ -1,13 +1,24 @@
+import type { StudioAttachmentRef } from "@zeke/shared";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
-import { ArrowUpIcon, SquareIcon } from "lucide-react";
-import { type KeyboardEvent, memo, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpIcon, PaperclipIcon, SquareIcon } from "lucide-react";
+import {
+  type DragEvent,
+  type KeyboardEvent,
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { buildRunTarget } from "../../lib/studioModels.ts";
 import { draftKeyOf, useStudioStore } from "../../lib/studioStore.ts";
 import { Button } from "../ui/button.tsx";
+import { StudioPendingAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioModelPicker } from "./studio-model-picker.tsx";
 
 const postStopGuardMillis = 500;
 const draftDebounceMillis = 400;
+const emptyPendingAttachments: ReadonlyArray<StudioAttachmentRef> = [];
 
 /**
  * Calm private-chat Studio composer:
@@ -24,6 +35,9 @@ export const StudioComposer = memo(function StudioComposer() {
   const selectedChatId = useStudioStore((s) => s.selectedChatId);
   const draftKey = draftKeyOf(selectedChatId);
   const draft = useStudioStore((s) => s.draftsByChat[draftKey] ?? "");
+  const pendingAttachments = useStudioStore(
+    (s) => s.pendingAttachmentsByChat[draftKey] ?? emptyPendingAttachments,
+  );
   const selectedProvider = useStudioStore((s) => s.selectedProvider);
   const selectedModel = useStudioStore((s) => s.selectedModel);
   const selectedReasoningEffort = useStudioStore((s) => s.selectedReasoningEffort);
@@ -45,6 +59,7 @@ export const StudioComposer = memo(function StudioComposer() {
   const actions = useStudioStore((s) => s.actions);
 
   const [stopGuardActive, setStopGuardActive] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
   const composingRef = useRef(false);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stopGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -162,9 +177,56 @@ export const StudioComposer = memo(function StudioComposer() {
     }
   };
 
+  const attachmentsDisabled =
+    activeRunId !== null || busyAction || sending || loadingHandoffPreview;
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (attachmentsDisabled || !event.dataTransfer.types.includes("Files")) {
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    if (!dragActive) {
+      setDragActive(true);
+    }
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) {
+      return;
+    }
+    setDragActive(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    setDragActive(false);
+    if (attachmentsDisabled) {
+      return;
+    }
+    const dropped = Array.from(event.dataTransfer.files);
+    if (dropped.length === 0) {
+      return;
+    }
+    event.preventDefault();
+    void actions.importAttachments(dropped);
+  };
+
   return (
     <div className="shrink-0 border-t border-border bg-background px-4 py-3 sm:px-6">
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 rounded-xl border border-border bg-card p-3">
+      <div
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className={`mx-auto flex w-full max-w-3xl flex-col gap-2 rounded-xl border bg-card p-3 transition-colors ${
+          dragActive ? "border-foreground/50" : "border-border"
+        }`}
+      >
+        <StudioPendingAttachmentChips
+          attachments={pendingAttachments}
+          disabled={attachmentsDisabled}
+          onRemove={(relativePath) => actions.removePendingAttachment(selectedChatId, relativePath)}
+        />
+
         <textarea
           aria-label="Message Studio"
           rows={2}
@@ -186,6 +248,20 @@ export const StudioComposer = memo(function StudioComposer() {
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-label="Attach files"
+              disabled={attachmentsDisabled}
+              onClick={() => {
+                void actions.pickAttachments();
+              }}
+              className="h-7 gap-1 px-2 text-[12px]/4 text-muted-foreground hover:text-foreground"
+            >
+              <PaperclipIcon aria-hidden="true" className="size-3.5" />
+              Attach
+            </Button>
             <StudioModelPicker
               target={currentTarget}
               capabilities={capabilities}

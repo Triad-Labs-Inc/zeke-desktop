@@ -16,6 +16,8 @@ import {
   type UpdateChatInput,
 } from "./studioChatOps.ts";
 import {
+  type CommitLibraryFileWithVersionInput,
+  type CommitLibraryFileWithVersionResult,
   type IndexLibraryFileContentInput,
   type ListLibraryFilesOptions,
   makeLibraryOps,
@@ -62,6 +64,8 @@ export type {
   AppendMessageChunkResult,
   AppendRunEventInput,
   AppendUserMessageInput,
+  CommitLibraryFileWithVersionInput,
+  CommitLibraryFileWithVersionResult,
   CreateApprovalInput,
   CreateChatInput,
   DecideApprovalInput,

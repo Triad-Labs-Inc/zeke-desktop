@@ -227,11 +227,12 @@ describe("StudioDirectories scope-partitioned layout & lifecycle", () => {
         const verifiedCopyPath = copiedPath ?? "";
         expect(readFileSync(verifiedCopyPath, "utf8")).toBe("PDF-BYTES-V1");
         expect(
-          process.platform === "win32" ? 0o600 : lstatSync(verifiedCopyPath).mode & 0o777,
-        ).toBe(0o600);
-        // Mutating the imported copy never mutates the user's original file.
-        writeFileSync(verifiedCopyPath, "MUTATED-COPY");
-        expect(readFileSync(originalFile, "utf8")).toBe("PDF-BYTES-V1");
+          process.platform === "win32" ? 0o400 : lstatSync(verifiedCopyPath).mode & 0o777,
+        ).toBe(0o400);
+        // Mutating the user's external source never mutates the immutable imported copy.
+        writeFileSync(originalFile, "MUTATED-EXTERNAL");
+        expect(readFileSync(verifiedCopyPath, "utf8")).toBe("PDF-BYTES-V1");
+        writeFileSync(originalFile, "PDF-BYTES-V1");
 
         // Re-attaching a file from inside managed studioRoot is rejected (cross-account defense).
         const reattachErr = yield* Effect.flip(
