@@ -501,12 +501,6 @@ export const restoreLibraryFileVersion = (
         // 4. Record the restore as a new version, checking for concurrent external saves right before
         //    committing, right before publishing `current/`, AND via a non-clobbering rename-aside +
         //    `link()` swap so neither in-place nor atomic external saves can be overwritten.
-        const postPublishRestored: {
-          current: {
-            readonly file: StudioLibraryFile;
-            readonly version: StudioLibraryFileVersion;
-          } | null;
-        } = { current: null };
         const restoreAttempt = yield* promoteFileVersionToLibrary({
           store,
           directories,
@@ -582,10 +576,9 @@ export const restoreLibraryFileVersion = (
                 }
               }
               // An external editor saved (in-place or atomic rename) between the final check and
-              // swap: preserve the moved-aside file as a version first. If `publishedCurrent` is
-              // true, also re-record targetVersion as latest so SQLite stays consistent with live
-              // `current/`; if `publishedCurrent` is false (an external atomic save raced at `link`),
-              // leave the brand-new `current/` untouched for the retry loop to preserve next.
+              // swap: preserve the moved-aside file into version history atomically
+              // (`preserveExistingLatest: true` when `publishedCurrent` is true so `targetVersion`
+              // stays `latest_version_id` in SQLite without any two-step commit window).
               const captured = yield* promoteFileVersionToLibrary({
                 store,
                 directories,
@@ -604,46 +597,16 @@ export const restoreLibraryFileVersion = (
                 runId: null,
                 skipIfLatestMatches: false,
                 publishCurrent: false,
+                preserveExistingLatest: publishedCurrent,
               }).pipe(
                 Effect.catch(() =>
                   failAndRecover("Could not preserve concurrent external save during restore."),
                 ),
               );
               preservedExternalEditVersion = captured.version;
-              deps.onVersionCommitted?.(scope, captured.file, captured.version);
               if (!publishedCurrent) {
-                return undefined;
+                deps.onVersionCommitted?.(scope, captured.file, captured.version);
               }
-              const reRecorded = yield* promoteFileVersionToLibrary({
-                store,
-                directories,
-                scope,
-                fileId,
-                sourceAbsPath: snapshotAbs,
-                sourceContainmentRoot: directories.studioRoot,
-                sourceExpectedIdentity: { dev: snapHashed.dev, ino: snapHashed.ino },
-                expectedSha256: targetVersion.sha256,
-                expectedSizeBytes: snapHashed.sizeBytes,
-                displayName: captured.file.displayName,
-                relativePath: captured.file.relativePath,
-                origin: captured.file.origin,
-                mimeType: captured.file.mimeType,
-                sourceChatId: captured.file.sourceChatId,
-                runId: null,
-                skipIfLatestMatches: false,
-                publishCurrent: false,
-              }).pipe(
-                Effect.catch(() =>
-                  failAndRecover(
-                    "Could not finalize restored version after preserving concurrent external save.",
-                  ),
-                ),
-              );
-              deps.onVersionCommitted?.(scope, reRecorded.file, reRecorded.version);
-              postPublishRestored.current = {
-                file: reRecorded.file,
-                version: reRecorded.version,
-              };
               return undefined;
             });
           },
@@ -703,11 +666,9 @@ export const restoreLibraryFileVersion = (
         }
 
         const restored = restoreAttempt.result;
-        const finalRestoredFile = postPublishRestored.current?.file ?? restored.file;
-        const finalRestoredVersion = postPublishRestored.current?.version ?? restored.version;
-        if (postPublishRestored.current === null) {
-          deps.onVersionCommitted?.(scope, finalRestoredFile, finalRestoredVersion);
-        }
+        const finalRestoredFile = restored.file;
+        const finalRestoredVersion = restored.version;
+        deps.onVersionCommitted?.(scope, finalRestoredFile, finalRestoredVersion);
 
         // Post-publish consistency check: if an external editor wrote or atomically replaced
         // `current/` right after `link()` succeeded, preserve those newer bytes without touching

@@ -425,7 +425,11 @@ export const makeStudioLibraryIndexer = (deps: {
     version: StudioLibraryFileVersion,
     options: { readonly triggerPump: boolean; readonly clearAttempted: boolean },
   ) => {
-    if (disposed || file.deletedAt !== null) {
+    if (
+      disposed ||
+      file.deletedAt !== null ||
+      (file.latestVersionId !== null && version.versionId !== file.latestVersionId)
+    ) {
       return;
     }
     const sKey = scopeKeyOf(scope);

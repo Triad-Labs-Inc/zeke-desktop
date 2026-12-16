@@ -279,6 +279,9 @@ const ensureImmutableSnapshotAsync = async (
     ...(sourceOptions?.sourceContainmentRoot !== undefined
       ? { sourceContainmentRoot: sourceOptions.sourceContainmentRoot }
       : {}),
+    ...(sourceOptions?.destinationContainmentRoot !== undefined
+      ? { destinationContainmentRoot: sourceOptions.destinationContainmentRoot }
+      : {}),
     ...(sourceOptions?.expectedIdentity !== undefined
       ? { expectedIdentity: sourceOptions.expectedIdentity }
       : {}),
@@ -314,6 +317,13 @@ export interface PromoteFileVersionArgs {
    * live `current/` so concurrent external saves and open editor handles are never clobbered).
    */
   readonly publishCurrent?: boolean;
+  /**
+   * When `true` and the file already has a committed `latest_version_id`, archives
+   * the snapshot into version history ONLY in a single SQLite transaction without
+   * changing `library_files.latest_version_id`, `size_bytes`, `updated_at`, FTS5,
+   * or live `current/`.
+   */
+  readonly preserveExistingLatest?: boolean;
   /**
    * When `false`, streams from the `O_NOFOLLOW | O_NONBLOCK` source descriptor into
    * `versions/` instead of invoking `copyFile(COPYFILE_FICLONE_FORCE)` on an untrusted
@@ -432,6 +442,7 @@ export const promoteFileVersionToLibrary = (
         ...unlockedArgs,
         skipIfLatestMatches: false,
         publishCurrent: false,
+        preserveExistingLatest: true,
       });
       if (verified.liveHash !== undefined) {
         const preservedLive = yield* promoteFileVersionToLibrary({
@@ -471,7 +482,8 @@ export const promoteFileVersionToLibrary = (
       return archivedIncoming;
     }
 
-    const shouldPublishCurrent = args.publishCurrent !== false;
+    const preserveExistingLatest = args.preserveExistingLatest === true;
+    const shouldPublishCurrent = !preserveExistingLatest && args.publishCurrent !== false;
     const preferCoWFromSource = args.preferCoWFromSource ?? true;
 
     const libDirs = yield* directories.ensureLibraryFileDirectories(scope, fileId).pipe(
@@ -552,7 +564,11 @@ export const promoteFileVersionToLibrary = (
       }
     }
 
-    const versionNumber = (latestVersion?.versionNumber ?? 0) + 1;
+    const maxExistingVersionNumber = existingVersions.reduce(
+      (max, v) => Math.max(max, v.versionNumber),
+      0,
+    );
+    const versionNumber = maxExistingVersionNumber + 1;
     const ext = safeVersionExtensionFor(args.relativePath);
     // Transaction-unique snapshot name ensures a pre-commit crash can never collide
     // with or permanently block subsequent version promotions.
@@ -581,6 +597,7 @@ export const promoteFileVersionToLibrary = (
     let stagedCurrentTmp: string | null = null;
     let replacedBackupAbs: string | null = null;
     let backupSafeToUnlink = false;
+    let preservedConcurrentBackup = false;
     let createdSnapshot = false;
     let createdOriginal = false;
     let committed = false;
@@ -668,6 +685,7 @@ export const promoteFileVersionToLibrary = (
           sizeBytes: staged.sizeBytes,
           pinned: versionNumber === 1,
         },
+        ...(preserveExistingLatest ? { preserveExistingLatest: true } : {}),
       });
       committed = true;
       args.onCommitted?.();
@@ -783,33 +801,11 @@ export const promoteFileVersionToLibrary = (
                   runId: null,
                   skipIfLatestMatches: false,
                   publishCurrent: false,
+                  preserveExistingLatest: guarded.outcome === "published",
                 }).pipe(Effect.catch(() => Effect.succeed(null)));
                 if (preservedConcurrent !== null) {
                   backupSafeToUnlink = true;
-                }
-                if (preservedConcurrent !== null && guarded.outcome === "published") {
-                  const reRecorded = yield* promoteFileVersionToLibrary({
-                    store,
-                    directories,
-                    scope,
-                    fileId,
-                    sourceAbsPath: snapshotAbs,
-                    sourceContainmentRoot: directories.studioRoot,
-                    expectedSha256: staged.sha256,
-                    expectedSizeBytes: staged.sizeBytes,
-                    displayName: preservedConcurrent.file.displayName,
-                    relativePath: preservedConcurrent.file.relativePath,
-                    origin: preservedConcurrent.file.origin,
-                    mimeType: preservedConcurrent.file.mimeType,
-                    sourceChatId: preservedConcurrent.file.sourceChatId,
-                    runId: args.runId ?? null,
-                    skipIfLatestMatches: false,
-                    publishCurrent: false,
-                  }).pipe(Effect.orElseSucceed(() => null));
-                  if (reRecorded !== null) {
-                    finalFile = reRecorded.file;
-                    finalVersion = reRecorded.version;
-                  }
+                  preservedConcurrentBackup = true;
                 }
               }
             }
@@ -828,7 +824,12 @@ export const promoteFileVersionToLibrary = (
       const indexSourceAbs = shouldPublishCurrent ? currentAbs : snapshotAbs;
       // Rich binary formats (e.g. PDF) are extracted strictly off-thread by
       // `StudioLibraryIndexer` (leaving FTS5 unindexed until the worker finishes).
-      if (!isRichOffThreadIndexableFile(finalFile.relativePath, finalFile.mimeType)) {
+      // History-only archival (`preserveExistingLatest`) leaves `latest_version_id`
+      // and FTS5 untouched.
+      if (
+        !preserveExistingLatest &&
+        !isRichOffThreadIndexableFile(finalFile.relativePath, finalFile.mimeType)
+      ) {
         const indexText = yield* extractIndexableTextEffect(
           indexSourceAbs,
           finalFile.relativePath,
@@ -850,7 +851,7 @@ export const promoteFileVersionToLibrary = (
         args.pruneMaxVersions !== undefined &&
         (existingVersions.length + 1 > args.pruneMaxVersions ||
           args.preserveReplacedCurrent !== undefined ||
-          finalVersion.versionId !== dbCommitted.version.versionId)
+          preservedConcurrentBackup)
           ? yield* pruneExcessVersions(store, directories, scope, fileId, args.pruneMaxVersions)
           : 0;
 
@@ -891,72 +892,3 @@ export const promoteFileVersionToLibrary = (
 
   return args.fileLock !== undefined ? args.fileLock(args.scope, args.fileId, work) : work;
 };
-
-/**
- * Re-records a committed version from its verified on-disk snapshot as the
- * newest SQLite version WITHOUT modifying live `current/`. Used after saving
- * an older backup or pruned working draft into history so SQLite and `current/`
- * stay aligned on the newer content.
- */
-export const reRecordVerifiedSnapshotAsLatest = (args: {
-  readonly store: StudioStoreService;
-  readonly directories: StudioDirectoriesService;
-  readonly scope: StudioScope;
-  readonly file: StudioLibraryFile;
-  readonly targetVersion: StudioLibraryFileVersion;
-  readonly fallbackLiveCurrentAbs?: string;
-  readonly pruneMaxVersions?: number;
-  readonly fileLock?: StudioLibraryFileLock;
-}): Effect.Effect<PromoteFileVersionResult | null> =>
-  Effect.gen(function* () {
-    const { store, directories, scope, file, targetVersion } = args;
-    const candidates: Array<string> = [];
-    const snapAbs = yield* directories
-      .validateAttachmentRelativePath(scope, targetVersion.snapshotPath)
-      .pipe(Effect.orElseSucceed(() => null));
-    if (snapAbs !== null) {
-      candidates.push(snapAbs);
-    }
-    if (args.fallbackLiveCurrentAbs !== undefined) {
-      candidates.push(args.fallbackLiveCurrentAbs);
-    }
-    for (const candidateAbs of candidates) {
-      const candidateHash = yield* Effect.tryPromise({
-        try: () =>
-          sha256FileNoFollowAsync(candidateAbs, studioMaxFileBytes, {
-            containmentRoot: directories.studioRoot,
-          }),
-        catch: () => undefined,
-      }).pipe(Effect.orElseSucceed(() => null));
-      if (candidateHash === null || candidateHash.sha256 !== targetVersion.sha256) {
-        continue;
-      }
-      const recorded = yield* promoteFileVersionToLibrary({
-        store,
-        directories,
-        scope,
-        fileId: file.fileId,
-        sourceAbsPath: candidateAbs,
-        sourceContainmentRoot: directories.studioRoot,
-        sourceExpectedIdentity: { dev: candidateHash.dev, ino: candidateHash.ino },
-        expectedSha256: candidateHash.sha256,
-        expectedSizeBytes: candidateHash.sizeBytes,
-        displayName: file.displayName,
-        relativePath: file.relativePath,
-        origin: file.origin,
-        mimeType: file.mimeType,
-        sourceChatId: file.sourceChatId,
-        writeLibraryOriginal: false,
-        runId: targetVersion.runId,
-        skipIfLatestMatches: false,
-        publishCurrent: false,
-        preferCoWFromSource: candidateAbs === snapAbs,
-        ...(args.pruneMaxVersions !== undefined ? { pruneMaxVersions: args.pruneMaxVersions } : {}),
-        ...(args.fileLock !== undefined ? { fileLock: args.fileLock } : {}),
-      }).pipe(Effect.orElseSucceed(() => null));
-      if (recorded !== null) {
-        return recorded;
-      }
-    }
-    return null;
-  });

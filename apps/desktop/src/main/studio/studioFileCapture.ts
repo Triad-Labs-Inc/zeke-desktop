@@ -20,10 +20,8 @@ import {
   makeKeyedEffectLock,
   makeLibraryFileLock,
   promoteFileVersionToLibrary,
-  pruneExcessVersions,
   readStagedManifest,
   recordStagedManifestEntries,
-  reRecordVerifiedSnapshotAsLatest,
   safeLstatEffect,
   selectPrunableVersionIds,
   type StagedAttachmentEntry,
@@ -462,11 +460,11 @@ export const captureChatWorkFiles = (
                 scannedRelativePaths.push(workFile.relativePath);
                 continue;
               }
-              forceRepairFromWork = true;
               if (
                 exactRef.latestVersion !== undefined &&
                 exactRef.latestVersion.sha256 !== hashed.sha256
               ) {
+                forceRepairFromWork = true;
                 preserveHistoryOnly = true;
               }
             }
@@ -495,7 +493,6 @@ export const captureChatWorkFiles = (
                 continue;
               }
               matchedFile = fallbackUntouched.file;
-              forceRepairFromWork = true;
             } else {
               const fallbackMatches = referencedAttachments.filter((ref) =>
                 ref.fallbackDisplayNames.has(workFile.relativePath),
@@ -533,56 +530,14 @@ export const captureChatWorkFiles = (
           preferCoWFromSource: false,
         };
 
-        const runPromotion = preserveHistoryOnly
-          ? (() => {
-              const atomicHistorySave = Effect.gen(function* () {
-                const authoritativeHead = (yield* store.listLibraryFileVersions(scope, fileId))[0];
-                const savedHistory = yield* promoteFileVersionToLibrary({
-                  ...basePromoteArgs,
-                  skipIfLatestMatches: false,
-                  publishCurrent: false,
-                });
-                if (authoritativeHead !== undefined && authoritativeHead.sha256 !== hashed.sha256) {
-                  const restoredHead = yield* reRecordVerifiedSnapshotAsLatest({
-                    store,
-                    directories,
-                    scope,
-                    file: savedHistory.file,
-                    targetVersion: authoritativeHead,
-                    fallbackLiveCurrentAbs: savedHistory.currentAbs,
-                    pruneMaxVersions: maxVersions,
-                  });
-                  if (restoredHead === null) {
-                    return yield* Effect.fail(
-                      new StudioPromotionError({
-                        code: "io_error",
-                        message:
-                          "Could not keep latest Studio library version intact while archiving working draft.",
-                      }),
-                    );
-                  }
-                  return restoredHead;
-                }
-                const pruned = yield* pruneExcessVersions(
-                  store,
-                  directories,
-                  scope,
-                  fileId,
-                  maxVersions,
-                );
-                return { ...savedHistory, prunedVersionCount: pruned };
-              });
-              return options?.fileLock !== undefined
-                ? options.fileLock(scope, fileId, atomicHistorySave)
-                : atomicHistorySave;
-            })()
-          : promoteFileVersionToLibrary({
-              ...basePromoteArgs,
-              skipIfLatestMatches: !forceRepairFromWork,
-              publishCurrent: true,
-              pruneMaxVersions: maxVersions,
-              ...(options?.fileLock !== undefined ? { fileLock: options.fileLock } : {}),
-            });
+        const runPromotion = promoteFileVersionToLibrary({
+          ...basePromoteArgs,
+          skipIfLatestMatches: !forceRepairFromWork,
+          publishCurrent: !preserveHistoryOnly,
+          ...(preserveHistoryOnly ? { preserveExistingLatest: true } : {}),
+          pruneMaxVersions: maxVersions,
+          ...(options?.fileLock !== undefined ? { fileLock: options.fileLock } : {}),
+        });
 
         const promoteResult = yield* runPromotion.pipe(
           Effect.map((entry) => ({ ok: true as const, entry })),
@@ -726,7 +681,12 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
       return Effect.void;
     }
     const patches: ReadonlyArray<StudioPatch> = captured.map((entry) => {
-      deps.onVersionCommitted?.(scope, entry.file, entry.version);
+      if (
+        entry.file.latestVersionId === null ||
+        entry.version.versionId === entry.file.latestVersionId
+      ) {
+        deps.onVersionCommitted?.(scope, entry.file, entry.version);
+      }
       return {
         kind: "library_file_upserted" as const,
         file: entry.file,

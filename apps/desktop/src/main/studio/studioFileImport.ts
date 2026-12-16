@@ -221,6 +221,7 @@ export const stageWorkingCopyForChat = (args: {
           expectedSha256: srcHash.sha256,
           verifyReadBack: true,
           sourceContainmentRoot: args.directories.studioRoot,
+          destinationContainmentRoot: args.directories.studioRoot,
           expectedIdentity: { dev: srcHash.dev, ino: srcHash.ino },
         }),
       catch: () =>

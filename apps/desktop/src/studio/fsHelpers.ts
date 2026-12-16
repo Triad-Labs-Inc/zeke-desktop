@@ -321,6 +321,8 @@ export interface CopyFileSafeAsyncOptions {
    * handle-bound `O_NOFOLLOW | O_NONBLOCK` streaming copy.
    */
   readonly preferCoW?: boolean;
+  /** Optional containment root that `dstDir` and published paths must remain inside (rejecting symlinks). */
+  readonly destinationContainmentRoot?: string;
   /** Optional clone override used by tests to exercise CoW fallback deterministically. */
   readonly cowCloneFn?: (src: string, dst: string, flags: number) => Promise<void>;
 }
@@ -483,7 +485,18 @@ const stageVerifiedCopyAsync = async (
       throw new StudioFileTooLargeError({ sizeBytes: src.stat.size, maxBytes });
     }
 
+    if (options?.destinationContainmentRoot !== undefined) {
+      assertContainedPath(options.destinationContainmentRoot, dstDir, {
+        allowNonExistent: true,
+        rejectSymlinks: true,
+      });
+    }
     await mkdir(dstDir, { recursive: true, mode: 0o700 });
+    if (options?.destinationContainmentRoot !== undefined) {
+      assertContainedPath(options.destinationContainmentRoot, dstDir, {
+        rejectSymlinks: true,
+      });
+    }
 
     if (options?.preferCoW === true && options.expectedSha256 !== undefined) {
       const cloned = await tryStageCoWCloneAsync({
@@ -613,6 +626,12 @@ export const copyFileExclusiveAsync = async (
     options,
   );
   try {
+    if (options?.destinationContainmentRoot !== undefined) {
+      assertContainedPath(options.destinationContainmentRoot, dstPath, {
+        allowNonExistent: true,
+        rejectSymlinks: true,
+      });
+    }
     await link(tmpPath, dstPath);
     return { sizeBytes, sha256, usedCoW };
   } finally {
@@ -656,6 +675,11 @@ export const copyFileUniqueAsync = async (
   );
   const { tmpPath, sizeBytes, sha256 } = await stageVerifiedCopyAsync(srcPath, dstDir, options);
   try {
+    if (options?.destinationContainmentRoot !== undefined) {
+      assertContainedPath(options.destinationContainmentRoot, dstDir, {
+        rejectSymlinks: true,
+      });
+    }
     const ext = path.extname(baseName);
     const stem = ext.length > 0 ? baseName.slice(0, -ext.length) : baseName;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {

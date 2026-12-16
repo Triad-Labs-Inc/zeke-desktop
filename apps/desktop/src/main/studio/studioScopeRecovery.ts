@@ -18,15 +18,12 @@ import {
   promoteFileVersionToLibrary,
   pruneExcessVersions,
   repairCurrentFromCommittedSnapshot,
-  reRecordVerifiedSnapshotAsLatest,
   safeLstatEffect,
   type StudioLibraryFileLock,
   studioMaxLibraryVersions,
   unlinkFileBestEffortAsync,
 } from "./studioLibraryPromotion.ts";
 import { hasVerifiedCommittedCopyOnDiskAsync } from "./studioLibraryPublish.ts";
-import { sanitizeAttachmentName } from "./StudioDirectories.ts";
-import path from "node:path";
 
 /**
  * Startup crash/restart recovery for one `(accountId, workspaceId)` Studio scope:
@@ -90,11 +87,10 @@ const repairCommittedCurrentCopies = (
           let changed = false;
 
           // Reconcile any `.preserve-prev-*` / `.preserve-discard-*` backups left by an
-          // interrupted restore or capture BEFORE repairing `current/` so concurrent external
-          // edits moved aside prior to a crash are permanently captured in version history
-          // WITHOUT regressing `latestVersion` or overwriting newer live bytes in `current/`.
+          // interrupted restore or capture BEFORE repairing `current/`. Older backups are
+          // archived atomically (`preserveExistingLatest: true`) so `latest_version_id` and
+          // live `current/` can NEVER regress even if recovery is interrupted mid-flight.
           const preBackupLatestVersion = latestVersion;
-          let promotedOlderBackup = false;
           const libPaths = yield* Effect.try({
             try: () => directories.libraryFilePaths(scope, file.fileId),
             catch: () => undefined,
@@ -128,6 +124,7 @@ const repairCommittedCurrentCopies = (
                 yield* Effect.promise(() => unlinkFileBestEffortAsync(backupAbs));
                 continue;
               }
+              const matchesLatestHash = backupHash.sha256 === preBackupLatestVersion.sha256;
               const preservedBackup = yield* promoteFileVersionToLibrary({
                 store,
                 directories,
@@ -146,56 +143,20 @@ const repairCommittedCurrentCopies = (
                 runId: null,
                 skipIfLatestMatches: false,
                 publishCurrent: false,
+                preserveExistingLatest: !matchesLatestHash,
               }).pipe(Effect.orElseSucceed(() => null));
               if (preservedBackup !== null) {
                 changed = true;
                 versions = [preservedBackup.version, ...versions];
-                if (preservedBackup.version.sha256 === preBackupLatestVersion.sha256) {
+                if (matchesLatestHash) {
                   latestVersion = preservedBackup.version;
-                } else {
-                  promotedOlderBackup = true;
                 }
                 yield* Effect.promise(() => unlinkFileBestEffortAsync(backupAbs));
               }
             }
           }
 
-          // If we promoted an older `.preserve-prev-*` backup into history, re-record the
-          // previously committed latest version on top (with `publishCurrent: false`, falling
-          // back to verified live `current/` if its snapshot was lost) so SQLite and `current/`
-          // stay aligned on the newer content. Defer pruning until after head re-recording.
-          if (promotedOlderBackup) {
-            const safeLiveName = sanitizeAttachmentName(
-              path.basename(file.storagePath) || file.displayName,
-            );
-            const reRecorded = yield* reRecordVerifiedSnapshotAsLatest({
-              store,
-              directories,
-              scope,
-              file,
-              targetVersion: preBackupLatestVersion,
-              ...(libPaths !== null
-                ? { fallbackLiveCurrentAbs: path.join(libPaths.currentDir, safeLiveName) }
-                : {}),
-              pruneMaxVersions: studioMaxLibraryVersions,
-            });
-            if (reRecorded !== null) {
-              versions = [reRecorded.version, ...versions];
-              latestVersion = reRecorded.version;
-            } else {
-              yield* pruneExcessVersions(
-                store,
-                directories,
-                scope,
-                file.fileId,
-                studioMaxLibraryVersions,
-              ).pipe(Effect.orElseSucceed(() => 0));
-              versions = yield* store
-                .listLibraryFileVersions(scope, file.fileId)
-                .pipe(Effect.orElseSucceed(() => versions));
-              latestVersion = versions[0] ?? latestVersion;
-            }
-          } else if (changed) {
+          if (changed) {
             yield* pruneExcessVersions(
               store,
               directories,

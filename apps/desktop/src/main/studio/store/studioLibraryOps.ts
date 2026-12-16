@@ -79,6 +79,13 @@ export interface RecordLibraryFileVersionInput {
   readonly sizeBytes: number;
   readonly pinned?: boolean;
   readonly createdAt?: string;
+  /**
+   * When `true` and the file already has a committed `latest_version_id`, inserts
+   * the version row into history ONLY without changing `library_files.latest_version_id`,
+   * `size_bytes`, `updated_at`, or invalidating FTS5. Makes historical backup and stale-draft
+   * archival 100% crash-atomic in one SQLite transaction.
+   */
+  readonly preserveExistingLatest?: boolean;
 }
 
 export interface CommitLibraryFileWithVersionInput {
@@ -93,6 +100,8 @@ export interface CommitLibraryFileWithVersionInput {
     readonly pinned?: boolean;
     readonly createdAt?: string;
   };
+  /** See `RecordLibraryFileVersionInput.preserveExistingLatest`. */
+  readonly preserveExistingLatest?: boolean;
 }
 
 export interface CommitLibraryFileWithVersionResult {
@@ -298,7 +307,12 @@ export const makeLibraryOps = (args: {
     "SELECT * FROM library_file_versions WHERE file_id = ? AND version_number = ?",
   );
   const listVersionsStmt = db.prepare(
-    "SELECT * FROM library_file_versions WHERE file_id = ? ORDER BY version_number DESC",
+    `SELECT v.*
+       FROM library_file_versions AS v
+       INNER JOIN library_files AS f ON f.file_id = v.file_id
+      WHERE v.file_id = ?
+      ORDER BY CASE WHEN v.version_id = f.latest_version_id THEN 0 ELSE 1 END ASC,
+               v.version_number DESC`,
   );
   const deleteVersionStmt = db.prepare(
     `DELETE FROM library_file_versions
@@ -484,7 +498,16 @@ export const makeLibraryOps = (args: {
       createdAt,
     );
 
-    if (input.versionNumber > currentMaxVersion) {
+    const existingLatestRow =
+      input.preserveExistingLatest === true
+        ? selectFileLatestVersionStmt.get(input.fileId)
+        : undefined;
+    const keepCurrentLatest =
+      input.preserveExistingLatest === true &&
+      existingLatestRow !== undefined &&
+      typeof existingLatestRow.latest_version_id === "string";
+
+    if (!keepCurrentLatest && input.versionNumber > currentMaxVersion) {
       updateFileLatestVersionStmt.run(versionId, input.sizeBytes, createdAt, input.fileId);
       // Invalidate any stale FTS5 row from an older version atomically.
       deleteFtsStmt.run(input.fileId);
@@ -522,7 +545,15 @@ export const makeLibraryOps = (args: {
         assertNonNegativeInt("library_file_version", "sizeBytes", input.version.sizeBytes);
         assertOptionalIsoTimestamp("library_file_version", "createdAt", input.version.createdAt);
         return inStudioTransaction(db, () => {
-          const upserted = upsertLibraryFileInTx(input.file);
+          const existingBefore =
+            input.preserveExistingLatest === true && input.file.fileId !== undefined
+              ? selectActiveFileByIdStmt.get(input.file.fileId)
+              : undefined;
+          const keepExistingHead =
+            existingBefore !== undefined && typeof existingBefore.latest_version_id === "string";
+          const upserted = keepExistingHead
+            ? decodeLibraryFileRow(dbPath, existingBefore)
+            : upsertLibraryFileInTx(input.file);
           const version = recordVersionInTx({
             fileId: upserted.fileId,
             versionNumber: input.version.versionNumber,
@@ -537,6 +568,7 @@ export const makeLibraryOps = (args: {
             ...(input.version.createdAt !== undefined
               ? { createdAt: input.version.createdAt }
               : {}),
+            ...(keepExistingHead ? { preserveExistingLatest: true } : {}),
           });
           const latestRow = selectFileByIdStmt.get(upserted.fileId);
           const file = latestRow !== undefined ? decodeLibraryFileRow(dbPath, latestRow) : upserted;
