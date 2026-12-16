@@ -8,6 +8,7 @@
     "vitest.config.ts",
     "electron-builder.ts",
     "src/main",
+    "src/office",
     "src/preload",
     "src/runner",
     "src/studio",

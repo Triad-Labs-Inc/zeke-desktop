@@ -73,6 +73,7 @@ export const StudioIpcChannel = {
   readStudioDocument: "studio:read-document",
   patchStudioDocument: "studio:patch-document",
   exportStudioDocument: "studio:export-document",
+  saveStudioDocumentExport: "studio:save-document-export",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
   studioChanged: "studio:changed",
   /** Main -> window: coarse invalidation for hidden chats, scope switches, or crashes. */
@@ -111,6 +112,7 @@ export const studioChannels = [
   StudioIpcChannel.readStudioDocument,
   StudioIpcChannel.patchStudioDocument,
   StudioIpcChannel.exportStudioDocument,
+  StudioIpcChannel.saveStudioDocumentExport,
 ] as const;
 
 export type StudioChannel = (typeof studioChannels)[number];
@@ -512,6 +514,9 @@ export interface StudioPatchDocumentIpcRequest
 export interface StudioExportDocumentIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentExportRequest {}
 
+export interface StudioSaveDocumentExportIpcRequest
+  extends StudioExpectedScopeGuard, StudioDocumentExportRequest {}
+
 export interface StudioZekeApi {
   readonly getStudioSnapshot: () => Promise<StudioSnapshot>;
   readonly getStudioChatPage: (
@@ -606,6 +611,9 @@ export interface StudioZekeApi {
   readonly exportStudioDocument: (
     request: StudioExportDocumentIpcRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
+  readonly saveStudioDocumentExport: (
+    request: StudioSaveDocumentExportIpcRequest,
+  ) => Promise<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
   readonly onStudioChanged: (listener: (event: StudioChangedEvent) => void) => () => void;
   readonly onStudioInvalidated: (listener: (event: StudioInvalidatedEvent) => void) => () => void;
 }

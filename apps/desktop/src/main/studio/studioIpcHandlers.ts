@@ -406,6 +406,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.exportStudioDocument]: (
     input: unknown,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
+  readonly [StudioIpcChannel.saveStudioDocumentExport]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
 } & Record<StudioChannel, (input: unknown) => Effect.Effect<unknown>>;
 
 export const makeStudioIpcHandlers = Effect.gen(function* () {
@@ -588,6 +591,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
         ? studio.exportDocument(parsed.value)
         : invalidRequest("export document request");
     },
+
+    [StudioIpcChannel.saveStudioDocumentExport]: onValid(
+      decodeExportDocumentIpc,
+      "save document export request",
+      (req) => studio.saveDocumentExport(req),
+    ),
   };
   return handlers;
 });

@@ -28,8 +28,7 @@ import type {
 import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
 import { Clipboard } from "../members/Members.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
-import { RunnerSupervisor, type SupervisedStudioEvent } from "./RunnerSupervisor.ts";
-import { finalizeTracksAsInterrupted } from "./runnerEventCommitter.ts";
+import { RunnerSupervisor } from "./RunnerSupervisor.ts";
 import { StudioStore, type StudioStoreError } from "./store/StudioStore.ts";
 import { StudioDirectories } from "./StudioDirectories.ts";
 import {
@@ -47,6 +46,7 @@ import {
   type StudioFileOperationsService,
 } from "./studioFileOperations.ts";
 import type { ExtractionWorkerFactory } from "./studioLibraryIndexer.ts";
+import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
 import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
 import { runScopedStudioProviderAction } from "./studioProviderActions.ts";
 import {
@@ -59,12 +59,11 @@ import {
   studioDisabledAnswer,
 } from "./studioProjection.ts";
 import { previewChatHandoff } from "./studioSessionHandoff.ts";
+import { StudioRunScheduler, studioMaxGlobalConcurrentRuns } from "./studioScheduler.ts";
 import {
-  type ActiveRunEntry,
-  type QueuedRunEntry,
-  StudioRunScheduler,
-  studioMaxGlobalConcurrentRuns,
-} from "./studioScheduler.ts";
+  type DrainedShutdownEntries,
+  makeStudioSupervisorEventHandler,
+} from "./studioSupervisorEvents.ts";
 
 export { studioMaxGlobalConcurrentRuns };
 
@@ -98,6 +97,7 @@ export class StudioConfig extends Context.Service<
     readonly enabled: boolean;
     readonly modelCache?: StudioModelCacheStore;
     readonly indexWorkerFactory?: ExtractionWorkerFactory;
+    readonly slidesPdfPrinter?: StudioSlidesPdfPrinter;
   }
 >()("@zeke/desktop/StudioConfig") {}
 
@@ -474,6 +474,7 @@ const makeStudio = Effect.gen(function* () {
     ...(config.indexWorkerFactory !== undefined
       ? { indexWorkerFactory: config.indexWorkerFactory }
       : {}),
+    ...(config.slidesPdfPrinter !== undefined ? { slidesPdfPrinter: config.slidesPdfPrinter } : {}),
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
     runPromise,
     runFork: (effect) => {
@@ -485,144 +486,18 @@ const makeStudio = Effect.gen(function* () {
   });
   supervisor.setDocumentOpHandler?.((args) => fileOps.executeDocumentOpForRun(args));
 
-  type DrainedShutdownEntries = {
-    readonly released: ReadonlyArray<ActiveRunEntry>;
-    readonly queued: ReadonlyArray<QueuedRunEntry>;
-  };
-
-  const handleSupervisorEvent = (
-    event: SupervisedStudioEvent,
-    drainedShutdown?: DrainedShutdownEntries,
-  ): Effect.Effect<void> =>
-    Effect.gen(function* () {
-      switch (event.kind) {
-        case "committed": {
-          if (event.detail?.kind === "provider_session_bound") {
-            yield* dispatcher.onProviderSessionBound(
-              event.scope,
-              event.chatId,
-              event.runId,
-              event.detail.providerSessionId,
-            );
-            return;
-          }
-          if (event.detail?.kind === "run_finished") {
-            dispatcher.clearPendingFallbackReceipt(event.runId);
-            if (
-              event.detail.run.status === "failed" &&
-              event.detail.run.errorCode !== null &&
-              event.detail.run.errorCode.endsWith("_session_retired")
-            ) {
-              // Persist session retirement in SQLite and advance Main's credential
-              // generation so runner crashes/restarts never re-admit the stale ref.
-              yield* capabilities.retireProviderOnSessionRetired(event.detail.run.target.provider);
-            }
-            scheduler.releaseActive(event.runId);
-            yield* fileCapture.schedulePostRunCapture(event.scope, event.chatId, event.runId);
-            yield* dispatcher.pumpScheduler;
-          }
-          yield* projection.emitCommittedDetail(
-            event.scope,
-            event.chatId,
-            event.runId,
-            event.detail,
-          );
-          return;
-        }
-        case "run_dropped": {
-          dispatcher.clearPendingFallbackReceipt(event.runId);
-          scheduler.releaseActive(event.runId);
-          yield* dispatcher.pumpScheduler;
-          return;
-        }
-        case "runner_error": {
-          const targetScope = event.scope ?? currentScope;
-          if (targetScope === null || !sameStudioScope(currentScope, targetScope)) {
-            return;
-          }
-          const patch = {
-            kind: "runner_error" as const,
-            chatId: event.chatId,
-            runId: event.runId,
-            code: event.code,
-            message: event.message,
-          };
-          if (event.chatId !== null) {
-            yield* projection.emitChatPatchesOrInvalidate(targetScope, event.chatId, [patch]);
-          }
-          yield* projection.emitScopePatches(targetScope, [patch]);
-          return;
-        }
-        case "runner_crashed": {
-          for (const runId of event.interruptedRunIds) {
-            dispatcher.clearPendingFallbackReceipt(runId);
-            scheduler.releaseActive(runId);
-          }
-          // Interrupted runs are NEVER auto-restarted; user explicitly chooses Continue or Retry.
-          if (currentScope !== null && knownOpenScopes.has(scopeKeyOf(currentScope))) {
-            yield* projection.emitScopeInvalidated(currentScope, "runner_crashed");
-            if (visibleChatId !== null) {
-              yield* projection.emitScopeInvalidated(currentScope, "runner_crashed", visibleChatId);
-            }
-          }
-          yield* dispatcher.pumpScheduler;
-          return;
-        }
-        case "state_changed": {
-          if (event.state.phase === "ready") {
-            yield* capabilities.resyncAllToRunner;
-          }
-          if (
-            drainedShutdown !== undefined &&
-            (event.state.phase === "shutting_down" || event.state.phase === "stopped")
-          ) {
-            // Use ONLY the entries drained synchronously in `supervisor.subscribe` so an
-            // async catch-up on `supervisorEventChain` never cancels a brand-new run
-            // started after a failed update install returned the app to active use.
-            const { released, queued } = drainedShutdown;
-            const affectedScopes = new Map<string, StudioScope>();
-            for (const entry of released) {
-              dispatcher.clearPendingFallbackReceipt(entry.runId);
-              if (knownOpenScopes.has(entry.scopeKey)) {
-                affectedScopes.set(entry.scopeKey, entry.scope);
-              }
-            }
-            const openQueued = queued.filter((entry) => knownOpenScopes.has(entry.scopeKey));
-            for (const entry of queued) {
-              dispatcher.clearPendingFallbackReceipt(entry.runId);
-            }
-            for (const entry of openQueued) {
-              affectedScopes.set(entry.scopeKey, entry.scope);
-            }
-            if (openQueued.length > 0) {
-              yield* finalizeTracksAsInterrupted({
-                store,
-                tracks: openQueued,
-                errorCode: "app_shutdown",
-                errorMessage: "Zeke shut down.",
-              });
-            }
-            for (const scope of affectedScopes.values()) {
-              yield* projection.emitScopeInvalidated(scope, "runner_stopped");
-            }
-          }
-          if (currentScope !== null && knownOpenScopes.has(scopeKeyOf(currentScope))) {
-            yield* projection.emitScopePatches(currentScope, [
-              {
-                kind: "runner_state_changed",
-                runnerPhase: event.state.phase,
-                notice: scopeNoticeFor(currentScope, event.state.phase),
-              },
-            ]);
-          }
-          return;
-        }
-        default: {
-          const exhaustive: never = event;
-          void exhaustive;
-        }
-      }
-    });
+  const handleSupervisorEvent = makeStudioSupervisorEventHandler({
+    store,
+    scheduler,
+    dispatcher,
+    capabilities,
+    fileCapture,
+    projection,
+    knownOpenScopes,
+    getCurrentScope: () => currentScope,
+    getVisibleChatId: () => visibleChatId,
+    scopeNoticeFor,
+  });
 
   // Preserve strict FIFO ordering of supervisor events so stream revisions stay contiguous.
   const unsubscribeSupervisor = supervisor.subscribe((event) => {

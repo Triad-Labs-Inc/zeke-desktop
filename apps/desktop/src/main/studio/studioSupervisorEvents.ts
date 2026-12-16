@@ -1,0 +1,184 @@
+import { type RunnerSupervisorPhase, sameStudioScope, type StudioScope } from "@zeke/shared";
+import { Effect } from "effect";
+import type { SupervisedStudioEvent } from "./RunnerSupervisor.ts";
+import { finalizeTracksAsInterrupted } from "./runnerEventCommitter.ts";
+import type { StudioStoreService } from "./store/StudioStore.ts";
+import type { makeStudioCapabilities } from "./studioCapabilities.ts";
+import type { makeStudioDispatcher } from "./studioDispatch.ts";
+import type { makeStudioFileCaptureController } from "./studioFileCapture.ts";
+import { type makeStudioProjection, scopeKeyOf } from "./studioProjection.ts";
+import type { ActiveRunEntry, QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
+
+export interface DrainedShutdownEntries {
+  readonly released: ReadonlyArray<ActiveRunEntry>;
+  readonly queued: ReadonlyArray<QueuedRunEntry>;
+}
+
+export interface StudioSupervisorEventDeps {
+  readonly store: StudioStoreService;
+  readonly scheduler: StudioRunScheduler;
+  readonly dispatcher: ReturnType<typeof makeStudioDispatcher>;
+  readonly capabilities: ReturnType<typeof makeStudioCapabilities>;
+  readonly fileCapture: ReturnType<typeof makeStudioFileCaptureController>;
+  readonly projection: ReturnType<typeof makeStudioProjection>;
+  readonly knownOpenScopes: ReadonlyMap<string, StudioScope>;
+  readonly getCurrentScope: () => StudioScope | null;
+  readonly getVisibleChatId: () => string | null;
+  readonly scopeNoticeFor: (scope: StudioScope, phase: RunnerSupervisorPhase) => string | null;
+}
+
+/**
+ * Pure Effect handler for ordered `RunnerSupervisor` lifecycle and commit
+ * events, extracted from `Studio.ts` to keep the top-level service concise.
+ */
+export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps) => {
+  const {
+    store,
+    scheduler,
+    dispatcher,
+    capabilities,
+    fileCapture,
+    projection,
+    knownOpenScopes,
+    getCurrentScope,
+    getVisibleChatId,
+    scopeNoticeFor,
+  } = deps;
+
+  return (
+    event: SupervisedStudioEvent,
+    drainedShutdown?: DrainedShutdownEntries,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const currentScope = getCurrentScope();
+      const visibleChatId = getVisibleChatId();
+
+      switch (event.kind) {
+        case "committed": {
+          if (event.detail?.kind === "provider_session_bound") {
+            yield* dispatcher.onProviderSessionBound(
+              event.scope,
+              event.chatId,
+              event.runId,
+              event.detail.providerSessionId,
+            );
+            return;
+          }
+          if (event.detail?.kind === "run_finished") {
+            dispatcher.clearPendingFallbackReceipt(event.runId);
+            if (
+              event.detail.run.status === "failed" &&
+              event.detail.run.errorCode !== null &&
+              event.detail.run.errorCode.endsWith("_session_retired")
+            ) {
+              // Persist session retirement in SQLite and advance Main's credential
+              // generation so runner crashes/restarts never re-admit the stale ref.
+              yield* capabilities.retireProviderOnSessionRetired(event.detail.run.target.provider);
+            }
+            scheduler.releaseActive(event.runId);
+            yield* fileCapture.schedulePostRunCapture(event.scope, event.chatId, event.runId);
+            yield* dispatcher.pumpScheduler;
+          }
+          yield* projection.emitCommittedDetail(
+            event.scope,
+            event.chatId,
+            event.runId,
+            event.detail,
+          );
+          return;
+        }
+        case "run_dropped": {
+          dispatcher.clearPendingFallbackReceipt(event.runId);
+          scheduler.releaseActive(event.runId);
+          yield* dispatcher.pumpScheduler;
+          return;
+        }
+        case "runner_error": {
+          const targetScope = event.scope ?? currentScope;
+          if (targetScope === null || !sameStudioScope(currentScope, targetScope)) {
+            return;
+          }
+          const patch = {
+            kind: "runner_error" as const,
+            chatId: event.chatId,
+            runId: event.runId,
+            code: event.code,
+            message: event.message,
+          };
+          if (event.chatId !== null) {
+            yield* projection.emitChatPatchesOrInvalidate(targetScope, event.chatId, [patch]);
+          }
+          yield* projection.emitScopePatches(targetScope, [patch]);
+          return;
+        }
+        case "runner_crashed": {
+          for (const runId of event.interruptedRunIds) {
+            dispatcher.clearPendingFallbackReceipt(runId);
+            scheduler.releaseActive(runId);
+          }
+          // Interrupted runs are NEVER auto-restarted; user explicitly chooses Continue or Retry.
+          if (currentScope !== null && knownOpenScopes.has(scopeKeyOf(currentScope))) {
+            yield* projection.emitScopeInvalidated(currentScope, "runner_crashed");
+            if (visibleChatId !== null) {
+              yield* projection.emitScopeInvalidated(currentScope, "runner_crashed", visibleChatId);
+            }
+          }
+          yield* dispatcher.pumpScheduler;
+          return;
+        }
+        case "state_changed": {
+          if (event.state.phase === "ready") {
+            yield* capabilities.resyncAllToRunner;
+          }
+          if (
+            drainedShutdown !== undefined &&
+            (event.state.phase === "shutting_down" || event.state.phase === "stopped")
+          ) {
+            // Use ONLY the entries drained synchronously in `supervisor.subscribe` so an
+            // async catch-up on `supervisorEventChain` never cancels a brand-new run
+            // started after a failed update install returned the app to active use.
+            const { released, queued } = drainedShutdown;
+            const affectedScopes = new Map<string, StudioScope>();
+            for (const entry of released) {
+              dispatcher.clearPendingFallbackReceipt(entry.runId);
+              if (knownOpenScopes.has(entry.scopeKey)) {
+                affectedScopes.set(entry.scopeKey, entry.scope);
+              }
+            }
+            const openQueued = queued.filter((entry) => knownOpenScopes.has(entry.scopeKey));
+            for (const entry of queued) {
+              dispatcher.clearPendingFallbackReceipt(entry.runId);
+            }
+            for (const entry of openQueued) {
+              affectedScopes.set(entry.scopeKey, entry.scope);
+            }
+            if (openQueued.length > 0) {
+              yield* finalizeTracksAsInterrupted({
+                store,
+                tracks: openQueued,
+                errorCode: "app_shutdown",
+                errorMessage: "Zeke shut down.",
+              });
+            }
+            for (const scope of affectedScopes.values()) {
+              yield* projection.emitScopeInvalidated(scope, "runner_stopped");
+            }
+          }
+          if (currentScope !== null && knownOpenScopes.has(scopeKeyOf(currentScope))) {
+            yield* projection.emitScopePatches(currentScope, [
+              {
+                kind: "runner_state_changed",
+                runnerPhase: event.state.phase,
+                notice: scopeNoticeFor(currentScope, event.state.phase),
+              },
+            ]);
+          }
+          return;
+        }
+        default: {
+          const exhaustive: never = event;
+          void exhaustive;
+        }
+      }
+    });
+};

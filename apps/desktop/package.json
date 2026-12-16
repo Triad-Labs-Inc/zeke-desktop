@@ -53,6 +53,7 @@
     "lucide-react": "^1.80.0",
     "pdfjs-dist": "6.5.438",
     "plist": "^3.1.0",
+    "pptxgenjs": "4.0.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "semver": "~7.7.4",

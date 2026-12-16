@@ -9,6 +9,7 @@ import { StudioStore, type StudioStoreService } from "../src/main/studio/store/S
 import { Studio, StudioConfig, StudioListener } from "../src/main/studio/Studio.ts";
 import type { StudioModelCacheStore } from "../src/main/studio/studioCapabilityCache.ts";
 import type { ExtractionWorkerFactory } from "../src/main/studio/studioLibraryIndexer.ts";
+import type { StudioSlidesPdfPrinter } from "../src/main/studio/studioSlidesPdfExport.ts";
 import {
   StudioDirectories,
   StudioDirectoriesConfig,
@@ -70,6 +71,7 @@ export const makeStudioHarness = (options?: {
   readonly enabled?: boolean;
   readonly modelCache?: StudioModelCacheStore;
   readonly indexWorkerFactory?: ExtractionWorkerFactory;
+  readonly slidesPdfPrinter?: StudioSlidesPdfPrinter;
   readonly wrapStore?: (real: StudioStoreService) => Partial<StudioStoreService>;
   readonly pickFiles?: () => Effect.Effect<ReadonlyArray<string>, StudioDirectoryError>;
   readonly pickSavePath?: (
@@ -350,6 +352,9 @@ export const makeStudioHarness = (options?: {
             ...(options?.modelCache !== undefined ? { modelCache: options.modelCache } : {}),
             ...(options?.indexWorkerFactory !== undefined
               ? { indexWorkerFactory: options.indexWorkerFactory }
+              : {}),
+            ...(options?.slidesPdfPrinter !== undefined
+              ? { slidesPdfPrinter: options.slidesPdfPrinter }
               : {}),
           }),
         ),

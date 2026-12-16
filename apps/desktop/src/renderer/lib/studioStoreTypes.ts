@@ -5,6 +5,7 @@ import type {
   StudioApprovalDecision,
   StudioAttachmentRef,
   StudioChat,
+  StudioDocumentExportFormat,
   StudioHandoffPreview,
   StudioLibraryFile,
   StudioLibraryFileVersion,
@@ -189,6 +190,11 @@ export interface StudioStoreActions {
   readonly openLibraryFile: (fileId: string, versionNumber?: number) => Promise<boolean>;
   readonly revealLibraryFile: (fileId: string, versionNumber?: number) => Promise<boolean>;
   readonly saveLibraryFileCopy: (fileId: string, versionNumber?: number) => Promise<boolean>;
+  readonly saveDocumentExport: (
+    fileId: string,
+    format: StudioDocumentExportFormat,
+    versionNumber?: number,
+  ) => Promise<boolean>;
   readonly setActiveView: (view: StudioActiveView) => void;
   readonly openFilePreview: (fileId: string, versionNumber?: number | null) => Promise<void>;
   readonly closeFilePreview: () => void;

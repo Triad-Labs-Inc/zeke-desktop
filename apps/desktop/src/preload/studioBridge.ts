@@ -114,6 +114,8 @@ export const createStudioPreloadApi = (
     ipcRenderer.invoke(StudioIpcChannel.patchStudioDocument, request),
   exportStudioDocument: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.exportStudioDocument, request),
+  saveStudioDocumentExport: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.saveStudioDocumentExport, request),
   onStudioChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, event: StudioChangedEvent) => listener(event);
     ipcRenderer.on(StudioIpcChannel.studioChanged, handler);

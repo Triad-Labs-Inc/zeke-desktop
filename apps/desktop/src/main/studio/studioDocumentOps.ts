@@ -113,6 +113,16 @@ export interface StudioDocumentOpsService {
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
   ) => Effect.Effect<StudioDocumentOpResult<StudioDocumentPatchResult>>;
+  readonly prepareExport: (
+    ctx: StudioDocumentExecutionContext,
+    rawRequest: unknown,
+  ) => Effect.Effect<
+    | {
+        readonly ok: true;
+        readonly render: () => Effect.Effect<StudioDocumentOpResult<StudioDocumentExportResult>>;
+      }
+    | StudioDocumentOpFailureWire
+  >;
   readonly exportDocument: (
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
@@ -685,7 +695,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       );
     });
 
-  const exportDocument: StudioDocumentOpsService["exportDocument"] = (ctx, rawRequest) =>
+  const prepareExport: StudioDocumentOpsService["prepareExport"] = (ctx, rawRequest) =>
     Effect.gen(function* () {
       const parsed = decodeExportRequest(rawRequest);
       if (Option.isNone(parsed)) {
@@ -707,6 +717,22 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           const { file, version, document } = loaded.data;
 
           const handler = registry.get(document.kind);
+          if (handler?.prepareExport !== undefined) {
+            const renderThunk = yield* handler.prepareExport({
+              scope: ctx.scope,
+              document,
+              file,
+              version,
+              format: req.format,
+              ...(req.chartId !== undefined ? { chartId: req.chartId } : {}),
+              store,
+              directories,
+            });
+            if (renderThunk !== undefined) {
+              return { ok: true as const, render: renderThunk };
+            }
+          }
+
           if (handler?.exportDocument !== undefined) {
             const custom = yield* handler.exportDocument({
               scope: ctx.scope,
@@ -719,14 +745,14 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
               directories,
             });
             if (custom !== undefined) {
-              return custom;
+              return { ok: true as const, render: () => Effect.succeed(custom) };
             }
           }
 
           const stem = sanitizeDocumentFileStem(document.title);
           if (req.format === "json") {
             const contentUtf8 = canonicalJsonStringify(document);
-            return {
+            const result: StudioDocumentOpResult<StudioDocumentExportResult> = {
               ok: true as const,
               data: {
                 fileId: file.fileId,
@@ -740,6 +766,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
                 byteLength: Buffer.byteLength(contentUtf8, "utf8"),
               },
             };
+            return { ok: true as const, render: () => Effect.succeed(result) };
           }
 
           if (req.format === "svg") {
@@ -754,7 +781,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             }
             const svg = renderStudioChartSvg(chart);
             const safeChartStem = sanitizeDocumentFileStem(chart.id);
-            return {
+            const result: StudioDocumentOpResult<StudioDocumentExportResult> = {
               ok: true as const,
               data: {
                 fileId: file.fileId,
@@ -768,6 +795,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
                 byteLength: Buffer.byteLength(svg, "utf8"),
               },
             };
+            return { ok: true as const, render: () => Effect.succeed(result) };
           }
 
           return failDocOp(
@@ -776,6 +804,20 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           );
         }),
       );
+    });
+
+  const exportDocument: StudioDocumentOpsService["exportDocument"] = (ctx, rawRequest) =>
+    Effect.gen(function* () {
+      const prepared = yield* prepareExport(ctx, rawRequest);
+      if (!prepared.ok) {
+        return prepared;
+      }
+      // Execute potentially slow rendering (e.g., Chromium PDF / PPTX zip) outside `fileLock`.
+      const rendered = yield* prepared.render();
+      if (!isContextActive(ctx)) {
+        return failDocOp("storage_error", "Studio session or scope is no longer active.");
+      }
+      return rendered;
     });
 
   const execute: StudioDocumentOpsService["execute"] = (ctx, rawRequest) =>
@@ -806,5 +848,13 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       }
     });
 
-  return { registry, createDocument, readDocument, patchDocument, exportDocument, execute };
+  return {
+    registry,
+    createDocument,
+    readDocument,
+    patchDocument,
+    prepareExport,
+    exportDocument,
+    execute,
+  };
 };

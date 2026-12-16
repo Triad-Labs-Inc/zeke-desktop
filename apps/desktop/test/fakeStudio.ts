@@ -454,6 +454,16 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         message: "Document export not mocked.",
       });
     },
+    saveStudioDocumentExport: (request) => {
+      record("saveStudioDocumentExport", request);
+      if (options.studioHandlers?.saveStudioDocumentExport !== undefined) {
+        return options.studioHandlers.saveStudioDocumentExport(request);
+      }
+      return Promise.resolve<StudioAnswer<StudioSaveLibraryFileCopyResult>>({
+        ok: true,
+        data: { saved: true, fileName: `export.${request.format}` },
+      });
+    },
     onStudioChanged: (listener) => {
       changedListeners.add(listener);
       return () => {

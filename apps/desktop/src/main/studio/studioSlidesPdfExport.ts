@@ -1,0 +1,590 @@
+import {
+  isSafeStudioRasterDataUrl,
+  renderStudioSlidesPrintHtml,
+  sanitizeDocumentFileStem,
+  type StudioChartSpec,
+  type StudioCompanionPdfProvenance,
+  studioCompanionPdfProvenanceVersion,
+  type StudioCompanionPdfVerificationFailureReason,
+  type StudioLibraryFile,
+  type StudioLibraryFileVersion,
+  type StudioSlideResolvedAsset,
+  type StudioSlidesDeck,
+  verifyCompanionPdfProvenance,
+} from "@zeke/shared";
+import { Data, Effect } from "effect";
+import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { open, rename, rm } from "node:fs/promises";
+import { isSafeIdSegment, lstatIfExists, studioMaxFileBytes } from "../../studio/fsHelpers.ts";
+import { assertContainedPath } from "../../studio/pathContainment.ts";
+import { readFileBytesNoFollowAsync } from "./studioContainedFile.ts";
+
+/**
+ * Isolated Electron `printToPDF` exporter for Native Slides (`.slides.json`)
+ * and cryptographically bound companion PDF version verification.
+ *
+ * Security invariants:
+ * - Renders the exact single-layout static SVG/HTML (`renderStudioSlidesPrintHtml`)
+ *   inside a hidden, ephemeral, non-persistent `BrowserWindow` with
+ *   `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`,
+ *   `javascript: false`, `webSecurity: true`, `plugins: false`, `webgl: false`.
+ * - Cancels every network / file / blob / protocol request outside the exact
+ *   initial `data:text/html;charset=utf-8;base64,...` load and safe raster
+ *   `data:image/(png|jpeg|gif|webp);base64,...` images.
+ * - Denies all permissions, popups, and navigations; enforces a 30s hard
+ *   timeout and always destroys the `BrowserWindow` in `finally`.
+ * - Companion PDFs are bound to `(sourceFileId, sourceVersionId,
+ *   sourceVersionNumber, sourceSha256, pdfSha256)` so stale or wrong-version
+ *   companion PDFs are always rejected.
+ */
+
+export const studioSlidesPdfPrintTimeoutMs = 30_000;
+export const studioMaxSlidesPrintHtmlBytes = 36 * 1024 * 1024;
+export const studioMaxCompanionPdfBytes = 32 * 1024 * 1024;
+const studioMaxCompanionManifestBytes = 16 * 1024;
+
+export class StudioSlidesPdfExportError extends Data.TaggedError("StudioSlidesPdfExportError")<{
+  readonly code: "limit_exceeded" | "storage_error";
+  readonly message: string;
+}> {}
+
+export interface StudioSlidesPdfPrintRequest {
+  readonly html: string;
+  readonly title: string;
+  readonly slideCount: number;
+  readonly provenance: StudioCompanionPdfProvenance;
+}
+
+export type StudioSlidesPdfPrinter = (request: StudioSlidesPdfPrintRequest) => Promise<Uint8Array>;
+
+export interface StudioSlidesPdfExportOutput {
+  readonly bytes: Uint8Array;
+  readonly pdfSha256: string;
+  readonly provenance: StudioCompanionPdfProvenance;
+  readonly fileName: string;
+}
+
+/** Checks for a valid `%PDF-` header and bounded file size. */
+export const isValidPdfBytes = (bytes: Uint8Array): boolean =>
+  bytes.byteLength >= 5 &&
+  bytes.byteLength <= studioMaxFileBytes &&
+  bytes[0] === 0x25 && // %
+  bytes[1] === 0x50 && // P
+  bytes[2] === 0x44 && // D
+  bytes[3] === 0x46 && // F
+  bytes[4] === 0x2d; // -
+
+export const sha256HexBytes = (bytes: Uint8Array): string =>
+  createHash("sha256").update(bytes).digest("hex");
+
+export const studioSlidesPrintProtocolScheme = "zeke-slides-print";
+
+/**
+ * Pure request allowlist used by the isolated print `BrowserWindow`'s
+ * `webRequest.onBeforeRequest` hook: allows ONLY the exact initial ephemeral
+ * HTML URL (`zeke-slides-print://render/<token>/index.html` or `data:text/html;...`)
+ * and safe raster `data:image/...` payloads.
+ */
+export const isAllowedSlidesPrintRequestUrl = (
+  requestUrl: string,
+  expectedInitialUrl: string,
+): boolean => requestUrl === expectedInitialUrl || isSafeStudioRasterDataUrl(requestUrl);
+
+const withHardTimeout = async <T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  message: string,
+): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+};
+
+/**
+ * Production Electron isolated `BrowserWindow` PDF printer.
+ * Uses a dynamic `import("electron")` so pure Node tests can import this module
+ * without requiring an Electron runtime unless printing is actually invoked.
+ */
+export const createElectronSlidesPdfPrinter = (options?: {
+  readonly timeoutMs?: number;
+}): StudioSlidesPdfPrinter => {
+  const timeoutMs = options?.timeoutMs ?? studioSlidesPdfPrintTimeoutMs;
+
+  return async (request: StudioSlidesPdfPrintRequest): Promise<Uint8Array> => {
+    const htmlBytes = Buffer.byteLength(request.html, "utf8");
+    if (htmlBytes > studioMaxSlidesPrintHtmlBytes) {
+      throw new StudioSlidesPdfExportError({
+        code: "limit_exceeded",
+        message: "Slides print document exceeds maximum export size.",
+      });
+    }
+
+    const electronModule = await import("electron");
+    const BrowserWindow =
+      electronModule.BrowserWindow ??
+      (
+        electronModule as {
+          readonly default?: { readonly BrowserWindow?: typeof electronModule.BrowserWindow };
+        }
+      ).default?.BrowserWindow;
+    if (BrowserWindow === undefined) {
+      throw new StudioSlidesPdfExportError({
+        code: "storage_error",
+        message: "Electron BrowserWindow is unavailable for PDF export.",
+      });
+    }
+    const partition = `studio-slides-print-${randomUUID()}`;
+    const renderToken = randomUUID();
+    const expectedPrintUrl = `${studioSlidesPrintProtocolScheme}://render/${renderToken}/index.html`;
+    const htmlBuffer = Buffer.from(request.html, "utf8");
+
+    const win = new BrowserWindow({
+      show: false,
+      width: 1280,
+      height: 720,
+      useContentSize: true,
+      enableLargerThanScreen: true,
+      paintWhenInitiallyHidden: true,
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        javascript: false,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        plugins: false,
+        webgl: false,
+        partition,
+      },
+    });
+
+    const ses = win.webContents.session;
+    let protocolHandled = false;
+    try {
+      ses.setPermissionRequestHandler((_wc, _permission, callback) => {
+        callback(false);
+      });
+      // Serve the UTF-8 HTML document directly from memory over an ephemeral custom
+      // protocol on this isolated session to avoid Chromium's 2 MiB `data:` URL cap
+      // while preventing any host filesystem writes or network access.
+      ses.protocol.handle(studioSlidesPrintProtocolScheme, (protoReq) => {
+        if (protoReq.url === expectedPrintUrl) {
+          return new Response(htmlBuffer, {
+            status: 200,
+            headers: {
+              "content-type": "text/html; charset=utf-8",
+              "content-security-policy":
+                "default-src 'none'; img-src data:; style-src 'unsafe-inline';",
+            },
+          });
+        }
+        return new Response("Forbidden", { status: 403 });
+      });
+      protocolHandled = true;
+
+      ses.webRequest.onBeforeRequest((details, callback) => {
+        callback({
+          cancel: !isAllowedSlidesPrintRequestUrl(details.url, expectedPrintUrl),
+        });
+      });
+      win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      win.webContents.on("will-navigate", (event, url) => {
+        if (url !== expectedPrintUrl) {
+          event.preventDefault();
+        }
+      });
+
+      const pdfBuffer = await withHardTimeout(
+        (async () => {
+          await win.loadURL(expectedPrintUrl);
+          return await win.webContents.printToPDF({
+            pageSize: { width: 13.333333, height: 7.5 },
+            printBackground: true,
+            margins: { top: 0, bottom: 0, left: 0, right: 0 },
+            preferCSSPageSize: true,
+          });
+        })(),
+        timeoutMs,
+        "Timed out while rendering slides PDF.",
+      );
+      return new Uint8Array(pdfBuffer.buffer, pdfBuffer.byteOffset, pdfBuffer.byteLength);
+    } finally {
+      try {
+        if (!win.isDestroyed()) {
+          win.destroy();
+        }
+      } catch {
+        // Window already destroyed.
+      }
+      try {
+        ses.webRequest.onBeforeRequest(null);
+      } catch {
+        // Ignore teardown errors.
+      }
+      if (protocolHandled) {
+        try {
+          ses.protocol.unhandle(studioSlidesPrintProtocolScheme);
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
+      void ses.clearStorageData().catch(() => undefined);
+    }
+  };
+};
+
+export const exportSlidesToPdfEffect = (args: {
+  readonly title: string;
+  readonly file: Pick<StudioLibraryFile, "fileId">;
+  readonly version: Pick<StudioLibraryFileVersion, "versionId" | "versionNumber" | "sha256">;
+  readonly deck: StudioSlidesDeck;
+  readonly charts: ReadonlyArray<StudioChartSpec>;
+  readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
+  readonly printer?: StudioSlidesPdfPrinter;
+}): Effect.Effect<StudioSlidesPdfExportOutput, StudioSlidesPdfExportError> =>
+  Effect.gen(function* () {
+    const provenanceBase: StudioCompanionPdfProvenance = {
+      schemaVersion: studioCompanionPdfProvenanceVersion,
+      sourceFileId: args.file.fileId,
+      sourceVersionId: args.version.versionId,
+      sourceVersionNumber: args.version.versionNumber,
+      sourceSha256: args.version.sha256,
+    };
+
+    const html = renderStudioSlidesPrintHtml({
+      title: args.title,
+      deck: args.deck,
+      charts: args.charts,
+      resolvedAssets: args.resolvedAssets,
+      provenance: provenanceBase,
+    });
+
+    if (Buffer.byteLength(html, "utf8") > studioMaxSlidesPrintHtmlBytes) {
+      return yield* Effect.fail(
+        new StudioSlidesPdfExportError({
+          code: "limit_exceeded",
+          message: "Slides print document exceeds maximum export size.",
+        }),
+      );
+    }
+
+    const printer = args.printer ?? createElectronSlidesPdfPrinter();
+    const rawBytes = yield* Effect.tryPromise({
+      try: () =>
+        printer({
+          html,
+          title: args.title,
+          slideCount: args.deck.slides.length,
+          provenance: provenanceBase,
+        }),
+      catch: (error) =>
+        error instanceof StudioSlidesPdfExportError
+          ? error
+          : new StudioSlidesPdfExportError({
+              code: "storage_error",
+              message: "Could not generate PDF from slides deck.",
+            }),
+    });
+
+    if (rawBytes.byteLength > studioMaxFileBytes) {
+      return yield* Effect.fail(
+        new StudioSlidesPdfExportError({
+          code: "limit_exceeded",
+          message: "Generated PDF exceeds maximum allowed file size.",
+        }),
+      );
+    }
+    if (!isValidPdfBytes(rawBytes)) {
+      return yield* Effect.fail(
+        new StudioSlidesPdfExportError({
+          code: "storage_error",
+          message: "Generated PDF output failed header verification.",
+        }),
+      );
+    }
+
+    const pdfSha256 = sha256HexBytes(rawBytes);
+    const stem = sanitizeDocumentFileStem(args.title);
+    return {
+      bytes: rawBytes,
+      pdfSha256,
+      provenance: { ...provenanceBase, pdfSha256 },
+      fileName: `${stem}.pdf`,
+    };
+  });
+
+export type CompanionPdfReadResult =
+  | {
+      readonly ok: true;
+      readonly bytes: Uint8Array;
+      readonly provenance: StudioCompanionPdfProvenance;
+    }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | StudioCompanionPdfVerificationFailureReason
+        | "missing_file"
+        | "invalid_pdf"
+        | "invalid_manifest";
+    };
+
+/**
+ * Pure verification checking that a companion PDF's bytes are a valid PDF and
+ * that both its provenance manifest and byte SHA-256 strictly match `expected`.
+ */
+export const verifyCompanionPdfManifestAndBytes = (args: {
+  readonly manifest: StudioCompanionPdfProvenance | null | undefined;
+  readonly pdfBytes: Uint8Array;
+  readonly expected: StudioCompanionPdfProvenance;
+}):
+  | { readonly ok: true; readonly provenance: StudioCompanionPdfProvenance }
+  | {
+      readonly ok: false;
+      readonly reason: StudioCompanionPdfVerificationFailureReason | "invalid_pdf";
+    } => {
+  if (!isValidPdfBytes(args.pdfBytes)) {
+    return { ok: false, reason: "invalid_pdf" };
+  }
+  const actualPdfSha256 = sha256HexBytes(args.pdfBytes);
+  if (
+    args.expected.pdfSha256 !== undefined &&
+    args.expected.pdfSha256.toLowerCase() !== actualPdfSha256
+  ) {
+    return { ok: false, reason: "pdf_sha256_mismatch" };
+  }
+  const verified = verifyCompanionPdfProvenance(args.manifest, {
+    ...args.expected,
+    pdfSha256: actualPdfSha256,
+  });
+  if (!verified.ok) {
+    return verified;
+  }
+  return {
+    ok: true,
+    provenance: {
+      ...args.manifest!,
+      pdfSha256: actualPdfSha256,
+    },
+  };
+};
+
+const companionPdfPaths = (
+  previewsDir: string,
+  studioRoot: string,
+  fileId: string,
+  versionNumber: number,
+  allowNonExistent: boolean,
+): { readonly pdfPath: string; readonly manifestPath: string } | null => {
+  if (!isSafeIdSegment(fileId) || !Number.isSafeInteger(versionNumber) || versionNumber < 1) {
+    return null;
+  }
+  try {
+    const base = `${fileId}-v${versionNumber}-companion`;
+    const pdfPath = assertContainedPath(previewsDir, `${base}.pdf`, {
+      allowNonExistent,
+      rejectSymlinks: true,
+    });
+    const manifestPath = assertContainedPath(previewsDir, `${base}.json`, {
+      allowNonExistent,
+      rejectSymlinks: true,
+    });
+    assertContainedPath(studioRoot, pdfPath, { allowNonExistent, rejectSymlinks: true });
+    assertContainedPath(studioRoot, manifestPath, { allowNonExistent, rejectSymlinks: true });
+    return { pdfPath, manifestPath };
+  } catch {
+    return null;
+  }
+};
+
+const writeAtomicFileInDirAsync = async (
+  dir: string,
+  studioRoot: string,
+  targetPath: string,
+  bytes: Uint8Array,
+): Promise<void> => {
+  const tmpPath = assertContainedPath(dir, `.companion-tmp-${randomUUID()}`, {
+    allowNonExistent: true,
+    rejectSymlinks: true,
+  });
+  assertContainedPath(studioRoot, tmpPath, { allowNonExistent: true, rejectSymlinks: true });
+  const openFlags =
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  const handle = await open(tmpPath, openFlags, 0o600);
+  let closed = false;
+  try {
+    let offset = 0;
+    while (offset < bytes.byteLength) {
+      const { bytesWritten } = await handle.write(bytes, offset, bytes.byteLength - offset);
+      if (bytesWritten <= 0) {
+        throw new Error("Short write while caching companion PDF.");
+      }
+      offset += bytesWritten;
+    }
+    await handle.sync();
+    await handle.close();
+    closed = true;
+
+    const existing = lstatIfExists(targetPath);
+    if (existing !== undefined && (existing.isSymbolicLink() || !existing.isFile())) {
+      throw new Error("Refusing to replace non-regular companion file.");
+    }
+    await rename(tmpPath, targetPath);
+  } catch (error) {
+    if (!closed) {
+      await handle.close().catch(() => undefined);
+    }
+    await rm(tmpPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+};
+
+/**
+ * Atomically caches a companion PDF and its cryptographic provenance manifest
+ * inside `<scopeDir>/previews/`.
+ */
+export const writeVerifiedCompanionPdfAsync = async (args: {
+  readonly previewsDir: string;
+  readonly studioRoot: string;
+  readonly provenance: StudioCompanionPdfProvenance;
+  readonly pdfBytes: Uint8Array;
+}): Promise<StudioCompanionPdfProvenance> => {
+  if (!isValidPdfBytes(args.pdfBytes) || args.pdfBytes.byteLength > studioMaxCompanionPdfBytes) {
+    throw new Error("Refusing to cache invalid or oversized companion PDF bytes.");
+  }
+  const paths = companionPdfPaths(
+    args.previewsDir,
+    args.studioRoot,
+    args.provenance.sourceFileId,
+    args.provenance.sourceVersionNumber,
+    true,
+  );
+  if (paths === null) {
+    throw new Error("Invalid companion PDF cache coordinates.");
+  }
+  const pdfSha256 = sha256HexBytes(args.pdfBytes);
+  const manifest: StudioCompanionPdfProvenance = {
+    schemaVersion: studioCompanionPdfProvenanceVersion,
+    sourceFileId: args.provenance.sourceFileId,
+    sourceVersionId: args.provenance.sourceVersionId,
+    sourceVersionNumber: args.provenance.sourceVersionNumber,
+    sourceSha256: args.provenance.sourceSha256.toLowerCase(),
+    pdfSha256,
+  };
+  await writeAtomicFileInDirAsync(args.previewsDir, args.studioRoot, paths.pdfPath, args.pdfBytes);
+  await writeAtomicFileInDirAsync(
+    args.previewsDir,
+    args.studioRoot,
+    paths.manifestPath,
+    Buffer.from(JSON.stringify(manifest), "utf8"),
+  );
+  return manifest;
+};
+
+const parseProvenanceManifestJson = (raw: unknown): StudioCompanionPdfProvenance | null => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const schemaVersion: unknown = Reflect.get(raw, "schemaVersion");
+  const sourceFileId: unknown = Reflect.get(raw, "sourceFileId");
+  const sourceVersionId: unknown = Reflect.get(raw, "sourceVersionId");
+  const sourceVersionNumber: unknown = Reflect.get(raw, "sourceVersionNumber");
+  const sourceSha256: unknown = Reflect.get(raw, "sourceSha256");
+  const pdfSha256: unknown = Reflect.get(raw, "pdfSha256");
+  if (
+    schemaVersion !== 1 ||
+    typeof sourceFileId !== "string" ||
+    typeof sourceVersionId !== "string" ||
+    typeof sourceVersionNumber !== "number" ||
+    !Number.isSafeInteger(sourceVersionNumber) ||
+    typeof sourceSha256 !== "string" ||
+    typeof pdfSha256 !== "string"
+  ) {
+    return null;
+  }
+  return {
+    schemaVersion: studioCompanionPdfProvenanceVersion,
+    sourceFileId,
+    sourceVersionId,
+    sourceVersionNumber,
+    sourceSha256,
+    pdfSha256,
+  };
+};
+
+/**
+ * Reads a cached companion PDF from `<scopeDir>/previews/` ONLY if its sidecar
+ * manifest and PDF SHA-256 strictly match the expected version provenance.
+ */
+export const readVerifiedCompanionPdfAsync = async (args: {
+  readonly previewsDir: string;
+  readonly studioRoot: string;
+  readonly expected: StudioCompanionPdfProvenance;
+}): Promise<CompanionPdfReadResult> => {
+  const paths = companionPdfPaths(
+    args.previewsDir,
+    args.studioRoot,
+    args.expected.sourceFileId,
+    args.expected.sourceVersionNumber,
+    false,
+  );
+  if (paths === null) {
+    return { ok: false, reason: "missing_file" };
+  }
+
+  const manifestRead = await readFileBytesNoFollowAsync(
+    paths.manifestPath,
+    studioMaxCompanionManifestBytes,
+    args.studioRoot,
+  );
+  if (!manifestRead.ok) {
+    return { ok: false, reason: "missing_file" };
+  }
+
+  let parsedManifest: StudioCompanionPdfProvenance | null = null;
+  try {
+    const json: unknown = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(manifestRead.bytes),
+    );
+    parsedManifest = parseProvenanceManifestJson(json);
+  } catch {
+    return { ok: false, reason: "invalid_manifest" };
+  }
+  if (parsedManifest === null) {
+    return { ok: false, reason: "invalid_manifest" };
+  }
+
+  const pdfRead = await readFileBytesNoFollowAsync(
+    paths.pdfPath,
+    studioMaxCompanionPdfBytes,
+    args.studioRoot,
+  );
+  if (!pdfRead.ok) {
+    return { ok: false, reason: "missing_file" };
+  }
+
+  const verified = verifyCompanionPdfManifestAndBytes({
+    manifest: parsedManifest,
+    pdfBytes: pdfRead.bytes,
+    expected: args.expected,
+  });
+  if (!verified.ok) {
+    return verified;
+  }
+
+  return {
+    ok: true,
+    bytes: pdfRead.bytes,
+    provenance: verified.provenance,
+  };
+};

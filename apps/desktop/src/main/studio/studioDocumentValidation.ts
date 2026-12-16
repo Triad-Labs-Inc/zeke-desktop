@@ -59,6 +59,18 @@ export interface StudioDocumentKindHandler {
   }) => Effect.Effect<
     { readonly ok: true; readonly document: StudioDocumentEnvelope } | StudioDocumentOpFailureWire
   >;
+  readonly prepareExport?: (args: {
+    readonly scope: StudioScope;
+    readonly document: StudioDocumentEnvelope;
+    readonly file: StudioLibraryFile;
+    readonly version: StudioLibraryFileVersion;
+    readonly format: StudioDocumentExportFormat;
+    readonly chartId?: string;
+    readonly store: StudioStoreService;
+    readonly directories: StudioDirectoriesService;
+  }) => Effect.Effect<
+    (() => Effect.Effect<StudioDocumentOpResult<StudioDocumentExportResult>>) | undefined
+  >;
   readonly exportDocument?: (args: {
     readonly scope: StudioScope;
     readonly document: StudioDocumentEnvelope;
