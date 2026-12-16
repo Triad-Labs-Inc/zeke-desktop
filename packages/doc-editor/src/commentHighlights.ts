@@ -118,7 +118,14 @@ export const marksMayHaveChanged = (transaction: Transaction) => {
   const meta: unknown = transaction.getMeta(ySyncPluginKey);
   const remote = typeof meta === "object" && meta !== null && "isChangeOrigin" in meta;
   const uiEvent: unknown = transaction.getMeta("uiEvent");
-  if (remote || uiEvent === "paste" || uiEvent === "drop") return true;
+  if (
+    remote ||
+    uiEvent === "paste" ||
+    uiEvent === "drop" ||
+    transaction.getMeta("paste") === true
+  ) {
+    return true;
+  }
   return transaction.steps.some((step, index) => {
     if (!(step instanceof ReplaceStep) || !isUncommentedInline(step.slice)) return true;
     const before = transaction.docs[index];

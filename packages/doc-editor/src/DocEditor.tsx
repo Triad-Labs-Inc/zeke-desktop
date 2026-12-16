@@ -1,3 +1,4 @@
+import type { AnyExtension } from "@tiptap/core";
 import { Placeholder } from "@tiptap/extensions";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import { createCollaborativeDocExtensions, isSafeDocLinkUrl } from "@zeke/doc-format";
@@ -34,6 +35,7 @@ import {
 } from "./imageUploads.ts";
 import { createKeyRouter, DocEditorKeys } from "./keyRouter.ts";
 import { LinkPreviewPaste } from "./linkPreviewPaste.ts";
+import { MarkdownPaste } from "./markdownPaste.ts";
 import { deleteBlock, findBlock, updateImageAttrs } from "./mediaCommands.ts";
 import { DocMediaContext, noOpenBlockComments, type DocMediaEnvironment } from "./mediaContext.ts";
 import type {
@@ -174,6 +176,19 @@ export const defaultDocPlaceholder = "Start writing, or type / for blocks…";
 
 const noOpenComments: ReadonlySet<string> = new Set();
 
+// `MarkdownPaste` handles Markdown bold/italic/strike/code on paste with proper
+// CommonMark flanking rules; disabling Tiptap's regex paste rules on those marks
+// prevents false positives on plain text like `2 * 3 * 4` or rich HTML.
+const inlineMarkdownMarkNames: ReadonlySet<string> = new Set(["bold", "italic", "strike", "code"]);
+const marksWithoutPasteRules = new WeakMap<AnyExtension, AnyExtension>();
+const withoutPasteRules = (extension: AnyExtension): AnyExtension => {
+  const cached = marksWithoutPasteRules.get(extension);
+  if (cached !== undefined) return cached;
+  const extended = extension.extend({ addPasteRules: () => [] });
+  marksWithoutPasteRules.set(extension, extended);
+  return extended;
+};
+
 /** The element of the block `blockId`, matched by attribute value so no id goes into a selector. */
 const blockElementOf = (root: HTMLElement, blockId: string): Element | undefined =>
   [...root.querySelectorAll("[data-block-id]")].find(
@@ -295,7 +310,9 @@ export function DocEditor({
           ? DocImageWithView
           : extension.name === DocLinkPreviewWithView.name
             ? DocLinkPreviewWithView
-            : extension,
+            : inlineMarkdownMarkNames.has(extension.name)
+              ? withoutPasteRules(extension)
+              : extension,
       ),
       Placeholder.configure({ placeholder: placeholderText.get }),
       DocEditorKeys.configure({ router: keyRouter }),
@@ -309,6 +326,7 @@ export function DocEditor({
       CommentHighlights.configure({ read: comments.get, onSelectComment: selectComment.get }),
       DocImageUploads.configure({ controller: uploads }),
       LinkPreviewPaste.configure({ adapter: linkPreviews.get }),
+      MarkdownPaste,
     ],
     [
       ydoc,
