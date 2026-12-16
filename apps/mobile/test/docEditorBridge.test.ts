@@ -1778,5 +1778,31 @@ describe("the editor's page", () => {
     const introToolbar = posted.filter((m) => m.type === "toolbarState");
     expect(introToolbar.at(-1)?.state.inTable).toBe(true);
     expect(root().querySelectorAll(".ProseMirror > p")).toHaveLength(2);
+
+    // Pasting a rich HTML table from a browser or another doc into an empty mobile doc
+    // also appends a trailing paragraph below the table so touch users can keep typing.
+    const htmlTableRoom = docWith("");
+    send(snapshotOf(htmlTableRoom));
+    bodyElement().focus();
+    const htmlPaste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(htmlPaste, "clipboardData", {
+      value: {
+        getData: (type: string) =>
+          type === "text/html"
+            ? "<table><tr><th>Check</th><th>Status</th></tr><tr><td>CI</td><td>Green</td></tr></table>"
+            : type === "text/plain"
+              ? "Check\tStatus\nCI\tGreen"
+              : "",
+        files: [],
+        items: [],
+        types: ["text/plain", "text/html"],
+      },
+    });
+    bodyElement().dispatchEvent(htmlPaste);
+    await settle();
+    expect(root().querySelectorAll("table")).toHaveLength(1);
+    const topLevelChildren = [...bodyElement().children].map((el) => el.tagName);
+    expect(topLevelChildren).toEqual(["DIV", "P"]);
+    expect(bodyElement().firstElementChild?.className).toBe("zeke-doc-table-wrap");
   });
 });

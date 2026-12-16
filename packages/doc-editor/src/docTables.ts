@@ -1,6 +1,12 @@
 import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
-import { type EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
+import {
+  type EditorState,
+  Plugin,
+  PluginKey,
+  TextSelection,
+  type Transaction,
+} from "@tiptap/pm/state";
 import {
   addColumnAfter,
   addColumnBefore,
@@ -16,6 +22,7 @@ import {
   tableEditing,
   TableMap,
 } from "@tiptap/pm/tables";
+import { ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
 import { blockIdOf, Table } from "@zeke/doc-format";
 
 /**
@@ -304,6 +311,33 @@ const createTableNodeView = (initialNode: ProseMirrorNode) => {
   };
 };
 
+const trailingTableParagraphKey = new PluginKey("zekeDocTrailingTableParagraph");
+
+/**
+ * Ensures any local paste (plain Markdown or rich HTML from browsers/other docs)
+ * that leaves a `table` as the final block appends a trailing empty paragraph so
+ * touch-only mobile users without keyboard shortcuts can always tap below it.
+ */
+const trailingTableParagraphPlugin = (isEditable: () => boolean): Plugin =>
+  new Plugin({
+    key: trailingTableParagraphKey,
+    appendTransaction(transactions, _oldState, newState) {
+      if (!isEditable()) return null;
+      if (newState.doc.lastChild?.type.name !== "table") return null;
+      const hasLocalPaste = transactions.some(
+        (tr) =>
+          tr.docChanged &&
+          (tr.getMeta("paste") !== undefined || tr.getMeta("uiEvent") === "paste") &&
+          tr.getMeta(ySyncPluginKey) === undefined &&
+          tr.getMeta(yUndoPluginKey) === undefined,
+      );
+      if (!hasLocalPaste) return null;
+      const paragraphType = newState.schema.nodes["paragraph"];
+      if (paragraphType === undefined) return null;
+      return newState.tr.insert(newState.doc.content.size, paragraphType.create());
+    },
+  });
+
 export const DocTableWithView = Table.extend({
   priority: 120,
 
@@ -335,6 +369,6 @@ export const DocTableWithView = Table.extend({
   },
 
   addProseMirrorPlugins() {
-    return [tableEditing()];
+    return [tableEditing(), trailingTableParagraphPlugin(() => this.editor.isEditable)];
   },
 });

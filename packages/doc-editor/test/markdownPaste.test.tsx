@@ -1391,13 +1391,14 @@ describe("Markdown paste — GFM tables and unsupported link schemes", () => {
     expect(shiftView.body().textContent).toContain("| Check | Status |");
     expect(shiftView.body().textContent).toContain("[Neon thread](t3-thread://v2/example/thread)");
 
-    // Rich HTML table paste creates a native table and clamps hostile colspan.
+    // Rich HTML table paste creates a native table, clamps hostile colspan, and appends a trailing paragraph.
     const richTable = setupEditor();
     pasteClipboard(richTable.body(), {
       text: "A\tB\n1\t2",
       html: '<table><tr><th colspan="999999">A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>',
     });
     expect(richTable.body().querySelector("table")).not.toBeNull();
+    expect(docOf(richTable.ydoc).content?.map((b) => b.type)).toEqual(["table", "paragraph"]);
     expect(
       Number(richTable.body().querySelector("th")?.getAttribute("colspan") ?? "1"),
     ).toBeLessThanOrEqual(50);
