@@ -9,7 +9,8 @@ import {
   studioMaxDocumentCharts,
   studioMaxDocumentPatchOps,
 } from "@zeke/shared";
-import { Effect, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
+import { createHash } from "node:crypto";
 import { readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
@@ -17,6 +18,7 @@ import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { makeStudioIpcHandlers } from "../src/main/studio/studioIpcHandlers.ts";
+import { promoteFileVersionToLibrary } from "../src/main/studio/studioLibraryPromotion.ts";
 import { evaluateClaudeToolPermission } from "../src/runner/adapters/claudePermissionMediator.ts";
 import {
   makeStudioDocumentSdkMcpServer,
@@ -657,6 +659,113 @@ describe("Studio Document Validation, Asset Authorization & Claude SDK MCP (#385
           assert.strictEqual(latestExport.data.versionNumber, 2);
           assert.strictEqual(latestExport.data.versionId, latestRead.data.version.versionId);
           assert.include(latestExport.data.contentUtf8 ?? "", "External Editor Title");
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "preserves external saves that land during async staging or right before final publication and returns version_conflict",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const dirs = yield* StudioDirectories;
+
+          const created = yield* studio.createDocument({
+            kind: "slides",
+            title: "Race Base",
+            relativePath: "race.slides.json",
+          });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+          const fileId = created.data.file.fileId;
+          const currentAbs = path.join(dirs.scopeDir(scopeA), created.data.file.storagePath);
+          const stageFile = (title: string) => {
+            const payload = `${JSON.stringify({ ...created.data.document, title }, null, 2)}\n`;
+            const tmpAbs = path.join(
+              makeTempDir("studio-race-stage"),
+              `${title.replaceAll(" ", "-")}.json`,
+            );
+            writeFileSync(tmpAbs, payload, "utf8");
+            return {
+              tmpAbs,
+              payload,
+              sha256: createHash("sha256").update(payload, "utf8").digest("hex"),
+              sizeBytes: Buffer.byteLength(payload, "utf8"),
+            };
+          };
+
+          // Interleaving 1: external save arrives during staging (before SQLite commit).
+          const stale1 = stageFile("Stale Patch 1");
+          const ext1Payload = `${JSON.stringify({ ...created.data.document, title: "External During Staging" }, null, 2)}\n`;
+          const res1 = yield* Effect.result(
+            promoteFileVersionToLibrary({
+              store,
+              directories: dirs,
+              scope: scopeA,
+              fileId,
+              sourceAbsPath: stale1.tmpAbs,
+              expectedSha256: stale1.sha256,
+              expectedSizeBytes: stale1.sizeBytes,
+              displayName: created.data.file.displayName,
+              relativePath: created.data.file.relativePath,
+              origin: "generated",
+              mimeType: created.data.file.mimeType,
+              sourceChatId: null,
+              expectedLiveSha256: created.data.version.sha256,
+              beforeCommit: () =>
+                Effect.sync(() => {
+                  writeFileSync(currentAbs, ext1Payload, "utf8");
+                }),
+            }),
+          );
+          assert.isTrue(
+            Result.isFailure(res1) &&
+              res1.failure["_tag"] === "StudioPromotionError" &&
+              res1.failure.code === "version_conflict",
+          );
+          assert.include(readFileSync(currentAbs, "utf8"), "External During Staging");
+          const after1 = yield* studio.readDocument({ fileId });
+          assert.isTrue(after1.ok);
+          if (!after1.ok) return;
+          assert.strictEqual(after1.data.document.title, "External During Staging");
+
+          // Interleaving 2: external save arrives right before final publication (after SQLite commit).
+          const stale2 = stageFile("Stale Patch 2");
+          const ext2Payload = `${JSON.stringify({ ...created.data.document, title: "External Before Publish" }, null, 2)}\n`;
+          const res2 = yield* Effect.result(
+            promoteFileVersionToLibrary({
+              store,
+              directories: dirs,
+              scope: scopeA,
+              fileId,
+              sourceAbsPath: stale2.tmpAbs,
+              expectedSha256: stale2.sha256,
+              expectedSizeBytes: stale2.sizeBytes,
+              displayName: created.data.file.displayName,
+              relativePath: created.data.file.relativePath,
+              origin: "generated",
+              mimeType: created.data.file.mimeType,
+              sourceChatId: null,
+              expectedLiveSha256: after1.data.version.sha256,
+              beforePublishCurrent: () =>
+                Effect.sync(() => {
+                  writeFileSync(currentAbs, ext2Payload, "utf8");
+                }),
+            }),
+          );
+          assert.isTrue(
+            Result.isFailure(res2) &&
+              res2.failure["_tag"] === "StudioPromotionError" &&
+              res2.failure.code === "version_conflict",
+          );
+          assert.include(readFileSync(currentAbs, "utf8"), "External Before Publish");
+          const after2 = yield* studio.readDocument({ fileId });
+          assert.isTrue(after2.ok);
+          if (!after2.ok) return;
+          assert.strictEqual(after2.data.document.title, "External Before Publish");
         }).pipe(Effect.provide(harness.layer));
       }),
   );
