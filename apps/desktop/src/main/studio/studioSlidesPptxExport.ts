@@ -2,14 +2,13 @@ import {
   checkStudioSlidesExportBudget,
   computeStudioTableRowHeights,
   isSafeStudioRasterDataUrl,
-  isValidStudioChartHexColor,
   resolveStudioTableColumnWidths,
   sanitizeDocumentFileStem,
   studioChartDefaultLightPalette,
   type StudioChartLegendPosition,
   type StudioChartSpec,
   type StudioSlideChartElement,
-  type StudioSlideFontFamily,
+  studioSlideHeight,
   type StudioSlideImageElement,
   type StudioSlideResolvedAsset,
   type StudioSlidesDeck,
@@ -17,11 +16,27 @@ import {
   type StudioSlideTableElement,
   type StudioSlideTextElement,
   type StudioSlideTheme,
+  studioSlideWidth,
   validateStudioChartSpec,
 } from "@zeke/shared";
 import { Data, Effect } from "effect";
 import PptxGenJS from "pptxgenjs";
 import { studioMaxFileBytes } from "../../studio/fsHelpers.ts";
+import {
+  finiteOr,
+  getOwnResolvedAsset,
+  mapFontFace,
+  opacityToTransparency,
+  positivePxToIn,
+  pxToIn,
+  pxToPt,
+  safeHex6,
+  safeRectRadiusIn,
+  safeRotation,
+  sanitizeXmlText,
+  toPptxBase64Data,
+} from "./studioPptxHelpers.ts";
+import { patchPptxGraphicFrameRotations } from "./studioPptxPostProcess.ts";
 import { probeRasterDimensions } from "./studioRasterDimensions.ts";
 
 /**
@@ -48,96 +63,6 @@ export interface StudioSlidesPptxExportOutput {
   readonly bytes: Uint8Array;
   readonly fileName: string;
 }
-
-const finiteOr = (value: number | undefined, fallback: number): number =>
-  typeof value === "number" && Number.isFinite(value) ? value : fallback;
-
-const pxToIn = (px: number): number => Math.round((finiteOr(px, 0) / 96) * 10_000) / 10_000;
-const positivePxToIn = (px: number, minPx = 1): number =>
-  pxToIn(Math.max(minPx, finiteOr(px, minPx)));
-const pxToPt = (px: number, minPt = 1): number =>
-  Math.max(minPt, Math.round(finiteOr(px, minPt) * 0.75 * 100) / 100);
-const safeHex6 = (color: string | undefined, fallback = "111827"): string => {
-  if (typeof color === "string" && isValidStudioChartHexColor(color)) {
-    return color.slice(1).toUpperCase();
-  }
-  return fallback.replace(/^#/, "").toUpperCase();
-};
-const safeRotation = (rotation: number | undefined): number | undefined => {
-  if (typeof rotation !== "number" || !Number.isFinite(rotation) || rotation === 0) {
-    return undefined;
-  }
-  const normalized = ((rotation % 360) + 360) % 360;
-  return normalized === 0 ? undefined : Math.round(normalized * 100) / 100;
-};
-
-/**
- * Strips XML 1.0 disallowed control characters and unpaired surrogates so
- * PptxGenJS never emits ill-formed XML into `docProps/core.xml` or slides.
- */
-const sanitizeXmlText = (raw: string): string => {
-  const wellFormed = raw.toWellFormed().replaceAll("\r\n", "\n").replaceAll("\r", "\n");
-  let out = "";
-  for (let i = 0; i < wellFormed.length; i += 1) {
-    const code = wellFormed.charCodeAt(i);
-    if (
-      code <= 0x08 ||
-      code === 0x0b ||
-      code === 0x0c ||
-      (code >= 0x0e && code <= 0x1f) ||
-      code === 0xfffe ||
-      code === 0xffff
-    ) {
-      continue;
-    }
-    out += wellFormed[i]!;
-  }
-  return out;
-};
-
-const opacityToTransparency = (opacity: number | undefined): number | undefined => {
-  if (opacity === undefined || !Number.isFinite(opacity) || opacity >= 1) {
-    return undefined;
-  }
-  const clamped = Math.max(0, Math.min(1, opacity));
-  return Math.round((1 - clamped) * 100);
-};
-
-const mapFontFace = (
-  family: StudioSlideFontFamily | undefined,
-  theme: StudioSlideTheme,
-): string => {
-  if (family === "serif") {
-    const primary = theme.serifFont.split(",")[0]?.trim().replaceAll(/["']/g, "");
-    return primary && /^[A-Za-z0-9 -]{1,64}$/.test(primary) && !primary.startsWith("ui-")
-      ? primary
-      : "Georgia";
-  }
-  if (family === "mono") {
-    return "Courier New";
-  }
-  const primary = theme.sansFont.split(",")[0]?.trim().replaceAll(/["']/g, "");
-  if (primary && /^(?:Arial|Helvetica|Calibri|Verdana|Trebuchet MS)$/i.test(primary)) {
-    return primary;
-  }
-  return "Helvetica";
-};
-
-const safeRectRadiusIn = (radiusPx: number, minSidePx: number): number => {
-  const maxRectRadiusIn = Math.floor((pxToIn(minSidePx) / 2) * 10_000) / 10_000;
-  return Math.min(pxToIn(radiusPx), maxRectRadiusIn);
-};
-
-const toPptxBase64Data = (dataUrl: string): string =>
-  dataUrl.startsWith("data:") ? dataUrl.slice("data:".length) : dataUrl;
-
-const getOwnResolvedAsset = (
-  resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>,
-  assetId: string | undefined,
-): StudioSlideResolvedAsset | undefined =>
-  assetId !== undefined && Object.hasOwn(resolvedAssets, assetId)
-    ? resolvedAssets[assetId]
-    : undefined;
 
 const addTextElement = (
   slide: PptxGenJS.Slide,
@@ -436,6 +361,7 @@ const addTableElement = (
   slide: PptxGenJS.Slide,
   el: StudioSlideTableElement,
   theme: StudioSlideTheme,
+  registerGraphicFrameRotation?: (kind: "Table" | "Chart", rotationDeg: number) => string,
 ): void => {
   if (el.rows.length === 0) {
     return;
@@ -449,6 +375,8 @@ const addTableElement = (
   const cellColor = safeHex6(el.cellColor, safeHex6(theme.foreground));
   const fontSize = pxToPt(el.fontSize ?? 14, 4);
   const fontFace = mapFontFace("sans", theme);
+  const transparency = opacityToTransparency(el.opacity);
+  const rotation = safeRotation(el.rotation);
 
   const colW = resolveStudioTableColumnWidths(el).map(pxToIn);
   const rowH = computeStudioTableRowHeights(el).map(pxToIn);
@@ -462,8 +390,12 @@ const addTableElement = (
     return row.map((cellText) => ({
       text: sanitizeXmlText(cellText),
       options: {
-        fill: { color: fillHex },
+        fill: {
+          color: fillHex,
+          ...(transparency !== undefined ? { transparency } : {}),
+        },
         color: textHex,
+        ...(transparency !== undefined ? { transparency } : {}),
         bold: isHeader,
         fontFace,
         fontSize,
@@ -474,6 +406,11 @@ const addTableElement = (
     }));
   });
 
+  const objectName =
+    rotation !== undefined && registerGraphicFrameRotation !== undefined
+      ? registerGraphicFrameRotation("Table", rotation)
+      : undefined;
+
   slide.addTable(tableRows, {
     x: pxToIn(el.x),
     y: pxToIn(el.y),
@@ -481,6 +418,7 @@ const addTableElement = (
     colW,
     rowH,
     autoPage: false,
+    ...(objectName !== undefined ? { objectName } : {}),
   });
 };
 
@@ -531,7 +469,14 @@ const addChartElement = (
   el: StudioSlideChartElement,
   theme: StudioSlideTheme,
   charts: ReadonlyArray<StudioChartSpec>,
+  registerGraphicFrameRotation?: (kind: "Table" | "Chart", rotationDeg: number) => string,
 ): void => {
+  const transparency = opacityToTransparency(el.opacity);
+  const rotation = safeRotation(el.rotation);
+  const clampedOpacity =
+    el.opacity !== undefined && Number.isFinite(el.opacity)
+      ? Math.max(0, Math.min(1, el.opacity))
+      : 1;
   const rawSpec =
     el.chart ?? (el.chartId !== undefined ? charts.find((c) => c.id === el.chartId) : undefined);
   const validated = rawSpec !== undefined ? validateStudioChartSpec(rawSpec) : null;
@@ -542,13 +487,22 @@ const addChartElement = (
       y: pxToIn(el.y),
       w: positivePxToIn(el.width),
       h: positivePxToIn(el.height),
-      fill: { color: safeHex6(theme.surface) },
-      line: { color: safeHex6(theme.border), width: 1 },
+      fill: {
+        color: safeHex6(theme.surface),
+        ...(transparency !== undefined ? { transparency } : {}),
+      },
+      line: {
+        color: safeHex6(theme.border),
+        width: 1,
+        ...(transparency !== undefined ? { transparency } : {}),
+      },
       align: "center",
       valign: "middle",
       fontFace: mapFontFace("sans", theme),
       fontSize: 11,
       color: safeHex6(theme.mutedForeground),
+      ...(transparency !== undefined ? { transparency } : {}),
+      ...(rotation !== undefined ? { rotate: rotation } : {}),
     });
     return;
   }
@@ -649,7 +603,10 @@ const addChartElement = (
   // When a subtitle is present and the chart box is tall enough for a header,
   // emit an editable header (title + subtitle) above the native OOXML chart
   // strictly inside the saved bounding box (`headerPx + chartH === totalHeightPx`).
+  // If rotated, pivot both sub-box centers rigidly around the combined element center
+  // so header and chart rotate together without shearing or overlapping.
   const emitSubtitleHeader = hasSubtitle && totalHeightPx >= 56;
+  let chartX = el.x;
   let chartY = el.y;
   let chartH = totalHeightPx;
   if (emitSubtitleHeader) {
@@ -662,6 +619,7 @@ const addChartElement = (
           fontSize: 12,
           bold: true,
           color: fgHex,
+          ...(transparency !== undefined ? { transparency } : {}),
           breakLine: true,
         },
       });
@@ -673,6 +631,7 @@ const addChartElement = (
         fontSize: 9.5,
         bold: false,
         color: mutedHex,
+        ...(transparency !== undefined ? { transparency } : {}),
       },
     });
     const desiredHeaderPx = safeTitle.length > 0 ? 44 : 22;
@@ -681,31 +640,68 @@ const addChartElement = (
       Math.max(16, Math.floor(totalHeightPx * 0.3)),
       totalHeightPx - 40,
     );
+    chartH = totalHeightPx - headerPx;
+
+    let headerX = el.x;
+    let headerY = el.y;
+    chartY = el.y + headerPx;
+    if (rotation !== undefined) {
+      const cx = el.x + totalWidthPx / 2;
+      const cy = el.y + totalHeightPx / 2;
+      const rad = (rotation * Math.PI) / 180;
+      const sin = Math.sin(rad);
+      const cos = Math.cos(rad);
+      const dyHeader = -(totalHeightPx - headerPx) / 2;
+      const dyChart = headerPx / 2;
+      headerX = cx - dyHeader * sin - totalWidthPx / 2;
+      headerY = cy + dyHeader * cos - headerPx / 2;
+      chartX = cx - dyChart * sin - totalWidthPx / 2;
+      chartY = cy + dyChart * cos - chartH / 2;
+    }
+
     slide.addText(headerRuns, {
-      x: pxToIn(el.x),
-      y: pxToIn(el.y),
+      x: pxToIn(headerX),
+      y: pxToIn(headerY),
       w: positivePxToIn(totalWidthPx),
       h: positivePxToIn(headerPx),
-      fill: { color: bgHex },
+      fill: { color: bgHex, ...(transparency !== undefined ? { transparency } : {}) },
       align: "left",
       valign: "top",
       margin: [3, 6, 0, 6],
       wrap: true,
+      ...(rotation !== undefined ? { rotate: rotation } : {}),
     });
-    chartY = el.y + headerPx;
-    chartH = totalHeightPx - headerPx;
   }
 
+  const chartColorsOpacity =
+    spec.kind === "area"
+      ? transparency !== undefined
+        ? Math.max(1, Math.round(35 * clampedOpacity))
+        : 35
+      : transparency !== undefined
+        ? Math.max(1, Math.round(100 * clampedOpacity))
+        : undefined;
+  const objectName =
+    rotation !== undefined && registerGraphicFrameRotation !== undefined
+      ? registerGraphicFrameRotation("Chart", rotation)
+      : undefined;
+
   const chartOpts: PptxGenJS.IChartOpts = {
-    x: pxToIn(el.x),
+    x: pxToIn(chartX),
     y: pxToIn(chartY),
     w: positivePxToIn(totalWidthPx),
     h: positivePxToIn(chartH),
     chartColors,
     displayBlanksAs: "gap",
-    ...(spec.kind === "area" ? { chartColorsOpacity: 35 } : {}),
-    chartArea: { fill: { color: bgHex }, roundedCorners: false },
-    plotArea: { fill: { color: bgHex } },
+    ...(chartColorsOpacity !== undefined ? { chartColorsOpacity } : {}),
+    ...(objectName !== undefined ? { objectName } : {}),
+    chartArea: {
+      fill: { color: bgHex, ...(transparency !== undefined ? { transparency } : {}) },
+      roundedCorners: false,
+    },
+    plotArea: {
+      fill: { color: bgHex, ...(transparency !== undefined ? { transparency } : {}) },
+    },
     showTitle: !emitSubtitleHeader && safeTitle.length > 0,
     ...(!emitSubtitleHeader && safeTitle.length > 0
       ? {
@@ -829,18 +825,55 @@ export const exportSlidesToPptxEffect = (args: {
         const defaultFace = mapFontFace("sans", deck.theme);
         pptx.theme = { headFontFace: defaultFace, bodyFontFace: defaultFace };
 
-        for (const slideSpec of deck.slides) {
+        const rotationsBySlidePath = new Map<string, Map<string, number>>();
+        for (let slideIdx = 0; slideIdx < deck.slides.length; slideIdx += 1) {
+          const slideSpec = deck.slides[slideIdx]!;
+          const slideNumber = slideIdx + 1;
+          const slideEntryPath = `ppt/slides/slide${slideNumber}.xml`;
+          let frameSeq = 0;
+          const registerGraphicFrameRotation = (
+            kind: "Table" | "Chart",
+            rotationDeg: number,
+          ): string => {
+            frameSeq += 1;
+            const name = `Studio${kind}-${slideNumber}-${frameSeq}`;
+            let slideMap = rotationsBySlidePath.get(slideEntryPath);
+            if (slideMap === undefined) {
+              slideMap = new Map<string, number>();
+              rotationsBySlidePath.set(slideEntryPath, slideMap);
+            }
+            slideMap.set(name, Math.round(rotationDeg * 60_000));
+            return name;
+          };
+
           const slide = pptx.addSlide();
-          const bgAsset = getOwnResolvedAsset(resolvedAssets, slideSpec.background?.assetId);
-          if (bgAsset !== undefined && isSafeStudioRasterDataUrl(bgAsset.dataUrl)) {
-            slide.background = { data: toPptxBase64Data(bgAsset.dataUrl) };
-          } else {
-            slide.background = {
-              color: safeHex6(
-                slideSpec.background?.color,
-                safeHex6(deck.theme.background, "FFFFFF"),
-              ),
-            };
+          slide.background = {
+            color: safeHex6(slideSpec.background?.color, safeHex6(deck.theme.background, "FFFFFF")),
+          };
+          const bgAssetId = slideSpec.background?.assetId;
+          const bgAsset = getOwnResolvedAsset(resolvedAssets, bgAssetId);
+          if (
+            bgAssetId !== undefined &&
+            bgAsset !== undefined &&
+            isSafeStudioRasterDataUrl(bgAsset.dataUrl)
+          ) {
+            // Emit background image as a base cover-cropped layer matching the in-app SVG
+            // viewer's `preserveAspectRatio="xMidYMid slice"` instead of stretching to 16:9.
+            addImageElement(
+              slide,
+              {
+                id: `__slide-bg-${slideNumber}`,
+                kind: "image",
+                x: 0,
+                y: 0,
+                width: studioSlideWidth,
+                height: studioSlideHeight,
+                assetId: bgAssetId,
+                fit: "cover",
+              },
+              deck.theme,
+              resolvedAssets,
+            );
           }
 
           const ordered = slideSpec.elements
@@ -859,10 +892,10 @@ export const exportSlidesToPptxEffect = (args: {
                 addImageElement(slide, el, deck.theme, resolvedAssets);
                 break;
               case "table":
-                addTableElement(slide, el, deck.theme);
+                addTableElement(slide, el, deck.theme, registerGraphicFrameRotation);
                 break;
               case "chart":
-                addChartElement(pptx, slide, el, deck.theme, charts);
+                addChartElement(pptx, slide, el, deck.theme, charts, registerGraphicFrameRotation);
                 break;
               default: {
                 const exhaustive: never = el;
@@ -880,13 +913,14 @@ export const exportSlidesToPptxEffect = (args: {
         }
 
         const out = await pptx.write({ outputType: "uint8array", compression: true });
-        if (out instanceof Uint8Array) {
-          return out;
+        const generated =
+          out instanceof Uint8Array ? out : out instanceof ArrayBuffer ? new Uint8Array(out) : null;
+        if (generated === null) {
+          throw new Error("Unexpected PptxGenJS output type.");
         }
-        if (out instanceof ArrayBuffer) {
-          return new Uint8Array(out);
-        }
-        throw new Error("Unexpected PptxGenJS output type.");
+        return rotationsBySlidePath.size > 0
+          ? patchPptxGraphicFrameRotations(generated, rotationsBySlidePath)
+          : generated;
       },
       catch: () =>
         new StudioSlidesPptxExportError({

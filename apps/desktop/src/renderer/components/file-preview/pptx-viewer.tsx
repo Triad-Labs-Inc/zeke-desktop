@@ -368,10 +368,15 @@ export function PptxViewer({
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex items-center justify-between border-b border-border bg-card px-3 py-1.5 text-[12px]/4">
-          <span className="text-muted-foreground">Verified companion PDF</span>
-          <div className="inline-flex rounded-md border border-border p-0.5">
+          <span className="text-muted-foreground">Companion PDF</span>
+          <div
+            role="group"
+            aria-label="Preview mode"
+            className="inline-flex rounded-md border border-border p-0.5"
+          >
             <button
               type="button"
+              aria-pressed={false}
               onClick={() => setTierMode("slides")}
               className="rounded px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
             >
@@ -379,6 +384,7 @@ export function PptxViewer({
             </button>
             <button
               type="button"
+              aria-pressed={true}
               onClick={() => setTierMode("pdf")}
               className="rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
             >
@@ -495,9 +501,14 @@ export function PptxViewer({
             Notes
           </Button>
           {companionPdfBytes !== undefined ? (
-            <div className="inline-flex rounded-md border border-border p-0.5">
+            <div
+              role="group"
+              aria-label="Preview mode"
+              className="inline-flex rounded-md border border-border p-0.5"
+            >
               <button
                 type="button"
+                aria-pressed={true}
                 onClick={() => setTierMode("slides")}
                 className="rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
               >
@@ -505,6 +516,7 @@ export function PptxViewer({
               </button>
               <button
                 type="button"
+                aria-pressed={false}
                 onClick={() => {
                   setPresenting(false);
                   setTierMode("pdf");

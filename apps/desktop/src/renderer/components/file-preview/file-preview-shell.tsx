@@ -608,6 +608,9 @@ export function FilePreviewShell({
           <PptxViewer
             key={`${source.id}:${activeVersionNumber ?? "latest"}:${source.loaded.versionId ?? "live"}`}
             bytes={source.loaded.bytes}
+            {...(source.loaded.companionPdfBytes !== undefined
+              ? { companionPdfBytes: source.loaded.companionPdfBytes }
+              : {})}
             zoom={zoom}
             onOpenExternal={actions.onOpenExternal}
           />

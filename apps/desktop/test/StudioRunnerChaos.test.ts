@@ -1,11 +1,17 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { StudioScope } from "@zeke/shared";
+import {
+  type RunnerToMainEnvelope,
+  studioRunnerProtocolVersion,
+  type StudioScope,
+} from "@zeke/shared";
 import { Effect, Layer } from "effect";
 import { afterEach } from "vitest";
 import {
   type RunnerProcessFactory,
+  type RunnerProcessHandle,
   RunnerSupervisor,
 } from "../src/main/studio/RunnerSupervisor.ts";
+import type { SupervisedStudioEvent } from "../src/main/studio/runnerSupervisorTypes.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { makeFakeAdapter, shouldEnableFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
@@ -700,6 +706,232 @@ describe("Studio Runner Chaos & Supervision", () => {
                 (yield* store.listMessages(scope, chat.chatId))[1]?.content,
                 "Before hang",
               );
+            }),
+        );
+      }),
+  );
+
+  it.effect(
+    "fences isActive, drains in-flight document ops before runner_crashed, and skips queued stale-epoch doc ops",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempDir("zeke-studio-docop-crash-");
+        const workDir = makeTempDir("zeke-studio-docop-crash-work-");
+
+        let emitMessageToMain: ((msg: RunnerToMainEnvelope) => void) | undefined;
+        let emitExitToMain: ((code: number | null) => void) | undefined;
+        let currentEpoch = 0;
+
+        const spawnControlledRunner: RunnerProcessFactory = () => {
+          const spawnIdx = ++currentEpoch;
+          const msgListeners = new Set<(msg: unknown) => void>();
+          const exitListeners = new Set<(code: number | null) => void>();
+          const deliver = (msg: RunnerToMainEnvelope) => {
+            for (const fn of msgListeners) {
+              fn(msg);
+            }
+          };
+          const handle: RunnerProcessHandle = {
+            send: (raw: unknown) => {
+              if (
+                typeof raw === "object" &&
+                raw !== null &&
+                "epoch" in raw &&
+                typeof raw.epoch === "number" &&
+                "payload" in raw &&
+                typeof raw.payload === "object" &&
+                raw.payload !== null &&
+                "_tag" in raw.payload &&
+                raw.payload["_tag"] === "Initialize"
+              ) {
+                const initEpoch = raw.epoch;
+                queueMicrotask(() => {
+                  deliver({
+                    protocolVersion: studioRunnerProtocolVersion,
+                    epoch: initEpoch,
+                    seq: 1,
+                    payload: { _tag: "Ready" },
+                  });
+                });
+              }
+            },
+            onMessage: (listener) => {
+              msgListeners.add(listener);
+              if (spawnIdx === 1) {
+                emitMessageToMain = deliver;
+              }
+              return () => {
+                msgListeners.delete(listener);
+              };
+            },
+            onExit: (listener) => {
+              exitListeners.add(listener);
+              if (spawnIdx === 1) {
+                emitExitToMain = (code) => {
+                  for (const fn of exitListeners) {
+                    fn(code);
+                  }
+                };
+              }
+              return () => {
+                exitListeners.delete(listener);
+              };
+            },
+            kill: () => undefined,
+          };
+          queueMicrotask(() => {
+            deliver({
+              protocolVersion: studioRunnerProtocolVersion,
+              epoch: 0,
+              seq: 0,
+              payload: { _tag: "Hello", runnerPid: 77_000 + spawnIdx },
+            });
+          });
+          return handle;
+        };
+
+        yield* withReadySupervisor(
+          root,
+          { spawnRunner: spawnControlledRunner, baseBackoffMillis: 2_000 },
+          ({ store, supervisor }) =>
+            Effect.gen(function* () {
+              const eventsOrder: Array<string> = [];
+              const crashedEvents: Array<
+                Extract<SupervisedStudioEvent, { readonly kind: "runner_crashed" }>
+              > = [];
+              const seenOpKinds: Array<string> = [];
+              let capturedIsActive: (() => boolean) | undefined;
+              let resolveInFlightOp: (() => void) | undefined;
+              let resolveOpStarted: (() => void) | undefined;
+              const opStartedPromise = new Promise<void>((resolve) => {
+                resolveOpStarted = resolve;
+              });
+              const inFlightGate = new Promise<void>((resolve) => {
+                resolveInFlightOp = resolve;
+              });
+
+              const unsub = supervisor.subscribe((ev) => {
+                if (ev.kind === "runner_crashed") {
+                  eventsOrder.push("runner_crashed");
+                  crashedEvents.push(ev);
+                }
+              });
+
+              assert.isDefined(supervisor.setDocumentOpHandler);
+              supervisor.setDocumentOpHandler?.((args) =>
+                Effect.gen(function* () {
+                  const tag =
+                    typeof args.request === "object" &&
+                    args.request !== null &&
+                    "tag" in args.request &&
+                    typeof args.request.tag === "string"
+                      ? args.request.tag
+                      : "unknown";
+                  seenOpKinds.push(tag);
+                  if (tag === "in_flight") {
+                    capturedIsActive = args.isActive;
+                    assert.isTrue(args.isActive?.() === true);
+                    eventsOrder.push("in_flight_started");
+                    resolveOpStarted?.();
+                    yield* Effect.promise(() => inFlightGate);
+                    assert.isFalse(args.isActive?.() === true);
+                    eventsOrder.push("in_flight_drained");
+                  }
+                  return {
+                    ok: false as const,
+                    error: "storage_error" as const,
+                    message: "cancelled on crash",
+                  };
+                }),
+              );
+
+              try {
+                const chat = yield* store.createChat(scope, { title: "DocOp Crash", workDir });
+                const { run, dispatched } = yield* startAndDispatchRun({
+                  scope,
+                  chatId: chat.chatId,
+                  clientRequestId: "req-docop-crash-1",
+                  prompt: "Run doc op",
+                  workDir,
+                });
+                assert.isTrue(dispatched);
+                const runEpoch = supervisor.state().epoch;
+                assert.strictEqual(runEpoch, 1);
+
+                const nowIso = new Date().toISOString();
+                emitMessageToMain?.({
+                  protocolVersion: studioRunnerProtocolVersion,
+                  epoch: runEpoch,
+                  seq: 2,
+                  payload: { _tag: "RunStarted", runId: run.runId, startedAt: nowIso },
+                });
+                emitMessageToMain?.({
+                  protocolVersion: studioRunnerProtocolVersion,
+                  epoch: runEpoch,
+                  seq: 3,
+                  payload: {
+                    _tag: "document_op_request",
+                    requestId: "doc-op-in-flight",
+                    runId: run.runId,
+                    request: { tag: "in_flight" },
+                  },
+                });
+                yield* Effect.promise(() => opStartedPromise);
+                const checkInFlightActive = capturedIsActive;
+                assert.isDefined(checkInFlightActive);
+                if (checkInFlightActive === undefined) {
+                  return;
+                }
+                assert.isTrue(checkInFlightActive());
+
+                // Queue a TextDelta + second doc_op_request in commitChain and crash synchronously
+                // before commitChain reaches the queued stale-epoch doc_op_request.
+                emitMessageToMain?.({
+                  protocolVersion: studioRunnerProtocolVersion,
+                  epoch: runEpoch,
+                  seq: 4,
+                  payload: {
+                    _tag: "TextDelta",
+                    runId: run.runId,
+                    delta: "Before crash",
+                    createdAt: nowIso,
+                  },
+                });
+                emitMessageToMain?.({
+                  protocolVersion: studioRunnerProtocolVersion,
+                  epoch: runEpoch,
+                  seq: 5,
+                  payload: {
+                    _tag: "document_op_request",
+                    requestId: "doc-op-queued-stale",
+                    runId: run.runId,
+                    request: { tag: "queued_stale" },
+                  },
+                });
+                emitExitToMain?.(1);
+
+                // 1. Epoch advanced synchronously on crash -> isActive() immediately flips to false.
+                assert.isFalse(checkInFlightActive());
+
+                // 2. While in-flight doc op is blocked, recoverDeadEpoch MUST NOT release runner_crashed.
+                yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 60)));
+                assert.lengthOf(crashedEvents, 0);
+                assert.deepStrictEqual(seenOpKinds, ["in_flight"]);
+
+                // 3. Releasing the in-flight doc op allows recoverDeadEpoch to finish and emit runner_crashed.
+                resolveInFlightOp?.();
+                yield* waitForEffect(() => Effect.sync(() => crashedEvents.length === 1), 3_000);
+
+                assert.deepStrictEqual(eventsOrder, [
+                  "in_flight_started",
+                  "in_flight_drained",
+                  "runner_crashed",
+                ]);
+                assert.deepStrictEqual(crashedEvents[0]?.interruptedRunIds, [run.runId]);
+                assert.deepStrictEqual(seenOpKinds, ["in_flight"]);
+              } finally {
+                unsub();
+              }
             }),
         );
       }),

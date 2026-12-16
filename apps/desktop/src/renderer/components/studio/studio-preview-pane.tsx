@@ -49,10 +49,13 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
 
     let loaded: FilePreviewLoadedState;
     if (previewState.status === "ready" && previewState.payload.fileId === previewTarget.fileId) {
+      const companionPdfBytes =
+        previewState.payload.kind !== "slides" ? previewState.payload.companionPdfBytes : undefined;
       loaded = {
         status: "ready",
         versionId: previewState.payload.versionId,
         bytes: previewState.payload.bytes,
+        ...(companionPdfBytes !== undefined ? { companionPdfBytes } : {}),
         sizeBytes: previewState.payload.sizeBytes,
         mimeType: previewState.payload.mimeType,
       };

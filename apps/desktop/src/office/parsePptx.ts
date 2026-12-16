@@ -198,18 +198,48 @@ const identityGroupTransform: GroupTransform = {
   offsetY: 0,
 };
 
-const composeGroupTransform = (parent: GroupTransform, grpSp: XmlNode): GroupTransform => {
+interface ComposedGroupTransform {
+  readonly transform: GroupTransform;
+  readonly hasUnsupportedTransform: boolean;
+}
+
+const fullCircleRotUnits = 360 * 60_000;
+
+const hasUnsupportedGroupTransform = (xfrm: XmlNode): boolean => {
+  if (
+    xfrm.attrs.flipH === "1" ||
+    xfrm.attrs.flipH === "true" ||
+    xfrm.attrs.flipV === "1" ||
+    xfrm.attrs.flipV === "true"
+  ) {
+    return true;
+  }
+  const rawRot = xfrm.attrs.rot;
+  if (rawRot !== undefined) {
+    const rot = Number.parseFloat(rawRot);
+    if (Number.isFinite(rot)) {
+      const normalized = ((rot % fullCircleRotUnits) + fullCircleRotUnits) % fullCircleRotUnits;
+      if (normalized !== 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+const composeGroupTransform = (parent: GroupTransform, grpSp: XmlNode): ComposedGroupTransform => {
   const grpSpPr = xmlChild(grpSp, "grpSpPr");
   const xfrm = grpSpPr !== undefined ? xmlChild(grpSpPr, "xfrm") : undefined;
   if (xfrm === undefined) {
-    return parent;
+    return { transform: parent, hasUnsupportedTransform: false };
   }
+  const unsupported = hasUnsupportedGroupTransform(xfrm);
   const off = xmlChild(xfrm, "off");
   const ext = xmlChild(xfrm, "ext");
   const chOff = xmlChild(xfrm, "chOff");
   const chExt = xmlChild(xfrm, "chExt");
   if (off === undefined || ext === undefined || chOff === undefined || chExt === undefined) {
-    return parent;
+    return { transform: parent, hasUnsupportedTransform: unsupported };
   }
   const gx = Number.parseFloat(off.attrs.x ?? "");
   const gy = Number.parseFloat(off.attrs.y ?? "");
@@ -233,7 +263,7 @@ const composeGroupTransform = (parent: GroupTransform, grpSp: XmlNode): GroupTra
     chcx <= 0 ||
     chcy <= 0
   ) {
-    return parent;
+    return { transform: parent, hasUnsupportedTransform: unsupported };
   }
   const localScaleX = gcx / chcx;
   const localScaleY = gcy / chcy;
@@ -251,9 +281,12 @@ const composeGroupTransform = (parent: GroupTransform, grpSp: XmlNode): GroupTra
     scaleX <= 0 ||
     scaleY <= 0
   ) {
-    return parent;
+    return { transform: parent, hasUnsupportedTransform: unsupported };
   }
-  return { scaleX, scaleY, offsetX, offsetY };
+  return {
+    transform: { scaleX, scaleY, offsetX, offsetY },
+    hasUnsupportedTransform: unsupported,
+  };
 };
 
 const parseTransformBox = (
@@ -692,7 +725,26 @@ const parseSlideTree = async (
         alt,
       });
     } else if (child.local === "grpSp") {
-      const nextTransform = composeGroupTransform(groupTransform, child);
+      const { transform: nextTransform, hasUnsupportedTransform } = composeGroupTransform(
+        groupTransform,
+        child,
+      );
+      if (
+        hasUnsupportedTransform &&
+        !warnings.some(
+          (w) =>
+            w.slideIndex === slideIndex &&
+            w.kind === "unsupported_graphic" &&
+            w.label === "Transformed group",
+        )
+      ) {
+        warnings.push({
+          slideIndex,
+          kind: "unsupported_graphic",
+          label: "Transformed group",
+          detail: "Rotated or flipped grouped shapes may appear shifted in inline preview.",
+        });
+      }
       await parseSlideTree(
         child,
         slideIndex,

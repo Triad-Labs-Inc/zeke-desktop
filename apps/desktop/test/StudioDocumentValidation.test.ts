@@ -727,6 +727,15 @@ describe("Studio Document Validation, Asset Authorization & Claude SDK MCP (#385
               res1.failure.code === "version_conflict",
           );
           assert.include(readFileSync(currentAbs, "utf8"), "External During Staging");
+          const ext1Sha = createHash("sha256").update(ext1Payload, "utf8").digest("hex");
+          const fileBeforeRead1 = yield* store.getLibraryFile(scopeA, fileId);
+          const versionsBeforeRead1 = yield* store.listLibraryFileVersions(scopeA, fileId);
+          const latestBeforeRead1 = versionsBeforeRead1.find(
+            (v) => v.versionId === fileBeforeRead1?.latestVersionId,
+          );
+          assert.isDefined(latestBeforeRead1);
+          assert.strictEqual(latestBeforeRead1.sha256, ext1Sha);
+
           const after1 = yield* studio.readDocument({ fileId });
           assert.isTrue(after1.ok);
           if (!after1.ok) return;
@@ -762,6 +771,15 @@ describe("Studio Document Validation, Asset Authorization & Claude SDK MCP (#385
               res2.failure.code === "version_conflict",
           );
           assert.include(readFileSync(currentAbs, "utf8"), "External Before Publish");
+          const ext2Sha = createHash("sha256").update(ext2Payload, "utf8").digest("hex");
+          const fileBeforeRead2 = yield* store.getLibraryFile(scopeA, fileId);
+          const versionsBeforeRead2 = yield* store.listLibraryFileVersions(scopeA, fileId);
+          const latestBeforeRead2 = versionsBeforeRead2.find(
+            (v) => v.versionId === fileBeforeRead2?.latestVersionId,
+          );
+          assert.isDefined(latestBeforeRead2);
+          assert.strictEqual(latestBeforeRead2.sha256, ext2Sha);
+
           const after2 = yield* studio.readDocument({ fileId });
           assert.isTrue(after2.ok);
           if (!after2.ok) return;

@@ -1,6 +1,7 @@
 import {
   checkStudioDeckOverflow,
   collectEnvelopeAndDeckCharts,
+  studioCompanionPdfProvenanceVersion,
   StudioDocumentEnvelopeSchema,
   type StudioLibraryFile,
   type StudioLibraryFileVersion,
@@ -41,6 +42,7 @@ import {
   studioMaxSlidesAssetPreviewBytes,
   studioMaxSlidesTotalAssetsPreviewBytes,
 } from "./studioSlidesAssets.ts";
+import { readVerifiedCompanionPdfAsync, sha256HexBytes } from "./studioSlidesPdfExport.ts";
 
 export {
   resolveContainedLibraryFile,
@@ -65,6 +67,7 @@ export {
  */
 
 export const studioMaxPreviewBytes = 32 * 1024 * 1024;
+export const studioMaxCombinedPreviewBytes = 40 * 1024 * 1024;
 export const studioMaxTextPreviewBytes = 4 * 1024 * 1024;
 export const studioMaxImagePreviewBytes = 16 * 1024 * 1024;
 
@@ -76,6 +79,16 @@ const isSlidesDocumentPath = (filePath: string): boolean =>
 const isSlidesLibraryFile = (
   file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
 ): boolean => isSlidesDocumentPath(file.relativePath) || isSlidesDocumentPath(file.displayName);
+
+const pptxMimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+const isPptxLibraryFile = (
+  file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
+  safeMimeType: string,
+): boolean =>
+  path.extname(file.relativePath).toLowerCase() === ".pptx" ||
+  path.extname(file.displayName).toLowerCase() === ".pptx" ||
+  safeMimeType === pptxMimeType;
 
 const inlinePreviewableMimes = new Set([
   "application/pdf",
@@ -311,6 +324,43 @@ export const readStudioLibraryFilePreview = (args: {
       });
     }
 
+    let companionPdfBytes: Uint8Array | undefined;
+    if (isPptxLibraryFile(file, safeMimeType) && version !== null) {
+      const actualBytesSha256 = sha256HexBytes(read.bytes);
+      // Only load a companion PDF when the exact previewed bytes still match the
+      // committed version's SHA-256 (an externally edited live `.pptx` must NEVER
+      // display a stale companion PDF from the prior committed version).
+      if (actualBytesSha256 === version.sha256.toLowerCase()) {
+        const previewsDir = yield* args.directories
+          .ensurePreviewsDir(args.scope)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (previewsDir !== null) {
+          const companion = yield* Effect.tryPromise({
+            try: () =>
+              readVerifiedCompanionPdfAsync({
+                previewsDir,
+                studioRoot: args.directories.studioRoot,
+                expected: {
+                  schemaVersion: studioCompanionPdfProvenanceVersion,
+                  sourceFileId: file.fileId,
+                  sourceVersionId: version.versionId,
+                  sourceVersionNumber: version.versionNumber,
+                  sourceSha256: actualBytesSha256,
+                },
+              }),
+            catch: () => undefined,
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (
+            companion !== null &&
+            companion.ok &&
+            read.bytes.byteLength + companion.bytes.byteLength <= studioMaxCombinedPreviewBytes
+          ) {
+            companionPdfBytes = companion.bytes;
+          }
+        }
+      }
+    }
+
     return {
       ok: true as const,
       data: {
@@ -323,6 +373,7 @@ export const readStudioLibraryFilePreview = (args: {
         mimeType: safeMimeType,
         sizeBytes: read.bytes.byteLength,
         bytes: read.bytes,
+        ...(companionPdfBytes !== undefined ? { companionPdfBytes } : {}),
       },
     };
   });

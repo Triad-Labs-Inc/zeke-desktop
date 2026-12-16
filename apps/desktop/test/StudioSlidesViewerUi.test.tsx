@@ -24,6 +24,7 @@ import { makeOfficeSession, officeWork } from "../src/renderer/lib/office/office
 import { officeWorkerRefused } from "../src/renderer/lib/office/officeWorkerProtocol.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import type {
+  StudioLibraryFileBinaryPreviewPayload,
   StudioLibraryFileSlidesPreviewPayload,
   StudioResolvedPreviewAsset,
 } from "../src/studioIpc.ts";
@@ -840,5 +841,121 @@ describe("<StudioSlidesViewer> and <StudioPreviewPane> (#386)", () => {
         expectedScope: scopeA,
       });
     });
+  });
+
+  it("wires verified companionPdfBytes through StudioPreviewPane and FilePreviewShell into PptxViewer", async () => {
+    stubZeke({});
+    const parseSpy = vi.spyOn(officeWork, "parsePptx").mockResolvedValue({
+      slides: [
+        {
+          index: 1,
+          title: "Board Deck",
+          elements: [
+            {
+              kind: "text",
+              role: "title",
+              box: { xPct: 10, yPct: 10, wPct: 80, hPct: 20 },
+              paragraphs: [
+                {
+                  runs: [{ text: "Board Deck", bold: true, italic: false }],
+                  level: 0,
+                  bullet: false,
+                  align: "left",
+                },
+              ],
+            },
+          ],
+          notes: "",
+          warnings: [],
+        },
+      ],
+      aspectRatio: 16 / 9,
+      warnings: [],
+      truncated: false,
+    } satisfies ParsedPptxDeck);
+
+    try {
+      const pptxFile: StudioLibraryFile = {
+        fileId: "file-pptx-comp-1",
+        sourceChatId: null,
+        sourceChatTitle: null,
+        origin: "imported",
+        relativePath: "board.pptx",
+        storagePath: "library/file-pptx-comp-1/current/board.pptx",
+        originalPath: "library/file-pptx-comp-1/original/board.pptx",
+        displayName: "board.pptx",
+        mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        sizeBytes: 512,
+        latestVersionId: "ver-1",
+        createdAt: "2026-12-16T00:00:00Z",
+        updatedAt: "2026-12-16T00:00:00Z",
+        deletedAt: null,
+      };
+      const version1: StudioLibraryFileVersion = {
+        versionId: "ver-1",
+        fileId: pptxFile.fileId,
+        versionNumber: 1,
+        snapshotPath: "library/file-pptx-comp-1/versions/v1.pptx",
+        sha256: "a".repeat(64),
+        sizeBytes: 512,
+        pinned: false,
+        runId: null,
+        createdAt: "2026-12-16T00:00:00Z",
+      };
+      const withCompanion: StudioLibraryFileBinaryPreviewPayload = {
+        fileId: pptxFile.fileId,
+        versionId: version1.versionId,
+        versionNumber: 1,
+        isLatest: true,
+        displayName: pptxFile.displayName,
+        relativePath: pptxFile.relativePath,
+        mimeType: pptxFile.mimeType,
+        sizeBytes: 16,
+        bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+        companionPdfBytes: new TextEncoder().encode("%PDF-1.4\n%%EOF\n"),
+      };
+
+      act(() => {
+        studioStore.setState({
+          scope: scopeA,
+          enabled: true,
+          libraryFiles: [pptxFile],
+          fileVersionsById: { [pptxFile.fileId]: [version1] },
+          previewTarget: { fileId: pptxFile.fileId, versionNumber: null },
+          previewState: { status: "ready", payload: withCompanion },
+        });
+      });
+
+      render(<StudioPreviewPane />);
+      await waitFor(() => {
+        expect(screen.getByText("Slide 1 of 1")).toBeTruthy();
+      });
+
+      const pdfToggle = screen.getByRole("button", { name: "PDF" });
+      expect(pdfToggle).toBeTruthy();
+      expect(pdfToggle.getAttribute("aria-pressed")).toBe("false");
+      fireEvent.click(pdfToggle);
+      expect(screen.getByText("Companion PDF")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "PDF" }).getAttribute("aria-pressed")).toBe("true");
+
+      // Switch back to slides and verify omitting companionPdfBytes hides the PDF toggle.
+      fireEvent.click(screen.getByRole("button", { name: "Slides" }));
+      const withoutCompanion: StudioLibraryFileBinaryPreviewPayload = {
+        ...withCompanion,
+        versionId: "ver-2",
+        versionNumber: 2,
+      };
+      delete (withoutCompanion as { companionPdfBytes?: Uint8Array }).companionPdfBytes;
+      act(() => {
+        studioStore.setState({
+          previewState: { status: "ready", payload: withoutCompanion },
+        });
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "PDF" })).toBeNull();
+      });
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 });

@@ -458,6 +458,7 @@ export interface StudioLibraryFileBinaryPreviewPayload {
   readonly mimeType: string;
   readonly sizeBytes: number;
   readonly bytes: Uint8Array;
+  readonly companionPdfBytes?: Uint8Array;
   readonly notice?: string;
 }
 
