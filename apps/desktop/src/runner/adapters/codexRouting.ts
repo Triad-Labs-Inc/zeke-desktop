@@ -520,6 +520,21 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
           return { action: "decline", content: null };
         case "item/tool/requestUserInput":
           return { answers: {} };
+        case "item/tool/call":
+          return {
+            contentItems: [
+              {
+                type: "inputText",
+                text: JSON.stringify({
+                  ok: false,
+                  error: "not_found",
+                  message:
+                    "Tool call declined because the turn is inactive or the tool is unsupported.",
+                }),
+              },
+            ],
+            success: false,
+          };
         default:
           return { decision: "decline" };
       }

@@ -21,6 +21,7 @@ import {
   studioClientVersion,
 } from "./adapterUtils.ts";
 import {
+  agentDisallowsHttpMcp,
   antigravityColdStartGraceMillis,
   extractAcpConfigInfo,
   extractAcpModeInfo,
@@ -53,7 +54,15 @@ import {
   type JsonRpcTransport,
 } from "./jsonRpcTransport.ts";
 import { createProbeTracker } from "./modelDiscovery.ts";
-import { tryHandleStudioDocumentRpcRequest } from "./documentOpsTools.ts";
+import {
+  getStudioDocumentToolSchemas,
+  tryHandleStudioDocumentRpcRequest,
+} from "./documentOpsTools.ts";
+import {
+  type AcpHttpMcpServerConfig,
+  startStudioDocumentMcpHttpServer,
+  type StudioDocumentMcpHttpServerHandle,
+} from "./studioDocumentMcpHttp.ts";
 
 /**
  * Antigravity harness adapter speaking standard ACP over stdio to the user's
@@ -276,8 +285,9 @@ const openOrResumeAcpSession = async (params: {
   readonly input: AdapterRunInput;
   readonly signal: AbortSignal;
   readonly rpcTimeoutMillis: number;
+  readonly mcpServers: ReadonlyArray<AcpHttpMcpServerConfig>;
 }): Promise<OpenedAcpSession | null> => {
-  const { rpc, input, signal, rpcTimeoutMillis } = params;
+  const { rpc, input, signal, rpcTimeoutMillis, mcpServers } = params;
   let acpSessionId: string | undefined;
   let sessionMeta: unknown;
   let fellBackToFreshSession = false;
@@ -293,7 +303,7 @@ const openOrResumeAcpSession = async (params: {
         const racedResume = await raceWithAbort(
           rpc.request(
             method,
-            { sessionId: input.nativeSessionRef, cwd: input.workDir, mcpServers: [] },
+            { sessionId: input.nativeSessionRef, cwd: input.workDir, mcpServers },
             rpcTimeoutMillis,
           ),
           signal,
@@ -325,7 +335,7 @@ const openOrResumeAcpSession = async (params: {
 
   if (acpSessionId === undefined) {
     const racedNew = await raceWithAbort(
-      rpc.request("session/new", { cwd: input.workDir, mcpServers: [] }, rpcTimeoutMillis),
+      rpc.request("session/new", { cwd: input.workDir, mcpServers }, rpcTimeoutMillis),
       signal,
     );
     if (racedNew.aborted) {
@@ -589,6 +599,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
       let transport: JsonRpcTransport | undefined;
       let acpSessionId: string | undefined;
       let terminateProc: ((graceMillis?: number) => Promise<void>) | undefined;
+      let docMcpServer: StudioDocumentMcpHttpServerHandle | undefined;
       let cancelPromise: Promise<void> | undefined;
       let terminalEmitted = false;
       let cancelNotifySent = false;
@@ -610,11 +621,11 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         input.emitter.emitTerminal(info);
       };
 
-      const emitAbortedTerminal = (retiredDetail: string) => {
+      const emitAbortedTerminal = (retiredDetail: string, preferRetired = false) => {
         emitTerminalOnce(
           isUserCancelled()
             ? { status: "cancelled" }
-            : retiredByCredentials
+            : retiredByCredentials || (preferRetired && !disposedByAdapter)
               ? {
                   status: "failed",
                   errorCode: "antigravity_session_retired",
@@ -643,6 +654,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
       const shutdownProcess = async (reason: string, graceMillis?: number) => {
         sendSessionCancelOnce();
         transport?.close(reason);
+        void docMcpServer?.close().catch(() => undefined);
         await terminateProc?.(graceMillis).catch(() => undefined);
       };
 
@@ -805,11 +817,19 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             return;
           }
 
+          if (input.documentOps !== undefined && !agentDisallowsHttpMcp(initResp)) {
+            docMcpServer = await startStudioDocumentMcpHttpServer(
+              input.documentOps,
+              getStudioDocumentToolSchemas(input),
+              cancelController.signal,
+            );
+          }
           const opened = await openOrResumeAcpSession({
             rpc,
             input,
             signal: cancelController.signal,
             rpcTimeoutMillis,
+            mcpServers: docMcpServer !== undefined ? [docMcpServer.mcpServerConfig] : [],
           });
           if (opened === null) {
             emitAbortedTerminal("Antigravity credentials changed before the session could open.");
@@ -869,20 +889,9 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             },
           );
           if (!sessionStillValid) {
-            emitTerminalOnce(
-              isUserCancelled()
-                ? { status: "cancelled" }
-                : disposedByAdapter
-                  ? {
-                      status: "failed",
-                      errorCode: "antigravity_adapter_disposed",
-                      errorMessage: "Antigravity runner stopped.",
-                    }
-                  : {
-                      status: "failed",
-                      errorCode: "antigravity_session_retired",
-                      errorMessage: "Antigravity credentials changed before the turn could start.",
-                    },
+            emitAbortedTerminal(
+              "Antigravity credentials changed before the turn could start.",
+              true,
             );
             return;
           }
@@ -973,6 +982,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             activeRuns.delete(activeRunEntry);
           }
           transport?.close("run_finished");
+          await docMcpServer?.close().catch(() => undefined);
           await terminateProc?.(disposeGraceMillis).catch(() => undefined);
         }
       })();

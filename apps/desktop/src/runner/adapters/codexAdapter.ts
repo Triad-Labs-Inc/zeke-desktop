@@ -13,6 +13,7 @@ import {
 } from "./adapterUtils.ts";
 import { type CliDiscoveryDeps, createCapabilityProber, makeCodexCliSpec } from "./cliDiscovery.ts";
 import {
+  buildCodexThreadParams,
   codexDescriptor,
   type CodexPermissionPolicy,
   codexServerKeyOf,
@@ -36,6 +37,7 @@ import {
   makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
+import { buildCodexDynamicDocumentTools } from "./documentOpsTools.ts";
 import {
   createJsonRpcTransport,
   isJsonRpcTransportFailure,
@@ -228,7 +230,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           "initialize",
           {
             clientInfo: { name: "zeke-desktop", version: studioClientVersion },
-            capabilities: null,
+            capabilities: { experimentalApi: true },
           },
           rpcTimeoutMillis,
         );
@@ -277,14 +279,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         const racedResume = await raceWithAbort(
           server.transport.request(
             "thread/resume",
-            {
-              threadId: input.nativeSessionRef,
-              model: input.target.model,
-              cwd: input.workDir,
-              approvalPolicy: policy.approvalPolicy,
-              approvalsReviewer: policy.approvalsReviewer,
-              sandbox: policy.sandbox,
-            },
+            buildCodexThreadParams(input, policy, { threadId: input.nativeSessionRef }),
             rpcTimeoutMillis,
           ),
           abortSignal,
@@ -306,16 +301,16 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
     }
 
     if (threadId === undefined) {
+      const dynamicTools =
+        input.documentOps !== undefined ? buildCodexDynamicDocumentTools(input) : undefined;
       const racedStart = await raceWithAbort(
         server.transport.request(
           "thread/start",
-          {
-            model: input.target.model,
-            cwd: input.workDir,
-            approvalPolicy: policy.approvalPolicy,
-            approvalsReviewer: policy.approvalsReviewer,
-            sandbox: policy.sandbox,
-          },
+          buildCodexThreadParams(
+            input,
+            policy,
+            dynamicTools !== undefined ? { dynamicTools } : undefined,
+          ),
           rpcTimeoutMillis,
         ),
         abortSignal,

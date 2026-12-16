@@ -215,6 +215,199 @@ export interface StudioDocumentToolSchema {
   readonly inputSchema: Readonly<Record<string, unknown>>;
 }
 
+const documentAssetJsonSchema: Readonly<Record<string, unknown>> = {
+  type: "object",
+  required: ["assetId", "libraryFileId"],
+  additionalProperties: false,
+  properties: {
+    assetId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
+    libraryFileId: {
+      type: "string",
+      minLength: 1,
+      maxLength: studioMaxDocumentIdLength,
+      description:
+        "Verified libraryFileId from the current workspace scope (never a host path/URL).",
+    },
+    mimeType: { type: "string", minLength: 1, maxLength: 255 },
+    alt: { type: "string", maxLength: 500 },
+  },
+};
+
+const documentChartJsonSchema: Readonly<Record<string, unknown>> = {
+  type: "object",
+  required: ["id", "kind", "categories", "series"],
+  additionalProperties: false,
+  properties: {
+    id: { type: "string", minLength: 1, maxLength: 128 },
+    kind: { type: "string", enum: ["bar", "column", "line", "area", "pie", "doughnut", "scatter"] },
+    title: { type: "string", maxLength: 200 },
+    subtitle: { type: "string", maxLength: 200 },
+    categories: { type: "array", items: { type: "string", maxLength: 120 }, maxItems: 200 },
+    series: {
+      type: "array",
+      minItems: 1,
+      maxItems: 16,
+      items: {
+        type: "object",
+        required: ["id", "name", "values"],
+        additionalProperties: false,
+        properties: {
+          id: { type: "string", minLength: 1, maxLength: 128 },
+          name: { type: "string", minLength: 1, maxLength: 120 },
+          values: { type: "array", items: { type: ["number", "null"] }, maxItems: 200 },
+          color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" },
+        },
+      },
+    },
+    xValues: { type: "array", items: { type: "number" }, maxItems: 200 },
+    valueAxis: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        min: { type: "number" },
+        max: { type: "number" },
+        step: { type: "number", exclusiveMinimum: 0 },
+        unit: { type: "string", maxLength: 24 },
+        format: { type: "string", enum: ["number", "currency", "percent", "compact"] },
+      },
+    },
+    legendPosition: { type: "string", enum: ["top", "bottom", "right", "none"] },
+    showDataLabels: { type: "boolean" },
+    showGridlines: { type: "boolean" },
+    stacked: { type: "boolean" },
+    palette: {
+      type: "array",
+      minItems: 1,
+      maxItems: 16,
+      items: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" },
+    },
+  },
+};
+
+const documentElementJsonSchema: Readonly<Record<string, unknown>> = {
+  type: "object",
+  required: ["id", "kind"],
+  additionalProperties: false,
+  properties: {
+    id: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
+    kind: { type: "string", enum: [...studioDocumentElementKinds] },
+    assetId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
+    chartId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
+    chart: documentChartJsonSchema,
+    content: { type: "string", maxLength: 200_000 },
+    props: { type: "object" },
+  },
+};
+
+const initialDocumentEnvelopeJsonSchema: Readonly<Record<string, unknown>> = {
+  type: "object",
+  required: ["schemaVersion", "kind", "docId", "title", "elements", "assets", "charts", "metadata"],
+  additionalProperties: false,
+  properties: {
+    schemaVersion: { type: "integer", const: studioDocumentSchemaVersion },
+    kind: { type: "string", enum: [...studioDocumentKinds] },
+    docId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
+    title: { type: "string", minLength: 1, maxLength: studioMaxDocumentTitleLength },
+    elements: {
+      type: "array",
+      items: documentElementJsonSchema,
+      maxItems: studioMaxDocumentElements,
+    },
+    assets: { type: "array", items: documentAssetJsonSchema, maxItems: studioMaxDocumentAssets },
+    charts: { type: "array", items: documentChartJsonSchema, maxItems: studioMaxDocumentCharts },
+    metadata: { type: "object" },
+    body: { type: "object" },
+  },
+};
+
+const documentPatchOpVariantsJsonSchema: ReadonlyArray<Readonly<Record<string, unknown>>> = [
+  {
+    type: "object",
+    required: ["op", "title"],
+    additionalProperties: false,
+    properties: {
+      op: { const: "set_title" },
+      title: { type: "string", minLength: 1, maxLength: studioMaxDocumentTitleLength },
+    },
+  },
+  {
+    type: "object",
+    required: ["op", "element"],
+    additionalProperties: false,
+    properties: {
+      op: { const: "upsert_element" },
+      element: documentElementJsonSchema,
+      index: { type: "integer", minimum: 0 },
+    },
+  },
+  {
+    type: "object",
+    required: ["op", "elementId"],
+    additionalProperties: false,
+    properties: {
+      op: { const: "remove_element" },
+      elementId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
+    },
+  },
+  {
+    type: "object",
+    required: ["op", "elementIds"],
+    additionalProperties: false,
+    properties: {
+      op: { const: "reorder_elements" },
+      elementIds: {
+        type: "array",
+        items: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
+      },
+    },
+  },
+  {
+    type: "object",
+    required: ["op", "chart"],
+    additionalProperties: false,
+    properties: {
+      op: { const: "upsert_chart" },
+      chart: documentChartJsonSchema,
+    },
+  },
+  {
+    type: "object",
+    required: ["op", "chartId"],
+    additionalProperties: false,
+    properties: {
+      op: { const: "remove_chart" },
+      chartId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
+    },
+  },
+  {
+    type: "object",
+    required: ["op", "asset"],
+    additionalProperties: false,
+    properties: {
+      op: { const: "upsert_asset" },
+      asset: documentAssetJsonSchema,
+    },
+  },
+  {
+    type: "object",
+    required: ["op", "assetId"],
+    additionalProperties: false,
+    properties: {
+      op: { const: "remove_asset" },
+      assetId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
+    },
+  },
+  {
+    type: "object",
+    required: ["op", "body"],
+    additionalProperties: false,
+    properties: {
+      op: { const: "replace_body" },
+      body: { type: "object" },
+    },
+  },
+];
+
 /**
  * Provider-agnostic JSON-Schema tool definitions exposed identically to every
  * Studio harness (`claude-code`, `codex`, `antigravity`, `fake`).
@@ -223,7 +416,8 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
   {
     name: studioDocumentToolNames.create,
     operation: "create",
-    description: "Create a new scoped Studio document (slides or sheets) in the workspace library.",
+    description:
+      "Create a new scoped Studio document (slides or sheets) in the workspace library. Supply optional initialDocument (full versioned envelope) or initialBody.",
     inputSchema: {
       type: "object",
       required: ["kind", "title"],
@@ -232,7 +426,7 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
         kind: { type: "string", enum: [...studioDocumentKinds] },
         title: { type: "string", minLength: 1, maxLength: studioMaxDocumentTitleLength },
         relativePath: { type: "string", minLength: 1, maxLength: 512 },
-        initialDocument: { type: "object" },
+        initialDocument: initialDocumentEnvelopeJsonSchema,
         initialBody: { type: "object" },
         chatId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
       },
@@ -257,7 +451,7 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
     name: studioDocumentToolNames.patch,
     operation: "patch",
     description:
-      "Atomically patch a scoped Studio document using base-version optimistic concurrency.",
+      "Atomically patch a scoped Studio document using expectedBaseVersionId or expectedBaseVersionNumber. Supported ops: set_title, upsert_element, remove_element, reorder_elements, upsert_chart, remove_chart, upsert_asset, remove_asset, replace_body.",
     inputSchema: {
       type: "object",
       required: ["fileId", "ops"],
@@ -272,9 +466,9 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
         expectedBaseVersionNumber: { type: "integer", minimum: 1 },
         ops: {
           type: "array",
-          minLength: 1,
-          maxLength: studioMaxDocumentPatchOps,
-          items: { type: "object" },
+          minItems: 1,
+          maxItems: studioMaxDocumentPatchOps,
+          items: { oneOf: documentPatchOpVariantsJsonSchema },
         },
       },
     },

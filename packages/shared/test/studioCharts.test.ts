@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   computeStudioChartLayout,
+  escapeSvgText,
   formatStudioChartValue,
   renderStudioChartSvg,
   type StudioChartKind,
@@ -282,6 +283,14 @@ describe("studioCharts", () => {
           ],
         }),
       },
+      {
+        label: "XML-forbidden control char in title",
+        spec: sampleChart({ title: "Bad\u0001Title" }),
+      },
+      {
+        label: "XML-forbidden control char in category",
+        spec: sampleChart({ categories: ["Q1\u0000", "Q2", "Q3", "Q4"] }),
+      },
     ];
 
     for (const testCase of badCases) {
@@ -396,5 +405,59 @@ describe("studioCharts", () => {
     assert.strictEqual(scatterLayout.scatterPoints.length, 4);
     assert.isAbove(scatterLayout.xDomain!.max, scatterLayout.xDomain!.min);
     assertNoNaNInSvg(renderStudioChartSvg(constScatter), "scatter constant xValues");
+
+    // XML-forbidden control chars are stripped defensively by escapeSvgText
+    assert.strictEqual(escapeSvgText("A\u0001B\u0000C\u001fD"), "ABCD");
+
+    // Tiny positive values (1e-10 .. 2e-10) scale properly without flattening to 0
+    const tinyLine = sampleChart({
+      kind: "line",
+      categories: ["T1", "T2"],
+      series: [{ id: "s1", name: "Trace", values: [1e-10, 2e-10] }],
+      valueAxis: { format: "number" },
+    });
+    const tinyLayout = computeStudioChartLayout(tinyLine, { width: 640, height: 360 });
+    assert.isBelow(tinyLayout.valueDomain.max, 1e-6);
+    const pt0 = tinyLayout.lines[0]!.points[0]!;
+    const pt1 = tinyLayout.lines[0]!.points[1]!;
+    assert.isAbove(Math.abs(pt0.cy - pt1.cy), 40, "tiny values must span visible plot height");
+    assert.notStrictEqual(tinyLayout.yTicks[tinyLayout.yTicks.length - 1]!.label, "0");
+
+    // 16-series chart and 40-slice pie chart wrap/cap legends strictly within SVG viewport
+    const wideLegend = sampleChart({
+      kind: "line",
+      series: Array.from({ length: 16 }, (_, i) => ({
+        id: `s-${i}`,
+        name: `Series Name ${i + 1}`,
+        values: [10 + i, 20 + i, 30 + i, 40 + i],
+      })),
+      legendPosition: "bottom",
+    });
+    for (const pos of ["top", "bottom", "right"] as const) {
+      const lay = computeStudioChartLayout(
+        { ...wideLegend, legendPosition: pos },
+        { width: 640, height: 360 },
+      );
+      assert.isAtLeast(lay.plotArea.height, 40);
+      for (const item of lay.legend) {
+        assert.isAtLeast(item.x, 0);
+        assert.isBelow(item.x, 640);
+        assert.isAtLeast(item.y, 0);
+        assert.isBelow(item.y, 360);
+      }
+    }
+    const bigPie = sampleChart({
+      kind: "pie",
+      categories: Array.from({ length: 40 }, (_, i) => `Slice ${i + 1}`),
+      series: [{ id: "p", name: "Share", values: Array.from({ length: 40 }, () => 1) }],
+      legendPosition: "bottom",
+    });
+    const bigPieLayout = computeStudioChartLayout(bigPie, { width: 640, height: 360 });
+    assert.isAtLeast(bigPieLayout.plotArea.height, 40);
+    for (const item of bigPieLayout.legend) {
+      assert.isBelow(item.x, 640);
+      assert.isBelow(item.y, 360);
+    }
+    assert.isTrue(bigPieLayout.legend.some((item) => item.label.includes("more")));
   });
 });

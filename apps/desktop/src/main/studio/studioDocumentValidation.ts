@@ -383,9 +383,9 @@ export const validateDocumentStructureAndSerialize = (
     seenChartIds.add(chart.id);
   }
 
+  // Pass 1: validate every element's ID and register all inline charts so element
+  // ordering (including `reorder_elements`) never breaks valid `chartId` references.
   const seenElementIds = new Set<string>();
-  const extraLibraryFileIds = new Set<string>();
-  const scanState = { nodes: 0 };
   let totalChartCount = doc.charts.length;
   for (const element of doc.elements) {
     if (!isSafeDocumentId(element.id)) {
@@ -412,11 +412,13 @@ export const validateDocumentStructureAndSerialize = (
       }
       seenChartIds.add(element.chart.id);
     }
-    if (
-      element.chartId !== undefined &&
-      !seenChartIds.has(element.chartId) &&
-      element.chart?.id !== element.chartId
-    ) {
+  }
+
+  // Pass 2: validate element chart/asset references and deep-scan props.
+  const extraLibraryFileIds = new Set<string>();
+  const scanState = { nodes: 0 };
+  for (const element of doc.elements) {
+    if (element.chartId !== undefined && !seenChartIds.has(element.chartId)) {
       return failDocOp(
         "invalid_payload",
         `Element "${element.id}" references unknown chart "${element.chartId}".`,

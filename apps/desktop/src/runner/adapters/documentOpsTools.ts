@@ -125,6 +125,39 @@ export const makeStudioDocumentSdkMcpServer = (
   return mcpServer;
 };
 
+export interface CodexDynamicToolFunctionSpec {
+  readonly type: "function";
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+}
+
+export interface CodexDynamicToolCallResponse {
+  readonly contentItems: ReadonlyArray<{ readonly type: "inputText"; readonly text: string }>;
+  readonly success: boolean;
+}
+
+/**
+ * Formats Studio's canonical document tool schemas as Codex `app-server`
+ * `DynamicToolSpec` function entries for `thread/start`.
+ */
+export const buildCodexDynamicDocumentTools = (
+  input?: Pick<AdapterRunInput, "documentToolSchemas">,
+): ReadonlyArray<CodexDynamicToolFunctionSpec> =>
+  getStudioDocumentToolSchemas(input).map((schema) => ({
+    type: "function" as const,
+    name: schema.name,
+    description: schema.description,
+    inputSchema: schema.inputSchema,
+  }));
+
+export const formatCodexDynamicToolCallResponse = (
+  response: StudioDocumentOpResponse,
+): CodexDynamicToolCallResponse => ({
+  contentItems: [{ type: "inputText", text: JSON.stringify(response) }],
+  success: response.ok,
+});
+
 /**
  * Inspects an incoming JSON-RPC server request (used by both Codex `app-server`
  * and Antigravity ACP) and dispatches Studio document operations uniformly
@@ -134,7 +167,7 @@ export const makeStudioDocumentSdkMcpServer = (
 export const tryHandleStudioDocumentRpcRequest = (
   input: Pick<AdapterRunInput, "documentOps">,
   request: JsonRpcServerRequest,
-): Promise<StudioDocumentOpResponse> | undefined => {
+): Promise<unknown> | undefined => {
   const params = isRecord(request.params) ? request.params : {};
   if (request.method === "studio/document_op") {
     if (input.documentOps === undefined) {
@@ -147,7 +180,7 @@ export const tryHandleStudioDocumentRpcRequest = (
     const payload = isRecord(params.request) ? params.request : params;
     return input.documentOps.execute(payload);
   }
-  if (request.method === "item/tool/call" || request.method === "tools/call") {
+  if (request.method === "item/tool/call") {
     const toolName =
       typeof params.tool === "string"
         ? params.tool
@@ -158,7 +191,25 @@ export const tryHandleStudioDocumentRpcRequest = (
       return undefined;
     }
     const rawArgs = params.arguments ?? params.input ?? {};
-    return dispatchStudioDocumentToolCall(input.documentOps, toolName, rawArgs);
+    return dispatchStudioDocumentToolCall(input.documentOps, toolName, rawArgs).then(
+      formatCodexDynamicToolCallResponse,
+    );
+  }
+  if (request.method === "tools/call") {
+    const toolName =
+      typeof params.name === "string"
+        ? params.name
+        : typeof params.tool === "string"
+          ? params.tool
+          : undefined;
+    if (toolName === undefined || !isStudioDocumentToolName(toolName)) {
+      return undefined;
+    }
+    const rawArgs = params.arguments ?? params.input ?? {};
+    return dispatchStudioDocumentToolCall(input.documentOps, toolName, rawArgs).then((result) => ({
+      content: [{ type: "text", text: JSON.stringify(result) }],
+      isError: !result.ok,
+    }));
   }
   return undefined;
 };

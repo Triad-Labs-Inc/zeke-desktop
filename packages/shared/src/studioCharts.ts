@@ -3,12 +3,12 @@ import {
   escapeSvgText,
   formatPlainNumber,
   formatStudioChartValue,
+  layoutStudioChartLegend,
   round2,
   type StudioChartBarPrimitive,
   studioChartDefaultDarkPalette,
   studioChartDefaultLightPalette,
   type StudioChartLayout,
-  type StudioChartLegendItem,
   type StudioChartLegendPosition,
   type StudioChartLinePrimitive,
   type StudioChartLineSeriesPrimitive,
@@ -18,7 +18,6 @@ import {
   studioChartMinWidth,
   type StudioChartNormalizedDatum,
   type StudioChartPointPrimitive,
-  type StudioChartRect,
   type StudioChartRenderOptions,
   type StudioChartSlicePrimitive,
   type StudioChartSpec,
@@ -176,21 +175,30 @@ export const computeStudioChartLayout = (
   const titleHeight = spec.title !== undefined && spec.title.length > 0 ? 26 : 0;
   const subtitleHeight = spec.subtitle !== undefined && spec.subtitle.length > 0 ? 18 : 0;
   const headerBottom = 16 + titleHeight + subtitleHeight;
-  const topLegendHeight = legendPosition === "top" ? 26 : 0;
-  const bottomLegendHeight = legendPosition === "bottom" ? 28 : 0;
-  const rightLegendWidth = legendPosition === "right" ? Math.min(160, Math.round(width * 0.28)) : 0;
-
   const leftPad = isCircular ? 20 : spec.kind === "bar" ? 88 : 64;
-  const rightPad = 20 + rightLegendWidth;
-  const topPad = headerBottom + topLegendHeight + 8;
-  const bottomPad = (isCircular ? 16 : 44) + bottomLegendHeight;
 
-  const plotArea: StudioChartRect = {
-    x: leftPad,
-    y: topPad,
-    width: Math.max(40, width - leftPad - rightPad),
-    height: Math.max(40, height - topPad - bottomPad),
-  };
+  const rawLegendEntries =
+    legendPosition === "none"
+      ? []
+      : isCircular
+        ? spec.categories.map((cat, idx) => {
+            const colors = resolveSeriesColor(idx, undefined, spec.palette, theme);
+            return { id: `${spec.series[0]!.id}:${idx}`, label: cat, ...colors };
+          })
+        : spec.series.map((s, idx) => {
+            const colors = resolveSeriesColor(idx, s.color, spec.palette, theme);
+            return { id: s.id, label: s.name, ...colors };
+          });
+
+  const { plotArea, legend } = layoutStudioChartLegend({
+    entries: rawLegendEntries,
+    position: legendPosition,
+    width,
+    height,
+    headerBottom,
+    isCircular,
+    leftPad,
+  });
 
   const title =
     spec.title !== undefined && spec.title.length > 0 ? { text: spec.title, x: 20, y: 28 } : null;
@@ -215,35 +223,6 @@ export const computeStudioChartLayout = (
         value: val,
         formattedValue: val === null ? "" : formatStudioChartValue(val, format, unit),
       });
-    }
-  }
-
-  // Compute legend items
-  const legend: Array<StudioChartLegendItem> = [];
-  if (legendPosition !== "none") {
-    const legendEntries = isCircular
-      ? spec.categories.map((cat, idx) => {
-          const colors = resolveSeriesColor(idx, undefined, spec.palette, theme);
-          return { id: `${spec.series[0]!.id}:${idx}`, label: cat, ...colors };
-        })
-      : spec.series.map((s, idx) => {
-          const colors = resolveSeriesColor(idx, s.color, spec.palette, theme);
-          return { id: s.id, label: s.name, ...colors };
-        });
-
-    if (legendPosition === "right") {
-      const lx = round2(plotArea.x + plotArea.width + 16);
-      for (let i = 0; i < legendEntries.length; i += 1) {
-        const item = legendEntries[i]!;
-        legend.push({ ...item, x: lx, y: round2(plotArea.y + 12 + i * 20) });
-      }
-    } else {
-      const ly = legendPosition === "top" ? round2(headerBottom + 12) : round2(height - 14);
-      const stepX = Math.max(72, Math.min(150, (width - 40) / Math.max(1, legendEntries.length)));
-      for (let i = 0; i < legendEntries.length; i += 1) {
-        const item = legendEntries[i]!;
-        legend.push({ ...item, x: round2(20 + i * stepX), y: ly });
-      }
     }
   }
 
@@ -375,7 +354,8 @@ export const computeStudioChartLayout = (
 
   const includeZero = spec.kind === "bar" || spec.kind === "column" || spec.kind === "area";
   const valueScale = computeAxisScale(dataMin, dataMax, includeZero, spec.valueAxis);
-  const valueSpan = Math.max(1e-9, valueScale.max - valueScale.min);
+  const rawValueSpan = valueScale.max - valueScale.min;
+  const valueSpan = Number.isFinite(rawValueSpan) && rawValueSpan > 0 ? rawValueSpan : 1;
 
   const mapValueToY = (val: number): number => {
     const ratio = (val - valueScale.min) / valueSpan;
@@ -540,7 +520,8 @@ export const computeStudioChartLayout = (
       xMax = Math.max(xMax, xv);
     }
     const xScale = computeAxisScale(xMin, xMax, false);
-    const xSpan = Math.max(1e-9, xScale.max - xScale.min);
+    const rawXSpan = xScale.max - xScale.min;
+    const xSpan = Number.isFinite(rawXSpan) && rawXSpan > 0 ? rawXSpan : 1;
     const mapX = (xv: number): number => {
       const ratio = (xv - xScale.min) / xSpan;
       const clampedRatio = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0;

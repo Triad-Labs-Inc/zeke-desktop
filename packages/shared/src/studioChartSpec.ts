@@ -278,8 +278,46 @@ export const round2 = (value: number): number => {
 export const isValidStudioChartHexColor = (value: unknown): value is string =>
   typeof value === "string" && hexColorPattern.test(value);
 
+const isXmlDisallowedCodeUnit = (code: number): boolean =>
+  code <= 0x08 ||
+  code === 0x0b ||
+  code === 0x0c ||
+  (code >= 0x0e && code <= 0x1f) ||
+  code === 0xfffe ||
+  code === 0xffff;
+
+const hasXmlDisallowedChar = (value: string): boolean => {
+  for (let i = 0; i < value.length; i += 1) {
+    if (isXmlDisallowedCodeUnit(value.charCodeAt(i))) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const stripXmlDisallowedChars = (value: string): string => {
+  const wellFormed = value.toWellFormed();
+  if (!hasXmlDisallowedChar(wellFormed)) {
+    return wellFormed;
+  }
+  let out = "";
+  for (let i = 0; i < wellFormed.length; i += 1) {
+    if (!isXmlDisallowedCodeUnit(wellFormed.charCodeAt(i))) {
+      out += wellFormed[i];
+    }
+  }
+  return out;
+};
+
+const truncateCodePoints = (value: string, maxCodePoints: number): string => {
+  const cps = Array.from(value);
+  return cps.length > maxCodePoints
+    ? `${cps.slice(0, Math.max(1, maxCodePoints - 1)).join("")}…`
+    : value;
+};
+
 export const escapeSvgText = (value: string): string =>
-  value
+  stripXmlDisallowedChars(value)
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
@@ -294,6 +332,9 @@ export const formatPlainNumber = (value: number): string => {
   const abs = Math.abs(normalized);
   if (abs > studioChartMaxMagnitude) {
     return normalized.toExponential(2);
+  }
+  if (abs > 0 && abs < 0.005) {
+    return Number(normalized.toPrecision(3)).toString();
   }
   const rounded = Math.round(normalized * 100) / 100;
   const roundedAbs = Math.abs(rounded);
@@ -382,9 +423,13 @@ export const validateStudioChartSpec = (input: unknown): StudioChartValidationRe
     if (
       typeof input.title !== "string" ||
       input.title.length > studioChartMaxTitleLength ||
-      !input.title.isWellFormed()
+      !input.title.isWellFormed() ||
+      hasXmlDisallowedChar(input.title)
     ) {
-      push("title", `Chart title must be a string of at most ${studioChartMaxTitleLength} chars.`);
+      push(
+        "title",
+        `Chart title must be a valid string of at most ${studioChartMaxTitleLength} chars.`,
+      );
     }
   }
 
@@ -392,11 +437,12 @@ export const validateStudioChartSpec = (input: unknown): StudioChartValidationRe
     if (
       typeof input.subtitle !== "string" ||
       input.subtitle.length > studioChartMaxTitleLength ||
-      !input.subtitle.isWellFormed()
+      !input.subtitle.isWellFormed() ||
+      hasXmlDisallowedChar(input.subtitle)
     ) {
       push(
         "subtitle",
-        `Chart subtitle must be a string of at most ${studioChartMaxTitleLength} chars.`,
+        `Chart subtitle must be a valid string of at most ${studioChartMaxTitleLength} chars.`,
       );
     }
   }
@@ -414,11 +460,12 @@ export const validateStudioChartSpec = (input: unknown): StudioChartValidationRe
       if (
         typeof cat !== "string" ||
         cat.length > studioChartMaxLabelLength ||
-        !cat.isWellFormed()
+        !cat.isWellFormed() ||
+        hasXmlDisallowedChar(cat)
       ) {
         push(
           `categories[${i}]`,
-          `Category label must be a string of at most ${studioChartMaxLabelLength} chars.`,
+          `Category label must be a valid string of at most ${studioChartMaxLabelLength} chars.`,
         );
       } else {
         categories.push(cat);
@@ -492,7 +539,8 @@ export const validateStudioChartSpec = (input: unknown): StudioChartValidationRe
         typeof sName !== "string" ||
         sName.trim().length === 0 ||
         sName.length > studioChartMaxLabelLength ||
-        !sName.isWellFormed()
+        !sName.isWellFormed() ||
+        hasXmlDisallowedChar(sName)
       ) {
         push(
           `${basePath}.name`,
@@ -579,7 +627,8 @@ export const validateStudioChartSpec = (input: unknown): StudioChartValidationRe
         ax.unit !== undefined &&
         (typeof ax.unit !== "string" ||
           ax.unit.length > studioChartMaxUnitLength ||
-          !ax.unit.isWellFormed())
+          !ax.unit.isWellFormed() ||
+          hasXmlDisallowedChar(ax.unit))
       ) {
         push("valueAxis.unit", `valueAxis.unit must be at most ${studioChartMaxUnitLength} chars.`);
       }
@@ -717,16 +766,18 @@ export const computeAxisScale = (
   let minBound = axis?.min ?? rawMin;
   let maxBound = axis?.max ?? rawMax;
   if (maxBound <= minBound) {
+    const scalePad = Math.max(Math.abs(minBound) * 0.25, Math.abs(maxBound) * 0.25, 1e-12);
     if (axis?.min !== undefined && axis?.max === undefined) {
-      maxBound = minBound + Math.max(1, Math.abs(minBound) * 0.25);
+      maxBound = minBound + scalePad;
     } else if (axis?.max !== undefined && axis?.min === undefined) {
-      minBound = maxBound - Math.max(1, Math.abs(maxBound) * 0.25);
+      minBound = maxBound - scalePad;
     } else {
-      maxBound = minBound + 1;
+      maxBound = minBound + (minBound === 0 ? 1 : scalePad);
     }
   }
   const rawSpan = maxBound - minBound;
-  const span = Number.isFinite(rawSpan) && rawSpan > 1e-9 ? rawSpan : 1;
+  const fallbackSpan = Math.max(Math.abs(minBound) * 0.25, Math.abs(maxBound) * 0.25, 1);
+  const span = Number.isFinite(rawSpan) && rawSpan > 0 ? rawSpan : fallbackSpan;
   const nice = niceStep(span, 5);
   const candidateStep = axis?.step !== undefined && axis.step > 0 ? axis.step : nice;
   const step =
@@ -754,11 +805,131 @@ export const computeAxisScale = (
     if (val > safeMax + effectiveStep * 1e-6) {
       break;
     }
-    const clean = Math.abs(val) < effectiveStep * 1e-9 ? 0 : Math.round(val * 1e9) / 1e9;
+    const clean = Math.abs(val) < effectiveStep * 1e-9 ? 0 : Number(val.toPrecision(12));
     ticks.push(clean);
   }
   if (ticks.length === 0) {
     ticks.push(finalMin, safeMax);
   }
   return { min: finalMin, max: safeMax, step: effectiveStep, ticks };
+};
+
+export interface StudioChartLegendEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly color: string;
+  readonly cssColor: string;
+}
+
+export const layoutStudioChartLegend = (args: {
+  readonly entries: ReadonlyArray<StudioChartLegendEntry>;
+  readonly position: StudioChartLegendPosition;
+  readonly width: number;
+  readonly height: number;
+  readonly headerBottom: number;
+  readonly isCircular: boolean;
+  readonly leftPad: number;
+}): {
+  readonly plotArea: StudioChartRect;
+  readonly legend: ReadonlyArray<StudioChartLegendItem>;
+} => {
+  const { entries, position, width, height, headerBottom, isCircular, leftPad } = args;
+  const rightLegendWidth = position === "right" ? Math.min(160, Math.round(width * 0.28)) : 0;
+  const legendRowHeight = 18;
+  const horizontalAvailW = Math.max(80, width - 40);
+  const maxHorizontalRows = Math.max(
+    1,
+    Math.min(
+      4,
+      Math.floor(Math.max(0, height - headerBottom - (isCircular ? 96 : 124)) / legendRowHeight),
+    ),
+  );
+  const wrappedRows: Array<Array<StudioChartLegendEntry & { readonly x: number }>> = [];
+  if (position === "top" || position === "bottom") {
+    let cursorX = 0;
+    let currentRow: Array<StudioChartLegendEntry & { readonly x: number }> = [];
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]!;
+      const displayLabel = truncateCodePoints(entry.label, 22);
+      const itemW = Math.min(
+        horizontalAvailW,
+        Math.max(58, Math.round(displayLabel.length * 6.2) + 24),
+      );
+      if (currentRow.length > 0 && cursorX + itemW > horizontalAvailW) {
+        wrappedRows.push(currentRow);
+        if (wrappedRows.length >= maxHorizontalRows) {
+          const remaining = entries.length - i;
+          const lastRow = wrappedRows[wrappedRows.length - 1]!;
+          if (remaining > 0 && lastRow.length > 0) {
+            const prev = lastRow[lastRow.length - 1]!;
+            lastRow[lastRow.length - 1] = {
+              id: `${prev.id}:more`,
+              label: `+${remaining + 1} more`,
+              color: prev.color,
+              cssColor: prev.cssColor,
+              x: prev.x,
+            };
+          }
+          currentRow = [];
+          break;
+        }
+        currentRow = [];
+        cursorX = 0;
+      }
+      currentRow.push({ ...entry, label: displayLabel, x: round2(20 + cursorX) });
+      cursorX += itemW;
+    }
+    if (currentRow.length > 0) {
+      wrappedRows.push(currentRow);
+    }
+  }
+
+  const topLegendHeight =
+    position === "top" ? Math.max(24, wrappedRows.length * legendRowHeight + 8) : 0;
+  const bottomLegendHeight =
+    position === "bottom" ? Math.max(26, wrappedRows.length * legendRowHeight + 10) : 0;
+  const rightPad = 20 + rightLegendWidth;
+  const topPad = headerBottom + topLegendHeight + 8;
+  const bottomPad = (isCircular ? 16 : 44) + bottomLegendHeight;
+
+  const plotArea: StudioChartRect = {
+    x: leftPad,
+    y: topPad,
+    width: Math.max(40, width - leftPad - rightPad),
+    height: Math.max(40, height - topPad - bottomPad),
+  };
+
+  const legend: Array<StudioChartLegendItem> = [];
+  if (position === "right") {
+    const lx = round2(plotArea.x + plotArea.width + 16);
+    const maxRightItems = Math.max(1, Math.floor((plotArea.height + 12) / legendRowHeight));
+    const maxChars = Math.max(8, Math.floor((rightLegendWidth - 30) / 6.2));
+    for (let i = 0; i < entries.length; i += 1) {
+      if (i === maxRightItems - 1 && i < entries.length - 1) {
+        const remaining = entries.length - i;
+        const item = entries[i]!;
+        legend.push({
+          ...item,
+          id: `${item.id}:more`,
+          label: `+${remaining} more`,
+          x: lx,
+          y: round2(plotArea.y + 12 + i * legendRowHeight),
+        });
+        break;
+      }
+      const item = entries[i]!;
+      const label = truncateCodePoints(item.label, maxChars);
+      legend.push({ ...item, label, x: lx, y: round2(plotArea.y + 12 + i * legendRowHeight) });
+    }
+  } else if (position === "top" || position === "bottom") {
+    const baseY = position === "top" ? headerBottom + 12 : height - bottomLegendHeight + 14;
+    for (let r = 0; r < wrappedRows.length; r += 1) {
+      const row = wrappedRows[r]!;
+      const ry = round2(baseY + r * legendRowHeight);
+      for (const item of row) {
+        legend.push({ ...item, y: ry });
+      }
+    }
+  }
+  return { plotArea, legend };
 };

@@ -748,3 +748,16 @@ export const codexServerKeyOf = (
   accountFingerprint: string | null = null,
 ): string =>
   `${canonicalizeFsPath(binaryPath)}::${canonicalizeConfigDir(codexHome)}::${credentialGeneration}::${accountFingerprint ?? ""}`;
+
+export const buildCodexThreadParams = (
+  input: AdapterRunInput,
+  policy: CodexPermissionPolicy,
+  extras?: Readonly<Record<string, unknown>>,
+): Record<string, unknown> => ({
+  model: input.target.model,
+  cwd: input.workDir,
+  approvalPolicy: policy.approvalPolicy,
+  approvalsReviewer: policy.approvalsReviewer,
+  sandbox: policy.sandbox,
+  ...extras,
+});
