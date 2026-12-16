@@ -485,13 +485,16 @@ export interface PromoteFileVersionArgs {
   /** Optional Effect hook executed immediately after SQLite commits and before publishing `current/` (for crash-recovery testing). */
   readonly beforePublishCurrent?: () => Effect.Effect<void, StudioPromotionError>;
   /**
-   * When set, hard-links the previous regular `current/` inode to a private
-   * temporary backup immediately before `rename(tmp, currentAbs)` and passes
-   * that backup path here after `rename` completes (always unlinked on exit),
-   * allowing callers to detect and preserve last-nanosecond in-place saves.
+   * When set, creates a guaranteed backup of the previous regular `current/`
+   * file (hard-link, falling back to an exclusive copy, failing before `rename`
+   * if backup creation fails) immediately before `rename(tmp, currentAbs)`, then
+   * invokes this callback after `rename` completes. Calling `restoreBackupToCurrent`
+   * rolls `current/` back from the backup (retaining the backup file on disk if
+   * rollback itself fails) so concurrent external saves can never be lost.
    */
   readonly preserveReplacedCurrent?: (
     replacedBackupAbs: string,
+    restoreBackupToCurrent: Effect.Effect<void>,
   ) => Effect.Effect<void, StudioPromotionError>;
 }
 
@@ -725,6 +728,7 @@ export const promoteFileVersionToLibrary = (
 
     let stagedCurrentTmp: string | null = null;
     let replacedBackupTmp: string | null = null;
+    let retainReplacedBackup = false;
     let createdSnapshot = false;
     let createdOriginal = false;
     let committed = false;
@@ -815,7 +819,13 @@ export const promoteFileVersionToLibrary = (
           try: async () => {
             if (args.preserveReplacedCurrent !== undefined) {
               const prevStat = lstatIfExists(currentAbs);
-              if (prevStat !== undefined && !prevStat.isSymbolicLink() && prevStat.isFile()) {
+              if (prevStat !== undefined) {
+                if (prevStat.isSymbolicLink() || !prevStat.isFile()) {
+                  throw new StudioPathContainmentError({
+                    reason: "symlink_rejected",
+                    message: "Live library file is not a regular file.",
+                  });
+                }
                 const backupPath = assertContainedPath(
                   libDirs.currentDir,
                   `.tmp-prev-${randomUUID()}`,
@@ -825,21 +835,54 @@ export const promoteFileVersionToLibrary = (
                   await link(currentAbs, backupPath);
                   replacedBackupTmp = backupPath;
                 } catch {
-                  // Best-effort hard-link on platforms/filesystems without link support.
+                  // Fall back to an exclusive regular-file copy (no `link()`) on filesystems without hard links.
+                  // If backup creation still fails, abort BEFORE `rename()` so live bytes are never lost.
+                  const copied = await stageVerifiedCopyToDirAsync(currentAbs, libDirs.currentDir, {
+                    mode: 0o600,
+                    maxBytes: studioMaxFileBytes,
+                    verifyReadBack: false,
+                    preferCoW: false,
+                  });
+                  replacedBackupTmp = copied.tmpPath;
                 }
               }
             }
             await rename(tmpToPublish, currentAbs);
             stagedCurrentTmp = null;
           },
-          catch: () =>
+          catch: (error) =>
             new StudioPromotionError({
-              code: "io_error",
+              code: error instanceof StudioPathContainmentError ? "containment" : "io_error",
               message: "Could not publish Studio library file.",
             }),
         });
         if (replacedBackupTmp !== null && args.preserveReplacedCurrent !== undefined) {
-          yield* args.preserveReplacedCurrent(replacedBackupTmp);
+          const backupAbs = replacedBackupTmp;
+          const restoreBackupToCurrent: Effect.Effect<void> = Effect.promise(async () => {
+            try {
+              await rename(backupAbs, currentAbs);
+              if (replacedBackupTmp === backupAbs) {
+                replacedBackupTmp = null;
+              }
+            } catch {
+              // Keep backup file on disk (renamed out of `.tmp-*` so startup temp cleanup preserves it).
+              retainReplacedBackup = true;
+              try {
+                const durableRecovery = assertContainedPath(
+                  libDirs.currentDir,
+                  `recovered-${randomUUID()}${safeVersionExtensionFor(safeName)}`,
+                  { allowNonExistent: true, rejectSymlinks: true },
+                );
+                await rename(backupAbs, durableRecovery);
+                if (replacedBackupTmp === backupAbs) {
+                  replacedBackupTmp = null;
+                }
+              } catch {
+                // Retained at `backupAbs` because `retainReplacedBackup` stays true.
+              }
+            }
+          });
+          yield* args.preserveReplacedCurrent(backupAbs, restoreBackupToCurrent);
         }
       }
 
@@ -881,7 +924,7 @@ export const promoteFileVersionToLibrary = (
           if (stagedCurrentTmp !== null) {
             await unlinkFileBestEffortAsync(stagedCurrentTmp);
           }
-          if (replacedBackupTmp !== null) {
+          if (replacedBackupTmp !== null && !retainReplacedBackup) {
             await unlinkFileBestEffortAsync(replacedBackupTmp);
           }
           if (!committed) {

@@ -499,14 +499,23 @@ export const restoreLibraryFileVersion = (
               }
               yield* assertNoConcurrentExternalSave(observedLiveSha256);
             }),
-          preserveReplacedCurrent: (replacedBackupAbs) =>
-            Effect.gen(function* () {
+          preserveReplacedCurrent: (replacedBackupAbs, restoreBackupToCurrent) => {
+            const failAndRestore = (message: string): Effect.Effect<never, StudioPromotionError> =>
+              restoreBackupToCurrent.pipe(
+                Effect.andThen(
+                  Effect.fail(new StudioPromotionError({ code: "io_error", message })),
+                ),
+              );
+            return Effect.gen(function* () {
               const backupHash = yield* Effect.tryPromise({
                 try: () => sha256FileNoFollowAsync(replacedBackupAbs, studioMaxFileBytes),
-                catch: () => undefined,
-              }).pipe(Effect.orElseSucceed(() => null));
+                catch: () =>
+                  new StudioPromotionError({
+                    code: "io_error",
+                    message: "Could not verify replaced Studio file after restore.",
+                  }),
+              }).pipe(Effect.catch((err) => failAndRestore(err.message)));
               if (
-                backupHash === null ||
                 backupHash.sha256 === observedLiveSha256 ||
                 backupHash.sha256 === targetVersion.sha256
               ) {
@@ -514,7 +523,8 @@ export const restoreLibraryFileVersion = (
               }
               // An external editor saved in-place between the final check and `rename()`:
               // preserve the replaced inode's bytes as a version, then re-record targetVersion
-              // as latest so SQLite stays consistent with live `current/`.
+              // as latest so SQLite stays consistent with live `current/`. Any failure rolls
+              // `current/` back from the backup (retaining it if rollback fails) and fails restore.
               const captured = yield* promoteFileVersionToLibrary({
                 store,
                 directories,
@@ -531,40 +541,42 @@ export const restoreLibraryFileVersion = (
                 runId: null,
                 skipIfLatestMatches: false,
                 publishCurrent: false,
-              }).pipe(Effect.orElseSucceed(() => null));
-              if (captured !== null) {
-                preservedExternalEditVersion = captured.version;
-                const reRecorded = yield* promoteFileVersionToLibrary({
-                  store,
-                  directories,
-                  scope,
-                  fileId,
-                  sourceAbsPath: snapshotAbs,
-                  expectedSha256: targetVersion.sha256,
-                  expectedSizeBytes: snapHashed.sizeBytes,
-                  displayName: captured.file.displayName,
-                  relativePath: captured.file.relativePath,
-                  origin: captured.file.origin,
-                  mimeType: captured.file.mimeType,
-                  sourceChatId: captured.file.sourceChatId,
-                  runId: null,
-                  skipIfLatestMatches: false,
-                  publishCurrent: false,
-                }).pipe(Effect.orElseSucceed(() => null));
-                if (reRecorded !== null) {
-                  postPublishRestored.current = {
-                    file: reRecorded.file,
-                    version: reRecorded.version,
-                  };
-                } else {
-                  postPublishRestored.current = {
-                    file: captured.file,
-                    version: captured.version,
-                  };
-                }
-              }
+              }).pipe(
+                Effect.catch(() =>
+                  failAndRestore("Could not preserve concurrent external save during restore."),
+                ),
+              );
+              preservedExternalEditVersion = captured.version;
+              const reRecorded = yield* promoteFileVersionToLibrary({
+                store,
+                directories,
+                scope,
+                fileId,
+                sourceAbsPath: snapshotAbs,
+                expectedSha256: targetVersion.sha256,
+                expectedSizeBytes: snapHashed.sizeBytes,
+                displayName: captured.file.displayName,
+                relativePath: captured.file.relativePath,
+                origin: captured.file.origin,
+                mimeType: captured.file.mimeType,
+                sourceChatId: captured.file.sourceChatId,
+                runId: null,
+                skipIfLatestMatches: false,
+                publishCurrent: false,
+              }).pipe(
+                Effect.catch(() =>
+                  failAndRestore(
+                    "Could not finalize restored version after preserving concurrent external save.",
+                  ),
+                ),
+              );
+              postPublishRestored.current = {
+                file: reRecorded.file,
+                version: reRecorded.version,
+              };
               return undefined;
-            }),
+            });
+          },
         }).pipe(
           Effect.map((result) => ({ status: "ok" as const, result })),
           Effect.catchIf(
