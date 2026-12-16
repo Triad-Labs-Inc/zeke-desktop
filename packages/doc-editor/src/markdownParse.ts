@@ -290,17 +290,16 @@ const matchAtxHeading = (line: string): AtxHeadingMatch | null => {
   };
 };
 
-/** Setext underline: `===` (H1) or `---` (H2), >= 3 contiguous markers, no inner spaces. */
+/** Setext underline: `=` (H1) or `-` (H2), one or more contiguous markers, no inner spaces. */
 const matchSetextUnderline = (line: string): 1 | 2 | null => {
   const { columns, index } = indentInfo(line);
   if (columns > 3 || index >= line.length) return null;
   const ch = line[index];
   if (ch !== "=" && ch !== "-") return null;
-  let end = index;
+  let end = index + 1;
   while (end < line.length && line[end] === ch) {
     end += 1;
   }
-  if (end - index < 3) return null;
   for (let i = end; i < line.length; i += 1) {
     if (line[i] !== " " && line[i] !== "\t") return null;
   }
@@ -570,7 +569,7 @@ const parseBlocks = (
       }
     }
 
-    // 6. Paragraph (or Setext heading if immediately underlined with `===` / `---`)
+    // 6. Paragraph (or Setext heading if immediately underlined with `=` / `-`)
     const paraLines: string[] = [line];
     let next = index + 1;
     let setextLevel: 1 | 2 | null = null;
@@ -589,9 +588,14 @@ const parseBlocks = (
     }
 
     const joined = paraLines
-      .map((paraLine, lineIdx) =>
-        lineIdx < paraLines.length - 1 ? stripHardBreakSuffix(paraLine) : paraLine,
-      )
+      .map((paraLine, lineIdx) => {
+        if (lineIdx >= paraLines.length - 1) return paraLine;
+        const stripped = stripHardBreakSuffix(paraLine);
+        if (stripped !== paraLine) {
+          ctx.hasMarkdownFormatting = true;
+        }
+        return stripped;
+      })
       .join("\n");
     const children = parseInlines(joined, ctx);
 
@@ -639,7 +643,11 @@ const parseList = (
     // Allow 2-space nested sub-items under `1. ` as well as `- `, while keeping
     // sibling items at `baseIndent` (or `baseIndent + 1`) at the same level.
     const nestedThreshold = Math.min(marker.contentIndent, baseIndent + 2);
-    const rawContinuation: Array<{ readonly line: string; readonly indent: number }> = [];
+    const rawContinuation: Array<{
+      readonly line: string;
+      readonly indent: number;
+      readonly lazy: boolean;
+    }> = [];
     let scan = index + 1;
     let openFence: { readonly char: "`" | "~"; readonly length: number } | null = null;
 
@@ -648,6 +656,13 @@ const parseList = (
     if (firstLineFence !== null) {
       openFence = { char: firstLineFence.char, length: firstLineFence.length };
     }
+    // CommonMark §5.2: an unindented non-block line may lazily continue an item's open paragraph.
+    let inLazyParagraph =
+      openFence === null &&
+      marker.text.trim() !== "" &&
+      !startsBlockConstruct(marker.text, depth + 1);
+    let inNestedContainer = false;
+    let sawNarrowIndent = false;
 
     let nextItemIndex: number | null = null;
     let nextItemMarker: ListMarkerMatch | null = null;
@@ -658,13 +673,13 @@ const parseList = (
       if (openFence !== null) {
         const { columns } = indentInfo(line);
         if (isBlankLine(line)) {
-          rawContinuation.push({ line: "", indent: 0 });
+          rawContinuation.push({ line: "", indent: 0, lazy: false });
           scan += 1;
           continue;
         }
         if (columns >= nestedThreshold) {
           const stripped = stripIndentColumns(line, nestedThreshold);
-          rawContinuation.push({ line, indent: columns });
+          rawContinuation.push({ line, indent: columns, lazy: false });
           if (isFenceClosing(stripped, openFence.char, openFence.length)) {
             openFence = null;
           }
@@ -695,8 +710,10 @@ const parseList = (
         }
         if (afterIndent >= nestedThreshold) {
           for (let b = scan; b < peek; b += 1) {
-            rawContinuation.push({ line: "", indent: 0 });
+            rawContinuation.push({ line: "", indent: 0, lazy: false });
           }
+          inLazyParagraph = false;
+          inNestedContainer = false;
           scan = peek;
           continue;
         }
@@ -705,32 +722,66 @@ const parseList = (
 
       const { columns } = indentInfo(line);
 
-      // Same-level list marker?
+      // Same-level list marker or lazy paragraph continuation?
       if (columns < nestedThreshold) {
         const sibling = matchListMarker(line, nestedThreshold - 1);
         if (sibling !== null && isSameListKind(firstMarker, sibling)) {
           nextItemIndex = scan;
           nextItemMarker = sibling;
+          break;
+        }
+        const trimmed = line.trimStart();
+        if (
+          inLazyParagraph &&
+          !startsBlockConstruct(line, depth) &&
+          !startsBlockConstruct(trimmed, depth) &&
+          matchSetextUnderline(line) === null &&
+          matchSetextUnderline(trimmed) === null
+        ) {
+          rawContinuation.push({ line: trimmed, indent: columns, lazy: true });
+          scan += 1;
+          continue;
         }
         break;
       }
 
       // Indented continuation line (nested list, nested block, or wrapped text).
-      rawContinuation.push({ line, indent: columns });
-      const strippedForFence = stripIndentColumns(line, nestedThreshold);
-      const fence = matchFenceOpening(strippedForFence);
+      if (columns < marker.contentIndent) {
+        sawNarrowIndent = true;
+      }
+      rawContinuation.push({ line, indent: columns, lazy: false });
+      const effectiveStrip = sawNarrowIndent ? nestedThreshold : marker.contentIndent;
+      const strippedLine = stripIndentColumns(line, effectiveStrip);
+      const fence = matchFenceOpening(strippedLine);
       if (fence !== null) {
         openFence = { char: fence.char, length: fence.length };
+        inLazyParagraph = false;
+        inNestedContainer = false;
+      } else if (
+        startsBlockConstruct(strippedLine, depth + 1) ||
+        matchSetextUnderline(strippedLine) !== null ||
+        columns >= effectiveStrip + 4
+      ) {
+        inLazyParagraph = false;
+        if (
+          matchBlockquoteLine(strippedLine) !== null ||
+          matchListMarker(strippedLine) !== null ||
+          columns >= effectiveStrip + 4
+        ) {
+          inNestedContainer = true;
+        }
+      } else if (!inNestedContainer) {
+        inLazyParagraph = true;
       }
       scan += 1;
     }
 
-    // Choose strip width: if any non-blank continuation line is indented between
+    // Choose strip width: if any non-blank indented continuation line sits between
     // `nestedThreshold` and `marker.contentIndent` (e.g., 2-space indent under `1. `),
     // strip `nestedThreshold` so deeper sub-items retain relative indentation.
     let stripCols = marker.contentIndent;
     for (const entry of rawContinuation) {
-      if (entry.line !== "" && entry.indent < stripCols) {
+      if (!entry.lazy && entry.line !== "" && entry.indent < stripCols) {
         stripCols = nestedThreshold;
         break;
       }
@@ -738,7 +789,9 @@ const parseList = (
 
     const itemLines: string[] = [marker.text];
     for (const entry of rawContinuation) {
-      itemLines.push(entry.line === "" ? "" : stripIndentColumns(entry.line, stripCols));
+      itemLines.push(
+        entry.line === "" || entry.lazy ? entry.line : stripIndentColumns(entry.line, stripCols),
+      );
     }
 
     const parsedChildren = parseBlocks(itemLines, 0, itemLines.length, depth + 1, ctx);
@@ -1254,8 +1307,9 @@ const matchDelimiters = (
     if (openList === undefined) {
       opens.set(opener.tokenIndex, [markKind]);
     } else {
-      // Inner pairs match first; unshift so outer opens precede inner opens (LIFO with closes).
-      openList.unshift(markKind);
+      // Inner pairs match first; push in O(1) and reverse once after matching so outer
+      // opens precede inner opens (LIFO with closes) without quadratic `unshift` shifts.
+      openList.push(markKind);
     }
     const closeList = closes.get(closer.tokenIndex);
     if (closeList === undefined) {
@@ -1279,6 +1333,12 @@ const matchDelimiters = (
       const next = closer.next;
       removeNode(closer);
       closer = next;
+    }
+  }
+
+  for (const openList of opens.values()) {
+    if (openList.length > 1) {
+      openList.reverse();
     }
   }
 

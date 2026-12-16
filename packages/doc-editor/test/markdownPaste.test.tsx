@@ -1104,9 +1104,145 @@ describe("Markdown paste — editing integration, escapes, and hostile input", (
     const file = pngFile();
     pastePlainTextShortcut(view.body(), {
       text: "",
+      html: "<div></div>",
       items: [{ kind: "file", getAsFile: () => file }],
     });
     await flush();
     expect(uploadImage).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles long single delimiter runs in linear time and preserves LIFO emphasis nesting", () => {
+    const schema = buildDocSchema();
+    const start = performance.now();
+    // 200,000 `*` pairs (~400 KB, below the 500 KB cap) previously caused billions of array moves.
+    const longDelims = `${"*".repeat(200_000)}x${"*".repeat(200_000)}`;
+    const slice = parseMarkdownToSlice(longDelims, schema);
+    const elapsedMs = performance.now() - start;
+    expect(slice).not.toBeNull();
+    expect(elapsedMs).toBeLessThan(1_000);
+    const firstText = slice?.content.firstChild?.firstChild;
+    expect(firstText?.text).toBe("x");
+    expect(firstText?.marks.map((mark) => mark.type.name)).toEqual(["bold"]);
+
+    // Verify `openList.reverse()` preserves outer-before-inner LIFO mark order on partial closers.
+    const nested = setupEditor();
+    pasteClipboard(nested.body(), { text: "***a* b**" });
+    expect(docOf(nested.ydoc).content).toEqual([
+      paragraph(text("a", [{ type: "bold" }, { type: "italic" }]), text(" b", [{ type: "bold" }])),
+    ]);
+  });
+
+  it("supports CommonMark lazy paragraph continuations in wrapped lists without swallowing trailing blocks", () => {
+    // Lazy continuation keeps wrapped list items inside a single list.
+    const wrapped = setupEditor();
+    pasteClipboard(wrapped.body(), { text: "- first\ncontinued\n- second" });
+    expect(docOf(wrapped.ydoc).content).toEqual([
+      {
+        type: "bulletList",
+        content: [
+          {
+            type: "listItem",
+            content: [paragraph(text("first"), { type: "hardBreak" }, text("continued"))],
+          },
+          {
+            type: "listItem",
+            content: [paragraph(text("second"))],
+          },
+        ],
+      },
+    ]);
+
+    // A blank line ends the list rather than lazily continuing it.
+    const afterBlank = setupEditor();
+    pasteClipboard(afterBlank.body(), { text: "- first\n\noutside" });
+    expect(docOf(afterBlank.ydoc).content).toEqual([
+      {
+        type: "bulletList",
+        content: [{ type: "listItem", content: [paragraph(text("first"))] }],
+      },
+      paragraph(text("outside")),
+    ]);
+
+    // Unindented text after an indented blockquote or nested non-paragraph list stays outside the list.
+    const afterQuote = setupEditor();
+    pasteClipboard(afterQuote.body(), { text: "- note\n  > quote\noutside" });
+    expect(docOf(afterQuote.ydoc).content).toEqual([
+      {
+        type: "bulletList",
+        content: [
+          {
+            type: "listItem",
+            content: [
+              paragraph(text("note")),
+              { type: "blockquote", content: [paragraph(text("quote"))] },
+            ],
+          },
+        ],
+      },
+      paragraph(text("outside")),
+    ]);
+
+    const afterNestedHeading = setupEditor();
+    pasteClipboard(afterNestedHeading.body(), { text: "- outer\n  - # Heading\noutside" });
+    expect(docOf(afterNestedHeading.ydoc).content?.map((block) => block.type)).toEqual([
+      "bulletList",
+      "paragraph",
+    ]);
+
+    // Deeper-indented block inside an ordered list does not pull trailing text into the list item.
+    const afterOrderedHeading = setupEditor();
+    pasteClipboard(afterOrderedHeading.body(), { text: "1. item\n      # Heading\noutside" });
+    expect(docOf(afterOrderedHeading.ydoc).content?.map((block) => block.type)).toEqual([
+      "orderedList",
+      "paragraph",
+    ]);
+
+    // 4-space-indented block markers under a 3-space-indented list are not promoted into blocks inside the item.
+    const threeSpaceHeading = setupEditor();
+    pasteClipboard(threeSpaceHeading.body(), { text: "   - first\n    # Heading" });
+    expect(docOf(threeSpaceHeading.ydoc).content?.map((block) => block.type)).toEqual([
+      "bulletList",
+      "paragraph",
+    ]);
+
+    const threeSpaceRule = setupEditor();
+    pasteClipboard(threeSpaceRule.body(), { text: "   - first\n    ---" });
+    expect(docOf(threeSpaceRule.ydoc).content?.map((block) => block.type)).toEqual([
+      "bulletList",
+      "paragraph",
+    ]);
+  });
+
+  it("supports short Setext heading underlines and standalone explicit hard breaks", () => {
+    const schema = buildDocSchema();
+
+    // Short Setext underlines (`=`, `--`, `-`) produce headings per CommonMark.
+    const shortSetext = setupEditor();
+    pasteClipboard(shortSetext.body(), { text: "Title\n=\n\nSubtitle\n--\n\nSection\n-" });
+    expect(docOf(shortSetext.ydoc).content).toEqual([
+      { type: "heading", attrs: { level: 1 }, content: [text("Title")] },
+      { type: "heading", attrs: { level: 2 }, content: [text("Subtitle")] },
+      { type: "heading", attrs: { level: 2 }, content: [text("Section")] },
+    ]);
+    // Standalone `-` or `=` without a preceding paragraph stays plain text.
+    expect(parseMarkdownToSlice("-", schema)).toBeNull();
+    expect(parseMarkdownToSlice("=", schema)).toBeNull();
+
+    // Standalone explicit hard break suffixes (`\` and two trailing spaces) trigger Markdown paste.
+    const backslashBreak = setupEditor();
+    pasteClipboard(backslashBreak.body(), { text: "first\\\nsecond" });
+    expect(docOf(backslashBreak.ydoc).content).toEqual([
+      paragraph(text("first"), { type: "hardBreak" }, text("second")),
+    ]);
+
+    const spaceBreak = setupEditor();
+    pasteClipboard(spaceBreak.body(), { text: "first  \nsecond" });
+    expect(docOf(spaceBreak.ydoc).content).toEqual([
+      paragraph(text("first"), { type: "hardBreak" }, text("second")),
+    ]);
+
+    // Escaped trailing backslash or single trailing space stays ordinary plain text.
+    expect(parseMarkdownToSlice("first\\\\\nsecond", schema)).toBeNull();
+    expect(parseMarkdownToSlice("first \nsecond", schema)).toBeNull();
   });
 });
