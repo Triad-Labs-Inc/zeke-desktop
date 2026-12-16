@@ -1,5 +1,6 @@
 import type {
   PermissionResult,
+  SandboxSettings,
   SpawnedProcess,
   SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
@@ -10,7 +11,7 @@ import { EventEmitter } from "node:events";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { evaluateStudioFileWritePolicy } from "../../studio/fileWritePolicy.ts";
-import { isPathWithinRoot } from "../../studio/pathContainment.ts";
+import { canonicalizePathWithMissingTail, isPathWithinRoot } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import { killProcessGroup } from "../ProcessHost.ts";
 import { buildProviderChildEnv, clampStudioTitle } from "./adapterUtils.ts";
@@ -294,6 +295,55 @@ export const buildClaudeChildEnv = (
     configDir,
     extraEnv: extractAllowedSdkExtraEnv(configDir, sdkEnv),
   });
+
+/**
+ * Builds OS-level sandbox settings for Claude Code command execution (`Bash` / `Shell`)
+ * whenever Studio has protected roots configured.
+ *
+ * Security invariants:
+ * - `enabled: true` + `failIfUnavailable: true` enforces OS-level default-deny-write
+ *   outside `cwd` (`workDir`), protecting sibling chats, other accounts, and SQLite
+ *   stores even when `permissionMode === "full_access"`.
+ * - `autoAllowBashIfSandboxed: false` preserves Studio's `canUseTool` approval gate in
+ *   `supervised` and `allow_edits` modes.
+ * - `allowUnsandboxedCommands: false` forbids `dangerouslyDisableSandbox` escapes.
+ * - `filesystem.denyWrite` explicitly locks non-ancestor protected roots (such as
+ *   `library/`, `imports/`, and `storeDir`) using both raw and canonical paths;
+ *   ancestors of `workDir` (such as `studioRoot`) are omitted because `denyWrite`
+ *   overrides `allowWrite`, while default-deny-write keeps every sibling path locked.
+ */
+export const buildClaudeSandboxSettings = (
+  workDir: string,
+  protectedRoots: ReadonlyArray<string>,
+): SandboxSettings | undefined => {
+  if (protectedRoots.length === 0) {
+    return undefined;
+  }
+  const denyWrite = new Set<string>();
+  for (const rawRoot of protectedRoots) {
+    const trimmed = rawRoot.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    if (isPathWithinRoot(trimmed, workDir)) {
+      continue;
+    }
+    const resolved = path.resolve(trimmed);
+    denyWrite.add(resolved);
+    const canonical = canonicalizePathWithMissingTail(resolved);
+    if (canonical !== null) {
+      denyWrite.add(canonical);
+    }
+  }
+  const denyWriteList = Array.from(denyWrite);
+  return {
+    enabled: true,
+    failIfUnavailable: true,
+    autoAllowBashIfSandboxed: false,
+    allowUnsandboxedCommands: false,
+    ...(denyWriteList.length > 0 ? { filesystem: { denyWrite: denyWriteList } } : {}),
+  };
+};
 
 /**
  * Synchronous `SpawnedProcess` proxy bridging the SDK's `spawnClaudeCodeProcess`
@@ -665,6 +715,17 @@ export const evaluateClaudeToolPermission = async (
     } else {
       return { behavior: "allow", updatedInput: toolInput };
     }
+  }
+
+  if (
+    (toolName === "Bash" || toolName === "Shell") &&
+    input.protectedRoots.length > 0 &&
+    toolInput.dangerouslyDisableSandbox === true
+  ) {
+    return {
+      behavior: "deny",
+      message: "Refused unsandboxed command while protected folders are active.",
+    };
   }
 
   if (mode === "full_access" && toolName !== "AskUserQuestion") {

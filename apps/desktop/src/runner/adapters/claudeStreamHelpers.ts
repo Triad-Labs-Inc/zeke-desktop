@@ -225,6 +225,87 @@ export const extractClaudeToolResultError = (content: unknown): string | null =>
   return null;
 };
 
+const nextProvisionalTaskId = (existingSteps: ReadonlyArray<StudioPlanStep>): string => {
+  const used = new Set(existingSteps.map((step) => step.id));
+  let index = existingSteps.length + 1;
+  while (used.has(`task-${index}`)) {
+    index += 1;
+  }
+  return `task-${index}`;
+};
+
+const readIdField = (record: Record<string, unknown>): string | null => {
+  const candidates: ReadonlyArray<unknown> = [
+    isRecord(record.task) ? record.task.id : undefined,
+    record.taskId,
+    record.task_id,
+    record.id,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      return clampStudioId(candidate);
+    }
+    if (typeof candidate === "number" && Number.isFinite(candidate)) {
+      return clampStudioId(String(candidate));
+    }
+  }
+  return null;
+};
+
+/**
+ * Extracts the server-assigned task ID from a `TaskCreate` `tool_result`
+ * (`SDKUserMessage.tool_use_result` or JSON/text `tool_result.content`).
+ */
+export const extractClaudeTaskCreateResultId = (
+  toolUseResult: unknown,
+  content: unknown,
+): string | null => {
+  if (isRecord(toolUseResult)) {
+    const structured = readIdField(toolUseResult);
+    if (structured !== null) {
+      return structured;
+    }
+  }
+  const textParts: Array<string> = [];
+  if (typeof content === "string") {
+    textParts.push(content);
+  } else if (Array.isArray(content)) {
+    for (const part of content) {
+      if (isRecord(part) && part.type === "text" && typeof part.text === "string") {
+        textParts.push(part.text);
+      }
+    }
+  }
+  for (const rawText of textParts) {
+    const text = rawText.trim();
+    if (text.length === 0) {
+      continue;
+    }
+    if (text.startsWith("{")) {
+      try {
+        const parsed: unknown = JSON.parse(text);
+        if (isRecord(parsed)) {
+          const fromJson = readIdField(parsed);
+          if (fromJson !== null) {
+            return fromJson;
+          }
+        }
+      } catch {
+        // Fall through to plain-text matchers.
+      }
+    }
+    const createdMatch = /\bTask\s+#?([A-Za-z0-9._-]+)\s+created\b/i.exec(text);
+    if (createdMatch?.[1] !== undefined) {
+      return clampStudioId(createdMatch[1]);
+    }
+    const fieldMatch = /\btask(?:_id|Id)\s*[:=]\s*#?([A-Za-z0-9._-]+)\b/i.exec(text);
+    if (fieldMatch?.[1] !== undefined) {
+      return clampStudioId(fieldMatch[1]);
+    }
+  }
+  return null;
+};
+
 export const extractClaudePlanFromToolUse = (
   toolName: string,
   toolInput: unknown,
@@ -264,7 +345,7 @@ export const extractClaudePlanFromToolUse = (
     if (subject.length === 0) {
       return null;
     }
-    const id = clampStudioId(toolInput.taskId, `task-${existingSteps.length + 1}`);
+    const id = clampStudioId(toolInput.taskId, nextProvisionalTaskId(existingSteps));
     return {
       updatedAt: now,
       steps: [
@@ -651,6 +732,7 @@ export const createClaudeAttemptStreamTracker = (callbacks: {
 
 export interface ClaudeSdkMessageRouteContext {
   readonly streamTracker: ClaudeAttemptStreamTracker;
+  readonly pendingTaskCreates: Map<string, string>;
   readonly getPlanSteps: () => ReadonlyArray<StudioPlanStep>;
   readonly emitPlan: (plan: StudioPlan) => void;
   readonly markOutput: () => void;
@@ -712,6 +794,16 @@ export const routeClaudeSdkMessage = (
             ctx.markOutput();
             const plan = extractClaudePlanFromToolUse(block.name, block.input, ctx.getPlanSteps());
             if (plan !== null) {
+              if (
+                block.name === "TaskCreate" &&
+                typeof block.id === "string" &&
+                block.id.length > 0
+              ) {
+                const createdStep = plan.steps[plan.steps.length - 1];
+                if (createdStep !== undefined) {
+                  ctx.pendingTaskCreates.set(block.id, createdStep.id);
+                }
+              }
               ctx.streamTracker.markTurnBoundary();
               ctx.emitPlan(plan);
             } else {
@@ -737,18 +829,43 @@ export const routeClaudeSdkMessage = (
     case "user": {
       const content = isRecord(rawMessage.message) ? rawMessage.message.content : undefined;
       if (Array.isArray(content)) {
-        for (const block of content) {
-          if (
+        const toolResults = content.filter(
+          (block): block is Record<string, unknown> & { readonly tool_use_id: string } =>
             isRecord(block) &&
             block.type === "tool_result" &&
             typeof block.tool_use_id === "string" &&
-            block.tool_use_id.length > 0
-          ) {
-            ctx.streamTracker.recordToolResult(
-              block.tool_use_id,
-              block.is_error === true,
-              block.content,
-            );
+            block.tool_use_id.length > 0,
+        );
+        const messageToolUseResult =
+          toolResults.length === 1 ? rawMessage.tool_use_result : undefined;
+        for (const block of toolResults) {
+          const toolUseId = block.tool_use_id;
+          const isError = block.is_error === true;
+          ctx.streamTracker.recordToolResult(toolUseId, isError, block.content);
+
+          const provisionalStepId = ctx.pendingTaskCreates.get(toolUseId);
+          if (provisionalStepId !== undefined) {
+            ctx.pendingTaskCreates.delete(toolUseId);
+            const steps = ctx.getPlanSteps();
+            if (isError) {
+              const pruned = steps.filter((step) => step.id !== provisionalStepId);
+              if (pruned.length !== steps.length) {
+                ctx.emitPlan({ updatedAt: new Date().toISOString(), steps: pruned });
+              }
+            } else {
+              const realId = extractClaudeTaskCreateResultId(messageToolUseResult, block.content);
+              if (
+                realId !== null &&
+                realId !== provisionalStepId &&
+                steps.some((step) => step.id === provisionalStepId) &&
+                !steps.some((step) => step.id === realId)
+              ) {
+                const rebound = steps.map((step) =>
+                  step.id === provisionalStepId ? { ...step, id: realId } : step,
+                );
+                ctx.emitPlan({ updatedAt: new Date().toISOString(), steps: rebound });
+              }
+            }
           }
         }
       }

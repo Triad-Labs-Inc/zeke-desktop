@@ -12,6 +12,7 @@ import path from "node:path";
 import { afterEach, assert, describe, it } from "vitest";
 import {
   buildClaudeChildEnv,
+  buildClaudeSandboxSettings,
   createTrackedSdkProcessProxy,
   evaluateClaudeToolPermission,
 } from "../src/runner/adapters/claudePermissionMediator.ts";
@@ -552,23 +553,67 @@ describe("Claude Code SDK Adapter", () => {
     mkdirSync(workDir, { recursive: true });
     mkdirSync(protectedRoot, { recursive: true });
 
-    // 1. SDK isolation flags (`settingSources: []` + `strictMcpConfig: true`).
+    // 1. SDK isolation flags (`settingSources: []` + `strictMcpConfig: true`)
+    //    and OS-level sandbox rules for protected roots (blocking `Bash` writes even in `full_access`).
     let capturedSettingSources: unknown;
     let capturedStrictMcp: unknown;
+    let capturedSandbox: unknown;
+    let capturedSettingsDelivery: unknown;
     const adapter = makeClaudeCodeAdapter({
       discoveryDeps: readyClaudeDeps(),
       queryRunner: ({ options }) => {
         capturedSettingSources = options.settingSources;
         capturedStrictMcp = options.strictMcpConfig;
+        capturedSandbox = options.sandbox;
+        capturedSettingsDelivery = options.settingsDelivery;
         return (async function* () {
           yield { type: "result", subtype: "success" };
         })();
       },
     });
-    const runHandle = await adapter.startRun(makeBaseInput({ workDir }));
+    const runHandle = await adapter.startRun(
+      makeBaseInput({ workDir, protectedRoots: [scopeDir, protectedRoot] }),
+    );
     await runHandle.done;
     assert.deepStrictEqual(capturedSettingSources, []);
     assert.strictEqual(capturedStrictMcp, true);
+    assert.strictEqual(capturedSettingsDelivery, "initialize");
+    assert.deepStrictEqual(
+      capturedSandbox,
+      buildClaudeSandboxSettings(workDir, [scopeDir, protectedRoot]),
+    );
+    // Ancestor `scopeDir` must be omitted from `denyWrite` so `workDir` remains writable,
+    // while non-ancestor `protectedRoot` and lazy/nonexistent `imports` are canonicalized.
+    const lazyImports = path.join(scopeDir, "imports");
+    const sb = buildClaudeSandboxSettings(workDir, [scopeDir, protectedRoot, lazyImports]);
+    assert.isTrue(sb?.enabled);
+    assert.isTrue(sb?.failIfUnavailable);
+    assert.isFalse(sb?.autoAllowBashIfSandboxed);
+    assert.isFalse(sb?.allowUnsandboxedCommands);
+    assert.include(sb?.filesystem?.denyWrite ?? [], realpathSync.native(protectedRoot));
+    assert.include(
+      sb?.filesystem?.denyWrite ?? [],
+      path.join(realpathSync.native(scopeDir), "imports"),
+    );
+    assert.notInclude(sb?.filesystem?.denyWrite ?? [], realpathSync.native(scopeDir));
+
+    // `Bash` attempting `dangerouslyDisableSandbox: true` must be denied even in `full_access`.
+    const unsandboxedBash = await evaluateClaudeToolPermission(
+      makeBaseInput({
+        workDir,
+        protectedRoots: [scopeDir, protectedRoot],
+        target: {
+          providerInstanceId: "claude-code:default",
+          provider: "claude-code",
+          model: "claude-sonnet-4-6",
+          options: { permissionMode: "full_access", reasoningEffort: "medium" },
+        },
+      }),
+      "Bash",
+      { command: "touch ../library/pwned", dangerouslyDisableSandbox: true },
+      new AbortController().signal,
+    );
+    assert.strictEqual(unsandboxedBash.behavior, "deny");
 
     // 2. Multi-key path confusion: NotebookEdit decoy `file_path` + protected `notebook_path`
     //    must be denied even in `full_access` mode.

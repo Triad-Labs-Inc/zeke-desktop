@@ -7,6 +7,7 @@ import {
 import type { RunnerProviderCapability, StudioPlanStep } from "@zeke/shared";
 import { isStudioReasoningEffort } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
+import semver from "semver";
 import type {
   AdapterRunHandle,
   AdapterRunInput,
@@ -16,6 +17,7 @@ import type {
 import { isRecord, resolveEffectivePrompt } from "./adapterUtils.ts";
 import {
   buildClaudeChildEnv,
+  buildClaudeSandboxSettings,
   createTrackedSdkProcessProxy,
   evaluateClaudeToolPermission,
 } from "./claudePermissionMediator.ts";
@@ -237,6 +239,13 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                   evaluateClaudeToolPermission(input, toolName, toolInput, toolOptions.signal);
 
                 const effort = mapReasoningEffort(input.target.options.reasoningEffort);
+                const sandbox = buildClaudeSandboxSettings(input.workDir, input.protectedRoots);
+                const settingsDelivery: "initialize" | "argv" | undefined =
+                  sandbox !== undefined
+                    ? capability.version !== null && semver.gte(capability.version, "2.1.327")
+                      ? "initialize"
+                      : "argv"
+                    : undefined;
                 const sdkOptions: ClaudeSdkOptions = {
                   abortController: sdkAbort,
                   cwd: input.workDir,
@@ -251,6 +260,8 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                   canUseTool,
                   spawnClaudeCodeProcess: (spawnOpts) =>
                     createTrackedSdkProcessProxy(input, spawnOpts, configDir),
+                  ...(sandbox !== undefined ? { sandbox } : {}),
+                  ...(settingsDelivery !== undefined ? { settingsDelivery } : {}),
                   ...(effort !== undefined ? { effort } : {}),
                   ...(resumeSessionRef !== null ? { resume: resumeSessionRef } : {}),
                 };
@@ -266,8 +277,10 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
               return "done";
             }
 
+            const pendingTaskCreates = new Map<string, string>();
             const routeContext = {
               streamTracker,
+              pendingTaskCreates,
               getPlanSteps: () => currentPlanSteps,
               emitPlan: (plan: {
                 readonly updatedAt: string;

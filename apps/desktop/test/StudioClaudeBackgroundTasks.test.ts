@@ -304,4 +304,152 @@ describe("Claude Code background tasks, stream helpers, and activity lifecycle",
     );
     assert.isNull(unmatched);
   });
+
+  it("rebinds TaskCreate steps without input taskId using real tool_result IDs so TaskUpdate completes them", async () => {
+    const workDir = makeTempDir("zeke-studio-claude-taskid-");
+    const plans: Array<StudioPlan> = [];
+
+    const adapter = makeClaudeCodeAdapter({
+      discoveryDeps: readyClaudeDeps(),
+      queryRunner: () =>
+        (async function* () {
+          yield { type: "system", subtype: "init", session_id: "sess-task-ids" };
+          // TaskCreate #1 (no taskId in toolInput) -> structured `tool_use_result.task.id`.
+          yield {
+            type: "assistant",
+            message: {
+              content: [
+                {
+                  type: "tool_use",
+                  id: "tu-tc-1",
+                  name: "TaskCreate",
+                  input: { subject: "Inspect schema", description: "Check fields" },
+                },
+              ],
+            },
+          };
+          yield {
+            type: "user",
+            tool_use_result: { task: { id: "42", subject: "Inspect schema" } },
+            message: {
+              content: [
+                { type: "tool_result", tool_use_id: "tu-tc-1", content: "Task #42 created" },
+              ],
+            },
+          };
+          // TaskCreate #2 (no taskId in toolInput) -> text-only tool_result content.
+          yield {
+            type: "assistant",
+            message: {
+              content: [
+                {
+                  type: "tool_use",
+                  id: "tu-tc-2",
+                  name: "TaskCreate",
+                  input: { subject: "Ship fix", description: "Push commit" },
+                },
+              ],
+            },
+          };
+          yield {
+            type: "user",
+            message: {
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: "tu-tc-2",
+                  content: [{ type: "text", text: "Task #99 created successfully: Ship fix" }],
+                },
+              ],
+            },
+          };
+          // TaskCreate #3 fails -> provisional step must be pruned.
+          yield {
+            type: "assistant",
+            message: {
+              content: [
+                {
+                  type: "tool_use",
+                  id: "tu-tc-3",
+                  name: "TaskCreate",
+                  input: { subject: "Should be pruned", description: "Fails" },
+                },
+              ],
+            },
+          };
+          yield {
+            type: "user",
+            message: {
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: "tu-tc-3",
+                  is_error: true,
+                  content: "Rejected",
+                },
+              ],
+            },
+          };
+          // Later TaskUpdate calls reference the real server-assigned IDs (`"42"`, `"99"`).
+          yield {
+            type: "assistant",
+            message: {
+              content: [
+                {
+                  type: "tool_use",
+                  id: "tu-tu-1",
+                  name: "TaskUpdate",
+                  input: { taskId: "42", status: "completed" },
+                },
+                {
+                  type: "tool_use",
+                  id: "tu-tu-2",
+                  name: "TaskUpdate",
+                  input: { taskId: "99", status: "in_progress" },
+                },
+              ],
+            },
+          };
+          yield { type: "result", subtype: "success", session_id: "sess-task-ids" };
+        })(),
+    });
+
+    const handle = await adapter.startRun({
+      runId: "run-task-rebind",
+      chatId: "chat-task-rebind",
+      prompt: "Track tasks",
+      fallbackPrompt: null,
+      workDir,
+      protectedRoots: [],
+      inputsDir: null,
+      attachments: [],
+      target: claudeTarget,
+      providerSessionId: null,
+      nativeSessionRef: null,
+      resumeGeneration: 0,
+      processHost: makeProcessHost({
+        registerAndAwaitAck: async () => {},
+        notifyExited: () => {},
+      }),
+      abortSignal: new AbortController().signal,
+      emitter: {
+        emitStarted: () => {},
+        emitTextDelta: () => {},
+        emitActivity: () => {},
+        emitPlan: (plan) => plans.push(plan),
+        requestApproval: async () => ({ decision: "denied", decisionNote: null }),
+        emitApprovalSettled: () => {},
+        emitProviderSessionBound: () => {},
+        emitTerminal: () => {},
+      },
+    });
+    await handle.done;
+
+    const finalPlan = plans[plans.length - 1];
+    assert.isDefined(finalPlan);
+    assert.deepStrictEqual(finalPlan?.steps, [
+      { id: "42", label: "Inspect schema", status: "completed" },
+      { id: "99", label: "Ship fix", status: "in_progress" },
+    ]);
+  });
 });
