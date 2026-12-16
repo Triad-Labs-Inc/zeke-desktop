@@ -326,6 +326,14 @@ export const restoreLibraryFileVersion = (
           "Could not verify current Studio library folder.",
         );
         if (currentDirStat === undefined) {
+          if (observedLiveSha256 !== null) {
+            return yield* Effect.fail(
+              new StudioPromotionError({
+                code: "concurrent_change",
+                message: "Live library folder changed during restore.",
+              }),
+            );
+          }
           return undefined;
         }
         if (currentDirStat.isSymbolicLink() || !currentDirStat.isDirectory()) {
@@ -343,6 +351,14 @@ export const restoreLibraryFileVersion = (
         );
         const stat = yield* safeLstatEffect(currentAbs, "Could not inspect live Studio file.");
         if (stat === undefined) {
+          if (observedLiveSha256 !== null) {
+            return yield* Effect.fail(
+              new StudioPromotionError({
+                code: "concurrent_change",
+                message: "Live library file vanished during restore.",
+              }),
+            );
+          }
           return undefined;
         }
         if (stat.isSymbolicLink() || !stat.isFile()) {
@@ -444,7 +460,14 @@ export const restoreLibraryFileVersion = (
         }
 
         // 4. Record the restore as a new version, checking for concurrent external saves right before
-        //    committing AND right before replacing `current/`, then re-index FTS5 and prune.
+        //    committing, right before replacing `current/`, AND via a pre-rename hard-link backup so
+        //    even last-nanosecond in-place saves are preserved in version history.
+        const postPublishRestored: {
+          current: {
+            readonly file: StudioLibraryFile;
+            readonly version: StudioLibraryFileVersion;
+          } | null;
+        } = { current: null };
         const restoreAttempt = yield* promoteFileVersionToLibrary({
           store,
           directories,
@@ -475,6 +498,72 @@ export const restoreLibraryFileVersion = (
                 yield* options.beforePublishCurrent();
               }
               yield* assertNoConcurrentExternalSave(observedLiveSha256);
+            }),
+          preserveReplacedCurrent: (replacedBackupAbs) =>
+            Effect.gen(function* () {
+              const backupHash = yield* Effect.tryPromise({
+                try: () => sha256FileNoFollowAsync(replacedBackupAbs, studioMaxFileBytes),
+                catch: () => undefined,
+              }).pipe(Effect.orElseSucceed(() => null));
+              if (
+                backupHash === null ||
+                backupHash.sha256 === observedLiveSha256 ||
+                backupHash.sha256 === targetVersion.sha256
+              ) {
+                return undefined;
+              }
+              // An external editor saved in-place between the final check and `rename()`:
+              // preserve the replaced inode's bytes as a version, then re-record targetVersion
+              // as latest so SQLite stays consistent with live `current/`.
+              const captured = yield* promoteFileVersionToLibrary({
+                store,
+                directories,
+                scope,
+                fileId,
+                sourceAbsPath: replacedBackupAbs,
+                expectedSha256: backupHash.sha256,
+                expectedSizeBytes: backupHash.sizeBytes,
+                displayName: currentFile.displayName,
+                relativePath: currentFile.relativePath,
+                origin: currentFile.origin,
+                mimeType: currentFile.mimeType,
+                sourceChatId: currentFile.sourceChatId,
+                runId: null,
+                skipIfLatestMatches: false,
+                publishCurrent: false,
+              }).pipe(Effect.orElseSucceed(() => null));
+              if (captured !== null) {
+                preservedExternalEditVersion = captured.version;
+                const reRecorded = yield* promoteFileVersionToLibrary({
+                  store,
+                  directories,
+                  scope,
+                  fileId,
+                  sourceAbsPath: snapshotAbs,
+                  expectedSha256: targetVersion.sha256,
+                  expectedSizeBytes: snapHashed.sizeBytes,
+                  displayName: captured.file.displayName,
+                  relativePath: captured.file.relativePath,
+                  origin: captured.file.origin,
+                  mimeType: captured.file.mimeType,
+                  sourceChatId: captured.file.sourceChatId,
+                  runId: null,
+                  skipIfLatestMatches: false,
+                  publishCurrent: false,
+                }).pipe(Effect.orElseSucceed(() => null));
+                if (reRecorded !== null) {
+                  postPublishRestored.current = {
+                    file: reRecorded.file,
+                    version: reRecorded.version,
+                  };
+                } else {
+                  postPublishRestored.current = {
+                    file: captured.file,
+                    version: captured.version,
+                  };
+                }
+              }
+              return undefined;
             }),
         }).pipe(
           Effect.map((result) => ({ status: "ok" as const, result })),
@@ -524,12 +613,14 @@ export const restoreLibraryFileVersion = (
         }
 
         const restored = restoreAttempt.result;
+        const finalRestoredFile = postPublishRestored.current?.file ?? restored.file;
+        const finalRestoredVersion = postPublishRestored.current?.version ?? restored.version;
         onRestored?.(scope, fileId);
-        yield* emitLibraryUpserted(projection, scope, restored.file);
+        yield* emitLibraryUpserted(projection, scope, finalRestoredFile);
 
         return {
-          file: restored.file,
-          version: restored.version,
+          file: finalRestoredFile,
+          version: finalRestoredVersion,
           preservedExternalEditVersion,
         } satisfies StudioRestoreLibraryFileVersionResult;
       }

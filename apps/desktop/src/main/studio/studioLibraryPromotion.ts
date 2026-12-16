@@ -15,7 +15,7 @@ import {
   type Stats,
   writeFileSync,
 } from "node:fs";
-import { chmod, rename, rm } from "node:fs/promises";
+import { chmod, link, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
@@ -484,6 +484,15 @@ export interface PromoteFileVersionArgs {
   readonly onCommitted?: () => void;
   /** Optional Effect hook executed immediately after SQLite commits and before publishing `current/` (for crash-recovery testing). */
   readonly beforePublishCurrent?: () => Effect.Effect<void, StudioPromotionError>;
+  /**
+   * When set, hard-links the previous regular `current/` inode to a private
+   * temporary backup immediately before `rename(tmp, currentAbs)` and passes
+   * that backup path here after `rename` completes (always unlinked on exit),
+   * allowing callers to detect and preserve last-nanosecond in-place saves.
+   */
+  readonly preserveReplacedCurrent?: (
+    replacedBackupAbs: string,
+  ) => Effect.Effect<void, StudioPromotionError>;
 }
 
 export interface PromoteFileVersionResult {
@@ -715,6 +724,7 @@ export const promoteFileVersionToLibrary = (
       : null;
 
     let stagedCurrentTmp: string | null = null;
+    let replacedBackupTmp: string | null = null;
     let createdSnapshot = false;
     let createdOriginal = false;
     let committed = false;
@@ -803,6 +813,22 @@ export const promoteFileVersionToLibrary = (
       if (tmpToPublish !== null) {
         yield* Effect.tryPromise({
           try: async () => {
+            if (args.preserveReplacedCurrent !== undefined) {
+              const prevStat = lstatIfExists(currentAbs);
+              if (prevStat !== undefined && !prevStat.isSymbolicLink() && prevStat.isFile()) {
+                const backupPath = assertContainedPath(
+                  libDirs.currentDir,
+                  `.tmp-prev-${randomUUID()}`,
+                  { allowNonExistent: true, rejectSymlinks: true },
+                );
+                try {
+                  await link(currentAbs, backupPath);
+                  replacedBackupTmp = backupPath;
+                } catch {
+                  // Best-effort hard-link on platforms/filesystems without link support.
+                }
+              }
+            }
             await rename(tmpToPublish, currentAbs);
             stagedCurrentTmp = null;
           },
@@ -812,6 +838,9 @@ export const promoteFileVersionToLibrary = (
               message: "Could not publish Studio library file.",
             }),
         });
+        if (replacedBackupTmp !== null && args.preserveReplacedCurrent !== undefined) {
+          yield* args.preserveReplacedCurrent(replacedBackupTmp);
+        }
       }
 
       const indexSourceAbs = shouldPublishCurrent ? currentAbs : snapshotAbs;
@@ -831,7 +860,9 @@ export const promoteFileVersionToLibrary = (
         .pipe(Effect.orElseSucceed(() => undefined));
 
       const prunedVersionCount =
-        args.pruneMaxVersions !== undefined && existingVersions.length + 1 > args.pruneMaxVersions
+        args.pruneMaxVersions !== undefined &&
+        (existingVersions.length + 1 > args.pruneMaxVersions ||
+          args.preserveReplacedCurrent !== undefined)
           ? yield* pruneExcessVersions(store, directories, scope, fileId, args.pruneMaxVersions)
           : 0;
 
@@ -849,6 +880,9 @@ export const promoteFileVersionToLibrary = (
         Effect.promise(async () => {
           if (stagedCurrentTmp !== null) {
             await unlinkFileBestEffortAsync(stagedCurrentTmp);
+          }
+          if (replacedBackupTmp !== null) {
+            await unlinkFileBestEffortAsync(replacedBackupTmp);
           }
           if (!committed) {
             if (isNewFile) {
