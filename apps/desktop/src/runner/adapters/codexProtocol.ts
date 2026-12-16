@@ -17,6 +17,7 @@ import {
   canonicalizePathWithMissingTail,
   isWithinDirectoryCaseInsensitive,
 } from "../../studio/pathContainment.ts";
+import type { AdapterRunInput, HarnessAdapterDescriptor } from "../HarnessAdapter.ts";
 import {
   appendActivityDetailSuffix,
   canonicalizeFsPath,
@@ -27,7 +28,10 @@ import {
   isRecord,
   maxStudioActivityInlineChars,
   normalizePlanStepStatus,
+  type SpawnedStdioTransport,
+  spawnTrackedStdioChild,
 } from "./adapterUtils.ts";
+import { canonicalizeConfigDir } from "./credentialLock.ts";
 import { maxEffortWireAliases } from "./modelDiscovery.ts";
 
 /**
@@ -705,3 +709,42 @@ export const isCodexNonRetryableResumeError = (error: unknown): boolean => {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   return isCodexAuthError(undefined, message) || nonRetryableResumePattern.test(message);
 };
+
+export const codexDescriptor: HarnessAdapterDescriptor = {
+  provider: "codex",
+  displayName: "Codex",
+  supportsResume: true,
+  supportsReasoningEffort: true,
+  canEnforceNewFileOnly: false,
+  supportsAllowOnce: true,
+  supportsModelDiscovery: true,
+  installHint: "npm install -g @openai/codex",
+  authHint: "codex login",
+};
+
+export const defaultSpawnCodexServer = (options: {
+  readonly runId: string;
+  readonly binaryPath: string;
+  readonly cwd: string;
+  readonly codexHome: string | null;
+  readonly processHost: AdapterRunInput["processHost"];
+}): Promise<SpawnedStdioTransport> =>
+  spawnTrackedStdioChild({
+    configDirEnvKey: "CODEX_HOME",
+    runId: options.runId,
+    binaryPath: options.binaryPath,
+    args: ["app-server", "--stdio"],
+    cwd: options.cwd,
+    configDir: options.codexHome,
+    processHost: options.processHost,
+    sharedDaemon: true,
+    killGraceMillis: 1_000,
+  });
+
+export const codexServerKeyOf = (
+  binaryPath: string,
+  codexHome: string | null,
+  credentialGeneration: number,
+  accountFingerprint: string | null = null,
+): string =>
+  `${canonicalizeFsPath(binaryPath)}::${canonicalizeConfigDir(codexHome)}::${credentialGeneration}::${accountFingerprint ?? ""}`;

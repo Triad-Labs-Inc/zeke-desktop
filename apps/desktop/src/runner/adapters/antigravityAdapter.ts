@@ -43,8 +43,8 @@ import {
 import {
   canonicalizeConfigDir,
   type CredentialLockService,
+  makeAccountSessionTracker,
   makeCredentialLock,
-  reconcileAdapterAccountFingerprint,
 } from "./credentialLock.ts";
 import {
   createJsonRpcTransport,
@@ -447,7 +447,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
   const promptTimeoutMillis = options.promptTimeoutMillis ?? defaultPromptTimeoutMillis;
   const spawnAcp = options.spawnAcp ?? defaultSpawnAcp;
   const probeTracker = createProbeTracker();
-  const lastFingerprintByConfigDir = new Map<string, string | null>();
+  const accountTracker = makeAccountSessionTracker();
   const activeRuns = new Set<ActiveAcpRun>();
   let disposeEpoch = 0;
 
@@ -470,7 +470,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         async (nextGeneration) => {
           prober.invalidate();
           const targetCanonical = canonicalizeConfigDir(configDir);
-          lastFingerprintByConfigDir.delete(targetCanonical);
+          accountTracker.markRetired(targetCanonical, nextGeneration);
           const matchingRuns = Array.from(activeRuns).filter(
             (run) =>
               run.canonicalConfigDir === targetCanonical &&
@@ -508,7 +508,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         configDir: initialConfigDir,
       });
       const probeEpoch = prober.currentEpoch();
-      const capability = await prober.probeForRun();
+      const capability = await prober.probeForRun({ bypassCache: input.nativeSessionRef !== null });
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
@@ -550,15 +550,15 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
       const antigravityHome = capability.configDir;
       const canonicalConfigDir = canonicalizeConfigDir(antigravityHome);
       const observedFingerprint = capability.accountFingerprint ?? null;
-      const reconciled = await reconcileAdapterAccountFingerprint({
+      const reconciled = await accountTracker.reconcileRun({
         credentialLock,
-        lastFingerprintByConfigDir,
         provider: "antigravity",
         configDir: antigravityHome,
         canonicalConfigDir,
         startGeneration,
         observedFingerprint,
-        hasNativeSessionRef: input.nativeSessionRef !== null,
+        nativeSessionRef: input.nativeSessionRef,
+        sessionCredentialGeneration: input.sessionCredentialGeneration ?? null,
         onAccountSwitch: async (nextGeneration) => {
           const matchingRuns = Array.from(activeRuns).filter(
             (run) =>
@@ -857,6 +857,12 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 nativeSessionRef: boundSessionId,
                 configDir: antigravityHome,
                 credentialGeneration: setup.expectedGen,
+              });
+              accountTracker.recordBoundSession({
+                canonicalConfigDir,
+                nativeSessionRef: boundSessionId,
+                credentialGeneration: setup.expectedGen,
+                accountFingerprint: observedFingerprint,
               });
               return true;
             },

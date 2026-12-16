@@ -82,6 +82,7 @@ export interface AdapterRunInput {
   readonly target: RunTarget;
   readonly providerSessionId: string | null;
   readonly nativeSessionRef: string | null;
+  readonly sessionCredentialGeneration?: number | null;
   readonly resumeGeneration: number;
   readonly processHost: ProcessHostService;
   readonly emitter: AdapterRunEmitter;

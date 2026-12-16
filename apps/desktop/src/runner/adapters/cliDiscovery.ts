@@ -96,12 +96,98 @@ const hashAccountFingerprint = (provider: StudioProvider, material: string): str
 
 const identityEmailPattern = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const identityFieldPattern =
-  /\b(?:account|user|org|organization|workspace|email|login|profile)(?:[_ -]?(?:id|uuid|name))?\s*[:=]\s*([^\s,;]+)/gi;
+  /\b(account|user|username|org|organization|workspace|email|profile|subject|sub)(?:[_ -]?(id|uuid|uid|name|handle|email))?\s*[:=]\s*([^\s,;]+)/gi;
+
+const genericIdentityPlaceholders = new Set([
+  "unknown",
+  "none",
+  "null",
+  "undefined",
+  "n/a",
+  "na",
+  "nil",
+  "empty",
+  "unset",
+  "anonymous",
+  "guest",
+  "default",
+  "local",
+  "active",
+  "inactive",
+  "authenticated",
+  "authorized",
+  "connected",
+  "disconnected",
+  "enabled",
+  "disabled",
+  "ok",
+  "okay",
+  "ready",
+  "logged",
+  "logged_in",
+  "logged-in",
+  "signed",
+  "signed_in",
+  "signed-in",
+  "success",
+  "successful",
+  "succeeded",
+  "true",
+  "false",
+  "valid",
+  "invalid",
+  "verified",
+  "unverified",
+  "yes",
+  "no",
+  "pending",
+  "expired",
+  "chatgpt",
+  "openai",
+  "claude",
+  "anthropic",
+  "google",
+  "antigravity",
+  "oauth",
+  "sso",
+  "api",
+  "api_key",
+  "api-key",
+  "apikey",
+  "token",
+  "cli",
+  "user",
+  "account",
+  "profile",
+  "workspace",
+  "organization",
+  "org",
+  "personal",
+  "individual",
+  "pro",
+  "plus",
+  "max",
+  "team",
+  "business",
+  "enterprise",
+  "free",
+  "plan",
+  "subscription",
+  "standard",
+  "basic",
+  "unknown_user",
+  "not_available",
+  "not-available",
+  "-",
+  "--",
+  "...",
+]);
 
 /**
- * Extracts explicit identity-bearing material (emails or account/user/org IDs)
- * from free-form CLI auth status text so generic messages like "Logged in using
- * ChatGPT" never masquerade as a verified per-account fingerprint.
+ * Extracts explicit identity-bearing material (emails or non-generic account/user/org
+ * identifiers) from free-form CLI auth status text so generic messages like "Logged in
+ * using ChatGPT", "Account: unknown", or "Login: successful" never masquerade as a
+ * verified per-account fingerprint.
  */
 const extractIdentitySignature = (text: string): string | null => {
   const parts = new Set<string>();
@@ -112,9 +198,22 @@ const extractIdentitySignature = (text: string): string | null => {
     }
   }
   for (const match of text.matchAll(identityFieldPattern)) {
-    const raw = match[0]?.trim().toLowerCase();
-    if (raw !== undefined && raw.length > 0) {
-      parts.add(`field:${raw}`);
+    const baseKey = match[1]?.trim().toLowerCase();
+    const suffix = match[2]?.trim().toLowerCase();
+    const rawValue = match[3]
+      ?.trim()
+      .replace(/^['"([]+/, "")
+      .replace(/['")\].:]+$/, "")
+      .toLowerCase();
+    if (
+      baseKey !== undefined &&
+      rawValue !== undefined &&
+      rawValue.length >= 2 &&
+      !genericIdentityPlaceholders.has(rawValue)
+    ) {
+      const normalizedKey =
+        suffix !== undefined && suffix.length > 0 ? `${baseKey}_${suffix}` : baseKey;
+      parts.add(`field:${normalizedKey}=${rawValue}`);
     }
   }
   if (parts.size === 0) {
@@ -612,6 +711,17 @@ const withModelInfos = (
   modelInfos,
 });
 
+const readCodexAuthFileFingerprint = (
+  resolvedConfigDir: string | null,
+  baseEnv: NodeJS.ProcessEnv,
+): string | null => {
+  const explicitHome =
+    typeof baseEnv.HOME === "string" && baseEnv.HOME.trim().length > 0 ? baseEnv.HOME.trim() : null;
+  const codexDir = resolvedConfigDir ?? path.join(explicitHome ?? homedir(), ".codex");
+  const rawAuthJson = readSafeSmallFileText(path.join(codexDir, "auth.json"));
+  return rawAuthJson !== null ? extractCodexAuthFileFingerprint(rawAuthJson) : null;
+};
+
 /**
  * Short-lived `"ready"` capability cache so follow-up turns do not pay
  * sequential OS subprocess spawns on every prompt, while explicit
@@ -630,7 +740,12 @@ export const createCapabilityProber = (options: {
   const readyTtlMillis = options.readyTtlMillis ?? defaultReadyCacheTtlMillis;
   let invalidationEpoch = 0;
   let cachedReady:
-    { readonly capability: RunnerProviderCapability; readonly expiresAt: number } | undefined;
+    | {
+        readonly capability: RunnerProviderCapability;
+        readonly expiresAt: number;
+        readonly codexAuthFileFp: string | null;
+      }
+    | undefined;
   let lastModels:
     { readonly identity: string; readonly modelInfos: ReadonlyArray<RunnerModelInfo> } | undefined;
 
@@ -647,10 +762,18 @@ export const createCapabilityProber = (options: {
       lastModels = undefined;
       return capability;
     }
+    const currentCodexAuthFileFp =
+      options.spec.provider === "codex" && options.deps?.execProbe === undefined
+        ? readCodexAuthFileFingerprint(capability.configDir, options.deps?.baseEnv ?? process.env)
+        : null;
     const identity = cliIdentityKeyOf(capability);
     if (capability.modelInfos !== undefined && capability.modelInfos.length > 0) {
       lastModels = { identity, modelInfos: capability.modelInfos };
-      cachedReady = { capability, expiresAt: Date.now() + readyTtlMillis };
+      cachedReady = {
+        capability,
+        expiresAt: Date.now() + readyTtlMillis,
+        codexAuthFileFp: currentCodexAuthFileFp,
+      };
       return capability;
     }
     if (lastModels !== undefined && lastModels.identity !== identity) {
@@ -661,7 +784,11 @@ export const createCapabilityProber = (options: {
       lastModels !== undefined && lastModels.modelInfos.length > 0
         ? withModelInfos(capability, lastModels.modelInfos)
         : capability;
-    cachedReady = { capability: merged, expiresAt: Date.now() + readyTtlMillis };
+    cachedReady = {
+      capability: merged,
+      expiresAt: Date.now() + readyTtlMillis,
+      codexAuthFileFp: currentCodexAuthFileFp,
+    };
     return merged;
   };
 
@@ -676,9 +803,25 @@ export const createCapabilityProber = (options: {
       });
       return commitProbeResult(startEpoch, capability);
     },
-    probeForRun: async (): Promise<RunnerProviderCapability> => {
-      if (cachedReady !== undefined && Date.now() < cachedReady.expiresAt) {
-        return cachedReady.capability;
+    probeForRun: async (probeOptions?: {
+      readonly bypassCache?: boolean;
+    }): Promise<RunnerProviderCapability> => {
+      if (
+        probeOptions?.bypassCache !== true &&
+        cachedReady !== undefined &&
+        Date.now() < cachedReady.expiresAt
+      ) {
+        const cachedCap = cachedReady.capability;
+        const liveCodexAuthFp =
+          options.spec.provider === "codex" && options.deps?.execProbe === undefined
+            ? readCodexAuthFileFingerprint(
+                cachedCap.configDir,
+                options.deps?.baseEnv ?? process.env,
+              )
+            : null;
+        if (liveCodexAuthFp === cachedReady.codexAuthFileFp) {
+          return cachedCap;
+        }
       }
       const startEpoch = invalidationEpoch;
       const capability = await probeProviderCapability(options.spec, {

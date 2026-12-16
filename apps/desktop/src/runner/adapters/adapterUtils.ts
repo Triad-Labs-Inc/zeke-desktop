@@ -53,6 +53,26 @@ export const raceWithAbort = async <T>(
   }
 };
 
+export const raceWithTimeout = <T>(
+  promise: Promise<T>,
+  timeoutMillis: number,
+): Promise<{ readonly timedOut: true } | { readonly timedOut: false; readonly value: T }> =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      resolve({ timedOut: true });
+    }, timeoutMillis);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve({ timedOut: false, value });
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+
 export type MediatedApprovalOutcome =
   | { readonly outcome: "approved"; readonly decisionNote: string | null }
   | { readonly outcome: "denied"; readonly decisionNote: string | null }

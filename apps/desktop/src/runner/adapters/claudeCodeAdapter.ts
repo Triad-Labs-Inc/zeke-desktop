@@ -30,8 +30,8 @@ import {
 import {
   canonicalizeConfigDir,
   type CredentialLockService,
+  makeAccountSessionTracker,
   makeCredentialLock,
-  reconcileAdapterAccountFingerprint,
 } from "./credentialLock.ts";
 import { createProbeTracker } from "./modelDiscovery.ts";
 
@@ -107,7 +107,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
   const queryRunner = options.queryRunner ?? defaultQueryRunner;
   const configuredDir = options.configDir ?? null;
   const probeTracker = createProbeTracker();
-  const lastFingerprintByConfigDir = new Map<string, string | null>();
+  const accountTracker = makeAccountSessionTracker();
   const prober = createCapabilityProber({
     spec: makeClaudeCliSpec(probeTracker),
     configDir: configuredDir,
@@ -124,9 +124,9 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(
         { provider: "claude-code", configDir },
-        async () => {
+        async (nextGeneration) => {
           prober.invalidate();
-          lastFingerprintByConfigDir.delete(canonicalizeConfigDir(configDir));
+          accountTracker.markRetired(canonicalizeConfigDir(configDir), nextGeneration);
         },
         credentialGeneration,
       );
@@ -155,7 +155,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         configDir: initialConfigDir,
       });
 
-      const capability = await prober.probeForRun();
+      const capability = await prober.probeForRun({ bypassCache: input.nativeSessionRef !== null });
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
@@ -191,15 +191,15 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
       const configDir = capability.configDir;
       const canonicalConfigDir = canonicalizeConfigDir(configDir);
       const observedFingerprint = capability.accountFingerprint ?? null;
-      const reconciled = await reconcileAdapterAccountFingerprint({
+      const reconciled = await accountTracker.reconcileRun({
         credentialLock,
-        lastFingerprintByConfigDir,
         provider: "claude-code",
         configDir,
         canonicalConfigDir,
         startGeneration,
         observedFingerprint,
-        hasNativeSessionRef: input.nativeSessionRef !== null,
+        nativeSessionRef: input.nativeSessionRef,
+        sessionCredentialGeneration: input.sessionCredentialGeneration ?? null,
         onAccountSwitch: async () => {},
       });
       if (reconciled.retired) {
@@ -241,6 +241,8 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
       const done = (async () => {
         let emittedAnyOutput = false;
         let hadToolOrApprovalInteraction = false;
+        let receivedSuccessResult = false;
+        let emittedSessionBinding = false;
         let startedEmitted = false;
         let terminalEmitted = false;
         let currentPlanSteps: ReadonlyArray<StudioPlanStep> = [];
@@ -264,6 +266,8 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
           resumeSessionRef !== null &&
           !emittedAnyOutput &&
           !hadToolOrApprovalInteraction &&
+          !receivedSuccessResult &&
+          !emittedSessionBinding &&
           !isCancelled() &&
           isClaudeResumeSessionMissingError(errMessage);
 
@@ -396,11 +400,18 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                     return;
                   }
                   emittedSessionRef = incomingSessionId;
+                  emittedSessionBinding = true;
                   input.emitter.emitProviderSessionBound({
                     providerSessionId: attemptProviderSessionId,
                     nativeSessionRef: incomingSessionId,
                     configDir,
                     credentialGeneration: setup.gen,
+                  });
+                  accountTracker.recordBoundSession({
+                    canonicalConfigDir,
+                    nativeSessionRef: incomingSessionId,
+                    credentialGeneration: setup.gen,
+                    accountFingerprint: observedFingerprint,
                   });
                 },
               );
@@ -418,6 +429,9 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                 rawMessage.type === "result" &&
                 (rawMessage.is_error === true || rawMessage.subtype !== "success");
               const isSuccessResultMessage = rawMessage.type === "result" && !isErrorResultMessage;
+              if (isSuccessResultMessage) {
+                receivedSuccessResult = true;
+              }
 
               if (
                 !isErrorResultMessage &&
