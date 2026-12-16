@@ -588,4 +588,98 @@ describe("StudioService reliability & edge-case regressions", () => {
         }).pipe(Effect.provide(harness.layer));
       }),
   );
+
+  it.effect(
+    "never re-queues or executes a cancelled queued run when finishRun succeeds before post-finish listApprovals hits SQLITE_BUSY",
+    () =>
+      Effect.gen(function* () {
+        let targetRunId: string | null = null;
+        let failListApprovalsOnce = true;
+        const dispatchedRunIds: Array<string> = [];
+        const baseFake = makeFakeAdapter({ provider: "claude-code" });
+        const trackingAdapter: HarnessAdapter = {
+          ...baseFake,
+          startRun: (input) => {
+            dispatchedRunIds.push(input.runId);
+            return baseFake.startRun(input);
+          },
+        };
+        const harness = makeStudioHarness({
+          adapters: () => [trackingAdapter],
+          wrapStore: (real) => ({
+            listApprovals: (scope, filter) => {
+              if (failListApprovalsOnce && targetRunId !== null && filter?.runId === targetRunId) {
+                failListApprovalsOnce = false;
+                return Effect.fail(
+                  new StudioStoreIOError({
+                    dbPath: "/tmp/test.sqlite",
+                    operation: "listApprovals",
+                    code: "SQLITE_BUSY",
+                  }),
+                );
+              }
+              return real.listApprovals(scope, filter);
+            },
+          }),
+        });
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const created = yield* studio.createChat({ title: "Partial cancel test" });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+          const chatId = created.data.chatId;
+
+          const r1 = yield* studio.startRun({
+            chatId,
+            clientRequestId: "req-part-cancel-1",
+            prompt: "Hold slot",
+            target: makeBaseTarget({
+              fakeScenario: "approval_allow_and_complete",
+              fakeApprovalId: "appr-part-cancel-1",
+            }),
+          });
+          assert.isTrue(r1.ok);
+          if (!r1.ok) return;
+          yield* waitForEffect(() =>
+            studio.getSnapshot.pipe(
+              Effect.map((s) =>
+                s.pendingApprovals.some((a) => a.approvalId === "appr-part-cancel-1"),
+              ),
+            ),
+          );
+
+          const r2 = yield* studio.startRun({
+            chatId,
+            clientRequestId: "req-part-cancel-2",
+            prompt: "Cancel after finishRun persists",
+            target: makeBaseTarget({ fakeScenario: "normal" }),
+          });
+          assert.isTrue(r2.ok);
+          if (!r2.ok) return;
+          targetRunId = r2.data.run.runId;
+
+          // `finishRun` persists cancelled, then `listApprovals` fails once -> must NOT re-queue.
+          const cancelAns = yield* studio.cancelRun({ runId: r2.data.run.runId });
+          assert.isTrue(cancelAns.ok);
+          assert.strictEqual(studio.activeRunCount(), 1);
+
+          // Approve r1 and let the chat drain; r2 MUST remain cancelled and NEVER dispatch.
+          yield* studio.decideApproval({
+            runId: r1.data.run.runId,
+            approvalId: "appr-part-cancel-1",
+            decision: "approved",
+          });
+          yield* waitForEffect(() => Effect.sync(() => studio.activeRunCount() === 0));
+
+          assert.deepStrictEqual(dispatchedRunIds, [r1.data.run.runId]);
+          const page = yield* studio.getChatPage(chatId);
+          assert.isTrue(page.ok);
+          if (!page.ok) return;
+          assert.strictEqual(
+            page.data.runs.find((r) => r.runId === r2.data.run.runId)?.status,
+            "cancelled",
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
 });

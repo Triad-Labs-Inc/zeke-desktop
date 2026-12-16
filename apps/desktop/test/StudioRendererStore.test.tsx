@@ -918,4 +918,46 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     });
     await vi.waitFor(() => expect(store.getState().scopeRevision).toBe(1));
   });
+
+  it("automatically retries initial snapshot load after a startup failure so Studio is not permanently hidden", async () => {
+    vi.useFakeTimers();
+    try {
+      let attempts = 0;
+      const fake = fakeStudioApi({
+        studioHandlers: {
+          getStudioSnapshot: async () => {
+            attempts += 1;
+            if (attempts === 1) {
+              throw new Error("IPC not ready");
+            }
+            return {
+              ...emptyStudioSnapshot(scopeA),
+              enabled: true,
+              scopeRevision: 1,
+              capabilities: [makeReadyCap("claude-code", ["claude-sonnet-4-6"])],
+            };
+          },
+        },
+      });
+
+      const store = createStudioStore(() => fake.api);
+      store.getState().actions.setScope(scopeA);
+
+      // Flush the failed initial load microtasks.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(attempts).toBe(1);
+      expect(store.getState().enabled).toBe(false);
+      expect(store.getState().snapshotLoaded).toBe(false);
+      expect(store.getState().snapshotError).not.toBeNull();
+
+      // Advance past the first retry backoff (500ms); Studio recovers and becomes enabled.
+      await vi.advanceTimersByTimeAsync(500);
+      expect(attempts).toBe(2);
+      expect(store.getState().enabled).toBe(true);
+      expect(store.getState().snapshotLoaded).toBe(true);
+      expect(store.getState().snapshotError).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

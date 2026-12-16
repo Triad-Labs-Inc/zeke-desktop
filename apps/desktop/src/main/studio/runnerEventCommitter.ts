@@ -6,7 +6,7 @@ import type {
   StudioRun,
   StudioScope,
 } from "@zeke/shared";
-import type { StudioTerminalRunStatus } from "@zeke/shared/studioState";
+import { isTerminalRunStatus, type StudioTerminalRunStatus } from "@zeke/shared/studioState";
 import { Effect } from "effect";
 import { safeErrorTag } from "./runnerSupervisorControls.ts";
 import {
@@ -36,6 +36,8 @@ export type CommitOutcome = "committed" | "retryable_error" | "permanent_error";
 export interface CommitResult<TDetail = CommittedRunEventDetail> {
   readonly outcome: CommitOutcome;
   readonly detail?: TDetail;
+  /** True once `store.finishRun` has durably persisted (or observed) a terminal run status. */
+  readonly runPersistedTerminal?: boolean;
 }
 
 /**
@@ -248,9 +250,14 @@ export const finalizeRunInStore = (
       }
     }
 
+    const runPersistedTerminal =
+      finishResult.value !== undefined ||
+      (finalRun !== undefined && isTerminalRunStatus(finalRun.status));
+
     if (outcome === "committed" && finalRun !== undefined) {
       return {
         outcome,
+        runPersistedTerminal,
         detail: {
           kind: "run_finished",
           run: finalRun,
@@ -260,7 +267,7 @@ export const finalizeRunInStore = (
       };
     }
 
-    return { outcome };
+    return { outcome, runPersistedTerminal };
   });
 
 /**

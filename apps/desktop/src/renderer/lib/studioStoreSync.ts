@@ -77,6 +77,16 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
   let snapshotFetchSeq = 0;
   let nextChatFetchSeq = 0;
   const chatFetchSeq = new Map<string, number>();
+  const initialSnapshotRetryDelaysMs = [500, 1_500, 3_000, 6_000] as const;
+  let initialSnapshotRetryCount = 0;
+  let initialSnapshotRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearInitialSnapshotRetry = () => {
+    if (initialSnapshotRetryTimer !== null) {
+      clearTimeout(initialSnapshotRetryTimer);
+      initialSnapshotRetryTimer = null;
+    }
+  };
 
   const clearChatCaches = (chatIds: ReadonlyArray<string>) => {
     for (const chatId of chatIds) {
@@ -86,6 +96,8 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
   };
 
   const resetSyncTrackers = () => {
+    clearInitialSnapshotRetry();
+    initialSnapshotRetryCount = 0;
     snapshotFetchSeq += 1;
     resyncInFlight.clear();
     pendingScopeHighestRev = 0;
@@ -101,6 +113,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
     if (api === undefined || state.scope === null) {
       return false;
     }
+    clearInitialSnapshotRetry();
     const gen = state.scopeGeneration;
     const expectedScope = state.scope;
     const reqSeq = ++snapshotFetchSeq;
@@ -157,6 +170,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           onRequestCapabilities();
         }
       }
+      initialSnapshotRetryCount = 0;
       const pendingScopeRev = pendingScopeHighestRev;
       pendingScopeHighestRev = 0;
       if (pendingScopeRev > snapshot.scopeRevision) {
@@ -170,6 +184,29 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           loadingSnapshot: false,
           snapshotError: "Could not load Studio right now. Try again.",
         });
+        // While `enabled` has never been confirmed (`!snapshotLoaded`), automatically
+        // retry initial discovery so a transient startup IPC error does not hide Studio.
+        if (
+          !get().snapshotLoaded &&
+          initialSnapshotRetryCount < initialSnapshotRetryDelaysMs.length
+        ) {
+          const delay = initialSnapshotRetryDelaysMs[initialSnapshotRetryCount];
+          initialSnapshotRetryCount += 1;
+          if (delay !== undefined) {
+            clearInitialSnapshotRetry();
+            initialSnapshotRetryTimer = setTimeout(() => {
+              initialSnapshotRetryTimer = null;
+              const current = get();
+              if (
+                current.scopeGeneration === gen &&
+                !current.snapshotLoaded &&
+                current.scope !== null
+              ) {
+                void fetchSnapshot(true);
+              }
+            }, delay);
+          }
+        }
       }
       return false;
     }

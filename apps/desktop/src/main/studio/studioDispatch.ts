@@ -17,8 +17,17 @@ import type {
   StudioStartRunRequest,
 } from "../../studioIpc.ts";
 import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
-import { type CommitOutcome, finalizeRunInStore } from "./runnerEventCommitter.ts";
-import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import {
+  type CommitOutcome,
+  type CommitResult,
+  finalizeRunInStore,
+} from "./runnerEventCommitter.ts";
+import {
+  StudioInvalidTransitionError,
+  StudioNotFoundError,
+  type StudioStoreError,
+  type StudioStoreService,
+} from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import {
   buildSingleChatSummary,
@@ -106,7 +115,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       readonly errorCode: string | null;
       readonly errorMessage: string | null;
     },
-  ): Effect.Effect<CommitOutcome> =>
+  ): Effect.Effect<CommitResult> =>
     Effect.gen(function* () {
       const result = yield* finalizeRunInStore(store, scope, {
         runId: input.runId,
@@ -118,7 +127,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       if (result.detail !== undefined && knownOpenScopes.has(scopeKeyOf(scope))) {
         yield* projection.emitCommittedDetail(scope, chatId, input.runId, result.detail);
       }
-      return result.outcome;
+      return result;
     });
 
   const finalizeWithRetry = (
@@ -133,17 +142,24 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
   ): Effect.Effect<CommitOutcome> =>
     Effect.gen(function* () {
       const sKey = scopeKeyOf(scope);
+      if (!knownOpenScopes.has(sKey) || isChatDeleting(sKey, chatId)) {
+        return "permanent_error";
+      }
       const retryDelaysMillis = [25, 50, 100, 200, 400] as const;
-      let outcome = yield* finalizeAndEmit(scope, chatId, input);
+      let outcome = (yield* finalizeAndEmit(scope, chatId, input)).outcome;
       for (const delay of retryDelaysMillis) {
-        if (outcome !== "retryable_error" || !knownOpenScopes.has(sKey)) {
+        if (
+          outcome !== "retryable_error" ||
+          !knownOpenScopes.has(sKey) ||
+          isChatDeleting(sKey, chatId)
+        ) {
           break;
         }
         yield* Effect.sleep(delay);
-        if (!knownOpenScopes.has(sKey)) {
+        if (!knownOpenScopes.has(sKey) || isChatDeleting(sKey, chatId)) {
           break;
         }
-        outcome = yield* finalizeAndEmit(scope, chatId, input);
+        outcome = (yield* finalizeAndEmit(scope, chatId, input)).outcome;
       }
       return outcome;
     });
@@ -219,13 +235,26 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         return;
       }
 
-      const startingRun = yield* store
+      const transitionResult = yield* store
         .transitionRun(entry.scope, { runId: entry.runId, to: "starting" })
-        .pipe(Effect.orElseSucceed(() => undefined));
-      if (startingRun !== undefined && canFinalizeChat(entry)) {
+        .pipe(
+          Effect.map((run) => ({ kind: "ok" as const, run })),
+          Effect.catch((error) =>
+            Effect.succeed(
+              error instanceof StudioInvalidTransitionError || error instanceof StudioNotFoundError
+                ? ({ kind: "aborted" as const } as const)
+                : ({ kind: "io_error" as const } as const),
+            ),
+          ),
+        );
+      if (transitionResult.kind === "aborted") {
+        // Run already reached a terminal status (e.g. cancelled) or was deleted; never dispatch.
+        return;
+      }
+      if (transitionResult.kind === "ok" && canFinalizeChat(entry)) {
         yield* projection.emitCommittedDetail(entry.scope, entry.chatId, entry.runId, {
           kind: "run_updated",
-          run: startingRun,
+          run: transitionResult.run,
         });
       }
 
@@ -433,14 +462,26 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         sameStudioScope(entry.scope, scope),
       );
       if (removedQueue !== undefined) {
-        const outcome = yield* finalizeAndEmit(scope, removedQueue.entry.chatId, {
+        const cancelInput = {
           runId: request.runId,
-          status: "cancelled",
+          status: "cancelled" as const,
           errorCode: "user_stop",
           errorMessage: null,
-        });
-        if (outcome !== "committed") {
-          if (outcome === "retryable_error") {
+        };
+        const result = yield* finalizeAndEmit(scope, removedQueue.entry.chatId, cancelInput);
+        if (result.outcome !== "committed") {
+          if (result.runPersistedTerminal === true) {
+            // Cancellation is already durably saved in SQLite; retry transient post-finish
+            // cleanup in the background without ever re-queuing a cancelled task.
+            if (result.outcome === "retryable_error") {
+              yield* Effect.forkIn(
+                finalizeWithRetry(scope, removedQueue.entry.chatId, cancelInput),
+                serviceScope,
+              );
+            }
+            return { ok: true as const, data: { cancelled: true } };
+          }
+          if (result.outcome === "retryable_error") {
             scheduler.requeueAt(removedQueue.entry, removedQueue.index);
             yield* pumpScheduler;
           }
@@ -475,13 +516,23 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         .getRun(scope, request.runId)
         .pipe(Effect.orElseSucceed(() => undefined));
       if (storedRun !== undefined && !isTerminalRunStatus(storedRun.status)) {
-        const outcome = yield* finalizeAndEmit(scope, storedRun.chatId, {
+        const cancelInput = {
           runId: storedRun.runId,
-          status: "cancelled",
+          status: "cancelled" as const,
           errorCode: "user_stop",
           errorMessage: null,
-        });
-        if (outcome !== "committed") {
+        };
+        const result = yield* finalizeAndEmit(scope, storedRun.chatId, cancelInput);
+        if (result.outcome !== "committed") {
+          if (result.runPersistedTerminal === true) {
+            if (result.outcome === "retryable_error") {
+              yield* Effect.forkIn(
+                finalizeWithRetry(scope, storedRun.chatId, cancelInput),
+                serviceScope,
+              );
+            }
+            return { ok: true as const, data: { cancelled: true } };
+          }
           return cancelStorageError();
         }
         return { ok: true as const, data: { cancelled: true } };
