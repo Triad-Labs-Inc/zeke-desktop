@@ -884,25 +884,40 @@ describe("StudioService reliability & edge-case regressions", () => {
   );
 
   it.effect(
-    "rejects invalid schema approval requests deterministically instead of hanging the task",
+    "rejects invalid schema and unpaired-surrogate approval requests deterministically even with synchronous abort listeners",
     () =>
       Effect.gen(function* () {
-        let approvalError: string | null = null;
+        const approvalErrors: Array<string> = [];
+        let runIndex = 0;
         const baseFake = makeFakeAdapter({ provider: "claude-code" });
         const badApprovalAdapter: HarnessAdapter = {
           ...baseFake,
           startRun: async (input) => {
+            const idx = runIndex++;
             input.emitter.emitStarted();
+            // Synchronous abort listener attempting to hijack terminal status with `cancelled`.
+            input.abortSignal.addEventListener("abort", () => {
+              input.emitter.emitTerminal({ status: "cancelled", errorCode: "abort_race" });
+            });
             const done = (async () => {
               try {
-                await input.emitter.requestApproval({
-                  approvalId: "appr-too-long",
-                  kind: "command",
-                  title: "x".repeat(501),
-                  plainSummary: "Invalid title exceeds schema max length",
-                });
+                await input.emitter.requestApproval(
+                  idx === 0
+                    ? {
+                        approvalId: "appr-too-long",
+                        kind: "command",
+                        title: "x".repeat(501),
+                        plainSummary: "Invalid title exceeds schema max length",
+                      }
+                    : {
+                        approvalId: `appr-\uD800-surrogate`,
+                        kind: "command",
+                        title: "Valid title",
+                        plainSummary: "Approval ID has an unpaired UTF-16 surrogate",
+                      },
+                );
               } catch (error) {
-                approvalError = error instanceof Error ? error.message : String(error);
+                approvalErrors.push(error instanceof Error ? error.message : String(error));
               }
             })();
             return { cancel: async () => {}, done };
@@ -915,23 +930,28 @@ describe("StudioService reliability & edge-case regressions", () => {
           assert.isTrue(created.ok);
           if (!created.ok) return;
 
-          const started = yield* studio.startRun({
-            chatId: created.data.chatId,
-            clientRequestId: "req-bad-appr",
-            prompt: "Trigger malformed approval",
-            target: makeBaseTarget({ fakeScenario: "normal" }),
-          });
-          assert.isTrue(started.ok);
-          if (!started.ok) return;
+          for (const reqId of ["req-bad-appr-title", "req-bad-appr-surrogate"]) {
+            const started = yield* studio.startRun({
+              chatId: created.data.chatId,
+              clientRequestId: reqId,
+              prompt: "Trigger malformed approval",
+              target: makeBaseTarget({ fakeScenario: "normal" }),
+            });
+            assert.isTrue(started.ok);
+            if (!started.ok) return;
 
-          yield* waitForEffect(() => Effect.sync(() => studio.activeRunCount() === 0));
-          assert.strictEqual(approvalError, "invalid_approval_request");
-          const page = yield* studio.getChatPage(created.data.chatId);
-          assert.isTrue(page.ok);
-          if (!page.ok) return;
-          const failedRun = page.data.runs.find((r) => r.runId === started.data.run.runId);
-          assert.strictEqual(failedRun?.status, "failed");
-          assert.strictEqual(failedRun?.errorCode, "invalid_approval_request");
+            yield* waitForEffect(() => Effect.sync(() => studio.activeRunCount() === 0));
+            const page = yield* studio.getChatPage(created.data.chatId);
+            assert.isTrue(page.ok);
+            if (!page.ok) return;
+            const failedRun = page.data.runs.find((r) => r.runId === started.data.run.runId);
+            assert.strictEqual(failedRun?.status, "failed");
+            assert.strictEqual(failedRun?.errorCode, "invalid_approval_request");
+          }
+          assert.deepStrictEqual(approvalErrors, [
+            "invalid_approval_request",
+            "invalid_approval_request",
+          ]);
         }).pipe(Effect.provide(harness.layer));
       }),
   );

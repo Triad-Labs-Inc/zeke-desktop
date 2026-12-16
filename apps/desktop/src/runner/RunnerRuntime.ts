@@ -92,6 +92,7 @@ interface ActiveRunEntry {
   readonly settledPromise: Promise<void>;
   boundSessionId: string | undefined;
   abortedByShutdown: boolean;
+  terminalReserved: boolean;
   terminalEmitted: boolean;
 }
 
@@ -130,10 +131,14 @@ const startAdapterRun = (args: {
     resolveSettled = resolve;
   });
 
-  const emitTerminalOnce: AdapterRunEmitter["emitTerminal"] = (info) => {
-    if (runEntry.terminalEmitted) {
+  const emitTerminalInternal = (
+    info: Parameters<AdapterRunEmitter["emitTerminal"]>[0],
+    allowReserved = false,
+  ) => {
+    if (runEntry.terminalEmitted || (!allowReserved && runEntry.terminalReserved)) {
       return;
     }
+    runEntry.terminalReserved = false;
     runEntry.terminalEmitted = true;
     coalescer.flush(command.runId);
     rejectPendingApprovals(runEntry, `run_${info.status}`);
@@ -159,6 +164,10 @@ const startAdapterRun = (args: {
     });
   };
 
+  const emitTerminalOnce: AdapterRunEmitter["emitTerminal"] = (info) => {
+    emitTerminalInternal(info, false);
+  };
+
   const runEntry: ActiveRunEntry = {
     runId: command.runId,
     abortController,
@@ -168,6 +177,7 @@ const startAdapterRun = (args: {
     settledPromise,
     boundSessionId: command.providerSessionId ?? undefined,
     abortedByShutdown: false,
+    terminalReserved: false,
     terminalEmitted: false,
   };
   activeRuns.set(command.runId, runEntry);
@@ -214,16 +224,22 @@ const startAdapterRun = (args: {
           return;
         }
         const failApprovalDelivery = (errorCode: string, errorMessage: string) => {
+          // Reserve terminal ownership BEFORE invoking abort listeners or native interrupts
+          // so synchronous callbacks cannot race ahead and emit `cancelled`.
+          runEntry.terminalReserved = true;
           reject(new Error(errorCode));
           abortController.abort(errorCode);
           void Effect.runPromise(
             processHost.terminateRun(command.runId, cancelTerminateGraceMillis, errorCode),
           ).catch(() => undefined);
-          emitTerminalOnce({
-            status: "failed",
-            errorCode,
-            errorMessage,
-          });
+          emitTerminalInternal(
+            {
+              status: "failed",
+              errorCode,
+              errorMessage,
+            },
+            true,
+          );
         };
         const candidatePayload = {
           _tag: "ApprovalRequested" as const,

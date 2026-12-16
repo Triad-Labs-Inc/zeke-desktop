@@ -1,10 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
+import { TestClock } from "effect/testing";
 import { existsSync } from "node:fs";
 import { afterEach, expect } from "vitest";
 import { closeActionFor, quitsWhenLastWindowCloses } from "../src/main/macOptions/windowClosing.ts";
 import { makeShutdownCoordinator } from "../src/main/studio/ShutdownCoordinator.ts";
-import { StudioNotFoundError } from "../src/main/studio/store/StudioStore.ts";
+import { StudioNotFoundError, StudioStoreIOError } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { makeStudioIpcHandlers } from "../src/main/studio/studioIpcHandlers.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
@@ -771,6 +772,74 @@ describe("StudioService full private-chat desktop loop", () => {
           yield* harness.finishSignOutAccount("acct-a");
           const snapAfter = yield* studio.getSnapshot;
           assert.isNull(snapAfter.scope);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "keeps retrying failed startup finalization in the background until SQLite recovers instead of stranding a queued run",
+    () =>
+      Effect.gen(function* () {
+        let remainingFinishFailures = 7; // Exceeds all 5 inline fast retries + initial attempt.
+        const harness = makeStudioHarness({
+          wrapStore: (real) => ({
+            transitionRun: (scope, input) => {
+              if (input.to === "starting") {
+                return Effect.fail(
+                  new StudioStoreIOError({
+                    dbPath: "/tmp/test.sqlite",
+                    operation: "transitionRun",
+                    code: "SQLITE_BUSY",
+                  }),
+                );
+              }
+              return real.transitionRun(scope, input);
+            },
+            finishRun: (scope, input) => {
+              if (remainingFinishFailures > 0) {
+                remainingFinishFailures -= 1;
+                return Effect.fail(
+                  new StudioStoreIOError({
+                    dbPath: "/tmp/test.sqlite",
+                    operation: "finishRun",
+                    code: "SQLITE_BUSY",
+                  }),
+                );
+              }
+              return real.finishRun(scope, input);
+            },
+          }),
+        });
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const created = yield* studio.createChat({ title: "Background finalize retry" });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+
+          const started = yield* studio.startRun({
+            chatId: created.data.chatId,
+            clientRequestId: "req-bg-fin-retry",
+            prompt: "Fail start then recover storage",
+            target: makeBaseTarget({ fakeScenario: "normal" }),
+          });
+          assert.isTrue(started.ok);
+          if (!started.ok) return;
+
+          yield* waitForEffect(
+            () =>
+              TestClock.adjust("500 millis").pipe(
+                Effect.andThen(studio.getChatPage(created.data.chatId)),
+                Effect.map(
+                  (ans) =>
+                    ans.ok &&
+                    ans.data.runs.some(
+                      (r) => r.runId === started.data.run.runId && r.status === "interrupted",
+                    ),
+                ),
+              ),
+            5_000,
+          );
+          assert.strictEqual(remainingFinishFailures, 0);
         }).pipe(Effect.provide(harness.layer));
       }),
   );

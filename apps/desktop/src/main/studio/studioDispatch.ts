@@ -130,6 +130,50 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       return result;
     });
 
+  const pendingBackgroundFinalizations = new Set<string>();
+
+  const scheduleBackgroundFinalizeRetry = (
+    scope: StudioScope,
+    chatId: string,
+    input: {
+      readonly runId: string;
+      readonly status: "cancelled" | "failed" | "interrupted";
+      readonly errorCode: string | null;
+      readonly errorMessage: string | null;
+    },
+  ): Effect.Effect<void> => {
+    const sKey = scopeKeyOf(scope);
+    if (
+      pendingBackgroundFinalizations.has(input.runId) ||
+      !knownOpenScopes.has(sKey) ||
+      isChatDeleting(sKey, chatId)
+    ) {
+      return Effect.void;
+    }
+    pendingBackgroundFinalizations.add(input.runId);
+    const retryLoop = Effect.gen(function* () {
+      let delayMillis = 500;
+      while (knownOpenScopes.has(sKey) && !isChatDeleting(sKey, chatId)) {
+        yield* Effect.sleep(delayMillis);
+        if (!knownOpenScopes.has(sKey) || isChatDeleting(sKey, chatId)) {
+          break;
+        }
+        const outcome = (yield* finalizeAndEmit(scope, chatId, input)).outcome;
+        if (outcome !== "retryable_error") {
+          break;
+        }
+        delayMillis = Math.min(2_000, delayMillis * 2);
+      }
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          pendingBackgroundFinalizations.delete(input.runId);
+        }),
+      ),
+    );
+    return Effect.forkIn(retryLoop, serviceScope).pipe(Effect.asVoid);
+  };
+
   const finalizeWithRetry = (
     scope: StudioScope,
     chatId: string,
@@ -139,6 +183,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       readonly errorCode: string | null;
       readonly errorMessage: string | null;
     },
+    persistInBackground = true,
   ): Effect.Effect<CommitOutcome> =>
     Effect.gen(function* () {
       const sKey = scopeKeyOf(scope);
@@ -160,6 +205,14 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           break;
         }
         outcome = (yield* finalizeAndEmit(scope, chatId, input)).outcome;
+      }
+      if (
+        outcome === "retryable_error" &&
+        persistInBackground &&
+        knownOpenScopes.has(sKey) &&
+        !isChatDeleting(sKey, chatId)
+      ) {
+        yield* scheduleBackgroundFinalizeRetry(scope, chatId, input);
       }
       return outcome;
     });
