@@ -795,5 +795,79 @@ describe("Codex Adapter Concurrency, Races & Pooled Daemon Cleanup", () => {
     stdout.write('{"jsonrpc":"2.0","method":"b"}\n');
     assert.isTrue(boundedTransport.isClosed());
     assert.strictEqual(closedReason, "stdout_limit_exceeded");
+
+    // 5. Cancel before `turn/start` responds + subsequent `turn/start` timeout MUST retire the
+    //    pooled daemon so an untracked cancelled turn cannot keep running on a shared server.
+    let timeoutSpawnCount = 0;
+    let firstTimeoutServer: MockCodexRpcServer | undefined;
+    let sawFirstTurnStart = false;
+    const timeoutAdapter = makeCodexAdapter({
+      discoveryDeps: readyCodexDeps(),
+      rpcTimeoutMillis: 80,
+      spawnServer: async () => {
+        timeoutSpawnCount += 1;
+        const idx = timeoutSpawnCount;
+        const srv = makeMockCodexRpcServer((msg, send) => {
+          if (msg.method === "initialize") {
+            send({ jsonrpc: "2.0", id: msg.id, result: {} });
+          } else if (msg.method === "thread/start") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: `thr-to-${idx}` } } });
+          } else if (msg.method === "turn/start") {
+            if (idx === 1) {
+              // Never respond so the post-cancel turn/start hits rpcTimeoutMillis.
+              sawFirstTurnStart = true;
+            } else {
+              send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: `turn-to-${idx}` } } });
+              queueMicrotask(() => {
+                send({
+                  jsonrpc: "2.0",
+                  method: "turn/completed",
+                  params: {
+                    threadId: `thr-to-${idx}`,
+                    turn: { id: `turn-to-${idx}`, status: "completed" },
+                  },
+                });
+              });
+            }
+          }
+        });
+        if (idx === 1) {
+          firstTimeoutServer = srv;
+        }
+        return srv;
+      },
+    });
+    try {
+      let cancelledTerm = "";
+      const rTo1 = makeInput({
+        runId: "to-1",
+        workDir,
+        onTerminal: (s) => (cancelledTerm = s),
+      });
+      const hTo1 = await timeoutAdapter.startRun(rTo1.input);
+      await waitFor(() => sawFirstTurnStart);
+      rTo1.ac.abort("user_stop");
+      await hTo1.done;
+      assert.strictEqual(cancelledTerm, "cancelled");
+      await waitFor(() => firstTimeoutServer?.getTerminated() === true);
+
+      let freshTerm = "";
+      const rTo2 = makeInput({
+        runId: "to-2",
+        workDir,
+        onTerminal: (s) => (freshTerm = s),
+      });
+      await (
+        await timeoutAdapter.startRun(rTo2.input)
+      ).done;
+      assert.strictEqual(freshTerm, "completed");
+      assert.strictEqual(
+        timeoutSpawnCount,
+        2,
+        "next turn must spawn a fresh daemon after cancelled turn/start timed out",
+      );
+    } finally {
+      timeoutAdapter.dispose?.(200);
+    }
   });
 });

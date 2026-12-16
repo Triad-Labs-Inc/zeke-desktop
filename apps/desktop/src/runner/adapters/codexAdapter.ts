@@ -663,21 +663,51 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
               // Keep the per-thread start gate held until the in-flight RPC completes so
               // its returned `turnId` is recorded in `retiredTurnIds` before a next turn starts.
               void startRpcPromise
-                .then((resp) => {
-                  const lateTurnId = extractTurnId(resp);
-                  if (lateTurnId !== undefined) {
+                .then(
+                  async (resp) => {
+                    const lateTurnId = extractTurnId(resp) ?? controller.turnId;
+                    if (lateTurnId === undefined) {
+                      if (!server.transport.isClosed()) {
+                        await retireServer(
+                          server.key,
+                          server,
+                          server.poolEntry,
+                          "cancelled_turn_start_missing_id",
+                        );
+                      }
+                      return;
+                    }
                     server.router.recordRetiredTurnId(lateTurnId);
                     if (!server.transport.isClosed()) {
-                      void server.transport
-                        .request(
+                      try {
+                        await server.transport.request(
                           "turn/interrupt",
                           { threadId: opened.threadId, turnId: lateTurnId },
                           3_000,
-                        )
-                        .catch(() => undefined);
+                        );
+                      } catch (interruptError) {
+                        if (isJsonRpcTransportFailure(server.transport, interruptError)) {
+                          await retireServer(
+                            server.key,
+                            server,
+                            server.poolEntry,
+                            "cancelled_turn_interrupt_failed",
+                          );
+                        }
+                      }
                     }
-                  }
-                })
+                  },
+                  async (startError) => {
+                    if (isJsonRpcTransportFailure(server.transport, startError)) {
+                      await retireServer(
+                        server.key,
+                        server,
+                        server.poolEntry,
+                        "cancelled_turn_start_failed",
+                      );
+                    }
+                  },
+                )
                 .catch(() => undefined)
                 .finally(releaseTurnStart);
 
