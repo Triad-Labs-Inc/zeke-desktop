@@ -639,6 +639,61 @@ describe("Studio Native Slides Main Operations & Scoped Preview (#386)", () => {
           assert.include(previewChartIds, envElementChart.id);
           assert.include(previewChartIds, inlineSlideChart.id);
           assert.isUndefined(inlinePreview.data.resolvedAssets["asset-fake-png"]);
+
+          // 8. Imported `.slides.json` exceeding combined `studioMaxDocumentCharts` across
+          //    envelope.charts + envelope.elements + inline slide charts falls back to text.
+          const oversizedChartsPath = path.join(externalDir, "too-many-charts.slides.json");
+          const topCharts = Array.from({ length: 40 }, (_, i) => ({
+            ...revenueChart,
+            id: `top-chart-${i}`,
+          }));
+          const inlineElements = Array.from({ length: studioMaxDocumentCharts - 39 }, (_, i) => ({
+            id: `el-inline-chart-${i}`,
+            kind: "chart" as const,
+            x: 40,
+            y: 40,
+            width: 300,
+            height: 200,
+            chart: { ...revenueChart, id: `inline-chart-${i}` },
+          }));
+          writeFileSync(
+            oversizedChartsPath,
+            JSON.stringify({
+              schemaVersion: studioDocumentSchemaVersion,
+              kind: "slides",
+              docId: "deck-too-many-charts",
+              title: "Too Many Charts",
+              elements: [],
+              assets: [],
+              charts: topCharts,
+              metadata: {},
+              body: {
+                deck: {
+                  schemaVersion: studioSlidesSchemaVersion,
+                  width: studioSlideWidth,
+                  height: studioSlideHeight,
+                  slides: [{ id: "slide-overload", elements: inlineElements }],
+                },
+              },
+            }),
+            "utf8",
+          );
+          const impTooMany = yield* studio.importAttachments({
+            chatId: null,
+            filePaths: [oversizedChartsPath],
+          });
+          assert.isTrue(impTooMany.ok);
+          if (!impTooMany.ok) return;
+          const tooManyPreview = yield* studio.readLibraryFilePreview({
+            fileId: impTooMany.data[0]!.fileId!,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(tooManyPreview.ok);
+          if (!tooManyPreview.ok) return;
+          assert.strictEqual(tooManyPreview.data.kind, "text");
+          if (tooManyPreview.data.kind !== "slides") {
+            assert.include(tooManyPreview.data.notice ?? "", "chart limits");
+          }
         }).pipe(Effect.provide(harness.layer));
       }),
   );

@@ -585,9 +585,15 @@ const buildSlidesPreviewPayload = (args: {
     }
 
     const envelope = decoded.value;
+    let totalChartCount = envelope.charts.length;
+    for (const el of envelope.elements) {
+      if (el.chart !== undefined) {
+        totalChartCount += 1;
+      }
+    }
     if (
       envelope.assets.length > studioMaxDocumentAssets ||
-      envelope.charts.length > studioMaxDocumentCharts ||
+      totalChartCount > studioMaxDocumentCharts ||
       envelope.elements.length > studioMaxDocumentElements
     ) {
       return textFallback(
@@ -611,6 +617,18 @@ const buildSlidesPreviewPayload = (args: {
     }
 
     const deck = validatedDeck.value;
+    for (const slide of deck.slides) {
+      for (const el of slide.elements) {
+        if (el.kind === "chart" && el.chart !== undefined) {
+          totalChartCount += 1;
+          if (totalChartCount > studioMaxDocumentCharts) {
+            return textFallback(
+              "This slides document exceeds preview chart limits. Showing raw source text instead.",
+            );
+          }
+        }
+      }
+    }
     const referencedAssetIds = collectReferencedSlideAssetIds(deck);
     const resolvedAssets: Record<string, StudioResolvedPreviewAsset> = {};
     const seenAssetIds = new Set<string>();

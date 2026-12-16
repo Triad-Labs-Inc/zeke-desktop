@@ -431,12 +431,29 @@ export const checkStudioSlideOverflow = (
   const issues: Array<StudioSlideOverflowIssue> = [];
 
   for (const el of slide.elements) {
-    const overflowLeft = el.x < 0 ? -el.x : 0;
-    const overflowTop = el.y < 0 ? -el.y : 0;
-    const overflowRight =
-      el.x + el.width > studioSlideWidth ? el.x + el.width - studioSlideWidth : 0;
-    const overflowBottom =
-      el.y + el.height > studioSlideHeight ? el.y + el.height - studioSlideHeight : 0;
+    let minX = el.x;
+    let maxX = el.x + el.width;
+    let minY = el.y;
+    let maxY = el.y + el.height;
+    if (typeof el.rotation === "number" && Number.isFinite(el.rotation) && el.rotation !== 0) {
+      const cx = el.x + el.width / 2;
+      const cy = el.y + el.height / 2;
+      const hw = el.width / 2;
+      const hh = el.height / 2;
+      const rad = (el.rotation * Math.PI) / 180;
+      const absCos = Math.abs(Math.cos(rad));
+      const absSin = Math.abs(Math.sin(rad));
+      const rotHw = hw * absCos + hh * absSin;
+      const rotHh = hw * absSin + hh * absCos;
+      minX = cx - rotHw;
+      maxX = cx + rotHw;
+      minY = cy - rotHh;
+      maxY = cy + rotHh;
+    }
+    const overflowLeft = minX < 0 ? -minX : 0;
+    const overflowTop = minY < 0 ? -minY : 0;
+    const overflowRight = maxX > studioSlideWidth ? maxX - studioSlideWidth : 0;
+    const overflowBottom = maxY > studioSlideHeight ? maxY - studioSlideHeight : 0;
     const maxBoundsOverflow = Math.max(overflowLeft, overflowTop, overflowRight, overflowBottom);
     if (maxBoundsOverflow > 1) {
       const overflowPx = round2(maxBoundsOverflow);
@@ -446,7 +463,7 @@ export const checkStudioSlideOverflow = (
         kind: "bounds_overflow",
         severity: overflowPx > 24 ? "error" : "warning",
         message: `Element "${el.id}" extends ${overflowPx}px past the 1280x720 slide canvas.`,
-        estimatedHeight: round2(el.y + el.height),
+        estimatedHeight: round2(maxY),
         availableHeight: studioSlideHeight,
         overflowPx,
       });

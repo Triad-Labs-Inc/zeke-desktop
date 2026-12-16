@@ -9,6 +9,7 @@ import {
   StickyNoteIcon,
 } from "lucide-react";
 import { type KeyboardEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { StudioResolvedPreviewAsset } from "../../../studioIpc.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -30,6 +31,14 @@ const isEditableTarget = (target: EventTarget | null): boolean =>
 
 const isButtonOrLinkTarget = (target: EventTarget | null): boolean =>
   target instanceof Element && target.closest("button, a") !== null;
+
+const focusableSelector =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+const getFocusableElements = (container: HTMLElement): ReadonlyArray<HTMLElement> =>
+  Array.from(container.querySelectorAll<HTMLElement>(focusableSelector)).filter(
+    (el) => !el.hasAttribute("disabled") && el.getAttribute("aria-hidden") !== "true",
+  );
 
 /**
  * Read-only Native Slides viewer:
@@ -53,16 +62,23 @@ export const StudioSlidesViewer = memo(function StudioSlidesViewer({
   const [showOverflowPopover, setShowOverflowPopover] = useState(false);
   const [presenting, setPresenting] = useState(false);
   const presentOverlayRef = useRef<HTMLDivElement | null>(null);
+  const presentButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasPresentingRef = useRef(false);
 
   const slideCount = deck.slides.length;
   const safeSlideIdx = slideCount > 0 ? Math.max(0, Math.min(slideCount - 1, slideIdx)) : 0;
   const currentSlide = deck.slides[safeSlideIdx];
+  const isPresenting = presenting && currentSlide !== undefined;
 
   useEffect(() => {
     setSlideIdx((prev) => {
       if (slideCount <= 0) return 0;
       return prev >= slideCount ? slideCount - 1 : prev < 0 ? 0 : prev;
     });
+    if (slideCount <= 0) {
+      setPresenting(false);
+    }
   }, [slideCount]);
 
   const selectSlide = useCallback(
@@ -99,17 +115,66 @@ export const StudioSlidesViewer = memo(function StudioSlidesViewer({
 
   const enterPresent = useCallback(() => {
     setShowOverflowPopover(false);
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+    ) {
+      previousFocusRef.current = active;
+    } else {
+      previousFocusRef.current = presentButtonRef.current;
+    }
     setPresenting(true);
   }, []);
 
-  // Attempt native fullscreen on Present Mode entry; fall back cleanly to the
-  // full-window fixed overlay when fullscreen is unavailable or rejected.
+  // Restore focus to the Present trigger (or prior active control) whenever Present Mode closes.
   useEffect(() => {
-    if (!presenting) {
+    if (wasPresentingRef.current && !isPresenting) {
+      const target =
+        previousFocusRef.current?.isConnected === true
+          ? previousFocusRef.current
+          : presentButtonRef.current;
+      previousFocusRef.current = null;
+      target?.focus();
+    }
+    wasPresentingRef.current = isPresenting;
+  }, [isPresenting]);
+
+  // Attempt native fullscreen on Present Mode entry; make background siblings
+  // inert while presenting so keyboard/assistive focus stays inside the modal.
+  useEffect(() => {
+    if (!isPresenting) {
       return undefined;
     }
     let cancelled = false;
     const overlayEl = presentOverlayRef.current;
+    const inertRestorers: Array<() => void> = [];
+    if (typeof document !== "undefined" && overlayEl !== null) {
+      for (const child of Array.from(document.body.children)) {
+        if (child === overlayEl || !(child instanceof HTMLElement)) {
+          continue;
+        }
+        const hadInertAttr = child.hasAttribute("inert");
+        const prevInert = child.inert || hadInertAttr;
+        const prevAriaHidden = child.getAttribute("aria-hidden");
+        child.inert = true;
+        child.setAttribute("inert", "");
+        child.setAttribute("aria-hidden", "true");
+        inertRestorers.push(() => {
+          child.inert = prevInert;
+          if (!hadInertAttr) {
+            child.removeAttribute("inert");
+          }
+          if (prevAriaHidden === null) {
+            child.removeAttribute("aria-hidden");
+          } else {
+            child.setAttribute("aria-hidden", prevAriaHidden);
+          }
+        });
+      }
+    }
+
     overlayEl?.focus();
     if (overlayEl !== null && typeof overlayEl.requestFullscreen === "function") {
       try {
@@ -150,11 +215,23 @@ export const StudioSlidesViewer = memo(function StudioSlidesViewer({
       }
     };
 
+    const onFocusIn = (event: FocusEvent) => {
+      if (overlayEl !== null && event.target instanceof Node && !overlayEl.contains(event.target)) {
+        const focusables = getFocusableElements(overlayEl);
+        (focusables[0] ?? overlayEl).focus();
+      }
+    };
+
     if (typeof document !== "undefined") {
       document.addEventListener("fullscreenchange", onFullscreenChange);
+      document.addEventListener("focusin", onFocusIn, true);
       return () => {
         cancelled = true;
         document.removeEventListener("fullscreenchange", onFullscreenChange);
+        document.removeEventListener("focusin", onFocusIn, true);
+        for (const restore of inertRestorers) {
+          restore();
+        }
         if (
           overlayEl !== null &&
           document.fullscreenElement === overlayEl &&
@@ -167,11 +244,11 @@ export const StudioSlidesViewer = memo(function StudioSlidesViewer({
     return () => {
       cancelled = true;
     };
-  }, [presenting]);
+  }, [isPresenting]);
 
-  // Global keyboard handler while Present Mode is active.
+  // Global keyboard handler + Tab focus trap while Present Mode is active.
   useEffect(() => {
-    if (!presenting) {
+    if (!isPresenting) {
       return undefined;
     }
     const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -179,6 +256,32 @@ export const StudioSlidesViewer = memo(function StudioSlidesViewer({
         event.preventDefault();
         event.stopPropagation();
         exitPresent();
+        return;
+      }
+      if (event.key === "Tab" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        const overlayEl = presentOverlayRef.current;
+        if (overlayEl !== null) {
+          const focusables = getFocusableElements(overlayEl);
+          event.preventDefault();
+          event.stopPropagation();
+          if (focusables.length === 0) {
+            overlayEl.focus();
+            return;
+          }
+          const active =
+            typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+              ? document.activeElement
+              : null;
+          const currentIndex = active !== null ? focusables.indexOf(active) : -1;
+          if (event.shiftKey) {
+            const nextIdx = currentIndex <= 0 ? focusables.length - 1 : currentIndex - 1;
+            focusables[nextIdx]?.focus();
+          } else {
+            const nextIdx =
+              currentIndex < 0 || currentIndex >= focusables.length - 1 ? 0 : currentIndex + 1;
+            focusables[nextIdx]?.focus();
+          }
+        }
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) {
@@ -207,11 +310,11 @@ export const StudioSlidesViewer = memo(function StudioSlidesViewer({
     };
     window.addEventListener("keydown", onWindowKeyDown, true);
     return () => window.removeEventListener("keydown", onWindowKeyDown, true);
-  }, [presenting, exitPresent, stepSlide, selectSlide, slideCount]);
+  }, [isPresenting, exitPresent, stepSlide, selectSlide, slideCount]);
 
   const handleStageKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (
-      presenting ||
+      isPresenting ||
       event.defaultPrevented ||
       event.metaKey ||
       event.ctrlKey ||
@@ -360,6 +463,7 @@ export const StudioSlidesViewer = memo(function StudioSlidesViewer({
           </Button>
 
           <Button
+            ref={presentButtonRef}
             type="button"
             variant="outline"
             size="md"
@@ -447,70 +551,78 @@ export const StudioSlidesViewer = memo(function StudioSlidesViewer({
         </div>
       </div>
 
-      {presenting ? (
-        <div
-          ref={presentOverlayRef}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Presentation mode"
-          tabIndex={-1}
-          data-testid="slides-present-overlay"
-          className="dark window-no-drag fixed inset-0 z-50 flex flex-col bg-[#191816] text-foreground outline-none"
-        >
-          <div className="flex shrink-0 items-center justify-between px-5 py-3 text-[12px]/4 text-muted-foreground">
-            <span className="truncate">
-              Slide {safeSlideIdx + 1} of {slideCount} · {currentSlideTitle}
-            </span>
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="md"
-                aria-label="Previous slide"
-                disabled={safeSlideIdx <= 0}
-                onClick={() => stepSlide(-1)}
-                className="h-7 px-2"
-              >
-                <ChevronLeftIcon aria-hidden="true" className="size-4" />
-                Prev
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="md"
-                aria-label="Next slide"
-                disabled={safeSlideIdx >= slideCount - 1}
-                onClick={() => stepSlide(1)}
-                className="h-7 px-2"
-              >
-                Next
-                <ChevronRightIcon aria-hidden="true" className="size-4" />
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                size="md"
-                aria-label="Exit presentation"
-                onClick={exitPresent}
-                className="h-7 gap-1.5 px-2.5 text-[12px]"
-              >
-                <Minimize2Icon aria-hidden="true" className="size-3.5" />
-                Exit
-              </Button>
-            </div>
-          </div>
-          <div className="flex min-h-0 flex-1 items-center justify-center p-6 sm:p-8">
-            <div className="w-full max-w-5xl">
-              <StudioSlideCanvas
-                slide={currentSlide}
-                theme={deck.theme}
-                charts={charts}
-                resolvedAssets={resolvedAssets}
-              />
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {isPresenting && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              ref={presentOverlayRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Presentation mode"
+              tabIndex={-1}
+              data-testid="slides-present-overlay"
+              className="dark window-no-drag fixed inset-0 z-50 flex flex-col bg-[#191816] text-foreground outline-none"
+            >
+              <div className="flex shrink-0 items-center justify-between px-5 py-3 text-[12px]/4 text-muted-foreground">
+                <span className="truncate">
+                  Slide {safeSlideIdx + 1} of {slideCount} · {currentSlideTitle}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="md"
+                    aria-label="Previous slide"
+                    disabled={safeSlideIdx <= 0}
+                    onClick={() => stepSlide(-1)}
+                    className="h-7 px-2"
+                  >
+                    <ChevronLeftIcon aria-hidden="true" className="size-4" />
+                    Prev
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="md"
+                    aria-label="Next slide"
+                    disabled={safeSlideIdx >= slideCount - 1}
+                    onClick={() => stepSlide(1)}
+                    className="h-7 px-2"
+                  >
+                    Next
+                    <ChevronRightIcon aria-hidden="true" className="size-4" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    aria-label="Exit presentation"
+                    onClick={exitPresent}
+                    className="h-7 gap-1.5 px-2.5 text-[12px]"
+                  >
+                    <Minimize2Icon aria-hidden="true" className="size-3.5" />
+                    Exit
+                  </Button>
+                </div>
+              </div>
+              <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4 sm:p-6 [container-type:size]">
+                <div
+                  data-testid="slides-present-stage"
+                  className="aspect-video max-h-full max-w-full"
+                  style={{ width: "min(100cqw, calc(100cqh * 16 / 9))" }}
+                >
+                  <StudioSlideCanvas
+                    slide={currentSlide}
+                    theme={deck.theme}
+                    charts={charts}
+                    resolvedAssets={resolvedAssets}
+                    className="h-full w-full"
+                  />
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 });

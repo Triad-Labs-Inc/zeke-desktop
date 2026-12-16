@@ -391,4 +391,46 @@ describe("<StudioSlidesViewer> and <StudioPreviewPane> (#386)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Previous slide" }));
     expect(screen.getByTestId("slides-counter").textContent).toBe("Slide 1 of 2");
   });
+
+  it("traps Tab focus inside Present Mode, marks background inert, sizes stage by width and height, and restores focus on exit", () => {
+    const { container } = render(
+      <StudioSlidesViewer
+        deck={fiveSlideDeck}
+        charts={[revenueChart]}
+        overflowIssues={fiveSlideOverflow}
+        resolvedAssets={resolvedAssets}
+        title="Q4 Review"
+      />,
+    );
+
+    const presentBtn = screen.getByRole("button", { name: "Present slides" });
+    fireEvent.click(presentBtn);
+
+    const overlay = screen.getByTestId("slides-present-overlay");
+    const presentStage = screen.getByTestId("slides-present-stage");
+    expect(presentStage.style.width).toMatch(/^min\(100cqw,.*cqh\)$/);
+    expect(container.inert).toBe(true);
+    expect(container.hasAttribute("inert")).toBe(true);
+    expect(container.getAttribute("aria-hidden")).toBe("true");
+
+    // Tab wraps across enabled controls inside Present Mode and never escapes to the background.
+    const nextBtn = within(overlay).getByRole("button", { name: "Next slide" });
+    const exitBtn = within(overlay).getByRole("button", { name: "Exit presentation" });
+    exitBtn.focus();
+    expect(document.activeElement).toBe(exitBtn);
+
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(nextBtn);
+
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(exitBtn);
+
+    // Exiting Present Mode removes inert and restores focus to the Present button.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("slides-present-overlay")).toBeNull();
+    expect(container.inert).toBe(false);
+    expect(container.hasAttribute("inert")).toBe(false);
+    expect(container.getAttribute("aria-hidden")).toBeNull();
+    expect(document.activeElement).toBe(presentBtn);
+  });
 });

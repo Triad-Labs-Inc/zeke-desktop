@@ -691,4 +691,44 @@ describe("studioSlides IR, validation, hashing, and overflow detection", () => {
     const refs = collectReferencedSlideAssetIds(deckWithInline);
     expect(refs.has("asset-logo")).toBe(true);
   });
+
+  it("detects bounds_overflow for rotated elements whose rotated corners extend outside the slide canvas", () => {
+    const unrotatedIssues = checkStudioSlideOverflow({
+      id: "slide-rot-0",
+      elements: [
+        {
+          id: "rect-0",
+          kind: "shape",
+          shape: "rect",
+          x: 0,
+          y: 0,
+          width: 200,
+          height: 100,
+        },
+      ],
+    });
+    expect(unrotatedIssues).toHaveLength(0);
+
+    const rotatedIssues = checkStudioSlideOverflow({
+      id: "slide-rot-45",
+      elements: [
+        {
+          id: "rect-45",
+          kind: "shape",
+          shape: "rect",
+          x: 0,
+          y: 0,
+          width: 200,
+          height: 100,
+          rotation: 45,
+        },
+      ],
+    });
+    const boundsIssue = rotatedIssues.find(
+      (i) => i.elementId === "rect-45" && i.kind === "bounds_overflow",
+    );
+    expect(boundsIssue).toBeDefined();
+    expect(boundsIssue!.severity).toBe("error");
+    expect(boundsIssue!.overflowPx).toBeGreaterThan(55);
+  });
 });
