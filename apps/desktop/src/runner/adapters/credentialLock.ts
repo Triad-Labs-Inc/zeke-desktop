@@ -1,6 +1,5 @@
 import type { StudioProvider } from "@zeke/shared";
-import { realpathSync } from "node:fs";
-import path from "node:path";
+import { canonicalizeFsPath } from "./adapterUtils.ts";
 
 /**
  * Per-(provider, canonicalConfigDir) reader/writer lock coordinating active
@@ -49,12 +48,7 @@ export const canonicalizeConfigDir = (configDir: string | null | undefined): str
   if (configDir === null || configDir === undefined || configDir.trim().length === 0) {
     return "<default>";
   }
-  const resolved = path.resolve(configDir);
-  try {
-    return realpathSync.native(resolved);
-  } catch {
-    return resolved;
-  }
+  return canonicalizeFsPath(configDir);
 };
 
 const canonicalCredentialKey = (location: CredentialLocation): string =>

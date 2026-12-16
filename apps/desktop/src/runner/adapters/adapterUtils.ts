@@ -1,14 +1,108 @@
-import type { StudioPlanStep } from "@zeke/shared";
+import type { StudioApprovalKind, StudioPlanStep } from "@zeke/shared";
+import { Effect } from "effect";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
+import type { Readable, Writable } from "node:stream";
+import desktopPackageJson from "../../../package.json" with { type: "json" };
+import { canonicalizePathWithMissingTail } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import { buildSanitizedChildEnv } from "../pathResolver.ts";
 
 /**
- * Shared pure utilities used across Studio's user-installed CLI harness adapters.
+ * Shared pure utilities and stdio-child launcher used across Studio's
+ * user-installed CLI harness adapters.
  */
+
+export const studioClientVersion: string = desktopPackageJson.version;
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Canonicalizes a filesystem path, resolving symlinked ancestors even for missing tails. */
+export const canonicalizeFsPath = (rawPath: string): string => {
+  const resolved = path.resolve(rawPath);
+  return canonicalizePathWithMissingTail(resolved) ?? resolved;
+};
+
+/**
+ * Races `promise` against `signal` while attaching a no-op rejection handler
+ * so an abort winning over a subsequent rejection never crashes Node with
+ * `UnhandledPromiseRejection`.
+ */
+export const raceWithAbort = async <T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<{ readonly aborted: true } | { readonly aborted: false; readonly value: T }> => {
+  void promise.catch(() => undefined);
+  if (signal.aborted) {
+    return { aborted: true };
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise.then((value) => ({ aborted: false as const, value })),
+      new Promise<{ readonly aborted: true }>((resolve) => {
+        onAbort = () => resolve({ aborted: true });
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort !== undefined) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+};
+
+export type MediatedApprovalOutcome =
+  | { readonly outcome: "approved"; readonly decisionNote: string | null }
+  | { readonly outcome: "denied"; readonly decisionNote: string | null }
+  | { readonly outcome: "cancelled" };
+
+/**
+ * Mediates an interactive approval request through `input.emitter.requestApproval`,
+ * emitting `ApprovalSettled` ONLY after receiving a non-aborted decision from Main
+ * (never on cancel, abort, or delivery error).
+ */
+export const requestMediatedApproval = async (options: {
+  readonly input: AdapterRunInput;
+  readonly signal: AbortSignal;
+  readonly kind: StudioApprovalKind;
+  readonly title: string;
+  readonly plainSummary: string;
+  readonly technicalDetails: Readonly<Record<string, unknown>>;
+  readonly targetPath: string | null;
+}): Promise<MediatedApprovalOutcome> => {
+  const { input, signal } = options;
+  if (signal.aborted || input.abortSignal.aborted) {
+    return { outcome: "cancelled" };
+  }
+  const approvalId = randomUUID();
+  try {
+    const raced = await raceWithAbort(
+      input.emitter.requestApproval({
+        approvalId,
+        kind: options.kind,
+        title: options.title,
+        plainSummary: options.plainSummary,
+        technicalDetails: options.technicalDetails,
+        targetPath: options.targetPath,
+      }),
+      signal,
+    );
+    if (raced.aborted || signal.aborted || input.abortSignal.aborted) {
+      // Never emit `ApprovalSettled` on cancel/abort: the approval stays `pending` in Main.
+      return { outcome: "cancelled" };
+    }
+    input.emitter.emitApprovalSettled(approvalId);
+    return {
+      outcome: raced.value.decision === "approved" ? "approved" : "denied",
+      decisionNote: raced.value.decisionNote,
+    };
+  } catch {
+    // Delivery/cancel rejection: never emit `ApprovalSettled` for an undecided approval.
+    return { outcome: "cancelled" };
+  }
+};
 
 /** Selects `fallbackPrompt` when an adapter fell back to a fresh native session after resume failed. */
 export const resolveEffectivePrompt = (
@@ -150,4 +244,82 @@ export const buildProviderChildEnv = (options: {
     extraEnv: envAdditions,
     ...(options.resolvedPath !== undefined ? { resolvedPath: options.resolvedPath } : {}),
   });
+};
+
+export interface SpawnedStdioTransport {
+  readonly stdin: Writable;
+  readonly stdout: Readable;
+  readonly terminate: (graceMillis?: number) => Promise<void>;
+}
+
+/**
+ * Spawns a tracked stdio JSON-RPC CLI child through `ProcessHost`, drains
+ * `stderr` continuously from `onSpawned` (before `ChildRegisteredAck`) to
+ * prevent 64 KiB OS pipe-buffer deadlocks, attaches `EPIPE`-safe stream error
+ * listeners, and binds `terminate` to `processHost.terminateChild(pgid)`.
+ */
+export const spawnTrackedStdioChild = async (options: {
+  readonly configDirEnvKey: string;
+  readonly runId: string;
+  readonly binaryPath: string;
+  readonly args: ReadonlyArray<string>;
+  readonly cwd: string;
+  readonly configDir: string | null;
+  readonly processHost: AdapterRunInput["processHost"];
+  readonly sharedDaemon?: boolean;
+  readonly killGraceMillis?: number;
+}): Promise<SpawnedStdioTransport> => {
+  const extraEnv: Record<string, string | undefined> = {};
+  const dir = options.configDir ?? process.env[options.configDirEnvKey];
+  if (dir !== undefined) {
+    extraEnv[options.configDirEnvKey] = dir;
+  }
+
+  let exited = false;
+  const spawned = await Effect.runPromise(
+    options.processHost.spawnTracked({
+      runId: options.runId,
+      command: options.binaryPath,
+      args: options.args,
+      cwd: options.cwd,
+      env: extraEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+      ...(options.sharedDaemon === true ? { sharedDaemon: true } : {}),
+      onSpawned: (child) => {
+        // Attach stream error handlers and drain stderr immediately on spawn so
+        // fast-exiting children or verbose diagnostics never deadlock or throw EPIPE.
+        if (child.stderr !== null) {
+          child.stderr.on("error", () => undefined);
+          child.stderr.resume();
+        }
+        child.stdin?.on("error", () => undefined);
+        child.stdout?.on("error", () => undefined);
+      },
+      onExit: () => {
+        exited = true;
+      },
+    }),
+  );
+
+  if (spawned.child.stdin === null || spawned.child.stdout === null) {
+    await Effect.runPromise(options.processHost.terminateChild(spawned.pgid, 500));
+    throw new Error("stdio_transport_unavailable");
+  }
+
+  const defaultGraceMillis = options.killGraceMillis ?? 1_500;
+  return {
+    stdin: spawned.child.stdin,
+    stdout: spawned.child.stdout,
+    terminate: async (graceMillis = defaultGraceMillis) => {
+      if (exited) {
+        return;
+      }
+      try {
+        spawned.child.stdin?.destroy();
+      } catch {
+        // Ignore already-destroyed stdin.
+      }
+      await Effect.runPromise(options.processHost.terminateChild(spawned.pgid, graceMillis));
+    },
+  };
 };

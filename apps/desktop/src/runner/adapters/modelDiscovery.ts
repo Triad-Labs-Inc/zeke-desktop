@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { isProcessGroupAlive, isSafeTargetPgid, killProcessGroup } from "../ProcessHost.ts";
-import { isRecord } from "./adapterUtils.ts";
+import { isRecord, studioClientVersion } from "./adapterUtils.ts";
+import { createJsonRpcTransport, type JsonRpcTransport } from "./jsonRpcTransport.ts";
 
 /**
  * Live model catalog discovery for Studio's local CLI harnesses.
@@ -269,13 +270,12 @@ export const normalizeDiscoveredEffort = (raw: string): StudioReasoningEffort | 
   return null;
 };
 
-export const parseSupportedEfforts = (
-  raw: unknown,
-): ReadonlyArray<StudioReasoningEffort> | undefined => {
+const extractRawEffortStrings = (raw: unknown): ReadonlyArray<string> | undefined => {
   if (!Array.isArray(raw)) {
     return undefined;
   }
-  const found = new Set<StudioReasoningEffort>();
+  const seen = new Set<string>();
+  const result: Array<string> = [];
   for (const item of raw) {
     const candidate =
       typeof item === "string"
@@ -288,14 +288,36 @@ export const parseSupportedEfforts = (
               ? item.id
               : null;
     if (candidate !== null) {
-      const normalized = normalizeDiscoveredEffort(candidate);
-      if (normalized !== null) {
-        found.add(normalized);
+      const cleaned = candidate.trim().toLowerCase();
+      if (cleaned.length > 0 && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        result.push(cleaned);
       }
+    }
+  }
+  return result;
+};
+
+const normalizeRawEffortStrings = (
+  rawEfforts: ReadonlyArray<string> | undefined,
+): ReadonlyArray<StudioReasoningEffort> | undefined => {
+  if (rawEfforts === undefined) {
+    return undefined;
+  }
+  const found = new Set<StudioReasoningEffort>();
+  for (const candidate of rawEfforts) {
+    const normalized = normalizeDiscoveredEffort(candidate);
+    if (normalized !== null) {
+      found.add(normalized);
     }
   }
   return studioReasoningEfforts.filter((effort) => found.has(effort));
 };
+
+export const parseSupportedEfforts = (
+  raw: unknown,
+): ReadonlyArray<StudioReasoningEffort> | undefined =>
+  normalizeRawEffortStrings(extractRawEffortStrings(raw));
 
 export const finalizeModels = (
   items: ReadonlyArray<RunnerModelInfo>,
@@ -384,6 +406,58 @@ export const parseClaudeInitModels = (raw: unknown): ReadonlyArray<RunnerModelIn
   }
 
   return finalizeModels(parsed);
+};
+
+export interface CodexModelCatalog {
+  readonly models: ReadonlyArray<RunnerModelInfo>;
+  readonly rawWireEffortsByModel: ReadonlyMap<string, ReadonlyArray<string>>;
+}
+
+/** Parses `model/list` JSON-RPC results from `codex app-server`, preserving raw wire effort names. */
+export const parseCodexModelCatalog = (rawResult: unknown): CodexModelCatalog => {
+  const list = Array.isArray(rawResult)
+    ? rawResult
+    : isRecord(rawResult) && Array.isArray(rawResult.data)
+      ? rawResult.data
+      : isRecord(rawResult) && Array.isArray(rawResult.models)
+        ? rawResult.models
+        : null;
+  if (list === null) {
+    return { models: [], rawWireEffortsByModel: new Map() };
+  }
+
+  const parsed: Array<RunnerModelInfo> = [];
+  const rawWireEffortsByModel = new Map<string, ReadonlyArray<string>>();
+  for (const entry of list) {
+    if (!isRecord(entry) || entry.hidden === true) {
+      continue;
+    }
+    const id = sanitizeModelText(entry.id, 200) ?? sanitizeModelText(entry.model, 200);
+    if (id === null) {
+      continue;
+    }
+    const label = sanitizeModelText(entry.displayName, 200) ?? id;
+    const description = sanitizeModelText(entry.description, 300);
+    const rawEfforts = extractRawEffortStrings(entry.supportedReasoningEfforts);
+    if (rawEfforts !== undefined && !rawWireEffortsByModel.has(id)) {
+      rawWireEffortsByModel.set(id, rawEfforts);
+    }
+    const efforts = normalizeRawEffortStrings(rawEfforts);
+    const supportsEffort = efforts !== undefined ? efforts.length > 0 : true;
+    parsed.push({
+      id,
+      label,
+      description,
+      ...(entry.isDefault === true ? { isDefault: true } : {}),
+      supportsEffort,
+      ...(supportsEffort && efforts !== undefined ? { supportedEfforts: efforts } : {}),
+    });
+  }
+
+  return {
+    models: finalizeModels(parsed),
+    rawWireEffortsByModel,
+  };
 };
 
 export const probeClaudeModels = (
@@ -527,3 +601,123 @@ export const probeClaudeModels = (
       finish(null);
     }
   });
+
+export const runJsonRpcModelProbe = async <T>(options: {
+  readonly binaryPath: string;
+  readonly args: ReadonlyArray<string>;
+  readonly env: NodeJS.ProcessEnv;
+  readonly timeoutMillis: number;
+  readonly tracker?: ProbeTracker;
+  readonly run: (transport: JsonRpcTransport, remainingMillis: () => number) => Promise<T | null>;
+}): Promise<T | null> => {
+  const tracker = options.tracker ?? createProbeTracker();
+  const handle = tracker.spawnTrackedProbeChild(options.binaryPath, options.args, options.env);
+  if (handle === null) {
+    return null;
+  }
+
+  const deadline = Date.now() + options.timeoutMillis;
+  const remainingMillis = (): number => Math.max(1, deadline - Date.now());
+  const transport = createJsonRpcTransport({
+    stdin: handle.child.stdin,
+    stdout: handle.child.stdout,
+    maxLineBytes: maxProbeLineBytes,
+    maxTotalBytes: maxProbeStdoutBytes,
+  });
+
+  handle.child.on("error", () => {
+    if (!transport.isClosed()) {
+      transport.close("spawn_error");
+    }
+  });
+  handle.child.once("close", () => {
+    if (!transport.isClosed()) {
+      transport.close("process_closed");
+    }
+  });
+
+  const hardTimer = setTimeout(() => {
+    if (!transport.isClosed()) {
+      transport.close("probe_timeout");
+    }
+  }, options.timeoutMillis);
+  hardTimer.unref();
+
+  try {
+    return await options.run(transport, remainingMillis);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(hardTimer);
+    transport.close("probe_complete");
+    tracker.terminateProbeHandle(handle);
+  }
+};
+
+const maxCodexModelListPages = 3;
+
+export const probeCodexModelCatalog = async (
+  input: ProviderModelDiscoveryInput,
+  tracker?: ProbeTracker,
+): Promise<CodexModelCatalog | null> =>
+  runJsonRpcModelProbe({
+    binaryPath: input.binaryPath,
+    args: ["app-server", "--stdio"],
+    env: input.env,
+    timeoutMillis: input.timeoutMillis,
+    ...(tracker !== undefined ? { tracker } : {}),
+    run: async (transport, remainingMillis) => {
+      await transport.request(
+        "initialize",
+        {
+          clientInfo: { name: "zeke-desktop", version: studioClientVersion },
+          capabilities: null,
+        },
+        remainingMillis(),
+      );
+      transport.notify("initialized", {});
+
+      const allModels: Array<RunnerModelInfo> = [];
+      const rawWireEffortsByModel = new Map<string, ReadonlyArray<string>>();
+      let cursor: string | undefined;
+
+      for (let page = 0; page < maxCodexModelListPages; page += 1) {
+        const listResp = await transport.request(
+          "model/list",
+          cursor !== undefined ? { cursor } : {},
+          remainingMillis(),
+        );
+        const catalog = parseCodexModelCatalog(listResp);
+        allModels.push(...catalog.models);
+        for (const [modelId, efforts] of catalog.rawWireEffortsByModel) {
+          if (!rawWireEffortsByModel.has(modelId)) {
+            rawWireEffortsByModel.set(modelId, efforts);
+          }
+        }
+        const nextCursor =
+          isRecord(listResp) &&
+          typeof listResp.nextCursor === "string" &&
+          listResp.nextCursor.length > 0
+            ? listResp.nextCursor
+            : undefined;
+        if (nextCursor === undefined || remainingMillis() <= 250) {
+          break;
+        }
+        cursor = nextCursor;
+      }
+
+      const finalized = finalizeModels(allModels);
+      if (finalized.length === 0) {
+        return null;
+      }
+      return { models: finalized, rawWireEffortsByModel };
+    },
+  });
+
+export const probeCodexModels = async (
+  input: ProviderModelDiscoveryInput,
+  tracker?: ProbeTracker,
+): Promise<ReadonlyArray<RunnerModelInfo> | null> => {
+  const catalog = await probeCodexModelCatalog(input, tracker);
+  return catalog?.models ?? null;
+};

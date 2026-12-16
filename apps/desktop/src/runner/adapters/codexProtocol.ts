@@ -1,0 +1,723 @@
+import type {
+  RunnerModelInfo,
+  StudioActivityItem,
+  StudioPermissionMode,
+  StudioPlan,
+  StudioPlanStep,
+  StudioReasoningEffort,
+} from "@zeke/shared";
+import { isStudioReasoningEffort, studioReasoningEfforts } from "@zeke/shared/studioState";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { evaluateStudioFileWritePolicy } from "../../studio/fileWritePolicy.ts";
+import {
+  canonicalizePathWithMissingTail,
+  collectAllowedAncestorSymlinks,
+  isWithinDirectoryCaseInsensitive,
+  resolveExistingDirectory,
+  walkPathResolvingSymlinks,
+} from "../../studio/pathContainment.ts";
+import {
+  appendActivityDetailSuffix,
+  canonicalizeFsPath,
+  clampActivityDetail,
+  clampStudioId,
+  clampStudioTitle,
+  firstSingleLine,
+  isRecord,
+  maxStudioActivityInlineChars,
+  normalizePlanStepStatus,
+} from "./adapterUtils.ts";
+import { maxEffortWireAliases } from "./modelDiscovery.ts";
+
+/**
+ * Pure Codex app-server v2 protocol mappers, permission/sandbox policy builders,
+ * directory-grant containment validators, reasoning-effort resolution, and error classifiers.
+ */
+
+export type CodexApprovalPolicy =
+  | "untrusted"
+  | "on-request"
+  | "never"
+  | {
+      readonly granular: {
+        readonly sandbox_approval: boolean;
+        readonly rules: boolean;
+        readonly skill_approval: boolean;
+        readonly request_permissions: boolean;
+        readonly mcp_elicitations: boolean;
+      };
+    };
+
+export interface CodexPermissionPolicy {
+  readonly approvalPolicy: CodexApprovalPolicy;
+  readonly sandbox: "read-only" | "workspace-write" | "danger-full-access";
+  readonly sandboxPolicy: Record<string, unknown>;
+}
+
+const createUniqueStringCollector = () => {
+  const seen = new Set<string>();
+  const items: Array<string> = [];
+  return {
+    push: (val: unknown) => {
+      if (typeof val !== "string") {
+        return;
+      }
+      const trimmed = val.trim();
+      if (trimmed.length > 0 && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        items.push(trimmed);
+      }
+    },
+    values: (): ReadonlyArray<string> => items,
+  };
+};
+
+const isCanonicalDirEnclosingProtectedRoot = (
+  canonicalCandidate: string,
+  protectedRoots: ReadonlyArray<string>,
+): boolean => {
+  for (const rawRoot of protectedRoots) {
+    const trimmedRoot = rawRoot.trim();
+    if (trimmedRoot.length === 0) {
+      continue;
+    }
+    const canonicalRoot = canonicalizePathWithMissingTail(path.resolve(trimmedRoot));
+    if (
+      canonicalRoot === null ||
+      isWithinDirectoryCaseInsensitive(canonicalCandidate, canonicalRoot)
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * Returns `true` (fail closed) when a recursive directory write grant
+ * (`grantRoot`, `permissions.fileSystem.write`, or `additionalPermissions`)
+ * cannot be canonicalized, traverses a dangling symlink, or encloses any
+ * protected Studio root (including via `symlink/..` VFS traversal).
+ */
+export const doesDirectoryGrantEncloseProtectedRoot = (
+  candidatePath: string,
+  workDir: string,
+  protectedRoots: ReadonlyArray<string>,
+): boolean => {
+  if (protectedRoots.length === 0) {
+    return false;
+  }
+  const trimmedCandidate = candidatePath.trim();
+  if (trimmedCandidate.length === 0) {
+    return true;
+  }
+  const canonicalWorkDir = resolveExistingDirectory(workDir);
+  if (canonicalWorkDir === null) {
+    return true;
+  }
+  const allowedAncestors = collectAllowedAncestorSymlinks(workDir, canonicalWorkDir);
+  const walked = walkPathResolvingSymlinks(canonicalWorkDir, trimmedCandidate, allowedAncestors);
+  if (!walked.ok || walked.danglingSymlink) {
+    return true;
+  }
+  return isCanonicalDirEnclosingProtectedRoot(walked.resolvedPath, protectedRoots);
+};
+
+const hasProtectedRootInsideDir = (
+  dirPath: string | undefined,
+  protectedRoots: ReadonlyArray<string>,
+): boolean => {
+  if (dirPath === undefined || dirPath.trim().length === 0 || protectedRoots.length === 0) {
+    return false;
+  }
+  const canonicalDir = canonicalizePathWithMissingTail(path.resolve(dirPath.trim()));
+  if (canonicalDir === null) {
+    return true;
+  }
+  return isCanonicalDirEnclosingProtectedRoot(canonicalDir, protectedRoots);
+};
+
+/**
+ * Fail-closed mapping from Zeke permission tiers to Codex v2 `AskForApproval`
+ * and `SandboxPolicy`.
+ *
+ * Security invariants:
+ * - Never broadens access beyond what the user chose.
+ * - Whenever `protectedRoots` are active, EVEN `full_access` stays inside OS-level
+ *   `workspace-write` (never `danger-full-access`) with `writableRoots: [canonicalWork]`
+ *   and `sandbox_approval: false` / `request_permissions: false` so commands cannot
+ *   overwrite `library/`, `imports/`, `studio.sqlite`, sibling chats, or other accounts.
+ * - Excludes `$TMPDIR` or `/tmp` from `workspaceWrite` whenever any protected root
+ *   resides inside them.
+ */
+export const mapCodexPermissionPolicy = (
+  mode: StudioPermissionMode,
+  workDir: string,
+  protectedRoots: ReadonlyArray<string> = [],
+): CodexPermissionPolicy => {
+  const canonicalWork = canonicalizeFsPath(workDir);
+  const hasProtectedRoots = protectedRoots.some((root) => root.trim().length > 0);
+  const excludeTmpdirEnvVar =
+    hasProtectedRootInsideDir(process.env.TMPDIR, protectedRoots) ||
+    hasProtectedRootInsideDir(tmpdir(), protectedRoots);
+  const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", protectedRoots);
+
+  switch (mode) {
+    case "supervised":
+      return {
+        approvalPolicy: "untrusted",
+        sandbox: "read-only",
+        sandboxPolicy: { type: "readOnly", networkAccess: false },
+      };
+    case "allow_edits":
+      return {
+        approvalPolicy: "on-request",
+        sandbox: "workspace-write",
+        sandboxPolicy: {
+          type: "workspaceWrite",
+          writableRoots: [canonicalWork],
+          networkAccess: false,
+          excludeTmpdirEnvVar,
+          excludeSlashTmp,
+        },
+      };
+    case "full_access": {
+      const approvalPolicy: CodexApprovalPolicy = {
+        granular: {
+          sandbox_approval: false,
+          rules: false,
+          skill_approval: false,
+          request_permissions: false,
+          mcp_elicitations: true,
+        },
+      };
+      if (hasProtectedRoots) {
+        return {
+          approvalPolicy,
+          sandbox: "workspace-write",
+          sandboxPolicy: {
+            type: "workspaceWrite",
+            writableRoots: [canonicalWork],
+            networkAccess: true,
+            excludeTmpdirEnvVar,
+            excludeSlashTmp,
+          },
+        };
+      }
+      return {
+        approvalPolicy,
+        sandbox: "danger-full-access",
+        sandboxPolicy: { type: "dangerFullAccess" },
+      };
+    }
+    default: {
+      const exhaustive: never = mode;
+      return exhaustive;
+    }
+  }
+};
+
+export interface CodexResolvedEffort {
+  readonly wireEffort: string | undefined;
+  readonly effectiveEffort: StudioReasoningEffort | undefined;
+  readonly note: { readonly title: string; readonly detail: string } | null;
+}
+
+const pickWireEffortString = (
+  effort: StudioReasoningEffort,
+  rawWireEfforts: ReadonlyArray<string> | undefined,
+): string => {
+  if (rawWireEfforts !== undefined && rawWireEfforts.length > 0) {
+    if (rawWireEfforts.includes(effort)) {
+      return effort;
+    }
+    if (effort === "max") {
+      const alias = maxEffortWireAliases.find((candidate) => rawWireEfforts.includes(candidate));
+      if (alias !== undefined) {
+        return alias;
+      }
+    }
+    return effort;
+  }
+  // Traditional Codex app-server wire alias when raw catalog metadata wasn't captured.
+  return effort === "max" ? "xhigh" : effort;
+};
+
+const clampToSupportedEffort = (
+  requested: StudioReasoningEffort,
+  supported: ReadonlyArray<StudioReasoningEffort>,
+): StudioReasoningEffort | undefined => {
+  if (supported.length === 0) {
+    return undefined;
+  }
+  const ordered = studioReasoningEfforts.filter((level) => supported.includes(level));
+  if (ordered.length === 0) {
+    return undefined;
+  }
+  const requestedIndex = studioReasoningEfforts.indexOf(requested);
+  let bestLower: StudioReasoningEffort | undefined;
+  for (const level of ordered) {
+    if (studioReasoningEfforts.indexOf(level) <= requestedIndex) {
+      bestLower = level;
+    }
+  }
+  return bestLower ?? ordered[0];
+};
+
+/**
+ * Resolves a requested Studio reasoning effort against the model's advertised
+ * capabilities, reverse-mapping wire aliases (`"max"` <-> `"xhigh"`) and
+ * visibly clamping or omitting unsupported efforts instead of silently failing.
+ */
+export const resolveCodexTurnEffort = (options: {
+  readonly modelId: string;
+  readonly requestedEffort: StudioReasoningEffort | undefined;
+  readonly modelInfos?: ReadonlyArray<RunnerModelInfo> | undefined;
+  readonly rawWireEffortsByModel?: ReadonlyMap<string, ReadonlyArray<string>> | undefined;
+}): CodexResolvedEffort => {
+  const { modelId, requestedEffort, modelInfos, rawWireEffortsByModel } = options;
+  if (requestedEffort === undefined || !isStudioReasoningEffort(requestedEffort)) {
+    return { wireEffort: undefined, effectiveEffort: undefined, note: null };
+  }
+
+  const modelInfo = modelInfos?.find((entry) => entry.id === modelId);
+  const rawWireEfforts = rawWireEffortsByModel?.get(modelId);
+
+  if (
+    modelInfo?.supportsEffort === false ||
+    (modelInfo?.supportedEfforts !== undefined && modelInfo.supportedEfforts.length === 0)
+  ) {
+    return {
+      wireEffort: undefined,
+      effectiveEffort: undefined,
+      note: {
+        title: "Reasoning effort not supported",
+        detail: `${modelId} does not support reasoning effort; using the model default instead of "${requestedEffort}".`,
+      },
+    };
+  }
+
+  if (
+    modelInfo?.supportedEfforts !== undefined &&
+    !modelInfo.supportedEfforts.includes(requestedEffort)
+  ) {
+    const clamped = clampToSupportedEffort(requestedEffort, modelInfo.supportedEfforts);
+    if (clamped === undefined) {
+      return {
+        wireEffort: undefined,
+        effectiveEffort: undefined,
+        note: {
+          title: "Reasoning effort not supported",
+          detail: `${modelId} does not support "${requestedEffort}" reasoning effort; using the model default.`,
+        },
+      };
+    }
+    return {
+      wireEffort: pickWireEffortString(clamped, rawWireEfforts),
+      effectiveEffort: clamped,
+      note: {
+        title: `Reasoning effort adjusted to ${clamped}`,
+        detail: `${modelId} does not support "${requestedEffort}" reasoning effort; using "${clamped}" instead.`,
+      },
+    };
+  }
+
+  return {
+    wireEffort: pickWireEffortString(requestedEffort, rawWireEfforts),
+    effectiveEffort: requestedEffort,
+    note: null,
+  };
+};
+
+export const mapCodexPlan = (params: Record<string, unknown>): StudioPlan | null => {
+  if (!Array.isArray(params.plan)) {
+    return null;
+  }
+  const steps: Array<StudioPlanStep> = [];
+  for (let i = 0; i < params.plan.length; i += 1) {
+    const raw: unknown = params.plan[i];
+    if (!isRecord(raw) || typeof raw.step !== "string" || raw.step.trim().length === 0) {
+      continue;
+    }
+    steps.push({
+      id: `codex-step-${i + 1}`,
+      label: clampStudioTitle(raw.step, `Step ${i + 1}`),
+      status: normalizePlanStepStatus(raw.status),
+    });
+  }
+  return steps.length > 0 ? { updatedAt: new Date().toISOString(), steps } : null;
+};
+
+export const readCodexCommandText = (rawCommand: unknown): string => {
+  if (typeof rawCommand === "string") {
+    return rawCommand.trim();
+  }
+  if (Array.isArray(rawCommand)) {
+    return rawCommand
+      .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+      .join(" ")
+      .trim();
+  }
+  return "";
+};
+
+export const extractCodexFileChangePaths = (
+  params: Record<string, unknown>,
+): ReadonlyArray<string> => {
+  const collector = createUniqueStringCollector();
+  collector.push(params.grantRoot);
+  collector.push(params.path);
+  if (Array.isArray(params.paths)) {
+    for (const entry of params.paths) {
+      collector.push(entry);
+    }
+  }
+  const inspectChangeCollection = (collection: unknown) => {
+    if (Array.isArray(collection)) {
+      for (const item of collection) {
+        if (isRecord(item)) {
+          collector.push(item.path);
+          collector.push(item.filePath);
+          collector.push(item.file_path);
+          collector.push(item.move_path);
+          collector.push(item.movePath);
+          if (isRecord(item.kind)) {
+            collector.push(item.kind.move_path);
+            collector.push(item.kind.movePath);
+          }
+        }
+      }
+    } else if (isRecord(collection)) {
+      for (const [key, val] of Object.entries(collection)) {
+        collector.push(key);
+        if (isRecord(val)) {
+          collector.push(val.move_path);
+          collector.push(val.movePath);
+        }
+      }
+    }
+  };
+  inspectChangeCollection(params.changes);
+  inspectChangeCollection(params.fileChanges);
+  return collector.values();
+};
+
+export interface ValidatedCodexFileSystemPermissions {
+  readonly ok: true;
+  readonly sanitizedFileSystem: Record<string, unknown>;
+  readonly writePaths: ReadonlyArray<string>;
+}
+
+export interface RejectedCodexFileSystemPermissions {
+  readonly ok: false;
+  readonly reason: string;
+}
+
+const allowedFileSystemPermissionKeys: ReadonlySet<string> = new Set(["read", "write", "entries"]);
+const allowedFileSystemEntryKeys: ReadonlySet<string> = new Set(["path", "access"]);
+
+const validateDirectoryWriteCandidate = (
+  rawPath: string,
+  options: {
+    readonly workDir: string;
+    readonly mode: StudioPermissionMode;
+    readonly protectedRoots: ReadonlyArray<string>;
+  },
+):
+  | { readonly ok: true; readonly canonicalTarget: string }
+  | { readonly ok: false; readonly reason: string } => {
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, reason: "empty_path" };
+  }
+  const policy = evaluateStudioFileWritePolicy({
+    workDir: options.workDir,
+    targetPath: trimmed,
+    mode: options.mode,
+    protectedRoots: options.protectedRoots,
+    allowCreateInSupervised: false,
+    canEnforceNewFileOnly: false,
+  });
+  if (policy.decision === "deny") {
+    return { ok: false, reason: policy.reason };
+  }
+  if (
+    doesDirectoryGrantEncloseProtectedRoot(
+      policy.canonicalTarget,
+      options.workDir,
+      options.protectedRoots,
+    )
+  ) {
+    return { ok: false, reason: "encloses_protected_root" };
+  }
+  return { ok: true, canonicalTarget: policy.canonicalTarget };
+};
+
+/**
+ * Strictly validates and reconstructs Codex `permissions.fileSystem` payloads
+ * (never echoing untrusted keys or shapes back verbatim) and rejects any write
+ * path that targets OR encloses a protected Studio root.
+ */
+export const validateCodexFileSystemPermissions = (
+  rawFileSystem: unknown,
+  options: {
+    readonly workDir: string;
+    readonly mode: StudioPermissionMode;
+    readonly protectedRoots: ReadonlyArray<string>;
+  },
+): ValidatedCodexFileSystemPermissions | RejectedCodexFileSystemPermissions => {
+  if (!isRecord(rawFileSystem)) {
+    return { ok: false, reason: "invalid_filesystem_permissions" };
+  }
+  for (const key of Object.keys(rawFileSystem)) {
+    if (!allowedFileSystemPermissionKeys.has(key)) {
+      return { ok: false, reason: `unsupported_filesystem_key:${key}` };
+    }
+  }
+
+  const sanitized: Record<string, unknown> = {};
+  const writePaths = createUniqueStringCollector();
+
+  if (rawFileSystem.read !== undefined && rawFileSystem.read !== null) {
+    if (!Array.isArray(rawFileSystem.read)) {
+      return { ok: false, reason: "invalid_read_list" };
+    }
+    const readPaths: Array<string> = [];
+    for (const item of rawFileSystem.read) {
+      if (typeof item !== "string" || item.trim().length === 0) {
+        return { ok: false, reason: "invalid_read_entry" };
+      }
+      readPaths.push(item.trim());
+    }
+    sanitized.read = readPaths;
+  }
+
+  if (rawFileSystem.write !== undefined && rawFileSystem.write !== null) {
+    if (!Array.isArray(rawFileSystem.write)) {
+      return { ok: false, reason: "invalid_write_list" };
+    }
+    const sanitizedWrite: Array<string> = [];
+    for (const item of rawFileSystem.write) {
+      if (typeof item !== "string") {
+        return { ok: false, reason: "invalid_write_entry" };
+      }
+      const checked = validateDirectoryWriteCandidate(item, options);
+      if (!checked.ok) {
+        return checked;
+      }
+      sanitizedWrite.push(checked.canonicalTarget);
+      writePaths.push(checked.canonicalTarget);
+    }
+    sanitized.write = sanitizedWrite;
+  }
+
+  if (rawFileSystem.entries !== undefined && rawFileSystem.entries !== null) {
+    if (!Array.isArray(rawFileSystem.entries)) {
+      return { ok: false, reason: "invalid_entries_list" };
+    }
+    const sanitizedEntries: Array<{ readonly path: string; readonly access: string }> = [];
+    for (const entry of rawFileSystem.entries) {
+      if (!isRecord(entry)) {
+        return { ok: false, reason: "invalid_entry_shape" };
+      }
+      for (const key of Object.keys(entry)) {
+        if (!allowedFileSystemEntryKeys.has(key)) {
+          return { ok: false, reason: `unsupported_entry_key:${key}` };
+        }
+      }
+      if (typeof entry.path !== "string" || typeof entry.access !== "string") {
+        return { ok: false, reason: "invalid_entry_fields" };
+      }
+      const trimmedPath = entry.path.trim();
+      const access = entry.access.trim();
+      if (trimmedPath.length === 0 || access.length === 0) {
+        return { ok: false, reason: "empty_entry_fields" };
+      }
+      const normalizedAccess = access.toLowerCase();
+      if (normalizedAccess !== "read" && normalizedAccess !== "none") {
+        const checked = validateDirectoryWriteCandidate(trimmedPath, options);
+        if (!checked.ok) {
+          return checked;
+        }
+        sanitizedEntries.push({ path: checked.canonicalTarget, access });
+        writePaths.push(checked.canonicalTarget);
+      } else {
+        sanitizedEntries.push({ path: trimmedPath, access });
+      }
+    }
+    sanitized.entries = sanitizedEntries;
+  }
+
+  return {
+    ok: true,
+    sanitizedFileSystem: sanitized,
+    writePaths: writePaths.values(),
+  };
+};
+
+const allowedNetworkPermissionKeys: ReadonlySet<string> = new Set(["enabled"]);
+const allowedAdditionalPermissionKeys: ReadonlySet<string> = new Set(["fileSystem", "network"]);
+
+export type ValidatedCodexNetworkPermissions =
+  | { readonly ok: true; readonly sanitizedNetwork: Record<string, unknown> }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Strictly validates and reconstructs Codex `permissions.network` payloads
+ * (only `{ enabled?: boolean | null }`) so untrusted fields are never echoed verbatim.
+ */
+export const validateCodexNetworkPermissions = (
+  rawNetwork: unknown,
+): ValidatedCodexNetworkPermissions => {
+  if (!isRecord(rawNetwork)) {
+    return { ok: false, reason: "invalid_network_permissions" };
+  }
+  for (const key of Object.keys(rawNetwork)) {
+    if (!allowedNetworkPermissionKeys.has(key)) {
+      return { ok: false, reason: `unsupported_network_key:${key}` };
+    }
+  }
+  const sanitized: Record<string, unknown> = {};
+  if (rawNetwork.enabled !== undefined && rawNetwork.enabled !== null) {
+    if (typeof rawNetwork.enabled !== "boolean") {
+      return { ok: false, reason: "invalid_network_enabled" };
+    }
+    sanitized.enabled = rawNetwork.enabled;
+  }
+  return { ok: true, sanitizedNetwork: sanitized };
+};
+
+/**
+ * Validates `additionalPermissions` attached to `item/commandExecution/requestApproval`
+ * before prompting the user so commands cannot smuggle unknown permission keys or
+ * request write grants over or enclosing protected Studio folders.
+ */
+export const validateCodexAdditionalPermissions = (
+  additionalPermissions: unknown,
+  options: {
+    readonly workDir: string;
+    readonly mode: StudioPermissionMode;
+    readonly protectedRoots: ReadonlyArray<string>;
+  },
+): { readonly ok: true } | { readonly ok: false; readonly reason: string } => {
+  if (additionalPermissions === undefined || additionalPermissions === null) {
+    return { ok: true };
+  }
+  if (!isRecord(additionalPermissions)) {
+    return { ok: false, reason: "invalid_additional_permissions" };
+  }
+  for (const key of Object.keys(additionalPermissions)) {
+    if (!allowedAdditionalPermissionKeys.has(key)) {
+      return { ok: false, reason: `unsupported_additional_permission_key:${key}` };
+    }
+  }
+  if (additionalPermissions.fileSystem !== undefined && additionalPermissions.fileSystem !== null) {
+    const validated = validateCodexFileSystemPermissions(additionalPermissions.fileSystem, options);
+    if (!validated.ok) {
+      return validated;
+    }
+  }
+  if (additionalPermissions.network !== undefined && additionalPermissions.network !== null) {
+    const validated = validateCodexNetworkPermissions(additionalPermissions.network);
+    if (!validated.ok) {
+      return validated;
+    }
+  }
+  return { ok: true };
+};
+
+export const mapCodexItemActivity = (
+  item: Record<string, unknown>,
+  status: "running" | "completed" | "failed",
+): StudioActivityItem | null => {
+  const itemType = typeof item.type === "string" ? item.type.trim() : "";
+  if (itemType === "agentMessage" || itemType === "userMessage" || itemType.length === 0) {
+    return null;
+  }
+  const id = clampStudioId(item.id);
+  const kind: StudioActivityItem["kind"] =
+    itemType === "commandExecution"
+      ? "command"
+      : itemType === "fileChange"
+        ? "file"
+        : itemType === "webSearch"
+          ? "web"
+          : itemType === "reasoning"
+            ? "thinking"
+            : "tool";
+
+  let rawTitle = itemType === "reasoning" ? "Thinking" : itemType;
+  let detail: string | null = null;
+  if (itemType === "commandExecution") {
+    const command = readCodexCommandText(item.command);
+    if (command.length > 0) {
+      rawTitle = firstSingleLine(command);
+      if (command.includes("\n") || command.length > maxStudioActivityInlineChars) {
+        detail = clampActivityDetail(command);
+      }
+    } else {
+      rawTitle = "Run command";
+    }
+    if (status === "completed" && typeof item.exitCode === "number" && item.exitCode !== 0) {
+      detail = appendActivityDetailSuffix(detail, `Exit code ${item.exitCode}`);
+    }
+  } else if (itemType === "fileChange") {
+    const paths = extractCodexFileChangePaths(item);
+    if (paths.length === 1) {
+      rawTitle = `Update ${paths[0]}`;
+    } else if (paths.length > 1) {
+      rawTitle = `Update ${paths.length} files`;
+      detail = clampActivityDetail(paths.join(", "));
+    } else {
+      rawTitle = "Updating files";
+    }
+  } else if (itemType === "webSearch") {
+    const query = typeof item.query === "string" ? item.query.trim() : "";
+    rawTitle = query.length > 0 ? `WebSearch · ${firstSingleLine(query)}` : "Searching the web";
+  }
+
+  const itemStatus = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
+  const isItemFailure =
+    itemStatus === "failed" ||
+    itemStatus === "declined" ||
+    (itemType === "commandExecution" && typeof item.exitCode === "number" && item.exitCode !== 0);
+  if (status === "completed" && itemStatus === "declined") {
+    detail = appendActivityDetailSuffix(detail, "Declined");
+  }
+  const resolvedStatus: StudioActivityItem["status"] =
+    status === "completed" && isItemFailure ? "failed" : status;
+  const now = new Date().toISOString();
+  return {
+    id,
+    kind,
+    title: clampStudioTitle(rawTitle, itemType),
+    detail,
+    status: resolvedStatus,
+    startedAt: now,
+    finishedAt: resolvedStatus !== "running" ? now : null,
+  };
+};
+
+const authErrorPattern =
+  /unauthorized|not logged in|login required|authentication[_\s-]?failed|auth(?:entication)?\s+(?:expired|invalid|required)|token\s+expired|signed\s*out|re-?authenticate|invalid\s+api\s+key|\b401\b/i;
+
+const nonRetryableResumePattern =
+  /rate[_\s-]?limit|usage[_\s-]?limit|quota|spend[_\s-]?limit|budget[_\s-]?exceeded|billing|server[_\s-]?overloaded|model[_\s-]?not[_\s-]?found|account[_\s-]?on[_\s-]?hold|\b429\b/i;
+
+export const isCodexAuthError = (codexErrorInfo: unknown, message: string): boolean => {
+  if (codexErrorInfo === "unauthorized") {
+    return true;
+  }
+  if (
+    isRecord(codexErrorInfo) &&
+    Object.values(codexErrorInfo).some((entry) => isRecord(entry) && entry.httpStatusCode === 401)
+  ) {
+    return true;
+  }
+  return authErrorPattern.test(message);
+};
+
+export const isCodexNonRetryableResumeError = (error: unknown): boolean => {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return isCodexAuthError(undefined, message) || nonRetryableResumePattern.test(message);
+};
