@@ -247,6 +247,11 @@ export const importAttachmentsToLibrary = (args: {
   readonly fileLock?: StudioLibraryFileLock;
   readonly projection?: StudioProjection;
   readonly onStoreError?: (scope: StudioScope, error: StudioStoreError) => void;
+  readonly onVersionCommitted?: (
+    scope: StudioScope,
+    file: StudioLibraryFile,
+    version: StudioLibraryFileVersion,
+  ) => void;
   /** Defaults to `false`: working copies are staged at `startRun` time so cancelled chips stay out of `workDir`. */
   readonly stageWorkingCopy?: boolean;
   /** Test/fault-injection seam executed before each file import. */
@@ -397,6 +402,7 @@ export const importAttachmentsToLibrary = (args: {
         committedToStore = true;
 
         const { file: latestFile, version, currentAbs } = promoted.data;
+        args.onVersionCommitted?.(scope, latestFile, version);
 
         if (chatId !== null && args.stageWorkingCopy === true) {
           yield* stageWorkingCopyForChat({

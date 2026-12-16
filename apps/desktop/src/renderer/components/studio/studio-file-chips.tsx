@@ -1,6 +1,6 @@
 import type { StudioAttachmentRef, StudioLibraryFile } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
-import { FileTextIcon, MessageSquarePlusIcon, PaperclipIcon, XIcon } from "lucide-react";
+import { EyeIcon, FileTextIcon, MessageSquarePlusIcon, PaperclipIcon, XIcon } from "lucide-react";
 import { memo } from "react";
 import { Button } from "../ui/button.tsx";
 
@@ -52,10 +52,12 @@ export const StudioMessageAttachmentChips = memo(function StudioMessageAttachmen
   attachments,
   disabled,
   onStartNewChatWithFile,
+  onPreviewFile,
 }: {
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;
   readonly disabled: boolean;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
+  readonly onPreviewFile?: (fileId: string) => void;
 }) {
   if (attachments.length === 0) {
     return null;
@@ -68,7 +70,21 @@ export const StudioMessageAttachmentChips = memo(function StudioMessageAttachmen
           className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-background/80 px-2 py-1 text-[12px]/4 text-foreground"
         >
           <PaperclipIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
-          <span className="max-w-[200px] truncate">{att.name}</span>
+          {att.fileId !== undefined && onPreviewFile !== undefined ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (att.fileId !== undefined) {
+                  onPreviewFile(att.fileId);
+                }
+              }}
+              className="max-w-[200px] truncate text-left hover:underline"
+            >
+              {att.name}
+            </button>
+          ) : (
+            <span className="max-w-[200px] truncate">{att.name}</span>
+          )}
           <span className="shrink-0 text-[11px]/4 text-muted-foreground">
             {formatFileSize(att.sizeBytes)}
           </span>
@@ -99,10 +115,12 @@ export const StudioChatFilesBar = memo(function StudioChatFilesBar({
   files,
   disabled,
   onStartNewChatWithFile,
+  onPreviewFile,
 }: {
   readonly files: ReadonlyArray<StudioLibraryFile>;
   readonly disabled: boolean;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
+  readonly onPreviewFile?: (fileId: string) => void;
 }) {
   if (files.length === 0) {
     return null;
@@ -124,10 +142,33 @@ export const StudioChatFilesBar = memo(function StudioChatFilesBar({
             className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-card px-2 py-1 text-[12px]/4 text-foreground"
           >
             <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="max-w-[220px] truncate">{file.displayName}</span>
+            {onPreviewFile !== undefined ? (
+              <button
+                type="button"
+                onClick={() => onPreviewFile(file.fileId)}
+                className="max-w-[220px] truncate text-left hover:underline"
+              >
+                {file.displayName}
+              </button>
+            ) : (
+              <span className="max-w-[220px] truncate">{file.displayName}</span>
+            )}
             <span className="shrink-0 text-[11px]/4 text-muted-foreground">
               {formatFileSize(file.sizeBytes)}
             </span>
+            {onPreviewFile !== undefined ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="md"
+                aria-label={`Preview ${file.displayName}`}
+                onClick={() => onPreviewFile(file.fileId)}
+                className="h-5 gap-1 px-1.5 text-[11px]/4 text-muted-foreground hover:text-foreground"
+              >
+                <EyeIcon aria-hidden="true" className="size-3" />
+                Preview
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="ghost"

@@ -8,6 +8,7 @@ import { electronClipboard } from "../members/electronServices.ts";
 import {
   confirmActiveStudioRuns,
   electronStudioListener,
+  makeElectronIndexWorkerFactory,
   makeElectronRunnerFactory,
 } from "./electronRunner.ts";
 import { electronStudioFileShell } from "./electronStudioFileShell.ts";
@@ -160,13 +161,18 @@ export const studioServiceLayer = (options: {
   const modelCache = makeFileStudioModelCache(
     path.join(options.storageRoot, "studio-model-cache.json"),
   );
+  const indexWorkerPath = path.join(import.meta.dirname, "studioIndexWorker.js");
   return Studio.layer.pipe(
     Layer.provide([
       Layer.succeed(StudioStore, options.bootstrap.store),
       Layer.succeed(RunnerSupervisor, options.bootstrap.supervisor),
       Layer.succeed(
         StudioConfig,
-        StudioConfig.of({ enabled: options.bootstrap.enabled, modelCache }),
+        StudioConfig.of({
+          enabled: options.bootstrap.enabled,
+          modelCache,
+          indexWorkerFactory: makeElectronIndexWorkerFactory(indexWorkerPath),
+        }),
       ),
       electronStudioListener(options.appPageUrl),
       electronSystemBrowser,

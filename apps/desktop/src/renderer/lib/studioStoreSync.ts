@@ -1,6 +1,7 @@
 import type {
   RunnerProviderCapability,
   RunTarget,
+  StudioLibraryFile,
   StudioProvider,
   StudioReasoningEffort,
 } from "@zeke/shared";
@@ -60,6 +61,9 @@ export interface StudioStoreSyncDeps {
   readonly getCapabilitiesVersion: () => number;
   readonly onCapabilitiesPublished: () => void;
   readonly onRequestCapabilities: () => void;
+  readonly onScopeChangedReset?: () => void;
+  readonly onLibraryFilesReconciled?: (files: ReadonlyArray<StudioLibraryFile>) => void;
+  readonly onLibraryFilesUpserted?: (files: ReadonlyArray<StudioLibraryFile>) => void;
 }
 
 export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
@@ -73,6 +77,9 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
     getCapabilitiesVersion,
     onCapabilitiesPublished,
     onRequestCapabilities,
+    onScopeChangedReset,
+    onLibraryFilesReconciled,
+    onLibraryFilesUpserted,
   } = deps;
 
   // Tracks coalesced gap resyncs per stream so bursts of gapped events issue ONE resync.
@@ -209,6 +216,9 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
       });
       if (disappearedIds.length > 0) {
         clearChatCaches(disappearedIds);
+      }
+      if (snapshot.libraryFiles !== undefined) {
+        onLibraryFilesReconciled?.(snapshot.libraryFiles);
       }
       syncMainVisibility();
       if (snapshot.enabled) {
@@ -536,6 +546,15 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
       if (applied.deletedChatIds.length > 0) {
         clearChatCaches(applied.deletedChatIds);
       }
+      const upsertedLibraryFiles: Array<StudioLibraryFile> = [];
+      for (const patch of event.patches) {
+        if (patch.kind === "library_file_upserted") {
+          upsertedLibraryFiles.push(patch.file);
+        }
+      }
+      if (upsertedLibraryFiles.length > 0) {
+        onLibraryFilesUpserted?.(upsertedLibraryFiles);
+      }
       if (selectionCleared) {
         syncMainVisibility();
       }
@@ -605,6 +624,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
         dirtyChatSeq.clear();
         dirtyChatMinRev.clear();
         realActivityParentIdsByRun.clear();
+        onScopeChangedReset?.();
         set({
           snapshotLoaded: false,
           scopeRevision: 0,
@@ -615,6 +635,11 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           chatErrors: {},
           fileVersionsById: {},
           renameAmbiguitiesByFileId: {},
+          previewTarget: null,
+          previewState: { status: "idle" },
+          fileSearchResults: null,
+          fileSearchLoading: false,
+          fileSearchError: null,
         });
         resyncStream("scope", 0, { rerunIfInFlight: true, allowRevisionReset: true });
         if (state.visible && state.selectedChatId !== null) {

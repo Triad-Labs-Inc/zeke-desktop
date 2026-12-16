@@ -99,6 +99,11 @@ export interface StudioExternalWatchControllerDeps {
     scope: StudioScope,
     ambiguity: StudioExternalRenameAmbiguity,
   ) => void;
+  readonly onVersionCommitted?: (
+    scope: StudioScope,
+    file: StudioLibraryFile,
+    version: StudioLibraryFileVersion,
+  ) => void;
   readonly settleDelayMs?: number;
   readonly maxWatchers?: number;
   readonly maxVersions?: number;
@@ -343,6 +348,7 @@ export const makeStudioExternalWatchController = (deps: StudioExternalWatchContr
         }
 
         if (deps.isScopeOpen(sKey)) {
+          deps.onVersionCommitted?.(scope, promoted.file, promoted.version);
           yield* emitPatches(scope, promoted.file.sourceChatId, [
             { kind: "library_file_upserted", file: promoted.file },
           ]);

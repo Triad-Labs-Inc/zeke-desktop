@@ -7,14 +7,19 @@ import {
 } from "./studioDatabase.ts";
 import { classifyStudioSqliteError } from "./studioRows.ts";
 import type { StudioStoreError } from "./studioStoreErrors.ts";
-import { studioDbPath, studioScopeHash } from "./studioStoreFiles.ts";
+import {
+  deleteStudioAccountDbFiles,
+  hasStudioAccountDbFiles,
+  studioDbPath,
+  studioScopeHash,
+} from "./studioStoreFiles.ts";
 
 /**
  * Authoritative local Studio SQLite service (`Effect 4`).
  *
  * Manages one isolated SQLite database per `(accountId, workspaceId)` under
- * `<userData>/<serverFolder>/studio/<scopeHash>.sqlite`, completely separate
- * from `Cache`.
+ * `<userData>/<serverFolder>/studio/<accountHash>-<scopeHash>.sqlite`,
+ * completely separate from `Cache`.
  *
  * The first open of any scope executes the startup reconciliation pass once
  * (before any run dispatch) so stale nonterminal runs become `interrupted`,
@@ -43,6 +48,8 @@ export interface StudioStoreService extends ScopedStudioDatabaseOperations {
     scope: StudioScope,
   ) => Effect.Effect<StartupReconciliationReport, StudioStoreError>;
   readonly closeScope: (scope: StudioScope) => Effect.Effect<void>;
+  readonly hasAccountData: (accountId: string) => Effect.Effect<boolean>;
+  readonly deleteAccountData: (accountId: string) => Effect.Effect<number, StudioStoreError>;
   readonly checkpointAll: Effect.Effect<void>;
   readonly closeAll: Effect.Effect<void>;
 }
@@ -59,7 +66,10 @@ const keyOf = (scope: StudioScope) => studioScopeHash(scope.accountId, scope.wor
 const makeStudioStore = (options: { readonly storageRoot: string }) =>
   Effect.gen(function* () {
     const { storageRoot } = options;
-    const openDatabases = new Map<string, StudioDatabase>();
+    const openDatabases = new Map<
+      string,
+      { readonly scope: StudioScope; readonly db: StudioDatabase }
+    >();
     const reconciledScopes = new Set<string>();
     const pendingReports = new Map<string, StartupReconciliationReport>();
 
@@ -83,8 +93,8 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       const key = keyOf(scope);
       const existing = openDatabases.get(key);
       if (existing !== undefined) {
-        if (existing.isOpen()) {
-          return existing;
+        if (existing.db.isOpen()) {
+          return existing.db;
         }
         openDatabases.delete(key);
       }
@@ -96,7 +106,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
           reconciledScopes.add(key);
           pendingReports.set(key, report);
         }
-        openDatabases.set(key, db);
+        openDatabases.set(key, { scope, db });
         return db;
       } catch (error) {
         try {
@@ -119,8 +129,8 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       });
 
     const closeAllSync = () => {
-      for (const [key, db] of Array.from(openDatabases.entries())) {
-        closeEntry(key, db);
+      for (const [key, entry] of Array.from(openDatabases.entries())) {
+        closeEntry(key, entry.db);
       }
       reconciledScopes.clear();
       pendingReports.clear();
@@ -147,18 +157,32 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       closeScope: (scope) =>
         Effect.sync(() => {
           const key = keyOf(scope);
-          const db = openDatabases.get(key);
-          if (db !== undefined) {
-            closeEntry(key, db);
+          const entry = openDatabases.get(key);
+          if (entry !== undefined) {
+            closeEntry(key, entry.db);
           } else {
             reconciledScopes.delete(key);
             pendingReports.delete(key);
           }
         }),
+      hasAccountData: (accountId) =>
+        Effect.sync(() => hasStudioAccountDbFiles(storageRoot, accountId)),
+      deleteAccountData: (accountId) =>
+        Effect.try({
+          try: () => {
+            for (const [key, entry] of Array.from(openDatabases.entries())) {
+              if (entry.scope.accountId === accountId) {
+                closeEntry(key, entry.db);
+              }
+            }
+            return deleteStudioAccountDbFiles(storageRoot, accountId);
+          },
+          catch: (error) => classifyStudioSqliteError(storageRoot, "delete_account_data", error),
+        }),
       checkpointAll: Effect.sync(() => {
-        for (const db of openDatabases.values()) {
+        for (const entry of openDatabases.values()) {
           try {
-            db.checkpoint();
+            entry.db.checkpoint();
           } catch {
             // Best-effort checkpoint; caller continues shutting down cleanly.
           }
@@ -214,6 +238,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       deleteLibraryFileVersions: lift((db) => db.deleteLibraryFileVersions),
       deleteLibraryFile: lift((db) => db.deleteLibraryFile),
       indexLibraryFileContent: lift((db) => db.indexLibraryFileContent),
+      listUnindexedLibraryFiles: lift((db) => db.listUnindexedLibraryFiles),
       searchLibraryFiles: lift((db) => db.searchLibraryFiles),
     };
 
@@ -250,6 +275,8 @@ export type {
   StartRunResult,
   StartupReconciliationReport,
   TransitionRunInput,
+  UnindexedLibraryFileCursor,
+  UnindexedLibraryFileEntry,
   UpdateChatInput,
   UpsertLibraryFileInput,
   UpsertProviderSessionInput,
@@ -266,6 +293,10 @@ export {
   StudioStoreVersionError,
 } from "./studioStoreErrors.ts";
 export {
+  deleteStudioAccountDbFiles,
+  hasStudioAccountDbFiles,
+  studioAccountDbPrefix,
+  studioAccountHash,
   studioDbFileName,
   studioDbPath,
   studioFolderName,

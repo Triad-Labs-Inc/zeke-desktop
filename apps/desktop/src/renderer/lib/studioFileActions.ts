@@ -97,6 +97,8 @@ export interface StudioFileStoreActionsDeps {
   readonly syncMainVisibility: () => void;
   readonly fetchChatPage: (chatId: string, forceReset: boolean) => Promise<boolean>;
   readonly onResetHandoff: () => void;
+  readonly onFileRestored?: (fileId: string) => void;
+  readonly onLibraryFilesReconciled?: (files: ReadonlyArray<StudioLibraryFile>) => void;
 }
 
 export const createStudioFileStoreActions = (
@@ -112,7 +114,16 @@ export const createStudioFileStoreActions = (
   | "restoreFileVersion"
   | "openLibraryFile"
 > => {
-  const { getApi, get, set, syncMainVisibility, fetchChatPage, onResetHandoff } = deps;
+  const {
+    getApi,
+    get,
+    set,
+    syncMainVisibility,
+    fetchChatPage,
+    onResetHandoff,
+    onFileRestored,
+    onLibraryFilesReconciled,
+  } = deps;
   const fileVersionRequestSeq = new Map<string, number>();
 
   const nextFileVersionSeq = (fileId: string): number => {
@@ -248,6 +259,7 @@ export const createStudioFileStoreActions = (
               prev.renameAmbiguitiesByFileId,
             ),
           }));
+          onLibraryFilesReconciled?.(answer.data);
         }
       } catch {
         // Best-effort refresh; existing library state remains intact.
@@ -279,6 +291,7 @@ export const createStudioFileStoreActions = (
         set((prev) => ({
           busyAction: false,
           actionError: null,
+          activeView: "chats",
           selectedChatId: chat.chatId,
           selectedPermissionMode: "supervised",
           selectionEpoch: prev.selectionEpoch + 1,
@@ -413,6 +426,9 @@ export const createStudioFileStoreActions = (
               : prev,
           );
         }
+        if (get().scopeGeneration === gen && get().previewTarget?.fileId === fileId) {
+          onFileRestored?.(fileId);
+        }
         return restored;
       } catch {
         if (get().scopeGeneration === gen) {
@@ -425,7 +441,7 @@ export const createStudioFileStoreActions = (
       }
     },
 
-    openLibraryFile: async (fileId): Promise<boolean> => {
+    openLibraryFile: async (fileId, versionNumber): Promise<boolean> => {
       const api = getApi();
       const state = get();
       if (api === undefined || state.scope === null) {
@@ -435,6 +451,7 @@ export const createStudioFileStoreActions = (
       try {
         const answer = await api.openStudioLibraryFile({
           fileId,
+          ...(versionNumber !== undefined ? { versionNumber } : {}),
           expectedScope: state.scope,
         });
         if (get().scopeGeneration !== gen) {

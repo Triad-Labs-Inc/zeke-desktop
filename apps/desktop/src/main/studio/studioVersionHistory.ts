@@ -56,6 +56,11 @@ export interface StudioVersionHistoryDeps {
   readonly projection?: StudioProjection;
   readonly onStoreError?: (scope: StudioScope, error: StudioStoreError) => void;
   readonly onRestored?: (scope: StudioScope, fileId: string) => void;
+  readonly onVersionCommitted?: (
+    scope: StudioScope,
+    file: StudioLibraryFile,
+    version: StudioLibraryFileVersion,
+  ) => void;
 }
 
 export interface RestoreLibraryFileVersionOptions {
@@ -432,6 +437,7 @@ export const restoreLibraryFileVersion = (
             });
             preservedExternalEditVersion = preserved.version;
             currentFile = preserved.file;
+            deps.onVersionCommitted?.(scope, preserved.file, preserved.version);
           }
         }
 
@@ -548,6 +554,7 @@ export const restoreLibraryFileVersion = (
                 ),
               );
               preservedExternalEditVersion = captured.version;
+              deps.onVersionCommitted?.(scope, captured.file, captured.version);
               if (!publishedCurrent) {
                 return undefined;
               }
@@ -574,6 +581,7 @@ export const restoreLibraryFileVersion = (
                   ),
                 ),
               );
+              deps.onVersionCommitted?.(scope, reRecorded.file, reRecorded.version);
               postPublishRestored.current = {
                 file: reRecorded.file,
                 version: reRecorded.version,
@@ -599,7 +607,7 @@ export const restoreLibraryFileVersion = (
           if (latestLive?.liveCurrentAbs !== null && latestLive?.liveHash != null) {
             const latestAfter = (yield* store.listLibraryFileVersions(scope, fileId))[0];
             if (latestAfter === undefined || latestLive.liveHash.sha256 !== latestAfter.sha256) {
-              yield* promoteFileVersionToLibrary({
+              const preservedFallback = yield* promoteFileVersionToLibrary({
                 store,
                 directories,
                 scope,
@@ -617,6 +625,9 @@ export const restoreLibraryFileVersion = (
                 publishCurrent: false,
                 pruneMaxVersions: maxVersions,
               }).pipe(Effect.orElseSucceed(() => null));
+              if (preservedFallback !== null) {
+                deps.onVersionCommitted?.(scope, preservedFallback.file, preservedFallback.version);
+              }
             }
           }
           return yield* Effect.fail(
@@ -631,6 +642,9 @@ export const restoreLibraryFileVersion = (
         const restored = restoreAttempt.result;
         const finalRestoredFile = postPublishRestored.current?.file ?? restored.file;
         const finalRestoredVersion = postPublishRestored.current?.version ?? restored.version;
+        if (postPublishRestored.current === null) {
+          deps.onVersionCommitted?.(scope, finalRestoredFile, finalRestoredVersion);
+        }
 
         // Post-publish consistency check: if an external editor wrote or atomically replaced
         // `current/` right after `link()` succeeded, preserve those newer bytes without touching
@@ -646,7 +660,7 @@ export const restoreLibraryFileVersion = (
           );
         }
         if (postLive.liveHash.sha256 !== targetVersion.sha256) {
-          yield* promoteFileVersionToLibrary({
+          const preservedPost = yield* promoteFileVersionToLibrary({
             store,
             directories,
             scope,
@@ -664,6 +678,7 @@ export const restoreLibraryFileVersion = (
             publishCurrent: false,
             pruneMaxVersions: maxVersions,
           });
+          deps.onVersionCommitted?.(scope, preservedPost.file, preservedPost.version);
           return yield* Effect.fail(
             new RestoreFailure({
               error: "invalid_state",

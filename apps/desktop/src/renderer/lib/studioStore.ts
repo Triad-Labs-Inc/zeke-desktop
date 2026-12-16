@@ -23,6 +23,7 @@ import {
 } from "./studioModels.ts";
 import { findLastEligibleBaselineRun } from "./studioModelSwitch.ts";
 import { removeChatsFromState } from "./studioPatches.ts";
+import { createStudioPreviewAndSearchActions } from "./studioPreviewAndSearchActions.ts";
 import { createStudioStoreSync } from "./studioStoreSync.ts";
 import {
   draftKeyOf,
@@ -140,10 +141,20 @@ export const createStudioStore = (
       onRequestCapabilities: () => {
         void actions.refreshCapabilities(false);
       },
+      onScopeChangedReset: () => {
+        previewAndSearch.resetTrackers();
+      },
+      onLibraryFilesReconciled: (files) => {
+        previewAndSearch.reconcileLibraryFiles(files);
+      },
+      onLibraryFilesUpserted: (files) => {
+        previewAndSearch.reconcileLibraryUpserts(files);
+      },
     });
 
     const resetTransientTrackers = () => {
       sync.resetSyncTrackers();
+      previewAndSearch.resetTrackers();
       sendInFlight = false;
       lastReportedVisibleChat = undefined;
       lastReportedScope = null;
@@ -214,6 +225,21 @@ export const createStudioStore = (
       onResetHandoff: () => {
         handoffPreviewSeq += 1;
       },
+      onFileRestored: (fileId) => {
+        void previewAndSearch.actions.openFilePreview(fileId, null);
+      },
+      onLibraryFilesReconciled: (files) => {
+        previewAndSearch.reconcileLibraryFiles(files);
+      },
+    });
+
+    const previewAndSearch = createStudioPreviewAndSearchActions({
+      getApi,
+      get,
+      set,
+      selectChat: (chatId) => actions.selectChat(chatId),
+      refreshLibraryFiles: fileActions.refreshLibraryFiles,
+      listFileVersions: fileActions.listFileVersions,
     });
 
     const actions: StudioStoreActions = {
@@ -273,6 +299,7 @@ export const createStudioStore = (
         handoffPreviewSeq += 1;
         if (chatId === null) {
           set({
+            activeView: "chats",
             selectedChatId: null,
             selectedPermissionMode: "supervised",
             selectionEpoch: nextSelectionEpoch,
@@ -292,6 +319,7 @@ export const createStudioStore = (
               ? applyTargetFromChat(summary.chat.lastTarget)
               : { selectedPermissionMode: "supervised" as StudioPermissionMode };
         set({
+          activeView: "chats",
           selectedChatId: chatId,
           selectionEpoch: nextSelectionEpoch,
           pendingHandoff: null,
@@ -311,6 +339,7 @@ export const createStudioStore = (
       startNewChat: () => {
         handoffPreviewSeq += 1;
         set((prev) => ({
+          activeView: "chats",
           selectedChatId: null,
           selectedPermissionMode: "supervised",
           selectionEpoch: prev.selectionEpoch + 1,
@@ -834,6 +863,7 @@ export const createStudioStore = (
       },
 
       ...fileActions,
+      ...previewAndSearch.actions,
 
       refreshCapabilities: async (force = false) => {
         const api = getApi();

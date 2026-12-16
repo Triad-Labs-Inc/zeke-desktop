@@ -27,10 +27,13 @@ import {
   type StudioChannel,
   type StudioChatPage,
   StudioIpcChannel,
+  type StudioLibraryFilePreviewPayload,
   type StudioOpenLibraryFileResult,
   type StudioProviderActionResult,
   studioProviderActionKinds,
   type StudioRestoreLibraryFileVersionResult,
+  type StudioRevealLibraryFileResult,
+  type StudioSaveLibraryFileCopyResult,
   type StudioSnapshot,
   type StudioStartNewChatWithFileResult,
 } from "../../studioIpc.ts";
@@ -249,9 +252,10 @@ const decodeRestoreLibraryFileVersion = Schema.decodeUnknownOption(
   }),
 );
 
-const decodeOpenLibraryFile = Schema.decodeUnknownOption(
+const decodeLibraryFileOptionalVersion = Schema.decodeUnknownOption(
   Schema.Struct({
     fileId: SafeStudioFileId,
+    versionNumber: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
     expectedScope: Schema.optionalKey(ExpectedScopeSchema),
   }),
 );
@@ -341,6 +345,15 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.openStudioLibraryFile]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioOpenLibraryFileResult>>;
+  readonly [StudioIpcChannel.readStudioLibraryFilePreview]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioLibraryFilePreviewPayload>>;
+  readonly [StudioIpcChannel.revealStudioLibraryFile]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioRevealLibraryFileResult>>;
+  readonly [StudioIpcChannel.saveStudioLibraryFileCopy]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
 } & Record<StudioChannel, (input: unknown) => Effect.Effect<unknown>>;
 
 export const makeStudioIpcHandlers = Effect.gen(function* () {
@@ -473,9 +486,27 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
     ),
 
     [StudioIpcChannel.openStudioLibraryFile]: onValid(
-      decodeOpenLibraryFile,
+      decodeLibraryFileOptionalVersion,
       "open library file request",
       (req) => studio.openLibraryFile(req),
+    ),
+
+    [StudioIpcChannel.readStudioLibraryFilePreview]: onValid(
+      decodeLibraryFileOptionalVersion,
+      "read library file preview request",
+      (req) => studio.readLibraryFilePreview(req),
+    ),
+
+    [StudioIpcChannel.revealStudioLibraryFile]: onValid(
+      decodeLibraryFileOptionalVersion,
+      "reveal library file request",
+      (req) => studio.revealLibraryFile(req),
+    ),
+
+    [StudioIpcChannel.saveStudioLibraryFileCopy]: onValid(
+      decodeLibraryFileOptionalVersion,
+      "save library file copy request",
+      (req) => studio.saveLibraryFileCopy(req),
     ),
   };
   return handlers;

@@ -108,6 +108,16 @@ export interface IndexLibraryFileContentInput {
   readonly expectedVersionId?: string;
 }
 
+export interface UnindexedLibraryFileCursor {
+  readonly updatedAt: string;
+  readonly fileId: string;
+}
+
+export interface UnindexedLibraryFileEntry {
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion;
+}
+
 export interface SearchLibraryFilesOptions {
   readonly limit?: number;
   readonly filter?: StudioLibraryFileFilter;
@@ -166,8 +176,40 @@ const filterExtensionsByCategory: Readonly<
   pdf: ["pdf"],
   spreadsheet: ["xlsx", "xls", "csv", "tsv"],
   presentation: ["pptx", "ppt"],
-  markdown: ["md", "markdown"],
-  image: ["png", "jpg", "jpeg", "gif", "webp"],
+  markdown: ["md", "markdown", "txt", "docx", "doc", "rtf"],
+  image: ["png", "jpg", "jpeg", "gif", "webp", "svg"],
+  code: [
+    "ts",
+    "tsx",
+    "js",
+    "mjs",
+    "cjs",
+    "jsx",
+    "py",
+    "rs",
+    "go",
+    "rb",
+    "java",
+    "c",
+    "cc",
+    "cpp",
+    "h",
+    "hpp",
+    "cs",
+    "swift",
+    "kt",
+    "sql",
+    "sh",
+    "bash",
+    "zsh",
+    "json",
+    "yaml",
+    "yml",
+    "toml",
+    "css",
+    "html",
+    "xml",
+  ],
 };
 
 const knownNonOtherExts: ReadonlyArray<string> = Object.values(filterExtensionsByCategory).flat();
@@ -284,6 +326,47 @@ export const makeLibraryOps = (args: {
     `UPDATE library_file_search_fts
         SET display_name = ?, relative_path = ?
       WHERE file_id = ?`,
+  );
+  const selectUnindexedFirstStmt = db.prepare(
+    `SELECT f.*,
+            v.version_id AS v_version_id,
+            v.version_number AS v_version_number,
+            v.run_id AS v_run_id,
+            v.snapshot_path AS v_snapshot_path,
+            v.sha256 AS v_sha256,
+            v.size_bytes AS v_size_bytes,
+            v.pinned AS v_pinned,
+            v.created_at AS v_created_at
+       FROM library_files AS f
+       INNER JOIN library_file_versions AS v
+         ON v.file_id = f.file_id AND v.version_id = f.latest_version_id
+       LEFT JOIN library_file_search_fts AS fts
+         ON fts.file_id = f.file_id
+      WHERE f.deleted_at IS NULL
+        AND fts.file_id IS NULL
+      ORDER BY f.updated_at DESC, f.file_id ASC
+      LIMIT ?`,
+  );
+  const selectUnindexedAfterStmt = db.prepare(
+    `SELECT f.*,
+            v.version_id AS v_version_id,
+            v.version_number AS v_version_number,
+            v.run_id AS v_run_id,
+            v.snapshot_path AS v_snapshot_path,
+            v.sha256 AS v_sha256,
+            v.size_bytes AS v_size_bytes,
+            v.pinned AS v_pinned,
+            v.created_at AS v_created_at
+       FROM library_files AS f
+       INNER JOIN library_file_versions AS v
+         ON v.file_id = f.file_id AND v.version_id = f.latest_version_id
+       LEFT JOIN library_file_search_fts AS fts
+         ON fts.file_id = f.file_id
+      WHERE f.deleted_at IS NULL
+        AND fts.file_id IS NULL
+        AND (f.updated_at < ? OR (f.updated_at = ? AND f.file_id > ?))
+      ORDER BY f.updated_at DESC, f.file_id ASC
+      LIMIT ?`,
   );
 
   const lookupChatTitle = (chatId: string): string => {
@@ -633,6 +716,40 @@ export const makeLibraryOps = (args: {
             stripSearchSentinels(input.content),
           );
         });
+      }),
+
+    listUnindexedLibraryFiles: (options?: {
+      readonly limit?: number;
+      readonly after?: UnindexedLibraryFileCursor;
+    }): ReadonlyArray<UnindexedLibraryFileEntry> =>
+      runOp("list_unindexed_library_files", () => {
+        const safeLimit = clampSqlLimit(options?.limit ?? 200, 200, 1_000);
+        if (safeLimit === 0) {
+          return [];
+        }
+        const rows =
+          options?.after !== undefined
+            ? selectUnindexedAfterStmt.all(
+                options.after.updatedAt,
+                options.after.updatedAt,
+                options.after.fileId,
+                safeLimit,
+              )
+            : selectUnindexedFirstStmt.all(safeLimit);
+        return rows.map((row) => ({
+          file: decodeLibraryFileRow(dbPath, row),
+          version: decodeLibraryFileVersionRow(dbPath, {
+            version_id: row.v_version_id ?? null,
+            file_id: row.file_id ?? null,
+            version_number: row.v_version_number ?? null,
+            run_id: row.v_run_id ?? null,
+            snapshot_path: row.v_snapshot_path ?? null,
+            sha256: row.v_sha256 ?? null,
+            size_bytes: row.v_size_bytes ?? null,
+            pinned: row.v_pinned ?? null,
+            created_at: row.v_created_at ?? null,
+          }),
+        }));
       }),
 
     searchLibraryFiles: (

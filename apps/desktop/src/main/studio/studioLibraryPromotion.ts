@@ -32,7 +32,7 @@ import {
   serializeBoundedStagedManifest,
   type StagedAttachmentEntry,
 } from "./studioStagedManifest.ts";
-import { extractIndexableTextAsync } from "./studioTextExtract.ts";
+import { extractIndexableTextAsync, isRichOffThreadIndexableFile } from "./studioTextExtract.ts";
 
 export {
   readStagedManifest,
@@ -487,20 +487,22 @@ export const repairCurrentFromCommittedSnapshot = (args: {
         }),
     });
 
-    const indexText = yield* extractIndexableTextEffect(
-      targetCurrentAbs,
-      file.relativePath,
-      file.mimeType,
-    );
-    yield* store
-      .indexLibraryFileContent(scope, {
-        fileId: file.fileId,
-        displayName: file.displayName,
-        relativePath: file.relativePath,
-        content: indexText,
-        expectedVersionId: latestVersion.versionId,
-      })
-      .pipe(Effect.orElseSucceed(() => undefined));
+    if (!isRichOffThreadIndexableFile(file.relativePath, file.mimeType)) {
+      const indexText = yield* extractIndexableTextEffect(
+        targetCurrentAbs,
+        file.relativePath,
+        file.mimeType,
+      );
+      yield* store
+        .indexLibraryFileContent(scope, {
+          fileId: file.fileId,
+          displayName: file.displayName,
+          relativePath: file.relativePath,
+          content: indexText,
+          expectedVersionId: latestVersion.versionId,
+        })
+        .pipe(Effect.orElseSucceed(() => undefined));
+    }
 
     return {
       currentAbs: targetCurrentAbs,
@@ -870,20 +872,24 @@ export const promoteFileVersionToLibrary = (
       }
 
       const indexSourceAbs = shouldPublishCurrent ? currentAbs : snapshotAbs;
-      const indexText = yield* extractIndexableTextEffect(
-        indexSourceAbs,
-        dbCommitted.file.relativePath,
-        dbCommitted.file.mimeType,
-      );
-      yield* store
-        .indexLibraryFileContent(scope, {
-          fileId,
-          displayName: dbCommitted.file.displayName,
-          relativePath: dbCommitted.file.relativePath,
-          content: indexText,
-          expectedVersionId: dbCommitted.version.versionId,
-        })
-        .pipe(Effect.orElseSucceed(() => undefined));
+      // Rich binary formats (e.g. PDF) are extracted strictly off-thread by
+      // `StudioLibraryIndexer` (leaving FTS5 unindexed until the worker finishes).
+      if (!isRichOffThreadIndexableFile(dbCommitted.file.relativePath, dbCommitted.file.mimeType)) {
+        const indexText = yield* extractIndexableTextEffect(
+          indexSourceAbs,
+          dbCommitted.file.relativePath,
+          dbCommitted.file.mimeType,
+        );
+        yield* store
+          .indexLibraryFileContent(scope, {
+            fileId,
+            displayName: dbCommitted.file.displayName,
+            relativePath: dbCommitted.file.relativePath,
+            content: indexText,
+            expectedVersionId: dbCommitted.version.versionId,
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+      }
 
       const prunedVersionCount =
         args.pruneMaxVersions !== undefined &&

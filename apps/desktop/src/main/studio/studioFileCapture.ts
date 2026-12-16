@@ -664,6 +664,11 @@ export interface StudioFileCaptureControllerDeps {
   readonly yieldDelayMs?: number;
   readonly maxRetryAttempts?: number;
   readonly retryDelayMs?: number;
+  readonly onVersionCommitted?: (
+    scope: StudioScope,
+    file: StudioLibraryFile,
+    version: StudioLibraryFileVersion,
+  ) => void;
 }
 
 const defaultCaptureMaxRetries = 3;
@@ -726,10 +731,13 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
     if (captured.length === 0) {
       return Effect.void;
     }
-    const patches: ReadonlyArray<StudioPatch> = captured.map((entry) => ({
-      kind: "library_file_upserted" as const,
-      file: entry.file,
-    }));
+    const patches: ReadonlyArray<StudioPatch> = captured.map((entry) => {
+      deps.onVersionCommitted?.(scope, entry.file, entry.version);
+      return {
+        kind: "library_file_upserted" as const,
+        file: entry.file,
+      };
+    });
     return Effect.gen(function* () {
       yield* deps.projection.emitScopePatches(scope, patches);
       yield* deps.projection.emitChatPatchesOrInvalidate(scope, chatId, patches);
