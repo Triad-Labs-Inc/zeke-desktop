@@ -580,12 +580,18 @@ export const createStudioPreviewAndSearchActions = (
           // silently refresh the ready preview in place (without flashing a loader) so
           // the `Slides | PDF` switcher appears immediately while preserving slide state.
           if (format === "pdf") {
-            const openTarget = get().previewTarget;
+            const openState = get();
+            const openTarget = openState.previewTarget;
+            const targetVersion = versionNumber ?? null;
             if (
               openTarget !== null &&
               openTarget.fileId === fileId &&
-              openTarget.versionNumber === (versionNumber ?? null)
+              openTarget.versionNumber === targetVersion &&
+              openState.previewState.status === "ready" &&
+              openState.previewState.payload.fileId === fileId
             ) {
+              const refreshSeq = previewRequestSeq;
+              const expectedVersionId = openState.previewState.payload.versionId;
               void api
                 .readStudioLibraryFilePreview({
                   fileId,
@@ -594,13 +600,23 @@ export const createStudioPreviewAndSearchActions = (
                 })
                 .then((refreshed) => {
                   const current = get();
+                  const latestFileVersionId =
+                    targetVersion === null
+                      ? current.libraryFiles.find((f) => f.fileId === fileId)?.latestVersionId
+                      : undefined;
                   if (
                     refreshed.ok &&
                     current.scopeGeneration === gen &&
+                    previewRequestSeq === refreshSeq &&
                     current.previewTarget?.fileId === fileId &&
-                    current.previewTarget.versionNumber === (versionNumber ?? null) &&
+                    current.previewTarget.versionNumber === targetVersion &&
                     current.previewState.status === "ready" &&
                     current.previewState.payload.fileId === fileId &&
+                    current.previewState.payload.versionId === expectedVersionId &&
+                    refreshed.data.versionId === expectedVersionId &&
+                    (latestFileVersionId === undefined ||
+                      latestFileVersionId === null ||
+                      refreshed.data.versionId === latestFileVersionId) &&
                     refreshed.data.companionPdfBytes !== undefined
                   ) {
                     set({ previewState: { status: "ready", payload: refreshed.data } });

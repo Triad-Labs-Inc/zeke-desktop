@@ -195,9 +195,9 @@ describe("Studio Slides P2 Polish (Companion PDF E2E & PPTX Fidelity)", () => {
             expectedScope: scopeA,
           });
           assert.isTrue(beforeExportPreview.ok);
-          if (beforeExportPreview.ok && beforeExportPreview.data.kind === "slides") {
-            assert.isUndefined(beforeExportPreview.data.companionPdfBytes);
-          }
+          if (!beforeExportPreview.ok) return;
+          assert.strictEqual(beforeExportPreview.data.kind, "slides");
+          assert.isUndefined(beforeExportPreview.data.companionPdfBytes);
 
           const pdfExport = yield* studio.exportDocument({
             fileId: created.data.file.fileId,
@@ -212,7 +212,9 @@ describe("Studio Slides P2 Polish (Companion PDF E2E & PPTX Fidelity)", () => {
             expectedScope: scopeA,
           });
           assert.isTrue(afterExportPreview.ok);
-          if (!afterExportPreview.ok || afterExportPreview.data.kind !== "slides") return;
+          if (!afterExportPreview.ok) return;
+          assert.strictEqual(afterExportPreview.data.kind, "slides");
+          if (afterExportPreview.data.kind !== "slides") return;
           assert.isDefined(afterExportPreview.data.companionPdfBytes);
           assert.deepStrictEqual(afterExportPreview.data.companionPdfBytes, fakePdfBytes);
 
@@ -229,18 +231,119 @@ describe("Studio Slides P2 Polish (Companion PDF E2E & PPTX Fidelity)", () => {
             expectedScope: scopeA,
           });
           assert.isTrue(v2Preview.ok);
-          if (v2Preview.ok && v2Preview.data.kind === "slides") {
-            assert.isUndefined(v2Preview.data.companionPdfBytes);
-          }
+          if (!v2Preview.ok) return;
+          assert.strictEqual(v2Preview.data.kind, "slides");
+          assert.isUndefined(v2Preview.data.companionPdfBytes);
+
           const v1HistPreview = yield* ipcHandlers[StudioIpcChannel.readStudioLibraryFilePreview]({
             fileId: created.data.file.fileId,
             versionNumber: 1,
             expectedScope: scopeA,
           });
           assert.isTrue(v1HistPreview.ok);
-          if (v1HistPreview.ok && v1HistPreview.data.kind === "slides") {
-            assert.deepStrictEqual(v1HistPreview.data.companionPdfBytes, fakePdfBytes);
-          }
+          if (!v1HistPreview.ok) return;
+          assert.strictEqual(v1HistPreview.data.kind, "slides");
+          if (v1HistPreview.data.kind !== "slides") return;
+          assert.deepStrictEqual(v1HistPreview.data.companionPdfBytes, fakePdfBytes);
+
+          // Editing a referenced live image file invalidates the deck's cached companion PDF
+          // even when the `.slides.json` document itself has not changed.
+          const imgDir = makeTempDir("studio-slides-img-");
+          const imgPath = path.join(imgDir, "hero.png");
+          writeFileSync(imgPath, makePngWithDimensions(120, 80));
+          const importedImg = yield* studio.importAttachments({
+            chatId: null,
+            filePaths: [imgPath],
+          });
+          assert.isTrue(importedImg.ok);
+          const imgFileId = importedImg.ok ? importedImg.data[0]?.fileId : undefined;
+          assert.isDefined(imgFileId);
+          if (imgFileId === undefined) return;
+
+          const imgDeckCreated = yield* studio.createDocument({
+            kind: "slides",
+            title: "Image Asset Deck",
+            relativePath: "img-deck.slides.json",
+            initialDocument: {
+              schemaVersion: 1,
+              kind: "slides",
+              docId: "img-deck-doc",
+              title: "Image Asset Deck",
+              elements: [],
+              assets: [
+                {
+                  assetId: "hero-img",
+                  libraryFileId: imgFileId,
+                  mimeType: "image/png",
+                },
+              ],
+              charts: [],
+              metadata: {},
+              body: {
+                deck: {
+                  schemaVersion: studioSlidesSchemaVersion,
+                  width: studioSlideWidth,
+                  height: studioSlideHeight,
+                  theme: defaultStudioSlideTheme,
+                  slides: [
+                    {
+                      id: "s-hero",
+                      elements: [
+                        {
+                          id: "e-hero",
+                          kind: "image",
+                          x: 40,
+                          y: 40,
+                          width: 400,
+                          height: 240,
+                          assetId: "hero-img",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          });
+          assert.isTrue(imgDeckCreated.ok);
+          if (!imgDeckCreated.ok) return;
+
+          const imgPdfExport = yield* studio.exportDocument({
+            fileId: imgDeckCreated.data.file.fileId,
+            format: "pdf",
+          });
+          assert.isTrue(imgPdfExport.ok);
+
+          const imgPreviewValid = yield* ipcHandlers[StudioIpcChannel.readStudioLibraryFilePreview](
+            {
+              fileId: imgDeckCreated.data.file.fileId,
+              expectedScope: scopeA,
+            },
+          );
+          assert.isTrue(imgPreviewValid.ok);
+          if (!imgPreviewValid.ok) return;
+          assert.strictEqual(imgPreviewValid.data.kind, "slides");
+          assert.deepStrictEqual(imgPreviewValid.data.companionPdfBytes, fakePdfBytes);
+
+          // Overwrite the referenced image's live bytes on disk without changing the slides JSON.
+          const imgLiveAbs = path.join(
+            dirs.scopeDir(scopeA),
+            "library",
+            imgFileId,
+            "current",
+            "hero.png",
+          );
+          writeFileSync(imgLiveAbs, makePngWithDimensions(240, 120));
+          const imgPreviewStale = yield* ipcHandlers[StudioIpcChannel.readStudioLibraryFilePreview](
+            {
+              fileId: imgDeckCreated.data.file.fileId,
+              expectedScope: scopeA,
+            },
+          );
+          assert.isTrue(imgPreviewStale.ok);
+          if (!imgPreviewStale.ok) return;
+          assert.strictEqual(imgPreviewStale.data.kind, "slides");
+          assert.isUndefined(imgPreviewStale.data.companionPdfBytes);
 
           const previewsDir = yield* dirs.ensurePreviewsDir(scopeA);
           const cachedNative = yield* Effect.promise(() =>

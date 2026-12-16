@@ -87,6 +87,36 @@ export const isValidPdfBytes = (bytes: Uint8Array): boolean =>
 export const sha256HexBytes = (bytes: Uint8Array): string =>
   createHash("sha256").update(bytes).digest("hex");
 
+/**
+ * Computes the effective companion-PDF `sourceSha256` for a Native Slides deck.
+ * When the deck references resolved live images, hashes the document digest
+ * together with every resolved asset's bytes so editing a referenced image on
+ * disk immediately invalidates any cached companion PDF containing the old image.
+ */
+export const computeSlidesCompanionSourceSha256 = (
+  baseSha256: string,
+  resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>,
+): string => {
+  const normalizedBase = baseSha256.toLowerCase();
+  const assetIds = Object.keys(resolvedAssets).toSorted();
+  if (assetIds.length === 0) {
+    return normalizedBase;
+  }
+  const hash = createHash("sha256").update(normalizedBase).update("\n");
+  for (const assetId of assetIds) {
+    const asset = resolvedAssets[assetId];
+    if (asset === undefined) continue;
+    hash
+      .update(assetId)
+      .update("\0")
+      .update(asset.mimeType)
+      .update("\0")
+      .update(asset.dataUrl)
+      .update("\n");
+  }
+  return hash.digest("hex");
+};
+
 export const studioSlidesPrintProtocolScheme = "zeke-slides-print";
 
 const safePrintRasterMimes: ReadonlySet<string> = new Set([

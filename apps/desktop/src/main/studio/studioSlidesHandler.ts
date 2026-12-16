@@ -14,6 +14,7 @@ import { lstatIfExists } from "../../studio/fsHelpers.ts";
 import { failDocOp, type StudioDocumentKindHandler } from "./studioDocumentValidation.ts";
 import { resolveStudioSlidesAssets } from "./studioSlidesAssets.ts";
 import {
+  computeSlidesCompanionSourceSha256,
   exportSlidesToPdfEffect,
   studioMaxCompanionPdfBytes,
   type StudioSlidesPdfPrinter,
@@ -258,7 +259,13 @@ export const makeStudioSlidesHandler = (
                       await writeVerifiedCompanionPdfAsync({
                         previewsDir,
                         studioRoot: directories.studioRoot,
-                        provenance: data.provenance,
+                        provenance: {
+                          ...data.provenance,
+                          sourceSha256: computeSlidesCompanionSourceSha256(
+                            data.provenance.sourceSha256,
+                            resolvedAssets,
+                          ),
+                        },
                         pdfBytes: data.bytes,
                       });
                     }

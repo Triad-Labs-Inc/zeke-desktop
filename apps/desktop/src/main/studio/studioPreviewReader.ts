@@ -10,6 +10,7 @@ import {
   studioMaxDocumentCharts,
   studioMaxDocumentElements,
   type StudioScope,
+  type StudioSlideResolvedAsset,
   validateStudioSlidesDeck,
 } from "@zeke/shared";
 import { studioFileKindForPath, studioSafeServeMimeType } from "@zeke/shared/studioFileUrls";
@@ -42,7 +43,11 @@ import {
   studioMaxSlidesAssetPreviewBytes,
   studioMaxSlidesTotalAssetsPreviewBytes,
 } from "./studioSlidesAssets.ts";
-import { readVerifiedCompanionPdfAsync, sha256HexBytes } from "./studioSlidesPdfExport.ts";
+import {
+  computeSlidesCompanionSourceSha256,
+  readVerifiedCompanionPdfAsync,
+  sha256HexBytes,
+} from "./studioSlidesPdfExport.ts";
 
 export {
   resolveContainedLibraryFile,
@@ -258,6 +263,7 @@ const loadVerifiedCompanionPdfForPreview = (args: {
   readonly file: Pick<StudioLibraryFile, "fileId">;
   readonly version: StudioLibraryFileVersion | null;
   readonly bytes: Uint8Array;
+  readonly resolvedAssets?: Readonly<Record<string, StudioSlideResolvedAsset>>;
 }): Effect.Effect<Uint8Array | undefined> =>
   Effect.gen(function* () {
     if (args.version === null) {
@@ -270,6 +276,10 @@ const loadVerifiedCompanionPdfForPreview = (args: {
     if (actualBytesSha256 !== args.version.sha256.toLowerCase()) {
       return undefined;
     }
+    const expectedSourceSha256 =
+      args.resolvedAssets !== undefined
+        ? computeSlidesCompanionSourceSha256(actualBytesSha256, args.resolvedAssets)
+        : actualBytesSha256;
     const previewsDir = yield* args.directories
       .ensurePreviewsDir(args.scope)
       .pipe(Effect.orElseSucceed(() => null));
@@ -286,7 +296,7 @@ const loadVerifiedCompanionPdfForPreview = (args: {
             sourceFileId: args.file.fileId,
             sourceVersionId: args.version!.versionId,
             sourceVersionNumber: args.version!.versionNumber,
-            sourceSha256: actualBytesSha256,
+            sourceSha256: expectedSourceSha256,
           },
         }),
       catch: () => undefined,
@@ -518,6 +528,7 @@ const buildSlidesPreviewPayload = (args: {
       file,
       version,
       bytes,
+      resolvedAssets,
     });
 
     return {
