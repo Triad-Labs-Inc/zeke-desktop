@@ -6,7 +6,7 @@ import {
 } from "@zeke/shared";
 import { Data, Effect, Semaphore } from "effect";
 import { chmodSync, lstatSync, readdirSync, rmSync, type Stats } from "node:fs";
-import { chmod, link, rename, rm } from "node:fs/promises";
+import { chmod, constants as fsConstants, copyFile, link, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
@@ -687,7 +687,9 @@ export const promoteFileVersionToLibrary = (
       if (tmpToPublish !== null) {
         if (args.preserveReplacedCurrent !== undefined) {
           const retainBackupOutOfTmp = async (backupAbs: string): Promise<void> => {
-            retainReplacedBackup = true;
+            if (replacedBackupTmp === backupAbs) {
+              retainReplacedBackup = true;
+            }
             try {
               const durableRecovery = assertContainedPath(
                 libDirs.currentDir,
@@ -703,33 +705,50 @@ export const promoteFileVersionToLibrary = (
             }
           };
 
+          const publishExclusiveNoOverwrite = async (
+            srcPath: string,
+            dstPath: string,
+          ): Promise<"ok" | "exists"> => {
+            try {
+              await link(srcPath, dstPath);
+              return "ok";
+            } catch (err) {
+              const code = errnoCodeOf(err);
+              if (code === "EEXIST") {
+                return "exists";
+              }
+              if (code !== undefined && hardLinkUnsupportedCodes.has(code)) {
+                try {
+                  await copyFile(srcPath, dstPath, fsConstants.COPYFILE_EXCL);
+                  return "ok";
+                } catch (copyErr) {
+                  if (errnoCodeOf(copyErr) === "EEXIST") {
+                    return "exists";
+                  }
+                  throw copyErr;
+                }
+              }
+              throw err;
+            }
+          };
+
           const restoreMovedBackupNonClobbering = async (
             backupToRestore: string,
           ): Promise<void> => {
             try {
-              await link(backupToRestore, currentAbs);
-              await unlinkFileBestEffortAsync(backupToRestore);
-              if (replacedBackupTmp === backupToRestore) {
-                replacedBackupTmp = null;
-              }
-            } catch (restoreErr) {
-              const restoreCode = errnoCodeOf(restoreErr);
-              if (restoreCode !== undefined && hardLinkUnsupportedCodes.has(restoreCode)) {
-                try {
-                  if (lstatIfExists(currentAbs) === undefined) {
-                    await rename(backupToRestore, currentAbs);
-                    if (replacedBackupTmp === backupToRestore) {
-                      replacedBackupTmp = null;
-                    }
-                    return;
-                  }
-                } catch {
-                  // Fall through to durable non-`.tmp-*` retention.
+              const res = await publishExclusiveNoOverwrite(backupToRestore, currentAbs);
+              if (res === "ok") {
+                await unlinkFileBestEffortAsync(backupToRestore);
+                if (replacedBackupTmp === backupToRestore) {
+                  replacedBackupTmp = null;
                 }
+                return;
               }
-              // Never clobber an intervening file at `currentAbs`; retain moved backup durably.
-              await retainBackupOutOfTmp(backupToRestore);
+            } catch {
+              // Fall through to durable non-`.tmp-*` retention.
             }
+            // Never clobber an intervening file at `currentAbs`; retain moved backup durably.
+            await retainBackupOutOfTmp(backupToRestore);
           };
 
           const publishOutcome = yield* Effect.tryPromise({
@@ -760,38 +779,21 @@ export const promoteFileVersionToLibrary = (
                 }
               }
 
-              // Step 2: Non-clobbering publish via `link()` so an external editor's
-              // concurrent atomic save (`EEXIST`) is NEVER overwritten.
+              // Step 2: Non-clobbering publish via `link()` (or `COPYFILE_EXCL` fallback)
+              // so an external editor's concurrent atomic save (`EEXIST`) is NEVER overwritten.
               try {
-                await link(tmpToPublish, currentAbs);
+                const res = await publishExclusiveNoOverwrite(tmpToPublish, currentAbs);
+                if (res === "exists") {
+                  return "concurrent_create";
+                }
                 await unlinkFileBestEffortAsync(tmpToPublish);
                 stagedCurrentTmp = null;
                 return "published";
-              } catch (linkErr) {
-                const code = errnoCodeOf(linkErr);
-                if (code === "EEXIST") {
-                  return "concurrent_create";
-                }
-                if (code !== undefined && hardLinkUnsupportedCodes.has(code)) {
-                  try {
-                    if (lstatIfExists(currentAbs) !== undefined) {
-                      return "concurrent_create";
-                    }
-                    await rename(tmpToPublish, currentAbs);
-                    stagedCurrentTmp = null;
-                    return "published";
-                  } catch (fallbackErr) {
-                    if (replacedBackupTmp !== null) {
-                      await restoreMovedBackupNonClobbering(replacedBackupTmp);
-                    }
-                    throw fallbackErr;
-                  }
-                }
-                // Unexpected I/O failure before publish: restore without clobbering `currentAbs`.
+              } catch (publishErr) {
                 if (replacedBackupTmp !== null) {
                   await restoreMovedBackupNonClobbering(replacedBackupTmp);
                 }
-                throw linkErr;
+                throw publishErr;
               }
             },
             catch: (error) =>
@@ -820,11 +822,32 @@ export const promoteFileVersionToLibrary = (
           if (replacedBackupTmp !== null) {
             const backupAbs = replacedBackupTmp;
             const restoreBackupToCurrent: Effect.Effect<void> = Effect.promise(async () => {
+              // Never clobber `currentAbs` if an external editor wrote/replaced it after publish:
+              // verify `currentAbs` still matches `staged.sha256`, move it aside, re-verify before
+              // unlinking, then restore `backupAbs` via non-clobbering `link()` / `COPYFILE_EXCL`.
               try {
-                await rename(backupAbs, currentAbs);
-                if (replacedBackupTmp === backupAbs) {
-                  replacedBackupTmp = null;
+                const liveNow = await sha256FileNoFollowAsync(currentAbs, studioMaxFileBytes);
+                if (liveNow.sha256 !== staged.sha256) {
+                  await retainBackupOutOfTmp(backupAbs);
+                  return;
                 }
+                const discardPath = assertContainedPath(
+                  libDirs.currentDir,
+                  `.tmp-discard-${randomUUID()}`,
+                  { allowNonExistent: true, rejectSymlinks: true },
+                );
+                await rename(currentAbs, discardPath);
+                try {
+                  const movedHash = await sha256FileNoFollowAsync(discardPath, studioMaxFileBytes);
+                  if (movedHash.sha256 === staged.sha256) {
+                    await unlinkFileBestEffortAsync(discardPath);
+                  } else {
+                    await retainBackupOutOfTmp(discardPath);
+                  }
+                } catch {
+                  await retainBackupOutOfTmp(discardPath);
+                }
+                await restoreMovedBackupNonClobbering(backupAbs);
               } catch {
                 await retainBackupOutOfTmp(backupAbs);
               }
