@@ -1,13 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Data, Effect, Exit, Fiber } from "effect";
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
@@ -21,15 +14,11 @@ import {
   StudioStagedAttachmentTracker,
 } from "../src/main/studio/studioFileImport.ts";
 import { makeStudioIpcHandlers } from "../src/main/studio/studioIpcHandlers.ts";
-import {
-  migrateLegacyChatDirectories,
-  recoverInterruptedScopeStorage,
-} from "../src/main/studio/studioLegacyMigration.ts";
+import { recoverInterruptedScopeStorage } from "../src/main/studio/studioScopeRecovery.ts";
 import { makeStudioProjection, scopeKeyOf } from "../src/main/studio/studioProjection.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import { evaluateStudioFileWritePolicy } from "../src/studio/fileWritePolicy.ts";
-import { sha256FileNoFollowAsync } from "../src/studio/fsHelpers.ts";
 import { StudioIpcChannel } from "../src/studioIpc.ts";
 import { makeBaseTarget, makeTempDir, waitForEffect } from "./studioRunnerTestHelpers.ts";
 import {
@@ -43,7 +32,7 @@ class SimulatedFaultError extends Data.TaggedError("SimulatedFaultError")<{
   readonly message: string;
 }> {}
 
-describe("Studio M1 attachment import, file capture, migration & recovery", () => {
+describe("Studio M1 attachment import, file capture & restart recovery", () => {
   it.effect(
     "copies originals into protected imports/, stages working copies in workDir, promotes generated outputs into scope-owned library/, and never duplicates untouched attachments",
     () =>
@@ -203,88 +192,6 @@ describe("Studio M1 attachment import, file capture, migration & recovery", () =
           if (!searchAns.ok) return;
           assert.strictEqual(searchAns.data.length, 1);
           assert.strictEqual(searchAns.data[0]?.fileId, summaryFile.fileId);
-        }).pipe(Effect.provide(harness.layer));
-      }),
-  );
-
-  it.effect(
-    "migrates legacy chat-owned directories with verified copies BEFORE cleanup and aborts cleanup on mid-migration failure so retry is safe and idempotent",
-    () =>
-      Effect.gen(function* () {
-        const harness = makeStudioHarness();
-        yield* Effect.gen(function* () {
-          const studio = yield* Studio;
-          const store = yield* StudioStore;
-          const dirs = yield* StudioDirectories;
-
-          const chatAns = yield* studio.createChat({ title: "Legacy Chat" });
-          assert.isTrue(chatAns.ok);
-          if (!chatAns.ok) return;
-          const chatId = chatAns.data.chatId;
-
-          // Seed a legacy v1 chat-owned folder directly under <scopeDir>/<chatId>/ with inputs/ and artifacts/.
-          const scopeDir = dirs.scopeDir(scopeA);
-          const legacyChatDir = path.join(scopeDir, chatId);
-          const legacyInputsDir = path.join(legacyChatDir, "inputs");
-          const legacyArtifactsDir = path.join(legacyChatDir, "artifacts");
-          mkdirSync(legacyInputsDir, { recursive: true });
-          mkdirSync(legacyArtifactsDir, { recursive: true });
-
-          const inputFileA = path.join(legacyInputsDir, "alpha.txt");
-          const inputFileB = path.join(legacyInputsDir, "beta.txt");
-          const artifactFile = path.join(legacyArtifactsDir, "report.md");
-          writeFileSync(inputFileA, "Alpha input content");
-          writeFileSync(inputFileB, "Beta input content");
-          writeFileSync(artifactFile, "# Legacy Report\nQuarterly migration verification token.");
-
-          const alphaHash = (yield* Effect.promise(() => sha256FileNoFollowAsync(inputFileA)))
-            .sha256;
-          const reportHash = (yield* Effect.promise(() => sha256FileNoFollowAsync(artifactFile)))
-            .sha256;
-
-          // 1. Inject failure on the second legacy file: cleanup MUST be aborted!
-          const failedReport = yield* migrateLegacyChatDirectories(store, dirs, scopeA, {
-            onBeforeMigrateFile: (src) =>
-              src.endsWith("beta.txt")
-                ? Effect.fail(new SimulatedFaultError({ message: "simulated disk hiccup" }))
-                : Effect.void,
-          });
-          assert.strictEqual(failedReport.cleanedLegacyDirs.length, 0);
-          assert.strictEqual(failedReport.skippedOrFailedDirs.length, 1);
-          // Legacy directory MUST STILL EXIST untouched because verification did not complete!
-          assert.isTrue(existsSync(legacyChatDir));
-          assert.isTrue(existsSync(inputFileB));
-          assert.isTrue(existsSync(artifactFile));
-
-          // 2. Retry migration cleanly: succeeds, verifies bytes+hashes+SQLite, cleans up legacy dir, and avoids duplicating alpha.txt!
-          const okReport = yield* migrateLegacyChatDirectories(store, dirs, scopeA);
-          assert.strictEqual(okReport.skippedOrFailedDirs.length, 0);
-          assert.isTrue(okReport.cleanedLegacyDirs.includes(legacyChatDir));
-          assert.isFalse(existsSync(legacyChatDir));
-
-          const files = yield* store.listLibraryFiles(scopeA);
-          assert.strictEqual(files.length, 3);
-
-          const migratedAlpha = files.find((f) => f.displayName === "alpha.txt");
-          const migratedReport = files.find((f) => f.displayName === "report.md");
-          assert.isDefined(migratedAlpha);
-          assert.isDefined(migratedReport);
-          if (!migratedAlpha || !migratedReport) return;
-
-          assert.strictEqual(migratedAlpha.origin, "attachment");
-          assert.strictEqual(migratedReport.origin, "generated");
-          const alphaVersions = yield* store.listLibraryFileVersions(scopeA, migratedAlpha.fileId);
-          assert.strictEqual(alphaVersions[0]?.sha256, alphaHash);
-          const reportVersions = yield* store.listLibraryFileVersions(
-            scopeA,
-            migratedReport.fileId,
-          );
-          assert.strictEqual(reportVersions[0]?.sha256, reportHash);
-
-          // Migrated files are immediately searchable in private FTS5.
-          const hits = yield* store.searchLibraryFiles(scopeA, "migration verification token");
-          assert.strictEqual(hits.length, 1);
-          assert.strictEqual(hits[0]?.fileId, migratedReport.fileId);
         }).pipe(Effect.provide(harness.layer));
       }),
   );
@@ -591,7 +498,7 @@ describe("Studio M1 attachment import, file capture, migration & recovery", () =
           if (fileRef.fileId === undefined) return;
           const importedFileId = fileRef.fileId;
 
-          // Start new chat with file in Scope A succeeds and stages a working copy in the new chat's workDir.
+          // Start new chat with file in Scope A returns the pending attachment ref WITHOUT eagerly staging into workDir.
           const newChatWithFile = yield* handlers[StudioIpcChannel.startNewStudioChatWithFile]({
             fileId: importedFileId,
             expectedScope: scopeA,
@@ -601,6 +508,18 @@ describe("Studio M1 attachment import, file capture, migration & recovery", () =
           assert.notStrictEqual(newChatWithFile.data.chat.chatId, chatA.data.chatId);
           assert.strictEqual(newChatWithFile.data.attachment.fileId, importedFileId);
           const newChatWorkDir = dirs.chatPaths(scopeA, newChatWithFile.data.chat.chatId).workDir;
+          assert.isFalse(existsSync(newChatWorkDir));
+
+          // Submitting a run with that attachment stages the working copy into the new chat's workDir.
+          const stagedRun = yield* handlers[StudioIpcChannel.startStudioRun]({
+            chatId: newChatWithFile.data.chat.chatId,
+            clientRequestId: "req-start-new-chat-file",
+            prompt: "Summarize the secret plan",
+            target: makeBaseTarget(),
+            attachments: [newChatWithFile.data.attachment],
+            expectedScope: scopeA,
+          });
+          assert.isTrue(stagedRun.ok);
           assert.isTrue(readdirSync(newChatWorkDir).includes("secret-plan.md"));
 
           // Switch to Workspace B (same account, different workspace).
@@ -678,7 +597,7 @@ describe("Studio M1 attachment import, file capture, migration & recovery", () =
   );
 
   it.effect(
-    "rejects pickAttachments with scope_mismatch when active workspace switches while the native picker is open and migrates legacy subdirectories inside chats/<chatId>/",
+    "rejects pickAttachments with scope_mismatch when active workspace switches while the native picker is open",
     () =>
       Effect.gen(function* () {
         const externalDir = makeTempDir("zeke-studio-picker-race-");
@@ -699,9 +618,8 @@ describe("Studio M1 attachment import, file capture, migration & recovery", () =
         yield* Effect.gen(function* () {
           const studio = yield* Studio;
           const store = yield* StudioStore;
-          const dirs = yield* StudioDirectories;
 
-          // 1. Switch workspace mid-dialog -> pickAttachments MUST fail with scope_mismatch and import 0 files into Workspace B!
+          // Switch workspace mid-dialog -> pickAttachments MUST fail with scope_mismatch and import 0 files into Workspace B!
           onPickerOpen = () => harness.selectWorkspace(scopeB.accountId, scopeB.workspaceId);
           const racedPick = yield* studio.pickAttachments({ chatId: null, expectedScope: scopeA });
           assert.isFalse(racedPick.ok);
@@ -709,31 +627,6 @@ describe("Studio M1 attachment import, file capture, migration & recovery", () =
             assert.strictEqual(racedPick.error, "scope_mismatch");
           }
           assert.strictEqual((yield* store.listLibraryFiles(scopeB)).length, 0);
-
-          // 2. Migrate legacy inputs/ and artifacts/ subdirectories inside chats/<chatId>/ while keeping work/.
-          const chatB = yield* studio.createChat({ title: "Nested Legacy Chat" });
-          assert.isTrue(chatB.ok);
-          if (!chatB.ok) return;
-          const chatPaths = yield* dirs.ensureChatWorkDir(scopeB, chatB.data.chatId);
-          const nestedInputs = path.join(chatPaths.chatDir, "inputs");
-          const nestedArtifacts = path.join(chatPaths.chatDir, "artifacts");
-          mkdirSync(nestedInputs, { recursive: true });
-          mkdirSync(nestedArtifacts, { recursive: true });
-          writeFileSync(path.join(nestedInputs, "input.csv"), "k,v\na,1\n");
-          writeFileSync(path.join(nestedArtifacts, "deck-notes.md"), "Slide deck outline");
-          writeFileSync(path.join(chatPaths.workDir, "scratch.txt"), "keep work dir");
-
-          const mig = yield* migrateLegacyChatDirectories(store, dirs, scopeB);
-          assert.strictEqual(mig.skippedOrFailedDirs.length, 0);
-          assert.isFalse(existsSync(nestedInputs));
-          assert.isFalse(existsSync(nestedArtifacts));
-          assert.isTrue(existsSync(path.join(chatPaths.workDir, "scratch.txt")));
-
-          const filesB = yield* store.listLibraryFiles(scopeB);
-          assert.deepStrictEqual(filesB.map((f) => f.displayName).toSorted(), [
-            "deck-notes.md",
-            "input.csv",
-          ]);
         }).pipe(Effect.provide(harness.layer));
       }),
   );

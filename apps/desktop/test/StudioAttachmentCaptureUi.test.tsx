@@ -107,6 +107,18 @@ const makeChatPage = (
   libraryFiles,
 });
 
+const makeAttachmentBatch = (offset: number, count: number): ReadonlyArray<StudioAttachmentRef> =>
+  Array.from({ length: count }, (_, idx) => {
+    const num = offset + idx + 1;
+    return {
+      fileId: `file-batch-${num}`,
+      name: `doc-${num}.txt`,
+      relativePath: `imports/file-batch-${num}/doc-${num}.txt`,
+      mimeType: "text/plain",
+      sizeBytes: 128,
+    };
+  });
+
 describe("Studio attachment picker, captured files bar, and Start new chat with file UI", () => {
   it("attaches files from composer, allows removing chips, and submits attachments with startStudioRun", async () => {
     const user = userEvent.setup();
@@ -449,5 +461,47 @@ describe("Studio attachment picker, captured files bar, and Start new chat with 
     });
     const startWithMsgFile = studioCalls.find((c) => c.name === "startNewStudioChatWithFile");
     expect(startWithMsgFile?.args[0]).toMatchObject({ fileId: msgAtt.fileId });
+  });
+
+  it("caps cumulative pending attachments at 32 across repeated picks and reports skipped filenames", async () => {
+    const chat1 = makeChat("chat-1", "Large Batch");
+    let pickRound = 0;
+
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        chats: [
+          { chat: chat1, activeRunStatus: null, pendingApprovalCount: 0, hasInterruptedRun: false },
+        ],
+        capabilities,
+      },
+      studioHandlers: {
+        getStudioChatPage: async () => ({
+          ok: true,
+          data: makeChatPage(chat1, [], []),
+        }),
+        pickStudioAttachments: async () => {
+          pickRound += 1;
+          return {
+            ok: true,
+            data: pickRound === 1 ? makeAttachmentBatch(0, 20) : makeAttachmentBatch(20, 20),
+          };
+        },
+      },
+    });
+
+    studioStore.getState().actions.setScope(scopeA);
+    studioStore.getState().actions.setVisible(true);
+    await studioStore.getState().actions.selectChat(chat1.chatId);
+
+    const first = await studioStore.getState().actions.pickAttachments();
+    expect(first).toHaveLength(20);
+    expect(studioStore.getState().actionError).toBeNull();
+
+    const second = await studioStore.getState().actions.pickAttachments();
+    expect(second).toHaveLength(12);
+    expect(studioStore.getState().pendingAttachmentsByChat[chat1.chatId]).toHaveLength(32);
+    expect(studioStore.getState().actionError).toContain("At most 32 files");
+    expect(studioStore.getState().actionError).toContain("doc-33.txt");
   });
 });

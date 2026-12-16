@@ -406,7 +406,11 @@ export const captureChatWorkFiles = (
     const maxScanTotalBytes = options?.maxScanTotalBytes ?? studioMaxScanTotalBytes;
     const runId = options?.runId ?? null;
 
-    const existingChatFiles = yield* store.listLibraryFiles(scope, { sourceChatId: chatId });
+    const existingChatFiles = yield* store.listLibraryFiles(scope, {
+      sourceChatId: chatId,
+      limit: 1_000,
+    });
+    const chatMayHaveMoreFiles = existingChatFiles.length >= 1_000;
     const existingByRelPath = new Map<string, StudioLibraryFile>();
     for (const file of existingChatFiles) {
       if (file.deletedAt === null) {
@@ -476,8 +480,20 @@ export const captureChatWorkFiles = (
       scannedRelativePaths.push(workFile.relativePath);
       scannedBytes += hashed.sizeBytes;
 
-      // 1. Match existing generated file for this chat by work-relative path.
+      // 1. Match existing generated file for this chat by work-relative path
+      //    (falling back to direct indexed lookup when a chat exceeds the list cap).
       let matchedFile = existingByRelPath.get(workFile.relativePath);
+      if (matchedFile === undefined && chatMayHaveMoreFiles) {
+        const directMatch = yield* store.getLibraryFileByChatPath(
+          scope,
+          chatId,
+          workFile.relativePath,
+        );
+        if (directMatch !== undefined && directMatch.deletedAt === null) {
+          matchedFile = directMatch;
+          existingByRelPath.set(directMatch.relativePath, directMatch);
+        }
+      }
 
       if (matchedFile === undefined) {
         // 2. Check exact staged-manifest/tracker path first (handles collision-renamed files like notes-2.md).

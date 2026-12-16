@@ -13,23 +13,43 @@ import {
  * Plain TypeScript — ZERO Effect imports.
  */
 
+export const studioMaxPendingAttachments = 32;
+
 const mergeAttachments = (
   existing: ReadonlyArray<StudioAttachmentRef>,
   incoming: ReadonlyArray<StudioAttachmentRef>,
-): ReadonlyArray<StudioAttachmentRef> => {
+): {
+  readonly merged: ReadonlyArray<StudioAttachmentRef>;
+  readonly added: ReadonlyArray<StudioAttachmentRef>;
+  readonly skippedNames: ReadonlyArray<string>;
+} => {
   if (incoming.length === 0) {
-    return existing;
+    return { merged: existing, added: [], skippedNames: [] };
   }
   const seen = new Set(existing.map((item) => item.fileId ?? item.relativePath));
   const next = existing.slice();
+  const added: Array<StudioAttachmentRef> = [];
+  const skippedNames: Array<string> = [];
   for (const att of incoming) {
     const key = att.fileId ?? att.relativePath;
-    if (!seen.has(key)) {
-      seen.add(key);
-      next.push(att);
+    if (seen.has(key)) {
+      continue;
     }
+    if (next.length >= studioMaxPendingAttachments) {
+      skippedNames.push(att.name);
+      continue;
+    }
+    seen.add(key);
+    next.push(att);
+    added.push(att);
   }
-  return next;
+  return { merged: next, added, skippedNames };
+};
+
+const formatAttachmentLimitNotice = (skippedNames: ReadonlyArray<string>): string => {
+  const preview = skippedNames.slice(0, 3).join(", ");
+  const extra = skippedNames.length > 3 ? ` (+${skippedNames.length - 3} more)` : "";
+  return `At most ${studioMaxPendingAttachments} files can be attached per message. Not added: ${preview}${extra}.`;
 };
 
 export interface StudioFileStoreActionsDeps {
@@ -56,18 +76,27 @@ export const createStudioFileStoreActions = (
   const appendPendingAttachments = (
     chatId: string | null,
     attachments: ReadonlyArray<StudioAttachmentRef>,
-  ) => {
+  ): ReadonlyArray<StudioAttachmentRef> => {
     if (attachments.length === 0) {
-      return;
+      return [];
     }
     const key = draftKeyOf(chatId);
-    set((prev) => ({
-      pendingAttachmentsByChat: {
-        ...prev.pendingAttachmentsByChat,
-        [key]: mergeAttachments(prev.pendingAttachmentsByChat[key] ?? [], attachments),
-      },
-      actionError: null,
-    }));
+    let addedResult: ReadonlyArray<StudioAttachmentRef> = [];
+    set((prev) => {
+      const { merged, added, skippedNames } = mergeAttachments(
+        prev.pendingAttachmentsByChat[key] ?? [],
+        attachments,
+      );
+      addedResult = added;
+      return {
+        pendingAttachmentsByChat: {
+          ...prev.pendingAttachmentsByChat,
+          [key]: merged,
+        },
+        actionError: skippedNames.length > 0 ? formatAttachmentLimitNotice(skippedNames) : null,
+      };
+    });
+    return addedResult;
   };
 
   return {
@@ -91,8 +120,7 @@ export const createStudioFileStoreActions = (
           set({ actionError: answer.message });
           return [];
         }
-        appendPendingAttachments(targetChatId, answer.data);
-        return answer.data;
+        return appendPendingAttachments(targetChatId, answer.data);
       } catch {
         if (get().scopeGeneration === gen) {
           set({ actionError: "Could not attach files right now. Try again." });
@@ -122,8 +150,7 @@ export const createStudioFileStoreActions = (
           set({ actionError: answer.message });
           return [];
         }
-        appendPendingAttachments(targetChatId, answer.data);
-        return answer.data;
+        return appendPendingAttachments(targetChatId, answer.data);
       } catch {
         if (get().scopeGeneration === gen) {
           set({ actionError: "Could not import attached files. Try again." });

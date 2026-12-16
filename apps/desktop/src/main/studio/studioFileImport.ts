@@ -367,6 +367,9 @@ export const importAttachmentsToLibrary = (args: {
           originalPathOverride: copied.ref.relativePath,
           writeLibraryOriginal: false,
           ...(args.fileLock !== undefined ? { fileLock: args.fileLock } : {}),
+          onCommitted: () => {
+            committedToStore = true;
+          },
         }).pipe(
           Effect.map((data) => ({ ok: true as const, data })),
           Effect.catch((error) => {
@@ -698,8 +701,9 @@ export const bindPendingAttachmentsToChat = (args: {
 /**
  * Creates a brand-new conversation seeded with an existing scope-owned library
  * file, strictly verifying `(accountId, workspaceId)` scope ownership and
- * staging a working copy into the new chat's `workDir` (with durable manifest
- * provenance so restarts or pre-send deletes never duplicate the file).
+ * returning the pending attachment ref. Working-copy staging into `workDir` is
+ * deferred until `startRun` so removing the pending chip keeps the file out of
+ * the agent's working folder.
  */
 export const startNewChatWithLibraryFile = (args: {
   readonly store: StudioStoreService;
@@ -748,46 +752,12 @@ export const startNewChatWithLibraryFile = (args: {
       return created;
     }
 
-    const staged = yield* stageWorkingCopyForChat({
-      directories,
-      scope,
-      chatId: created.data.chatId,
-      fileId: file.fileId,
-      sourceAbsPath: backing.data.absolutePath,
-      preferredName: file.displayName,
-      ...(args.stagedTracker !== undefined ? { stagedTracker: args.stagedTracker } : {}),
-    }).pipe(
-      Effect.map((data) => ({ ok: true as const, data })),
-      Effect.catch((error) =>
-        Effect.succeed({
-          ok: false as const,
-          error: "storage_error" as const,
-          message: error.message,
-        }),
-      ),
-    );
-    if (!staged.ok) {
-      yield* store
-        .deleteChat(scope, created.data.chatId)
-        .pipe(Effect.orElseSucceed(() => undefined));
-      yield* directories
-        .trashChatWorkDir(scope, created.data.chatId)
-        .pipe(Effect.orElseSucceed(() => false));
-      return staged;
-    }
-
-    const updatedChat: StudioChat = yield* store
-      .updateChat(scope, {
-        chatId: created.data.chatId,
-        workDir: staged.data.workDir,
-      })
-      .pipe(Effect.orElseSucceed(() => ({ ...created.data, workDir: staged.data.workDir })));
-
+    const createdChat: StudioChat = created.data;
     yield* projection.emitScopePatches(scope, [
       {
         kind: "chat_upserted",
         summary: {
-          chat: updatedChat,
+          chat: createdChat,
           activeRunStatus: null,
           pendingApprovalCount: 0,
           hasInterruptedRun: false,
@@ -806,7 +776,7 @@ export const startNewChatWithLibraryFile = (args: {
     return {
       ok: true as const,
       data: {
-        chat: updatedChat,
+        chat: createdChat,
         attachment,
       },
     };

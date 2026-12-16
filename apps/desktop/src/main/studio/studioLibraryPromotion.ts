@@ -20,6 +20,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   copyFileExclusiveAsync,
+  copyFileSafeAsync,
   lstatIfExists,
   sha256FileNoFollowAsync,
   stageVerifiedCopyToDirAsync,
@@ -403,9 +404,10 @@ export interface PromoteFileVersionArgs {
   readonly writeLibraryOriginal?: boolean;
   readonly runId?: string | null;
   readonly skipIfLatestMatches?: boolean;
-  readonly reuseMatchingShaVersion?: boolean;
   readonly pruneMaxVersions?: number;
   readonly fileLock?: StudioLibraryFileLock;
+  /** Invoked immediately after SQLite commits, before publishing `current/`. */
+  readonly onCommitted?: () => void;
 }
 
 export interface PromoteFileVersionResult {
@@ -417,6 +419,105 @@ export interface PromoteFileVersionResult {
   readonly skipped: boolean;
   readonly prunedVersionCount: number;
 }
+
+/**
+ * Verifies a library file's live `current/` bytes against its committed latest
+ * version SHA-256 and atomically restores `current/` from the committed snapshot
+ * (or verified fallback source) if a prior crash occurred between SQLite commit
+ * and `current/` rename.
+ */
+export const repairCurrentFromCommittedSnapshot = (args: {
+  readonly store: StudioStoreService;
+  readonly directories: StudioDirectoriesService;
+  readonly scope: StudioScope;
+  readonly file: StudioLibraryFile;
+  readonly latestVersion: StudioLibraryFileVersion;
+  readonly fallbackSourceAbsPath?: string;
+}): Effect.Effect<
+  { readonly currentAbs: string; readonly snapshotAbs: string; readonly repaired: boolean },
+  StudioPromotionError
+> =>
+  Effect.gen(function* () {
+    const { store, directories, scope, file, latestVersion } = args;
+    const liveAbs = yield* directories
+      .validateAttachmentRelativePath(scope, file.storagePath)
+      .pipe(Effect.orElseSucceed(() => null));
+
+    const snapAbs = yield* directories
+      .validateAttachmentRelativePath(scope, latestVersion.snapshotPath)
+      .pipe(Effect.orElseSucceed(() => null));
+
+    if (liveAbs !== null) {
+      const liveHash = yield* Effect.tryPromise({
+        try: () => sha256FileNoFollowAsync(liveAbs, studioMaxFileBytes),
+        catch: () => undefined,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (liveHash !== null && liveHash.sha256 === latestVersion.sha256) {
+        return { currentAbs: liveAbs, snapshotAbs: snapAbs ?? liveAbs, repaired: false };
+      }
+    }
+
+    const restoreSource = snapAbs ?? args.fallbackSourceAbsPath ?? null;
+    if (restoreSource === null) {
+      return yield* Effect.fail(
+        new StudioPromotionError({
+          code: "io_error",
+          message: "Could not locate committed snapshot to repair Studio library file.",
+        }),
+      );
+    }
+
+    const libDirs = yield* directories.ensureLibraryFileDirectories(scope, file.fileId).pipe(
+      Effect.mapError(
+        (err) =>
+          new StudioPromotionError({
+            code: err.code === "containment" ? "containment" : "io_error",
+            message: err.message,
+          }),
+      ),
+    );
+    const safeName = sanitizeAttachmentName(path.basename(file.storagePath) || file.displayName);
+    const targetCurrentAbs = yield* safeAssertContainedEffect(libDirs.currentDir, safeName, {
+      allowNonExistent: true,
+      rejectSymlinks: true,
+    });
+
+    yield* Effect.tryPromise({
+      try: () =>
+        copyFileSafeAsync(restoreSource, targetCurrentAbs, {
+          mode: 0o600,
+          maxBytes: studioMaxFileBytes,
+          expectedSha256: latestVersion.sha256,
+          verifyReadBack: true,
+        }),
+      catch: () =>
+        new StudioPromotionError({
+          code: "io_error",
+          message: "Could not restore Studio library file from committed snapshot.",
+        }),
+    });
+
+    const indexText = yield* extractIndexableTextEffect(
+      targetCurrentAbs,
+      file.relativePath,
+      file.mimeType,
+    );
+    yield* store
+      .indexLibraryFileContent(scope, {
+        fileId: file.fileId,
+        displayName: file.displayName,
+        relativePath: file.relativePath,
+        content: indexText,
+        expectedVersionId: latestVersion.versionId,
+      })
+      .pipe(Effect.orElseSucceed(() => undefined));
+
+    return {
+      currentAbs: targetCurrentAbs,
+      snapshotAbs: snapAbs ?? targetCurrentAbs,
+      repaired: true,
+    };
+  });
 
 /**
  * Atomically promotes a verified file copy into `library/<fileId>/` and commits
@@ -445,30 +546,26 @@ export const promoteFileVersionToLibrary = (
       latestVersion !== undefined &&
       latestVersion.sha256 === args.expectedSha256
     ) {
-      const liveAbs = yield* directories
-        .validateAttachmentRelativePath(scope, existingFile.storagePath)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (liveAbs !== null) {
-        const snapAbs = yield* directories
-          .validateAttachmentRelativePath(scope, latestVersion.snapshotPath)
-          .pipe(Effect.orElseSucceed(() => liveAbs));
-        return {
-          file: existingFile,
-          version: latestVersion,
-          currentAbs: liveAbs,
-          snapshotAbs: snapAbs,
-          originalAbs: null,
-          skipped: true,
-          prunedVersionCount: 0,
-        };
-      }
+      const verified = yield* repairCurrentFromCommittedSnapshot({
+        store,
+        directories,
+        scope,
+        file: existingFile,
+        latestVersion,
+        fallbackSourceAbsPath: args.sourceAbsPath,
+      });
+      return {
+        file: existingFile,
+        version: latestVersion,
+        currentAbs: verified.currentAbs,
+        snapshotAbs: verified.snapshotAbs,
+        originalAbs: null,
+        skipped: !verified.repaired,
+        prunedVersionCount: 0,
+      };
     }
 
-    const matchingVersion =
-      args.reuseMatchingShaVersion === true
-        ? existingVersions.find((v) => v.sha256 === args.expectedSha256)
-        : undefined;
-    const versionNumber = matchingVersion?.versionNumber ?? (latestVersion?.versionNumber ?? 0) + 1;
+    const versionNumber = (latestVersion?.versionNumber ?? 0) + 1;
     const ext = safeVersionExtensionFor(args.relativePath);
     const snapshotName = `v${versionNumber}${ext}`;
     const storageRelPath = `library/${fileId}/current/${safeName}`;
@@ -559,24 +656,17 @@ export const promoteFileVersionToLibrary = (
           mimeType: existingFile === undefined ? args.mimeType : existingFile.mimeType,
           sizeBytes: staged.sizeBytes,
         },
-        version:
-          matchingVersion !== undefined
-            ? {
-                mode: "update_snapshot_path",
-                versionNumber: matchingVersion.versionNumber,
-                snapshotPath: snapshotRelPath,
-              }
-            : {
-                mode: "insert",
-                versionNumber,
-                runId: args.runId ?? null,
-                snapshotPath: snapshotRelPath,
-                sha256: staged.sha256,
-                sizeBytes: staged.sizeBytes,
-                pinned: versionNumber === 1,
-              },
+        version: {
+          versionNumber,
+          runId: args.runId ?? null,
+          snapshotPath: snapshotRelPath,
+          sha256: staged.sha256,
+          sizeBytes: staged.sizeBytes,
+          pinned: versionNumber === 1,
+        },
       });
       committed = true;
+      args.onCommitted?.();
 
       // Publish staged `current/` atomically only after SQLite transaction succeeded.
       const tmpToPublish = stagedCurrentTmp;

@@ -82,23 +82,16 @@ export interface RecordLibraryFileVersionInput {
 
 export interface CommitLibraryFileWithVersionInput {
   readonly file: UpsertLibraryFileInput;
-  readonly version:
-    | {
-        readonly mode: "insert";
-        readonly versionId?: string;
-        readonly versionNumber: number;
-        readonly runId?: string | null;
-        readonly snapshotPath: string;
-        readonly sha256: string;
-        readonly sizeBytes: number;
-        readonly pinned?: boolean;
-        readonly createdAt?: string;
-      }
-    | {
-        readonly mode: "update_snapshot_path";
-        readonly versionNumber: number;
-        readonly snapshotPath: string;
-      };
+  readonly version: {
+    readonly versionId?: string;
+    readonly versionNumber: number;
+    readonly runId?: string | null;
+    readonly snapshotPath: string;
+    readonly sha256: string;
+    readonly sizeBytes: number;
+    readonly pinned?: boolean;
+    readonly createdAt?: string;
+  };
 }
 
 export interface CommitLibraryFileWithVersionResult {
@@ -260,12 +253,6 @@ export const makeLibraryOps = (args: {
   );
   const selectVersionStmt = db.prepare(
     "SELECT * FROM library_file_versions WHERE file_id = ? AND version_number = ?",
-  );
-  const updateVersionSnapshotPathStmt = db.prepare(
-    `UPDATE library_file_versions
-        SET snapshot_path = ?
-      WHERE file_id = ? AND version_number = ?
-      RETURNING *`,
   );
   const listVersionsStmt = db.prepare(
     "SELECT * FROM library_file_versions WHERE file_id = ? ORDER BY version_number DESC",
@@ -437,63 +424,36 @@ export const makeLibraryOps = (args: {
     ): CommitLibraryFileWithVersionResult =>
       runOp("commit_library_file_with_version", () => {
         validateUpsertFileInput(input.file);
-        if (input.version.mode === "insert") {
-          assertOptionalId("library_file_version", "versionId", input.version.versionId);
-          assertPositiveInt("library_file_version", "versionNumber", input.version.versionNumber);
-          assertNullableId("library_file_version", "runId", input.version.runId);
-          assertBoundedString(
-            "library_file_version",
-            "snapshotPath",
-            input.version.snapshotPath,
-            1,
-            1024,
-          );
-          assertNonEmptyId("library_file_version", "sha256", input.version.sha256);
-          assertNonNegativeInt("library_file_version", "sizeBytes", input.version.sizeBytes);
-          assertOptionalIsoTimestamp("library_file_version", "createdAt", input.version.createdAt);
-        } else {
-          assertPositiveInt("library_file_version", "versionNumber", input.version.versionNumber);
-          assertBoundedString(
-            "library_file_version",
-            "snapshotPath",
-            input.version.snapshotPath,
-            1,
-            1024,
-          );
-        }
+        assertOptionalId("library_file_version", "versionId", input.version.versionId);
+        assertPositiveInt("library_file_version", "versionNumber", input.version.versionNumber);
+        assertNullableId("library_file_version", "runId", input.version.runId);
+        assertBoundedString(
+          "library_file_version",
+          "snapshotPath",
+          input.version.snapshotPath,
+          1,
+          1024,
+        );
+        assertNonEmptyId("library_file_version", "sha256", input.version.sha256);
+        assertNonNegativeInt("library_file_version", "sizeBytes", input.version.sizeBytes);
+        assertOptionalIsoTimestamp("library_file_version", "createdAt", input.version.createdAt);
         return inStudioTransaction(db, () => {
           const upserted = upsertLibraryFileInTx(input.file);
-          const version =
-            input.version.mode === "insert"
-              ? recordVersionInTx({
-                  fileId: upserted.fileId,
-                  versionNumber: input.version.versionNumber,
-                  snapshotPath: input.version.snapshotPath,
-                  sha256: input.version.sha256,
-                  sizeBytes: input.version.sizeBytes,
-                  ...(input.version.versionId !== undefined
-                    ? { versionId: input.version.versionId }
-                    : {}),
-                  ...(input.version.runId !== undefined ? { runId: input.version.runId } : {}),
-                  ...(input.version.pinned !== undefined ? { pinned: input.version.pinned } : {}),
-                  ...(input.version.createdAt !== undefined
-                    ? { createdAt: input.version.createdAt }
-                    : {}),
-                })
-              : (() => {
-                  const row = updateVersionSnapshotPathStmt.get(
-                    input.version.snapshotPath,
-                    upserted.fileId,
-                    input.version.versionNumber,
-                  );
-                  if (row === undefined) {
-                    throw new StudioNotFoundError({
-                      entity: "library_file",
-                      id: `${upserted.fileId}:v${input.version.versionNumber}`,
-                    });
-                  }
-                  return decodeLibraryFileVersionRow(dbPath, row);
-                })();
+          const version = recordVersionInTx({
+            fileId: upserted.fileId,
+            versionNumber: input.version.versionNumber,
+            snapshotPath: input.version.snapshotPath,
+            sha256: input.version.sha256,
+            sizeBytes: input.version.sizeBytes,
+            ...(input.version.versionId !== undefined
+              ? { versionId: input.version.versionId }
+              : {}),
+            ...(input.version.runId !== undefined ? { runId: input.version.runId } : {}),
+            ...(input.version.pinned !== undefined ? { pinned: input.version.pinned } : {}),
+            ...(input.version.createdAt !== undefined
+              ? { createdAt: input.version.createdAt }
+              : {}),
+          });
           const latestRow = selectFileByIdStmt.get(upserted.fileId);
           const file = latestRow !== undefined ? decodeLibraryFileRow(dbPath, latestRow) : upserted;
           return { file, version };
@@ -508,6 +468,17 @@ export const makeLibraryOps = (args: {
         const row = (options?.includeDeleted ? selectFileByIdStmt : selectActiveFileByIdStmt).get(
           fileId,
         );
+        return row === undefined ? undefined : decodeLibraryFileRow(dbPath, row);
+      }),
+
+    getLibraryFileByChatPath: (
+      sourceChatId: string,
+      relativePath: string,
+    ): StudioLibraryFile | undefined =>
+      runOp("get_library_file_by_chat_path", () => {
+        assertNonEmptyId("library_file", "sourceChatId", sourceChatId);
+        assertBoundedString("library_file", "relativePath", relativePath, 1, 1024);
+        const row = selectActiveFileByChatPathStmt.get(sourceChatId, relativePath);
         return row === undefined ? undefined : decodeLibraryFileRow(dbPath, row);
       }),
 
@@ -571,27 +542,6 @@ export const makeLibraryOps = (args: {
       runOp("get_library_file_version", () => {
         const row = selectVersionStmt.get(fileId, versionNumber);
         return row === undefined ? undefined : decodeLibraryFileVersionRow(dbPath, row);
-      }),
-
-    updateLibraryFileVersionSnapshotPath: (
-      fileId: string,
-      versionNumber: number,
-      snapshotPath: string,
-    ): StudioLibraryFileVersion =>
-      runOp("update_library_file_version_snapshot_path", () => {
-        assertNonEmptyId("library_file_version", "fileId", fileId);
-        assertPositiveInt("library_file_version", "versionNumber", versionNumber);
-        assertBoundedString("library_file_version", "snapshotPath", snapshotPath, 1, 1024);
-        return inStudioTransaction(db, () => {
-          const row = updateVersionSnapshotPathStmt.get(snapshotPath, fileId, versionNumber);
-          if (row === undefined) {
-            throw new StudioNotFoundError({
-              entity: "library_file",
-              id: `${fileId}:v${versionNumber}`,
-            });
-          }
-          return decodeLibraryFileVersionRow(dbPath, row);
-        });
       }),
 
     listLibraryFileVersions: (fileId: string): ReadonlyArray<StudioLibraryFileVersion> =>

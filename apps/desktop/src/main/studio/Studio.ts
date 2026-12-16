@@ -47,7 +47,7 @@ import { makeStudioDispatcher } from "./studioDispatch.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
 import { makeStudioFileOperations } from "./studioFileOperations.ts";
-import { recoverInterruptedScopeStorage } from "./studioLegacyMigration.ts";
+import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
 import { runScopedStudioProviderAction } from "./studioProviderActions.ts";
 import {
   buildEmptyStudioSnapshot,
@@ -322,7 +322,7 @@ const makeStudio = Effect.gen(function* () {
       if (
         opened.report.interruptedRunIds.length > 0 ||
         opened.report.orphanedApprovalIds.length > 0 ||
-        recovery.migration.migratedFileIds.length > 0 ||
+        recovery.repairedFileIds.length > 0 ||
         recovery.recoveredOutputFileIds.length > 0
       ) {
         yield* projection.emitScopeInvalidated(scope, "reconciled");

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer, Result } from "effect";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
@@ -10,11 +10,12 @@ import {
   StudioFileShell,
 } from "../src/main/studio/StudioDirectories.ts";
 import { captureChatWorkFiles } from "../src/main/studio/studioFileCapture.ts";
-import { makeLibraryFileLock } from "../src/main/studio/studioLibraryPromotion.ts";
+import { stageWorkingCopyForChat } from "../src/main/studio/studioFileImport.ts";
 import {
-  migrateLegacyChatDirectories,
-  recoverInterruptedScopeStorage,
-} from "../src/main/studio/studioLegacyMigration.ts";
+  makeLibraryFileLock,
+  promoteFileVersionToLibrary,
+} from "../src/main/studio/studioLibraryPromotion.ts";
+import { recoverInterruptedScopeStorage } from "../src/main/studio/studioScopeRecovery.ts";
 import { createStudioPreloadApi, type StudioPreloadIpc } from "../src/preload/studioBridge.ts";
 import { applyScopePatches } from "../src/renderer/lib/studioPatches.ts";
 import { sha256FileNoFollowAsync } from "../src/studio/fsHelpers.ts";
@@ -22,7 +23,7 @@ import { StudioIpcChannel, type StudioPatch } from "../src/studioIpc.ts";
 import { makeBaseTarget, makeTempDir } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
-describe("Studio PR 10 security, concurrency, migration & durability hardening", () => {
+describe("Studio PR 10 security, concurrency, crash-repair & durability hardening", () => {
   it.effect(
     "does not eagerly stage into workDir on pick/import, binds derived title + emits library_file_upserted on first send, and rejects library/ attachments without fileId",
     () =>
@@ -140,8 +141,34 @@ describe("Studio PR 10 security, concurrency, migration & durability hardening",
           assert.isTrue(c1.ok && c2.ok);
           if (!c1.ok || !c2.ok) return;
 
+          // Neither workDir receives the file until staged at startRun time (Greptile r4946046320).
           const w1 = dirs.chatPaths(scopeA, c1.data.chat.chatId).workDir;
           const w2 = dirs.chatPaths(scopeA, c2.data.chat.chatId).workDir;
+          assert.isFalse(existsSync(w1));
+          assert.isFalse(existsSync(w2));
+
+          // Stage working copies into both chats (as startRun does) without starting background runs.
+          const backing1 = yield* dirs.validateAttachmentRelativePath(
+            scopeA,
+            c1.data.attachment.relativePath,
+          );
+          yield* stageWorkingCopyForChat({
+            directories: dirs,
+            scope: scopeA,
+            chatId: c1.data.chat.chatId,
+            fileId,
+            sourceAbsPath: backing1,
+            preferredName: c1.data.attachment.name,
+          });
+          yield* stageWorkingCopyForChat({
+            directories: dirs,
+            scope: scopeA,
+            chatId: c2.data.chat.chatId,
+            fileId,
+            sourceAbsPath: backing1,
+            preferredName: c2.data.attachment.name,
+          });
+
           writeFileSync(path.join(w1, "shared-spec.md"), "Version edited by chat 1");
           writeFileSync(path.join(w2, "shared-spec.md"), "Version edited by chat 2");
 
@@ -184,7 +211,7 @@ describe("Studio PR 10 security, concurrency, migration & durability hardening",
   );
 
   it.effect(
-    "preserves staged provenance across restart (startNewChatWithFile + basename collisions) and keeps archiveChat library ownership intact",
+    "preserves staged provenance across restart (collision-renamed attachments) and keeps archiveChat library ownership intact",
     () =>
       Effect.gen(function* () {
         const externalDir = makeTempDir("zeke-studio-manifest-ext-");
@@ -218,7 +245,7 @@ describe("Studio PR 10 security, concurrency, migration & durability hardening",
           fileId1 = imp.data[0]!.fileId!;
           fileId2 = imp.data[1]!.fileId!;
 
-          // 1. Start new chat with fileId1 (never send a message before restart).
+          // 1. Start new chat with fileId1 without sending a message before restart.
           const seeded = yield* studio.startNewChatWithFile({
             fileId: fileId1,
             expectedScope: scopeA,
@@ -299,14 +326,13 @@ describe("Studio PR 10 security, concurrency, migration & durability hardening",
             },
             archivePatches,
           );
-          // Referential identity preserved when archiveChat does not detach files!
           assert.strictEqual(patched.next.libraryFiles, allFiles);
         }).pipe(Effect.provide(harness2.layer));
       }),
   );
 
   it.effect(
-    "legacy migration handles artifacts+work same-path v1->v2 without corruption, refuses cleanup on unrecognized entries, and Studio.deleteChat drains uncaptured outputs",
+    "repairs stale current/ from committed snapshot on crash recovery, tracks onCommitted before publish, handles >500 generated files, and drains uncaptured outputs on Studio.deleteChat",
     () =>
       Effect.gen(function* () {
         const harness = makeStudioHarness();
@@ -315,44 +341,84 @@ describe("Studio PR 10 security, concurrency, migration & durability hardening",
           const store = yield* StudioStore;
           const dirs = yield* StudioDirectories;
 
-          // 1. Legacy chat with BOTH artifacts/report.md and edited work/report.md -> v1 + v2 on ONE fileId!
-          const chat1 = yield* studio.createChat({ title: "Dual Legacy" });
+          // 1. Crash-after-SQLite-commit-before-current-rename repair (Greptile r4946046272 + r4946046289).
+          const chat1 = yield* studio.createChat({ title: "Repair Test" });
           assert.isTrue(chat1.ok);
           if (!chat1.ok) return;
-          const legacyDir1 = path.join(dirs.scopeDir(scopeA), chat1.data.chatId);
-          mkdirSync(path.join(legacyDir1, "artifacts"), { recursive: true });
-          mkdirSync(path.join(legacyDir1, "work"), { recursive: true });
-          writeFileSync(path.join(legacyDir1, "artifacts", "report.md"), "Artifact v1");
-          writeFileSync(path.join(legacyDir1, "work", "report.md"), "Edited work v2");
-
-          // 2. Legacy chat with an unrecognized file -> cleanup MUST be refused so user data is preserved!
-          const chat2 = yield* studio.createChat({ title: "Unknown Entry Legacy" });
-          assert.isTrue(chat2.ok);
-          if (!chat2.ok) return;
-          const legacyDir2 = path.join(dirs.scopeDir(scopeA), chat2.data.chatId);
-          mkdirSync(path.join(legacyDir2, "artifacts"), { recursive: true });
-          writeFileSync(path.join(legacyDir2, "artifacts", "ok.txt"), "Migrated ok");
-          writeFileSync(path.join(legacyDir2, "custom-notes.txt"), "Do not delete me!");
-
-          const mig = yield* migrateLegacyChatDirectories(store, dirs, scopeA);
-          assert.isTrue(mig.cleanedLegacyDirs.includes(legacyDir1));
-          assert.isFalse(existsSync(legacyDir1));
-          assert.isTrue(mig.skippedOrFailedDirs.includes(legacyDir2));
-          assert.isTrue(existsSync(path.join(legacyDir2, "custom-notes.txt")));
-
-          const chat1Files = yield* store.listLibraryFiles(scopeA, {
-            sourceChatId: chat1.data.chatId,
+          const workDir1 = (yield* dirs.ensureChatWorkDir(scopeA, chat1.data.chatId)).workDir;
+          const workFile1 = path.join(workDir1, "status.md");
+          writeFileSync(workFile1, "Version 1 stale text");
+          const cap1 = yield* captureChatWorkFiles(store, dirs, scopeA, chat1.data.chatId, {
+            strictVerify: true,
           });
-          assert.strictEqual(chat1Files.length, 1);
-          const vers = yield* store.listLibraryFileVersions(scopeA, chat1Files[0]!.fileId);
-          assert.strictEqual(vers.length, 2);
+          assert.strictEqual(cap1.captured.length, 1);
+          const fileId = cap1.captured[0]!.file.fileId;
+
+          let committedCallbackFired = false;
+          writeFileSync(workFile1, "Version 2 fresh committed text");
+          const v2Hash = yield* Effect.promise(() => sha256FileNoFollowAsync(workFile1));
+          yield* promoteFileVersionToLibrary({
+            store,
+            directories: dirs,
+            scope: scopeA,
+            fileId,
+            sourceAbsPath: workFile1,
+            expectedSha256: v2Hash.sha256,
+            expectedSizeBytes: v2Hash.sizeBytes,
+            displayName: "status.md",
+            relativePath: "status.md",
+            origin: "generated",
+            mimeType: "text/markdown",
+            sourceChatId: chat1.data.chatId,
+            onCommitted: () => {
+              committedCallbackFired = true;
+            },
+          });
+          assert.isTrue(committedCallbackFired);
+
+          // Simulate crash between DB commit and current/ rename: overwrite current/ back to v1 stale bytes!
+          const fileRow = yield* store.getLibraryFile(scopeA, fileId);
+          assert.isDefined(fileRow);
+          if (!fileRow) return;
           const currentAbs = yield* dirs.validateAttachmentRelativePath(
             scopeA,
-            chat1Files[0]!.storagePath,
+            fileRow.storagePath,
           );
-          assert.strictEqual(readFileSync(currentAbs, "utf8"), "Edited work v2");
+          writeFileSync(currentAbs, "Version 1 stale text");
 
-          // 3. Studio.deleteChat directly drains uncaptured outputs before trashing workDir!
+          // Capture shortcut MUST verify current/ bytes and restore v2 without creating a duplicate v3!
+          const capRepair = yield* captureChatWorkFiles(store, dirs, scopeA, chat1.data.chatId, {
+            strictVerify: true,
+          });
+          assert.strictEqual(capRepair.captured.length, 1);
+          assert.strictEqual(readFileSync(currentAbs, "utf8"), "Version 2 fresh committed text");
+          assert.strictEqual((yield* store.listLibraryFileVersions(scopeA, fileId)).length, 2);
+
+          // Startup recovery ALSO repairs stale current/ even if workDir no longer has the file!
+          writeFileSync(currentAbs, "Version 1 stale text again");
+          const rec = yield* recoverInterruptedScopeStorage(store, dirs, scopeA);
+          assert.isTrue(rec.repairedFileIds.includes(fileId));
+          assert.strictEqual(readFileSync(currentAbs, "utf8"), "Version 2 fresh committed text");
+
+          // 2. Direct indexed lookup handles chats with >500 generated files cleanly (Greptile r4946046305).
+          const bigChat = yield* studio.createChat({ title: "Large Chat 505" });
+          assert.isTrue(bigChat.ok);
+          if (!bigChat.ok) return;
+          const bigWorkDir = (yield* dirs.ensureChatWorkDir(scopeA, bigChat.data.chatId)).workDir;
+          for (let i = 0; i < 505; i += 1) {
+            writeFileSync(
+              path.join(bigWorkDir, `item-${String(i).padStart(4, "0")}.txt`),
+              `payload-${i}`,
+            );
+          }
+          // deleteChat drains ALL 505 files across multiple batches with strictVerify and ZERO constraint errors!
+          const delBig = yield* studio.deleteChat(bigChat.data.chatId, scopeA);
+          assert.isTrue(delBig.ok);
+          assert.isFalse(existsSync(bigWorkDir));
+          const allAfterBig = yield* store.listLibraryFiles(scopeA, { limit: 1_000 });
+          assert.strictEqual(allAfterBig.length, 506);
+
+          // 3. Studio.deleteChat directly drains uncaptured outputs and preserves FTS5 search!
           const chat3 = yield* studio.createChat({ title: "Direct Delete Drain" });
           assert.isTrue(chat3.ok);
           if (!chat3.ok) return;
