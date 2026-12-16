@@ -10,6 +10,31 @@ export type StudioProvider = (typeof studioProviders)[number];
 export const studioPermissionModes = ["supervised", "allow_edits", "full_access"] as const;
 export type StudioPermissionMode = (typeof studioPermissionModes)[number];
 
+/** Numeric strictness rank for Studio permission modes (higher = wider access). */
+export const permissionModeRank: Readonly<Record<StudioPermissionMode, number>> = {
+  supervised: 0,
+  allow_edits: 1,
+  full_access: 2,
+};
+
+/**
+ * Returns the narrower (or equal) permission mode so cross-provider handoffs
+ * and resume fallbacks can never widen permissions beyond a prior run's ceiling.
+ */
+export const capPermissionMode = (
+  requested: StudioPermissionMode,
+  ceiling: StudioPermissionMode,
+): StudioPermissionMode =>
+  permissionModeRank[requested] <= permissionModeRank[ceiling] ? requested : ceiling;
+
+export const doesPermissionWiden = (
+  previous: StudioPermissionMode,
+  next: StudioPermissionMode,
+): boolean => permissionModeRank[next] > permissionModeRank[previous];
+
+export const studioHandoffReceiptKinds = ["cross_provider_handoff", "resume_fallback"] as const;
+export type StudioHandoffReceiptKind = (typeof studioHandoffReceiptKinds)[number];
+
 export const studioReasoningEfforts = ["low", "medium", "high", "max"] as const;
 export type StudioReasoningEffort = (typeof studioReasoningEfforts)[number];
 

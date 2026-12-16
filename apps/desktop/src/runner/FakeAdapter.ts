@@ -1,6 +1,7 @@
 import type { RunnerProviderCapability, StudioProvider } from "@zeke/shared";
 import { Effect } from "effect";
 import { randomUUID } from "node:crypto";
+import { resolveEffectivePrompt } from "./adapters/adapterUtils.ts";
 import type {
   AdapterRunHandle,
   AdapterRunInput,
@@ -30,7 +31,8 @@ export type FakeScenario =
   | "normal"
   | "approval_and_crash_after_delivery"
   | "approval_allow_and_complete"
-  | "stall_for_cancel";
+  | "stall_for_cancel"
+  | "resume_failure_fallback";
 
 export interface FakeAdapterOptions {
   readonly provider?: StudioProvider;
@@ -61,7 +63,8 @@ const scenarioOf = (input: AdapterRunInput): FakeScenario => {
   if (
     raw === "approval_and_crash_after_delivery" ||
     raw === "approval_allow_and_complete" ||
-    raw === "stall_for_cancel"
+    raw === "stall_for_cancel" ||
+    raw === "resume_failure_fallback"
   ) {
     return raw;
   }
@@ -182,21 +185,28 @@ export const makeFakeAdapter = (options: FakeAdapterOptions = {}): HarnessAdapte
 
       const done = (async () => {
         input.emitter.emitStarted();
+        const isResumeFallback =
+          scenario === "resume_failure_fallback" && input.nativeSessionRef !== null;
         input.emitter.emitProviderSessionBound({
-          providerSessionId: input.providerSessionId ?? randomUUID(),
-          nativeSessionRef: input.nativeSessionRef ?? `fake-native-${input.chatId}`,
+          providerSessionId: isResumeFallback
+            ? randomUUID()
+            : (input.providerSessionId ?? randomUUID()),
+          nativeSessionRef: isResumeFallback
+            ? `fake-fresh-${input.runId}`
+            : (input.nativeSessionRef ?? `fake-native-${input.chatId}`),
           configDir: null,
           credentialGeneration: input.resumeGeneration,
         });
 
-        if (scenario === "normal") {
+        if (scenario === "normal" || scenario === "resume_failure_fallback") {
+          const effectivePrompt = resolveEffectivePrompt(input, isResumeFallback);
           input.emitter.emitTextDelta("Echo: ");
           await waitAbortable(5, input.abortSignal);
           if (cancelled || input.abortSignal.aborted) {
             input.emitter.emitTerminal({ status: "cancelled" });
             return;
           }
-          input.emitter.emitTextDelta(input.prompt);
+          input.emitter.emitTextDelta(effectivePrompt);
           input.emitter.emitTerminal({ status: "completed" });
           return;
         }

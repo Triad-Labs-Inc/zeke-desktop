@@ -484,6 +484,13 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
         return;
       }
       if (event.baseRevision !== currentRev) {
+        if (state.chatLoading[chatId] === true) {
+          pendingChatHighestRev.set(
+            chatId,
+            Math.max(pendingChatHighestRev.get(chatId) ?? 0, event.nextRevision),
+          );
+          return;
+        }
         resyncStream(event.stream, event.nextRevision);
         return;
       }

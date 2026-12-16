@@ -54,6 +54,7 @@ export type CommittedRunEventDetail =
       readonly createdAt: string;
     }
   | { readonly kind: "activity_appended"; readonly item: StudioActivityItem }
+  | { readonly kind: "provider_session_bound"; readonly providerSessionId: string }
   | {
       readonly kind: "approval_updated";
       readonly approval: StudioApproval;
@@ -551,7 +552,19 @@ export const commitRunPayload = (
               store.bindRunProviderSession(target.scope, target.runId, payload.providerSessionId),
             ),
           ),
-      ).pipe(Effect.map((outcome): CommitResult => ({ outcome })));
+      ).pipe(
+        Effect.map((outcome): CommitResult =>
+          outcome === "committed"
+            ? {
+                outcome,
+                detail: {
+                  kind: "provider_session_bound",
+                  providerSessionId: payload.providerSessionId,
+                },
+              }
+            : { outcome },
+        ),
+      );
     case "RunnerError":
       return runChecked(
         "runner_error",

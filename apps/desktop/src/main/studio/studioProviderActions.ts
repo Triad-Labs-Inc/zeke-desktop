@@ -1,5 +1,11 @@
-import type { RunnerModelInfo, RunnerProviderCapability, StudioProvider } from "@zeke/shared";
-import { Effect } from "effect";
+import {
+  type RunnerModelInfo,
+  type RunnerProviderCapability,
+  sameStudioScope,
+  type StudioProvider,
+  type StudioScope,
+} from "@zeke/shared";
+import { Effect, type Semaphore } from "effect";
 import type {
   StudioAnswer,
   StudioProviderActionRequest,
@@ -11,6 +17,10 @@ import {
 } from "../../studio/googleAuthUrl.ts";
 import type { SystemBrowser } from "../accounts/Accounts.ts";
 import type { Clipboard } from "../members/Members.ts";
+import type { StudioStoreService } from "./store/StudioStore.ts";
+import type { makeStudioCapabilities } from "./studioCapabilities.ts";
+import type { makeStudioDispatcher, PreparedRunCancellation } from "./studioDispatch.ts";
+import { scopeKeyOf, studioDisabledAnswer } from "./studioProjection.ts";
 
 /**
  * Trusted static provider setup constants, capability merge/overlay rules, and
@@ -307,4 +317,157 @@ export const executeStudioProviderAction = (
 
     const capabilities = yield* recheckProvider(request.provider);
     return { ok: true as const, data: { capabilities } };
+  });
+
+/**
+ * Orchestrates a scoped provider setup action, holding `scopeSyncMutex` only
+ * for auth/scope checks and fast state mutations while running slow run
+ * cancellations, CLI probes, and browser/clipboard operations outside the lock.
+ */
+export const runScopedStudioProviderAction = (deps: {
+  readonly request: StudioProviderActionRequest;
+  readonly enabled: boolean;
+  readonly scopeSyncMutex: Semaphore.Semaphore;
+  readonly resolveActiveScope: Effect.Effect<StudioScope | null>;
+  readonly ensureScopeOpenLocked: (scope: StudioScope) => Effect.Effect<boolean>;
+  readonly knownOpenScopes: ReadonlyMap<string, StudioScope>;
+  readonly store: StudioStoreService;
+  readonly capabilities: ReturnType<typeof makeStudioCapabilities>;
+  readonly dispatcher: ReturnType<typeof makeStudioDispatcher>;
+  readonly browser: typeof SystemBrowser.Service;
+  readonly clipboard: typeof Clipboard.Service;
+}): Effect.Effect<StudioAnswer<StudioProviderActionResult>> =>
+  Effect.gen(function* () {
+    const {
+      request,
+      enabled,
+      scopeSyncMutex,
+      resolveActiveScope,
+      ensureScopeOpenLocked,
+      knownOpenScopes,
+      store,
+      capabilities,
+      dispatcher,
+      browser,
+      clipboard,
+    } = deps;
+
+    type ActionPhase =
+      | { readonly kind: "answer"; readonly answer: StudioAnswer<StudioProviderActionResult> }
+      | {
+          readonly kind: "disconnect";
+          readonly activeScope: StudioScope;
+          readonly updated: ReadonlyArray<RunnerProviderCapability>;
+          readonly preparedCancel: PreparedRunCancellation;
+        }
+      | {
+          readonly kind: "local";
+          readonly cachedCapabilities: ReadonlyArray<RunnerProviderCapability>;
+        }
+      | { readonly kind: "probe"; readonly activeScope: StudioScope };
+
+    const phase: ActionPhase = yield* scopeSyncMutex.withPermits(1)(
+      Effect.gen(function* () {
+        if (!enabled) {
+          return { kind: "answer" as const, answer: studioDisabledAnswer() };
+        }
+        const activeScope = yield* resolveActiveScope;
+        if (activeScope === null) {
+          return {
+            kind: "answer" as const,
+            answer: {
+              ok: false as const,
+              error: "not_signed_in" as const,
+              message: "Sign in and select a workspace to manage Studio tools.",
+            },
+          };
+        }
+        if (
+          request.expectedScope !== undefined &&
+          !sameStudioScope(activeScope, request.expectedScope)
+        ) {
+          return {
+            kind: "answer" as const,
+            answer: {
+              ok: false as const,
+              error: "scope_mismatch" as const,
+              message: "Active workspace changed. Please try again.",
+            },
+          };
+        }
+        if (
+          (request.action === "disconnect" ||
+            request.action === "connect" ||
+            request.action === "recheck") &&
+          !knownOpenScopes.has(scopeKeyOf(activeScope))
+        ) {
+          yield* ensureScopeOpenLocked(activeScope);
+        }
+        if (request.action === "disconnect") {
+          const sKey = scopeKeyOf(activeScope);
+          const preparedCancel = dispatcher.prepareCancelMatchingRuns(
+            (entry) => entry.provider === request.provider && entry.scopeKey === sKey,
+            "provider_disconnected",
+            true,
+          );
+          const updated = yield* capabilities.disconnectProvider(request.provider, activeScope);
+          return {
+            kind: "disconnect" as const,
+            activeScope,
+            updated,
+            preparedCancel,
+          };
+        }
+        if (request.action === "connect") {
+          yield* capabilities.prepareConnectProvider(request.provider, activeScope);
+          return { kind: "probe" as const, activeScope };
+        }
+        if (request.action === "recheck") {
+          yield* capabilities.prepareRecheckProvider(request.provider);
+          return { kind: "probe" as const, activeScope };
+        }
+        return {
+          kind: "local" as const,
+          cachedCapabilities: capabilities.cached(activeScope),
+        };
+      }),
+    );
+
+    if (phase.kind === "answer") {
+      return phase.answer;
+    }
+    if (phase.kind === "disconnect") {
+      yield* dispatcher.completeCancelMatchingRuns(phase.preparedCancel);
+      if (
+        phase.preparedCancel.dispatchedToForget.length > 0 ||
+        phase.preparedCancel.dispatchingToAwait.length > 0
+      ) {
+        yield* scopeSyncMutex.withPermits(1)(
+          Effect.gen(function* () {
+            if (
+              knownOpenScopes.has(scopeKeyOf(phase.activeScope)) &&
+              capabilities.isDisconnected(request.provider, phase.activeScope)
+            ) {
+              yield* store
+                .retireProviderSessions(phase.activeScope, { provider: request.provider })
+                .pipe(Effect.orElseSucceed(() => 0));
+            }
+          }),
+        );
+      }
+      return { ok: true as const, data: { capabilities: phase.updated } };
+    }
+    if (phase.kind === "probe") {
+      const fresh = yield* capabilities.getCapabilities(true, phase.activeScope);
+      return { ok: true as const, data: { capabilities: fresh } };
+    }
+    return yield* executeStudioProviderAction({
+      request,
+      cachedCapabilities: phase.cachedCapabilities,
+      browser,
+      clipboard,
+      disconnectProvider: () => Effect.succeed(phase.cachedCapabilities),
+      connectProvider: () => Effect.succeed(phase.cachedCapabilities),
+      recheckProvider: () => Effect.succeed(phase.cachedCapabilities),
+    });
   });

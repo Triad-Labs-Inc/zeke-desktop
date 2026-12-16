@@ -4,6 +4,7 @@ import type {
   StudioPermissionMode,
   StudioScope,
 } from "@zeke/shared";
+import { capPermissionMode } from "@zeke/shared/studioState";
 import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -19,6 +20,7 @@ import {
   writeStickyEfforts,
   writeStudioFavorites,
 } from "./studioModels.ts";
+import { findLastEligibleBaselineRun } from "./studioModelSwitch.ts";
 import { removeChatsFromState } from "./studioPatches.ts";
 import { createStudioStoreSync } from "./studioStoreSync.ts";
 import {
@@ -57,6 +59,7 @@ export const createStudioStore = (
   let lastReportedScope: StudioScope | null = null;
   let capabilitiesRequestSeq = 0;
   let capabilitiesVersion = 0;
+  let handoffPreviewSeq = 0;
 
   return createStore<StudioStoreSlice>((set, get) => {
     const syncMainVisibility = () => {
@@ -145,6 +148,7 @@ export const createStudioStore = (
       lastReportedScope = null;
       capabilitiesRequestSeq += 1;
       capabilitiesVersion += 1;
+      handoffPreviewSeq += 1;
     };
 
     const runScopedAction = async <T>(options: {
@@ -190,7 +194,13 @@ export const createStudioStore = (
 
     const onChatRemoved = (chatId: string) => {
       sync.clearChatCaches([chatId]);
-      set((prev) => removeChatsFromState(prev, [chatId]).patch);
+      const prev = get();
+      if (prev.selectedChatId === chatId || prev.pendingHandoff?.chatId === chatId) {
+        handoffPreviewSeq += 1;
+      }
+      set((state) => ({
+        ...removeChatsFromState(state, [chatId]).patch,
+      }));
       syncMainVisibility();
     };
 
@@ -228,6 +238,7 @@ export const createStudioStore = (
           }
           if (
             prev.selectedChatId !== null &&
+            prev.chatLoading[prev.selectedChatId] !== true &&
             (prev.dirtyChats[prev.selectedChatId] === true ||
               !(prev.selectedChatId in prev.chatPages))
           ) {
@@ -247,11 +258,14 @@ export const createStudioStore = (
       selectChat: async (chatId) => {
         const state = get();
         const nextSelectionEpoch = state.selectionEpoch + 1;
+        handoffPreviewSeq += 1;
         if (chatId === null) {
           set({
             selectedChatId: null,
             selectedPermissionMode: "supervised",
             selectionEpoch: nextSelectionEpoch,
+            pendingHandoff: null,
+            loadingHandoffPreview: false,
             actionError: null,
           });
           syncMainVisibility();
@@ -268,20 +282,28 @@ export const createStudioStore = (
         set({
           selectedChatId: chatId,
           selectionEpoch: nextSelectionEpoch,
+          pendingHandoff: null,
+          loadingHandoffPreview: false,
           actionError: null,
           ...targetUpdate,
         });
         syncMainVisibility();
-        if (existingPage === undefined || state.dirtyChats[chatId] === true) {
+        if (
+          state.chatLoading[chatId] !== true &&
+          (existingPage === undefined || state.dirtyChats[chatId] === true)
+        ) {
           await sync.fetchChatPage(chatId, false);
         }
       },
 
       startNewChat: () => {
+        handoffPreviewSeq += 1;
         set((prev) => ({
           selectedChatId: null,
           selectedPermissionMode: "supervised",
           selectionEpoch: prev.selectionEpoch + 1,
+          pendingHandoff: null,
+          loadingHandoffPreview: false,
           actionError: null,
         }));
         syncMainVisibility();
@@ -289,11 +311,19 @@ export const createStudioStore = (
 
       setDraft: (chatId, text) => {
         const key = draftKeyOf(chatId);
-        set((prev) =>
-          prev.draftsByChat[key] === text
-            ? prev
-            : { draftsByChat: { ...prev.draftsByChat, [key]: text } },
-        );
+        const prevState = get();
+        if (prevState.draftsByChat[key] === text) {
+          return;
+        }
+        if (chatId === prevState.selectedChatId) {
+          handoffPreviewSeq += 1;
+        }
+        set((prev) => ({
+          draftsByChat: { ...prev.draftsByChat, [key]: text },
+          ...(chatId === prev.selectedChatId && prev.loadingHandoffPreview
+            ? { loadingHandoffPreview: false }
+            : {}),
+        }));
       },
 
       flushDraft: async (chatId) => {
@@ -312,6 +342,7 @@ export const createStudioStore = (
 
       setModelSelection: (provider, model) => {
         const state = get();
+        handoffPreviewSeq += 1;
         const key = studioModelKey(provider, model);
         const choice = modelsForProvider(provider, state.capabilities).find(
           (entry) => entry.model === model,
@@ -320,11 +351,30 @@ export const createStudioStore = (
           choice,
           state.stickyEfforts[key] ?? state.selectedReasoningEffort,
         );
+        const activePage =
+          state.selectedChatId !== null ? state.chatPages[state.selectedChatId] : undefined;
+        const baselineRun =
+          activePage !== undefined
+            ? findLastEligibleBaselineRun(
+                activePage.runs,
+                activePage.messages,
+                activePage.activities,
+              )
+            : null;
+        const nextPermissionMode =
+          baselineRun !== null && baselineRun.target.provider !== provider
+            ? capPermissionMode(
+                state.selectedPermissionMode,
+                baselineRun.target.options.permissionMode,
+              )
+            : state.selectedPermissionMode;
         set({
           selectedProvider: provider,
           selectedModel: model,
           selectedReasoningEffort: nextEffort,
+          selectedPermissionMode: nextPermissionMode,
           userPickedModel: true,
+          loadingHandoffPreview: false,
           selectionEpoch: state.selectionEpoch + 1,
         });
       },
@@ -339,24 +389,29 @@ export const createStudioStore = (
         if (resolved === undefined) {
           return;
         }
+        handoffPreviewSeq += 1;
         const nextStickyEfforts = { ...state.stickyEfforts, [key]: resolved };
         writeStickyEfforts(nextStickyEfforts, state.scope);
         set({
           selectedReasoningEffort: resolved,
           stickyEfforts: nextStickyEfforts,
+          loadingHandoffPreview: false,
           selectionEpoch: state.selectionEpoch + 1,
         });
       },
 
       setPermissionMode: (mode) => {
+        handoffPreviewSeq += 1;
         set((prev) => ({
           selectedPermissionMode: mode,
+          loadingHandoffPreview: false,
           selectionEpoch: prev.selectionEpoch + 1,
         }));
       },
 
       setRunTarget: (target) => {
         const state = get();
+        handoffPreviewSeq += 1;
         const key = studioModelKey(target.provider, target.model);
         const choice = modelsForProvider(target.provider, state.capabilities).find(
           (entry) => entry.model === target.model,
@@ -377,6 +432,7 @@ export const createStudioStore = (
           selectedPermissionMode: target.options.permissionMode,
           stickyEfforts: nextStickyEfforts,
           userPickedModel: true,
+          loadingHandoffPreview: false,
           selectionEpoch: state.selectionEpoch + 1,
         });
       },
@@ -437,7 +493,7 @@ export const createStudioStore = (
         }
       },
 
-      sendPrompt: async (rawPrompt) => {
+      sendPrompt: async (rawPrompt, targetOverride) => {
         const prompt = rawPrompt.trim();
         const api = getApi();
         const state = get();
@@ -448,14 +504,16 @@ export const createStudioStore = (
         const expectedScope = state.scope;
         const sourceDraftKey = draftKeyOf(state.selectedChatId);
         const submittedDraft = state.draftsByChat[sourceDraftKey] ?? rawPrompt;
-        const target = buildRunTarget(
-          {
-            provider: state.selectedProvider,
-            model: state.selectedModel,
-            reasoningEffort: state.selectedReasoningEffort,
-          },
-          state.selectedPermissionMode,
-        );
+        const target =
+          targetOverride ??
+          buildRunTarget(
+            {
+              provider: state.selectedProvider,
+              model: state.selectedModel,
+              reasoningEffort: state.selectedReasoningEffort,
+            },
+            state.selectedPermissionMode,
+          );
 
         const restoreSubmittedDraft = (targetKey: string) => {
           set((prev) => {
@@ -545,6 +603,143 @@ export const createStudioStore = (
             sendInFlight = false;
           }
         }
+      },
+
+      requestHandoffOrSend: async (rawPrompt) => {
+        const prompt = rawPrompt.trim();
+        const api = getApi();
+        const state = get();
+        if (
+          prompt.length === 0 ||
+          sendInFlight ||
+          state.loadingHandoffPreview ||
+          api === undefined ||
+          state.scope === null
+        ) {
+          return false;
+        }
+        const chatId = state.selectedChatId;
+        if (chatId === null) {
+          return actions.sendPrompt(rawPrompt);
+        }
+        const page = state.chatPages[chatId];
+        const pageMayBeStale = page === undefined || state.dirtyChats[chatId] === true;
+        const baselineRun =
+          page !== undefined
+            ? findLastEligibleBaselineRun(page.runs, page.messages, page.activities)
+            : null;
+        // Skip the Main handoff preview ONLY when the loaded chat page is fresh and
+        // proves this send does not cross provider boundaries.
+        if (
+          !pageMayBeStale &&
+          (baselineRun === null || baselineRun.target.provider === state.selectedProvider)
+        ) {
+          return actions.sendPrompt(rawPrompt);
+        }
+
+        const gen = state.scopeGeneration;
+        const startSelectionEpoch = state.selectionEpoch;
+        const reqSeq = ++handoffPreviewSeq;
+        const expectedScope = state.scope;
+        const target = buildRunTarget(
+          {
+            provider: state.selectedProvider,
+            model: state.selectedModel,
+            reasoningEffort: state.selectedReasoningEffort,
+          },
+          state.selectedPermissionMode,
+        );
+        set({ loadingHandoffPreview: true, actionError: null });
+        try {
+          const answer = await api.previewStudioHandoff({
+            chatId,
+            target,
+            prompt,
+            expectedScope,
+          });
+          const latest = get();
+          if (
+            handoffPreviewSeq !== reqSeq ||
+            latest.scopeGeneration !== gen ||
+            latest.selectedChatId !== chatId ||
+            latest.selectionEpoch !== startSelectionEpoch
+          ) {
+            if (handoffPreviewSeq === reqSeq && latest.scopeGeneration === gen) {
+              set({ loadingHandoffPreview: false });
+            }
+            return false;
+          }
+          if (!answer.ok) {
+            set({ loadingHandoffPreview: false, actionError: answer.message });
+            return false;
+          }
+          if (!answer.data.required) {
+            set({ loadingHandoffPreview: false });
+            return actions.sendPrompt(rawPrompt);
+          }
+          set({
+            loadingHandoffPreview: false,
+            pendingHandoff: {
+              chatId,
+              prompt,
+              rawDraft: rawPrompt,
+              target,
+              preview: answer.data,
+            },
+          });
+          return false;
+        } catch {
+          const latest = get();
+          if (
+            handoffPreviewSeq === reqSeq &&
+            latest.scopeGeneration === gen &&
+            latest.selectedChatId === chatId &&
+            latest.selectionEpoch === startSelectionEpoch
+          ) {
+            set({
+              loadingHandoffPreview: false,
+              actionError: "Could not preview context handoff right now. Try again.",
+            });
+          } else if (handoffPreviewSeq === reqSeq && latest.scopeGeneration === gen) {
+            set({ loadingHandoffPreview: false });
+          }
+          return false;
+        }
+      },
+
+      confirmHandoff: async () => {
+        const state = get();
+        const pending = state.pendingHandoff;
+        if (sendInFlight) {
+          return false;
+        }
+        if (pending === null || state.selectedChatId !== pending.chatId) {
+          set({ pendingHandoff: null });
+          return false;
+        }
+        const gen = state.scopeGeneration;
+        const effectivePermissionMode = pending.preview.effectivePermissionMode;
+        const effectiveTarget: RunTarget = {
+          ...pending.target,
+          options: {
+            ...pending.target.options,
+            permissionMode: effectivePermissionMode,
+          },
+        };
+        set({ selectedPermissionMode: effectivePermissionMode });
+        try {
+          return await actions.sendPrompt(pending.rawDraft, effectiveTarget);
+        } finally {
+          const latest = get();
+          if (latest.scopeGeneration === gen && latest.pendingHandoff === pending) {
+            set({ pendingHandoff: null });
+          }
+        }
+      },
+
+      cancelHandoff: () => {
+        handoffPreviewSeq += 1;
+        set({ pendingHandoff: null, loadingHandoffPreview: false });
       },
 
       cancelRun: async (runId) => {

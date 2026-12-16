@@ -244,6 +244,7 @@ describe("Studio timeline model-switch and cross-provider handoff UI", () => {
             runs,
             approvals: [],
             activities: {},
+            handoffReceipts: {},
           },
         }),
       },

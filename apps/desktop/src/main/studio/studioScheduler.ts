@@ -1,4 +1,10 @@
-import type { RunTarget, StudioAttachmentRef, StudioProvider, StudioScope } from "@zeke/shared";
+import type {
+  RunTarget,
+  StudioAttachmentRef,
+  StudioPermissionMode,
+  StudioProvider,
+  StudioScope,
+} from "@zeke/shared";
 import { Deferred, Effect } from "effect";
 
 /**
@@ -19,6 +25,7 @@ export interface QueuedRunEntry {
   readonly runId: string;
   readonly prompt: string;
   readonly target: RunTarget;
+  readonly requestedPermissionMode?: StudioPermissionMode;
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;
   readonly workDir: string;
   readonly resumeGeneration: number;
