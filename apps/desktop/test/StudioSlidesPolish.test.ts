@@ -177,7 +177,9 @@ describe("Studio Slides P2 Polish (Companion PDF E2E & PPTX Fidelity)", () => {
           const dirs = yield* StudioDirectories;
           const ipcHandlers = yield* makeStudioIpcHandlers;
 
-          // 1. Exporting a native .slides.json deck to PDF caches a verified companion PDF in previews/.
+          // 1. Exporting a native .slides.json deck to PDF automatically caches a verified
+          //    companion PDF and immediately surfaces it via `readLibraryFilePreview` IPC
+          //    without any manual cache write.
           const created = yield* studio.createDocument({
             kind: "slides",
             title: "Cached Export Deck",
@@ -186,11 +188,59 @@ describe("Studio Slides P2 Polish (Companion PDF E2E & PPTX Fidelity)", () => {
           assert.isTrue(created.ok);
           if (!created.ok) return;
 
+          const beforeExportPreview = yield* ipcHandlers[
+            StudioIpcChannel.readStudioLibraryFilePreview
+          ]({
+            fileId: created.data.file.fileId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(beforeExportPreview.ok);
+          if (beforeExportPreview.ok && beforeExportPreview.data.kind === "slides") {
+            assert.isUndefined(beforeExportPreview.data.companionPdfBytes);
+          }
+
           const pdfExport = yield* studio.exportDocument({
             fileId: created.data.file.fileId,
             format: "pdf",
           });
           assert.isTrue(pdfExport.ok);
+
+          const afterExportPreview = yield* ipcHandlers[
+            StudioIpcChannel.readStudioLibraryFilePreview
+          ]({
+            fileId: created.data.file.fileId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(afterExportPreview.ok);
+          if (!afterExportPreview.ok || afterExportPreview.data.kind !== "slides") return;
+          assert.isDefined(afterExportPreview.data.companionPdfBytes);
+          assert.deepStrictEqual(afterExportPreview.data.companionPdfBytes, fakePdfBytes);
+
+          // Advancing the native deck to v2 must NOT serve v1's stale companion PDF on v2,
+          // while opening historical v1 still serves v1's verified companion PDF.
+          const patchedV2 = yield* studio.patchDocument({
+            fileId: created.data.file.fileId,
+            expectedBaseVersionNumber: 1,
+            ops: [{ op: "set_title", title: "Cached Export Deck v2" }],
+          });
+          assert.isTrue(patchedV2.ok);
+          const v2Preview = yield* ipcHandlers[StudioIpcChannel.readStudioLibraryFilePreview]({
+            fileId: created.data.file.fileId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(v2Preview.ok);
+          if (v2Preview.ok && v2Preview.data.kind === "slides") {
+            assert.isUndefined(v2Preview.data.companionPdfBytes);
+          }
+          const v1HistPreview = yield* ipcHandlers[StudioIpcChannel.readStudioLibraryFilePreview]({
+            fileId: created.data.file.fileId,
+            versionNumber: 1,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(v1HistPreview.ok);
+          if (v1HistPreview.ok && v1HistPreview.data.kind === "slides") {
+            assert.deepStrictEqual(v1HistPreview.data.companionPdfBytes, fakePdfBytes);
+          }
 
           const previewsDir = yield* dirs.ensurePreviewsDir(scopeA);
           const cachedNative = yield* Effect.promise(() =>

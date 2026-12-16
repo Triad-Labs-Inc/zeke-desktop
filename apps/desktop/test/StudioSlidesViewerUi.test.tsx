@@ -927,12 +927,9 @@ describe("<StudioSlidesViewer> and <StudioPreviewPane> (#386)", () => {
       });
 
       render(<StudioPreviewPane />);
-      await waitFor(() => {
-        expect(screen.getByText("Slide 1 of 1")).toBeTruthy();
-      });
+      await waitFor(() => expect(screen.getByText("Slide 1 of 1")).toBeTruthy());
 
       const pdfToggle = screen.getByRole("button", { name: "PDF" });
-      expect(pdfToggle).toBeTruthy();
       expect(pdfToggle.getAttribute("aria-pressed")).toBe("false");
       fireEvent.click(pdfToggle);
       expect(screen.getByText("Companion PDF")).toBeTruthy();
@@ -946,14 +943,50 @@ describe("<StudioSlidesViewer> and <StudioPreviewPane> (#386)", () => {
         versionNumber: 2,
       };
       delete (withoutCompanion as { companionPdfBytes?: Uint8Array }).companionPdfBytes;
+      act(() =>
+        studioStore.setState({ previewState: { status: "ready", payload: withoutCompanion } }),
+      );
+      await waitFor(() => expect(screen.queryByRole("button", { name: "PDF" })).toBeNull());
+
+      // Native slides preview also renders the Slides/PDF switcher when companionPdfBytes is present.
+      const nativeFile: StudioLibraryFile = {
+        ...pptxFile,
+        fileId: "slides-native-1",
+        origin: "generated",
+        relativePath: "native.slides.json",
+        displayName: "native.slides.json",
+        mimeType: "application/vnd.zeke.slides+json",
+      };
+      const nativePayload: StudioLibraryFileSlidesPreviewPayload = {
+        kind: "slides",
+        fileId: nativeFile.fileId,
+        versionId: "ver-native-1",
+        versionNumber: 1,
+        isLatest: true,
+        displayName: nativeFile.displayName,
+        relativePath: nativeFile.relativePath,
+        mimeType: nativeFile.mimeType,
+        sizeBytes: 64,
+        bytes: new Uint8Array([123, 125]),
+        file: nativeFile,
+        version: null,
+        deck: fiveSlideDeck,
+        charts: [revenueChart],
+        overflowIssues: [],
+        resolvedAssets: {},
+        ...(withCompanion.companionPdfBytes !== undefined
+          ? { companionPdfBytes: withCompanion.companionPdfBytes }
+          : {}),
+      };
       act(() => {
         studioStore.setState({
-          previewState: { status: "ready", payload: withoutCompanion },
+          previewTarget: { fileId: nativeFile.fileId, versionNumber: null },
+          previewState: { status: "ready", payload: nativePayload },
         });
       });
-      await waitFor(() => {
-        expect(screen.queryByRole("button", { name: "PDF" })).toBeNull();
-      });
+      await waitFor(() => expect(screen.getByRole("button", { name: "PDF" })).toBeTruthy());
+      fireEvent.click(screen.getByRole("button", { name: "PDF" }));
+      expect(screen.getByText("Companion PDF")).toBeTruthy();
     } finally {
       parseSpy.mockRestore();
     }

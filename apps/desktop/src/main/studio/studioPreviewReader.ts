@@ -252,6 +252,55 @@ const copyFileNoFollowToDestinationAsync = async (
   }
 };
 
+const loadVerifiedCompanionPdfForPreview = (args: {
+  readonly directories: StudioDirectoriesService;
+  readonly scope: StudioScope;
+  readonly file: Pick<StudioLibraryFile, "fileId">;
+  readonly version: StudioLibraryFileVersion | null;
+  readonly bytes: Uint8Array;
+}): Effect.Effect<Uint8Array | undefined> =>
+  Effect.gen(function* () {
+    if (args.version === null) {
+      return undefined;
+    }
+    const actualBytesSha256 = sha256HexBytes(args.bytes);
+    // Only load a companion PDF when the exact previewed bytes still match the
+    // committed version's SHA-256 (an externally edited live file must NEVER
+    // display a stale companion PDF from the prior committed version).
+    if (actualBytesSha256 !== args.version.sha256.toLowerCase()) {
+      return undefined;
+    }
+    const previewsDir = yield* args.directories
+      .ensurePreviewsDir(args.scope)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (previewsDir === null) {
+      return undefined;
+    }
+    const companion = yield* Effect.tryPromise({
+      try: () =>
+        readVerifiedCompanionPdfAsync({
+          previewsDir,
+          studioRoot: args.directories.studioRoot,
+          expected: {
+            schemaVersion: studioCompanionPdfProvenanceVersion,
+            sourceFileId: args.file.fileId,
+            sourceVersionId: args.version!.versionId,
+            sourceVersionNumber: args.version!.versionNumber,
+            sourceSha256: actualBytesSha256,
+          },
+        }),
+      catch: () => undefined,
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (
+      companion !== null &&
+      companion.ok &&
+      args.bytes.byteLength + companion.bytes.byteLength <= studioMaxCombinedPreviewBytes
+    ) {
+      return companion.bytes;
+    }
+    return undefined;
+  });
+
 export const readStudioLibraryFilePreview = (args: {
   readonly store: StudioStoreService;
   readonly directories: StudioDirectoriesService;
@@ -324,42 +373,15 @@ export const readStudioLibraryFilePreview = (args: {
       });
     }
 
-    let companionPdfBytes: Uint8Array | undefined;
-    if (isPptxLibraryFile(file, safeMimeType) && version !== null) {
-      const actualBytesSha256 = sha256HexBytes(read.bytes);
-      // Only load a companion PDF when the exact previewed bytes still match the
-      // committed version's SHA-256 (an externally edited live `.pptx` must NEVER
-      // display a stale companion PDF from the prior committed version).
-      if (actualBytesSha256 === version.sha256.toLowerCase()) {
-        const previewsDir = yield* args.directories
-          .ensurePreviewsDir(args.scope)
-          .pipe(Effect.orElseSucceed(() => null));
-        if (previewsDir !== null) {
-          const companion = yield* Effect.tryPromise({
-            try: () =>
-              readVerifiedCompanionPdfAsync({
-                previewsDir,
-                studioRoot: args.directories.studioRoot,
-                expected: {
-                  schemaVersion: studioCompanionPdfProvenanceVersion,
-                  sourceFileId: file.fileId,
-                  sourceVersionId: version.versionId,
-                  sourceVersionNumber: version.versionNumber,
-                  sourceSha256: actualBytesSha256,
-                },
-              }),
-            catch: () => undefined,
-          }).pipe(Effect.orElseSucceed(() => null));
-          if (
-            companion !== null &&
-            companion.ok &&
-            read.bytes.byteLength + companion.bytes.byteLength <= studioMaxCombinedPreviewBytes
-          ) {
-            companionPdfBytes = companion.bytes;
-          }
-        }
-      }
-    }
+    const companionPdfBytes = isPptxLibraryFile(file, safeMimeType)
+      ? yield* loadVerifiedCompanionPdfForPreview({
+          directories: args.directories,
+          scope: args.scope,
+          file,
+          version,
+          bytes: read.bytes,
+        })
+      : undefined;
 
     return {
       ok: true as const,
@@ -490,6 +512,13 @@ const buildSlidesPreviewPayload = (args: {
 
     const charts = collectEnvelopeAndDeckCharts(envelope, deck);
     const overflowIssues = checkStudioDeckOverflow(deck);
+    const companionPdfBytes = yield* loadVerifiedCompanionPdfForPreview({
+      directories,
+      scope,
+      file,
+      version,
+      bytes,
+    });
 
     return {
       ok: true as const,
@@ -510,6 +539,7 @@ const buildSlidesPreviewPayload = (args: {
         charts,
         overflowIssues,
         resolvedAssets,
+        ...(companionPdfBytes !== undefined ? { companionPdfBytes } : {}),
       },
     };
   });

@@ -576,6 +576,39 @@ export const createStudioPreviewAndSearchActions = (
             return false;
           }
           set({ busyAction: false, actionError: null });
+          // Native slides PDF export caches a verified companion PDF for this version;
+          // silently refresh the ready preview in place (without flashing a loader) so
+          // the `Slides | PDF` switcher appears immediately while preserving slide state.
+          if (format === "pdf") {
+            const openTarget = get().previewTarget;
+            if (
+              openTarget !== null &&
+              openTarget.fileId === fileId &&
+              openTarget.versionNumber === (versionNumber ?? null)
+            ) {
+              void api
+                .readStudioLibraryFilePreview({
+                  fileId,
+                  ...(versionNumber !== undefined ? { versionNumber } : {}),
+                  expectedScope: state.scope,
+                })
+                .then((refreshed) => {
+                  const current = get();
+                  if (
+                    refreshed.ok &&
+                    current.scopeGeneration === gen &&
+                    current.previewTarget?.fileId === fileId &&
+                    current.previewTarget.versionNumber === (versionNumber ?? null) &&
+                    current.previewState.status === "ready" &&
+                    current.previewState.payload.fileId === fileId &&
+                    refreshed.data.companionPdfBytes !== undefined
+                  ) {
+                    set({ previewState: { status: "ready", payload: refreshed.data } });
+                  }
+                })
+                .catch(() => undefined);
+            }
+          }
           return answer.data.saved;
         } catch {
           if (get().scopeGeneration === gen) {

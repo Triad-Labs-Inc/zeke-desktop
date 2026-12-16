@@ -479,6 +479,7 @@ export interface StudioLibraryFileSlidesPreviewPayload {
   readonly charts: ReadonlyArray<StudioChartSpec>;
   readonly overflowIssues: ReadonlyArray<StudioSlideOverflowIssue>;
   readonly resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>>;
+  readonly companionPdfBytes?: Uint8Array;
 }
 
 export type StudioLibraryFilePreviewPayload =

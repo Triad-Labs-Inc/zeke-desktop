@@ -13,6 +13,7 @@ import { type KeyboardEvent, memo, useCallback, useEffect, useMemo, useRef, useS
 import { createPortal } from "react-dom";
 import type { StudioResolvedPreviewAsset } from "../../../studioIpc.ts";
 import { cn } from "../../lib/utils.ts";
+import { PdfPreview } from "../file-preview/pdf-preview.tsx";
 import { Button } from "../ui/button.tsx";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
 
@@ -22,6 +23,8 @@ export interface StudioSlidesViewerProps {
   readonly overflowIssues: ReadonlyArray<StudioSlideOverflowIssue>;
   readonly resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>>;
   readonly title?: string;
+  readonly companionPdfBytes?: Uint8Array | undefined;
+  readonly onOpenExternal?: (() => Promise<void>) | undefined;
   readonly exporting?: boolean;
   readonly onExportPdf?: (() => Promise<void>) | undefined;
   readonly onExportPptx?: (() => Promise<void>) | undefined;
@@ -60,11 +63,14 @@ export const StudioSlidesViewer = memo(function StudioSlidesViewer({
   overflowIssues,
   resolvedAssets,
   title,
+  companionPdfBytes,
+  onOpenExternal,
   exporting = false,
   onExportPdf,
   onExportPptx,
 }: StudioSlidesViewerProps) {
   const [slideIdx, setSlideIdx] = useState(0);
+  const [viewMode, setViewMode] = useState<"slides" | "pdf">("slides");
   const [showNotes, setShowNotes] = useState(true);
   const [showOverflowPopover, setShowOverflowPopover] = useState(false);
   const [presenting, setPresenting] = useState(false);
@@ -366,6 +372,50 @@ export const StudioSlidesViewer = memo(function StudioSlidesViewer({
     [currentSlide, overflowBySlideId],
   );
 
+  useEffect(() => {
+    if (companionPdfBytes === undefined && viewMode === "pdf") {
+      setViewMode("slides");
+    }
+  }, [companionPdfBytes, viewMode]);
+
+  if (viewMode === "pdf" && companionPdfBytes !== undefined) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+        <div className="flex shrink-0 items-center justify-between border-b border-border bg-card px-3 py-1.5 text-[12px]/4">
+          <span className="text-muted-foreground">Companion PDF</span>
+          <div
+            role="group"
+            aria-label="Preview mode"
+            className="inline-flex rounded-md border border-border p-0.5"
+          >
+            <button
+              type="button"
+              aria-pressed={false}
+              onClick={() => setViewMode("slides")}
+              className="rounded px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+            >
+              Slides
+            </button>
+            <button
+              type="button"
+              aria-pressed={true}
+              onClick={() => setViewMode("pdf")}
+              className="rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
+            >
+              PDF
+            </button>
+          </div>
+        </div>
+        <PdfPreview
+          key="slides-companion-pdf"
+          bytes={companionPdfBytes}
+          zoom={1}
+          onOpenExternal={onOpenExternal}
+        />
+      </div>
+    );
+  }
+
   if (currentSlide === undefined) {
     return (
       <div className="flex flex-1 items-center justify-center p-8 text-[13px]/5 text-muted-foreground">
@@ -453,6 +503,34 @@ export const StudioSlidesViewer = memo(function StudioSlidesViewer({
                   </ul>
                 </div>
               ) : null}
+            </div>
+          ) : null}
+
+          {companionPdfBytes !== undefined ? (
+            <div
+              role="group"
+              aria-label="Preview mode"
+              className="inline-flex rounded-md border border-border p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={true}
+                onClick={() => setViewMode("slides")}
+                className="rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
+              >
+                Slides
+              </button>
+              <button
+                type="button"
+                aria-pressed={false}
+                onClick={() => {
+                  setPresenting(false);
+                  setViewMode("pdf");
+                }}
+                className="rounded px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+              >
+                PDF
+              </button>
             </div>
           ) : null}
 
