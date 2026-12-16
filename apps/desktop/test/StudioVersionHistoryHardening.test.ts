@@ -345,6 +345,36 @@ describe("Studio PR 11 version history, external watch & recovery hardening", ()
           );
           assert.isTrue(allSnapshots.includes("Concurrent external edit during staging"));
           assert.isTrue(allSnapshots.includes("Concurrent external edit right before rename"));
+
+          // 4. Exhausted concurrent-save retries still enforce maxVersions pruning and preserve live bytes.
+          writeFileSync(raceCurrentAbs, "Race pre-exhausted edit");
+          let writeCounter = 0;
+          const exhausted = yield* restoreLibraryFileVersion(
+            { store, directories: dirs, fileLock },
+            scopeA,
+            raceFileId,
+            1,
+            {
+              maxVersions: 3,
+              beforePublishCurrent: () =>
+                Effect.sync(() => {
+                  writeCounter += 1;
+                  writeFileSync(raceCurrentAbs, `Continuous external writer #${writeCounter}`);
+                }),
+            },
+          );
+          assert.isFalse(exhausted.ok);
+          assert.isAbove(writeCounter, 0);
+          if (!exhausted.ok) {
+            assert.strictEqual(exhausted.error, "invalid_state");
+          }
+          assert.strictEqual(
+            readFileSync(raceCurrentAbs, "utf8"),
+            `Continuous external writer #${writeCounter}`,
+          );
+          const boundedVersions = yield* store.listLibraryFileVersions(scopeA, raceFileId);
+          assert.strictEqual(boundedVersions.length, 3);
+          assert.isTrue(boundedVersions.some((v) => v.versionNumber === 1));
         }).pipe(Effect.provide(harness.layer));
       }),
   );

@@ -11,6 +11,7 @@ import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.t
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import {
   promoteFileVersionToLibrary,
+  pruneExcessVersions,
   safeAssertContainedEffect,
   safeLstatEffect,
   type StudioLibraryFileLock,
@@ -430,6 +431,9 @@ export const restoreLibraryFileVersion = (
             currentFile.latestVersionId !== initialFile.latestVersionId ||
             currentFile.updatedAt !== initialFile.updatedAt
           ) {
+            yield* pruneExcessVersions(store, directories, scope, fileId, maxVersions).pipe(
+              Effect.orElseSucceed(() => 0),
+            );
             yield* emitLibraryUpserted(projection, scope, currentFile);
           }
           return {
@@ -506,6 +510,7 @@ export const restoreLibraryFileVersion = (
                 runId: null,
                 skipIfLatestMatches: false,
                 publishCurrent: false,
+                pruneMaxVersions: maxVersions,
               }).pipe(Effect.orElseSucceed(() => null));
             }
           }
@@ -538,19 +543,25 @@ export const restoreLibraryFileVersion = (
       );
     }).pipe(
       // On any failure after SQLite advanced (Step 2 preservation or Step 4 pre-publish abort),
-      // project the authoritative SQLite row so renderer caches never regress behind disk/DB.
+      // enforce the version retention cap (now that restore no longer needs to protect targetVersion)
+      // and project the authoritative SQLite row so renderer caches never regress behind disk/DB.
       Effect.tapError(() =>
-        store.getLibraryFile(scope, fileId).pipe(
-          Effect.orElseSucceed(() => undefined),
-          Effect.flatMap((latestFile) =>
+        Effect.gen(function* () {
+          const latestFile = yield* store
+            .getLibraryFile(scope, fileId)
+            .pipe(Effect.orElseSucceed(() => undefined));
+          if (
             latestFile !== undefined &&
             latestFile.deletedAt === null &&
             (latestFile.latestVersionId !== initialFile.latestVersionId ||
               latestFile.updatedAt !== initialFile.updatedAt)
-              ? emitLibraryUpserted(projection, scope, latestFile)
-              : Effect.void,
-          ),
-        ),
+          ) {
+            yield* pruneExcessVersions(store, directories, scope, fileId, maxVersions).pipe(
+              Effect.orElseSucceed(() => 0),
+            );
+            yield* emitLibraryUpserted(projection, scope, latestFile);
+          }
+        }),
       ),
     );
 
