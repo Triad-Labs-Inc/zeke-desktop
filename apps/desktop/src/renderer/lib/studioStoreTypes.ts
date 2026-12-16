@@ -1,5 +1,6 @@
 import type {
   RunnerProviderCapability,
+  RunTarget,
   StudioApproval,
   StudioApprovalDecision,
   StudioPermissionMode,
@@ -15,6 +16,8 @@ import type {
   StudioChatPage,
   StudioChatSummary,
   StudioInvalidatedEvent,
+  StudioProviderActionKind,
+  StudioProviderActionResult,
   StudioRecoverMode,
   StudioZekeApi,
 } from "../../studioIpc.ts";
@@ -62,7 +65,10 @@ export interface StudioStoreState {
   readonly selectedModel: string;
   readonly selectedReasoningEffort: StudioReasoningEffort | undefined;
   readonly selectedPermissionMode: StudioPermissionMode;
+  readonly favorites: ReadonlyArray<string>;
+  readonly stickyEfforts: Readonly<Record<string, StudioReasoningEffort>>;
   readonly userPickedModel: boolean;
+  readonly selectionEpoch: number;
   readonly busyAction: boolean;
   readonly sending: boolean;
   readonly actionError: string | null;
@@ -78,7 +84,15 @@ export interface StudioStoreActions {
   readonly setDraft: (chatId: string | null, text: string) => void;
   readonly flushDraft: (chatId: string) => Promise<void>;
   readonly setModelSelection: (provider: StudioProvider, model: string) => void;
+  readonly setReasoningEffort: (effort: StudioReasoningEffort) => void;
   readonly setPermissionMode: (mode: StudioPermissionMode) => void;
+  readonly setRunTarget: (target: RunTarget) => void;
+  readonly toggleFavorite: (provider: StudioProvider, model: string) => void;
+  readonly triggerProviderAction: (
+    provider: StudioProvider,
+    action: StudioProviderActionKind,
+    authUrl?: string | null,
+  ) => Promise<StudioProviderActionResult | null>;
   readonly sendPrompt: (prompt: string) => Promise<boolean>;
   readonly cancelRun: (runId: string) => Promise<void>;
   readonly decideApproval: (
@@ -123,7 +137,10 @@ export const initialScopedFields = (): Omit<
   selectedModel: "claude-sonnet-4-6",
   selectedReasoningEffort: "medium",
   selectedPermissionMode: "supervised",
+  favorites: [],
+  stickyEfforts: {},
   userPickedModel: false,
+  selectionEpoch: 0,
   busyAction: false,
   sending: false,
   actionError: null,

@@ -7,7 +7,7 @@ import type {
 } from "@zeke/shared";
 import { studioReasoningEfforts } from "@zeke/shared/studioState";
 import { tmpdir } from "node:os";
-import { validateGoogleAuthUrl } from "../../studio/googleAuthUrl.ts";
+import { extractValidatedGoogleAuthUrl } from "../../studio/googleAuthUrl.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampActivityDetail,
@@ -53,17 +53,6 @@ export const antigravityColdStartGraceMillis = 90_000;
 export const antigravityModelProbeTimeoutMillis = 20_000;
 
 export { validateGoogleAuthUrl } from "../../studio/googleAuthUrl.ts";
-
-const extractValidatedGoogleAuthUrl = (text: string): string | null => {
-  for (const match of text.matchAll(/https:\/\/[^\s"'<>]+/g)) {
-    const cleaned = match[0].replace(/[),.;:!?]+$/, "");
-    const validated = validateGoogleAuthUrl(cleaned);
-    if (validated !== null) {
-      return validated;
-    }
-  }
-  return null;
-};
 
 export const parseAntigravityAuthStatus = (result: CliExecResult): ProviderCliAuthStatus => {
   const combined = `${result.stdout}\n${result.stderr}`;

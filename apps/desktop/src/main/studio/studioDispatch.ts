@@ -69,6 +69,7 @@ export interface StudioDispatchDeps {
   readonly onStoreError: (scope: StudioScope, error: StudioStoreError) => void;
   readonly getProviderSessionPolicy?: (provider: StudioProvider) => ProviderSessionPolicy;
   readonly ensureRunnerCredentialsSynced?: (provider: StudioProvider) => Effect.Effect<void>;
+  readonly isProviderDisconnected?: (provider: StudioProvider, scope: StudioScope) => boolean;
 }
 
 export interface StartRunExtraOptions {
@@ -241,10 +242,27 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       });
     });
 
+  const isDisconnectedEntry = (entry: QueuedRunEntry): boolean =>
+    deps.isProviderDisconnected?.(entry.target.provider, entry.scope) === true;
+
+  const finalizeDisconnectedStartup = (entry: QueuedRunEntry): Effect.Effect<void> =>
+    canFinalizeChat(entry)
+      ? finalizeWithRetry(entry.scope, entry.chatId, {
+          runId: entry.runId,
+          status: "cancelled",
+          errorCode: "provider_disconnected",
+          errorMessage: "This tool was disconnected in Studio.",
+        }).pipe(Effect.asVoid)
+      : Effect.void;
+
   const dispatchSingleQueued = (entry: QueuedRunEntry): Effect.Effect<void> =>
     Effect.gen(function* () {
       if (shouldAbortStartup(entry)) {
         yield* finalizeAbortedStartup(entry);
+        return;
+      }
+      if (isDisconnectedEntry(entry)) {
+        yield* finalizeDisconnectedStartup(entry);
         return;
       }
 
@@ -252,6 +270,10 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       const ready = yield* supervisor.waitUntilReady(5_000);
       if (shouldAbortStartup(entry)) {
         yield* finalizeAbortedStartup(entry);
+        return;
+      }
+      if (isDisconnectedEntry(entry)) {
+        yield* finalizeDisconnectedStartup(entry);
         return;
       }
 
@@ -288,6 +310,10 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
       if (shouldAbortStartup(entry)) {
         yield* finalizeAbortedStartup(entry);
+        return;
+      }
+      if (isDisconnectedEntry(entry)) {
+        yield* finalizeDisconnectedStartup(entry);
         return;
       }
 
@@ -328,6 +354,10 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
       if (shouldAbortStartup(entry)) {
         yield* finalizeAbortedStartup(entry);
+        return;
+      }
+      if (isDisconnectedEntry(entry)) {
+        yield* finalizeDisconnectedStartup(entry);
         return;
       }
 
@@ -417,6 +447,14 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           ok: false as const,
           error: "not_found" as const,
           message: "Studio conversation is being deleted.",
+        };
+      }
+
+      if (deps.isProviderDisconnected?.(request.target.provider, scope) === true) {
+        return {
+          ok: false as const,
+          error: "invalid_state" as const,
+          message: "Connect this tool in Studio before sending a message.",
         };
       }
 
@@ -729,9 +767,23 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         }
       };
 
-      for (const item of scheduler.queuedMatching(match)) {
+      for (const item of scheduler.queuedMatching((queued) =>
+        match({
+          scope: queued.scope,
+          scopeKey: queued.scopeKey,
+          chatId: queued.chatId,
+          runId: queued.runId,
+          provider: queued.target.provider,
+        }),
+      )) {
         scheduler.removeQueued(item.runId);
-        queueFinalize(item);
+        queueFinalize({
+          scope: item.scope,
+          scopeKey: item.scopeKey,
+          chatId: item.chatId,
+          runId: item.runId,
+          provider: item.target.provider,
+        });
       }
 
       const dispatchedToForget: Array<ActiveRunEntry> = [];

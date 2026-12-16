@@ -1,4 +1,4 @@
-import type { RunTarget, StudioAttachmentRef, StudioScope } from "@zeke/shared";
+import type { RunTarget, StudioAttachmentRef, StudioProvider, StudioScope } from "@zeke/shared";
 import { Deferred, Effect } from "effect";
 
 /**
@@ -29,6 +29,7 @@ export interface ActiveRunEntry {
   readonly scopeKey: string;
   readonly chatId: string;
   readonly runId: string;
+  readonly provider: StudioProvider;
 }
 
 export type StartupCancelReason = "caller" | "shutdown";
@@ -106,6 +107,7 @@ export class StudioRunScheduler {
       scopeKey: entry.scopeKey,
       chatId: entry.chatId,
       runId: entry.runId,
+      provider: entry.target.provider,
       starting: {
         cancelReason: null,
         gate: Deferred.makeUnsafe<void>(),

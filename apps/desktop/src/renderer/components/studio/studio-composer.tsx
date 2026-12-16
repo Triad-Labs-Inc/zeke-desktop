@@ -1,16 +1,10 @@
-import type { StudioPermissionMode } from "@zeke/shared";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { ArrowUpIcon, SquareIcon } from "lucide-react";
 import { type KeyboardEvent, memo, useEffect, useMemo, useRef, useState } from "react";
-import {
-  allStudioModelChoices,
-  parseStudioModelValue,
-  studioModelValue,
-  studioPermissionChoices,
-} from "../../lib/studioModels.ts";
+import { buildRunTarget } from "../../lib/studioModels.ts";
 import { draftKeyOf, useStudioStore } from "../../lib/studioStore.ts";
 import { Button } from "../ui/button.tsx";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.tsx";
+import { StudioModelPicker } from "./studio-model-picker.tsx";
 
 const postStopGuardMillis = 500;
 const draftDebounceMillis = 400;
@@ -21,8 +15,9 @@ const draftDebounceMillis = 400;
  *   and keyboard shortcuts (Enter to send, Shift+Enter newline, Escape stops).
  * - Narrow Zustand selectors so streaming text deltas do NOT re-render the
  *   composer.
- * - Independent Model and Permission mode pickers (defaulting to Supervised
- *   for every new chat); zero billing, local-machine, or folder controls.
+ * - Single combined Model + Harness/Account + Favorites + Reasoning Effort +
+ *   Access picker (defaulting to Supervised for every new chat); zero billing,
+ *   local-machine, or folder controls.
  * - 500ms post-stop guard prevents accidental sends immediately after Stop.
  */
 export const StudioComposer = memo(function StudioComposer() {
@@ -31,7 +26,9 @@ export const StudioComposer = memo(function StudioComposer() {
   const draft = useStudioStore((s) => s.draftsByChat[draftKey] ?? "");
   const selectedProvider = useStudioStore((s) => s.selectedProvider);
   const selectedModel = useStudioStore((s) => s.selectedModel);
+  const selectedReasoningEffort = useStudioStore((s) => s.selectedReasoningEffort);
   const selectedPermissionMode = useStudioStore((s) => s.selectedPermissionMode);
+  const favorites = useStudioStore((s) => s.favorites);
   const capabilities = useStudioStore((s) => s.capabilities);
   const sending = useStudioStore((s) => s.sending);
   const busyAction = useStudioStore((s) => s.busyAction);
@@ -52,14 +49,21 @@ export const StudioComposer = memo(function StudioComposer() {
   const stopGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevChatIdRef = useRef<string | null>(selectedChatId);
 
-  const modelChoices = useMemo(() => allStudioModelChoices(capabilities), [capabilities]);
-  const currentModelValue = studioModelValue(selectedProvider, selectedModel);
-  const currentModelChoice = modelChoices.find(
-    (entry) => entry.provider === selectedProvider && entry.model === selectedModel,
+  const currentTarget = useMemo(
+    () =>
+      buildRunTarget(
+        {
+          provider: selectedProvider,
+          model: selectedModel,
+          reasoningEffort: selectedReasoningEffort,
+        },
+        selectedPermissionMode,
+      ),
+    [selectedProvider, selectedModel, selectedReasoningEffort, selectedPermissionMode],
   );
-  const currentPermissionChoice =
-    studioPermissionChoices.find((entry) => entry.value === selectedPermissionMode) ??
-    studioPermissionChoices[0]!;
+
+  const selectedCapability = capabilities.find((cap) => cap.provider === selectedProvider);
+  const providerReady = selectedCapability === undefined || selectedCapability.status === "ready";
 
   // Flush debounced draft to SQLite when switching away from a chat or unmounting.
   useEffect(() => {
@@ -105,7 +109,12 @@ export const StudioComposer = memo(function StudioComposer() {
   };
 
   const canSend =
-    draft.trim().length > 0 && !sending && !busyAction && !stopGuardActive && activeRunId === null;
+    draft.trim().length > 0 &&
+    providerReady &&
+    !sending &&
+    !busyAction &&
+    !stopGuardActive &&
+    activeRunId === null;
 
   const submit = async () => {
     if (!canSend) {
@@ -175,62 +184,18 @@ export const StudioComposer = memo(function StudioComposer() {
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <Select
-              value={currentModelValue}
+            <StudioModelPicker
+              target={currentTarget}
+              capabilities={capabilities}
+              favorites={favorites}
               disabled={activeRunId !== null}
-              onValueChange={(nextValue) => {
-                if (typeof nextValue !== "string") {
-                  return;
-                }
-                const parsed = parseStudioModelValue(nextValue);
-                if (parsed !== null) {
-                  actions.setModelSelection(parsed.provider, parsed.model);
-                }
-              }}
-            >
-              <SelectTrigger size="sm" aria-label="Model" className="max-w-[200px] text-[12px]/4">
-                <SelectValue>
-                  <span className="truncate">{currentModelChoice?.label ?? selectedModel}</span>
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {modelChoices.map((choice) => {
-                  const value = studioModelValue(choice.provider, choice.model);
-                  return (
-                    <SelectItem key={value} value={value}>
-                      {choice.label}
-                    </SelectItem>
-                  );
-                })}
-              </SelectContent>
-            </Select>
-
-            <Select
-              value={selectedPermissionMode}
-              disabled={activeRunId !== null}
-              onValueChange={(nextValue) => {
-                if (
-                  nextValue === "supervised" ||
-                  nextValue === "allow_edits" ||
-                  nextValue === "full_access"
-                ) {
-                  actions.setPermissionMode(nextValue satisfies StudioPermissionMode);
-                }
-              }}
-            >
-              <SelectTrigger size="sm" aria-label="Permission mode" className="text-[12px]/4">
-                <SelectValue>
-                  <span>{currentPermissionChoice.label}</span>
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {studioPermissionChoices.map((choice) => (
-                  <SelectItem key={choice.value} value={choice.value}>
-                    {choice.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              onSelectModel={actions.setModelSelection}
+              onSelectEffort={actions.setReasoningEffort}
+              onSelectPermissionMode={actions.setPermissionMode}
+              onToggleFavorite={actions.toggleFavorite}
+              onRefreshCapabilities={actions.refreshCapabilities}
+              onProviderAction={actions.triggerProviderAction}
+            />
           </div>
 
           {activeRunId !== null ? (

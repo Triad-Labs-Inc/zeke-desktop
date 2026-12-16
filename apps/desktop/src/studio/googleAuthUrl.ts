@@ -19,3 +19,21 @@ export const validateGoogleAuthUrl = (rawUrl: string): string | null => {
     return null;
   }
 };
+
+/**
+ * Extracts the first strictly validated `https://accounts.google.com` OAuth URL
+ * from free-form CLI status text or capability detail text.
+ */
+export const extractValidatedGoogleAuthUrl = (text: string | null | undefined): string | null => {
+  if (typeof text !== "string" || text.length === 0) {
+    return null;
+  }
+  for (const match of text.matchAll(/https:\/\/[^\s"'<>]+/g)) {
+    const cleaned = match[0].replace(/[),.;:!?]+$/, "");
+    const validated = validateGoogleAuthUrl(cleaned);
+    if (validated !== null) {
+      return validated;
+    }
+  }
+  return null;
+};

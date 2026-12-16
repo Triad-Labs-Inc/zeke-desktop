@@ -4,6 +4,7 @@ import {
   sameStudioScope,
   type StudioApproval,
   type StudioChat,
+  type StudioProvider,
   type StudioRun,
   type StudioScope,
 } from "@zeke/shared";
@@ -16,19 +17,24 @@ import type {
   StudioCreateChatRequest,
   StudioDecideApprovalRequest,
   StudioInvalidatedEvent,
+  StudioProviderActionRequest,
+  StudioProviderActionResult,
   StudioRecoverRunRequest,
   StudioSnapshot,
   StudioStartRunRequest,
   StudioUpdateDraftRequest,
 } from "../../studioIpc.ts";
-import { Accounts } from "../accounts/Accounts.ts";
+import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
+import { Clipboard } from "../members/Members.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { RunnerSupervisor, type SupervisedStudioEvent } from "./RunnerSupervisor.ts";
 import { finalizeTracksAsInterrupted } from "./runnerEventCommitter.ts";
 import { StudioStore, type StudioStoreError } from "./store/StudioStore.ts";
 import { StudioDirectories } from "./StudioDirectories.ts";
 import { makeStudioCapabilities } from "./studioCapabilities.ts";
+import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
+import { executeStudioProviderAction } from "./studioProviderActions.ts";
 import {
   formatStudioStoreError,
   isRecoveryStoreError,
@@ -73,6 +79,7 @@ export class StudioConfig extends Context.Service<
   StudioConfig,
   {
     readonly enabled: boolean;
+    readonly modelCache?: StudioModelCacheStore;
   }
 >()("@zeke/desktop/StudioConfig") {}
 
@@ -115,6 +122,9 @@ export interface StudioService {
   readonly getCapabilities: (
     refresh?: boolean,
   ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
+  readonly triggerProviderAction: (
+    request: StudioProviderActionRequest,
+  ) => Effect.Effect<StudioAnswer<StudioProviderActionResult>>;
   readonly hasAccountData: (accountId: string) => Effect.Effect<boolean>;
   readonly deleteAccountData: (
     accountId: string,
@@ -134,6 +144,8 @@ const studioDisabledAnswer = () => ({
 const makeStudio = Effect.gen(function* () {
   const accounts = yield* Accounts;
   const workspaces = yield* Workspaces;
+  const browser = yield* SystemBrowser;
+  const clipboard = yield* Clipboard;
   const store = yield* StudioStore;
   const directories = yield* StudioDirectories;
   const supervisor = yield* RunnerSupervisor;
@@ -165,6 +177,9 @@ const makeStudio = Effect.gen(function* () {
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
   });
 
+  let cancelDisconnectedRuns:
+    ((provider: StudioProvider, scope: StudioScope) => Effect.Effect<void>) | undefined;
+
   const capabilities = makeStudioCapabilities({
     enabled: config.enabled,
     store,
@@ -172,7 +187,10 @@ const makeStudio = Effect.gen(function* () {
     projection,
     knownOpenScopes,
     getCurrentScope: () => currentScope,
+    onDisconnectProvider: (provider, scope) =>
+      cancelDisconnectedRuns !== undefined ? cancelDisconnectedRuns(provider, scope) : Effect.void,
     runPromise,
+    ...(config.modelCache !== undefined ? { modelCache: config.modelCache } : {}),
   });
 
   const recordScopeError = (scope: StudioScope, error: StudioStoreError) => {
@@ -204,7 +222,14 @@ const makeStudio = Effect.gen(function* () {
     onStoreError: recordScopeError,
     getProviderSessionPolicy: (provider) => capabilities.getPolicy(provider),
     ensureRunnerCredentialsSynced: (provider) => capabilities.ensureRunnerSynced(provider),
+    isProviderDisconnected: (provider, scope) => capabilities.isDisconnected(provider, scope),
   });
+  cancelDisconnectedRuns = (provider, scope) =>
+    dispatcher.cancelMatchingRuns(
+      (entry) => entry.provider === provider && sameStudioScope(entry.scope, scope),
+      "provider_disconnected",
+      true,
+    );
 
   /**
    * Always derives the authoritative active `(accountId, workspaceId)` directly
@@ -571,7 +596,7 @@ const makeStudio = Effect.gen(function* () {
     chats: [],
     activeRuns: [],
     pendingApprovals: [],
-    capabilities: enabled ? capabilities.cached() : [],
+    capabilities: enabled ? capabilities.cached(scope) : [],
     runnerPhase,
     notice,
   });
@@ -605,7 +630,7 @@ const makeStudio = Effect.gen(function* () {
         return yield* projection
           .buildSnapshot({
             scope: activeScope,
-            capabilities: capabilities.cached(),
+            capabilities: capabilities.cached(activeScope),
             runnerPhase,
             notice: scopeNoticeFor(activeScope, runnerPhase),
           })
@@ -769,7 +794,108 @@ const makeStudio = Effect.gen(function* () {
     recoverRun: (request) =>
       withActiveScope(request.expectedScope, (scope) => dispatcher.recoverRun(scope, request)),
 
-    getCapabilities: capabilities.getCapabilities,
+    getCapabilities: (refresh) =>
+      Effect.gen(function* () {
+        if (!config.enabled) {
+          return [];
+        }
+        const activeScope = yield* resolveActiveScope;
+        return yield* capabilities.getCapabilities(refresh, activeScope);
+      }),
+
+    triggerProviderAction: (request) =>
+      Effect.gen(function* () {
+        type ActionPhase =
+          | { readonly kind: "answer"; readonly answer: StudioAnswer<StudioProviderActionResult> }
+          | {
+              readonly kind: "local";
+              readonly cachedCapabilities: ReadonlyArray<RunnerProviderCapability>;
+            }
+          | { readonly kind: "probe"; readonly activeScope: StudioScope };
+
+        // Hold scopeSyncMutex ONLY for auth/scope validation, opening the scope
+        // when needed, and fast local state mutations. Run slow CLI probes and
+        // external browser/clipboard calls outside the mutex so sign-out teardown
+        // and emergency Stop (`cancelRun`) stay immediately responsive.
+        const phase: ActionPhase = yield* scopeSyncMutex.withPermits(1)(
+          Effect.gen(function* () {
+            if (!config.enabled) {
+              return { kind: "answer" as const, answer: studioDisabledAnswer() };
+            }
+            const activeScope = yield* resolveActiveScope;
+            if (activeScope === null) {
+              return {
+                kind: "answer" as const,
+                answer: {
+                  ok: false as const,
+                  error: "not_signed_in" as const,
+                  message: "Sign in and select a workspace to manage Studio tools.",
+                },
+              };
+            }
+            if (
+              request.expectedScope !== undefined &&
+              !sameStudioScope(activeScope, request.expectedScope)
+            ) {
+              return {
+                kind: "answer" as const,
+                answer: {
+                  ok: false as const,
+                  error: "scope_mismatch" as const,
+                  message: "Active workspace changed. Please try again.",
+                },
+              };
+            }
+            // Do not advance `currentScope` ahead of `syncActiveScope` (which owns
+            // emitting `scope_changed`), but open `activeScope` before retiring
+            // SQLite sessions or emitting scope patches.
+            if (
+              (request.action === "disconnect" ||
+                request.action === "connect" ||
+                request.action === "recheck") &&
+              !knownOpenScopes.has(scopeKeyOf(activeScope))
+            ) {
+              yield* ensureScopeOpenLocked(activeScope);
+            }
+            if (request.action === "disconnect") {
+              const updated = yield* capabilities.disconnectProvider(request.provider, activeScope);
+              return {
+                kind: "answer" as const,
+                answer: { ok: true as const, data: { capabilities: updated } },
+              };
+            }
+            if (request.action === "connect") {
+              yield* capabilities.prepareConnectProvider(request.provider, activeScope);
+              return { kind: "probe" as const, activeScope };
+            }
+            if (request.action === "recheck") {
+              yield* capabilities.prepareRecheckProvider(request.provider);
+              return { kind: "probe" as const, activeScope };
+            }
+            return {
+              kind: "local" as const,
+              cachedCapabilities: capabilities.cached(activeScope),
+            };
+          }),
+        );
+
+        if (phase.kind === "answer") {
+          return phase.answer;
+        }
+        if (phase.kind === "probe") {
+          const fresh = yield* capabilities.getCapabilities(true, phase.activeScope);
+          return { ok: true as const, data: { capabilities: fresh } };
+        }
+        return yield* executeStudioProviderAction({
+          request,
+          cachedCapabilities: phase.cachedCapabilities,
+          browser,
+          clipboard,
+          disconnectProvider: () => Effect.succeed(phase.cachedCapabilities),
+          connectProvider: () => Effect.succeed(phase.cachedCapabilities),
+          recheckProvider: () => Effect.succeed(phase.cachedCapabilities),
+        });
+      }),
 
     hasAccountData: (accountId) =>
       Effect.gen(function* () {
@@ -807,6 +933,7 @@ const makeStudio = Effect.gen(function* () {
             };
           }
           yield* teardownAccountScopes(accountId, "account_data_deleted");
+          yield* capabilities.clearAccountState(accountId);
           return yield* directories.trashAccountDirectories(accountId).pipe(
             Effect.map((trashedAccount) => ({
               ok: true as const,

@@ -2,10 +2,12 @@ import type { AccountsView, WorkspacesView } from "@zeke/shared";
 import { Effect, Layer } from "effect";
 import { rmSync } from "node:fs";
 import path from "node:path";
-import { Accounts, type SignedInSession } from "../src/main/accounts/Accounts.ts";
+import { Accounts, type SignedInSession, SystemBrowser } from "../src/main/accounts/Accounts.ts";
+import { Clipboard } from "../src/main/members/Members.ts";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore, type StudioStoreService } from "../src/main/studio/store/StudioStore.ts";
 import { Studio, StudioConfig, StudioListener } from "../src/main/studio/Studio.ts";
+import type { StudioModelCacheStore } from "../src/main/studio/studioCapabilityCache.ts";
 import {
   StudioDirectories,
   StudioDirectoriesConfig,
@@ -29,6 +31,8 @@ export interface StudioServiceHarness {
   readonly changed: Array<StudioChangedEvent>;
   readonly invalidated: Array<StudioInvalidatedEvent>;
   readonly trashedPaths: Array<string>;
+  readonly openedUrls: Array<string>;
+  readonly copiedTexts: Array<string>;
   readonly storeReadCounts: {
     openScope: number;
     listChats: number;
@@ -51,6 +55,7 @@ export const makeStudioHarness = (options?: {
     readonly crashCurrent: () => void;
   }) => ReadonlyArray<HarnessAdapter>;
   readonly enabled?: boolean;
+  readonly modelCache?: StudioModelCacheStore;
   readonly wrapStore?: (real: StudioStoreService) => Partial<StudioStoreService>;
 }): StudioServiceHarness => {
   const storageRoot = makeTempDir("zeke-studio-svc-db-");
@@ -58,6 +63,8 @@ export const makeStudioHarness = (options?: {
   const changed: Array<StudioChangedEvent> = [];
   const invalidated: Array<StudioInvalidatedEvent> = [];
   const trashedPaths: Array<string> = [];
+  const openedUrls: Array<string> = [];
+  const copiedTexts: Array<string> = [];
   const storeReadCounts = {
     openScope: 0,
     listChats: 0,
@@ -268,15 +275,43 @@ export const makeStudioHarness = (options?: {
     }),
   );
 
+  const fakeBrowserLayer = Layer.succeed(
+    SystemBrowser,
+    SystemBrowser.of({
+      open: (url) =>
+        Effect.sync(() => {
+          openedUrls.push(url);
+        }),
+    }),
+  );
+
+  const fakeClipboardLayer = Layer.succeed(
+    Clipboard,
+    Clipboard.of({
+      writeText: (text) =>
+        Effect.sync(() => {
+          copiedTexts.push(text);
+        }),
+    }),
+  );
+
   const studioLayer = Studio.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         fakeAccountsLayer,
         fakeWorkspacesLayer,
+        fakeBrowserLayer,
+        fakeClipboardLayer,
         supervisorLayer,
         directoriesLayer,
         listenerLayer,
-        Layer.succeed(StudioConfig, StudioConfig.of({ enabled: options?.enabled ?? true })),
+        Layer.succeed(
+          StudioConfig,
+          StudioConfig.of({
+            enabled: options?.enabled ?? true,
+            ...(options?.modelCache !== undefined ? { modelCache: options.modelCache } : {}),
+          }),
+        ),
       ),
     ),
   );
@@ -314,6 +349,8 @@ export const makeStudioHarness = (options?: {
     changed,
     invalidated,
     trashedPaths,
+    openedUrls,
+    copiedTexts,
     storeReadCounts,
     crashRunner: () => paired.crashCurrent(),
     selectWorkspace: (accountId, workspaceId) =>

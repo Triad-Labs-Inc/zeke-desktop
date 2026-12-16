@@ -52,6 +52,8 @@ export interface StudioStoreSyncDeps {
     readonly selectedReasoningEffort: StudioReasoningEffort | undefined;
   };
   readonly applyTargetFromChat: (target: RunTarget | null) => Partial<StudioStoreState>;
+  readonly getCapabilitiesVersion: () => number;
+  readonly onCapabilitiesPublished: () => void;
   readonly onRequestCapabilities: () => void;
 }
 
@@ -63,6 +65,8 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
     syncMainVisibility,
     reconcileCapabilitiesIntoState,
     applyTargetFromChat,
+    getCapabilitiesVersion,
+    onCapabilitiesPublished,
     onRequestCapabilities,
   } = deps;
 
@@ -115,6 +119,8 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
     }
     clearInitialSnapshotRetry();
     const gen = state.scopeGeneration;
+    const selectionEpochAtStart = state.selectionEpoch;
+    const startCapVersion = getCapabilitiesVersion();
     const expectedScope = state.scope;
     const reqSeq = ++snapshotFetchSeq;
     set({ loadingSnapshot: true, snapshotError: null });
@@ -133,7 +139,14 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
         return false;
       }
 
-      const modelUpdate = reconcileCapabilitiesIntoState(snapshot.capabilities);
+      const shouldApplyCapabilities = getCapabilitiesVersion() === startCapVersion;
+      const modelUpdate =
+        shouldApplyCapabilities && latest.selectionEpoch === selectionEpochAtStart
+          ? reconcileCapabilitiesIntoState(snapshot.capabilities)
+          : {};
+      if (shouldApplyCapabilities && snapshot.capabilities.length > 0) {
+        onCapabilitiesPublished();
+      }
       const snapshotChatIds = new Set(snapshot.chats.map((entry) => entry.chat.chatId));
       const disappearedIds: Array<string> = [];
       if (latest.selectedChatId !== null && !snapshotChatIds.has(latest.selectedChatId)) {
@@ -152,7 +165,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           chats: snapshot.chats,
           activeRuns: snapshot.activeRuns,
           pendingApprovals: snapshot.pendingApprovals,
-          capabilities: snapshot.capabilities,
+          ...(shouldApplyCapabilities ? { capabilities: snapshot.capabilities } : {}),
           runnerPhase: snapshot.runnerPhase,
           notice: snapshot.notice,
           ...modelUpdate,
@@ -163,7 +176,10 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
       }
       syncMainVisibility();
       if (snapshot.enabled) {
-        if (snapshot.capabilities.length > 0) {
+        const hasUnverifiedDiskSeed = snapshot.capabilities.some(
+          (cap) => cap.status === "ready" && cap.modelInfos !== undefined && cap.detail === null,
+        );
+        if (snapshot.capabilities.length > 0 && !hasUnverifiedDiskSeed) {
           capabilitiesRequestedForScope = true;
         } else if (!capabilitiesRequestedForScope) {
           capabilitiesRequestedForScope = true;
@@ -219,6 +235,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
       return false;
     }
     const gen = state.scopeGeneration;
+    const selectionEpochAtStart = state.selectionEpoch;
     const expectedScope = state.scope;
     const reqSeq = ++nextChatFetchSeq;
     chatFetchSeq.set(chatId, reqSeq);
@@ -266,7 +283,9 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
             ? prev.draftsByChat
             : { ...prev.draftsByChat, [chatId]: page.chat.draftText };
         const targetUpdate =
-          prev.selectedChatId === chatId && !(chatId in prev.chatPages)
+          prev.selectedChatId === chatId &&
+          !(chatId in prev.chatPages) &&
+          prev.selectionEpoch === selectionEpochAtStart
             ? applyTargetFromChat(page.chat.lastTarget)
             : {};
         return {
@@ -422,6 +441,9 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
         },
         event.patches,
       );
+      if (applied.capabilitiesChanged) {
+        onCapabilitiesPublished();
+      }
       const modelUpdate = applied.capabilitiesChanged
         ? reconcileCapabilitiesIntoState(applied.next.capabilities)
         : {};

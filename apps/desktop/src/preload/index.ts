@@ -928,6 +928,8 @@ const api: ZekeApi = {
   recoverStudioRun: (request) => ipcRenderer.invoke(IpcChannel.recoverStudioRun, request),
   getStudioCapabilities: (refresh) =>
     ipcRenderer.invoke(IpcChannel.getStudioCapabilities, refresh === undefined ? {} : { refresh }),
+  triggerStudioProviderAction: (request) =>
+    ipcRenderer.invoke(IpcChannel.triggerStudioProviderAction, request),
   hasStudioAccountData: (accountId) =>
     ipcRenderer.invoke(IpcChannel.hasStudioAccountData, { accountId }),
   deleteStudioAccountData: (accountId) =>

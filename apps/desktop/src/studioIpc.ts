@@ -7,6 +7,7 @@ import type {
   StudioAttachmentRef,
   StudioChat,
   StudioMessage,
+  StudioProvider,
   StudioRun,
   StudioScope,
 } from "@zeke/shared";
@@ -33,6 +34,7 @@ export const StudioIpcChannel = {
   decideStudioApproval: "studio:decide-approval",
   recoverStudioRun: "studio:recover-run",
   getStudioCapabilities: "studio:get-capabilities",
+  triggerStudioProviderAction: "studio:trigger-provider-action",
   hasStudioAccountData: "studio:has-account-data",
   deleteStudioAccountData: "studio:delete-account-data",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
@@ -54,6 +56,7 @@ export const studioChannels = [
   StudioIpcChannel.decideStudioApproval,
   StudioIpcChannel.recoverStudioRun,
   StudioIpcChannel.getStudioCapabilities,
+  StudioIpcChannel.triggerStudioProviderAction,
   StudioIpcChannel.hasStudioAccountData,
   StudioIpcChannel.deleteStudioAccountData,
 ] as const;
@@ -73,6 +76,19 @@ export const parseStudioChatStream = (stream: StudioStream): string | null => {
 };
 
 export type StudioRecoverMode = "retry" | "continue";
+
+export const studioProviderActionKinds = [
+  "open_install_url",
+  "open_auth_url",
+  "copy_install",
+  "copy_login",
+  "copy_logout",
+  "connect",
+  "disconnect",
+  "recheck",
+] as const;
+
+export type StudioProviderActionKind = (typeof studioProviderActionKinds)[number];
 
 export type StudioErrorCode =
   | "disabled"
@@ -249,6 +265,18 @@ export interface StudioRecoverRunRequest extends StudioExpectedScopeGuard {
   readonly clientRequestId: string;
 }
 
+export interface StudioProviderActionRequest extends StudioExpectedScopeGuard {
+  readonly provider: StudioProvider;
+  readonly action: StudioProviderActionKind;
+  readonly authUrl?: string | null;
+}
+
+export interface StudioProviderActionResult {
+  readonly copiedText?: string;
+  readonly openedUrl?: string;
+  readonly capabilities?: ReadonlyArray<RunnerProviderCapability>;
+}
+
 export interface StudioZekeApi {
   readonly getStudioSnapshot: () => Promise<StudioSnapshot>;
   readonly getStudioChatPage: (
@@ -288,6 +316,9 @@ export interface StudioZekeApi {
   readonly getStudioCapabilities: (
     refresh?: boolean,
   ) => Promise<ReadonlyArray<RunnerProviderCapability>>;
+  readonly triggerStudioProviderAction: (
+    request: StudioProviderActionRequest,
+  ) => Promise<StudioAnswer<StudioProviderActionResult>>;
   readonly hasStudioAccountData: (accountId: string) => Promise<boolean>;
   readonly deleteStudioAccountData: (
     accountId: string,
