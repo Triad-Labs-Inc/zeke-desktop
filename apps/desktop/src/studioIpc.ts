@@ -6,6 +6,16 @@ import type {
   StudioApprovalDecision,
   StudioAttachmentRef,
   StudioChat,
+  StudioDocumentCreateRequest,
+  StudioDocumentCreateResult,
+  StudioDocumentExportRequest,
+  StudioDocumentExportResult,
+  StudioDocumentFailureCode,
+  StudioDocumentPatchRequest,
+  StudioDocumentPatchResult,
+  StudioDocumentReadRequest,
+  StudioDocumentReadResult,
+  StudioDocumentVersionMeta,
   StudioHandoffPreview,
   StudioHandoffReceipt,
   StudioLibraryFile,
@@ -56,6 +66,10 @@ export const StudioIpcChannel = {
   readStudioLibraryFilePreview: "studio:read-library-file-preview",
   revealStudioLibraryFile: "studio:reveal-library-file",
   saveStudioLibraryFileCopy: "studio:save-library-file-copy",
+  createStudioDocument: "studio:create-document",
+  readStudioDocument: "studio:read-document",
+  patchStudioDocument: "studio:patch-document",
+  exportStudioDocument: "studio:export-document",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
   studioChanged: "studio:changed",
   /** Main -> window: coarse invalidation for hidden chats, scope switches, or crashes. */
@@ -90,6 +104,10 @@ export const studioChannels = [
   StudioIpcChannel.readStudioLibraryFilePreview,
   StudioIpcChannel.revealStudioLibraryFile,
   StudioIpcChannel.saveStudioLibraryFileCopy,
+  StudioIpcChannel.createStudioDocument,
+  StudioIpcChannel.readStudioDocument,
+  StudioIpcChannel.patchStudioDocument,
+  StudioIpcChannel.exportStudioDocument,
 ] as const;
 
 export type StudioChannel = (typeof studioChannels)[number];
@@ -139,6 +157,17 @@ export type StudioAnswer<T> =
       readonly ok: false;
       readonly error: StudioErrorCode;
       readonly message: string;
+    };
+
+export type StudioDocumentIpcErrorCode = StudioErrorCode | StudioDocumentFailureCode;
+
+export type StudioDocumentIpcAnswer<T> =
+  | { readonly ok: true; readonly data: T }
+  | {
+      readonly ok: false;
+      readonly error: StudioDocumentIpcErrorCode;
+      readonly message: string;
+      readonly latestVersion?: StudioDocumentVersionMeta;
     };
 
 export interface StudioChatSummary {
@@ -439,6 +468,18 @@ export interface StudioSaveLibraryFileCopyResult {
   readonly fileName: string | null;
 }
 
+export interface StudioCreateDocumentIpcRequest
+  extends StudioExpectedScopeGuard, StudioDocumentCreateRequest {}
+
+export interface StudioReadDocumentIpcRequest
+  extends StudioExpectedScopeGuard, StudioDocumentReadRequest {}
+
+export interface StudioPatchDocumentIpcRequest
+  extends StudioExpectedScopeGuard, StudioDocumentPatchRequest {}
+
+export interface StudioExportDocumentIpcRequest
+  extends StudioExpectedScopeGuard, StudioDocumentExportRequest {}
+
 export interface StudioZekeApi {
   readonly getStudioSnapshot: () => Promise<StudioSnapshot>;
   readonly getStudioChatPage: (
@@ -521,6 +562,18 @@ export interface StudioZekeApi {
   readonly saveStudioLibraryFileCopy: (
     request: StudioSaveLibraryFileCopyRequest,
   ) => Promise<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
+  readonly createStudioDocument: (
+    request: StudioCreateDocumentIpcRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioDocumentCreateResult>>;
+  readonly readStudioDocument: (
+    request: StudioReadDocumentIpcRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioDocumentReadResult>>;
+  readonly patchStudioDocument: (
+    request: StudioPatchDocumentIpcRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  readonly exportStudioDocument: (
+    request: StudioExportDocumentIpcRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
   readonly onStudioChanged: (listener: (event: StudioChangedEvent) => void) => () => void;
   readonly onStudioInvalidated: (listener: (event: StudioInvalidatedEvent) => void) => () => void;
 }

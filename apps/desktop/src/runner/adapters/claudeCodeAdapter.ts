@@ -4,17 +4,27 @@ import {
   query as defaultClaudeQuery,
   type Query,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { RunnerProviderCapability, StudioPlanStep } from "@zeke/shared";
+import type {
+  RunnerProviderCapability,
+  StudioDocumentToolSchema,
+  StudioPlanStep,
+} from "@zeke/shared";
 import { isStudioReasoningEffort } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import semver from "semver";
 import type {
+  AdapterDocumentOpsBridge,
   AdapterRunHandle,
   AdapterRunInput,
   HarnessAdapter,
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
 import { isRecord, resolveEffectivePrompt } from "./adapterUtils.ts";
+import {
+  getStudioDocumentToolSchemas,
+  makeStudioDocumentSdkMcpServer,
+  studioDocumentMcpServerName,
+} from "./documentOpsTools.ts";
 import {
   buildClaudeChildEnv,
   buildClaudeSandboxSettings,
@@ -69,6 +79,8 @@ export const claudeCodeDescriptor: HarnessAdapterDescriptor = {
 export type ClaudeQueryRunner = (params: {
   readonly prompt: string;
   readonly options: ClaudeSdkOptions;
+  readonly documentOps?: AdapterDocumentOpsBridge;
+  readonly documentToolSchemas?: ReadonlyArray<StudioDocumentToolSchema>;
 }) => AsyncIterable<unknown> & {
   readonly interrupt?: () => Promise<unknown>;
   readonly close?: () => void;
@@ -314,6 +326,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                     toolName,
                     toolInput,
                     toolOptions.signal,
+                    toolOptions.mcpServer,
                   );
                 };
 
@@ -324,6 +337,16 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                     ? capability.version !== null && semver.gte(capability.version, "2.1.327")
                       ? "initialize"
                       : "argv"
+                    : undefined;
+                const documentToolSchemas = getStudioDocumentToolSchemas(input);
+                const mcpServers =
+                  input.documentOps !== undefined
+                    ? {
+                        [studioDocumentMcpServerName]: makeStudioDocumentSdkMcpServer(
+                          input.documentOps,
+                          documentToolSchemas,
+                        ),
+                      }
                     : undefined;
                 const sdkOptions: ClaudeSdkOptions = {
                   abortController: sdkAbort,
@@ -339,13 +362,19 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                   canUseTool,
                   spawnClaudeCodeProcess: (spawnOpts) =>
                     createTrackedSdkProcessProxy(input, spawnOpts, configDir),
+                  ...(mcpServers !== undefined ? { mcpServers } : {}),
                   ...(sandbox !== undefined ? { sandbox } : {}),
                   ...(settingsDelivery !== undefined ? { settingsDelivery } : {}),
                   ...(effort !== undefined ? { effort } : {}),
                   ...(resumeSessionRef !== null ? { resume: resumeSessionRef } : {}),
                 };
 
-                const stream = queryRunner({ prompt: promptText, options: sdkOptions });
+                const stream = queryRunner({
+                  prompt: promptText,
+                  options: sdkOptions,
+                  ...(input.documentOps !== undefined ? { documentOps: input.documentOps } : {}),
+                  documentToolSchemas,
+                });
                 activeQuery = stream;
                 return { kind: "ready" as const, stream, gen };
               },

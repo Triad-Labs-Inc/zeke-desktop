@@ -9,6 +9,14 @@ import {
   type StudioChat,
   StudioChatId,
   StudioClientRequestId,
+  StudioDocumentCreateRequestSchema,
+  type StudioDocumentCreateResult,
+  StudioDocumentExportRequestSchema,
+  type StudioDocumentExportResult,
+  StudioDocumentPatchRequestSchema,
+  type StudioDocumentPatchResult,
+  StudioDocumentReadRequestSchema,
+  type StudioDocumentReadResult,
   StudioFileId,
   type StudioHandoffPreview,
   type StudioLibraryFile,
@@ -26,6 +34,7 @@ import {
   type StudioAnswer,
   type StudioChannel,
   type StudioChatPage,
+  type StudioDocumentIpcAnswer,
   StudioIpcChannel,
   type StudioLibraryFilePreviewPayload,
   type StudioOpenLibraryFileResult,
@@ -260,6 +269,37 @@ const decodeLibraryFileOptionalVersion = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeCreateDocumentIpc = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...StudioDocumentCreateRequestSchema.fields,
+    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+  }),
+);
+
+const decodeReadDocumentIpc = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...StudioDocumentReadRequestSchema.fields,
+    fileId: SafeStudioFileId,
+    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+  }),
+);
+
+const decodePatchDocumentIpc = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...StudioDocumentPatchRequestSchema.fields,
+    fileId: SafeStudioFileId,
+    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+  }),
+);
+
+const decodeExportDocumentIpc = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...StudioDocumentExportRequestSchema.fields,
+    fileId: SafeStudioFileId,
+    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+  }),
+);
+
 const invalidRequest = (what: string): Effect.Effect<StudioAnswer<never>> =>
   Effect.succeed({
     ok: false as const,
@@ -354,6 +394,18 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.saveStudioLibraryFileCopy]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
+  readonly [StudioIpcChannel.createStudioDocument]: (
+    input: unknown,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentCreateResult>>;
+  readonly [StudioIpcChannel.readStudioDocument]: (
+    input: unknown,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentReadResult>>;
+  readonly [StudioIpcChannel.patchStudioDocument]: (
+    input: unknown,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  readonly [StudioIpcChannel.exportStudioDocument]: (
+    input: unknown,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
 } & Record<StudioChannel, (input: unknown) => Effect.Effect<unknown>>;
 
 export const makeStudioIpcHandlers = Effect.gen(function* () {
@@ -508,6 +560,34 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       "save library file copy request",
       (req) => studio.saveLibraryFileCopy(req),
     ),
+
+    [StudioIpcChannel.createStudioDocument]: (input) => {
+      const parsed = decodeCreateDocumentIpc(input);
+      return Option.isSome(parsed)
+        ? studio.createDocument(parsed.value)
+        : invalidRequest("create document request");
+    },
+
+    [StudioIpcChannel.readStudioDocument]: (input) => {
+      const parsed = decodeReadDocumentIpc(input);
+      return Option.isSome(parsed)
+        ? studio.readDocument(parsed.value)
+        : invalidRequest("read document request");
+    },
+
+    [StudioIpcChannel.patchStudioDocument]: (input) => {
+      const parsed = decodePatchDocumentIpc(input);
+      return Option.isSome(parsed)
+        ? studio.patchDocument(parsed.value)
+        : invalidRequest("patch document request");
+    },
+
+    [StudioIpcChannel.exportStudioDocument]: (input) => {
+      const parsed = decodeExportDocumentIpc(input);
+      return Option.isSome(parsed)
+        ? studio.exportDocument(parsed.value)
+        : invalidRequest("export document request");
+    },
   };
   return handlers;
 });

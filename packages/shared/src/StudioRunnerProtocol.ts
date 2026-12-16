@@ -19,6 +19,7 @@ import {
   StudioTerminalRunStatus,
   StudioTitle,
 } from "./DesktopStudio.ts";
+import { StudioDocumentOpResponseSchema } from "./StudioDocuments.ts";
 
 /**
  * Bidirectional `UtilityProcess.postMessage` <-> `process.parentPort` wire
@@ -150,6 +151,12 @@ export const ShutdownCommand = Schema.TaggedStruct("Shutdown", {
   graceMillis: StudioNonNegativeInt,
 });
 
+export const DocumentOpResponseCommand = Schema.TaggedStruct("document_op_response", {
+  requestId: StudioNonEmptyId,
+  runId: StudioRunId,
+  response: StudioDocumentOpResponseSchema,
+});
+
 export const MainToRunnerMessage = Schema.Union([
   InitializeCommand,
   AckCommand,
@@ -157,6 +164,7 @@ export const MainToRunnerMessage = Schema.Union([
   StartRunCommand,
   CancelRunCommand,
   DecideApprovalCommand,
+  DocumentOpResponseCommand,
   ProbeLivenessCommand,
   ProbeCapabilitiesCommand,
   RetireSessionsCommand,
@@ -273,6 +281,17 @@ export const RunnerErrorEvent = Schema.TaggedStruct("RunnerError", {
   message: Schema.String,
 });
 
+export const DocumentOpRequestEvent = Schema.TaggedStruct("document_op_request", {
+  requestId: StudioNonEmptyId,
+  runId: StudioRunId,
+  /**
+   * Kept as a structured record on the envelope so Main's `studioDocumentOps`
+   * always replies with a typed `document_op_response` (`invalid_payload`,
+   * `unauthorized_asset`, `limit_exceeded`, etc.) instead of dropping the frame.
+   */
+  request: Schema.Record(Schema.String, Schema.Unknown),
+});
+
 export const RunnerToMainMessage = Schema.Union([
   HelloEvent,
   ReadyEvent,
@@ -285,6 +304,7 @@ export const RunnerToMainMessage = Schema.Union([
   ApprovalRequestedEvent,
   ApprovalSettledEvent,
   ProviderSessionBoundEvent,
+  DocumentOpRequestEvent,
   RunTerminalEvent,
   LivenessReportEvent,
   CapabilitiesReportEvent,

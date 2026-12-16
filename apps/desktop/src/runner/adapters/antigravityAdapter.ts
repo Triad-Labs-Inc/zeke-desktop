@@ -53,6 +53,7 @@ import {
   type JsonRpcTransport,
 } from "./jsonRpcTransport.ts";
 import { createProbeTracker } from "./modelDiscovery.ts";
+import { tryHandleStudioDocumentRpcRequest } from "./documentOpsTools.ts";
 
 /**
  * Antigravity harness adapter speaking standard ACP over stdio to the user's
@@ -737,37 +738,33 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           }
 
           const trackedTools = new Map<string, TrackedAcpToolCall>();
+          const isTurnActiveForParams = (params: unknown): boolean =>
+            acceptingTurnUpdates &&
+            !cancelController.signal.aborted &&
+            !isUserCancelled() &&
+            !(
+              acpSessionId !== undefined &&
+              isRecord(params) &&
+              typeof params.sessionId === "string" &&
+              params.sessionId !== acpSessionId
+            );
           const rpc = createJsonRpcTransport({
             stdin: proc.stdin,
             stdout: proc.stdout,
             onNotification: (notification) => {
-              if (!acceptingTurnUpdates || cancelController.signal.aborted || isUserCancelled()) {
-                return;
-              }
-              if (
-                acpSessionId !== undefined &&
-                isRecord(notification.params) &&
-                typeof notification.params.sessionId === "string" &&
-                notification.params.sessionId !== acpSessionId
-              ) {
-                return;
-              }
+              if (!isTurnActiveForParams(notification.params)) return;
               handleAcpNotification(input, notification, trackedTools);
             },
             onServerRequest: (request) => {
               if (request.method === "session/request_permission") {
-                if (!acceptingTurnUpdates || cancelController.signal.aborted || isUserCancelled()) {
-                  return { outcome: { outcome: "cancelled" } };
-                }
-                if (
-                  acpSessionId !== undefined &&
-                  isRecord(request.params) &&
-                  typeof request.params.sessionId === "string" &&
-                  request.params.sessionId !== acpSessionId
-                ) {
+                if (!isTurnActiveForParams(request.params)) {
                   return { outcome: { outcome: "cancelled" } };
                 }
                 return handleAcpPermissionRequest(input, cancelController.signal, request);
+              }
+              if (isTurnActiveForParams(request.params)) {
+                const docOp = tryHandleStudioDocumentRpcRequest(input, request);
+                if (docOp !== undefined) return docOp;
               }
               // Fail closed with a JSON-RPC error on unadvertised client methods (`fs/*`, `terminal/*`).
               throw new Error(`Unsupported ACP client method: ${request.method}`);

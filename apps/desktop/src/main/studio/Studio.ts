@@ -483,6 +483,7 @@ const makeStudio = Effect.gen(function* () {
     withActiveScope,
     recordScopeError,
   });
+  supervisor.setDocumentOpHandler?.((args) => fileOps.executeDocumentOpForRun(args));
 
   type DrainedShutdownEntries = {
     readonly released: ReadonlyArray<ActiveRunEntry>;
@@ -665,6 +666,7 @@ const makeStudio = Effect.gen(function* () {
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
       serviceClosed = true;
+      supervisor.setDocumentOpHandler?.(undefined);
       unsubscribeSupervisor();
       fileOps.disposeIndexer();
       yield* fileOps.closeAllWatchersAndAwait();

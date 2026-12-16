@@ -1,0 +1,723 @@
+import {
+  canonicalJsonStringify,
+  isSafeDocumentId,
+  isSafeLibraryAssetFileId,
+  type StudioChartSpec,
+  type StudioDocumentElement,
+  type StudioDocumentEnvelope,
+  type StudioDocumentExportFormat,
+  type StudioDocumentExportResult,
+  type StudioDocumentFailureCode,
+  type StudioDocumentKind,
+  type StudioDocumentOpFailureWire,
+  type StudioDocumentOpResult,
+  type StudioDocumentPatchOp,
+  type StudioLibraryFile,
+  type StudioLibraryFileVersion,
+  studioMaxDocumentAssets,
+  studioMaxDocumentBytes,
+  studioMaxDocumentCharts,
+  studioMaxDocumentElements,
+  studioMaxDocumentPatchOps,
+  type StudioScope,
+  validateStudioChartSpec,
+} from "@zeke/shared";
+import type { Effect } from "effect";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, constants, createReadStream } from "node:fs";
+import { open, rm } from "node:fs/promises";
+import { openFileNoFollow } from "../../studio/fsHelpers.ts";
+import { assertContainedPath } from "../../studio/pathContainment.ts";
+import type { StudioStoreService } from "./store/StudioStore.ts";
+import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+
+/**
+ * Pure structural validation, patch application, handler registry, and
+ * contained staging/reading helpers for `studioDocumentOps.ts`.
+ */
+
+export interface StudioDocumentKindHandler {
+  readonly kind: StudioDocumentKind;
+  readonly validateEnvelope?: (
+    document: StudioDocumentEnvelope,
+  ) => { readonly ok: true } | StudioDocumentOpFailureWire;
+  readonly prepareEnvelope?: (args: {
+    readonly scope: StudioScope;
+    readonly document: StudioDocumentEnvelope;
+    readonly store: StudioStoreService;
+    readonly directories: StudioDirectoriesService;
+  }) => Effect.Effect<
+    { readonly ok: true; readonly document: StudioDocumentEnvelope } | StudioDocumentOpFailureWire
+  >;
+  readonly applyKindPatch?: (args: {
+    readonly scope: StudioScope;
+    readonly base: StudioDocumentEnvelope;
+    readonly next: StudioDocumentEnvelope;
+    readonly ops: ReadonlyArray<StudioDocumentPatchOp>;
+    readonly store: StudioStoreService;
+    readonly directories: StudioDirectoriesService;
+  }) => Effect.Effect<
+    { readonly ok: true; readonly document: StudioDocumentEnvelope } | StudioDocumentOpFailureWire
+  >;
+  readonly exportDocument?: (args: {
+    readonly scope: StudioScope;
+    readonly document: StudioDocumentEnvelope;
+    readonly file: StudioLibraryFile;
+    readonly version: StudioLibraryFileVersion;
+    readonly format: StudioDocumentExportFormat;
+    readonly chartId?: string;
+    readonly store: StudioStoreService;
+    readonly directories: StudioDirectoriesService;
+  }) => Effect.Effect<StudioDocumentOpResult<StudioDocumentExportResult> | undefined>;
+}
+
+export interface StudioDocumentHandlerRegistry {
+  readonly register: (handler: StudioDocumentKindHandler) => void;
+  readonly get: (kind: StudioDocumentKind) => StudioDocumentKindHandler | undefined;
+}
+
+export const makeStudioDocumentHandlerRegistry = (
+  initial: ReadonlyArray<StudioDocumentKindHandler> = [],
+): StudioDocumentHandlerRegistry => {
+  const handlers = new Map<StudioDocumentKind, StudioDocumentKindHandler>([
+    ["slides", { kind: "slides" }],
+    ["sheets", { kind: "sheets" }],
+  ]);
+  for (const handler of initial) {
+    handlers.set(handler.kind, handler);
+  }
+  return {
+    register: (handler) => {
+      handlers.set(handler.kind, handler);
+    },
+    get: (kind) => handlers.get(kind),
+  };
+};
+
+export const failDocOp = (
+  error: StudioDocumentFailureCode,
+  message: string,
+  latestVersion?: { readonly versionId: string; readonly versionNumber: number },
+): StudioDocumentOpFailureWire => ({
+  ok: false,
+  error,
+  message,
+  ...(latestVersion !== undefined ? { latestVersion } : {}),
+});
+
+export const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+export const isSafeDocumentRelativePath = (relativePath: string): boolean => {
+  if (
+    relativePath.length === 0 ||
+    relativePath.length > 512 ||
+    relativePath.includes("\0") ||
+    relativePath.includes("\\") ||
+    relativePath.startsWith("/") ||
+    /^[A-Za-z]:/.test(relativePath)
+  ) {
+    return false;
+  }
+  const segments = relativePath.split("/");
+  return segments.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
+};
+
+export const readContainedUtf8Async = async (
+  filePath: string,
+  containmentRoot: string,
+  maxBytes: number,
+): Promise<
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly error: "limit_exceeded" | "storage_error" }
+> => {
+  let fd: number;
+  try {
+    const opened = openFileNoFollow(filePath, { containmentRoot });
+    fd = opened.fd;
+    if (opened.stat.size > maxBytes) {
+      closeSync(fd);
+      return { ok: false, error: "limit_exceeded" };
+    }
+  } catch {
+    return { ok: false, error: "storage_error" };
+  }
+
+  let stream: ReturnType<typeof createReadStream>;
+  try {
+    stream = createReadStream("", { fd, autoClose: true, highWaterMark: 64 * 1024 });
+  } catch {
+    try {
+      closeSync(fd);
+    } catch {
+      // Already closed.
+    }
+    return { ok: false, error: "storage_error" };
+  }
+
+  const chunks: Array<Uint8Array> = [];
+  let total = 0;
+  try {
+    for await (const chunk of stream) {
+      const buf = chunk instanceof Uint8Array ? chunk : Buffer.from(String(chunk), "utf8");
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        stream.destroy();
+        return { ok: false, error: "limit_exceeded" };
+      }
+      chunks.push(buf);
+    }
+  } catch {
+    return { ok: false, error: "storage_error" };
+  }
+
+  return { ok: true, text: Buffer.concat(chunks, total).toString("utf8") };
+};
+
+export const stageCanonicalDocumentAsync = async (args: {
+  readonly stagingDir: string;
+  readonly studioRoot: string;
+  readonly canonicalJson: string;
+}): Promise<{
+  readonly tmpAbs: string;
+  readonly sha256: string;
+  readonly sizeBytes: number;
+}> => {
+  const buf = Buffer.from(args.canonicalJson, "utf8");
+  const sha256 = createHash("sha256").update(buf).digest("hex");
+  const tmpName = `.doc-stage-${randomUUID()}.json`;
+  const tmpAbs = assertContainedPath(args.stagingDir, tmpName, {
+    allowNonExistent: true,
+    rejectSymlinks: true,
+  });
+  assertContainedPath(args.studioRoot, tmpAbs, {
+    allowNonExistent: true,
+    rejectSymlinks: true,
+  });
+  const flags =
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  const handle = await open(tmpAbs, flags, 0o600);
+  let closed = false;
+  try {
+    let offset = 0;
+    while (offset < buf.byteLength) {
+      const { bytesWritten } = await handle.write(buf, offset, buf.byteLength - offset);
+      if (bytesWritten <= 0) {
+        throw new Error("Short write while staging Studio document.");
+      }
+      offset += bytesWritten;
+    }
+    await handle.sync();
+    await handle.close();
+    closed = true;
+    assertContainedPath(args.studioRoot, tmpAbs, { rejectSymlinks: true });
+    return { tmpAbs, sha256, sizeBytes: buf.byteLength };
+  } catch (err) {
+    if (!closed) {
+      await handle.close().catch(() => undefined);
+    }
+    await rm(tmpAbs, { force: true }).catch(() => undefined);
+    throw err;
+  }
+};
+
+const studioMaxJsonDepth = 16;
+const studioMaxJsonNodes = 20_000;
+const forbiddenUriSchemeRegex = /^\s*(?:file|https?|data|javascript|vbscript|blob|ftp):/i;
+const forbiddenHostOrTraversalPathRegex =
+  /(?:^\s*(?:\/[^\s]|~\/|\\\\|[A-Za-z]:[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)|\0)/;
+const delimitedReferenceKeyPattern =
+  /(?:^|[_-])(?:src|href|url|uri|path|filepath|image|img|media|backgroundimage|icon|logo)s?$/i;
+const camelReferenceKeyPattern =
+  /(?:Src|SRC|Href|HREF|Url|URL|Uri|URI|Path|PATH|FilePath|Image|Img|IMG|Media|BackgroundImage|Icon|Logo)s?$/;
+const isReferenceKey = (key: string): boolean =>
+  delimitedReferenceKeyPattern.test(key) || camelReferenceKeyPattern.test(key);
+const assetIdKeyPattern = /(?:^|[_-]|[a-z0-9])asset[_-]?ids?$/i;
+const libraryFileIdKeyPattern = /(?:^|[_-]|[a-z0-9])library[_-]?file[_-]?ids?$/i;
+const hexColorPattern = /^#[0-9a-fA-F]{6}$/;
+
+const scanUntrustedJsonTree = (
+  root: unknown,
+  seenAssetIds: ReadonlySet<string>,
+  extraLibraryFileIds: Set<string>,
+  state: { nodes: number },
+): { readonly ok: true } | StudioDocumentOpFailureWire => {
+  const walk = (
+    value: unknown,
+    depth: number,
+    parentKey: string | null,
+  ): { readonly ok: true } | StudioDocumentOpFailureWire => {
+    if (depth > studioMaxJsonDepth) {
+      return failDocOp(
+        "limit_exceeded",
+        `Document JSON nesting exceeds maximum depth of ${studioMaxJsonDepth}.`,
+      );
+    }
+    state.nodes += 1;
+    if (state.nodes > studioMaxJsonNodes) {
+      return failDocOp(
+        "limit_exceeded",
+        `Document JSON structure exceeds maximum of ${studioMaxJsonNodes} nodes.`,
+      );
+    }
+    if (typeof value === "string") {
+      if (forbiddenUriSchemeRegex.test(value) || forbiddenHostOrTraversalPathRegex.test(value)) {
+        return failDocOp(
+          "unauthorized_asset",
+          "Document fields cannot contain external URLs, data URIs, or host filesystem paths.",
+        );
+      }
+      if (parentKey !== null) {
+        if (libraryFileIdKeyPattern.test(parentKey)) {
+          if (!isSafeLibraryAssetFileId(value)) {
+            return failDocOp(
+              "unauthorized_asset",
+              `Invalid library file reference in field "${parentKey}".`,
+            );
+          }
+          extraLibraryFileIds.add(value);
+        } else if (assetIdKeyPattern.test(parentKey)) {
+          if (!seenAssetIds.has(value)) {
+            return failDocOp(
+              "unauthorized_asset",
+              `Field "${parentKey}" references undeclared asset "${value}".`,
+            );
+          }
+        } else if (
+          isReferenceKey(parentKey) &&
+          value.length > 0 &&
+          !hexColorPattern.test(value) &&
+          !seenAssetIds.has(value)
+        ) {
+          return failDocOp(
+            "unauthorized_asset",
+            `Field "${parentKey}" must reference a declared workspace asset ID.`,
+          );
+        }
+      }
+      return { ok: true };
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const res = walk(item, depth + 1, parentKey);
+        if (!res.ok) {
+          return res;
+        }
+      }
+      return { ok: true };
+    }
+    if (isPlainRecord(value)) {
+      for (const [k, v] of Object.entries(value)) {
+        const res = walk(v, depth + 1, k);
+        if (!res.ok) {
+          return res;
+        }
+      }
+      return { ok: true };
+    }
+    return { ok: true };
+  };
+  return walk(root, 0, null);
+};
+
+export const validateDocumentStructureAndSerialize = (
+  doc: StudioDocumentEnvelope,
+  registry: StudioDocumentHandlerRegistry,
+):
+  | {
+      readonly ok: true;
+      readonly canonicalJson: string;
+      readonly byteLength: number;
+      readonly extraLibraryFileIds: ReadonlySet<string>;
+    }
+  | StudioDocumentOpFailureWire => {
+  if (!isSafeDocumentId(doc.docId)) {
+    return failDocOp("invalid_payload", "Document identifier is invalid.");
+  }
+  if (doc.title.trim().length === 0) {
+    return failDocOp("invalid_payload", "Document title cannot be empty.");
+  }
+  if (doc.elements.length > studioMaxDocumentElements) {
+    return failDocOp(
+      "limit_exceeded",
+      `Document exceeds maximum of ${studioMaxDocumentElements} elements.`,
+    );
+  }
+  if (doc.charts.length > studioMaxDocumentCharts) {
+    return failDocOp(
+      "limit_exceeded",
+      `Document exceeds maximum of ${studioMaxDocumentCharts} charts.`,
+    );
+  }
+  if (doc.assets.length > studioMaxDocumentAssets) {
+    return failDocOp(
+      "limit_exceeded",
+      `Document exceeds maximum of ${studioMaxDocumentAssets} assets.`,
+    );
+  }
+
+  const seenAssetIds = new Set<string>();
+  for (const asset of doc.assets) {
+    if (!isSafeDocumentId(asset.assetId)) {
+      return failDocOp("invalid_payload", `Invalid asset identifier "${asset.assetId}".`);
+    }
+    if (seenAssetIds.has(asset.assetId)) {
+      return failDocOp("invalid_payload", `Duplicate asset identifier "${asset.assetId}".`);
+    }
+    seenAssetIds.add(asset.assetId);
+  }
+
+  const seenChartIds = new Set<string>();
+  for (const chart of doc.charts) {
+    const chartCheck = validateStudioChartSpec(chart);
+    if (!chartCheck.ok) {
+      const issue = chartCheck.issues[0];
+      return failDocOp(
+        "invalid_payload",
+        `Invalid chart specification${issue !== undefined ? ` (${issue.path}: ${issue.message})` : ""}.`,
+      );
+    }
+    if (seenChartIds.has(chart.id)) {
+      return failDocOp("invalid_payload", `Duplicate chart identifier "${chart.id}".`);
+    }
+    seenChartIds.add(chart.id);
+  }
+
+  const seenElementIds = new Set<string>();
+  const extraLibraryFileIds = new Set<string>();
+  const scanState = { nodes: 0 };
+  let totalChartCount = doc.charts.length;
+  for (const element of doc.elements) {
+    if (!isSafeDocumentId(element.id)) {
+      return failDocOp("invalid_payload", `Invalid element identifier "${element.id}".`);
+    }
+    if (seenElementIds.has(element.id)) {
+      return failDocOp("invalid_payload", `Duplicate element identifier "${element.id}".`);
+    }
+    seenElementIds.add(element.id);
+    if (element.chart !== undefined) {
+      totalChartCount += 1;
+      if (totalChartCount > studioMaxDocumentCharts) {
+        return failDocOp(
+          "limit_exceeded",
+          `Document exceeds maximum of ${studioMaxDocumentCharts} charts.`,
+        );
+      }
+      const chartCheck = validateStudioChartSpec(element.chart);
+      if (!chartCheck.ok) {
+        return failDocOp("invalid_payload", `Invalid inline chart on element "${element.id}".`);
+      }
+      if (seenChartIds.has(element.chart.id)) {
+        return failDocOp("invalid_payload", `Duplicate chart identifier "${element.chart.id}".`);
+      }
+      seenChartIds.add(element.chart.id);
+    }
+    if (
+      element.chartId !== undefined &&
+      !seenChartIds.has(element.chartId) &&
+      element.chart?.id !== element.chartId
+    ) {
+      return failDocOp(
+        "invalid_payload",
+        `Element "${element.id}" references unknown chart "${element.chartId}".`,
+      );
+    }
+    if (element.assetId !== undefined && !seenAssetIds.has(element.assetId)) {
+      return failDocOp(
+        "unauthorized_asset",
+        `Element "${element.id}" references undeclared asset "${element.assetId}".`,
+      );
+    }
+    if (element.kind === "image" && element.assetId === undefined) {
+      return failDocOp(
+        "unauthorized_asset",
+        `Image element "${element.id}" must reference an authorized workspace asset.`,
+      );
+    }
+    if (element.props !== undefined) {
+      const scanRes = scanUntrustedJsonTree(
+        element.props,
+        seenAssetIds,
+        extraLibraryFileIds,
+        scanState,
+      );
+      if (!scanRes.ok) {
+        return scanRes;
+      }
+    }
+  }
+
+  const metaScan = scanUntrustedJsonTree(
+    doc.metadata,
+    seenAssetIds,
+    extraLibraryFileIds,
+    scanState,
+  );
+  if (!metaScan.ok) {
+    return metaScan;
+  }
+  if (doc.body !== undefined) {
+    const bodyScan = scanUntrustedJsonTree(doc.body, seenAssetIds, extraLibraryFileIds, scanState);
+    if (!bodyScan.ok) {
+      return bodyScan;
+    }
+  }
+
+  const handler = registry.get(doc.kind);
+  if (handler?.validateEnvelope !== undefined) {
+    const handlerResult = handler.validateEnvelope(doc);
+    if (!handlerResult.ok) {
+      return handlerResult;
+    }
+  }
+
+  let canonicalJson: string;
+  try {
+    canonicalJson = canonicalJsonStringify(doc);
+  } catch {
+    return failDocOp("invalid_payload", "Document payload cannot be serialized as JSON.");
+  }
+  const byteLength = Buffer.byteLength(canonicalJson, "utf8");
+  if (byteLength > studioMaxDocumentBytes) {
+    return failDocOp(
+      "limit_exceeded",
+      `Document exceeds the ${studioMaxDocumentBytes}-byte maximum size.`,
+    );
+  }
+  return { ok: true, canonicalJson, byteLength, extraLibraryFileIds };
+};
+
+export const applyDocumentPatchOps = (
+  base: StudioDocumentEnvelope,
+  ops: ReadonlyArray<StudioDocumentPatchOp>,
+):
+  | { readonly ok: true; readonly document: StudioDocumentEnvelope }
+  | StudioDocumentOpFailureWire => {
+  if (ops.length === 0) {
+    return failDocOp("invalid_payload", "Patch requires at least one operation.");
+  }
+  if (ops.length > studioMaxDocumentPatchOps) {
+    return failDocOp(
+      "limit_exceeded",
+      `Patch exceeds maximum of ${studioMaxDocumentPatchOps} operations.`,
+    );
+  }
+
+  let title = base.title;
+  let elements: Array<StudioDocumentElement> = [...base.elements];
+  let charts: Array<StudioChartSpec> = [...base.charts];
+  let assets = [...base.assets];
+  let body = base.body;
+
+  for (const op of ops) {
+    switch (op.op) {
+      case "set_title": {
+        if (op.title.trim().length === 0) {
+          return failDocOp("invalid_payload", "Document title cannot be empty.");
+        }
+        title = op.title;
+        break;
+      }
+      case "upsert_element": {
+        if (!isSafeDocumentId(op.element.id)) {
+          return failDocOp("invalid_payload", `Invalid element identifier "${op.element.id}".`);
+        }
+        const existingIdx = elements.findIndex((el) => el.id === op.element.id);
+        if (existingIdx >= 0) {
+          if (op.index !== undefined) {
+            elements.splice(existingIdx, 1);
+            elements.splice(Math.min(op.index, elements.length), 0, op.element);
+          } else {
+            elements[existingIdx] = op.element;
+          }
+        } else {
+          if (elements.length + 1 > studioMaxDocumentElements) {
+            return failDocOp(
+              "limit_exceeded",
+              `Document exceeds maximum of ${studioMaxDocumentElements} elements.`,
+            );
+          }
+          const targetIdx =
+            op.index !== undefined ? Math.min(op.index, elements.length) : elements.length;
+          elements.splice(targetIdx, 0, op.element);
+        }
+        break;
+      }
+      case "remove_element": {
+        const idx = elements.findIndex((el) => el.id === op.elementId);
+        if (idx < 0) {
+          return failDocOp("not_found", `Element "${op.elementId}" was not found.`);
+        }
+        elements.splice(idx, 1);
+        break;
+      }
+      case "reorder_elements": {
+        if (op.elementIds.length !== elements.length) {
+          return failDocOp(
+            "invalid_payload",
+            "reorder_elements must list every existing element ID exactly once.",
+          );
+        }
+        const byId = new Map<string, StudioDocumentElement>();
+        for (const el of elements) {
+          byId.set(el.id, el);
+        }
+        const reordered: Array<StudioDocumentElement> = [];
+        const seen = new Set<string>();
+        for (const id of op.elementIds) {
+          if (seen.has(id)) {
+            return failDocOp(
+              "invalid_payload",
+              `Duplicate element ID "${id}" in reorder_elements.`,
+            );
+          }
+          const found = byId.get(id);
+          if (found === undefined) {
+            return failDocOp("invalid_payload", `Unknown element ID "${id}" in reorder_elements.`);
+          }
+          seen.add(id);
+          reordered.push(found);
+        }
+        elements = reordered;
+        break;
+      }
+      case "upsert_chart": {
+        const chartCheck = validateStudioChartSpec(op.chart);
+        if (!chartCheck.ok) {
+          return failDocOp("invalid_payload", "Invalid chart specification in upsert_chart.");
+        }
+        const existingIdx = charts.findIndex((c) => c.id === op.chart.id);
+        if (existingIdx >= 0) {
+          charts[existingIdx] = chartCheck.value;
+        } else {
+          if (charts.length + 1 > studioMaxDocumentCharts) {
+            return failDocOp(
+              "limit_exceeded",
+              `Document exceeds maximum of ${studioMaxDocumentCharts} charts.`,
+            );
+          }
+          charts.push(chartCheck.value);
+        }
+        break;
+      }
+      case "remove_chart": {
+        const idx = charts.findIndex((c) => c.id === op.chartId);
+        if (idx < 0) {
+          return failDocOp("not_found", `Chart "${op.chartId}" was not found.`);
+        }
+        charts.splice(idx, 1);
+        break;
+      }
+      case "upsert_asset": {
+        if (!isSafeDocumentId(op.asset.assetId)) {
+          return failDocOp("invalid_payload", `Invalid asset identifier "${op.asset.assetId}".`);
+        }
+        const existingIdx = assets.findIndex((a) => a.assetId === op.asset.assetId);
+        if (existingIdx >= 0) {
+          assets[existingIdx] = op.asset;
+        } else {
+          if (assets.length + 1 > studioMaxDocumentAssets) {
+            return failDocOp(
+              "limit_exceeded",
+              `Document exceeds maximum of ${studioMaxDocumentAssets} assets.`,
+            );
+          }
+          assets.push(op.asset);
+        }
+        break;
+      }
+      case "remove_asset": {
+        const idx = assets.findIndex((a) => a.assetId === op.assetId);
+        if (idx < 0) {
+          return failDocOp("not_found", `Asset "${op.assetId}" was not found.`);
+        }
+        assets.splice(idx, 1);
+        break;
+      }
+      case "replace_body": {
+        body = op.body;
+        break;
+      }
+      default: {
+        const exhaustive: never = op;
+        void exhaustive;
+        return failDocOp("invalid_payload", "Unsupported document patch operation.");
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    document: {
+      schemaVersion: base.schemaVersion,
+      kind: base.kind,
+      docId: base.docId,
+      title,
+      elements,
+      assets,
+      charts,
+      metadata: base.metadata,
+      ...(body !== undefined ? { body } : {}),
+    },
+  };
+};
+
+export const findChartInDocument = (
+  doc: StudioDocumentEnvelope,
+  chartId?: string,
+): StudioChartSpec | undefined => {
+  if (chartId !== undefined) {
+    const top = doc.charts.find((c) => c.id === chartId);
+    if (top !== undefined) {
+      return top;
+    }
+    for (const el of doc.elements) {
+      if (el.chart?.id === chartId) {
+        return el.chart;
+      }
+    }
+    return undefined;
+  }
+  if (doc.charts.length > 0) {
+    return doc.charts[0];
+  }
+  for (const el of doc.elements) {
+    if (el.chart !== undefined) {
+      return el.chart;
+    }
+  }
+  return undefined;
+};
+
+export const classifyRawDocumentValidationFailure = (raw: unknown): StudioDocumentOpFailureWire => {
+  if (isPlainRecord(raw)) {
+    if (Array.isArray(raw.ops) && raw.ops.length > studioMaxDocumentPatchOps) {
+      return failDocOp(
+        "limit_exceeded",
+        `Patch exceeds maximum of ${studioMaxDocumentPatchOps} operations.`,
+      );
+    }
+    const initDoc = isPlainRecord(raw.initialDocument) ? raw.initialDocument : undefined;
+    if (initDoc !== undefined) {
+      if (Array.isArray(initDoc.elements) && initDoc.elements.length > studioMaxDocumentElements) {
+        return failDocOp(
+          "limit_exceeded",
+          `Document exceeds maximum of ${studioMaxDocumentElements} elements.`,
+        );
+      }
+      if (Array.isArray(initDoc.charts) && initDoc.charts.length > studioMaxDocumentCharts) {
+        return failDocOp(
+          "limit_exceeded",
+          `Document exceeds maximum of ${studioMaxDocumentCharts} charts.`,
+        );
+      }
+      if (Array.isArray(initDoc.assets) && initDoc.assets.length > studioMaxDocumentAssets) {
+        return failDocOp(
+          "limit_exceeded",
+          `Document exceeds maximum of ${studioMaxDocumentAssets} assets.`,
+        );
+      }
+    }
+  }
+  return failDocOp("invalid_payload", "Invalid document operation payload.");
+};

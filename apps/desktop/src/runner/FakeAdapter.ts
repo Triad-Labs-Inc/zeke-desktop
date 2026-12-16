@@ -1,7 +1,7 @@
 import type { RunnerProviderCapability, StudioProvider } from "@zeke/shared";
 import { Effect } from "effect";
 import { randomUUID } from "node:crypto";
-import { resolveEffectivePrompt } from "./adapters/adapterUtils.ts";
+import { isRecord, resolveEffectivePrompt } from "./adapters/adapterUtils.ts";
 import type {
   AdapterRunHandle,
   AdapterRunInput,
@@ -32,7 +32,8 @@ export type FakeScenario =
   | "approval_and_crash_after_delivery"
   | "approval_allow_and_complete"
   | "stall_for_cancel"
-  | "resume_failure_fallback";
+  | "resume_failure_fallback"
+  | "document_ops_workflow";
 
 export interface FakeAdapterOptions {
   readonly provider?: StudioProvider;
@@ -64,7 +65,8 @@ const scenarioOf = (input: AdapterRunInput): FakeScenario => {
     raw === "approval_and_crash_after_delivery" ||
     raw === "approval_allow_and_complete" ||
     raw === "stall_for_cancel" ||
-    raw === "resume_failure_fallback"
+    raw === "resume_failure_fallback" ||
+    raw === "document_ops_workflow"
   ) {
     return raw;
   }
@@ -207,6 +209,45 @@ export const makeFakeAdapter = (options: FakeAdapterOptions = {}): HarnessAdapte
             return;
           }
           input.emitter.emitTextDelta(effectivePrompt);
+          input.emitter.emitTerminal({ status: "completed" });
+          return;
+        }
+
+        if (scenario === "document_ops_workflow") {
+          const ops = input.documentOps;
+          const rawSteps = input.target.options.extra?.documentOpsSteps;
+          const results: Array<unknown> = [];
+          if (ops !== undefined && Array.isArray(rawSteps)) {
+            let lastFileId: string | undefined;
+            let lastVersionId: string | undefined;
+            let lastVersionNumber: number | undefined;
+            for (const step of rawSteps) {
+              if (!isRecord(step)) {
+                continue;
+              }
+              const rec: Record<string, unknown> = { ...step };
+              if (rec.fileId === "$lastFileId" && lastFileId !== undefined) {
+                rec.fileId = lastFileId;
+              }
+              if (rec.expectedBaseVersionId === "$lastVersionId" && lastVersionId !== undefined) {
+                rec.expectedBaseVersionId = lastVersionId;
+              }
+              if (
+                rec.expectedBaseVersionNumber === "$lastVersionNumber" &&
+                lastVersionNumber !== undefined
+              ) {
+                rec.expectedBaseVersionNumber = lastVersionNumber;
+              }
+              const res = await ops.execute(rec);
+              results.push(res);
+              if (res.ok && res.operation !== "export") {
+                lastFileId = res.data.file.fileId;
+                lastVersionId = res.data.version.versionId;
+                lastVersionNumber = res.data.version.versionNumber;
+              }
+            }
+          }
+          input.emitter.emitTextDelta(JSON.stringify(results));
           input.emitter.emitTerminal({ status: "completed" });
           return;
         }

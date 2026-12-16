@@ -5,7 +5,9 @@ import {
   type RunnerProviderCapability,
   RunnerToMainEnvelope,
   type RunnerToMainMessage,
+  type StudioDocumentOpResponse,
   type StudioProvider,
+  type StudioScope,
   studioRunnerProtocolVersion,
 } from "@zeke/shared";
 import { Context, Effect, Layer, Schema } from "effect";
@@ -24,14 +26,15 @@ import {
   makeProbeChannel,
   safeErrorTag,
 } from "./runnerSupervisorControls.ts";
-import type {
-  ActiveRunTrack,
-  RunnerProcessHandle,
-  RunnerSupervisorOptions,
-  RunnerSupervisorPhase,
-  RunnerSupervisorService,
-  RunnerSupervisorState,
-  SupervisedStudioEvent,
+import {
+  type ActiveRunTrack,
+  makeInFlightDocOpTracker,
+  type RunnerProcessHandle,
+  type RunnerSupervisorOptions,
+  type RunnerSupervisorPhase,
+  type RunnerSupervisorService,
+  type RunnerSupervisorState,
+  type SupervisedStudioEvent,
 } from "./runnerSupervisorTypes.ts";
 import { StudioNotFoundError, StudioStore } from "./store/StudioStore.ts";
 
@@ -102,6 +105,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     const overflowedRuns = new Map<string, { readonly code: string; readonly message: string }>();
     const forgetStopWaiters = new Map<string, () => void>();
     const inFlightForgets = new Map<string, Promise<void>>();
+    const docOpTracker = makeInFlightDocOpTracker();
     const listeners = new Set<(event: SupervisedStudioEvent) => void>();
     const readyWaiters = new Set<(ready: boolean) => void>();
 
@@ -206,6 +210,15 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
 
     let sessionPolicyProvider:
       ((provider: StudioProvider) => ProviderSessionBindingPolicy) | undefined;
+    let documentOpHandler:
+      | ((args: {
+          readonly scope: StudioScope;
+          readonly chatId: string;
+          readonly runId: string;
+          readonly request: unknown;
+          readonly isActive?: () => boolean;
+        }) => Effect.Effect<StudioDocumentOpResponse>)
+      | undefined;
 
     const ackTracker = makeDurableAckTracker<ActiveRunTrack, CommittedRunEventDetail>({
       getCurrentEpoch: () => epoch,
@@ -356,6 +369,63 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           shutdownResolver?.();
           shutdownResolver = undefined;
           return;
+        case "document_op_request": {
+          const candidate = activeRuns.get(payload.runId);
+          const track =
+            candidate !== undefined && candidate.epoch === messageEpoch ? candidate : undefined;
+          const handler = documentOpHandler;
+          ackControl();
+          const sendReply = (response: StudioDocumentOpResponse) => {
+            if (messageEpoch === epoch && !isShuttingDownOrStopped()) {
+              postToRunner(
+                {
+                  _tag: "document_op_response",
+                  requestId: payload.requestId,
+                  runId: payload.runId,
+                  response,
+                },
+                messageEpoch,
+              );
+            }
+          };
+          if (isShuttingDownOrStopped() || track === undefined || handler === undefined) {
+            sendReply({
+              ok: false,
+              error: "not_found",
+              message: "No active run or document handler is available for this request.",
+            });
+            return;
+          }
+          const accepted = docOpTracker.tryTrack(track.runId, () =>
+            runPromise(
+              handler({
+                scope: track.scope,
+                chatId: track.chatId,
+                runId: track.runId,
+                request: payload.request,
+                isActive: () =>
+                  activeRuns.get(track.runId)?.epoch === messageEpoch && !isShuttingDownOrStopped(),
+              }),
+            )
+              .then(sendReply)
+              .catch((err) => {
+                logSupervisorError("document_op_request", err);
+                sendReply({
+                  ok: false,
+                  error: "storage_error",
+                  message: "Document operation failed unexpectedly.",
+                });
+              }),
+          );
+          if (!accepted) {
+            sendReply({
+              ok: false,
+              error: "limit_exceeded",
+              message: "Too many concurrent document operations are already in flight.",
+            });
+          }
+          return;
+        }
         case "RunnerError": {
           const candidate = payload.runId !== null ? activeRuns.get(payload.runId) : undefined;
           const track =
@@ -656,6 +726,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
 
         await recoveryInFlight;
         await drainCommitChainAndFlush(undefined);
+        await docOpTracker.drainAll();
         overflowedRuns.clear();
         ackTracker.clearAll();
         await pgids.killAll();
@@ -796,6 +867,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
               await stopWaiter;
             }
             await pgids.killForRun(targetEpoch, runId);
+            await docOpTracker.drainRun(runId);
             await drainCommitChain();
             ackTracker.dropRun(runId);
             await pgids.killForRun(targetEpoch, runId);
@@ -864,6 +936,10 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
 
       setSessionPolicyProvider: (provider) => {
         sessionPolicyProvider = provider;
+      },
+
+      setDocumentOpHandler: (handler) => {
+        documentOpHandler = handler;
       },
 
       onSuspend: Effect.promise(() => powerLifecycle.onSuspend()),

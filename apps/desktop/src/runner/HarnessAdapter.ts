@@ -5,6 +5,17 @@ import type {
   StudioApprovalDecision,
   StudioApprovalKind,
   StudioAttachmentRef,
+  StudioDocumentCreateRequest,
+  StudioDocumentCreateResult,
+  StudioDocumentExportRequest,
+  StudioDocumentExportResult,
+  StudioDocumentOpResponse,
+  StudioDocumentOpResult,
+  StudioDocumentPatchRequest,
+  StudioDocumentPatchResult,
+  StudioDocumentReadRequest,
+  StudioDocumentReadResult,
+  StudioDocumentToolSchema,
   StudioPlan,
   StudioProvider,
 } from "@zeke/shared";
@@ -44,6 +55,28 @@ export interface AdapterApprovalRequest {
 export interface AdapterApprovalOutcome {
   readonly decision: StudioApprovalDecision;
   readonly decisionNote: string | null;
+}
+
+/**
+ * Provider-agnostic document operations bridge supplied identically to every
+ * harness adapter (`claude-code`, `codex`, `antigravity`, `fake`). Every call
+ * crosses the epoch-fenced runner <-> Main protocol so Main binds the active
+ * run's verified `StudioScope` and `chatId`.
+ */
+export interface AdapterDocumentOpsBridge {
+  readonly create: (
+    request: StudioDocumentCreateRequest,
+  ) => Promise<StudioDocumentOpResult<StudioDocumentCreateResult>>;
+  readonly read: (
+    request: StudioDocumentReadRequest,
+  ) => Promise<StudioDocumentOpResult<StudioDocumentReadResult>>;
+  readonly patch: (
+    request: StudioDocumentPatchRequest,
+  ) => Promise<StudioDocumentOpResult<StudioDocumentPatchResult>>;
+  readonly export: (
+    request: StudioDocumentExportRequest,
+  ) => Promise<StudioDocumentOpResult<StudioDocumentExportResult>>;
+  readonly execute: (request: Record<string, unknown>) => Promise<StudioDocumentOpResponse>;
 }
 
 export interface AdapterRunEmitter {
@@ -88,6 +121,8 @@ export interface AdapterRunInput {
   readonly resumeGeneration: number;
   readonly processHost: ProcessHostService;
   readonly emitter: AdapterRunEmitter;
+  readonly documentOps?: AdapterDocumentOpsBridge;
+  readonly documentToolSchemas?: ReadonlyArray<StudioDocumentToolSchema>;
   readonly abortSignal: AbortSignal;
 }
 

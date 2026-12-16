@@ -6,6 +6,7 @@ import {
   type RunnerSupervisorPhase,
   type StudioApproval,
   type StudioApprovalDecision,
+  type StudioDocumentOpResponse,
   type StudioProvider,
   type StudioScope,
 } from "@zeke/shared";
@@ -129,9 +130,64 @@ export interface RunnerSupervisorService {
   readonly setSessionPolicyProvider?: (
     provider: ((provider: StudioProvider) => ProviderSessionBindingPolicy) | undefined,
   ) => void;
+  readonly setDocumentOpHandler?: (
+    handler:
+      | ((args: {
+          readonly scope: StudioScope;
+          readonly chatId: string;
+          readonly runId: string;
+          readonly request: unknown;
+          readonly isActive?: () => boolean;
+        }) => Effect.Effect<StudioDocumentOpResponse>)
+      | undefined,
+  ) => void;
   readonly onSuspend: Effect.Effect<void>;
   readonly onResume: Effect.Effect<void>;
   readonly resetCircuitBreaker: Effect.Effect<void>;
   readonly shutdown: (graceMillis?: number) => Effect.Effect<void>;
   readonly subscribe: (listener: (event: SupervisedStudioEvent) => void) => () => void;
 }
+
+export interface InFlightDocOpTracker {
+  readonly tryTrack: (runId: string, work: () => Promise<void>) => boolean;
+  readonly drainRun: (runId: string) => Promise<void>;
+  readonly drainAll: () => Promise<void>;
+}
+
+export const makeInFlightDocOpTracker = (maxPerRun = 8, maxGlobal = 16): InFlightDocOpTracker => {
+  const byRun = new Map<string, Set<Promise<void>>>();
+  let total = 0;
+  return {
+    tryTrack: (runId, work) => {
+      const runSet = byRun.get(runId) ?? new Set<Promise<void>>();
+      if (runSet.size >= maxPerRun || total >= maxGlobal) {
+        return false;
+      }
+      byRun.set(runId, runSet);
+      total += 1;
+      const task = work().finally(() => {
+        total = Math.max(0, total - 1);
+        runSet.delete(task);
+        if (runSet.size === 0 && byRun.get(runId) === runSet) {
+          byRun.delete(runId);
+        }
+      });
+      runSet.add(task);
+      return true;
+    },
+    drainRun: async (runId) => {
+      while (true) {
+        const pending = byRun.get(runId);
+        if (pending === undefined || pending.size === 0) return;
+        await Promise.allSettled(Array.from(pending));
+      }
+    },
+    drainAll: async () => {
+      while (byRun.size > 0) {
+        const batch = Array.from(byRun.values()).flatMap((s) => Array.from(s));
+        if (batch.length === 0) break;
+        await Promise.allSettled(batch);
+      }
+    },
+  };
+};

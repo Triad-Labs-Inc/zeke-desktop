@@ -3,6 +3,7 @@ import {
   type RunnerLimits,
   type RunnerToMainEnvelope,
   type RunnerToMainMessage,
+  studioMaxDocumentBytes,
   studioRunnerProtocolVersion,
 } from "@zeke/shared";
 
@@ -31,6 +32,7 @@ import {
 
 const minDefaultQueuedBytesPerRun = 4 * 1024 * 1024;
 const minDefaultQueuedBytesGlobal = 16 * 1024 * 1024;
+const maxDocumentOpControlFrameBytes = studioMaxDocumentBytes + 128 * 1024;
 
 export const isControlBypassPayload = (payload: RunnerToMainMessage): boolean => {
   switch (payload["_tag"]) {
@@ -42,6 +44,7 @@ export const isControlBypassPayload = (payload: RunnerToMainMessage): boolean =>
     case "CapabilitiesReport":
     case "ShutdownComplete":
     case "RunnerError":
+    case "document_op_request":
       return true;
     case "RunStarted":
     case "TextDelta":
@@ -198,14 +201,17 @@ export const makeRunnerOutboundQueue = (
       seq: nextSeq,
       payload: frame.payload,
     };
+    // Document ops bypass streaming backpressure and are bounded independently so
+    // a large document payload never starves sibling runs' streaming headroom.
+    const accountedBytes = frame.payload["_tag"] === "document_op_request" ? 0 : frame.bytes;
     unackedFrames.set(nextSeq, {
-      bytes: frame.bytes,
+      bytes: accountedBytes,
       runId: frame.runId,
       isTerminal: frame.payload["_tag"] === "RunTerminal",
     });
-    unackedGlobalBytes += frame.bytes;
+    unackedGlobalBytes += accountedBytes;
     if (frame.runId !== undefined) {
-      unackedRunBytes.set(frame.runId, (unackedRunBytes.get(frame.runId) ?? 0) + frame.bytes);
+      unackedRunBytes.set(frame.runId, (unackedRunBytes.get(frame.runId) ?? 0) + accountedBytes);
     }
     options.sendEnvelope(envelope);
   };
@@ -330,10 +336,14 @@ export const makeRunnerOutboundQueue = (
         return false;
       }
       const runId = runIdOfPayload(payload);
+      const bytes = estimatePayloadBytes(payload);
+      if (payload["_tag"] === "document_op_request" && bytes > maxDocumentOpControlFrameBytes) {
+        return false;
+      }
       const frame: PendingOutbound = {
         payload,
         envelopeEpoch,
-        bytes: estimatePayloadBytes(payload),
+        bytes,
         runId,
       };
 

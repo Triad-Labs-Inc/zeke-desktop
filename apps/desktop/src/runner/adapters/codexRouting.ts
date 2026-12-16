@@ -9,6 +9,7 @@ import {
   raceWithAbort,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
+import { tryHandleStudioDocumentRpcRequest } from "./documentOpsTools.ts";
 import {
   extractCodexFileChangePaths,
   isCodexAuthError,
@@ -500,6 +501,12 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
     handleServerRequest: async (request) => {
       const params = isRecord(request.params) ? request.params : {};
       const turn = resolveTurn(params);
+      if (isTurnActive(turn)) {
+        const docOp = tryHandleStudioDocumentRpcRequest(turn.input, request);
+        if (docOp !== undefined) {
+          return docOp;
+        }
+      }
       switch (request.method) {
         case "item/commandExecution/requestApproval":
         case "execCommandApproval":
