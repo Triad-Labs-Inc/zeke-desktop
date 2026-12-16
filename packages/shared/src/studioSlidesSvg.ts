@@ -46,8 +46,15 @@ export interface StudioSlideResolvedAsset {
 export const safeStudioRasterDataUrlPattern =
   /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
 
+const safeStudioPrintAssetUrlPattern =
+  /^zeke-slides-print:\/\/render\/[A-Za-z0-9-]{1,64}\/assets\/\d+$/;
+
 export const isSafeStudioRasterDataUrl = (url: string | undefined): url is string =>
   typeof url === "string" && safeStudioRasterDataUrlPattern.test(url);
+
+const isSafeStudioRasterHref = (href: string | undefined): href is string =>
+  typeof href === "string" &&
+  (safeStudioRasterDataUrlPattern.test(href) || safeStudioPrintAssetUrlPattern.test(href));
 
 const fontWeightNumber: Readonly<Record<StudioSlideFontWeight, number>> = {
   normal: 400,
@@ -99,6 +106,24 @@ const getOwnResolvedAsset = (
   assetId !== undefined && Object.prototype.hasOwnProperty.call(resolvedAssets, assetId)
     ? resolvedAssets[assetId]
     : undefined;
+
+const resolveAssetHref = (
+  assetId: string | undefined,
+  resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>,
+  assetHrefById?: Readonly<Record<string, string>>,
+): string | undefined => {
+  if (assetId === undefined) {
+    return undefined;
+  }
+  if (assetHrefById !== undefined && Object.prototype.hasOwnProperty.call(assetHrefById, assetId)) {
+    const customHref = assetHrefById[assetId];
+    return isSafeStudioRasterHref(customHref) ? customHref : undefined;
+  }
+  const asset = getOwnResolvedAsset(resolvedAssets, assetId);
+  return asset !== undefined && isSafeStudioRasterDataUrl(asset.dataUrl)
+    ? asset.dataUrl
+    : undefined;
+};
 
 const renderTextElementSvg = (
   el: StudioSlideTextElement,
@@ -287,11 +312,11 @@ const renderShapeElementSvg = (
 const renderImageElementSvg = (
   el: StudioSlideImageElement,
   theme: StudioSlideTheme,
-  asset: StudioSlideResolvedAsset | undefined,
+  href: string | undefined,
   clipId: string,
 ): string => {
   const radius = el.borderRadius ?? 0;
-  if (asset === undefined || !isSafeStudioRasterDataUrl(asset.dataUrl)) {
+  if (!isSafeStudioRasterHref(href)) {
     return [
       `<g>`,
       `<rect x="${round2(el.x)}" y="${round2(el.y)}" width="${round2(el.width)}" height="${round2(el.height)}" rx="${round2(radius)}" fill="${safeSvgColor(theme.surface, "#F3F4F6")}" stroke="${safeSvgColor(theme.border, "#D1D5DB")}" stroke-width="1.5"/>`,
@@ -307,7 +332,7 @@ const renderImageElementSvg = (
   return [
     `<g>`,
     `<defs><clipPath id="${clipId}"><rect x="${round2(el.x)}" y="${round2(el.y)}" width="${round2(el.width)}" height="${round2(el.height)}" rx="${round2(radius)}"/></clipPath></defs>`,
-    `<image href="${asset.dataUrl}" x="${round2(el.x)}" y="${round2(el.y)}" width="${round2(el.width)}" height="${round2(el.height)}" preserveAspectRatio="${preserveAspectRatio}" clip-path="url(#${clipId})" data-asset-id="${escapeSvgText(el.assetId)}">${titleNode}</image>`,
+    `<image href="${href}" x="${round2(el.x)}" y="${round2(el.y)}" width="${round2(el.width)}" height="${round2(el.height)}" preserveAspectRatio="${preserveAspectRatio}" clip-path="url(#${clipId})" data-asset-id="${escapeSvgText(el.assetId)}">${titleNode}</image>`,
     `</g>`,
   ].join("");
 };
@@ -523,6 +548,7 @@ export interface RenderStudioSlideSvgArgs {
   readonly theme: StudioSlideTheme;
   readonly charts: ReadonlyArray<StudioChartSpec>;
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
+  readonly assetHrefById?: Readonly<Record<string, string>>;
   readonly slideIndex: number;
 }
 
@@ -531,12 +557,12 @@ export interface RenderStudioSlideSvgArgs {
  * vector `<svg>` sharing the exact layout rules of `StudioSlideCanvas`.
  */
 export const renderStudioSlideSvg = (args: RenderStudioSlideSvgArgs): string => {
-  const { slide, theme, charts, resolvedAssets, slideIndex } = args;
+  const { slide, theme, charts, resolvedAssets, assetHrefById, slideIndex } = args;
   const ordered = slide.elements
     .map((el, idx) => ({ el, idx }))
     .sort((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.idx - b.idx);
 
-  const bgAsset = getOwnResolvedAsset(resolvedAssets, slide.background?.assetId);
+  const bgHref = resolveAssetHref(slide.background?.assetId, resolvedAssets, assetHrefById);
   const bgColor = safeSvgColor(slide.background?.color, theme.background);
   const ariaLabel = escapeSvgText(slide.title ?? `Slide ${slideIndex + 1}`);
 
@@ -545,13 +571,13 @@ export const renderStudioSlideSvg = (args: RenderStudioSlideSvgArgs): string => 
     `<rect x="0" y="0" width="${studioSlideWidth}" height="${studioSlideHeight}" fill="${bgColor}"/>`,
   ];
 
-  if (bgAsset !== undefined && isSafeStudioRasterDataUrl(bgAsset.dataUrl)) {
+  if (bgHref !== undefined) {
     const bgAssetAttr =
       slide.background?.assetId !== undefined
         ? ` data-asset-id="${escapeSvgText(slide.background.assetId)}"`
         : "";
     parts.push(
-      `<image href="${bgAsset.dataUrl}" x="0" y="0" width="${studioSlideWidth}" height="${studioSlideHeight}" preserveAspectRatio="xMidYMid slice"${bgAssetAttr}/>`,
+      `<image href="${bgHref}" x="0" y="0" width="${studioSlideWidth}" height="${studioSlideHeight}" preserveAspectRatio="xMidYMid slice"${bgAssetAttr}/>`,
     );
   }
 
@@ -577,7 +603,7 @@ export const renderStudioSlideSvg = (args: RenderStudioSlideSvgArgs): string => 
         body = renderImageElementSvg(
           el,
           theme,
-          getOwnResolvedAsset(resolvedAssets, el.assetId),
+          resolveAssetHref(el.assetId, resolvedAssets, assetHrefById),
           clipId,
         );
         break;
@@ -711,10 +737,11 @@ export interface RenderStudioSlidesPrintHtmlArgs {
   readonly deck: StudioSlidesDeck;
   readonly charts: ReadonlyArray<StudioChartSpec>;
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
+  readonly assetHrefById?: Readonly<Record<string, string>>;
   readonly provenance?: StudioCompanionPdfProvenance;
 }
 
-const printCsp = "default-src 'none'; img-src data:; style-src 'unsafe-inline';";
+const printCsp = "default-src 'none'; img-src data: zeke-slides-print:; style-src 'unsafe-inline';";
 
 /**
  * Builds a self-contained static HTML print document for isolated Electron
@@ -722,7 +749,7 @@ const printCsp = "default-src 'none'; img-src data:; style-src 'unsafe-inline';"
  * external fetches, strict CSP).
  */
 export const renderStudioSlidesPrintHtml = (args: RenderStudioSlidesPrintHtmlArgs): string => {
-  const { title, deck, charts, resolvedAssets, provenance } = args;
+  const { title, deck, charts, resolvedAssets, assetHrefById, provenance } = args;
   const pages = deck.slides
     .map((slide, slideIndex) => {
       const svg = renderStudioSlideSvg({
@@ -730,6 +757,7 @@ export const renderStudioSlidesPrintHtml = (args: RenderStudioSlidesPrintHtmlArg
         theme: deck.theme,
         charts,
         resolvedAssets,
+        ...(assetHrefById !== undefined ? { assetHrefById } : {}),
         slideIndex,
       });
       return `<section class="slide-page" data-slide-id="${escapeSvgText(slide.id)}">${svg}</section>`;

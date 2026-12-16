@@ -801,7 +801,9 @@ describe("studioSlides IR, validation, hashing, and overflow detection", () => {
     });
 
     expect(html).toContain("<!DOCTYPE html>");
-    expect(html).toContain("default-src 'none'; img-src data:; style-src 'unsafe-inline';");
+    expect(html).toContain(
+      "default-src 'none'; img-src data: zeke-slides-print:; style-src 'unsafe-inline';",
+    );
     expect(html).toContain("@page { size: 13.333333in 7.5in; margin: 0; }");
     expect(html).toContain("Q4 &lt;Review&gt; &amp; &quot;Board&quot;");
     expect(html).toContain(formatStudioCompanionPdfMarker(provenance));

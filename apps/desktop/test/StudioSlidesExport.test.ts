@@ -18,6 +18,7 @@ import { afterEach } from "vitest";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import {
+  exportSlidesToPdfEffect,
   isAllowedSlidesPrintRequestUrl,
   readVerifiedCompanionPdfAsync,
   sha256HexBytes,
@@ -478,13 +479,20 @@ describe("Studio Slides PDF & Editable PPTX Exports (#387)", () => {
           assert.strictEqual(printReq.slideCount, 3);
           assert.include(
             printReq.html,
-            "default-src 'none'; img-src data:; style-src 'unsafe-inline';",
+            "default-src 'none'; img-src data: zeke-slides-print:; style-src 'unsafe-inline';",
           );
           assert.include(printReq.html, "@page { size: 13.333333in 7.5in; margin: 0; }");
           assert.include(printReq.html, "Q4 Operating Review");
           assert.include(printReq.html, "North America");
           assert.include(printReq.html, `data-chart-id="chart-column"`);
-          assert.include(printReq.html, `data:image/png;base64,${tinyPngBytes.toString("base64")}`);
+          assert.isDefined(printReq.assetsByUrl);
+          assert.strictEqual(printReq.assetsByUrl.size, 1);
+          const firstAsset = Array.from(printReq.assetsByUrl.entries())[0];
+          assert.isDefined(firstAsset);
+          const [assetUrl, assetEntry] = firstAsset;
+          assert.include(printReq.html, assetUrl);
+          assert.strictEqual(assetEntry.mimeType, "image/png");
+          assert.deepStrictEqual(Array.from(assetEntry.bytes), Array.from(tinyPngBytes));
           assert.include(printReq.html, formatStudioCompanionPdfMarker(printReq.provenance));
           assert.isFalse(printReq.html.includes("<script"));
           assert.isFalse(printReq.html.includes("<foreignObject"));
@@ -623,11 +631,19 @@ describe("Studio Slides PDF & Editable PPTX Exports (#387)", () => {
 
   it("enforces strict URL allowlist for isolated Electron printToPDF requests", () => {
     const expected = `${studioSlidesPrintProtocolScheme}://render/token-123/index.html`;
+    const allowedAsset = `${studioSlidesPrintProtocolScheme}://render/token-123/assets/0`;
+    const wrongTokenAsset = `${studioSlidesPrintProtocolScheme}://render/other-token/assets/0`;
+    const allowedSet = new Set([allowedAsset, wrongTokenAsset, "https://evil.example/leak.png"]);
     const safePng = `data:image/png;base64,${tinyPngBytes.toString("base64")}`;
 
-    assert.isTrue(isAllowedSlidesPrintRequestUrl(expected, expected));
-    assert.isTrue(isAllowedSlidesPrintRequestUrl(safePng, expected));
+    assert.isTrue(isAllowedSlidesPrintRequestUrl(expected, expected, allowedSet));
+    assert.isTrue(isAllowedSlidesPrintRequestUrl(allowedAsset, expected, allowedSet));
+    assert.isTrue(isAllowedSlidesPrintRequestUrl(safePng, expected, allowedSet));
 
+    assert.isFalse(isAllowedSlidesPrintRequestUrl(wrongTokenAsset, expected, allowedSet));
+    assert.isFalse(
+      isAllowedSlidesPrintRequestUrl("https://evil.example/leak.png", expected, allowedSet),
+    );
     assert.isFalse(
       isAllowedSlidesPrintRequestUrl(
         `${studioSlidesPrintProtocolScheme}://render/other-token/index.html`,
@@ -757,6 +773,91 @@ describe("Studio Slides PDF & Editable PPTX Exports (#387)", () => {
         if (!swappedResult.ok) {
           assert.strictEqual(swappedResult.reason, "pdf_sha256_mismatch");
         }
+
+        // 5. Line chart preserves null gaps (no fake 0) and exports chart subtitle as editable text.
+        const gapChart: StudioChartSpec = {
+          id: "chart-gap-sub",
+          kind: "line",
+          title: "Monthly Latency",
+          subtitle: "Median p50 in milliseconds (FY26)",
+          categories: ["Jan", "Feb", "Mar", "Apr"],
+          series: [{ id: "p50", name: "p50", values: [22, 18, null, 11] }],
+        };
+        const gapDeck: StudioSlidesDeck = {
+          schemaVersion: studioSlidesSchemaVersion,
+          width: studioSlideWidth,
+          height: studioSlideHeight,
+          theme: defaultStudioSlideTheme,
+          slides: [
+            {
+              id: "slide-gap",
+              elements: [
+                {
+                  id: "el-gap-chart",
+                  kind: "chart",
+                  x: 40,
+                  y: 40,
+                  width: 800,
+                  height: 450,
+                  chartId: gapChart.id,
+                },
+              ],
+            },
+          ],
+        };
+        const gapExported = yield* exportSlidesToPptxEffect({
+          title: "Gap & Subtitle Deck",
+          deck: gapDeck,
+          charts: [gapChart],
+          resolvedAssets: {},
+        });
+        const gapZip = openSafeZip(gapExported.bytes);
+        const gapChartEntry = Array.from(gapZip.entries.keys()).find((k) =>
+          /^ppt\/charts\/chart\d+\.xml$/.test(k),
+        );
+        assert.isDefined(gapChartEntry);
+        const gapChartXml = yield* Effect.promise(() => gapZip.readEntryText(gapChartEntry));
+        assert.include(gapChartXml, '<c:pt idx="2"><c:v></c:v></c:pt>');
+        assert.include(gapChartXml, '<c:dispBlanksAs val="gap"/>');
+        const gapSlideXml = yield* Effect.promise(() =>
+          gapZip.readEntryText("ppt/slides/slide1.xml"),
+        );
+        assert.include(gapSlideXml, "Monthly Latency");
+        assert.include(gapSlideXml, "Median p50 in milliseconds (FY26)");
+
+        // 6. Repeated large background across 10 slides is deduplicated via print protocol URLs
+        //    so HTML stays small instead of repeating multi-MB base64 per slide.
+        const repeatedDeck: StudioSlidesDeck = {
+          schemaVersion: studioSlidesSchemaVersion,
+          width: studioSlideWidth,
+          height: studioSlideHeight,
+          theme: defaultStudioSlideTheme,
+          slides: Array.from({ length: 10 }, (_, idx) => ({
+            id: `bg-slide-${idx}`,
+            background: { assetId: "shared-bg" },
+            elements: [],
+          })),
+        };
+        const bigPayload = Buffer.alloc(128 * 1024, 0x41);
+        tinyPngBytes.copy(bigPayload, 0);
+        const sharedBgDataUrl = `data:image/png;base64,${bigPayload.toString("base64")}`;
+        let capturedRepeated: StudioSlidesPdfPrintRequest | undefined;
+        const repeatedPdf = yield* exportSlidesToPdfEffect({
+          title: "Shared Background Deck",
+          file: { fileId: "file-bg-1" },
+          version: { versionId: "ver-1", versionNumber: 1, sha256: "b".repeat(64) },
+          deck: repeatedDeck,
+          charts: [],
+          resolvedAssets: { "shared-bg": { dataUrl: sharedBgDataUrl, mimeType: "image/png" } },
+          printer: async (req) => {
+            capturedRepeated = req;
+            return fakePdfBytes;
+          },
+        });
+        assert.strictEqual(repeatedPdf.fileName, "Shared-Background-Deck.pdf");
+        assert.isDefined(capturedRepeated);
+        assert.strictEqual(capturedRepeated.assetsByUrl?.size, 1);
+        assert.isBelow(Buffer.byteLength(capturedRepeated.html, "utf8"), 32 * 1024);
       }),
   );
 });

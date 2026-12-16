@@ -473,5 +473,50 @@ describe("Imported .pptx Preservation, Fidelity Warnings & OOXML Hardening (#387
       tableOnlyDeck.slides[0]!.elements.filter((e) => e.kind === "table").length,
       1,
     );
+
+    // 6. Moved & scaled <p:grpSp> carries group off/ext/chOff/chExt into child slide boxes.
+    const groupedPptx = buildTestZip([
+      {
+        name: "ppt/presentation.xml",
+        content: `<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`,
+      },
+      {
+        name: "ppt/_rels/presentation.xml.rels",
+        content: `<?xml version="1.0"?><Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>`,
+      },
+      {
+        name: "ppt/slides/slide1.xml",
+        content: `<?xml version="1.0"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:grpSp>
+                <p:nvGrpSpPr><p:cNvPr id="10" name="Group 1"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+                <p:grpSpPr>
+                  <a:xfrm>
+                    <a:off x="3048000" y="1714500"/>
+                    <a:ext cx="6096000" cy="3429000"/>
+                    <a:chOff x="0" y="0"/>
+                    <a:chExt cx="12192000" cy="6858000"/>
+                  </a:xfrm>
+                </p:grpSpPr>
+                <p:sp>
+                  <p:nvSpPr><p:cNvPr id="11" name="Grouped Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                  <p:spPr>
+                    <a:xfrm>
+                      <a:off x="0" y="0"/>
+                      <a:ext cx="6096000" cy="3429000"/>
+                    </a:xfrm>
+                  </p:spPr>
+                  <p:txBody><a:p><a:r><a:t>Inside Group</a:t></a:r></a:p></p:txBody>
+                </p:sp>
+              </p:grpSp>
+            </p:spTree></p:cSld>
+          </p:sld>`,
+      },
+    ]);
+    const groupedDeck = await parsePptxDeck(groupedPptx);
+    const groupedText = groupedDeck.slides[0]!.elements[0]!;
+    assert.strictEqual(groupedText.kind, "text");
+    assert.deepStrictEqual(groupedText.box, { xPct: 25, yPct: 25, wPct: 25, hPct: 25 });
   });
 });

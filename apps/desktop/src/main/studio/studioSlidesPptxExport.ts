@@ -593,8 +593,8 @@ const mapLegendPos = (pos: StudioChartLegendPosition): "t" | "b" | "r" => {
   return "b";
 };
 
-const sanitizeChartNumericValue = (value: number | null | undefined): number =>
-  typeof value === "number" && Number.isFinite(value) ? value : 0;
+const sanitizeChartNumericValue = (value: number | null | undefined): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
 
 const resolveValFormatCode = (spec: StudioChartSpec): string | undefined => {
   const format = spec.valueAxis?.format;
@@ -670,8 +670,14 @@ const addChartElement = (
   const valFormatCode = resolveValFormatCode(spec);
   const safeCategories = spec.categories.map(sanitizeXmlText);
 
+  // PptxGenJS runtime supports `null` entries as blank OOXML chart cells (`<c:v></c:v>`)
+  // paired with `displayBlanksAs: "gap"`, though its d.ts omits `null` on `OptsChartData.values`.
   let chartType: PptxGenJS.CHART_NAME;
-  let data: Array<PptxGenJS.OptsChartData>;
+  let data: Array<{
+    readonly name: string;
+    readonly labels?: Array<string>;
+    readonly values: Array<number | null>;
+  }>;
 
   switch (spec.kind) {
     case "bar":
@@ -707,7 +713,10 @@ const addChartElement = (
         {
           name: sanitizeXmlText(primary.name),
           labels: [...safeCategories],
-          values: primary.values.map((v) => Math.max(0, sanitizeChartNumericValue(v))),
+          values: primary.values.map((v) => {
+            const num = sanitizeChartNumericValue(v);
+            return num === null ? null : Math.max(0, num);
+          }),
         },
       ];
       break;
@@ -734,18 +743,69 @@ const addChartElement = (
     }
   }
 
-  const safeTitle = spec.title !== undefined ? sanitizeXmlText(spec.title) : "";
+  const safeTitle = spec.title !== undefined ? sanitizeXmlText(spec.title).trim() : "";
+  const safeSubtitle = spec.subtitle !== undefined ? sanitizeXmlText(spec.subtitle).trim() : "";
+  const hasSubtitle = safeSubtitle.length > 0;
+  const totalHeightPx = Math.max(1, finiteOr(el.height, 1));
+  const totalWidthPx = Math.max(1, finiteOr(el.width, 1));
+
+  // When a subtitle is present, emit an editable header (title + subtitle) above the
+  // native OOXML chart inside the exact same bounding box so context is never dropped
+  // or overlapped by the chart's internal title area.
+  let chartY = el.y;
+  let chartH = totalHeightPx;
+  if (hasSubtitle) {
+    const headerRuns: Array<PptxGenJS.TextProps> = [];
+    if (safeTitle.length > 0) {
+      headerRuns.push({
+        text: safeTitle,
+        options: {
+          fontFace,
+          fontSize: 12,
+          bold: true,
+          color: fgHex,
+          breakLine: true,
+        },
+      });
+    }
+    headerRuns.push({
+      text: safeSubtitle,
+      options: {
+        fontFace,
+        fontSize: 9.5,
+        bold: false,
+        color: mutedHex,
+      },
+    });
+    const desiredHeaderPx = safeTitle.length > 0 ? 44 : 22;
+    const headerPx = Math.min(desiredHeaderPx, Math.max(16, Math.floor(totalHeightPx * 0.3)));
+    slide.addText(headerRuns, {
+      x: pxToIn(el.x),
+      y: pxToIn(el.y),
+      w: positivePxToIn(totalWidthPx),
+      h: positivePxToIn(headerPx),
+      fill: { color: bgHex },
+      align: "left",
+      valign: "top",
+      margin: [3, 6, 0, 6],
+      wrap: true,
+    });
+    chartY = el.y + headerPx;
+    chartH = Math.max(40, totalHeightPx - headerPx);
+  }
+
   const chartOpts: PptxGenJS.IChartOpts = {
     x: pxToIn(el.x),
-    y: pxToIn(el.y),
-    w: positivePxToIn(el.width),
-    h: positivePxToIn(el.height),
+    y: pxToIn(chartY),
+    w: positivePxToIn(totalWidthPx),
+    h: positivePxToIn(chartH),
     chartColors,
+    displayBlanksAs: "gap",
     ...(spec.kind === "area" ? { chartColorsOpacity: 35 } : {}),
     chartArea: { fill: { color: bgHex }, roundedCorners: false },
     plotArea: { fill: { color: bgHex } },
-    showTitle: safeTitle.trim().length > 0,
-    ...(safeTitle.trim().length > 0
+    showTitle: !hasSubtitle && safeTitle.length > 0,
+    ...(!hasSubtitle && safeTitle.length > 0
       ? {
           title: safeTitle,
           titleColor: fgHex,

@@ -184,10 +184,83 @@ const relsPathFor = (entryPath: string): string => {
 
 const clampPct = (v: number): number => Math.max(0, Math.min(100, Math.round(v * 100) / 100));
 
+interface GroupTransform {
+  readonly scaleX: number;
+  readonly scaleY: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+}
+
+const identityGroupTransform: GroupTransform = {
+  scaleX: 1,
+  scaleY: 1,
+  offsetX: 0,
+  offsetY: 0,
+};
+
+const composeGroupTransform = (parent: GroupTransform, grpSp: XmlNode): GroupTransform => {
+  const grpSpPr = xmlChild(grpSp, "grpSpPr");
+  const xfrm = grpSpPr !== undefined ? xmlChild(grpSpPr, "xfrm") : undefined;
+  if (xfrm === undefined) {
+    return parent;
+  }
+  const off = xmlChild(xfrm, "off");
+  const ext = xmlChild(xfrm, "ext");
+  const chOff = xmlChild(xfrm, "chOff");
+  const chExt = xmlChild(xfrm, "chExt");
+  if (off === undefined || ext === undefined || chOff === undefined || chExt === undefined) {
+    return parent;
+  }
+  const gx = Number.parseFloat(off.attrs.x ?? "");
+  const gy = Number.parseFloat(off.attrs.y ?? "");
+  const gcx = Number.parseFloat(ext.attrs.cx ?? "");
+  const gcy = Number.parseFloat(ext.attrs.cy ?? "");
+  const chx = Number.parseFloat(chOff.attrs.x ?? "");
+  const chy = Number.parseFloat(chOff.attrs.y ?? "");
+  const chcx = Number.parseFloat(chExt.attrs.cx ?? "");
+  const chcy = Number.parseFloat(chExt.attrs.cy ?? "");
+  if (
+    !Number.isFinite(gx) ||
+    !Number.isFinite(gy) ||
+    !Number.isFinite(gcx) ||
+    !Number.isFinite(gcy) ||
+    !Number.isFinite(chx) ||
+    !Number.isFinite(chy) ||
+    !Number.isFinite(chcx) ||
+    !Number.isFinite(chcy) ||
+    gcx <= 0 ||
+    gcy <= 0 ||
+    chcx <= 0 ||
+    chcy <= 0
+  ) {
+    return parent;
+  }
+  const localScaleX = gcx / chcx;
+  const localScaleY = gcy / chcy;
+  const localOffsetX = gx - chx * localScaleX;
+  const localOffsetY = gy - chy * localScaleY;
+  const scaleX = parent.scaleX * localScaleX;
+  const scaleY = parent.scaleY * localScaleY;
+  const offsetX = parent.scaleX * localOffsetX + parent.offsetX;
+  const offsetY = parent.scaleY * localOffsetY + parent.offsetY;
+  if (
+    !Number.isFinite(scaleX) ||
+    !Number.isFinite(scaleY) ||
+    !Number.isFinite(offsetX) ||
+    !Number.isFinite(offsetY) ||
+    scaleX <= 0 ||
+    scaleY <= 0
+  ) {
+    return parent;
+  }
+  return { scaleX, scaleY, offsetX, offsetY };
+};
+
 const parseTransformBox = (
   node: XmlNode,
   slideWidthEmu: number,
   slideHeightEmu: number,
+  groupTransform: GroupTransform = identityGroupTransform,
 ): SlideBox | null => {
   const spPr = xmlChild(node, "spPr");
   const xfrm = xmlChild(spPr ?? node, "xfrm");
@@ -209,11 +282,25 @@ const parseTransformBox = (
   if (cx <= 0 || cy <= 0 || slideWidthEmu <= 0 || slideHeightEmu <= 0) {
     return null;
   }
+  const absX = x * groupTransform.scaleX + groupTransform.offsetX;
+  const absY = y * groupTransform.scaleY + groupTransform.offsetY;
+  const absCx = cx * groupTransform.scaleX;
+  const absCy = cy * groupTransform.scaleY;
+  if (
+    !Number.isFinite(absX) ||
+    !Number.isFinite(absY) ||
+    !Number.isFinite(absCx) ||
+    !Number.isFinite(absCy) ||
+    absCx <= 0 ||
+    absCy <= 0
+  ) {
+    return null;
+  }
   return {
-    xPct: clampPct((x / slideWidthEmu) * 100),
-    yPct: clampPct((y / slideHeightEmu) * 100),
-    wPct: clampPct((cx / slideWidthEmu) * 100),
-    hPct: clampPct((cy / slideHeightEmu) * 100),
+    xPct: clampPct((absX / slideWidthEmu) * 100),
+    yPct: clampPct((absY / slideHeightEmu) * 100),
+    wPct: clampPct((absCx / slideWidthEmu) * 100),
+    hPct: clampPct((absCy / slideHeightEmu) * 100),
   };
 };
 
@@ -307,6 +394,7 @@ const parseTableElement = (
   graphicFrame: XmlNode,
   slideWidthEmu: number,
   slideHeightEmu: number,
+  groupTransform: GroupTransform,
 ): ParsedSlideElement | null => {
   const graphic = xmlChild(graphicFrame, "graphic");
   const graphicData = graphic !== undefined ? xmlChild(graphic, "graphicData") : undefined;
@@ -336,7 +424,7 @@ const parseTableElement = (
   }
   return {
     kind: "table",
-    box: parseTransformBox(graphicFrame, slideWidthEmu, slideHeightEmu),
+    box: parseTransformBox(graphicFrame, slideWidthEmu, slideHeightEmu, groupTransform),
     rows,
   };
 };
@@ -419,6 +507,7 @@ const parseSlideTree = async (
   warnings: Array<PptxFidelityWarning>,
   imageBudget: ImageBudgetState,
   depth: number,
+  groupTransform: GroupTransform = identityGroupTransform,
 ): Promise<void> => {
   if (depth > maxGroupDepth) {
     if (container.children.length > 0) {
@@ -467,6 +556,7 @@ const parseSlideTree = async (
           warnings,
           imageBudget,
           depth + 1,
+          groupTransform,
         );
       }
       continue;
@@ -494,11 +584,11 @@ const parseSlideTree = async (
       elements.push({
         kind: "text",
         role: detectShapeRole(child),
-        box: parseTransformBox(child, slideWidthEmu, slideHeightEmu),
+        box: parseTransformBox(child, slideWidthEmu, slideHeightEmu, groupTransform),
         paragraphs,
       });
     } else if (child.local === "graphicFrame") {
-      const table = parseTableElement(child, slideWidthEmu, slideHeightEmu);
+      const table = parseTableElement(child, slideWidthEmu, slideHeightEmu, groupTransform);
       if (table !== null) {
         elements.push(table);
       } else {
@@ -596,12 +686,13 @@ const parseSlideTree = async (
 
       elements.push({
         kind: "image",
-        box: parseTransformBox(child, slideWidthEmu, slideHeightEmu),
+        box: parseTransformBox(child, slideWidthEmu, slideHeightEmu, groupTransform),
         mimeType: decodedMedia.mimeType,
         bytes: decodedMedia.bytes,
         alt,
       });
     } else if (child.local === "grpSp") {
+      const nextTransform = composeGroupTransform(groupTransform, child);
       await parseSlideTree(
         child,
         slideIndex,
@@ -614,6 +705,7 @@ const parseSlideTree = async (
         warnings,
         imageBudget,
         depth + 1,
+        nextTransform,
       );
     }
   }

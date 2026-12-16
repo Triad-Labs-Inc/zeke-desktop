@@ -49,11 +49,18 @@ export class StudioSlidesPdfExportError extends Data.TaggedError("StudioSlidesPd
   readonly message: string;
 }> {}
 
+export interface StudioSlidesPrintAssetEntry {
+  readonly bytes: Uint8Array;
+  readonly mimeType: string;
+}
+
 export interface StudioSlidesPdfPrintRequest {
   readonly html: string;
   readonly title: string;
   readonly slideCount: number;
   readonly provenance: StudioCompanionPdfProvenance;
+  readonly renderToken?: string;
+  readonly assetsByUrl?: ReadonlyMap<string, StudioSlidesPrintAssetEntry>;
 }
 
 export type StudioSlidesPdfPrinter = (request: StudioSlidesPdfPrintRequest) => Promise<Uint8Array>;
@@ -80,16 +87,42 @@ export const sha256HexBytes = (bytes: Uint8Array): string =>
 
 export const studioSlidesPrintProtocolScheme = "zeke-slides-print";
 
+const safePrintRasterMimes: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+]);
+
+const isSafePrintAssetUrlForPrefix = (url: string, assetPrefix: string): boolean => {
+  if (!url.startsWith(assetPrefix)) {
+    return false;
+  }
+  const suffix = url.slice(assetPrefix.length);
+  return /^\d+$/.test(suffix);
+};
+
 /**
  * Pure request allowlist used by the isolated print `BrowserWindow`'s
  * `webRequest.onBeforeRequest` hook: allows ONLY the exact initial ephemeral
- * HTML URL (`zeke-slides-print://render/<token>/index.html` or `data:text/html;...`)
- * and safe raster `data:image/...` payloads.
+ * HTML URL (`zeke-slides-print://render/<token>/index.html`), verified asset URLs
+ * under that exact render prefix, and safe raster `data:image/...` payloads.
  */
 export const isAllowedSlidesPrintRequestUrl = (
   requestUrl: string,
   expectedInitialUrl: string,
-): boolean => requestUrl === expectedInitialUrl || isSafeStudioRasterDataUrl(requestUrl);
+  allowedAssetUrls?: ReadonlySet<string>,
+): boolean => {
+  if (requestUrl === expectedInitialUrl || isSafeStudioRasterDataUrl(requestUrl)) {
+    return true;
+  }
+  if (allowedAssetUrls !== undefined && allowedAssetUrls.has(requestUrl)) {
+    const slashIdx = expectedInitialUrl.lastIndexOf("/");
+    const expectedPrefix = slashIdx > 0 ? `${expectedInitialUrl.slice(0, slashIdx)}/assets/` : "";
+    return expectedPrefix.length > 0 && isSafePrintAssetUrlForPrefix(requestUrl, expectedPrefix);
+  }
+  return false;
+};
 
 const withHardTimeout = async <T>(
   promise: Promise<T>,
@@ -145,9 +178,23 @@ export const createElectronSlidesPdfPrinter = (options?: {
       });
     }
     const partition = `studio-slides-print-${randomUUID()}`;
-    const renderToken = randomUUID();
+    const renderToken = request.renderToken ?? randomUUID();
     const expectedPrintUrl = `${studioSlidesPrintProtocolScheme}://render/${renderToken}/index.html`;
+    const expectedAssetPrefix = `${studioSlidesPrintProtocolScheme}://render/${renderToken}/assets/`;
     const htmlBuffer = Buffer.from(request.html, "utf8");
+    const verifiedAssetsByUrl = new Map<string, StudioSlidesPrintAssetEntry>();
+    if (request.assetsByUrl !== undefined) {
+      for (const [url, entry] of request.assetsByUrl.entries()) {
+        if (
+          isSafePrintAssetUrlForPrefix(url, expectedAssetPrefix) &&
+          safePrintRasterMimes.has(entry.mimeType)
+        ) {
+          verifiedAssetsByUrl.set(url, entry);
+        }
+      }
+    }
+    const allowedAssetUrls =
+      verifiedAssetsByUrl.size > 0 ? new Set(verifiedAssetsByUrl.keys()) : undefined;
 
     const win = new BrowserWindow({
       show: false,
@@ -185,7 +232,19 @@ export const createElectronSlidesPdfPrinter = (options?: {
             headers: {
               "content-type": "text/html; charset=utf-8",
               "content-security-policy":
-                "default-src 'none'; img-src data:; style-src 'unsafe-inline';",
+                "default-src 'none'; img-src data: zeke-slides-print:; style-src 'unsafe-inline';",
+            },
+          });
+        }
+        const asset = verifiedAssetsByUrl.get(protoReq.url);
+        if (asset !== undefined && safePrintRasterMimes.has(asset.mimeType)) {
+          const copy = new Uint8Array(asset.bytes.byteLength);
+          copy.set(asset.bytes);
+          return new Response(copy, {
+            status: 200,
+            headers: {
+              "content-type": asset.mimeType,
+              "x-content-type-options": "nosniff",
             },
           });
         }
@@ -195,7 +254,7 @@ export const createElectronSlidesPdfPrinter = (options?: {
 
       ses.webRequest.onBeforeRequest((details, callback) => {
         callback({
-          cancel: !isAllowedSlidesPrintRequestUrl(details.url, expectedPrintUrl),
+          cancel: !isAllowedSlidesPrintRequestUrl(details.url, expectedPrintUrl, allowedAssetUrls),
         });
       });
       win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -262,11 +321,45 @@ export const exportSlidesToPdfEffect = (args: {
       sourceSha256: args.version.sha256,
     };
 
+    const renderToken = randomUUID();
+    // Deduplicate verified raster assets once per export via the isolated print
+    // protocol so shared slide backgrounds never inflate the HTML past the size cap.
+    const assetHrefById: Record<string, string> = {};
+    const assetsByUrl = new Map<string, StudioSlidesPrintAssetEntry>();
+    let assetIndex = 0;
+    for (const [assetId, asset] of Object.entries(args.resolvedAssets)) {
+      if (!isSafeStudioRasterDataUrl(asset.dataUrl)) {
+        continue;
+      }
+      const commaIdx = asset.dataUrl.indexOf(",");
+      const semiIdx = asset.dataUrl.indexOf(";");
+      if (commaIdx < 0 || semiIdx < 5 || semiIdx > commaIdx) {
+        continue;
+      }
+      // Derive the served Content-Type strictly from the regex-validated data URL
+      // prefix rather than trusting caller-provided `asset.mimeType` metadata.
+      const verifiedMime = asset.dataUrl.slice("data:".length, semiIdx);
+      if (!safePrintRasterMimes.has(verifiedMime)) {
+        continue;
+      }
+      const rawBytes = new Uint8Array(Buffer.from(asset.dataUrl.slice(commaIdx + 1), "base64"));
+      const assetUrl = `${studioSlidesPrintProtocolScheme}://render/${renderToken}/assets/${assetIndex}`;
+      assetIndex += 1;
+      Object.defineProperty(assetHrefById, assetId, {
+        value: assetUrl,
+        enumerable: true,
+        configurable: true,
+        writable: false,
+      });
+      assetsByUrl.set(assetUrl, { bytes: rawBytes, mimeType: verifiedMime });
+    }
+
     const html = renderStudioSlidesPrintHtml({
       title: args.title,
       deck: args.deck,
       charts: args.charts,
       resolvedAssets: args.resolvedAssets,
+      assetHrefById,
       provenance: provenanceBase,
     });
 
@@ -287,6 +380,8 @@ export const exportSlidesToPdfEffect = (args: {
           title: args.title,
           slideCount: args.deck.slides.length,
           provenance: provenanceBase,
+          renderToken,
+          assetsByUrl,
         }),
       catch: (error) =>
         error instanceof StudioSlidesPdfExportError
