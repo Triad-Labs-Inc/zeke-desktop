@@ -9,6 +9,7 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
+  renameSync,
   type Stats,
   unlinkSync,
 } from "node:fs";
@@ -50,6 +51,9 @@ export const studioScopeHash = (accountId: string, workspaceId: string): string 
     .update(JSON.stringify([accountId, workspaceId]))
     .digest("hex")
     .slice(0, 32);
+
+export const legacyStudioDbFileName = (scope: StudioScope): string =>
+  `${studioScopeHash(scope.accountId, scope.workspaceId)}.sqlite`;
 
 export const studioDbFileName = (scope: StudioScope): string =>
   `${studioAccountDbPrefix(scope.accountId)}${studioScopeHash(scope.accountId, scope.workspaceId)}.sqlite`;
@@ -173,6 +177,54 @@ export const prepareStudioDbFile = (
     }
     chmodNoFollow(folder, 0o700, "directory", dbPath, "prepare_folder");
 
+    // Migrate legacy `<scopeHash>.sqlite*` files created before account-prefixed filenames
+    // so existing Studio history remains reachable and cleanly owned by `accountId`.
+    // Move sidecars (`-wal`, `-journal`, `-shm`) BEFORE the main `.sqlite` file with rollback
+    // so a crash or mid-migration error never orphans uncheckpointed WAL/journal frames.
+    const legacyDbPath = path.join(folder, legacyStudioDbFileName(scope));
+    const legacyMainStat = assertRegularFileOrMissing(legacyDbPath, dbPath, "migrate_legacy_db");
+    const targetMainStat = assertRegularFileOrMissing(dbPath, dbPath, "prepare_side_file");
+    if (legacyMainStat !== undefined && targetMainStat === undefined) {
+      const sidecarOrder = ["-wal", "-journal", "-shm"] as const;
+      const sidecarsToMove: Array<string> = [];
+      for (const suffix of sidecarOrder) {
+        const legacySide = assertRegularFileOrMissing(
+          legacyDbPath + suffix,
+          dbPath,
+          "migrate_legacy_side_file",
+        );
+        const targetSide = assertRegularFileOrMissing(dbPath + suffix, dbPath, "prepare_side_file");
+        if (legacySide !== undefined) {
+          if (targetSide !== undefined) {
+            throw new StudioStoreIOError({
+              dbPath,
+              operation: "migrate_legacy_side_file",
+              code: "EEXIST",
+            });
+          }
+          sidecarsToMove.push(suffix);
+        }
+      }
+      const movedSuffixes: Array<string> = [];
+      try {
+        for (const suffix of sidecarsToMove) {
+          renameSync(legacyDbPath + suffix, dbPath + suffix);
+          movedSuffixes.push(suffix);
+        }
+        renameSync(legacyDbPath, dbPath);
+      } catch (error) {
+        for (let i = movedSuffixes.length - 1; i >= 0; i -= 1) {
+          const suffix = movedSuffixes[i]!;
+          try {
+            renameSync(dbPath + suffix, legacyDbPath + suffix);
+          } catch {
+            // Best-effort rollback of moved sidecars.
+          }
+        }
+        throw error;
+      }
+    }
+
     // Validate all side-file paths BEFORE creating `dbPath` so a dangling
     // symlink at `-wal`/`-shm`/`-journal` leaves no 0-byte `.sqlite` behind.
     let dbStat: Stats | undefined;
@@ -234,6 +286,7 @@ export const tightenStudioSideFiles = (dbPath: string): void =>
 const listAccountStudioDbEntries = (
   storageRoot: string,
   accountId: string,
+  knownWorkspaceIds?: ReadonlyArray<string>,
 ): ReadonlyArray<string> => {
   if (accountId.trim().length === 0 || accountId.includes("\0")) {
     return [];
@@ -244,9 +297,18 @@ const listAccountStudioDbEntries = (
     return [];
   }
   const prefix = studioAccountDbPrefix(accountId);
+  const legacyExactNames = new Set<string>();
+  if (knownWorkspaceIds !== undefined) {
+    for (const workspaceId of knownWorkspaceIds) {
+      const legacyBase = legacyStudioDbFileName({ accountId, workspaceId });
+      for (const suffix of sideFileSuffixes) {
+        legacyExactNames.add(`${legacyBase}${suffix}`);
+      }
+    }
+  }
   const matches: Array<string> = [];
   for (const name of readdirSync(folder)) {
-    if (!name.startsWith(prefix)) {
+    if (!name.startsWith(prefix) && !legacyExactNames.has(name)) {
       continue;
     }
     matches.push(path.join(folder, name));
@@ -256,11 +318,16 @@ const listAccountStudioDbEntries = (
 
 /**
  * Returns `true` when any Studio SQLite database or sidecar file exists on disk
- * for `accountId` under `<storageRoot>/studio/`.
+ * for `accountId` under `<storageRoot>/studio/` (including legacy unprefixed
+ * scope DBs for any `knownWorkspaceIds`).
  */
-export const hasStudioAccountDbFiles = (storageRoot: string, accountId: string): boolean => {
+export const hasStudioAccountDbFiles = (
+  storageRoot: string,
+  accountId: string,
+  knownWorkspaceIds?: ReadonlyArray<string>,
+): boolean => {
   try {
-    return listAccountStudioDbEntries(storageRoot, accountId).length > 0;
+    return listAccountStudioDbEntries(storageRoot, accountId, knownWorkspaceIds).length > 0;
   } catch {
     return false;
   }
@@ -271,7 +338,11 @@ export const hasStudioAccountDbFiles = (storageRoot: string, accountId: string):
  * belonging to `accountId` under `<storageRoot>/studio/`, leaving all other
  * accounts untouched. Caller MUST close open databases for `accountId` first.
  */
-export const deleteStudioAccountDbFiles = (storageRoot: string, accountId: string): number => {
+export const deleteStudioAccountDbFiles = (
+  storageRoot: string,
+  accountId: string,
+  knownWorkspaceIds?: ReadonlyArray<string>,
+): number => {
   const folder = path.join(storageRoot, studioFolderName);
   return withStoreIO(folder, "delete_account_dbs", () => {
     const folderStat = lstatIfExists(folder);
@@ -292,7 +363,7 @@ export const deleteStudioAccountDbFiles = (storageRoot: string, accountId: strin
         code: "ENOTDIR",
       });
     }
-    const entries = listAccountStudioDbEntries(storageRoot, accountId);
+    const entries = listAccountStudioDbEntries(storageRoot, accountId, knownWorkspaceIds);
     let deleted = 0;
     for (const candidate of entries) {
       const stat = lstatIfExists(candidate);

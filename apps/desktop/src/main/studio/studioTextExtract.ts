@@ -47,10 +47,14 @@ const readFileNoFollowAsync = async (
   filePath: string,
   maxBytes: number,
   mode: "reject_if_larger" | "truncate_prefix",
+  containmentRoot?: string,
 ): Promise<Uint8Array | null> => {
   let fd: number;
   try {
-    const opened = openFileNoFollow(filePath);
+    const opened = openFileNoFollow(
+      filePath,
+      containmentRoot !== undefined ? { containmentRoot } : undefined,
+    );
     fd = opened.fd;
     if (mode === "reject_if_larger" && opened.stat.size > maxBytes) {
       closeSync(fd);
@@ -121,14 +125,25 @@ export const extractIndexableTextAsync = async (
   filePath: string,
   relativePath: string,
   mimeType: string,
+  containmentRoot?: string,
 ): Promise<string> => {
   if (isRichOffThreadIndexableFile(relativePath, mimeType)) {
-    const bytes = await readFileNoFollowAsync(filePath, maxRichSourceBytes, "reject_if_larger");
+    const bytes = await readFileNoFollowAsync(
+      filePath,
+      maxRichSourceBytes,
+      "reject_if_larger",
+      containmentRoot,
+    );
     return bytes === null ? "" : await extractPdfTextBounded(bytes, studioMaxIndexChars);
   }
   if (!isIndexableTextFile(relativePath, mimeType)) {
     return "";
   }
-  const bytes = await readFileNoFollowAsync(filePath, studioMaxIndexChars, "truncate_prefix");
+  const bytes = await readFileNoFollowAsync(
+    filePath,
+    studioMaxIndexChars,
+    "truncate_prefix",
+    containmentRoot,
+  );
   return bytes === null ? "" : utf8Decoder.decode(bytes).slice(0, studioMaxIndexChars);
 };

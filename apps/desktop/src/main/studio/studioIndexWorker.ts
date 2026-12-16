@@ -16,6 +16,7 @@ import { extractIndexableTextAsync } from "./studioTextExtract.ts";
 interface ExtractRequestMessage {
   readonly id: number;
   readonly filePath: string;
+  readonly containmentRoot?: string;
   readonly relativePath: string;
   readonly mimeType: string;
 }
@@ -27,6 +28,9 @@ const isExtractRequest = (value: unknown): value is ExtractRequestMessage =>
   typeof value.id === "number" &&
   "filePath" in value &&
   typeof value.filePath === "string" &&
+  (!("containmentRoot" in value) ||
+    value.containmentRoot === undefined ||
+    typeof value.containmentRoot === "string") &&
   "relativePath" in value &&
   typeof value.relativePath === "string" &&
   "mimeType" in value &&
@@ -36,7 +40,7 @@ const handleRequest = (raw: unknown, reply: (message: unknown) => void) => {
   if (!isExtractRequest(raw)) {
     return;
   }
-  void extractIndexableTextAsync(raw.filePath, raw.relativePath, raw.mimeType)
+  void extractIndexableTextAsync(raw.filePath, raw.relativePath, raw.mimeType, raw.containmentRoot)
     .then((text) => {
       reply({ id: raw.id, text });
     })

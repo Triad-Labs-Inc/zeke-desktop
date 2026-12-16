@@ -32,7 +32,11 @@ import { RunnerSupervisor, type SupervisedStudioEvent } from "./RunnerSupervisor
 import { finalizeTracksAsInterrupted } from "./runnerEventCommitter.ts";
 import { StudioStore, type StudioStoreError } from "./store/StudioStore.ts";
 import { StudioDirectories } from "./StudioDirectories.ts";
-import { deleteStudioAccountDataOp, hasStudioAccountDataOp } from "./studioAccountCleanup.ts";
+import {
+  clearStaleSignOutFencesOp,
+  deleteStudioAccountDataOp,
+  hasStudioAccountDataOp,
+} from "./studioAccountCleanup.ts";
 import { makeStudioCapabilities } from "./studioCapabilities.ts";
 import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
@@ -175,8 +179,19 @@ const makeStudio = Effect.gen(function* () {
   const knownOpenScopes = new Map<string, StudioScope>();
   const scopeNotices = new Map<string, string>();
   const deletingChatKeys = new Set<string>();
+  const deletingAccountIds = new Set<string>();
+  const knownWorkspaceIdsByAccount = new Map<string, Set<string>>();
   const signingOutAccountIds = new Set<string>();
   const signingOutTokens = new Map<string, string>();
+
+  const rememberWorkspaceId = (accountId: string, workspaceId: string) => {
+    let set = knownWorkspaceIdsByAccount.get(accountId);
+    if (set === undefined) {
+      set = new Set();
+      knownWorkspaceIdsByAccount.set(accountId, set);
+    }
+    set.add(workspaceId);
+  };
 
   let currentScope: StudioScope | null = null;
   let visibleChatId: string | null = null;
@@ -253,39 +268,14 @@ const makeStudio = Effect.gen(function* () {
     isProviderDisconnected: (provider, scope) => capabilities.isDisconnected(provider, scope),
   });
 
-  /**
-   * Clears any stale sign-out fence and returns a fresh post-check `accountsView`
-   * so callers never authorize against a pre-`holdsToken` snapshot when an active
-   * sign-out removes the session token concurrently.
-   */
   const clearStaleSignOutFences = (initialAccountsView: {
     readonly accounts: ReadonlyArray<{ readonly id: string; readonly status: string }>;
-  }): Effect.Effect<{
-    readonly accounts: ReadonlyArray<{ readonly id: string; readonly status: string }>;
-  }> =>
-    Effect.gen(function* () {
-      let currentView = initialAccountsView;
-      for (const accountId of Array.from(signingOutAccountIds)) {
-        const account = currentView.accounts.find((a) => a.id === accountId);
-        const signedIn = account !== undefined && account.status !== "signed-out";
-        if (!signedIn) {
-          signingOutAccountIds.delete(accountId);
-          signingOutTokens.delete(accountId);
-          continue;
-        }
-        const token = signingOutTokens.get(accountId);
-        if (token !== undefined) {
-          const stillHeld = yield* accounts.holdsToken({ accountId, token });
-          currentView = yield* accounts.view;
-          if (!stillHeld && signingOutTokens.get(accountId) === token) {
-            // Safe to clear both when sign-out completed (`signed-out`) and when the user
-            // genuinely re-signed in with a new token; callers authorize against `currentView`.
-            signingOutAccountIds.delete(accountId);
-            signingOutTokens.delete(accountId);
-          }
-        }
-      }
-      return currentView;
+  }) =>
+    clearStaleSignOutFencesOp({
+      accounts,
+      signingOutAccountIds,
+      signingOutTokens,
+      initialAccountsView,
     });
 
   /**
@@ -297,7 +287,11 @@ const makeStudio = Effect.gen(function* () {
     const accountsView = yield* clearStaleSignOutFences(initialAccountsView);
     const workspacesView = yield* workspaces.view;
     const selected = workspacesView.selected;
-    if (selected === null || signingOutAccountIds.has(selected.accountId)) {
+    if (
+      selected === null ||
+      signingOutAccountIds.has(selected.accountId) ||
+      deletingAccountIds.has(selected.accountId)
+    ) {
       return null;
     }
     const account = accountsView.accounts.find((a) => a.id === selected.accountId);
@@ -319,9 +313,10 @@ const makeStudio = Effect.gen(function* () {
   /** Must be called while holding `scopeSyncMutex` so open/close never races teardown. */
   const ensureScopeOpenLocked = (scope: StudioScope): Effect.Effect<boolean> =>
     Effect.gen(function* () {
-      if (signingOutAccountIds.has(scope.accountId)) {
+      if (signingOutAccountIds.has(scope.accountId) || deletingAccountIds.has(scope.accountId)) {
         return false;
       }
+      rememberWorkspaceId(scope.accountId, scope.workspaceId);
       const sKey = scopeKeyOf(scope);
       if (knownOpenScopes.has(sKey)) {
         return true;
@@ -951,8 +946,11 @@ const makeStudio = Effect.gen(function* () {
       hasStudioAccountDataOp({
         enabled: config.enabled,
         accounts,
+        workspaces,
         directories,
         store,
+        rememberedWorkspaceIds: knownWorkspaceIdsByAccount.get(accountId),
+        isDeletingAccount: (id) => deletingAccountIds.has(id),
         accountId,
       }),
 
@@ -961,8 +959,16 @@ const makeStudio = Effect.gen(function* () {
         deleteStudioAccountDataOp({
           enabled: config.enabled,
           accounts,
+          workspaces,
           directories,
           store,
+          rememberedWorkspaceIds: knownWorkspaceIdsByAccount.get(accountId),
+          beginAccountDeletion: (id) => {
+            deletingAccountIds.add(id);
+          },
+          endAccountDeletion: (id) => {
+            deletingAccountIds.delete(id);
+          },
           teardownAccountScopes,
           clearAccountCapabilities: capabilities.clearAccountState,
           accountId,

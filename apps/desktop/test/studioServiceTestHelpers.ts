@@ -49,8 +49,14 @@ export interface StudioServiceHarness {
   readonly crashRunner: () => void;
   readonly selectWorkspace: (accountId: string, workspaceId: string) => Effect.Effect<void>;
   readonly beginSignOutAccount: (accountId: string) => Effect.Effect<void>;
-  readonly finishSignOutAccount: (accountId: string) => Effect.Effect<void>;
-  readonly signOutAccount: (accountId: string) => Effect.Effect<void>;
+  readonly finishSignOutAccount: (
+    accountId: string,
+    options?: { readonly removeEntry?: boolean },
+  ) => Effect.Effect<void>;
+  readonly signOutAccount: (
+    accountId: string,
+    options?: { readonly removeEntry?: boolean },
+  ) => Effect.Effect<void>;
   readonly signInAccount: (accountId: string, workspaceId?: string) => Effect.Effect<void>;
   readonly layer: Layer.Layer<
     Studio | StudioStore | StudioDirectories | RunnerSupervisor | Accounts | Workspaces
@@ -362,13 +368,16 @@ export const makeStudioHarness = (options?: {
       }
     });
 
-  const finishSignOutAccount = (accountId: string) =>
+  const finishSignOutAccount = (accountId: string, opts?: { readonly removeEntry?: boolean }) =>
     Effect.gen(function* () {
       accountsView = {
         ...accountsView,
-        accounts: accountsView.accounts.map((a) =>
-          a.id === accountId ? { ...a, status: "signed-out" } : a,
-        ),
+        accounts:
+          opts?.removeEntry === true
+            ? accountsView.accounts.filter((a) => a.id !== accountId)
+            : accountsView.accounts.map((a) =>
+                a.id === accountId ? { ...a, status: "signed-out" } : a,
+              ),
       };
       if (workspacesView.selected?.accountId === accountId) {
         workspacesView = {
@@ -423,8 +432,8 @@ export const makeStudioHarness = (options?: {
       }),
     beginSignOutAccount,
     finishSignOutAccount,
-    signOutAccount: (accountId) =>
-      beginSignOutAccount(accountId).pipe(Effect.andThen(finishSignOutAccount(accountId))),
+    signOutAccount: (accountId, opts) =>
+      beginSignOutAccount(accountId).pipe(Effect.andThen(finishSignOutAccount(accountId, opts))),
     signInAccount,
     layer: studioLayer,
   };

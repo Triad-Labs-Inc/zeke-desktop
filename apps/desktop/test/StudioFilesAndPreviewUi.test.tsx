@@ -796,7 +796,9 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
 
   it("evicts preview and search state on scope_changed, auto-refreshes live preview on version advance, and closes preview/prunes search on soft-delete", async () => {
     let previewReadCount = 0;
+    let versionListCalls = 0;
     const slowPreResetPreview = deferred<StudioAnswer<StudioLibraryFilePreviewPayload>>();
+    const slowInitialLivePreview = deferred<StudioAnswer<StudioLibraryFilePreviewPayload>>();
 
     stubZeke({
       studioSnapshot: {
@@ -812,20 +814,38 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
         libraryFiles: [fileSummaryMd, fileCodeTs],
       },
       studioHandlers: {
+        listStudioLibraryFileVersions: async () => {
+          versionListCalls += 1;
+          const activeLatest =
+            studioStore.getState().libraryFiles.find((f) => f.fileId === "file-summary")
+              ?.latestVersionId ?? "ver-summary-2";
+          const head = summaryVersions[0];
+          return {
+            ok: true,
+            data:
+              head !== undefined && head.versionId !== activeLatest
+                ? [{ ...head, versionId: activeLatest, versionNumber: 4 }, ...summaryVersions]
+                : summaryVersions,
+          };
+        },
         readStudioLibraryFilePreview: (req) => {
           previewReadCount += 1;
           if (req.fileId === "file-code") {
             return slowPreResetPreview.promise;
           }
-          const body = previewReadCount === 1 ? "V2 BODY" : "V3 REFRESHED BODY";
-          const versionId = previewReadCount === 1 ? "ver-summary-2" : "ver-summary-3";
+          if (previewReadCount === 1) {
+            return slowInitialLivePreview.promise;
+          }
+          const isHistorical = req.versionNumber === 1;
+          const versionId = isHistorical ? "ver-summary-1" : "ver-summary-3";
+          const body = isHistorical ? "V1 BODY" : "V3 REFRESHED BODY";
           return Promise.resolve({
             ok: true,
             data: {
               fileId: "file-summary",
               versionId,
-              versionNumber: previewReadCount === 1 ? 2 : 3,
-              isLatest: true,
+              versionNumber: isHistorical ? 1 : 3,
+              isLatest: !isHistorical,
               displayName: "summary.md",
               relativePath: "summary.md",
               mimeType: "text/markdown",
@@ -861,60 +881,68 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
     studioStore.getState().actions.setScope(scopeA);
     studioStore.getState().actions.setVisible(true);
     await studioStore.getState().actions.loadSnapshot();
-    await studioStore.getState().actions.openFilePreview("file-summary", null);
+    const initialLiveLoad = studioStore.getState().actions.openFilePreview("file-summary", null);
     await studioStore.getState().actions.searchLibraryFiles("Matched", "all");
-    expect(studioStore.getState().previewState.status).toBe("ready");
     expect(studioStore.getState().fileSearchResults?.length).toBe(2);
 
-    // 1. Version advance on live preview triggers automatic live preview refresh.
-    act(() => {
-      studioStore.getState().actions.applyChangedEvent({
-        accountId: scopeA.accountId,
-        workspaceId: scopeA.workspaceId,
-        stream: "scope",
-        baseRevision: 1,
-        nextRevision: 2,
-        patches: [
-          {
-            kind: "library_file_upserted",
-            file: {
-              ...fileSummaryMd,
-              latestVersionId: "ver-summary-3",
-              updatedAt: "2026-04-03T01:00:00.000Z",
-            },
-          },
-        ],
+    const emitSummaryPatch = (baseRevision: number, patch: Partial<typeof fileSummaryMd>) => {
+      act(() => {
+        studioStore.getState().actions.applyChangedEvent({
+          accountId: scopeA.accountId,
+          workspaceId: scopeA.workspaceId,
+          stream: "scope",
+          baseRevision,
+          nextRevision: baseRevision + 1,
+          patches: [{ kind: "library_file_upserted", file: { ...fileSummaryMd, ...patch } }],
+        });
       });
+    };
+
+    // 1a. Version advance while live preview load is IN FLIGHT triggers automatic reload to latest.
+    emitSummaryPatch(1, {
+      latestVersionId: "ver-summary-3",
+      updatedAt: "2026-04-03T01:00:00.000Z",
     });
+    slowInitialLivePreview.resolve({
+      ok: true,
+      data: {
+        fileId: "file-summary",
+        versionId: "ver-summary-2",
+        versionNumber: 2,
+        isLatest: true,
+        displayName: "summary.md",
+        relativePath: "summary.md",
+        mimeType: "text/markdown",
+        sizeBytes: 7,
+        bytes: utf8("V2 BODY"),
+      },
+    });
+    await initialLiveLoad;
     await waitFor(() => {
       const ps = studioStore.getState().previewState;
       expect(ps.status === "ready" ? ps.payload.versionId : null).toBe("ver-summary-3");
     });
 
-    // 2. Soft-delete patch closes preview and prunes deleted file from fileSearchResults.
-    act(() => {
-      studioStore.getState().actions.applyChangedEvent({
-        accountId: scopeA.accountId,
-        workspaceId: scopeA.workspaceId,
-        stream: "scope",
-        baseRevision: 2,
-        nextRevision: 3,
-        patches: [
-          {
-            kind: "library_file_upserted",
-            file: {
-              ...fileSummaryMd,
-              deletedAt: "2026-04-03T02:00:00.000Z",
-            },
-          },
-        ],
-      });
+    // 1b. Historical preview stays on v1 on version advance and reloads cached versions so menu persists.
+    await studioStore.getState().actions.openFilePreview("file-summary", 1);
+    const callsBeforeAdvance = versionListCalls;
+    emitSummaryPatch(2, {
+      latestVersionId: "ver-summary-4",
+      updatedAt: "2026-04-03T01:30:00.000Z",
     });
+    await waitFor(() => {
+      expect(versionListCalls).toBeGreaterThan(callsBeforeAdvance);
+      expect(studioStore.getState().fileVersionsById["file-summary"]?.length).toBeGreaterThan(0);
+    });
+
+    // 2. Soft-delete patch closes preview and prunes deleted file from fileSearchResults.
+    emitSummaryPatch(3, { deletedAt: "2026-04-03T02:00:00.000Z" });
     expect(studioStore.getState().previewTarget).toBeNull();
     expect(studioStore.getState().previewState.status).toBe("idle");
     expect(studioStore.getState().fileSearchResults?.map((m) => m.fileId)).toEqual(["file-code"]);
 
-    // 3. Same-scope `scope_changed` invalidation evicts preview/search and drops stale in-flight preview.
+    // 3. Same-scope `scope_changed` invalidation evicts preview/search (including query) and drops stale in-flight preview.
+    studioStore.getState().actions.setFileSearchQuery("Matched");
     const inflightBeforeReset = studioStore.getState().actions.openFilePreview("file-code", null);
     act(() => {
       studioStore.getState().actions.applyInvalidatedEvent({
@@ -928,6 +956,7 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
     });
     expect(studioStore.getState().previewTarget).toBeNull();
     expect(studioStore.getState().previewState.status).toBe("idle");
+    expect(studioStore.getState().fileSearchQuery).toBe("");
     expect(studioStore.getState().fileSearchResults).toBeNull();
 
     slowPreResetPreview.resolve({

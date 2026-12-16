@@ -6,14 +6,8 @@ import {
 } from "@zeke/shared";
 import { Data, Effect, type Scope } from "effect";
 import { randomUUID } from "node:crypto";
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
-import path from "node:path";
-import {
-  lstatIfExists,
-  sha256FileNoFollowAsync,
-  studioMaxFileBytes,
-} from "../../studio/fsHelpers.ts";
-import { assertContainedPath, StudioPathContainmentError } from "../../studio/pathContainment.ts";
+import { sha256FileNoFollowAsync, studioMaxFileBytes } from "../../studio/fsHelpers.ts";
+import { StudioPathContainmentError } from "../../studio/pathContainment.ts";
 import type { StudioAnswer, StudioPatch } from "../../studioIpc.ts";
 import {
   type StudioStoreError,
@@ -36,8 +30,13 @@ import {
   StudioPromotionError,
 } from "./studioLibraryPromotion.ts";
 import { scopeKeyOf, type StudioProjection } from "./studioProjection.ts";
+import {
+  collectWorkFiles,
+  studioMaxScanFiles,
+  verifyProtectedCopyExists,
+} from "./studioWorkScan.ts";
 
-export { selectPrunableVersionIds, studioMaxLibraryVersions };
+export { selectPrunableVersionIds, studioMaxLibraryVersions, studioMaxScanFiles };
 
 /**
  * Post-run and pre-delete capture of agent-generated outputs from disposable
@@ -58,31 +57,9 @@ export { selectPrunableVersionIds, studioMaxLibraryVersions };
  *   `chats/<chatId>/`, failing closed if any regular file cannot be verified.
  */
 
-export const studioMaxScanFiles = 500;
-const studioMaxScanDepth = 12;
 export const studioMaxScanTotalBytes = 512 * 1024 * 1024;
 const maxTrackedDrainChats = 256;
 const maxDrainPasses = 200;
-
-const ignoredDirNames = new Set([
-  ".git",
-  ".hg",
-  ".svn",
-  "node_modules",
-  "__pycache__",
-  ".venv",
-  ".zeke-versions",
-  ".DS_Store",
-]);
-
-const isIgnoredFileName = (name: string): boolean =>
-  name === ".DS_Store" ||
-  name.startsWith("~$") ||
-  name.startsWith(".tmp-") ||
-  name.startsWith(".stage-") ||
-  name.endsWith(".tmp") ||
-  name.endsWith(".part") ||
-  name.endsWith(".crdownload");
 
 export class StudioCaptureError extends Data.TaggedError("StudioCaptureError")<{
   readonly code: "containment" | "io_error";
@@ -122,114 +99,6 @@ export const makeChatFileLock = () => {
     chatId: string,
     effect: Effect.Effect<A, E>,
   ): Effect.Effect<A, E> => keyedLock(`${scopeKeyOf(scope)}:${chatId}`, effect);
-};
-
-interface DiscoveredWorkFile {
-  readonly absolutePath: string;
-  readonly relativePath: string;
-  readonly displayName: string;
-  readonly sizeBytes: number;
-}
-
-interface CollectWorkFilesResult {
-  readonly files: ReadonlyArray<DiscoveredWorkFile>;
-  readonly truncated: boolean;
-  readonly skippedRegularFiles: number;
-  readonly retryableWalkErrors: number;
-}
-
-const collectWorkFiles = (
-  workDir: string,
-  excludeRelativePaths?: ReadonlySet<string>,
-): CollectWorkFilesResult => {
-  let workReal: string;
-  try {
-    const workStat = lstatIfExists(workDir);
-    if (workStat === undefined || workStat.isSymbolicLink() || !workStat.isDirectory()) {
-      return { files: [], truncated: false, skippedRegularFiles: 0, retryableWalkErrors: 0 };
-    }
-    workReal = realpathSync.native(workDir);
-  } catch {
-    return { files: [], truncated: false, skippedRegularFiles: 1, retryableWalkErrors: 1 };
-  }
-
-  const discovered: Array<DiscoveredWorkFile> = [];
-  let truncated = false;
-  let skippedRegularFiles = 0;
-  let retryableWalkErrors = 0;
-
-  const walk = (dir: string, relPrefix: string, depth: number): void => {
-    if (depth > studioMaxScanDepth) {
-      skippedRegularFiles += 1;
-      return;
-    }
-    let entries: ReadonlyArray<string>;
-    try {
-      entries = readdirSync(dir).toSorted();
-    } catch {
-      skippedRegularFiles += 1;
-      retryableWalkErrors += 1;
-      return;
-    }
-    for (const name of entries) {
-      if (ignoredDirNames.has(name) || isIgnoredFileName(name)) {
-        continue;
-      }
-      const fullPath = path.join(dir, name);
-      let stat: ReturnType<typeof lstatSync>;
-      try {
-        stat = lstatSync(fullPath);
-      } catch {
-        skippedRegularFiles += 1;
-        retryableWalkErrors += 1;
-        continue;
-      }
-      if (stat.isSymbolicLink()) {
-        continue;
-      }
-      const rel = relPrefix.length > 0 ? `${relPrefix}/${name}` : name;
-      if (stat.isDirectory()) {
-        walk(fullPath, rel, depth + 1);
-        if (truncated) {
-          return;
-        }
-        continue;
-      }
-      if (!stat.isFile()) {
-        continue;
-      }
-      if (stat.size > studioMaxFileBytes) {
-        skippedRegularFiles += 1;
-        continue;
-      }
-      try {
-        const verified = assertContainedPath(workReal, fullPath, { rejectSymlinks: true });
-        const relFromWork = path.relative(workReal, verified).split(path.sep).join("/");
-        if (relFromWork.length === 0 || relFromWork.length > 1024) {
-          skippedRegularFiles += 1;
-          continue;
-        }
-        if (excludeRelativePaths?.has(relFromWork) === true) {
-          continue;
-        }
-        if (discovered.length >= studioMaxScanFiles) {
-          truncated = true;
-          return;
-        }
-        discovered.push({
-          absolutePath: verified,
-          relativePath: relFromWork,
-          displayName: sanitizeAttachmentName(name),
-          sizeBytes: stat.size,
-        });
-      } catch {
-        skippedRegularFiles += 1;
-      }
-    }
-  };
-
-  walk(workReal, "", 0);
-  return { files: discovered, truncated, skippedRegularFiles, retryableWalkErrors };
 };
 
 export interface CaptureChatOptions {
@@ -393,8 +262,15 @@ export const captureChatWorkFiles = (
       return emptyCaptureSummary;
     }
 
-    const walkResult = collectWorkFiles(chatPaths.workDir, options?.excludeRelativePaths);
-    if (strictVerify && walkResult.skippedRegularFiles > 0) {
+    const walkResult = collectWorkFiles(
+      chatPaths.workDir,
+      options?.excludeRelativePaths,
+      directories.studioRoot,
+    );
+    if (
+      strictVerify &&
+      (walkResult.skippedRegularFiles > 0 || walkResult.retryableWalkErrors > 0)
+    ) {
       return yield* Effect.fail(
         new StudioCaptureError({
           code: "io_error",
@@ -482,7 +358,11 @@ export const captureChatWorkFiles = (
         }
 
         const hashedResult = yield* Effect.tryPromise({
-          try: () => sha256FileNoFollowAsync(workFile.absolutePath, studioMaxFileBytes),
+          try: () =>
+            sha256FileNoFollowAsync(workFile.absolutePath, studioMaxFileBytes, {
+              containmentRoot: walkResult.workReal,
+              expectedIdentity: { dev: workFile.dev, ino: workFile.ino },
+            }),
           catch: (error) => toCaptureError(error, "Could not hash generated file."),
         }).pipe(
           Effect.map((hash) => ({ ok: true as const, hash })),
@@ -516,16 +396,32 @@ export const captureChatWorkFiles = (
           }
         }
 
+        let forceRepairFromWork = false;
         if (matchedFile !== undefined) {
           // If `work/` still holds the exact previously-captured bytes, skip unconditionally
-          // so a concurrent restore or external edit can never be regressed by stale `work/` bytes.
+          // during ordinary capture so a concurrent restore or external edit is never regressed.
+          // During `strictVerify` (pre-delete), verify the protected copy actually exists on disk!
           const matchedRef = referencedAttachments.find(
             (ref) => ref.file.fileId === matchedFile?.fileId,
           );
           const lastCapturedShas = matchedRef?.exactPaths.get(workFile.relativePath);
           if (lastCapturedShas?.has(hashed.sha256) === true) {
-            scannedRelativePaths.push(workFile.relativePath);
-            continue;
+            if (!strictVerify) {
+              scannedRelativePaths.push(workFile.relativePath);
+              continue;
+            }
+            const verifiedOnDisk = yield* verifyProtectedCopyExists(
+              store,
+              directories,
+              scope,
+              matchedFile,
+              hashed.sha256,
+            );
+            if (verifiedOnDisk) {
+              scannedRelativePaths.push(workFile.relativePath);
+              continue;
+            }
+            forceRepairFromWork = true;
           }
         }
 
@@ -540,9 +436,23 @@ export const captureChatWorkFiles = (
               stagedShas?.has(hashed.sha256) === true ||
               exactRef.latestVersion?.sha256 === hashed.sha256
             ) {
-              // Untouched staged working copy — never duplicate or regress newer versions.
-              scannedRelativePaths.push(workFile.relativePath);
-              continue;
+              if (!strictVerify) {
+                // Untouched staged working copy — never duplicate or regress newer versions.
+                scannedRelativePaths.push(workFile.relativePath);
+                continue;
+              }
+              const verifiedOnDisk = yield* verifyProtectedCopyExists(
+                store,
+                directories,
+                scope,
+                exactRef.file,
+                hashed.sha256,
+              );
+              if (verifiedOnDisk) {
+                scannedRelativePaths.push(workFile.relativePath);
+                continue;
+              }
+              forceRepairFromWork = true;
             }
             matchedFile = exactRef.file;
           } else {
@@ -553,14 +463,30 @@ export const captureChatWorkFiles = (
                 ref.latestVersion?.sha256 === hashed.sha256,
             );
             if (fallbackUntouched !== undefined) {
-              scannedRelativePaths.push(workFile.relativePath);
-              continue;
-            }
-            const fallbackMatches = referencedAttachments.filter((ref) =>
-              ref.fallbackDisplayNames.has(workFile.relativePath),
-            );
-            if (fallbackMatches.length === 1) {
-              matchedFile = fallbackMatches[0]!.file;
+              if (!strictVerify) {
+                scannedRelativePaths.push(workFile.relativePath);
+                continue;
+              }
+              const verifiedOnDisk = yield* verifyProtectedCopyExists(
+                store,
+                directories,
+                scope,
+                fallbackUntouched.file,
+                hashed.sha256,
+              );
+              if (verifiedOnDisk) {
+                scannedRelativePaths.push(workFile.relativePath);
+                continue;
+              }
+              matchedFile = fallbackUntouched.file;
+              forceRepairFromWork = true;
+            } else {
+              const fallbackMatches = referencedAttachments.filter((ref) =>
+                ref.fallbackDisplayNames.has(workFile.relativePath),
+              );
+              if (fallbackMatches.length === 1) {
+                matchedFile = fallbackMatches[0]!.file;
+              }
             }
           }
         }
@@ -574,6 +500,8 @@ export const captureChatWorkFiles = (
           scope,
           fileId,
           sourceAbsPath: workFile.absolutePath,
+          sourceContainmentRoot: walkResult.workReal,
+          sourceExpectedIdentity: { dev: hashed.dev, ino: hashed.ino },
           expectedSha256: hashed.sha256,
           expectedSizeBytes: hashed.sizeBytes,
           displayName: existingMatched?.displayName ?? workFile.displayName,
@@ -587,7 +515,7 @@ export const captureChatWorkFiles = (
           sourceChatId: existingMatched === undefined ? chatId : existingMatched.sourceChatId,
           writeLibraryOriginal: existingMatched === undefined,
           runId,
-          skipIfLatestMatches: true,
+          skipIfLatestMatches: !forceRepairFromWork,
           preferCoWFromSource: false,
           pruneMaxVersions: maxVersions,
           ...(options?.fileLock !== undefined ? { fileLock: options.fileLock } : {}),
@@ -923,7 +851,7 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
               return passResult;
             }
             const { summary } = passResult;
-            if (summary.skippedRegularFiles > 0) {
+            if (summary.skippedRegularFiles > 0 || summary.retryableErrorCount > 0) {
               return {
                 ok: false as const,
                 error: "storage_error" as const,

@@ -8,8 +8,8 @@ import {
   lstatSync,
   openSync,
   readdirSync,
-  rmSync,
   type Stats,
+  unlinkSync,
 } from "node:fs";
 import { copyFile, type FileHandle, link, mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
@@ -103,13 +103,49 @@ const regularFileOpenFlags =
   constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 /**
+ * Verifies post-open that `filePath` still resolves strictly inside
+ * `containmentRoot` without any symlink on any ancestor or leaf component AND
+ * points to the exact same `(dev, ino)` inode as the already-open descriptor.
+ */
+const verifyOpenedFileContainment = (
+  containmentRoot: string,
+  filePath: string,
+  openedStat: Stats,
+): void => {
+  const verified = assertContainedPath(containmentRoot, filePath, { rejectSymlinks: true });
+  const afterStat = lstatIfExists(verified);
+  if (
+    afterStat === undefined ||
+    afterStat.isSymbolicLink() ||
+    !afterStat.isFile() ||
+    afterStat.dev !== openedStat.dev ||
+    afterStat.ino !== openedStat.ino
+  ) {
+    throw new StudioPathContainmentError({
+      reason: "symlink_rejected",
+      message: "File path or ancestor changed during open.",
+    });
+  }
+};
+
+export interface OpenFileNoFollowOptions {
+  readonly containmentRoot?: string;
+  readonly expectedIdentity?: ExpectedFileIdentity;
+}
+
+/**
  * Opens an existing regular file without following a leaf symlink (`O_NOFOLLOW`)
  * and without blocking on FIFOs (`O_NONBLOCK`), returning the file descriptor
- * and verified `fstatSync` metadata.
+ * and verified `fstatSync` metadata. When `containmentRoot` is provided, also
+ * enforces pre- and post-open ancestor-symlink containment + `(dev, ino)` match.
  */
 export const openFileNoFollow = (
   filePath: string,
+  options?: OpenFileNoFollowOptions,
 ): { readonly fd: number; readonly stat: Stats } => {
+  if (options?.containmentRoot !== undefined) {
+    assertContainedPath(options.containmentRoot, filePath, { rejectSymlinks: true });
+  }
   let fd: number;
   try {
     fd = openSync(filePath, regularFileOpenFlags);
@@ -130,6 +166,18 @@ export const openFileNoFollow = (
         message: "Expected a regular file.",
       });
     }
+    if (options?.containmentRoot !== undefined) {
+      verifyOpenedFileContainment(options.containmentRoot, filePath, stat);
+    }
+    if (
+      options?.expectedIdentity !== undefined &&
+      (stat.dev !== options.expectedIdentity.dev || stat.ino !== options.expectedIdentity.ino)
+    ) {
+      throw new StudioPathContainmentError({
+        reason: "symlink_rejected",
+        message: "Source file changed while opening.",
+      });
+    }
     return { fd, stat };
   } catch (error) {
     try {
@@ -143,7 +191,11 @@ export const openFileNoFollow = (
 
 const openFileNoFollowAsync = async (
   filePath: string,
+  options?: OpenFileNoFollowOptions,
 ): Promise<{ readonly handle: FileHandle; readonly stat: Stats }> => {
+  if (options?.containmentRoot !== undefined) {
+    assertContainedPath(options.containmentRoot, filePath, { rejectSymlinks: true });
+  }
   let handle: FileHandle;
   try {
     handle = await open(filePath, regularFileOpenFlags);
@@ -162,6 +214,18 @@ const openFileNoFollowAsync = async (
       throw new StudioPathContainmentError({
         reason: "invalid_path",
         message: "Expected a regular file.",
+      });
+    }
+    if (options?.containmentRoot !== undefined) {
+      verifyOpenedFileContainment(options.containmentRoot, filePath, stat);
+    }
+    if (
+      options?.expectedIdentity !== undefined &&
+      (stat.dev !== options.expectedIdentity.dev || stat.ino !== options.expectedIdentity.ino)
+    ) {
+      throw new StudioPathContainmentError({
+        reason: "symlink_rejected",
+        message: "Source file changed while opening.",
       });
     }
     return { handle, stat };
@@ -197,9 +261,10 @@ export interface HashedFileResult {
 export const sha256FileNoFollowAsync = async (
   filePath: string,
   maxBytes: number = studioMaxFileBytes,
+  options?: OpenFileNoFollowOptions,
 ): Promise<HashedFileResult> => {
   const hashStartedAtMs = Date.now();
-  const { fd, stat } = openFileNoFollow(filePath);
+  const { fd, stat } = openFileNoFollow(filePath, options);
   if (stat.size > maxBytes) {
     closeSync(fd);
     throw new StudioFileTooLargeError({ sizeBytes: stat.size, maxBytes });
@@ -241,6 +306,8 @@ export const sha256FileNoFollowAsync = async (
 export interface CopyFileSafeAsyncOptions {
   readonly mode?: number;
   readonly maxBytes?: number;
+  /** When set, verifies `srcPath` stays strictly inside this root without ancestor symlinks before and after open. */
+  readonly sourceContainmentRoot?: string;
   /** When set, verifies the `O_NOFOLLOW`-opened source handle still matches this `(dev, ino)` before copying. */
   readonly expectedIdentity?: ExpectedFileIdentity;
   /** When set, verifies the copied bytes match this SHA-256 hex digest before atomic publish. */
@@ -391,7 +458,14 @@ const stageVerifiedCopyAsync = async (
   const mode = options?.mode ?? 0o600;
   const maxBytes = options?.maxBytes ?? studioMaxFileBytes;
 
-  const src = await openFileNoFollowAsync(srcPath);
+  const src = await openFileNoFollowAsync(srcPath, {
+    ...(options?.sourceContainmentRoot !== undefined
+      ? { containmentRoot: options.sourceContainmentRoot }
+      : {}),
+    ...(options?.expectedIdentity !== undefined
+      ? { expectedIdentity: options.expectedIdentity }
+      : {}),
+  });
   let dstHandle: FileHandle | undefined;
   let tmpPath: string | undefined;
   try {
@@ -607,27 +681,46 @@ export const copyFileUniqueAsync = async (
 
 /**
  * Removes orphaned `.tmp-*` and `.stage-*` regular files inside `rootDir`
- * without ever following symlinks. Used during startup recovery after crashes
- * or interrupted imports/captures.
+ * without ever following symlinks or deleting `.preserve-*` recovery backups.
+ * When `boundaryRoot` is supplied, verifies every ancestor between `boundaryRoot`
+ * and each deleted file is symlink-free and unlinks only the verified regular file.
  */
-export const cleanupStaleTempFiles = (rootDir: string, maxDepth = 8): number => {
+export const cleanupStaleTempFiles = (
+  rootDir: string,
+  maxDepth = 8,
+  boundaryRoot?: string,
+): number => {
+  const containmentRoot = boundaryRoot ?? rootDir;
+  let verifiedRoot: string;
+  try {
+    verifiedRoot = assertContainedPath(containmentRoot, rootDir, { rejectSymlinks: true });
+  } catch {
+    return 0;
+  }
+
   let removed = 0;
   const walk = (dir: string, depth: number): void => {
     if (depth > maxDepth) {
       return;
     }
-    const dirStat = lstatIfExists(dir);
+    let verifiedDir: string;
+    try {
+      verifiedDir = assertContainedPath(containmentRoot, dir, { rejectSymlinks: true });
+    } catch {
+      return;
+    }
+    const dirStat = lstatIfExists(verifiedDir);
     if (dirStat === undefined || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
       return;
     }
     let entries: ReadonlyArray<string>;
     try {
-      entries = readdirSync(dir);
+      entries = readdirSync(verifiedDir);
     } catch {
       return;
     }
     for (const name of entries) {
-      const fullPath = path.join(dir, name);
+      const fullPath = path.join(verifiedDir, name);
       let stat: Stats | undefined;
       try {
         stat = lstatIfExists(fullPath);
@@ -641,15 +734,27 @@ export const cleanupStaleTempFiles = (rootDir: string, maxDepth = 8): number => 
         walk(fullPath, depth + 1);
       } else if (stat.isFile() && (name.startsWith(".tmp-") || name.startsWith(".stage-"))) {
         try {
-          rmSync(fullPath, { force: true });
-          removed += 1;
+          const verifiedFile = assertContainedPath(containmentRoot, fullPath, {
+            rejectSymlinks: true,
+          });
+          const beforeUnlink = lstatIfExists(verifiedFile);
+          if (
+            beforeUnlink !== undefined &&
+            !beforeUnlink.isSymbolicLink() &&
+            beforeUnlink.isFile() &&
+            beforeUnlink.dev === stat.dev &&
+            beforeUnlink.ino === stat.ino
+          ) {
+            unlinkSync(verifiedFile);
+            removed += 1;
+          }
         } catch {
           // Best-effort sweep.
         }
       }
     }
   };
-  walk(rootDir, 0);
+  walk(verifiedRoot, 0);
   return removed;
 };
 

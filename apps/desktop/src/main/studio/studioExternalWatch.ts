@@ -49,6 +49,7 @@ const isIgnoredCurrentEntryName = (name: string): boolean =>
   name.startsWith(".#") ||
   name.startsWith(".tmp-") ||
   name.startsWith(".stage-") ||
+  name.startsWith(".preserve-") ||
   name.endsWith(".tmp") ||
   name.endsWith(".part") ||
   name.endsWith(".crdownload") ||
@@ -295,7 +296,10 @@ export const makeStudioExternalWatchController = (deps: StudioExternalWatchContr
         }
 
         const hashed = yield* Effect.tryPromise({
-          try: () => sha256FileNoFollowAsync(expectedAbs, studioMaxFileBytes),
+          try: () =>
+            sha256FileNoFollowAsync(expectedAbs, studioMaxFileBytes, {
+              containmentRoot: deps.directories.studioRoot,
+            }),
           catch: () => undefined,
         }).pipe(Effect.orElseSucceed(() => null));
         if (hashed === null || !deps.isScopeOpen(sKey)) {
@@ -324,6 +328,8 @@ export const makeStudioExternalWatchController = (deps: StudioExternalWatchContr
           scope,
           fileId,
           sourceAbsPath: expectedAbs,
+          sourceContainmentRoot: deps.directories.studioRoot,
+          sourceExpectedIdentity: { dev: hashed.dev, ino: hashed.ino },
           expectedSha256: hashed.sha256,
           expectedSizeBytes: hashed.sizeBytes,
           displayName: file.displayName,

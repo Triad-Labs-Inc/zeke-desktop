@@ -637,6 +637,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           renameAmbiguitiesByFileId: {},
           previewTarget: null,
           previewState: { status: "idle" },
+          fileSearchQuery: "",
           fileSearchResults: null,
           fileSearchLoading: false,
           fileSearchError: null,

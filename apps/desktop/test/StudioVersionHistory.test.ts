@@ -1,14 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Data, Effect, Fiber } from "effect";
-import {
-  chmodSync,
-  existsSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
@@ -615,15 +607,14 @@ describe("Studio M1 version history, verified CoW snapshots, external watch & re
             assert.isTrue(numbers.includes(kept));
           }
 
-          // Snapshot files on disk match exactly: v1.md + v7.md..v25.md (v2..v6 deleted).
+          // Snapshot files on disk match exactly the 20 retained versions: v1 + v7..v25 (v2..v6 deleted).
           const versionsDir = dirs.libraryFilePaths(scopeA, fileId).versionsDir;
           const onDisk = readdirSync(versionsDir).toSorted();
+          const expectedOnDisk = versions.map((v) => path.basename(v.snapshotPath)).toSorted();
+          assert.deepStrictEqual(onDisk, expectedOnDisk);
           assert.strictEqual(onDisk.length, 20);
-          assert.isTrue(onDisk.includes("v1.md"));
-          assert.isTrue(onDisk.includes("v7.md"));
-          assert.isTrue(onDisk.includes("v25.md"));
           for (let pruned = 2; pruned <= 6; pruned += 1) {
-            assert.isFalse(existsSync(path.join(versionsDir, `v${pruned}.md`)));
+            assert.isFalse(onDisk.some((name) => name.startsWith(`v${pruned}-`)));
           }
 
           // Restoring v1 after 25 versions records v26 and prunes v7 so total remains 20!

@@ -1,6 +1,10 @@
 import type { StudioScope } from "@zeke/shared";
 import { Effect } from "effect";
-import { cleanupStaleTempFiles } from "../../studio/fsHelpers.ts";
+import {
+  cleanupStaleTempFiles,
+  sha256FileNoFollowAsync,
+  studioMaxFileBytes,
+} from "../../studio/fsHelpers.ts";
 import { StudioStoreIOError, type StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import {
@@ -10,11 +14,13 @@ import {
 } from "./studioFileCapture.ts";
 import type { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
 import {
+  listPreservedBackupsInCurrentDir,
   promoteFileVersionToLibrary,
   repairCurrentFromCommittedSnapshot,
   safeLstatEffect,
   type StudioLibraryFileLock,
   studioMaxLibraryVersions,
+  unlinkFileBestEffortAsync,
 } from "./studioLibraryPromotion.ts";
 
 /**
@@ -50,13 +56,72 @@ const repairCommittedCurrentCopies = (
         continue;
       }
       const repairOne = Effect.gen(function* () {
-        const versions = yield* store
+        let versions = yield* store
           .listLibraryFileVersions(scope, file.fileId)
           .pipe(Effect.orElseSucceed(() => []));
-        const latestVersion = versions[0];
+        let latestVersion = versions[0];
         if (latestVersion === undefined) {
           return false;
         }
+        let changed = false;
+
+        // Reconcile any `.preserve-prev-*` / `.preserve-discard-*` backups left by an
+        // interrupted restore or capture BEFORE repairing `current/` so concurrent external
+        // edits moved aside prior to a crash are permanently captured in version history.
+        const libPaths = yield* Effect.try({
+          try: () => directories.libraryFilePaths(scope, file.fileId),
+          catch: () => undefined,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (libPaths !== null) {
+          const backups = listPreservedBackupsInCurrentDir(
+            directories.studioRoot,
+            libPaths.currentDir,
+          );
+          for (const backupAbs of backups) {
+            const backupHash = yield* Effect.tryPromise({
+              try: () =>
+                sha256FileNoFollowAsync(backupAbs, studioMaxFileBytes, {
+                  containmentRoot: directories.studioRoot,
+                }),
+              catch: () => undefined,
+            }).pipe(Effect.orElseSucceed(() => null));
+            if (backupHash === null) {
+              // Leave unreadable/oversized backups untouched — never discard unknown user data.
+              continue;
+            }
+            if (versions.some((v) => v.sha256 === backupHash.sha256)) {
+              yield* Effect.promise(() => unlinkFileBestEffortAsync(backupAbs));
+              continue;
+            }
+            const preservedBackup = yield* promoteFileVersionToLibrary({
+              store,
+              directories,
+              scope,
+              fileId: file.fileId,
+              sourceAbsPath: backupAbs,
+              sourceContainmentRoot: directories.studioRoot,
+              sourceExpectedIdentity: { dev: backupHash.dev, ino: backupHash.ino },
+              expectedSha256: backupHash.sha256,
+              expectedSizeBytes: backupHash.sizeBytes,
+              displayName: file.displayName,
+              relativePath: file.relativePath,
+              origin: file.origin,
+              mimeType: file.mimeType,
+              sourceChatId: file.sourceChatId,
+              runId: null,
+              skipIfLatestMatches: false,
+              publishCurrent: false,
+              pruneMaxVersions: studioMaxLibraryVersions,
+            }).pipe(Effect.orElseSucceed(() => null));
+            if (preservedBackup !== null) {
+              changed = true;
+              versions = [preservedBackup.version, ...versions];
+              latestVersion = preservedBackup.version;
+              yield* Effect.promise(() => unlinkFileBestEffortAsync(backupAbs));
+            }
+          }
+        }
+
         const res = yield* repairCurrentFromCommittedSnapshot({
           store,
           directories,
@@ -73,6 +138,7 @@ const repairCommittedCurrentCopies = (
             scope,
             fileId: file.fileId,
             sourceAbsPath: res.currentAbs,
+            sourceContainmentRoot: directories.studioRoot,
             expectedSha256: res.liveHash.sha256,
             expectedSizeBytes: res.liveHash.sizeBytes,
             displayName: file.displayName,
@@ -85,9 +151,9 @@ const repairCommittedCurrentCopies = (
             publishCurrent: false,
             pruneMaxVersions: studioMaxLibraryVersions,
           }).pipe(Effect.orElseSucceed(() => null));
-          return preserved !== null && !preserved.skipped;
+          return changed || (preserved !== null && !preserved.skipped);
         }
-        return res?.repaired === true;
+        return changed || res?.repaired === true;
       });
       const repaired = yield* fileLock !== undefined
         ? fileLock(scope, file.fileId, repairOne)
@@ -123,13 +189,15 @@ export const recoverInterruptedScopeStorage = (
       };
     }
 
-    const removedTempFiles = cleanupStaleTempFiles(scopeDir);
+    // Reconcile recovery-owned `.preserve-*` backups and committed `current/` copies
+    // before sweeping disposable `.tmp-*`/`.stage-*` files under `directories.studioRoot`.
     const repairedFileIds = yield* repairCommittedCurrentCopies(
       store,
       directories,
       scope,
       options?.fileLock,
     );
+    const removedTempFiles = cleanupStaleTempFiles(scopeDir, 8, directories.studioRoot);
 
     const maxScanRetries = Math.max(0, options?.maxScanRetries ?? 2);
     const retryDelayMs = Math.max(1, options?.retryDelayMs ?? 50);

@@ -7,9 +7,14 @@ import { studioFileKindForPath, studioSafeServeMimeType } from "@zeke/shared/stu
 import { Effect } from "effect";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, createReadStream } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, rename, rm } from "node:fs/promises";
 import path from "node:path";
-import { copyFileSafeAsync, openFileNoFollow, studioMaxFileBytes } from "../../studio/fsHelpers.ts";
+import {
+  copyFileSafeAsync,
+  lstatIfExists,
+  openFileNoFollow,
+  studioMaxFileBytes,
+} from "../../studio/fsHelpers.ts";
 import { assertContainedPath } from "../../studio/pathContainment.ts";
 import type {
   StudioAnswer,
@@ -94,9 +99,9 @@ const previewByteLimitForPath = (relativePath: string): number => {
   return studioMaxPreviewBytes;
 };
 
-const statFileNoFollowSize = (filePath: string): number | null => {
+const statFileNoFollowSize = (filePath: string, containmentRoot: string): number | null => {
   try {
-    const opened = openFileNoFollow(filePath);
+    const opened = openFileNoFollow(filePath, { containmentRoot });
     const size = opened.stat.size;
     closeSync(opened.fd);
     return size;
@@ -108,13 +113,14 @@ const statFileNoFollowSize = (filePath: string): number | null => {
 const readFileBytesNoFollowAsync = async (
   filePath: string,
   maxBytes: number,
+  containmentRoot: string,
 ): Promise<
   | { readonly ok: true; readonly bytes: Uint8Array }
   | { readonly ok: false; readonly reason: "too_large" | "io_error" }
 > => {
   let fd: number;
   try {
-    const opened = openFileNoFollow(filePath);
+    const opened = openFileNoFollow(filePath, { containmentRoot });
     fd = opened.fd;
     if (opened.stat.size > maxBytes) {
       closeSync(fd);
@@ -165,20 +171,40 @@ const readFileBytesNoFollowAsync = async (
 const copyFileNoFollowToDestinationAsync = async (
   sourcePath: string,
   destinationPath: string,
+  sourceContainmentRoot: string,
 ): Promise<void> => {
-  const opened = openFileNoFollow(sourcePath);
+  const destDir = path.dirname(destinationPath);
+  const destDirStat = lstatIfExists(destDir);
+  if (destDirStat === undefined || destDirStat.isSymbolicLink() || !destDirStat.isDirectory()) {
+    throw new Error("Destination folder is unavailable.");
+  }
+  const existingDestStat = lstatIfExists(destinationPath);
+  if (
+    existingDestStat !== undefined &&
+    (existingDestStat.isSymbolicLink() || !existingDestStat.isFile())
+  ) {
+    throw new Error("Destination cannot be a folder or symlink.");
+  }
+
+  const opened = openFileNoFollow(sourcePath, { containmentRoot: sourceContainmentRoot });
   let fdOwned = true;
   let dstHandle: Awaited<ReturnType<typeof open>> | null = null;
+  const tmpDestPath = path.join(destDir, `.zeke-export-${randomUUID()}`);
+  let createdTmp = false;
   try {
     if (opened.stat.size > studioMaxFileBytes) {
       throw new Error("File is too large to export.");
     }
+    // Write into an exclusive sibling temp file and atomically replace the destination
+    // entry via `rename()` so a hard link to a managed file is NEVER truncated in place
+    // and failed exports never corrupt or partially overwrite an existing destination.
     const openFlags =
-      constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0);
-    dstHandle = await open(destinationPath, openFlags, 0o600);
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+    dstHandle = await open(tmpDestPath, openFlags, 0o600);
+    createdTmp = true;
     const dstStat = await dstHandle.stat();
     if (!dstStat.isFile()) {
-      throw new Error("Destination cannot be a folder or symlink.");
+      throw new Error("Temporary export target is not a regular file.");
     }
     const reader = createReadStream("", {
       fd: opened.fd,
@@ -203,6 +229,18 @@ const copyFileNoFollowToDestinationAsync = async (
         offset += bytesWritten;
       }
     }
+    await dstHandle.close();
+    dstHandle = null;
+
+    const destStatBeforeRename = lstatIfExists(destinationPath);
+    if (
+      destStatBeforeRename !== undefined &&
+      (destStatBeforeRename.isSymbolicLink() || !destStatBeforeRename.isFile())
+    ) {
+      throw new Error("Destination cannot be a folder or symlink.");
+    }
+    await rename(tmpDestPath, destinationPath);
+    createdTmp = false;
   } finally {
     if (fdOwned) {
       try {
@@ -213,6 +251,9 @@ const copyFileNoFollowToDestinationAsync = async (
     }
     if (dstHandle !== null) {
       await dstHandle.close().catch(() => undefined);
+    }
+    if (createdTmp) {
+      await rm(tmpDestPath, { force: true }).catch(() => undefined);
     }
   }
 };
@@ -379,7 +420,7 @@ export const readStudioLibraryFilePreview = (args: {
     const { file, version, absolutePath, isLatest } = resolved.data;
     const safeMimeType = studioSafeServeMimeType(file.mimeType);
     if (!isInlinePreviewableFile(file.relativePath, safeMimeType)) {
-      const sizeBytes = statFileNoFollowSize(absolutePath);
+      const sizeBytes = statFileNoFollowSize(absolutePath, args.directories.studioRoot);
       if (sizeBytes === null) {
         return {
           ok: false as const,
@@ -403,7 +444,9 @@ export const readStudioLibraryFilePreview = (args: {
       };
     }
     const maxBytes = previewByteLimitForPath(file.relativePath);
-    const read = yield* Effect.promise(() => readFileBytesNoFollowAsync(absolutePath, maxBytes));
+    const read = yield* Effect.promise(() =>
+      readFileBytesNoFollowAsync(absolutePath, maxBytes, args.directories.studioRoot),
+    );
     if (!read.ok) {
       if (read.reason === "too_large") {
         return {
@@ -488,6 +531,7 @@ export const stageReadOnlyHistoricalPreviewCopy = (args: {
           mode: 0o400,
           maxBytes: studioMaxFileBytes,
           preferCoW: true,
+          sourceContainmentRoot: args.directories.studioRoot,
         }),
       catch: () => undefined,
     }).pipe(
@@ -530,7 +574,10 @@ export const exportContainedLibraryFileToPath = (args: {
         message: "Choose a valid destination path to save a copy.",
       };
     }
-    if (args.directories.isInsideManagedOrDeniedRoot(dest)) {
+    if (
+      args.directories.isInsideManagedOrDeniedRoot(dest) ||
+      args.directories.isInsideManagedOrDeniedRoot(path.dirname(dest))
+    ) {
       return {
         ok: false as const,
         error: "invalid_request" as const,
@@ -538,7 +585,8 @@ export const exportContainedLibraryFileToPath = (args: {
       };
     }
     const copied = yield* Effect.tryPromise({
-      try: () => copyFileNoFollowToDestinationAsync(args.sourcePath, dest),
+      try: () =>
+        copyFileNoFollowToDestinationAsync(args.sourcePath, dest, args.directories.studioRoot),
       catch: () => undefined,
     }).pipe(
       Effect.as({ ok: true as const }),

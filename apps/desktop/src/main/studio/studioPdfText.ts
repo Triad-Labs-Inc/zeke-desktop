@@ -1,5 +1,13 @@
 import { promisify } from "node:util";
 import { inflate } from "node:zlib";
+import {
+  buildPdfFontCMapContext,
+  type CMapTable,
+  extractEnclosingObjNum,
+  findPdfKeyword,
+  parseCMapTable,
+  pdfMaxTotalCMapEntries,
+} from "./studioPdfFonts.ts";
 
 const inflateAsync = promisify(inflate);
 
@@ -9,50 +17,14 @@ const inflateAsync = promisify(inflate);
  * strict stream count, decompression, and linear-time parsing caps — never
  * imports `pdfjs-dist` (which is restricted to `renderer/lib/pdf.ts` and
  * `lib/pdfWorker.ts`).
- *
- * Font CMap isolation:
- * - Each `ToUnicode` CMap stream is stored under its own PDF object number
- *   (never merged globally) and bound to the font names declared in `/Font`
- *   resource dictionaries.
- * - Content streams track the active font selected by `/<FontName> <size> Tf`
- *   so multi-font PDFs decode each glyph code with its own font's CMap.
  */
 
 const pdfMaxStreams = 256;
 const pdfMaxStreamUncompressedBytes = 4 * 1024 * 1024;
 const pdfMaxTotalUncompressedBytes = 16 * 1024 * 1024;
 const pdfMaxOutputChars = 256 * 1024;
-const pdfMaxTotalCMapEntries = 16_384;
-const pdfMaxCMapSrcHexLen = 8;
-const pdfMaxCMapDstHexLen = 16;
-const pdfMaxFontDicts = 256;
-const pdfMaxFontDictBytes = 8 * 1024;
-const pdfMaxToUnicodeRefs = 1_024;
-
-interface CMapTable {
-  readonly charMap: Map<string, string>;
-  readonly codeLengths: ReadonlyArray<number>;
-}
-
-interface PdfFontCMapContext {
-  readonly byFontName: ReadonlyMap<string, CMapTable | null>;
-  readonly fallbackSingleCMap: CMapTable | null;
-}
 
 const latin1Decoder = new TextDecoder("latin1");
-
-const isPdfWordChar = (ch: string): boolean => {
-  if (ch.length === 0) {
-    return false;
-  }
-  const code = ch.charCodeAt(0);
-  return (
-    (code >= 48 && code <= 57) ||
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95
-  );
-};
 
 const isPdfNameChar = (ch: string): boolean => {
   if (ch.length === 0) {
@@ -74,50 +46,6 @@ const isPdfNameChar = (ch: string): boolean => {
     ch !== "}" &&
     ch !== "%"
   );
-};
-
-const findPdfKeyword = (text: string, keyword: string, fromIndex: number): number => {
-  let pos = fromIndex;
-  const kwLen = keyword.length;
-  const textLen = text.length;
-  while (pos < textLen) {
-    const found = text.indexOf(keyword, pos);
-    if (found < 0) {
-      return -1;
-    }
-    const beforeOk = found === 0 || !isPdfWordChar(text.charAt(found - 1));
-    const afterIdx = found + kwLen;
-    const afterOk = afterIdx >= textLen || !isPdfWordChar(text.charAt(afterIdx));
-    if (beforeOk && afterOk) {
-      return found;
-    }
-    pos = found + kwLen;
-  }
-  return -1;
-};
-
-const forEachMarkerBlock = (
-  text: string,
-  startMarker: string,
-  endMarker: string,
-  visit: (body: string) => boolean,
-) => {
-  let cursor = 0;
-  while (cursor < text.length) {
-    const start = text.indexOf(startMarker, cursor);
-    if (start < 0) {
-      break;
-    }
-    const bodyStart = start + startMarker.length;
-    const end = text.indexOf(endMarker, bodyStart);
-    if (end < 0) {
-      break;
-    }
-    cursor = end + endMarker.length;
-    if (!visit(text.slice(bodyStart, end))) {
-      break;
-    }
-  }
 };
 
 const decodePdfHexToString = (hexRaw: string, cmap: CMapTable | null, maxChars: number): string => {
@@ -192,15 +120,31 @@ const decodePdfHexToString = (hexRaw: string, cmap: CMapTable | null, maxChars: 
   return out;
 };
 
+const bytesToUpperHex = (bytes: ReadonlyArray<number>): string => {
+  let hex = "";
+  for (const byte of bytes) {
+    hex += (byte & 0xff).toString(16).toUpperCase().padStart(2, "0");
+  }
+  return hex;
+};
+
 const decodePdfLiteralString = (
   input: string,
   startParen: number,
+  cmap: CMapTable | null,
   maxChars: number,
 ): { text: string; end: number } => {
-  let out = "";
+  const maxBytes = Math.max(0, maxChars * 4);
+  const rawBytes: Array<number> = [];
   let depth = 1;
   let i = startParen + 1;
   const len = input.length;
+
+  const pushByte = (code: number) => {
+    if (rawBytes.length < maxBytes) {
+      rawBytes.push(code & 0xff);
+    }
+  };
 
   while (i < len && depth > 0) {
     const ch = input.charAt(i);
@@ -210,17 +154,23 @@ const decodePdfLiteralString = (
         break;
       }
       const esc = input.charAt(i);
-      if (esc === "n" || esc === "r" || esc === "t") {
-        if (out.length < maxChars) {
-          out += " ";
-        }
+      if (esc === "n") {
+        pushByte(0x0a);
         i += 1;
-      } else if (esc === "b" || esc === "f") {
+      } else if (esc === "r") {
+        pushByte(0x0d);
+        i += 1;
+      } else if (esc === "t") {
+        pushByte(0x09);
+        i += 1;
+      } else if (esc === "b") {
+        pushByte(0x08);
+        i += 1;
+      } else if (esc === "f") {
+        pushByte(0x0c);
         i += 1;
       } else if (esc === "(" || esc === ")" || esc === "\\") {
-        if (out.length < maxChars) {
-          out += esc;
-        }
+        pushByte(esc.charCodeAt(0));
         i += 1;
       } else if (esc === "\r") {
         i += input.charAt(i + 1) === "\n" ? 2 : 1;
@@ -236,19 +186,10 @@ const decodePdfLiteralString = (
             oct += c2;
           }
         }
-        if (out.length < maxChars) {
-          const code = Number.parseInt(oct, 8) & 0xff;
-          if (code >= 0x20) {
-            out += String.fromCharCode(code);
-          } else if (code === 0x09 || code === 0x0a || code === 0x0d) {
-            out += " ";
-          }
-        }
+        pushByte(Number.parseInt(oct, 8) & 0xff);
         i += oct.length;
       } else {
-        if (out.length < maxChars) {
-          out += esc;
-        }
+        pushByte(esc.charCodeAt(0));
         i += 1;
       }
       continue;
@@ -256,245 +197,44 @@ const decodePdfLiteralString = (
 
     if (ch === "(") {
       depth += 1;
-      if (out.length < maxChars) {
-        out += ch;
-      }
+      pushByte(0x28);
     } else if (ch === ")") {
       depth -= 1;
-      if (depth > 0 && out.length < maxChars) {
-        out += ch;
+      if (depth > 0) {
+        pushByte(0x29);
       }
-    } else if (out.length < maxChars) {
-      out += ch;
+    } else {
+      pushByte(ch.charCodeAt(0));
     }
     i += 1;
   }
 
-  return { text: out, end: i };
-};
+  if (rawBytes.length === 0 || maxChars <= 0) {
+    return { text: "", end: i };
+  }
 
-const parseHexUnicode = (hex: string): string => {
-  const cleaned = hex.replace(/\s+/g, "");
-  if (cleaned.length < 2 || cleaned.length > pdfMaxCMapDstHexLen || cleaned.length % 2 !== 0) {
-    return "";
+  if (
+    (cmap !== null && cmap.charMap.size > 0) ||
+    (rawBytes.length >= 4 && rawBytes[0] === 0xfe && rawBytes[1] === 0xff)
+  ) {
+    return {
+      text: decodePdfHexToString(bytesToUpperHex(rawBytes), cmap, maxChars),
+      end: i,
+    };
   }
-  if (cleaned.length <= 4) {
-    const cp = Number.parseInt(cleaned, 16);
-    return !Number.isNaN(cp) && cp >= 0x20 ? String.fromCharCode(cp) : cp === 0x09 ? " " : "";
-  }
+
   let out = "";
-  for (let i = 0; i + 3 < cleaned.length; i += 4) {
-    const cp = Number.parseInt(cleaned.slice(i, i + 4), 16);
-    if (!Number.isNaN(cp) && cp >= 0x20) {
-      out += String.fromCharCode(cp);
-    }
-  }
-  return out;
-};
-
-const parseCMapTable = (text: string, remainingEntries: { count: number }): CMapTable | null => {
-  if (remainingEntries.count <= 0) {
-    return null;
-  }
-  const charMap = new Map<string, string>();
-  if (text.includes("beginbfchar")) {
-    forEachMarkerBlock(text, "beginbfchar", "endbfchar", (body) => {
-      const pairRegex = /<([0-9A-Fa-f]{2,8})>\s*<([0-9A-Fa-f]{2,16})>/g;
-      for (const pair of body.matchAll(pairRegex)) {
-        if (remainingEntries.count <= 0) {
-          return false;
-        }
-        const src = (pair[1] ?? "").toUpperCase();
-        if (src.length < 2 || src.length > pdfMaxCMapSrcHexLen || src.length % 2 !== 0) {
-          continue;
-        }
-        const dst = parseHexUnicode(pair[2] ?? "");
-        if (dst.length > 0) {
-          if (!charMap.has(src)) {
-            remainingEntries.count -= 1;
-          }
-          charMap.set(src, dst);
-        }
-      }
-      return true;
-    });
-  }
-
-  if (remainingEntries.count > 0 && text.includes("beginbfrange")) {
-    forEachMarkerBlock(text, "beginbfrange", "endbfrange", (body) => {
-      const rangeRegex = /<([0-9A-Fa-f]{2,8})>\s*<([0-9A-Fa-f]{2,8})>\s*<([0-9A-Fa-f]{2,8})>/g;
-      for (const range of body.matchAll(rangeRegex)) {
-        const startHex = (range[1] ?? "").toUpperCase();
-        const endHex = (range[2] ?? "").toUpperCase();
-        if (
-          startHex.length !== endHex.length ||
-          startHex.length < 2 ||
-          startHex.length > pdfMaxCMapSrcHexLen ||
-          startHex.length % 2 !== 0
-        ) {
-          continue;
-        }
-        const startCode = Number.parseInt(startHex, 16);
-        const endCode = Number.parseInt(endHex, 16);
-        const dstStart = Number.parseInt(range[3] ?? "", 16);
-        if (
-          Number.isNaN(startCode) ||
-          Number.isNaN(endCode) ||
-          Number.isNaN(dstStart) ||
-          endCode < startCode ||
-          endCode - startCode > 512
-        ) {
-          continue;
-        }
-        for (let code = startCode; code <= endCode; code += 1) {
-          if (remainingEntries.count <= 0) {
-            return false;
-          }
-          const key = code.toString(16).toUpperCase().padStart(startHex.length, "0");
-          const cp = dstStart + (code - startCode);
-          if (cp >= 0x20 && cp <= 0xffff) {
-            if (!charMap.has(key)) {
-              remainingEntries.count -= 1;
-            }
-            charMap.set(key, String.fromCharCode(cp));
-          }
-        }
-      }
-      return true;
-    });
-  }
-
-  if (charMap.size === 0) {
-    return null;
-  }
-  return {
-    charMap,
-    codeLengths: Array.from(new Set(Array.from(charMap.keys(), (k) => k.length))).toSorted(
-      (a, b) => b - a,
-    ),
-  };
-};
-
-const extractEnclosingObjNum = (headerLookback: string): number | null => {
-  const matches = headerLookback.matchAll(/\b(\d{1,9})\s+\d{1,5}\s+obj\b/g);
-  let lastNum: number | null = null;
-  for (const match of matches) {
-    const parsed = Number.parseInt(match[1] ?? "", 10);
-    if (Number.isSafeInteger(parsed)) {
-      lastNum = parsed;
-    }
-  }
-  return lastNum;
-};
-
-/**
- * Scans bounded `/ToUnicode` and `/Font` resource dictionaries in linear time to
- * bind each PDF font name (e.g. `F1`, `F2`) to its own `ToUnicode` CMap object.
- */
-const buildPdfFontCMapContext = (
-  raw: string,
-  cmapsByObjNum: ReadonlyMap<number, CMapTable>,
-): PdfFontCMapContext => {
-  if (cmapsByObjNum.size === 0) {
-    return { byFontName: new Map(), fallbackSingleCMap: null };
-  }
-  const fontObjToCMapObj = new Map<number, number>();
-
-  // 1. Map font indirect object numbers to their `/ToUnicode <cmapObj> 0 R` target (strictly bounded).
-  let tuCursor = 0;
-  let toUnicodeScanned = 0;
-  while (tuCursor < raw.length && toUnicodeScanned < pdfMaxToUnicodeRefs) {
-    const pos = raw.indexOf("/ToUnicode", tuCursor);
-    if (pos < 0) {
+  for (const code of rawBytes) {
+    if (out.length >= maxChars) {
       break;
     }
-    toUnicodeScanned += 1;
-    tuCursor = pos + 10;
-    const after = raw.slice(tuCursor, tuCursor + 32);
-    const refMatch = /^\s+(\d{1,9})\s+\d{1,5}\s+R\b/.exec(after);
-    if (refMatch === null) {
-      continue;
-    }
-    const cmapObjNum = Number.parseInt(refMatch[1] ?? "", 10);
-    const minLookback = Math.max(0, pos - 1024);
-    const searchBase = Math.max(0, minLookback - 9);
-    const lookbackWindow = raw.slice(searchBase, pos);
-    const relEndObj = lookbackWindow.lastIndexOf("endobj");
-    const lookbackStart = Math.max(minLookback, relEndObj >= 0 ? searchBase + relEndObj + 6 : 0);
-    const objNum = extractEnclosingObjNum(raw.slice(lookbackStart, pos));
-    if (objNum !== null && Number.isSafeInteger(cmapObjNum)) {
-      fontObjToCMapObj.set(objNum, cmapObjNum);
+    if (code >= 0x20) {
+      out += String.fromCharCode(code);
+    } else if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      out += " ";
     }
   }
-
-  // 2. Map resource font names (`/F1 5 0 R` inside `/Font << ... >>`) to their CMap (or `null` if none).
-  const byFontName = new Map<string, CMapTable | null>();
-  let fontCursor = 0;
-  let fontDictsScanned = 0;
-  while (fontCursor < raw.length && fontDictsScanned < pdfMaxFontDicts) {
-    const pos = raw.indexOf("/Font", fontCursor);
-    if (pos < 0) {
-      break;
-    }
-    fontCursor = pos + 5;
-    // Ignore `/FontDescriptor`, `/FontFile`, `/FontName`, `/FontBBox`, etc.
-    if (isPdfWordChar(raw.charAt(fontCursor))) {
-      continue;
-    }
-    // Skip whitespace to see if `/Font` opens a resource dictionary `<< ... >>`.
-    let dictOpen = fontCursor;
-    while (dictOpen < raw.length && dictOpen < fontCursor + 16 && raw.charAt(dictOpen) <= " ") {
-      dictOpen += 1;
-    }
-    if (raw.charAt(dictOpen) !== "<" || raw.charAt(dictOpen + 1) !== "<") {
-      continue;
-    }
-    fontDictsScanned += 1;
-    // Scan balanced `<< ... >>` up to `pdfMaxFontDictBytes` cleanly in linear time.
-    let depth = 0;
-    let scan = dictOpen;
-    const scanEnd = Math.min(raw.length, dictOpen + pdfMaxFontDictBytes);
-    while (scan < scanEnd) {
-      if (raw.charAt(scan) === "<" && raw.charAt(scan + 1) === "<") {
-        depth += 1;
-        scan += 2;
-      } else if (raw.charAt(scan) === ">" && raw.charAt(scan + 1) === ">") {
-        depth -= 1;
-        scan += 2;
-        if (depth <= 0) {
-          break;
-        }
-      } else {
-        scan += 1;
-      }
-    }
-    const dictBody = raw.slice(dictOpen + 2, Math.max(dictOpen + 2, scan - 2));
-    fontCursor = scan;
-
-    const entryRegex = /\/([A-Za-z0-9_.+-]{1,64})\s+(\d{1,9})\s+\d{1,5}\s+R\b/g;
-    for (const match of dictBody.matchAll(entryRegex)) {
-      const fontName = match[1] ?? "";
-      const fontObjNum = Number.parseInt(match[2] ?? "", 10);
-      if (fontName.length === 0 || !Number.isSafeInteger(fontObjNum)) {
-        continue;
-      }
-      const cmapObj = fontObjToCMapObj.get(fontObjNum);
-      const cmap = cmapObj !== undefined ? (cmapsByObjNum.get(cmapObj) ?? null) : null;
-      // Preserve an existing resolved CMap if multiple pages reuse `/F1` with the same mapping.
-      if (!byFontName.has(fontName) || cmap !== null) {
-        byFontName.set(fontName, cmap);
-      }
-    }
-  }
-
-  // Only fall back to a single unnamed CMap when the PDF declares exactly one CMap
-  // and has no `/Font` resource dictionary (e.g. minimal single-stream test PDFs).
-  const fallbackSingleCMap =
-    byFontName.size === 0 && cmapsByObjNum.size === 1
-      ? (cmapsByObjNum.values().next().value ?? null)
-      : null;
-
-  return { byFontName, fallbackSingleCMap };
+  return { text: out, end: i };
 };
 
 const tryReadTfFontName = (
@@ -521,7 +261,8 @@ const tryReadTfFontName = (
 
 const extractTextFromContentStream = (
   content: string,
-  fonts: PdfFontCMapContext,
+  streamFonts: ReadonlyMap<string, CMapTable | null>,
+  fallbackSingleCMap: CMapTable | null,
   chunks: Array<string>,
   budget: { remaining: number },
 ) => {
@@ -531,10 +272,10 @@ const extractTextFromContentStream = (
 
   let activeFont: string | null = null;
   const resolveActiveCMap = (): CMapTable | null => {
-    if (activeFont !== null && fonts.byFontName.has(activeFont)) {
-      return fonts.byFontName.get(activeFont) ?? null;
+    if (activeFont !== null && streamFonts.has(activeFont)) {
+      return streamFonts.get(activeFont) ?? null;
     }
-    return fonts.fallbackSingleCMap;
+    return fallbackSingleCMap;
   };
 
   let cursor = 0;
@@ -578,7 +319,12 @@ const extractTextFromContentStream = (
         }
       }
       if (ch === "(") {
-        const decoded = decodePdfLiteralString(block, i, budget.remaining - blockChars);
+        const decoded = decodePdfLiteralString(
+          block,
+          i,
+          resolveActiveCMap(),
+          budget.remaining - blockChars,
+        );
         i = decoded.end;
         const tail = block.slice(i, i + 8).trimStart();
         if (tail.startsWith("Tj") || tail.startsWith("'") || tail.startsWith('"')) {
@@ -614,7 +360,12 @@ const extractTextFromContentStream = (
         while (j < len && block.charAt(j) !== "]") {
           const itemCh = block.charAt(j);
           if (itemCh === "(") {
-            const decoded = decodePdfLiteralString(block, j, Math.max(0, arrayCap - arrayChars));
+            const decoded = decodePdfLiteralString(
+              block,
+              j,
+              cmap,
+              Math.max(0, arrayCap - arrayChars),
+            );
             if (decoded.text.length > 0 && arrayChars < arrayCap) {
               arrayParts.push(decoded.text);
               arrayChars += decoded.text.length;
@@ -673,6 +424,15 @@ const extractTextFromContentStream = (
   }
 };
 
+const extractDeclaredStreamLength = (headerLookback: string): number | null => {
+  const match = /\/Length\s+(\d{1,9})\b(?!\s+\d+\s+R\b)/.exec(headerLookback);
+  if (match === null) {
+    return null;
+  }
+  const parsed = Number.parseInt(match[1] ?? "", 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+};
+
 /**
  * Extracts bounded plain text (up to `maxChars`, default 256 KB) from PDF
  * bytes by inspecting uncompressed and Flate-compressed content streams
@@ -695,7 +455,7 @@ export const extractPdfTextBounded = async (
     return "";
   }
 
-  const decodedStreams: Array<string> = [];
+  const decodedStreams: Array<{ readonly objNum: number | null; readonly text: string }> = [];
   const cmapsByObjNum = new Map<number, CMapTable>();
   const remainingCMapEntries = { count: pdfMaxTotalCMapEntries };
   let anonymousCMapKey = -1;
@@ -746,12 +506,29 @@ export const extractPdfTextBounded = async (
       continue;
     }
 
-    let dataEnd = endStreamPos;
-    while (
-      dataEnd > dataStart &&
-      (raw.charAt(dataEnd - 1) === "\n" || raw.charAt(dataEnd - 1) === "\r")
-    ) {
-      dataEnd -= 1;
+    // Prefer the stream dictionary's declared `/Length` so binary Flate payloads
+    // ending in `0x0a` / `0x0d` checksum bytes are never truncated.
+    const declaredLength = extractDeclaredStreamLength(headerLookback);
+    let dataEnd: number;
+    let strippedOneEol = false;
+    if (declaredLength !== null && dataStart + declaredLength <= endStreamPos) {
+      dataEnd = dataStart + declaredLength;
+    } else {
+      dataEnd = endStreamPos;
+      if (
+        dataEnd >= dataStart + 2 &&
+        raw.charAt(dataEnd - 2) === "\r" &&
+        raw.charAt(dataEnd - 1) === "\n"
+      ) {
+        dataEnd -= 2;
+        strippedOneEol = true;
+      } else if (
+        dataEnd > dataStart &&
+        (raw.charAt(dataEnd - 1) === "\n" || raw.charAt(dataEnd - 1) === "\r")
+      ) {
+        dataEnd -= 1;
+        strippedOneEol = true;
+      }
     }
     const slice = bytes.subarray(dataStart, dataEnd);
     if (slice.byteLength === 0) {
@@ -765,15 +542,27 @@ export const extractPdfTextBounded = async (
         break;
       }
       const cap = Math.min(pdfMaxStreamUncompressedBytes, remainingTotal);
+      let inflated: Buffer | null = null;
       try {
-        const inflated = await inflateAsync(slice, { maxOutputLength: cap });
-        totalDecompressed += inflated.byteLength;
-        text = latin1Decoder.decode(inflated);
+        inflated = await inflateAsync(slice, { maxOutputLength: cap });
       } catch {
+        if (strippedOneEol && endStreamPos > dataEnd) {
+          try {
+            inflated = await inflateAsync(bytes.subarray(dataStart, endStreamPos), {
+              maxOutputLength: cap,
+            });
+          } catch {
+            inflated = null;
+          }
+        }
+      }
+      if (inflated === null) {
         // Charge the stream cap so repeated decompression bombs cannot exceed the global budget.
         totalDecompressed += cap;
         continue;
       }
+      totalDecompressed += inflated.byteLength;
+      text = latin1Decoder.decode(inflated);
     } else {
       if (slice.byteLength > pdfMaxStreamUncompressedBytes) {
         continue;
@@ -781,10 +570,10 @@ export const extractPdfTextBounded = async (
       text = raw.slice(dataStart, dataEnd);
     }
 
+    const streamObjNum = extractEnclosingObjNum(headerLookback);
     if (text.includes("beginbfchar") || text.includes("beginbfrange")) {
       const table = parseCMapTable(text, remainingCMapEntries);
       if (table !== null) {
-        const streamObjNum = extractEnclosingObjNum(headerLookback);
         if (streamObjNum !== null) {
           cmapsByObjNum.set(streamObjNum, table);
         } else {
@@ -794,7 +583,7 @@ export const extractPdfTextBounded = async (
       }
     }
     if (text.includes("BT") && text.includes("ET")) {
-      decodedStreams.push(text);
+      decodedStreams.push({ objNum: streamObjNum, text });
     }
   }
 
@@ -802,11 +591,20 @@ export const extractPdfTextBounded = async (
 
   const chunks: Array<string> = [];
   const budget = { remaining: Math.max(0, Math.min(maxChars, pdfMaxOutputChars)) };
-  for (const streamText of decodedStreams) {
+  for (const stream of decodedStreams) {
     if (budget.remaining <= 0) {
       break;
     }
-    extractTextFromContentStream(streamText, fontContext, chunks, budget);
+    const streamFonts =
+      (stream.objNum !== null ? fontContext.byStreamObjNum.get(stream.objNum) : undefined) ??
+      fontContext.byFontName;
+    extractTextFromContentStream(
+      stream.text,
+      streamFonts,
+      fontContext.fallbackSingleCMap,
+      chunks,
+      budget,
+    );
   }
 
   return chunks.join("\n").slice(0, maxChars);

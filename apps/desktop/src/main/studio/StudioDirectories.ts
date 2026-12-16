@@ -110,6 +110,7 @@ export class StudioDirectoriesConfig extends Context.Service<
 >()("@zeke/desktop/StudioDirectoriesConfig") {}
 
 export interface StudioDirectoriesService {
+  readonly studioRoot: string;
   readonly buildServerHash: string;
   readonly accountDir: (accountId: string) => string;
   readonly scopeDir: (scope: StudioScope) => string;
@@ -672,6 +673,7 @@ const makeStudioDirectories = Effect.gen(function* () {
     });
 
   const service: StudioDirectoriesService = {
+    studioRoot: config.studioRoot,
     buildServerHash,
     accountDir: (accountId) => buildAccountDir(buildRoot, accountId),
     scopeDir: (scope) => buildScopeBase(buildRoot, scope).scopeDir,

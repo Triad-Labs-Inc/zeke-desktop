@@ -111,6 +111,7 @@ const makeNodeWorkerThreadFactory = (): ExtractionWorkerFactory => () => {
 interface ExtractionWorkerClient {
   readonly extractEffect: (
     filePath: string,
+    containmentRoot: string,
     relativePath: string,
     mimeType: string,
   ) => Effect.Effect<ExtractionResult>;
@@ -218,6 +219,7 @@ const makeExtractionWorkerClient = (
 
   const extractEffect = (
     filePath: string,
+    containmentRoot: string,
     relativePath: string,
     mimeType: string,
   ): Effect.Effect<ExtractionResult> =>
@@ -248,7 +250,7 @@ const makeExtractionWorkerClient = (
       timer.unref?.();
       pending.set(id, { resolve: finish, timer });
       try {
-        worker.send({ id, filePath, relativePath, mimeType });
+        worker.send({ id, filePath, containmentRoot, relativePath, mimeType });
       } catch {
         pending.delete(id);
         clearTimeout(timer);
@@ -373,6 +375,7 @@ export const makeStudioLibraryIndexer = (deps: {
 
   const queue = new Map<string, IndexJob>();
   const activeTokens = new Map<string, number>();
+  const latestVersionByKey = new Map<string, number>();
   const backfillScopes = new Map<string, StudioScope>();
   const backfillCursors = new Map<string, UnindexedLibraryFileCursor>();
   const attemptedBackfillByScope = new Map<string, Set<string>>();
@@ -430,6 +433,11 @@ export const makeStudioLibraryIndexer = (deps: {
       return;
     }
     const key = jobKeyOf(sKey, file.fileId);
+    // Never let an older delayed capture batch cancel or supersede a newer version's index job.
+    const existingVersion = latestVersionByKey.get(key);
+    if (existingVersion !== undefined && version.versionNumber < existingVersion) {
+      return;
+    }
     if (options.clearAttempted) {
       attemptedBackfillByScope.get(sKey)?.delete(file.fileId);
     }
@@ -438,6 +446,14 @@ export const makeStudioLibraryIndexer = (deps: {
     }
     const token = nextToken++;
     activeTokens.set(key, token);
+    latestVersionByKey.delete(key);
+    latestVersionByKey.set(key, version.versionNumber);
+    if (latestVersionByKey.size > maxQueuedIndexJobs * 2) {
+      const oldestKey = latestVersionByKey.keys().next().value;
+      if (oldestKey !== undefined && oldestKey !== key) {
+        latestVersionByKey.delete(oldestKey);
+      }
+    }
     queue.set(key, { scope, scopeKey: sKey, file, version, token });
     if (options.triggerPump) {
       pump();
@@ -491,6 +507,7 @@ export const makeStudioLibraryIndexer = (deps: {
       if (batch.length < backfillBatchSize || last === undefined) {
         backfillScopes.delete(sKey);
         backfillCursors.delete(sKey);
+        attemptedBackfillByScope.delete(sKey);
       } else {
         backfillCursors.set(sKey, {
           updatedAt: last.file.updatedAt,
@@ -519,6 +536,7 @@ export const makeStudioLibraryIndexer = (deps: {
       if (sourcePath !== null) {
         const extracted = yield* workerClient.extractEffect(
           sourcePath,
+          directories.studioRoot,
           job.file.relativePath,
           job.file.mimeType,
         );
@@ -624,6 +642,11 @@ export const makeStudioLibraryIndexer = (deps: {
         activeTokens.delete(key);
       }
     }
+    for (const key of Array.from(latestVersionByKey.keys())) {
+      if (key.startsWith(`${scopeKey}:`)) {
+        latestVersionByKey.delete(key);
+      }
+    }
     if (inFlightJob?.scopeKey === scopeKey) {
       workerClient.abortInFlight();
     }
@@ -682,6 +705,7 @@ export const makeStudioLibraryIndexer = (deps: {
       disposed = true;
       queue.clear();
       activeTokens.clear();
+      latestVersionByKey.clear();
       backfillScopes.clear();
       backfillCursors.clear();
       attemptedBackfillByScope.clear();

@@ -107,10 +107,15 @@ export const createStudioPreviewAndSearchActions = (
   const { getApi, get, set, selectChat, refreshLibraryFiles, listFileVersions } = deps;
   let previewRequestSeq = 0;
   let searchRequestSeq = 0;
+  let loadingLivePreviewTarget: {
+    readonly fileId: string;
+    readonly startedVersionId: string | null;
+  } | null = null;
 
-  const openFilePreview = async (
+  const openFilePreviewInternal = async (
     fileId: string,
-    versionNumber: number | null = null,
+    versionNumber: number | null,
+    retriedForVersionId: string | null,
   ): Promise<void> => {
     const api = getApi();
     const state = get();
@@ -120,6 +125,15 @@ export const createStudioPreviewAndSearchActions = (
     const gen = state.scopeGeneration;
     const reqSeq = ++previewRequestSeq;
     const targetVersion = versionNumber ?? null;
+    if (targetVersion === null) {
+      const currentFile = state.libraryFiles.find((f) => f.fileId === fileId);
+      loadingLivePreviewTarget = {
+        fileId,
+        startedVersionId: currentFile?.latestVersionId ?? null,
+      };
+    } else {
+      loadingLivePreviewTarget = null;
+    }
     set({
       previewTarget: { fileId, versionNumber: targetVersion },
       previewState: { status: "loading", fileId, versionNumber: targetVersion },
@@ -145,6 +159,7 @@ export const createStudioPreviewAndSearchActions = (
         return;
       }
       if (!answer.ok) {
+        loadingLivePreviewTarget = null;
         set({
           previewState: {
             status: "error",
@@ -156,6 +171,31 @@ export const createStudioPreviewAndSearchActions = (
         });
         return;
       }
+      if (targetVersion === null) {
+        const activeMeta = latest.libraryFiles.find((f) => f.fileId === fileId);
+        if (activeMeta !== undefined && activeMeta.deletedAt !== null) {
+          loadingLivePreviewTarget = null;
+          previewRequestSeq += 1;
+          set({
+            previewTarget: null,
+            previewState: { status: "idle" },
+          });
+          return;
+        }
+        if (
+          activeMeta !== undefined &&
+          activeMeta.latestVersionId !== null &&
+          answer.data.versionId !== activeMeta.latestVersionId &&
+          retriedForVersionId !== activeMeta.latestVersionId
+        ) {
+          // A newer version committed while this live preview read was in flight — reload
+          // once for that `latestVersionId` instead of publishing stale bytes (bounded so
+          // a metadata/payload mismatch can never loop).
+          void openFilePreviewInternal(fileId, null, activeMeta.latestVersionId);
+          return;
+        }
+      }
+      loadingLivePreviewTarget = null;
       set({
         previewState: {
           status: "ready",
@@ -170,6 +210,7 @@ export const createStudioPreviewAndSearchActions = (
         latest.previewTarget?.fileId === fileId &&
         latest.previewTarget?.versionNumber === targetVersion
       ) {
+        loadingLivePreviewTarget = null;
         set({
           previewState: {
             status: "error",
@@ -182,6 +223,9 @@ export const createStudioPreviewAndSearchActions = (
       }
     }
   };
+
+  const openFilePreview = (fileId: string, versionNumber: number | null = null): Promise<void> =>
+    openFilePreviewInternal(fileId, versionNumber, null);
 
   const searchLibraryFiles = async (
     queryOverride?: string,
@@ -256,6 +300,7 @@ export const createStudioPreviewAndSearchActions = (
 
     let closedPreview = false;
     let refreshLivePreviewFileId: string | null = null;
+    let reloadVersionsFileId: string | null = null;
 
     set((prev) => {
       let nextSearchResults = prev.fileSearchResults;
@@ -274,14 +319,23 @@ export const createStudioPreviewAndSearchActions = (
           closedPreview = true;
           nextPreviewTarget = null;
           nextPreviewState = { status: "idle" };
-        } else if (
-          prev.previewTarget.versionNumber === null &&
-          prev.previewState.status === "ready" &&
-          prev.previewState.payload.fileId === prev.previewTarget.fileId &&
-          active.latestVersionId !== null &&
-          prev.previewState.payload.versionId !== active.latestVersionId
-        ) {
-          refreshLivePreviewFileId = prev.previewTarget.fileId;
+        } else {
+          if (!(prev.previewTarget.fileId in prev.fileVersionsById)) {
+            reloadVersionsFileId = prev.previewTarget.fileId;
+          }
+          if (prev.previewTarget.versionNumber === null && active.latestVersionId !== null) {
+            const readyAdvanced =
+              prev.previewState.status === "ready" &&
+              prev.previewState.payload.fileId === prev.previewTarget.fileId &&
+              prev.previewState.payload.versionId !== active.latestVersionId;
+            const loadingAdvanced =
+              prev.previewState.status === "loading" &&
+              loadingLivePreviewTarget?.fileId === prev.previewTarget.fileId &&
+              loadingLivePreviewTarget.startedVersionId !== active.latestVersionId;
+            if (readyAdvanced || loadingAdvanced) {
+              refreshLivePreviewFileId = prev.previewTarget.fileId;
+            }
+          }
         }
       }
 
@@ -303,9 +357,14 @@ export const createStudioPreviewAndSearchActions = (
     });
 
     if (closedPreview) {
+      loadingLivePreviewTarget = null;
       previewRequestSeq += 1;
-    } else if (refreshLivePreviewFileId !== null) {
-      void openFilePreview(refreshLivePreviewFileId, null);
+    } else {
+      if (refreshLivePreviewFileId !== null) {
+        void openFilePreview(refreshLivePreviewFileId, null);
+      } else if (reloadVersionsFileId !== null) {
+        void listFileVersions(reloadVersionsFileId);
+      }
     }
   };
 
@@ -327,6 +386,7 @@ export const createStudioPreviewAndSearchActions = (
 
     let closedPreview = false;
     let refreshLivePreviewFileId: string | null = null;
+    let reloadVersionsFileId: string | null = null;
 
     set((prev) => {
       let nextSearchResults = prev.fileSearchResults;
@@ -350,15 +410,23 @@ export const createStudioPreviewAndSearchActions = (
           nextPreviewState = { status: "idle" };
         } else {
           const active = activeById.get(prev.previewTarget.fileId);
-          if (
-            active !== undefined &&
-            prev.previewTarget.versionNumber === null &&
-            prev.previewState.status === "ready" &&
-            prev.previewState.payload.fileId === prev.previewTarget.fileId &&
-            active.latestVersionId !== null &&
-            prev.previewState.payload.versionId !== active.latestVersionId
-          ) {
-            refreshLivePreviewFileId = prev.previewTarget.fileId;
+          if (active !== undefined) {
+            if (!(prev.previewTarget.fileId in prev.fileVersionsById)) {
+              reloadVersionsFileId = prev.previewTarget.fileId;
+            }
+            if (prev.previewTarget.versionNumber === null && active.latestVersionId !== null) {
+              const readyAdvanced =
+                prev.previewState.status === "ready" &&
+                prev.previewState.payload.fileId === prev.previewTarget.fileId &&
+                prev.previewState.payload.versionId !== active.latestVersionId;
+              const loadingAdvanced =
+                prev.previewState.status === "loading" &&
+                loadingLivePreviewTarget?.fileId === prev.previewTarget.fileId &&
+                loadingLivePreviewTarget.startedVersionId !== active.latestVersionId;
+              if (readyAdvanced || loadingAdvanced) {
+                refreshLivePreviewFileId = prev.previewTarget.fileId;
+              }
+            }
           }
         }
       }
@@ -381,14 +449,20 @@ export const createStudioPreviewAndSearchActions = (
     });
 
     if (closedPreview) {
+      loadingLivePreviewTarget = null;
       previewRequestSeq += 1;
-    } else if (refreshLivePreviewFileId !== null) {
-      void openFilePreview(refreshLivePreviewFileId, null);
+    } else {
+      if (refreshLivePreviewFileId !== null) {
+        void openFilePreview(refreshLivePreviewFileId, null);
+      } else if (reloadVersionsFileId !== null) {
+        void listFileVersions(reloadVersionsFileId);
+      }
     }
   };
 
   return {
     resetTrackers: () => {
+      loadingLivePreviewTarget = null;
       previewRequestSeq += 1;
       searchRequestSeq += 1;
     },
