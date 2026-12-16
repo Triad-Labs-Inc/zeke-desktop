@@ -44,7 +44,7 @@ import { Schema } from "effect";
 import type { Configuration } from "electron-builder";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 import plist from "plist";
@@ -53,6 +53,7 @@ import { packagerConfigFor } from "../electron-builder.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { installedServerAddress } from "../src/main/accounts/serverAddress.ts";
 import { installedAppName } from "../src/main/appIdentity.ts";
+import { forbiddenArchiveFileReason, forbiddenResourceFileReason } from "./packaged-app-rules.ts";
 
 /**
  * The settings every build shares. Signing is the only part that depends
@@ -119,14 +120,19 @@ const fuseWirePositions = {
 /** `Object.keys` types its keys as strings; these are the table's own. */
 const isFuseName = (name: string): name is FuseName => Object.hasOwn(fuseWirePositions, name);
 
-/** Why a file in the archive must not ship, or `undefined` if it may. */
-const forbiddenReason = (file: string): string | undefined => {
-  if (file === "package.json") return undefined;
-  if (!file.startsWith("out/")) return "is outside out/";
-  if (file.endsWith(".map")) return "is a source map";
-  if (/\.(ts|tsx|mts|cts)$/.test(file)) return "is TypeScript";
-  if (file.split("/").some((part) => part.startsWith(".env"))) return "is an environment file";
-  return undefined;
+/** Lists every non-directory path under `rootDir`, relative with POSIX separators. */
+const listRelativeFiles = (rootDir: string, prefix = ""): Array<string> => {
+  const entries = readdirSync(rootDir, { withFileTypes: true });
+  const results: Array<string> = [];
+  for (const entry of entries) {
+    const rel = prefix.length === 0 ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      results.push(...listRelativeFiles(path.join(rootDir, entry.name), rel));
+    } else {
+      results.push(rel);
+    }
+  }
+  return results;
 };
 
 /** What `codesign` prints about the app, run without a shell. */
@@ -234,12 +240,21 @@ const checkApp = async (appPath: string, signed: boolean): Promise<boolean> => {
     check(files.includes(file), `app.asar holds ${file}`);
   }
   const forbidden = files.flatMap((file) => {
-    const reason = forbiddenReason(file);
+    const reason = forbiddenArchiveFileReason(file);
     return reason === undefined ? [] : [`${file} ${reason}`];
   });
   check(
     forbidden.length === 0,
     `app.asar holds nothing that should not ship${forbidden.length === 0 ? "" : `: ${forbidden.join(", ")}`}`,
+  );
+  const resourcesDir = path.join(appPath, "Contents", "Resources");
+  const forbiddenResources = listRelativeFiles(resourcesDir).flatMap((rel) => {
+    const reason = forbiddenResourceFileReason(rel);
+    return reason === undefined ? [] : [`${rel} ${reason}`];
+  });
+  check(
+    forbiddenResources.length === 0,
+    `Contents/Resources omits duplicate CLI binaries${forbiddenResources.length === 0 ? "" : `: ${forbiddenResources.join(", ")}`}`,
   );
   const text = (file: string) => extractFile(asarPath, file).toString("utf8");
   const manifest = Schema.decodeSync(Schema.fromJsonString(ArchiveManifest))(text("package.json"));

@@ -1,4 +1,6 @@
 import { Effect } from "effect";
+import { makeClaudeCodeAdapter } from "./adapters/claudeCodeAdapter.ts";
+import { makeCredentialLock } from "./adapters/credentialLock.ts";
 import { makeFakeAdapter, shouldEnableFakeAdapter } from "./FakeAdapter.ts";
 import {
   type HarnessAdapter,
@@ -96,9 +98,10 @@ const createElectronParentPort = (): RunnerPort | undefined => {
 
 const port = createElectronParentPort();
 if (port !== undefined) {
+  const credentialLock = makeCredentialLock();
   const adapters: ReadonlyArray<HarnessAdapter> = shouldEnableFakeAdapter()
     ? [makeFakeAdapter()]
-    : [];
+    : [makeClaudeCodeAdapter({ credentialLock })];
   startRunnerRuntime({
     port,
     registry: makeHarnessRegistry(adapters),

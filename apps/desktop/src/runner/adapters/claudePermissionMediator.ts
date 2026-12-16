@@ -1,0 +1,675 @@
+import type {
+  PermissionResult,
+  SpawnedProcess,
+  SpawnOptions,
+} from "@anthropic-ai/claude-agent-sdk";
+import type { StudioApprovalKind } from "@zeke/shared";
+import { Effect } from "effect";
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import { evaluateStudioFileWritePolicy } from "../../studio/fileWritePolicy.ts";
+import { isPathWithinRoot } from "../../studio/pathContainment.ts";
+import type { AdapterRunInput } from "../HarnessAdapter.ts";
+import { killProcessGroup } from "../ProcessHost.ts";
+import { buildProviderChildEnv, clampStudioTitle } from "./adapterUtils.ts";
+import {
+  claudeFileCreateOrWriteTools,
+  claudeFileEditTools,
+  extractClaudePathFields,
+} from "./claudeStreamHelpers.ts";
+
+/**
+ * Permission mediation (`canUseTool`) and tracked OS process proxy
+ * (`spawnClaudeCodeProcess`) for `claudeCodeAdapter.ts`.
+ *
+ * Security invariants:
+ * - Delegates ALL file-write containment and protected-root checks to Stage A's
+ *   canonical `evaluateStudioFileWritePolicy` with `protectedRoots` and
+ *   `canEnforceNewFileOnly: false` (Claude Code's `Write` tool cannot enforce
+ *   atomic `O_CREAT | O_EXCL` without TOCTOU).
+ * - Resolves each tool's authoritative path key AND validates every auxiliary
+ *   path-like key (rejecting conflicting write targets and `Glob` traversal
+ *   patterns) before rewriting approved inputs to canonical paths.
+ * - Routes every spawned child process through `ProcessHost.spawnTracked` so
+ *   PGID registration, `ChildRegisteredAck` gating, stderr draining, and
+ *   deterministic process-group reaping apply identically on cancel/quit/crash.
+ */
+
+const allowedSdkInternalEnvKeys: ReadonlyArray<string> = [
+  "CLAUDE_AGENT_SDK_VERSION",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_SDK_READS_SESSION_STATE",
+];
+
+const readOnlyLocalToolNames: ReadonlySet<string> = new Set([
+  "Read",
+  "Glob",
+  "Grep",
+  "LS",
+  "TodoWrite",
+  "TaskCreate",
+  "TaskUpdate",
+  "TaskList",
+  "TaskGet",
+]);
+
+const pathCheckedReadTools: ReadonlySet<string> = new Set(["Read", "Glob", "Grep", "LS"]);
+
+const approvalKindForTool = (toolName: string): StudioApprovalKind => {
+  if (toolName === "Bash" || toolName === "Shell") {
+    return "command";
+  }
+  if (claudeFileCreateOrWriteTools.has(toolName) || claudeFileEditTools.has(toolName)) {
+    return "file_write";
+  }
+  if (toolName.startsWith("Web")) {
+    return "network";
+  }
+  if (toolName.startsWith("mcp__")) {
+    return "tool";
+  }
+  return "other";
+};
+
+const summarizeToolRequest = (
+  toolName: string,
+  toolInput: Record<string, unknown>,
+  targetPath: string | null,
+): { readonly title: string; readonly plainSummary: string } => {
+  if (toolName === "Bash" || toolName === "Shell") {
+    const command = typeof toolInput.command === "string" ? toolInput.command.slice(0, 140) : "";
+    return {
+      title: "Run terminal command",
+      plainSummary:
+        command.length > 0
+          ? `Claude wants to run: ${command}`
+          : "Claude wants to run a terminal command.",
+    };
+  }
+  if (claudeFileCreateOrWriteTools.has(toolName) || claudeFileEditTools.has(toolName)) {
+    return {
+      title: clampStudioTitle(targetPath !== null ? `Edit ${targetPath}` : "", "Modify a file"),
+      plainSummary:
+        targetPath !== null
+          ? `Claude wants to write changes to ${targetPath}.`
+          : "Claude wants to write changes to a file.",
+    };
+  }
+  if (toolName === "WebFetch" || toolName === "WebSearch") {
+    const target =
+      typeof toolInput.url === "string"
+        ? toolInput.url.slice(0, 140)
+        : typeof toolInput.query === "string"
+          ? toolInput.query.slice(0, 140)
+          : "";
+    return {
+      title: clampStudioTitle(
+        toolName === "WebFetch" ? "Fetch web page" : "Search the web",
+        toolName,
+      ),
+      plainSummary:
+        target.length > 0
+          ? `Claude wants network access for ${toolName}: ${target}`
+          : `Claude wants network access to use ${toolName}.`,
+    };
+  }
+  return {
+    title: clampStudioTitle(`Use ${toolName}`, "Use tool"),
+    plainSummary: `Claude wants permission to use ${toolName}.`,
+  };
+};
+
+const posixSignals: ReadonlyArray<NodeJS.Signals> = [
+  "SIGHUP",
+  "SIGINT",
+  "SIGQUIT",
+  "SIGILL",
+  "SIGTRAP",
+  "SIGABRT",
+  "SIGBUS",
+  "SIGFPE",
+  "SIGKILL",
+  "SIGUSR1",
+  "SIGSEGV",
+  "SIGUSR2",
+  "SIGPIPE",
+  "SIGALRM",
+  "SIGTERM",
+  "SIGCHLD",
+  "SIGCONT",
+  "SIGSTOP",
+  "SIGTSTP",
+  "SIGTTIN",
+  "SIGTTOU",
+  "SIGURG",
+  "SIGXCPU",
+  "SIGXFSZ",
+  "SIGVTALRM",
+  "SIGPROF",
+  "SIGWINCH",
+  "SIGIO",
+  "SIGSYS",
+];
+
+const posixSignalMap: ReadonlyMap<string, NodeJS.Signals> = new Map(
+  posixSignals.map((sig) => [sig, sig]),
+);
+
+const toNodeSignal = (signal: string | null): NodeJS.Signals | null =>
+  signal !== null ? (posixSignalMap.get(signal) ?? null) : null;
+
+const maxGlobBraceBranches = 64;
+const maxGlobBraceDepth = 6;
+
+const safeBracedGlobChars = /^[A-Za-z0-9._\-,/{}*?]+$/;
+
+const isUnsafeSingleGlobBranch = (branch: string): boolean => {
+  const unescaped = branch.replace(/\\([^\\/])/g, "$1");
+  for (const candidate of [branch, unescaped]) {
+    if (
+      candidate.includes("\0") ||
+      /[\u00A0\uFEFF]/.test(candidate) ||
+      path.isAbsolute(candidate) ||
+      /^(?:[\\/]|~|[A-Za-z]:|\[[^\]]*[\\/~])/.test(candidate) ||
+      /(?:^|[\\/])(?:\.|\[[^\]]*\.[^\]]*\]){2}(?:$|[\\/])/.test(candidate) ||
+      /[@?*+!]\(/.test(candidate)
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * Boundedly expands `{a,b}` brace groups (including single-element `{.}` to
+ * match Rust `globset` / ripgrep) and returns `null` (fail closed) on
+ * unbalanced braces, non-allowlisted tokenizer chars, range syntax, or
+ * depth/branch overflow.
+ */
+const expandGlobBracesBounded = (pattern: string, depth = 0): ReadonlyArray<string> | null => {
+  const openIndex = pattern.indexOf("{");
+  const closeIndex = pattern.indexOf("}");
+  if (openIndex === -1 && closeIndex === -1) {
+    return [pattern];
+  }
+  // Fail closed when braces contain any character outside a minimal safe allowlist
+  // (eliminating parser differentials from quotes, escapes, brackets, parens, NBSP/BOM, etc.).
+  if (
+    openIndex === -1 ||
+    (closeIndex !== -1 && closeIndex < openIndex) ||
+    !safeBracedGlobChars.test(pattern)
+  ) {
+    return null;
+  }
+  if (depth >= maxGlobBraceDepth) {
+    return null;
+  }
+  let braceDepth = 0;
+  let matchClose = -1;
+  const parts: Array<string> = [];
+  let partStart = openIndex + 1;
+  for (let i = openIndex; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === "{") {
+      braceDepth += 1;
+    } else if (ch === "}") {
+      braceDepth -= 1;
+      if (braceDepth === 0) {
+        parts.push(pattern.slice(partStart, i));
+        matchClose = i;
+        break;
+      }
+    } else if (ch === "," && braceDepth === 1) {
+      parts.push(pattern.slice(partStart, i));
+      partStart = i + 1;
+    }
+  }
+  if (matchClose === -1) {
+    return null;
+  }
+  // Fail closed on brace sequence/range syntax such as `{-..0}` or `{-..0..1}`.
+  if (parts.length === 1 && (parts[0]?.includes("..") ?? false)) {
+    return null;
+  }
+  const prefix = pattern.slice(0, openIndex);
+  const suffix = pattern.slice(matchClose + 1);
+  const results: Array<string> = [];
+  for (const part of parts) {
+    const expanded = expandGlobBracesBounded(`${prefix}${part}${suffix}`, depth + 1);
+    if (expanded === null) {
+      return null;
+    }
+    for (const item of expanded) {
+      results.push(item);
+      if (results.length > maxGlobBraceBranches) {
+        return null;
+      }
+    }
+  }
+  return results;
+};
+
+const isTraversalOrAbsoluteGlobPattern = (pattern: string): boolean => {
+  if (pattern.includes("\0")) {
+    return true;
+  }
+  const trimmed = pattern.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  const branches = expandGlobBracesBounded(trimmed);
+  if (branches === null) {
+    return true;
+  }
+  return branches.some(isUnsafeSingleGlobBranch);
+};
+
+const extractAllowedSdkExtraEnv = (
+  configDir: string | null,
+  sdkEnv?: Readonly<Record<string, string | undefined>>,
+): Record<string, string | undefined> => {
+  const extraEnv: Record<string, string | undefined> = {};
+  if (sdkEnv !== undefined) {
+    for (const key of allowedSdkInternalEnvKeys) {
+      if (sdkEnv[key] !== undefined) {
+        extraEnv[key] = sdkEnv[key];
+      }
+    }
+  }
+  const effectiveConfigDir = configDir ?? process.env.CLAUDE_CONFIG_DIR;
+  if (effectiveConfigDir !== undefined) {
+    extraEnv.CLAUDE_CONFIG_DIR = effectiveConfigDir;
+  }
+  return extraEnv;
+};
+
+export const buildClaudeChildEnv = (
+  configDir: string | null,
+  sdkEnv?: Readonly<Record<string, string | undefined>>,
+): Record<string, string> =>
+  buildProviderChildEnv({
+    configDirEnvKey: "CLAUDE_CONFIG_DIR",
+    configDir,
+    extraEnv: extractAllowedSdkExtraEnv(configDir, sdkEnv),
+  });
+
+/**
+ * Synchronous `SpawnedProcess` proxy bridging the SDK's `spawnClaudeCodeProcess`
+ * callback to `ProcessHost.spawnTracked` (preserving `ChildRegisteredAck` gating,
+ * detached PGID tracking, stderr draining, fast-exit stdout preservation, and
+ * non-re-entrant abort cleanup).
+ */
+export const createTrackedSdkProcessProxy = (
+  input: AdapterRunInput,
+  spawnOptions: SpawnOptions,
+  configDir: string | null,
+): SpawnedProcess => {
+  const emitter = new EventEmitter();
+  const stdinProxy = new PassThrough();
+  const stdoutProxy = new PassThrough();
+  stdinProxy.on("error", () => undefined);
+  stdoutProxy.on("error", () => undefined);
+
+  let killed = false;
+  let exited = false;
+  let exitEmitted = false;
+  let stdoutWired = false;
+  let exitCode: number | null = null;
+  let signalCode: NodeJS.Signals | null = null;
+  let pendingExit:
+    { readonly code: number | null; readonly signal: NodeJS.Signals | null } | undefined;
+  let pendingKillSignal: NodeJS.Signals | undefined;
+  let spawnedPgid: number | undefined;
+  let realChildKill: ((signal: NodeJS.Signals) => boolean) | undefined;
+
+  const emitExitOnce = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (exitEmitted) {
+      return;
+    }
+    exitEmitted = true;
+    emitter.emit("exit", code, signal);
+  };
+
+  const terminateSpawnedPgid = () => {
+    if (spawnedPgid !== undefined) {
+      void Effect.runPromise(input.processHost.terminateChild(spawnedPgid, 1_500)).catch(
+        () => undefined,
+      );
+    }
+  };
+
+  const facade: SpawnedProcess = {
+    stdin: stdinProxy,
+    stdout: stdoutProxy,
+    get killed() {
+      return killed;
+    },
+    get exitCode() {
+      return exitCode;
+    },
+    get signalCode() {
+      return signalCode;
+    },
+    kill: (signal: NodeJS.Signals) => {
+      if (exited) {
+        return false;
+      }
+      killed = true;
+      if (realChildKill !== undefined) {
+        return realChildKill(signal);
+      }
+      pendingKillSignal = signal;
+      return true;
+    },
+    on: (event, listener) => {
+      emitter.on(event, listener);
+    },
+    once: (event, listener) => {
+      emitter.once(event, listener);
+    },
+    off: (event, listener) => {
+      emitter.off(event, listener);
+    },
+  };
+
+  if (spawnOptions.signal.aborted || input.abortSignal.aborted) {
+    killed = true;
+    exited = true;
+    exitCode = null;
+    signalCode = "SIGTERM";
+    stdinProxy.destroy();
+    stdoutProxy.end();
+    queueMicrotask(() => {
+      emitExitOnce(null, "SIGTERM");
+    });
+    return facade;
+  }
+
+  // Pass only allowlisted SDK plumbing + `CLAUDE_CONFIG_DIR` as `extraEnv`;
+  // `ProcessHost.spawnTracked` runs `buildSanitizedChildEnv` once.
+  const spawnExtraEnv = extractAllowedSdkExtraEnv(configDir, spawnOptions.env);
+
+  const onAbort = () => {
+    killed = true;
+    stdinProxy.destroy();
+    terminateSpawnedPgid();
+  };
+  spawnOptions.signal.addEventListener("abort", onAbort, { once: true });
+  input.abortSignal.addEventListener("abort", onAbort, { once: true });
+
+  void Effect.runPromise(
+    input.processHost.spawnTracked({
+      runId: input.runId,
+      command: spawnOptions.command,
+      args: spawnOptions.args,
+      cwd: spawnOptions.cwd ?? input.workDir,
+      env: spawnExtraEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+      onSpawned: (child) => {
+        // Attach stdout piping and stderr draining synchronously at spawn time so a
+        // fast-exiting child never loses buffered stdout while awaiting `ChildRegisteredAck`.
+        if (child.stderr !== null) {
+          child.stderr.on("error", () => undefined);
+          child.stderr.resume();
+        }
+        if (child.stdout !== null) {
+          child.stdout.on("error", () => undefined);
+          child.stdout.pipe(stdoutProxy);
+        } else {
+          stdoutProxy.end();
+        }
+        stdoutWired = true;
+      },
+      onExit: (info) => {
+        spawnOptions.signal.removeEventListener("abort", onAbort);
+        input.abortSignal.removeEventListener("abort", onAbort);
+        exited = true;
+        exitCode = info.exitCode;
+        signalCode = toNodeSignal(info.signal);
+        stdinProxy.unpipe();
+        stdinProxy.destroy();
+        if (!stdoutWired) {
+          pendingExit = { code: exitCode, signal: signalCode };
+          return;
+        }
+        emitExitOnce(exitCode, signalCode);
+      },
+    }),
+  )
+    .then(({ child, pgid }) => {
+      spawnedPgid = pgid;
+      realChildKill = (sig) => killProcessGroup(pgid, sig) || child.kill(sig);
+
+      if (!stdoutWired) {
+        if (child.stderr !== null) {
+          child.stderr.on("error", () => undefined);
+          child.stderr.resume();
+        }
+        if (child.stdout !== null) {
+          child.stdout.on("error", () => undefined);
+          if (child.stdout.readableEnded) {
+            stdoutProxy.end();
+          } else {
+            child.stdout.pipe(stdoutProxy);
+          }
+        } else {
+          stdoutProxy.end();
+        }
+        stdoutWired = true;
+      }
+
+      if (child.stdin !== null) {
+        child.stdin.on("error", () => undefined);
+        if (!killed && !exited) {
+          stdinProxy.pipe(child.stdin);
+        }
+      }
+
+      if (pendingExit !== undefined) {
+        const deferred = pendingExit;
+        pendingExit = undefined;
+        emitExitOnce(deferred.code, deferred.signal);
+      }
+
+      if (pendingKillSignal !== undefined && !exited) {
+        realChildKill(pendingKillSignal);
+      } else if (killed && !exited) {
+        terminateSpawnedPgid();
+      }
+    })
+    .catch((error) => {
+      spawnOptions.signal.removeEventListener("abort", onAbort);
+      input.abortSignal.removeEventListener("abort", onAbort);
+      exited = true;
+      exitCode = 1;
+      signalCode = null;
+      stdinProxy.destroy();
+      stdoutProxy.end();
+      const err = error instanceof Error ? error : new Error("claude_spawn_failed");
+      if (emitter.listenerCount("error") > 0) {
+        emitter.emit("error", err);
+      }
+      emitExitOnce(1, null);
+    });
+
+  return facade;
+};
+
+const raceWithAbort = async <T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<{ readonly aborted: true } | { readonly aborted: false; readonly value: T }> => {
+  // Attach a no-op catch handler so a rejected `promise` never triggers an
+  // `UnhandledPromiseRejection` crash if `signal` is already aborted or aborts first.
+  void promise.catch(() => undefined);
+  if (signal.aborted) {
+    return { aborted: true };
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise.then((value) => ({ aborted: false as const, value })),
+      new Promise<{ readonly aborted: true }>((resolve) => {
+        onAbort = () => resolve({ aborted: true });
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort !== undefined) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+};
+
+const requestInteractiveClaudeApproval = async (
+  input: AdapterRunInput,
+  toolName: string,
+  toolInput: Record<string, unknown>,
+  targetPath: string | null,
+  signal: AbortSignal,
+): Promise<PermissionResult> => {
+  const summary = summarizeToolRequest(toolName, toolInput, targetPath);
+  const approvalId = randomUUID();
+  try {
+    const raced = await raceWithAbort(
+      input.emitter.requestApproval({
+        approvalId,
+        kind: approvalKindForTool(toolName),
+        title: summary.title,
+        plainSummary: summary.plainSummary,
+        technicalDetails: { toolName, input: toolInput },
+        targetPath,
+      }),
+      signal,
+    );
+    if (raced.aborted || input.abortSignal.aborted) {
+      // Never emit `ApprovalSettled` on cancel/abort: the approval is still `pending` in Main.
+      return { behavior: "deny", message: "Task was stopped.", interrupt: true };
+    }
+    input.emitter.emitApprovalSettled(approvalId);
+    if (raced.value.decision === "approved") {
+      return { behavior: "allow", updatedInput: toolInput };
+    }
+    return {
+      behavior: "deny",
+      message:
+        raced.value.decisionNote !== null && raced.value.decisionNote.trim().length > 0
+          ? raced.value.decisionNote
+          : "User declined permission.",
+    };
+  } catch {
+    // Delivery/cancel rejection: do not emit `ApprovalSettled` for an undecided approval.
+    return { behavior: "deny", message: "Task was stopped.", interrupt: true };
+  }
+};
+
+export const evaluateClaudeToolPermission = async (
+  input: AdapterRunInput,
+  toolName: string,
+  toolInput: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<PermissionResult> => {
+  if (signal.aborted || input.abortSignal.aborted) {
+    return { behavior: "deny", message: "Task was stopped.", interrupt: true };
+  }
+
+  const mode = input.target.options.permissionMode;
+  const pathFields = extractClaudePathFields(toolName, toolInput);
+  const targetPath = pathFields.primary?.value ?? null;
+  const isWriteTool =
+    claudeFileCreateOrWriteTools.has(toolName) || claudeFileEditTools.has(toolName);
+
+  if (isWriteTool) {
+    const allowCreateInSupervised = claudeFileCreateOrWriteTools.has(toolName);
+    const evaluated: Array<{
+      readonly key: string;
+      readonly decision: "allow" | "prompt";
+      readonly canonicalTarget: string;
+    }> = [];
+    for (const field of pathFields.all) {
+      const policy = evaluateStudioFileWritePolicy({
+        workDir: input.workDir,
+        targetPath: field.value,
+        mode,
+        protectedRoots: input.protectedRoots,
+        allowCreateInSupervised,
+        canEnforceNewFileOnly: false,
+      });
+      if (policy.decision === "deny") {
+        // Refuse immediately if ANY present path field targets a protected root or invalid path.
+        return {
+          behavior: "deny",
+          message: `Refused write (${policy.reason}).`,
+        };
+      }
+      evaluated.push({
+        key: field.key,
+        decision: policy.decision,
+        canonicalTarget: policy.canonicalTarget,
+      });
+    }
+
+    if (pathFields.primary === null) {
+      // Fail closed when a file-write tool omits its authoritative target path key.
+      return requestInteractiveClaudeApproval(input, toolName, toolInput, null, signal);
+    }
+
+    const primaryEval = evaluated.find((entry) => entry.key === pathFields.primary?.key);
+    if (primaryEval === undefined) {
+      return requestInteractiveClaudeApproval(input, toolName, toolInput, null, signal);
+    }
+
+    // Reject multi-key path confusion where a write tool passes conflicting path fields.
+    if (evaluated.some((entry) => entry.canonicalTarget !== primaryEval.canonicalTarget)) {
+      return {
+        behavior: "deny",
+        message: "Refused write (conflicting_target_paths).",
+      };
+    }
+
+    const canonicalInput: Record<string, unknown> = { ...toolInput };
+    for (const entry of evaluated) {
+      canonicalInput[entry.key] = entry.canonicalTarget;
+    }
+
+    if (primaryEval.decision === "allow") {
+      return { behavior: "allow", updatedInput: canonicalInput };
+    }
+    return requestInteractiveClaudeApproval(
+      input,
+      toolName,
+      canonicalInput,
+      primaryEval.canonicalTarget,
+      signal,
+    );
+  }
+
+  if (readOnlyLocalToolNames.has(toolName)) {
+    if (pathCheckedReadTools.has(toolName)) {
+      const hasDisallowedGlobPattern =
+        toolName === "Glob" &&
+        typeof toolInput.pattern === "string" &&
+        isTraversalOrAbsoluteGlobPattern(toolInput.pattern);
+      const allPathsAllowed = pathFields.all.every((field) => {
+        const inWork = isPathWithinRoot(input.workDir, field.value, input.workDir);
+        const inInputs =
+          input.inputsDir !== null && isPathWithinRoot(input.inputsDir, field.value, input.workDir);
+        return inWork || inInputs;
+      });
+      if (mode === "full_access" || (allPathsAllowed && !hasDisallowedGlobPattern)) {
+        return { behavior: "allow", updatedInput: toolInput };
+      }
+      // Reads/globs outside this conversation's workspace prompt the user.
+    } else {
+      return { behavior: "allow", updatedInput: toolInput };
+    }
+  }
+
+  if (mode === "full_access" && toolName !== "AskUserQuestion") {
+    return { behavior: "allow", updatedInput: toolInput };
+  }
+
+  return requestInteractiveClaudeApproval(input, toolName, toolInput, targetPath, signal);
+};

@@ -1,0 +1,418 @@
+import type { RunnerModelInfo, RunnerProviderCapability, StudioProvider } from "@zeke/shared";
+import { execFile } from "node:child_process";
+import { accessSync, constants as fsConstants, statSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import semver from "semver";
+import { resolveFinderSafePathAsync } from "../pathResolver.ts";
+import { buildProviderChildEnv, isRecord } from "./adapterUtils.ts";
+import {
+  defaultModelProbeTimeoutMillis,
+  probeClaudeModels,
+  type ProbeTracker,
+  type ProviderModelDiscoverer,
+} from "./modelDiscovery.ts";
+
+/**
+ * Data-driven 4-state local CLI discovery and native auth status probes for
+ * Studio's ToS-compliant user-installed CLI tools.
+ *
+ * Security & privacy invariants:
+ * - Never auto-installs or downloads any CLI silently; returns exact vendor
+ *   install and login commands for explicit user consent.
+ * - Never reads, stores, or logs provider tokens, cookies, or personal emails
+ *   returned by auth status commands.
+ * - Runs all probes asynchronously with `shell: false`, bounded timeouts, and
+ *   sanitized env (zero `ELECTRON_RUN_AS_NODE`).
+ * - Each adapter supplies its own `ProviderCliSpec` so shared discovery code
+ *   never switches on provider names.
+ */
+
+export interface CliExecResult {
+  readonly exitCode: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly timedOut: boolean;
+}
+
+export interface ProviderCliAuthStatus {
+  readonly signedIn: boolean;
+  readonly detail: string;
+}
+
+export interface ProviderCliSpec {
+  readonly provider: StudioProvider;
+  readonly binaryName: string;
+  readonly minimumVersion: string;
+  readonly installCommand: string;
+  readonly authCommand: string;
+  readonly configDirEnvKey: string;
+  readonly authArgs: ReadonlyArray<string>;
+  readonly fallbackModels: ReadonlyArray<string>;
+  readonly extraCandidates: (home: string) => ReadonlyArray<string>;
+  readonly parseAuthStatus: (result: CliExecResult) => ProviderCliAuthStatus;
+  readonly discoverModels?: ProviderModelDiscoverer;
+  readonly defaultModelProbeTimeoutMillis?: number;
+}
+
+export interface CliDiscoveryDeps {
+  readonly execProbe?: (
+    binary: string,
+    args: ReadonlyArray<string>,
+    options: {
+      readonly env: NodeJS.ProcessEnv;
+      readonly timeoutMillis: number;
+    },
+  ) => Promise<CliExecResult>;
+  readonly findBinary?: (spec: ProviderCliSpec, searchPath: string) => string | null;
+  readonly resolvedPath?: () => string;
+  readonly baseEnv?: NodeJS.ProcessEnv;
+  readonly probeTimeoutMillis?: number;
+  readonly modelProbeTimeoutMillis?: number;
+  readonly discoverModels?: ProviderModelDiscoverer;
+}
+
+const defaultProbeTimeoutMillis = 5_000;
+const defaultReadyCacheTtlMillis = 15_000;
+
+export const parseClaudeAuthStatus = (result: CliExecResult): ProviderCliAuthStatus => {
+  if (result.timedOut || result.exitCode !== 0) {
+    return { signedIn: false, detail: "Sign in with `claude auth login`." };
+  }
+  try {
+    const parsed: unknown = JSON.parse(result.stdout);
+    if (isRecord(parsed) && parsed.loggedIn === true) {
+      return { signedIn: true, detail: "Signed in to Claude Code." };
+    }
+  } catch {
+    // Non-JSON output is treated as signed out.
+  }
+  return { signedIn: false, detail: "Sign in with `claude auth login`." };
+};
+
+export const makeClaudeCliSpec = (probeTracker?: ProbeTracker): ProviderCliSpec => ({
+  provider: "claude-code",
+  binaryName: "claude",
+  minimumVersion: "2.0.0",
+  installCommand: "curl -fsSL https://claude.ai/install.sh | bash",
+  authCommand: "claude auth login",
+  // Keep `configDir: null` for default profile: setting `CLAUDE_CONFIG_DIR`
+  // to `~/.claude` changes Claude Code's macOS Keychain service-name hash.
+  configDirEnvKey: "CLAUDE_CONFIG_DIR",
+  authArgs: ["auth", "status", "--json"],
+  fallbackModels: ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"],
+  extraCandidates: (home) => [path.join(home, ".local", "bin", "claude")],
+  parseAuthStatus: parseClaudeAuthStatus,
+  discoverModels: (input) => probeClaudeModels(input, probeTracker),
+  defaultModelProbeTimeoutMillis,
+});
+
+/** Verifies `candidate` is an executable regular file (never a directory on `PATH`). */
+const isExecutableFile = (candidate: string): boolean => {
+  try {
+    if (!statSync(candidate).isFile()) {
+      return false;
+    }
+    accessSync(candidate, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const findCliBinary = (
+  spec: Pick<ProviderCliSpec, "binaryName" | "extraCandidates">,
+  searchPath: string,
+  home = homedir(),
+): string | null => {
+  const pathDirs = searchPath
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+
+  for (const dir of pathDirs) {
+    const candidate = path.join(dir, spec.binaryName);
+    if (isExecutableFile(candidate)) {
+      return candidate;
+    }
+  }
+  for (const candidate of spec.extraCandidates(home)) {
+    if (isExecutableFile(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+};
+
+export const defaultExecProbe = (
+  binary: string,
+  args: ReadonlyArray<string>,
+  options: { readonly env: NodeJS.ProcessEnv; readonly timeoutMillis: number },
+): Promise<CliExecResult> =>
+  new Promise<CliExecResult>((resolve) => {
+    execFile(
+      binary,
+      [...args],
+      {
+        env: options.env,
+        timeout: options.timeoutMillis,
+        maxBuffer: 256 * 1024,
+        windowsHide: true,
+      },
+      (error, stdout, stderr) => {
+        if (error === null) {
+          resolve({ exitCode: 0, stdout, stderr, timedOut: false });
+          return;
+        }
+        const killedByTimeout = Boolean(error.killed) && error.signal === "SIGTERM";
+        const numericCode = typeof error.code === "number" ? error.code : 1;
+        resolve({
+          exitCode: killedByTimeout ? null : numericCode,
+          stdout: stdout ?? "",
+          stderr: stderr ?? "",
+          timedOut: killedByTimeout,
+        });
+      },
+    );
+  });
+
+/** Extracts the first semantic version (`x.y.z`) from CLI `--version` output. */
+export const parseCliVersion = (output: string): string | null => {
+  const match = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(output);
+  if (match === null) {
+    return null;
+  }
+  const coerced = semver.valid(match[1]) ?? semver.coerce(match[1])?.version;
+  return coerced ?? null;
+};
+
+const buildCapability = (
+  spec: ProviderCliSpec,
+  overrides: {
+    readonly status: RunnerProviderCapability["status"];
+    readonly binaryPath: string | null;
+    readonly version: string | null;
+    readonly configDir: string | null;
+    readonly detail: string;
+    readonly modelInfos?: ReadonlyArray<RunnerModelInfo> | null;
+  },
+): RunnerProviderCapability => {
+  const discovered =
+    overrides.modelInfos !== undefined &&
+    overrides.modelInfos !== null &&
+    overrides.modelInfos.length > 0
+      ? overrides.modelInfos
+      : undefined;
+  return {
+    provider: spec.provider,
+    status: overrides.status,
+    binaryPath: overrides.binaryPath,
+    version: overrides.version,
+    minimumVersion: spec.minimumVersion,
+    configDir: overrides.configDir,
+    models: discovered !== undefined ? discovered.map((m) => m.id) : spec.fallbackModels,
+    ...(discovered !== undefined ? { modelInfos: discovered } : {}),
+    authCommand: spec.authCommand,
+    installCommand: spec.installCommand,
+    detail: overrides.detail,
+  };
+};
+
+export const probeProviderCapability = async (
+  spec: ProviderCliSpec,
+  options?: {
+    readonly configDir?: string | null;
+    readonly deps?: CliDiscoveryDeps;
+    readonly includeModels?: boolean;
+  },
+): Promise<RunnerProviderCapability> => {
+  const deps = options?.deps ?? {};
+  const baseEnv = deps.baseEnv ?? process.env;
+  const explicitHome =
+    typeof baseEnv.HOME === "string" && baseEnv.HOME.trim().length > 0 ? baseEnv.HOME : undefined;
+  const resolvedPath = deps.resolvedPath
+    ? deps.resolvedPath()
+    : await resolveFinderSafePathAsync({
+        ...(baseEnv.PATH !== undefined ? { currentPath: baseEnv.PATH } : {}),
+        ...(explicitHome !== undefined ? { home: explicitHome } : {}),
+        ...(baseEnv.SHELL !== undefined ? { shell: baseEnv.SHELL } : {}),
+      });
+  const findBinary =
+    deps.findBinary ?? ((candidateSpec, sp) => findCliBinary(candidateSpec, sp, explicitHome));
+  const execProbe = deps.execProbe ?? defaultExecProbe;
+  const timeoutMillis = deps.probeTimeoutMillis ?? defaultProbeTimeoutMillis;
+  const modelTimeoutMillis =
+    deps.modelProbeTimeoutMillis ??
+    spec.defaultModelProbeTimeoutMillis ??
+    defaultModelProbeTimeoutMillis;
+  const requestedConfigDir = options?.configDir ?? null;
+  const includeModels = options?.includeModels !== false;
+  // Avoid spawning real OS CLIs inside unit tests that mock `execProbe` without `discoverModels`.
+  const modelDiscoverer =
+    deps.discoverModels ?? (deps.execProbe === undefined ? spec.discoverModels : undefined);
+
+  const binaryPath = findBinary(spec, resolvedPath);
+  if (binaryPath === null) {
+    return buildCapability(spec, {
+      status: "not_installed",
+      binaryPath: null,
+      version: null,
+      configDir: requestedConfigDir,
+      detail: `${spec.binaryName} CLI was not found on PATH.`,
+    });
+  }
+
+  const probeEnv = buildProviderChildEnv({
+    configDirEnvKey: spec.configDirEnvKey,
+    configDir: requestedConfigDir,
+    baseEnv,
+    resolvedPath,
+  });
+  const versionResult = await execProbe(binaryPath, ["--version"], {
+    env: probeEnv,
+    timeoutMillis,
+  });
+  const version =
+    versionResult.timedOut || versionResult.exitCode !== 0
+      ? null
+      : parseCliVersion(`${versionResult.stdout}\n${versionResult.stderr}`);
+
+  if (version === null || !semver.gte(version, spec.minimumVersion)) {
+    return buildCapability(spec, {
+      status: "unsupported_version",
+      binaryPath,
+      version,
+      configDir: requestedConfigDir,
+      detail:
+        version === null
+          ? `Could not determine ${spec.binaryName} CLI version (requires >= ${spec.minimumVersion}).`
+          : `${spec.binaryName} ${version} is below the required minimum ${spec.minimumVersion}.`,
+    });
+  }
+
+  const authResult = await execProbe(binaryPath, spec.authArgs, {
+    env: probeEnv,
+    timeoutMillis,
+  });
+  const auth = spec.parseAuthStatus(authResult);
+  let modelInfos: ReadonlyArray<RunnerModelInfo> | null = null;
+  if (auth.signedIn && includeModels && modelDiscoverer !== undefined) {
+    try {
+      modelInfos = await modelDiscoverer({
+        binaryPath,
+        env: probeEnv,
+        timeoutMillis: modelTimeoutMillis,
+      });
+    } catch {
+      modelInfos = null;
+    }
+  }
+  return buildCapability(spec, {
+    status: auth.signedIn ? "ready" : "signed_out",
+    binaryPath,
+    version,
+    configDir: requestedConfigDir ?? baseEnv[spec.configDirEnvKey] ?? null,
+    detail: auth.detail,
+    modelInfos,
+  });
+};
+
+interface ProbedCliIdentity {
+  readonly binaryPath: string | null;
+  readonly version: string | null;
+  readonly configDir: string | null;
+}
+
+const cliIdentityKeyOf = (identity: ProbedCliIdentity): string =>
+  `${identity.binaryPath ?? ""}\0${identity.version ?? ""}\0${identity.configDir ?? ""}`;
+
+const withModelInfos = (
+  capability: RunnerProviderCapability,
+  modelInfos: ReadonlyArray<RunnerModelInfo>,
+): RunnerProviderCapability => ({
+  ...capability,
+  models: modelInfos.map((m) => m.id),
+  modelInfos,
+});
+
+/**
+ * Short-lived `"ready"` capability cache so follow-up turns do not pay
+ * sequential OS subprocess spawns on every prompt, while explicit
+ * `probeCapability()` calls and `retireSessions` / errors always invalidate it.
+ *
+ * Cached `modelInfos` are keyed by `(binaryPath, version, configDir)` so CLI
+ * upgrades or profile switches never carry over stale models from an earlier
+ * binary/version.
+ */
+export const createCapabilityProber = (options: {
+  readonly spec: ProviderCliSpec;
+  readonly configDir?: string | null;
+  readonly deps?: CliDiscoveryDeps;
+  readonly readyTtlMillis?: number;
+}) => {
+  const readyTtlMillis = options.readyTtlMillis ?? defaultReadyCacheTtlMillis;
+  let invalidationEpoch = 0;
+  let cachedReady:
+    { readonly capability: RunnerProviderCapability; readonly expiresAt: number } | undefined;
+  let lastModels:
+    { readonly identity: string; readonly modelInfos: ReadonlyArray<RunnerModelInfo> } | undefined;
+
+  const commitProbeResult = (
+    startEpoch: number,
+    capability: RunnerProviderCapability,
+  ): RunnerProviderCapability => {
+    if (startEpoch !== invalidationEpoch) {
+      return capability;
+    }
+    if (capability.status !== "ready") {
+      cachedReady = undefined;
+      lastModels = undefined;
+      return capability;
+    }
+    const identity = cliIdentityKeyOf(capability);
+    if (capability.modelInfos !== undefined && capability.modelInfos.length > 0) {
+      lastModels = { identity, modelInfos: capability.modelInfos };
+      cachedReady = { capability, expiresAt: Date.now() + readyTtlMillis };
+      return capability;
+    }
+    if (lastModels !== undefined && lastModels.identity !== identity) {
+      // CLI binary, version, or configDir changed: never attach prior version's models.
+      lastModels = undefined;
+    }
+    const merged =
+      lastModels !== undefined && lastModels.modelInfos.length > 0
+        ? withModelInfos(capability, lastModels.modelInfos)
+        : capability;
+    cachedReady = { capability: merged, expiresAt: Date.now() + readyTtlMillis };
+    return merged;
+  };
+
+  return {
+    probeFresh: async (): Promise<RunnerProviderCapability> => {
+      const startEpoch = invalidationEpoch;
+      const capability = await probeProviderCapability(options.spec, {
+        configDir: options.configDir ?? null,
+        includeModels: true,
+        ...(options.deps !== undefined ? { deps: options.deps } : {}),
+      });
+      return commitProbeResult(startEpoch, capability);
+    },
+    probeForRun: async (): Promise<RunnerProviderCapability> => {
+      if (cachedReady !== undefined && Date.now() < cachedReady.expiresAt) {
+        return cachedReady.capability;
+      }
+      const startEpoch = invalidationEpoch;
+      const capability = await probeProviderCapability(options.spec, {
+        configDir: options.configDir ?? null,
+        includeModels: false,
+        ...(options.deps !== undefined ? { deps: options.deps } : {}),
+      });
+      return commitProbeResult(startEpoch, capability);
+    },
+    invalidate: () => {
+      invalidationEpoch += 1;
+      cachedReady = undefined;
+      lastModels = undefined;
+    },
+  };
+};

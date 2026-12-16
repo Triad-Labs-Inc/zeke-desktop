@@ -2,7 +2,7 @@ import {
   isTerminalRunStatus,
   sameStudioScope,
   type StudioApproval,
-  type StudioProviderSession,
+  type StudioProvider,
   type StudioRun,
   type StudioRunOrigin,
   type StudioScope,
@@ -37,6 +37,9 @@ import {
   type StudioProjection,
 } from "./studioProjection.ts";
 import type { ActiveRunEntry, QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
+import { type ProviderSessionPolicy, resolveSessionAndPrompts } from "./studioSessionHandoff.ts";
+
+export type { ProviderSessionPolicy };
 
 /**
  * Run admission, managed working-dir provisioning, session lookup, scheduler
@@ -56,6 +59,7 @@ export interface StudioDispatchDeps {
     | "cancelRun"
     | "forgetRun"
     | "decideApproval"
+    | "retireSessions"
   >;
   readonly scheduler: StudioRunScheduler;
   readonly projection: StudioProjection;
@@ -63,6 +67,8 @@ export interface StudioDispatchDeps {
   readonly knownOpenScopes: ReadonlyMap<string, StudioScope>;
   readonly isChatDeleting: (scopeKey: string, chatId: string) => boolean;
   readonly onStoreError: (scope: StudioScope, error: StudioStoreError) => void;
+  readonly getProviderSessionPolicy?: (provider: StudioProvider) => ProviderSessionPolicy;
+  readonly ensureRunnerCredentialsSynced?: (provider: StudioProvider) => Effect.Effect<void>;
 }
 
 export interface StartRunExtraOptions {
@@ -79,19 +85,6 @@ const cancelStorageError = () => ({
   error: "storage_error" as const,
   message: "Could not stop this task right now. Try again.",
 });
-
-const findReusableSession = (
-  sessions: ReadonlyArray<StudioProviderSession>,
-  provider: StudioStartRunRequest["target"]["provider"],
-  providerInstanceId: string,
-): StudioProviderSession | undefined =>
-  sessions.find(
-    (session) =>
-      session.provider === provider &&
-      session.providerInstanceId === providerInstanceId &&
-      session.status !== "retired" &&
-      session.nativeSessionRef !== null,
-  );
 
 export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
   const {
@@ -274,14 +267,24 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         return;
       }
 
-      const sessions = yield* store
-        .listProviderSessionsForChat(entry.scope, entry.chatId)
-        .pipe(Effect.orElseSucceed(() => [] as const));
-      const reusable = findReusableSession(
-        sessions,
-        entry.target.provider,
-        entry.target.providerInstanceId,
-      );
+      const sessionPolicy = deps.getProviderSessionPolicy?.(entry.target.provider) ?? {
+        minCredentialGeneration: 0,
+      };
+      const { reusable, dispatchPrompt, fallbackPrompt } = yield* resolveSessionAndPrompts({
+        store,
+        supervisor,
+        scope: entry.scope,
+        chatId: entry.chatId,
+        runId: entry.runId,
+        prompt: entry.prompt,
+        provider: entry.target.provider,
+        providerInstanceId: entry.target.providerInstanceId,
+        resumeGeneration: entry.resumeGeneration,
+        policy: sessionPolicy,
+        ...(deps.ensureRunnerCredentialsSynced !== undefined
+          ? { ensureRunnerSynced: deps.ensureRunnerCredentialsSynced }
+          : {}),
+      });
 
       if (shouldAbortStartup(entry)) {
         yield* finalizeAbortedStartup(entry);
@@ -331,8 +334,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       const didDispatch = yield* supervisor.dispatchRun(entry.scope, {
         runId: entry.runId,
         chatId: entry.chatId,
-        prompt: entry.prompt,
-        fallbackPrompt: null,
+        prompt: dispatchPrompt,
+        fallbackPrompt,
         workDir: entry.workDir,
         protectedRoots: directories.protectedRootsForScope(entry.scope),
         inputsDir: null,

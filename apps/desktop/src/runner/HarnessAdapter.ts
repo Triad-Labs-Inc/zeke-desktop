@@ -109,6 +109,8 @@ export interface HarnessAdapter extends ExecutionBackend {
     readonly configDir: string | null;
     readonly credentialGeneration: number;
   }) => Promise<void>;
+  /** Synchronously tears down adapter-owned resources (e.g., active discovery probes) on shutdown. */
+  readonly dispose?: () => void;
 }
 
 export interface HarnessRegistryService {
@@ -120,6 +122,8 @@ export interface HarnessRegistryService {
   readonly probeAll: (
     providers?: ReadonlyArray<StudioProvider>,
   ) => Promise<ReadonlyArray<RunnerProviderCapability>>;
+  /** Synchronously disposes all registered adapters on runner teardown. */
+  readonly disposeAll: () => void;
 }
 
 export const makeHarnessRegistry = (
@@ -159,6 +163,15 @@ export const makeHarnessRegistry = (
         }
       }
       return capabilities;
+    },
+    disposeAll: () => {
+      for (const adapter of adapters.values()) {
+        try {
+          adapter.dispose?.();
+        } catch {
+          // Best-effort adapter cleanup during runner teardown.
+        }
+      }
     },
   };
 };
