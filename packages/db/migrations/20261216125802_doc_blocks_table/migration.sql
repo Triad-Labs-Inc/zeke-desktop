@@ -1,0 +1,1 @@
+ALTER TABLE "doc_blocks" DROP CONSTRAINT "doc_blocks_kind_check", ADD CONSTRAINT "doc_blocks_kind_check" CHECK ("kind" in ('paragraph', 'heading1', 'heading2', 'heading3', 'bulletItem', 'orderedItem', 'taskItem', 'blockquote', 'codeBlock', 'horizontalRule', 'image', 'linkPreview', 'table'));

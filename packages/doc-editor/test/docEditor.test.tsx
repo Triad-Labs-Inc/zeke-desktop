@@ -313,6 +313,7 @@ describe("slash menu", () => {
       "To-do list",
       "Quote",
       "Code block",
+      "Table",
       "Divider",
     ]);
   });

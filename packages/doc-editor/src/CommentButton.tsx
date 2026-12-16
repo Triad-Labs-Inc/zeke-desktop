@@ -1,5 +1,6 @@
 import type { Editor } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
+import { CellSelection } from "@tiptap/pm/tables";
 import type { RefObject } from "react";
 import { commentSelectionOf, type CommentSelection } from "./commentSelection.ts";
 import { CommentIcon } from "./icons.tsx";
@@ -25,7 +26,13 @@ export type CommentButtonProps = {
 export function CommentButton({ editor, container, onRequestComment }: CommentButtonProps) {
   const [snapshot, refresh] = useEditorSnapshot<CommentSnapshot>(editor, () => {
     const { selection } = editor.state;
-    if (selection.empty || selection instanceof NodeSelection) return closed;
+    if (
+      selection.empty ||
+      selection instanceof NodeSelection ||
+      selection instanceof CellSelection
+    ) {
+      return closed;
+    }
     const { from, to } = selection;
     return { open: true, from, to, ...anchorOf(editor, container.current, from, to) };
   });

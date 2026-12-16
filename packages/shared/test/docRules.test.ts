@@ -5,6 +5,7 @@ import {
   docFormatVersion,
   docMediaFormatVersion,
   docStartFormatVersion,
+  docTableFormatVersion,
   isValidDocBlockId,
   canCommentWithDocRole,
   canEditWithDocRole,
@@ -95,14 +96,17 @@ describe("doc public link tokens", () => {
 });
 
 describe("doc block kinds", () => {
-  it("include images and link previews", () => {
+  it("include images, link previews and tables", () => {
     expect(docBlockKinds).toContain("image");
     expect(docBlockKinds).toContain("linkPreview");
+    expect(docBlockKinds).toContain("table");
   });
 
-  it("need a newer stored format once a doc holds media, which this code knows", () => {
+  it("need a newer stored format once a doc holds media or tables, which this code knows", () => {
     expect(docMediaFormatVersion).toBeGreaterThan(docStartFormatVersion);
     expect(docMediaFormatVersion).toBeLessThanOrEqual(docFormatVersion);
+    expect(docTableFormatVersion).toBeGreaterThan(docMediaFormatVersion);
+    expect(docTableFormatVersion).toBeLessThanOrEqual(docFormatVersion);
   });
 });
 

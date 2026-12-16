@@ -1,6 +1,7 @@
 import { Extension } from "@tiptap/core";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@tiptap/pm/model";
-import { Plugin, PluginKey, TextSelection, type EditorState } from "@tiptap/pm/state";
+import { Plugin, PluginKey, Selection, TextSelection, type EditorState } from "@tiptap/pm/state";
+import { CellSelection, findTable, handlePaste as handleTablePaste } from "@tiptap/pm/tables";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { filesOf } from "./imageUploads.ts";
 import { maxMarkdownPasteChars, parseMarkdownToSlice } from "./markdownParse.ts";
@@ -213,6 +214,27 @@ const sliceSingleNode = (slice: Slice): ProseMirrorNode | null =>
     ? slice.content.firstChild
     : null;
 
+const sliceHasNonParagraphBlock = (slice: Slice): boolean => {
+  let found = false;
+  slice.content.forEach((child) => {
+    if (child.type.name !== "paragraph") {
+      found = true;
+    }
+  });
+  return found;
+};
+
+/** Appends a trailing empty paragraph if the doc ends with a table (prevents touch traps on mobile). */
+const appendTrailingParagraphIfEndingWithTable = (
+  tr: EditorState["tr"],
+  schema: EditorState["schema"],
+) => {
+  const paragraphType = schema.nodes["paragraph"];
+  if (paragraphType !== undefined && tr.doc.lastChild?.type.name === "table") {
+    tr.insert(tr.doc.content.size, paragraphType.create());
+  }
+};
+
 export const MarkdownPaste = Extension.create({
   name: "zekeDocMarkdownPaste",
   // Run before `Link` (`priority: 1000`, `handlePasteLink`) and `LinkPreviewPaste`
@@ -293,12 +315,39 @@ export const MarkdownPaste = Extension.create({
             if (markdownSlice === null) return false;
 
             yUndoPluginKey.getState(view.state)?.undoManager.stopCapturing();
+            const enclosing =
+              findTable(view.state.selection.$head) ?? findTable(view.state.selection.$from);
+            const hasNonParagraph = sliceHasNonParagraphBlock(markdownSlice);
+            if (enclosing !== null) {
+              const singleTable = sliceSingleNode(markdownSlice);
+              if (
+                ((singleTable !== null && singleTable.type.name === "table") ||
+                  (view.state.selection instanceof CellSelection && !hasNonParagraph)) &&
+                handleTablePaste(view, event, markdownSlice)
+              ) {
+                return true;
+              }
+              if (hasNonParagraph) {
+                // Table cells only accept `paragraph+`, so inserting non-paragraph blocks
+                // (headings, lists, quotes, code blocks, dividers, or mixed tables) via
+                // `replaceSelection` would shatter the table. Insert cleanly after it instead.
+                const insertPos = enclosing.pos + enclosing.node.nodeSize;
+                const tr = view.state.tr.insert(insertPos, markdownSlice.content);
+                const insertedEnd = insertPos + markdownSlice.content.size;
+                appendTrailingParagraphIfEndingWithTable(tr, view.state.schema);
+                tr.setSelection(Selection.near(tr.doc.resolve(insertedEnd), -1));
+                view.dispatch(
+                  tr.scrollIntoView().setMeta("paste", true).setMeta("preventAutolink", true),
+                );
+                return true;
+              }
+            }
+            const tr = view.state.tr.replaceSelection(markdownSlice);
+            if (hasNonParagraph) {
+              appendTrailingParagraphIfEndingWithTable(tr, view.state.schema);
+            }
             view.dispatch(
-              view.state.tr
-                .replaceSelection(markdownSlice)
-                .scrollIntoView()
-                .setMeta("paste", true)
-                .setMeta("preventAutolink", true),
+              tr.scrollIntoView().setMeta("paste", true).setMeta("preventAutolink", true),
             );
             return true;
           },

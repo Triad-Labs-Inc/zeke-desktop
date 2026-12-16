@@ -79,7 +79,7 @@ export type InlineMark = (typeof inlineMarks)[number];
 
 /**
  * What a text block can be made into from the keyboard's bar: the kinds
- * of `@zeke/doc-editor`'s `blocks.ts`, and a divider (as its slash menu).
+ * of `@zeke/doc-editor`'s `blocks.ts`, plus a table and divider (as its slash menu).
  */
 export const blockChoices = [
   "paragraph",
@@ -91,13 +91,14 @@ export const blockChoices = [
   "taskList",
   "blockquote",
   "codeBlock",
+  "table",
   "divider",
 ] as const;
 
 export type BlockChoice = (typeof blockChoices)[number];
 
 /** A block's kind, as the bar shows the one around the caret. */
-export type BlockKind = Exclude<BlockChoice, "divider">;
+export type BlockKind = Exclude<BlockChoice, "divider" | "table">;
 
 /** A formatting command from the keyboard's bar, run on the body's selection. */
 export type FormatCommand =
@@ -112,6 +113,8 @@ export interface ToolbarState {
   readonly block: BlockKind;
   /** In a code block: no inline formatting there. */
   readonly inCode: boolean;
+  /** Inside a table cell: inline formatting works, block conversions do not. */
+  readonly inTable: boolean;
   readonly bold: boolean;
   readonly italic: boolean;
   readonly strike: boolean;
@@ -248,7 +251,7 @@ const isBlockChoice = (value: unknown): value is BlockChoice =>
   typeof value === "string" && (blockChoices as ReadonlyArray<string>).includes(value);
 
 const isBlockKind = (value: unknown): value is BlockKind =>
-  isBlockChoice(value) && value !== "divider";
+  isBlockChoice(value) && value !== "divider" && value !== "table";
 
 const isPosition = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -292,6 +295,9 @@ const readToolbarState = (value: unknown): ToolbarState | undefined => {
   const block = field("block");
   const link = field("link");
   const inCode = flag("inCode");
+  const rawInTable = field("inTable");
+  const inTable =
+    rawInTable === undefined ? false : typeof rawInTable === "boolean" ? rawInTable : undefined;
   const bold = flag("bold");
   const italic = flag("italic");
   const strike = flag("strike");
@@ -300,12 +306,13 @@ const readToolbarState = (value: unknown): ToolbarState | undefined => {
   return isBlockKind(block) &&
     (link === null || isShortText(link)) &&
     inCode !== undefined &&
+    inTable !== undefined &&
     bold !== undefined &&
     italic !== undefined &&
     strike !== undefined &&
     code !== undefined &&
     canComment !== undefined
-    ? { block, inCode, bold, italic, strike, code, link, canComment }
+    ? { block, inCode, inTable, bold, italic, strike, code, link, canComment }
     : undefined;
 };
 

@@ -1,7 +1,9 @@
 import {
   type DocBlockKind,
   type DocChangeKind,
+  docFormatVersion,
   docMaxVersionsPerDoc,
+  docStartFormatVersion,
   docVersionMinIntervalMs,
 } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
@@ -193,8 +195,12 @@ const insertChunk = 1000;
  * appends a `doc_changes` row when anything changed:
  *
  * - `missing` when the doc is gone or not in that workspace;
- * - `unsupported_format` when `formatVersion` is newer than the doc's, so
- *   a format this server does not know never overwrites the copy;
+ * - `unsupported_format` when `formatVersion` is outside the formats this
+ *   server knows (`docStartFormatVersion..docFormatVersion`), so an unknown
+ *   future format never overwrites the copy or raises `docs.format_version`;
+ *   when `formatVersion` is known and higher than `docs.format_version`
+ *   (e.g. a table added in the room raised it), `docs.format_version` rises
+ *   under the doc's lock so Postgres matches the room;
  * - `stale` when `editedAt` is older than the doc's `edited_at` after a
  *   projection already stored a copy: a slower job's older snapshot never
  *   replaces a newer one (the room's `updated_at` grows strictly with
@@ -251,7 +257,12 @@ export const projectDocBlocks = (input: {
         if (doc === undefined) {
           return { kind: "missing" };
         }
-        if (input.formatVersion > doc.formatVersion) {
+        if (
+          !Number.isSafeInteger(input.formatVersion) ||
+          input.formatVersion < docStartFormatVersion ||
+          input.formatVersion > docFormatVersion ||
+          doc.formatVersion > docFormatVersion
+        ) {
           return { kind: "unsupported_format" };
         }
         const [last] = yield* tx
@@ -267,6 +278,15 @@ export const projectDocBlocks = (input: {
         // time by Postgres' clock, not a snapshot's, so it decides nothing.
         if (last !== undefined && input.editedAt.getTime() < doc.editedAt.getTime()) {
           return { kind: "stale" };
+        }
+        if (input.formatVersion > doc.formatVersion) {
+          yield* tx
+            .execute(
+              sql`update ${docs} set format_version = greatest(format_version, ${input.formatVersion}::integer)
+                where ${docs.workspaceId} = ${input.workspaceId}::uuid
+                  and ${docs.id} = ${input.docId}::uuid`,
+            )
+            .pipe(Effect.mapError(toDatabaseError));
         }
         const nextSeq = (last?.seq ?? 0) + 1;
         const previous = yield* tx

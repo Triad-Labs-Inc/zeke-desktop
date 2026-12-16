@@ -1,4 +1,6 @@
 import type { ChainedCommands, Editor } from "@tiptap/core";
+import { isInTable } from "@tiptap/pm/tables";
+import { insertTable } from "./docTables.ts";
 
 /** The kinds a text block can be switched to from the toolbar or the slash menu. */
 export type BlockKind =
@@ -120,6 +122,10 @@ const applyBlockKind = (chain: ChainedCommands, kind: BlockKind): ChainedCommand
  * mixed blocks also reads as "paragraph".
  */
 export const setBlockKind = (editor: Editor, kind: BlockKind): void => {
+  if (isInTable(editor.state)) {
+    editor.commands.focus();
+    return;
+  }
   if (kind !== "paragraph" && activeBlockKind(editor) === kind) {
     editor.commands.focus();
     return;
@@ -128,7 +134,7 @@ export const setBlockKind = (editor: Editor, kind: BlockKind): void => {
 };
 
 export type SlashCommand = {
-  readonly id: BlockKind | "divider" | "image";
+  readonly id: BlockKind | "divider" | "table" | "image";
   readonly label: string;
   readonly hint: string;
   readonly keywords: readonly string[];
@@ -139,6 +145,12 @@ export const slashCommands: readonly SlashCommand[] = [
     const { label, hint, keywords } = blockSpecs[kind];
     return { id: kind, label, hint, keywords };
   }),
+  {
+    id: "table",
+    label: "Table",
+    hint: "Rows and columns",
+    keywords: ["table", "grid", "columns", "rows"],
+  },
   {
     id: "divider",
     label: "Divider",
@@ -187,6 +199,10 @@ export const runSlashCommand = (
   if (command.id === "image") {
     chain.run();
     onPickImages?.();
+    return;
+  }
+  if (command.id === "table") {
+    insertTable(editor, { replaceRange: range });
     return;
   }
   if (command.id === "divider") {

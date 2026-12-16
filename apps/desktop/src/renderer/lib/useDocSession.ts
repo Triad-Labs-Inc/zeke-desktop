@@ -148,7 +148,7 @@ export function useDocSession(
     const early: Array<DocSessionEvent> = [];
 
     const sendLocal = (update: Uint8Array, origin: unknown) => {
-      if (origin !== remoteOrigin && sessionId !== null) {
+      if (origin !== remoteOrigin && sessionId !== null && store.get().state?.canEdit === true) {
         window.zeke.sendDocUpdate(sessionId, update);
       }
     };

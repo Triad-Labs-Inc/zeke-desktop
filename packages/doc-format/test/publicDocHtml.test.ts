@@ -186,6 +186,60 @@ describe("renderPublicDocHtmlFromUpdate", () => {
   it("renders a doc nobody typed in as one empty paragraph", () => {
     expect(renderPublicDocHtmlFromUpdate(Y.encodeStateAsUpdate(new Y.Doc()))).toBe("<p></p>");
   });
+
+  it("renders tables with headers, alignments, marks, safe links, and omits comments without inline styles", () => {
+    const html = render({
+      type: "table",
+      content: [
+        {
+          type: "tableRow",
+          content: [
+            {
+              type: "tableHeader",
+              attrs: { align: "left" },
+              content: [paragraph(text("Check"))],
+            },
+            {
+              type: "tableHeader",
+              attrs: { align: "right" },
+              content: [paragraph(text("Status"))],
+            },
+          ],
+        },
+        {
+          type: "tableRow",
+          content: [
+            {
+              type: "tableCell",
+              attrs: { align: "left" },
+              content: [
+                paragraph(
+                  text("Run "),
+                  text("pnpm check", [{ type: "code" }]),
+                  text(" "),
+                  text("note", [comment("c-1")]),
+                ),
+              ],
+            },
+            {
+              type: "tableCell",
+              attrs: { align: "right" },
+              content: [paragraph(text("PR", [link("https://zeke.so")]))],
+            },
+          ],
+        },
+      ],
+    });
+    expect(html).toBe(
+      '<div class="doc-table-wrap"><table>' +
+        '<thead><tr><th class="doc-cell-align-left"><p>Check</p></th><th class="doc-cell-align-right"><p>Status</p></th></tr></thead>' +
+        '<tbody><tr><td class="doc-cell-align-left"><p>Run <code>pnpm check</code> note</p></td>' +
+        '<td class="doc-cell-align-right"><p><a href="https://zeke.so" rel="noopener noreferrer nofollow" target="_blank">PR</a></p></td></tr></tbody>' +
+        "</table></div>",
+    );
+    expect(html).not.toContain("style=");
+    expect(html).not.toContain("c-1");
+  });
 });
 
 describe("renderPublicDocHtmlFromBlocks", () => {
@@ -227,5 +281,54 @@ describe("renderPublicDocHtmlFromBlocks", () => {
 
   it("renders no blocks as nothing", () => {
     expect(renderPublicDocHtmlFromBlocks([])).toBe("");
+  });
+
+  it("renders table blocks as escaped HTML tables", () => {
+    const html = renderPublicDocHtmlFromBlocks([
+      { kind: "table", text: "Check\tStatus\n<CI>\tPending" },
+    ]);
+    expect(html).toBe(
+      '<div class="doc-table-wrap"><table><thead><tr><th><p>Check</p></th><th><p>Status</p></th></tr></thead>' +
+        "<tbody><tr><td><p>&lt;CI&gt;</p></td><td><p>Pending</p></td></tr></tbody></table></div>",
+    );
+  });
+
+  it("keeps a header row with rowspan > 1 inside tbody instead of breaking layout across thead/tbody", () => {
+    const doc = schema.nodeFromJSON({
+      type: "doc",
+      content: [
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: [
+                {
+                  type: "tableHeader",
+                  attrs: { rowspan: 2 },
+                  content: [{ type: "paragraph", content: [{ type: "text", text: "Group" }] }],
+                },
+                {
+                  type: "tableHeader",
+                  content: [{ type: "paragraph", content: [{ type: "text", text: "Item" }] }],
+                },
+              ],
+            },
+            {
+              type: "tableRow",
+              content: [
+                {
+                  type: "tableCell",
+                  content: [{ type: "paragraph", content: [{ type: "text", text: "Detail" }] }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const html = renderPublicDocHtml(doc);
+    expect(html).not.toContain("<thead>");
+    expect(html).toContain('<tbody><tr><th rowspan="2"><p>Group</p></th>');
   });
 });

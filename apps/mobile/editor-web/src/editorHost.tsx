@@ -7,6 +7,8 @@ import {
   DocEditor,
   type DocEditorHandle,
   domSelectionRange,
+  insertTable,
+  isInTable,
   isSafeDocLinkUrl,
   type LocalCursor,
   parseLinkInput,
@@ -112,6 +114,7 @@ const toolbarStateOf = (editor: PageEditor): ToolbarState => {
   return {
     block: activeBlockKind(editor),
     inCode: editor.isActive("codeBlock"),
+    inTable: isInTable(editor.state),
     bold: editor.isActive("bold"),
     italic: editor.isActive("italic"),
     strike: editor.isActive("strike"),
@@ -148,7 +151,11 @@ const runCommand = (
     }
     case "block":
       if (command.block === "divider") {
-        editor.chain().focus().setHorizontalRule().run();
+        if (!isInTable(editor.state)) {
+          editor.chain().focus().setHorizontalRule().run();
+        }
+      } else if (command.block === "table") {
+        insertTable(editor);
       } else {
         setBlockKind(editor, command.block);
       }

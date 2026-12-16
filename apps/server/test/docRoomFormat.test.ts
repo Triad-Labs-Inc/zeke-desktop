@@ -1,6 +1,7 @@
-import { docMediaFormatVersion } from "@zeke/shared/docRules";
+import { docMediaFormatVersion, docTableFormatVersion } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
 import { docId, frame, makeRoom, start, typed, workspaceId } from "./testDocRoom.ts";
 
 /**
@@ -112,5 +113,104 @@ describe("a doc's stored format rising", () => {
     const { update } = typed("Hello");
     room.core.receive(ada, frame({ kind: "Update", clientSeq: 1, update }), start + 1);
     expect(bram.frames).toEqual([{ kind: "Update", clientSeq: 0, update }]);
+  });
+
+  it("raises format to v3 and sends Hello BEFORE relaying a table update", () => {
+    const tableDoc = new Y.Doc();
+    const tableEl = new Y.XmlElement("table");
+    const rowEl = new Y.XmlElement("tableRow");
+    const cellEl = new Y.XmlElement("tableCell");
+    const paraEl = new Y.XmlElement("paragraph");
+    paraEl.insert(0, [new Y.XmlText("Cell")]);
+    cellEl.insert(0, [paraEl]);
+    rowEl.insert(0, [cellEl]);
+    tableEl.insert(0, [rowEl]);
+    tableDoc.getXmlFragment("default").insert(0, [tableEl]);
+    const tableUpdate = Y.encodeStateAsUpdate(tableDoc);
+    tableDoc.destroy();
+
+    const room = makeRoom();
+    const ada = room.connect("edit", { userId: "ada", sessionId: "s-ada" });
+    const olderPeer = room.connect("edit", { userId: "bram", sessionId: "s-bram" });
+    const viewer = room.connect("view", { userId: "vic", sessionId: "s-vic" });
+    ada.frames.length = 0;
+    olderPeer.frames.length = 0;
+    viewer.frames.length = 0;
+
+    // A viewer cannot raise the format by sending a table update.
+    room.core.receive(
+      viewer,
+      frame({ kind: "Update", clientSeq: 1, update: tableUpdate }),
+      start + 1,
+    );
+    expect(room.storage.readMeta()?.formatVersion).toBe(1);
+    expect(olderPeer.frames).toEqual([]);
+
+    // An editor sending a table update raises meta + notifies every peer BEFORE relaying.
+    room.core.receive(ada, frame({ kind: "Update", clientSeq: 1, update: tableUpdate }), start + 2);
+    expect(room.storage.readMeta()?.formatVersion).toBe(docTableFormatVersion);
+    expect(olderPeer.frames).toEqual([
+      hello("edit", docTableFormatVersion),
+      { kind: "Update", clientSeq: 0, update: tableUpdate },
+    ]);
+    expect(ada.frames).toEqual([
+      hello("edit", docTableFormatVersion),
+      { kind: "Ack", clientSeq: 1 },
+    ]);
+
+    // Seeding a brand-new room with a table snapshot also enforces at least format v3.
+    const seededRoom = makeRoom();
+    expect(
+      seededRoom.core.seedSnapshot(
+        { workspaceId, docId, formatVersion: 1, update: tableUpdate },
+        start + 3,
+      ),
+    ).toBe(true);
+    expect(seededRoom.storage.readMeta()?.formatVersion).toBe(docTableFormatVersion);
+  });
+
+  it("notifies already-connected older sockets when a newer-format peer joins or sends a table update even if doc_meta already rose", () => {
+    const tableDoc = new Y.Doc();
+    const tableEl = new Y.XmlElement("table");
+    const rowEl = new Y.XmlElement("tableRow");
+    const cellEl = new Y.XmlElement("tableCell");
+    const paraEl = new Y.XmlElement("paragraph");
+    paraEl.insert(0, [new Y.XmlText("Cell")]);
+    cellEl.insert(0, [paraEl]);
+    rowEl.insert(0, [cellEl]);
+    tableEl.insert(0, [rowEl]);
+    tableDoc.getXmlFragment("default").insert(0, [tableEl]);
+    const tableUpdate = Y.encodeStateAsUpdate(tableDoc);
+    tableDoc.destroy();
+
+    const room = makeRoom();
+    const olderPeer = room.connect("edit", { userId: "bram", sessionId: "s-bram" });
+    olderPeer.frames.length = 0;
+
+    // A newer peer connects with formatVersion 3: open() must immediately send Hello(3) to olderPeer.
+    const newerPeer = room.connect("edit", {
+      userId: "ada",
+      sessionId: "s-ada",
+      formatVersion: docTableFormatVersion,
+    });
+    expect(olderPeer.frames).toEqual([hello("edit", docTableFormatVersion)]);
+    expect(olderPeer.current()?.formatVersion).toBe(docTableFormatVersion);
+
+    // Even if an older socket somehow still had a lower attachment.formatVersion while
+    // doc_meta.format_version is already 3, receiveUpdate still sends Hello(3) before relaying.
+    olderPeer.frames.length = 0;
+    const prevAttachment = olderPeer.current();
+    expect(prevAttachment).toBeDefined();
+    olderPeer.setAttachment({ ...prevAttachment!, formatVersion: 1 });
+    newerPeer.frames.length = 0;
+    room.core.receive(
+      newerPeer,
+      frame({ kind: "Update", clientSeq: 1, update: tableUpdate }),
+      start + 4,
+    );
+    expect(olderPeer.frames).toEqual([
+      hello("edit", docTableFormatVersion),
+      { kind: "Update", clientSeq: 0, update: tableUpdate },
+    ]);
   });
 });

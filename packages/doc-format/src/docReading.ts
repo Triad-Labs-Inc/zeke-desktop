@@ -1,9 +1,59 @@
 import type { Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
 import { yXmlFragmentToProsemirrorJSON } from "@tiptap/y-tiptap";
-import type { DocBlockKind } from "@zeke/shared/docRules";
+import {
+  type DocBlockKind,
+  docMediaFormatVersion,
+  docStartFormatVersion,
+  docTableFormatVersion,
+} from "@zeke/shared/docRules";
 import * as Y from "yjs";
 import { blockIdOf, carriesBlockId } from "./blockIds.ts";
 import { buildDocSchema, docHeadingLevels, docYjsFragmentName } from "./docSchema.ts";
+import { docTableNodeNames } from "./docTableNodes.ts";
+
+const mediaNodeNames: ReadonlySet<string> = new Set(["docImage", "docLinkPreview"]);
+const tableNodeNameSet: ReadonlySet<string> = new Set(docTableNodeNames);
+
+/** The minimum stored doc format version required to read and edit `nodeName`. */
+export const requiredDocFormatVersionOfNodeName = (nodeName: string): number => {
+  if (tableNodeNameSet.has(nodeName)) {
+    return docTableFormatVersion;
+  }
+  if (mediaNodeNames.has(nodeName)) {
+    return docMediaFormatVersion;
+  }
+  return docStartFormatVersion;
+};
+
+/**
+ * Inspects a raw Yjs update in a single `Y.decodeUpdate` pass without building
+ * a `Y.Doc`: returns `null` if the bytes are not a valid Yjs update, otherwise
+ * whether it is empty and the highest `docFormatVersion` required by any
+ * `Y.XmlElement` it introduces.
+ */
+export const inspectYjsUpdateFormat = (
+  update: Uint8Array,
+): { readonly empty: boolean; readonly requiredFormatVersion: number } | null => {
+  try {
+    const decoded = Y.decodeUpdate(update);
+    const empty = decoded.structs.length === 0 && decoded.ds.clients.size === 0;
+    let requiredFormatVersion: number = docStartFormatVersion;
+    for (const struct of decoded.structs) {
+      if (struct instanceof Y.Item && struct.content instanceof Y.ContentType) {
+        const type = struct.content.type;
+        if (type instanceof Y.XmlElement) {
+          const needed = requiredDocFormatVersionOfNodeName(type.nodeName);
+          if (needed > requiredFormatVersion) {
+            requiredFormatVersion = needed;
+          }
+        }
+      }
+    }
+    return { empty, requiredFormatVersion };
+  } catch {
+    return null;
+  }
+};
 
 /**
  * Applies a stored Yjs update to a fresh local `Y.Doc` and returns it. The
@@ -133,6 +183,8 @@ const ownKind = (node: ProseMirrorNode): DocBlockKind => {
       return "image";
     case "docLinkPreview":
       return "linkPreview";
+    case "table":
+      return "table";
     default:
       return "paragraph";
   }
@@ -141,9 +193,28 @@ const ownKind = (node: ProseMirrorNode): DocBlockKind => {
 const trimmedText = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
 /**
+ * Plain text for a table block: one line per row, cells separated by tabs,
+ * with any inner newlines/tabs collapsed to spaces so each line is one row
+ * and Postgres full-text search indexes every cell cleanly.
+ */
+const tableBlockText = (table: ProseMirrorNode): string => {
+  const rows: string[] = [];
+  table.forEach((row) => {
+    const cells: string[] = [];
+    row.forEach((cell) => {
+      const text = cell.textBetween(0, cell.content.size, " ", " ").replace(/[\t\r\n]+/g, " ");
+      cells.push(text.trim());
+    });
+    rows.push(cells.join("\t"));
+  });
+  return rows.join("\n");
+};
+
+/**
  * A block's plain text for its row: a text block's text (a hard break is
  * a newline); an image's caption and alternative text, each once, so a
- * search finds an image by either; a link preview's address.
+ * search finds an image by either; a link preview's address; a table's
+ * rows separated by newlines and cells by tabs.
  */
 const blockText = (node: ProseMirrorNode): string => {
   switch (node.type.name) {
@@ -154,6 +225,8 @@ const blockText = (node: ProseMirrorNode): string => {
     }
     case "docLinkPreview":
       return trimmedText(node.attrs["url"]);
+    case "table":
+      return tableBlockText(node);
     default:
       return node.textBetween(0, node.content.size, undefined, "\n");
   }

@@ -7,9 +7,15 @@ import {
   docFormatVersion,
   docYjsFragmentName,
   extractDocBlocks,
+  inspectYjsUpdateFormat,
   isSafeDocLinkUrl,
   readProseMirrorDocFromYDoc,
 } from "../src/index.ts";
+import {
+  docMediaFormatVersion,
+  docStartFormatVersion,
+  docTableFormatVersion,
+} from "@zeke/shared/docRules";
 
 const schema = buildDocSchema();
 
@@ -113,6 +119,10 @@ describe("doc format", () => {
         "listItem",
         "orderedList",
         "paragraph",
+        "table",
+        "tableCell",
+        "tableHeader",
+        "tableRow",
         "taskItem",
         "taskList",
         "text",
@@ -126,7 +136,7 @@ describe("doc format", () => {
       "link",
       "strike",
     ]);
-    expect(docFormatVersion).toBe(2);
+    expect(docFormatVersion).toBe(3);
   });
 
   it("keeps comment marks narrow and overlapping", () => {
@@ -247,5 +257,117 @@ describe("doc format", () => {
     const link = schema.marks["link"];
     const spec = link?.spec.toDOM?.(link.create({ href: "javascript:alert(1)" }), true);
     expect(JSON.stringify(spec)).not.toContain("javascript:");
+  });
+
+  it("round-trips tables through Yjs, extracts one table block, and enforces span/align bounds", () => {
+    const tableJson = {
+      type: "doc",
+      content: [
+        {
+          type: "table",
+          attrs: { blockId: "b-table" },
+          content: [
+            {
+              type: "tableRow",
+              content: [
+                {
+                  type: "tableHeader",
+                  attrs: { align: "left" },
+                  content: [{ type: "paragraph", content: [text("Check")] }],
+                },
+                {
+                  type: "tableHeader",
+                  attrs: { align: "right" },
+                  content: [{ type: "paragraph", content: [text("Status")] }],
+                },
+              ],
+            },
+            {
+              type: "tableRow",
+              content: [
+                {
+                  type: "tableCell",
+                  attrs: { align: "left" },
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [text("Full "), text("pnpm check", [{ type: "code" }])],
+                    },
+                  ],
+                },
+                {
+                  type: "tableCell",
+                  attrs: { align: "right" },
+                  content: [{ type: "paragraph", content: [text("✅")] }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const ydoc = new Y.Doc();
+    prosemirrorToYXmlFragment(
+      schema.nodeFromJSON(tableJson),
+      ydoc.getXmlFragment(docYjsFragmentName),
+    );
+    const update = Y.encodeStateAsUpdate(ydoc);
+    expect(inspectYjsUpdateFormat(update)).toEqual({
+      empty: false,
+      requiredFormatVersion: docTableFormatVersion,
+    });
+
+    const decoded = decodeYDocFromUpdate(update);
+    const read = readProseMirrorDocFromYDoc(decoded);
+    expect(read.toJSON()).toEqual(schema.nodeFromJSON(tableJson).toJSON());
+    expect(extractDocBlocks(read)).toEqual([
+      {
+        blockId: "b-table",
+        kind: "table",
+        position: 0,
+        text: "Check\tStatus\nFull pnpm check\t✅",
+      },
+    ]);
+
+    // Format inspection distinguishes plain text (v1), media (v2), tables (v3), and invalid bytes.
+    const plain = new Y.Doc();
+    plain.getXmlFragment(docYjsFragmentName).insert(0, [new Y.XmlElement("paragraph")]);
+    expect(inspectYjsUpdateFormat(Y.encodeStateAsUpdate(plain))).toEqual({
+      empty: false,
+      requiredFormatVersion: docStartFormatVersion,
+    });
+    const media = new Y.Doc();
+    media.getXmlFragment(docYjsFragmentName).insert(0, [new Y.XmlElement("docImage")]);
+    expect(inspectYjsUpdateFormat(Y.encodeStateAsUpdate(media))).toEqual({
+      empty: false,
+      requiredFormatVersion: docMediaFormatVersion,
+    });
+    expect(inspectYjsUpdateFormat(new Uint8Array([0xff, 0xff]))).toBeNull();
+
+    // Hostile span or alignment values are refused by schema validation.
+    expect(() =>
+      schema
+        .nodeFromJSON({
+          type: "tableCell",
+          attrs: { colspan: 999 },
+          content: [{ type: "paragraph" }],
+        })
+        .check(),
+    ).toThrow(/Table span/);
+    expect(() =>
+      schema
+        .nodeFromJSON({
+          type: "tableCell",
+          attrs: { align: "justify; background:url(x)" },
+          content: [{ type: "paragraph" }],
+        })
+        .check(),
+    ).toThrow(/Table cell alignment/);
+
+    plain.destroy();
+    media.destroy();
+    decoded.destroy();
+    ydoc.destroy();
   });
 });

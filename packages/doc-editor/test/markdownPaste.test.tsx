@@ -545,25 +545,31 @@ describe("Markdown paste — ordinary plain text and standalone URLs", () => {
 });
 
 describe("Markdown paste — security and unsafe constructs", () => {
-  it("never creates link marks for unsafe URLs and never creates docImage for Markdown images", () => {
+  it("never creates link marks for unsafe or unsupported schemes and never creates docImage for Markdown images", () => {
     const malicious = [
       "# Security check",
       "",
       "[js](javascript:alert(1))",
       "[data](data:text/html,<script>alert(1)</script>)",
       "[file](file:///etc/passwd)",
+      "[vb](vbscript:msgbox(1))",
+      "[thread](t3-thread://v2/example/thread)",
+      "[slack](slack://channel?team=T1&id=C1)",
+      "[tel](tel:+15551234567)",
       "[rel](/relative/path)",
       "<javascript:alert(1)>",
       "<file:///etc/passwd>",
       "![diagram](https://zeke.so/pic.png)",
     ].join("\n");
 
-    const { ydoc, body, editor } = setupEditor();
+    const onOpenLink = vi.fn<(href: string) => void>();
+    const { ydoc, body, editor } = setupEditor(undefined, { onOpenLink });
     pasteClipboard(body(), { text: malicious });
 
     expect(() => editor().state.doc.check()).not.toThrow();
     expect(nodesOf(editor(), "docImage")).toHaveLength(0);
     expect(body().querySelector("img")).toBeNull();
+    expect(body().querySelector("a")).toBeNull();
 
     // Zero link marks anywhere in the document.
     let linkMarkCount = 0;
@@ -573,8 +579,16 @@ describe("Markdown paste — security and unsafe constructs", () => {
     });
     expect(linkMarkCount).toBe(0);
     expect(body().textContent).toContain("![diagram](https://zeke.so/pic.png)");
-    expect(body().textContent).toContain("[js](javascript:alert(1))");
+    expect(body().textContent).toContain("thread");
+    expect(body().textContent).not.toContain("t3-thread://");
+    expect(body().textContent).not.toContain("slack://");
+    expect(body().textContent).toContain("js");
+    // Unsupported schemes in `[label](scheme:...)` never leave raw scheme markup in the body.
+    expect(body().textContent).not.toContain("[js](javascript:alert(1))");
+    // Relative paths and angle-bracketed unsafe autolinks stay literal with zero links.
     expect(readProseMirrorDocFromYDoc(ydoc).textContent).toContain("[rel](/relative/path)");
+    expect(readProseMirrorDocFromYDoc(ydoc).textContent).toContain("<javascript:alert(1)>");
+    expect(onOpenLink).not.toHaveBeenCalled();
   });
 
   it("keeps standalone Markdown image syntax literal without creating docImage or links", () => {
@@ -1244,5 +1258,249 @@ describe("Markdown paste — editing integration, escapes, and hostile input", (
     // Escaped trailing backslash or single trailing space stays ordinary plain text.
     expect(parseMarkdownToSlice("first\\\\\nsecond", schema)).toBeNull();
     expect(parseMarkdownToSlice("first \nsecond", schema)).toBeNull();
+  });
+});
+
+describe("Markdown paste — GFM tables and unsupported link schemes", () => {
+  const reproSample = [
+    "**[PR #396](https://github.com/Triad-Labs-Inc/zeke-desktop/pull/396)** is now open.",
+    "",
+    "| Check | Status |",
+    "|---|---|",
+    "| Issue reproduced | ✅ |",
+    "| Full `pnpm check` | ✅ |",
+    "| GitHub CI | Pending |",
+    "",
+    "The [Neon thread](t3-thread://v2/example/thread) is monitoring checks.",
+  ].join("\n");
+
+  it("converts the screenshot repro sample into bold HTTPS link, native table, and inert unsupported-link text", () => {
+    const onOpenLink = vi.fn<(href: string) => void>();
+    const { ydoc, body, editor } = setupEditor(undefined, { onOpenLink });
+    pasteClipboard(body(), { text: reproSample });
+
+    expect(() => editor().state.doc.check()).not.toThrow();
+    expect(() => readProseMirrorDocFromYDoc(ydoc)).not.toThrow();
+
+    const blocks = docOf(ydoc).content ?? [];
+    expect(blocks.map((block) => block.type)).toEqual(["paragraph", "table", "paragraph"]);
+
+    // First paragraph: bold HTTPS link preserved.
+    const links = body().querySelectorAll("a");
+    expect(links).toHaveLength(1);
+    expect(links[0]?.textContent).toBe("PR #396");
+    expect(links[0]?.getAttribute("href")).toBe(
+      "https://github.com/Triad-Labs-Inc/zeke-desktop/pull/396",
+    );
+
+    // Table rendered inside scrollable wrapper with header row and 3 body rows.
+    const wrapper = body().querySelector(".zeke-doc-table-wrap");
+    expect(wrapper).not.toBeNull();
+    const headers = [...body().querySelectorAll("th")].map((el) => el.textContent);
+    const cells = [...body().querySelectorAll("td")].map((el) => el.textContent);
+    expect(headers).toEqual(["Check", "Status"]);
+    expect(cells).toEqual([
+      "Issue reproduced",
+      "✅",
+      "Full pnpm check",
+      "✅",
+      "GitHub CI",
+      "Pending",
+    ]);
+    expect(body().querySelector("td code")?.textContent).toBe("pnpm check");
+
+    // Unsupported `t3-thread://` link renders its readable label as inert text with no anchor.
+    expect(blocks[2]).toEqual(paragraph(text("The Neon thread is monitoring checks.")));
+    expect(body().textContent).not.toContain("t3-thread://");
+    expect(onOpenLink).not.toHaveBeenCalled();
+  });
+
+  it("supports alignments, pipe-less tables, single-column tables, inline formatting, escaped pipes, and code-span pipes", () => {
+    const md = [
+      "| Left | Center | Right |",
+      "|:---|:---:|---:|",
+      "| **bold** | `a | b` | a \\| b |",
+      "| [Mail](mailto:founders@triadlabs.ai) | [**Inert** `code`](t3-thread://v2/a) | short |",
+      "| padded |",
+      "| one | two | three | excess ignored |",
+    ].join("\n");
+
+    const { body, editor } = setupEditor();
+    pasteClipboard(body(), { text: md });
+    expect(() => editor().state.doc.check()).not.toThrow();
+
+    const ths = [...body().querySelectorAll("th")];
+    expect(ths.map((th) => th.getAttribute("data-align"))).toEqual(["left", "center", "right"]);
+    const rows = [...body().querySelectorAll("tr")];
+    expect(rows).toHaveLength(5);
+    expect(rows[1]?.querySelectorAll("td")[0]?.querySelector("strong")?.textContent).toBe("bold");
+    expect(rows[1]?.querySelectorAll("td")[1]?.querySelector("code")?.textContent).toBe("a | b");
+    expect(rows[1]?.querySelectorAll("td")[2]?.textContent).toBe("a | b");
+    expect(rows[2]?.querySelectorAll("td")[0]?.querySelector("a")?.getAttribute("href")).toBe(
+      "mailto:founders@triadlabs.ai",
+    );
+    expect(rows[2]?.querySelectorAll("td")[1]?.querySelector("a")).toBeNull();
+    expect(rows[2]?.querySelectorAll("td")[1]?.textContent).toBe("Inert code");
+    // Short row padded to 3 cells; excess cell dropped.
+    expect(rows[3]?.querySelectorAll("td")).toHaveLength(3);
+    expect(rows[4]?.querySelectorAll("td")).toHaveLength(3);
+
+    // Pipe-less 2-column table and single-column piped table.
+    const compact = setupEditor();
+    pasteClipboard(compact.body(), { text: "A | B\n---|---\n1 | 2\n\n| Solo |\n|---|\n| One |" });
+    expect(docOf(compact.ydoc).content?.map((b) => b.type)).toEqual([
+      "table",
+      "table",
+      "paragraph",
+    ]);
+  });
+
+  it("preserves normal text with pipes, escaped pipes, Setext headings, code blocks, rich HTML tables, and Shift+paste", () => {
+    const schema = buildDocSchema();
+
+    // Ordinary text with pipes and mismatched column counts stay untouched plain text.
+    expect(parseMarkdownToSlice("a | b | c", schema)).toBeNull();
+    expect(parseMarkdownToSlice("| foo | bar |\n| baz | qux |", schema)).toBeNull();
+    expect(parseMarkdownToSlice("| A | B |\n|---|---|---|", schema)).toBeNull();
+    expect(parseMarkdownToSlice("foo \\| bar", schema)).toBeNull();
+
+    // `A | B\n---` has no pipe on the underline -> Setext H2, NOT a table.
+    const setext = setupEditor();
+    pasteClipboard(setext.body(), { text: "A | B\n---" });
+    expect(docOf(setext.ydoc).content).toEqual([
+      { type: "heading", attrs: { level: 2 }, content: [text("A | B")] },
+    ]);
+
+    // Fenced code block containing a Markdown table stays a literal codeBlock.
+    const fenced = setupEditor();
+    pasteClipboard(fenced.body(), {
+      text: "```md\n| A | B |\n|---|---|\n| 1 | 2 |\n```",
+    });
+    expect(docOf(fenced.ydoc).content).toEqual([
+      {
+        type: "codeBlock",
+        attrs: { language: "md" },
+        content: [text("| A | B |\n|---|---|\n| 1 | 2 |")],
+      },
+    ]);
+
+    // Shift+paste keeps Markdown table pipes and unsupported link syntax strictly literal.
+    const shiftView = setupEditor();
+    pastePlainTextShortcut(shiftView.body(), { text: reproSample });
+    expect(shiftView.body().querySelector("table")).toBeNull();
+    expect(shiftView.body().textContent).toContain("| Check | Status |");
+    expect(shiftView.body().textContent).toContain("[Neon thread](t3-thread://v2/example/thread)");
+
+    // Rich HTML table paste creates a native table and clamps hostile colspan.
+    const richTable = setupEditor();
+    pasteClipboard(richTable.body(), {
+      text: "A\tB\n1\t2",
+      html: '<table><tr><th colspan="999999">A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>',
+    });
+    expect(richTable.body().querySelector("table")).not.toBeNull();
+    expect(
+      Number(richTable.body().querySelector("th")?.getAttribute("colspan") ?? "1"),
+    ).toBeLessThanOrEqual(50);
+  });
+
+  it("interrupts a paragraph before a table and pastes Markdown tables inside an existing table safely", () => {
+    const interrupting = setupEditor();
+    pasteClipboard(interrupting.body(), {
+      text: "Summary:\n| Key | Value |\n|---|---|\n| A | 1 |\nAfter table",
+    });
+    expect(docOf(interrupting.ydoc).content?.map((b) => b.type)).toEqual([
+      "paragraph",
+      "table",
+      "paragraph",
+    ]);
+
+    // Pasting a Markdown table while caret is inside an existing cell inserts cleanly without crashing.
+    const nested = setupEditor();
+    pasteClipboard(nested.body(), { text: "| A | B |\n|---|---|\n| 1 | 2 |" });
+    act(() => {
+      nested.editor().commands.focus("start");
+    });
+    pasteClipboard(nested.body(), { text: "| X | Y |\n|---|---|\n| 9 | 8 |" });
+    expect(() => nested.editor().state.doc.check()).not.toThrow();
+    expect(nested.body().textContent).toContain("X");
+    expect(nested.body().textContent).toContain("9");
+
+    // Pasting mixed Markdown (paragraph + table) while inside a cell inserts after the table with no loss.
+    const mixed = setupEditor();
+    pasteClipboard(mixed.body(), { text: "| A | B |\n|---|---|\n| 1 | 2 |" });
+    act(() => {
+      mixed.editor().commands.focus("start");
+    });
+    pasteClipboard(mixed.body(), { text: reproSample });
+    expect(() => mixed.editor().state.doc.check()).not.toThrow();
+    expect(mixed.body().querySelectorAll("table")).toHaveLength(2);
+    expect(mixed.body().textContent).toContain("Neon thread");
+  });
+
+  it("caps hostile oversized pipe tables and alternating header/delimiter runs in linear time", () => {
+    const schema = buildDocSchema();
+    const start = performance.now();
+    const wideHeader = "|a".repeat(2_000) + "|";
+    const wideDelim = "|-".repeat(2_000) + "|";
+    expect(parseMarkdownToSlice(`${wideHeader}\n${wideDelim}`, schema)).toBeNull();
+    // Alternating header/delimiter run exceeding maxTableCells must not go quadratic.
+    const alternating = "|a|\n|-|\n".repeat(15_000);
+    expect(parseMarkdownToSlice(alternating, schema)).toBeNull();
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).toBeLessThan(1_500);
+  });
+
+  it("does not split a table when pasting non-paragraph Markdown blocks inside a cell, and appends a trailing paragraph after a standalone pasted table", () => {
+    for (const blockMd of [
+      "# Heading inside cell",
+      "- Bullet one\n- Bullet two",
+      "> Quoted text",
+      "```ts\nconst x = 1;\n```",
+      "---",
+    ]) {
+      const view = setupEditor();
+      pasteClipboard(view.body(), { text: "| A | B |\n|---|---|\n| 1 | 2 |" });
+      // Standalone pasted table at doc end includes a trailing paragraph so touch users are never trapped.
+      expect(docOf(view.ydoc).content?.map((b) => b.type)).toEqual(["table", "paragraph"]);
+      act(() => {
+        let cellBPos = -1;
+        view.editor().state.doc.descendants((node, pos) => {
+          if (node.type.name === "tableHeader" && node.textContent === "B") {
+            cellBPos = pos + 2;
+            return false;
+          }
+          return true;
+        });
+        view.editor().commands.setTextSelection(cellBPos);
+      });
+      pasteClipboard(view.body(), { text: blockMd });
+      expect(() => view.editor().state.doc.check()).not.toThrow();
+      // The table must remain a single intact 2x2 table (never split into two tables).
+      expect(view.body().querySelectorAll("table")).toHaveLength(1);
+      expect(view.body().querySelectorAll("tr")).toHaveLength(2);
+    }
+  });
+
+  it("handles escaped opening backticks inside table cells and terminates lists before a table", () => {
+    const escapedBacktick = setupEditor();
+    pasteClipboard(escapedBacktick.body(), {
+      text: "| Code | Value |\n|---|---|\n| \\` | `ok` |",
+    });
+    expect([...escapedBacktick.body().querySelectorAll("td")].map((td) => td.textContent)).toEqual([
+      "`",
+      "ok",
+    ]);
+    expect(escapedBacktick.body().querySelector("td code")?.textContent).toBe("ok");
+
+    // Table directly after a list item without a blank line ends the list instead of nesting inside <li>.
+    const afterList = setupEditor();
+    pasteClipboard(afterList.body(), {
+      text: "- Item\n| A | B |\n|---|---|\n| 1 | 2 |",
+    });
+    expect(docOf(afterList.ydoc).content?.map((block) => block.type)).toEqual([
+      "bulletList",
+      "table",
+      "paragraph",
+    ]);
   });
 });

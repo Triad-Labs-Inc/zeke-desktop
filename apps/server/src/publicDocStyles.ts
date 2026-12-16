@@ -271,6 +271,56 @@ body {
   text-underline-offset: 2px;
 }
 
+.doc-body .doc-table-wrap {
+  margin: 0 0 22px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.doc-body table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.doc-body th,
+.doc-body td {
+  min-width: 96px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.doc-body th {
+  background: var(--code);
+  font-weight: 600;
+}
+
+.doc-body td p,
+.doc-body th p {
+  margin: 0;
+  min-height: 0;
+}
+
+.doc-body td p + p,
+.doc-body th p + p {
+  margin-top: 6px;
+}
+
+.doc-body .doc-cell-align-left {
+  text-align: left;
+}
+
+.doc-body .doc-cell-align-center {
+  text-align: center;
+}
+
+.doc-body .doc-cell-align-right {
+  text-align: right;
+}
+
 .doc-body .doc-image {
   max-width: 100%;
   margin: 4px auto 22px;
