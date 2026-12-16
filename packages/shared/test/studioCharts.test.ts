@@ -423,6 +423,24 @@ describe("studioCharts", () => {
     assert.isAbove(Math.abs(pt0.cy - pt1.cy), 40, "tiny values must span visible plot height");
     assert.notStrictEqual(tinyLayout.yTicks[tinyLayout.yTicks.length - 1]!.label, "0");
 
+    // Large closely-spaced values (1e12 .. 1e12 + 1, step 0.2) preserve distinct ticks and labels
+    const largeCloseLine = sampleChart({
+      kind: "line",
+      categories: ["A", "B"],
+      series: [{ id: "s1", name: "Big", values: [1_000_000_000_000, 1_000_000_000_001] }],
+      valueAxis: { min: 1_000_000_000_000, max: 1_000_000_000_001, step: 0.2, format: "number" },
+    });
+    const largeCloseLayout = computeStudioChartLayout(largeCloseLine, { width: 640, height: 360 });
+    assert.deepStrictEqual(
+      largeCloseLayout.yTicks.map((t) => t.value),
+      [
+        1_000_000_000_000, 1_000_000_000_000.2, 1_000_000_000_000.4, 1_000_000_000_000.6,
+        1_000_000_000_000.8, 1_000_000_000_001,
+      ],
+    );
+    assert.strictEqual(new Set(largeCloseLayout.yTicks.map((t) => t.y)).size, 6);
+    assert.strictEqual(new Set(largeCloseLayout.yTicks.map((t) => t.label)).size, 6);
+
     // 16-series chart and 40-slice pie chart wrap/cap legends strictly within SVG viewport
     const wideLegend = sampleChart({
       kind: "line",

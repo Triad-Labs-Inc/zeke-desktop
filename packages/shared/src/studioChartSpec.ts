@@ -336,15 +336,17 @@ export const formatPlainNumber = (value: number): string => {
   if (abs > 0 && abs < 0.005) {
     return Number(normalized.toPrecision(3)).toString();
   }
-  const rounded = Math.round(normalized * 100) / 100;
-  const roundedAbs = Math.abs(rounded);
-  const sign = rounded < 0 ? "-" : "";
-  const fixed = roundedAbs.toFixed(2);
+  // Avoid `Math.round(n * 100)` losing precision for large magnitudes (>= 1e13).
+  const fixed =
+    abs >= 1e13 ? abs.toFixed(2) : Math.abs(Math.round(normalized * 100) / 100).toFixed(2);
+  const roundedSign = normalized < 0 && fixed !== "0.00" ? "-" : "";
   const parts = fixed.split(".");
   const intPart = parts[0] ?? "0";
   const decPart = (parts[1] ?? "").replace(/0+$/, "");
-  const groupedInt = roundedAbs >= 1000 ? intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",") : intPart;
-  return decPart.length > 0 ? `${sign}${groupedInt}.${decPart}` : `${sign}${groupedInt}`;
+  const groupedInt = intPart.length > 3 ? intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",") : intPart;
+  return decPart.length > 0
+    ? `${roundedSign}${groupedInt}.${decPart}`
+    : `${roundedSign}${groupedInt}`;
 };
 
 export const formatStudioChartValue = (
@@ -735,6 +737,22 @@ export const niceStep = (range: number, targetTickCount: number): number => {
   return niceFraction * magnitude;
 };
 
+const cleanAxisTick = (val: number, step: number): number => {
+  if (!Number.isFinite(val) || Math.abs(val) < step * 1e-9) {
+    return 0;
+  }
+  if (step > 0 && Number.isFinite(step)) {
+    const decimals = Math.max(0, -Math.floor(Math.log10(step)) + 2);
+    if (decimals <= 20 && Math.abs(val) < 1e20) {
+      const rounded = Number(val.toFixed(decimals));
+      if (Number.isFinite(rounded)) {
+        return rounded;
+      }
+    }
+  }
+  return Number(val.toPrecision(15));
+};
+
 export const computeAxisScale = (
   dataMin: number,
   dataMax: number,
@@ -805,7 +823,7 @@ export const computeAxisScale = (
     if (val > safeMax + effectiveStep * 1e-6) {
       break;
     }
-    const clean = Math.abs(val) < effectiveStep * 1e-9 ? 0 : Number(val.toPrecision(12));
+    const clean = cleanAxisTick(val, effectiveStep);
     ticks.push(clean);
   }
   if (ticks.length === 0) {

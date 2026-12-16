@@ -597,4 +597,186 @@ describe("Studio Shared Document Operations & Chart Data (#385)", () => {
         );
       }),
   );
+
+  it.effect(
+    "registers and serves loopback HTTP MCP document tools on Codex thread/resume and closes cleanly",
+    () =>
+      Effect.gen(function* () {
+        let resumeMcpUrl: string | null = null;
+        let resumeDiscoveredTools: ReadonlyArray<string> = [];
+        let resumeDocCreatedTitle = "";
+        let turnCounter = 0;
+
+        const resumeCodexAdapter = makeCodexAdapter({
+          discoveryDeps: makeReadyCodexDeps(),
+          spawnServer: async () => {
+            const threadId = "thr-resume-doc-1";
+            let resumeEndpoint: { readonly url: string; readonly auth: string } | undefined;
+
+            const mock = makeMockCodexRpcServer((msg, send) => {
+              if (msg.method === "initialize") {
+                send({ jsonrpc: "2.0", id: msg.id, result: {} });
+              } else if (msg.method === "thread/start") {
+                send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: threadId } } });
+              } else if (msg.method === "thread/resume") {
+                const cfg = getProp(msg.params, "config");
+                const servers = getProp(cfg, "mcp_servers");
+                const studioSrv = getProp(servers, studioDocumentMcpServerName);
+                const parsedSrv = Schema.decodeUnknownSync(
+                  Schema.Struct({
+                    url: Schema.String,
+                    http_headers: Schema.Struct({ Authorization: Schema.String }),
+                  }),
+                )(studioSrv);
+                resumeEndpoint = { url: parsedSrv.url, auth: parsedSrv.http_headers.Authorization };
+                resumeMcpUrl = parsedSrv.url;
+                send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: threadId } } });
+              } else if (msg.method === "turn/start") {
+                turnCounter += 1;
+                const turnId = `turn-res-${turnCounter}`;
+                send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: turnId } } });
+                if (turnCounter === 1) {
+                  send({
+                    jsonrpc: "2.0",
+                    method: "item/completed",
+                    params: {
+                      threadId,
+                      turnId,
+                      item: { id: "m1", type: "agentMessage", text: "Turn 1 bound." },
+                    },
+                  });
+                  send({
+                    jsonrpc: "2.0",
+                    method: "turn/completed",
+                    params: { threadId, turnId, turn: { id: turnId, status: "completed" } },
+                  });
+                } else {
+                  void (async () => {
+                    assert.isDefined(resumeEndpoint);
+                    const post = async (
+                      method: string,
+                      params: Record<string, unknown>,
+                      id: number,
+                    ) => {
+                      const resp = await fetch(resumeEndpoint!.url, {
+                        method: "POST",
+                        headers: {
+                          "Content-Type": "application/json",
+                          Authorization: resumeEndpoint!.auth,
+                        },
+                        body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+                      });
+                      assert.strictEqual(resp.status, 200);
+                      return Schema.decodeUnknownSync(Schema.Struct({ result: Schema.Unknown }))(
+                        await resp.json(),
+                      ).result;
+                    };
+                    await post("initialize", { protocolVersion: "2025-06-18" }, 1);
+                    const listed = decodeMcpList(await post("tools/list", {}, 2));
+                    resumeDiscoveredTools = listed.tools.map((t) => t.name);
+                    const createdCall = decodeMcpCall(
+                      await post(
+                        "tools/call",
+                        {
+                          name: studioDocumentToolNames.create,
+                          arguments: { kind: "slides", title: "Resumed Codex Deck" },
+                        },
+                        3,
+                      ),
+                    );
+                    assert.isFalse(createdCall.isError);
+                    const parsed = decodeDocOpResponse(JSON.parse(createdCall.content[0]!.text));
+                    if (parsed.ok && parsed.operation === "create") {
+                      resumeDocCreatedTitle = parsed.data.document.title;
+                    }
+                    send({
+                      jsonrpc: "2.0",
+                      method: "item/completed",
+                      params: {
+                        threadId,
+                        turnId,
+                        item: { id: "m2", type: "agentMessage", text: "Resumed turn ok." },
+                      },
+                    });
+                    send({
+                      jsonrpc: "2.0",
+                      method: "turn/completed",
+                      params: { threadId, turnId, turn: { id: turnId, status: "completed" } },
+                    });
+                  })();
+                }
+              }
+            });
+            return { stdin: mock.stdin, stdout: mock.stdout, terminate: mock.terminate };
+          },
+        });
+
+        const harness = makeStudioHarness({ adapters: () => [resumeCodexAdapter] });
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const chat = yield* studio.createChat({ title: "Codex Resume Docs" });
+          assert.isTrue(chat.ok);
+          if (!chat.ok) return;
+          const chatId = chat.data.chatId;
+
+          const run1 = yield* studio.startRun({
+            chatId,
+            clientRequestId: "codex-res-1",
+            prompt: "Bind thread",
+            target: makeBaseTarget(undefined, "codex", "gpt-6.3-astra"),
+          });
+          assert.isTrue(run1.ok);
+          if (!run1.ok) return;
+          yield* waitForEffect(() =>
+            studio
+              .getChatPage(chatId)
+              .pipe(
+                Effect.map(
+                  (p) =>
+                    p.ok &&
+                    p.data.runs.some(
+                      (r) => r.runId === run1.data.run.runId && r.status === "completed",
+                    ),
+                ),
+              ),
+          );
+
+          const run2 = yield* studio.startRun({
+            chatId,
+            clientRequestId: "codex-res-2",
+            prompt: "Create doc on resumed thread",
+            target: makeBaseTarget(undefined, "codex", "gpt-6.3-astra"),
+          });
+          assert.isTrue(run2.ok);
+          if (!run2.ok) return;
+          yield* waitForEffect(() =>
+            studio
+              .getChatPage(chatId)
+              .pipe(
+                Effect.map(
+                  (p) =>
+                    p.ok &&
+                    p.data.runs.some(
+                      (r) => r.runId === run2.data.run.runId && r.status === "completed",
+                    ),
+                ),
+              ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+
+        assert.deepStrictEqual(
+          resumeDiscoveredTools,
+          studioDocumentToolSchemas.map((s) => s.name),
+        );
+        assert.strictEqual(resumeDocCreatedTitle, "Resumed Codex Deck");
+        assert.isNotNull(resumeMcpUrl);
+        const closed = yield* Effect.promise(() =>
+          fetch(resumeMcpUrl!, { method: "POST" }).then(
+            () => "still_open",
+            () => "closed",
+          ),
+        );
+        assert.strictEqual(closed, "closed");
+      }),
+  );
 });

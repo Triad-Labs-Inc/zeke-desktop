@@ -229,11 +229,16 @@ export const startStudioDocumentMcpHttpServer = async (
     }
 
     if (method === "initialize") {
+      const requestedVersion =
+        typeof params.protocolVersion === "string" &&
+        (params.protocolVersion === "2025-06-18" || params.protocolVersion === "2025-03-26")
+          ? params.protocolVersion
+          : mcpProtocolVersion;
       sendJson(res, 200, {
         jsonrpc: "2.0",
         id,
         result: {
-          protocolVersion: mcpProtocolVersion,
+          protocolVersion: requestedVersion,
           capabilities: { tools: {} },
           serverInfo: { name: studioDocumentMcpServerName, version: "1.0.0" },
         },

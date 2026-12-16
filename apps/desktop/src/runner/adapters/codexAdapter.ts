@@ -13,21 +13,19 @@ import {
 } from "./adapterUtils.ts";
 import { type CliDiscoveryDeps, createCapabilityProber, makeCodexCliSpec } from "./cliDiscovery.ts";
 import {
-  buildCodexThreadParams,
+  buildCodexMcpServerConfig,
   codexDescriptor,
-  type CodexPermissionPolicy,
   codexServerKeyOf,
   defaultSpawnCodexServer,
   isCodexAuthError,
-  isCodexNonRetryableResumeError,
   mapCodexPermissionPolicy,
+  openOrResumeCodexThread,
   resolveCodexTurnEffort,
 } from "./codexProtocol.ts";
 import {
   type ActiveTurnController,
   type CodexTurnRouter,
   createCodexTurnRouter,
-  extractThreadId,
   extractTurnId,
   type TurnTerminalResult,
 } from "./codexRouting.ts";
@@ -37,7 +35,11 @@ import {
   makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
-import { buildCodexDynamicDocumentTools } from "./documentOpsTools.ts";
+import { getStudioDocumentToolSchemas, studioDocumentMcpServerName } from "./documentOpsTools.ts";
+import {
+  startStudioDocumentMcpHttpServer,
+  type StudioDocumentMcpHttpServerHandle,
+} from "./studioDocumentMcpHttp.ts";
 import {
   createJsonRpcTransport,
   isJsonRpcTransportFailure,
@@ -262,69 +264,6 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       },
     );
     return promise;
-  };
-
-  const openOrResumeCodexThread = async (params: {
-    readonly server: PooledCodexServer;
-    readonly input: AdapterRunInput;
-    readonly policy: CodexPermissionPolicy;
-    readonly abortSignal: AbortSignal;
-  }): Promise<{ readonly threadId: string; readonly fellBackToFreshSession: boolean } | null> => {
-    const { server, input, policy, abortSignal } = params;
-    let threadId: string | undefined;
-    let fellBackToFreshSession = false;
-
-    if (input.nativeSessionRef !== null) {
-      try {
-        const racedResume = await raceWithAbort(
-          server.transport.request(
-            "thread/resume",
-            buildCodexThreadParams(input, policy, { threadId: input.nativeSessionRef }),
-            rpcTimeoutMillis,
-          ),
-          abortSignal,
-        );
-        if (racedResume.aborted) {
-          return null;
-        }
-        threadId = extractThreadId(racedResume.value) ?? input.nativeSessionRef;
-      } catch (resumeError) {
-        if (
-          isJsonRpcTransportFailure(server.transport, resumeError) ||
-          isCodexNonRetryableResumeError(resumeError)
-        ) {
-          throw resumeError;
-        }
-        threadId = undefined;
-        fellBackToFreshSession = true;
-      }
-    }
-
-    if (threadId === undefined) {
-      const dynamicTools =
-        input.documentOps !== undefined ? buildCodexDynamicDocumentTools(input) : undefined;
-      const racedStart = await raceWithAbort(
-        server.transport.request(
-          "thread/start",
-          buildCodexThreadParams(
-            input,
-            policy,
-            dynamicTools !== undefined ? { dynamicTools } : undefined,
-          ),
-          rpcTimeoutMillis,
-        ),
-        abortSignal,
-      );
-      if (racedStart.aborted) {
-        return null;
-      }
-      threadId = extractThreadId(racedStart.value);
-    }
-
-    if (threadId === undefined) {
-      throw new Error("codex_thread_id_missing");
-    }
-    return { threadId, fellBackToFreshSession };
   };
 
   const bindCodexSessionIfValid = (params: {
@@ -591,6 +530,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       let activeController: ActiveTurnController | undefined;
       let activeTurnFinished: Promise<TurnTerminalResult> | undefined;
       let turnStartGatePromise: Promise<void> | undefined;
+      let docMcpServer: StudioDocumentMcpHttpServerHandle | undefined;
       let cancelPromise: Promise<void> | undefined;
       let terminalEmitted = false;
 
@@ -613,6 +553,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         if (!cancelController.signal.aborted) {
           cancelController.abort("cancelled");
         }
+        void docMcpServer?.close().catch(() => undefined);
         cancelPromise = (async () => {
           // Await any in-flight `turn/start` gate first so either `done` completes the
           // pre-ack interrupt/retire path OR `confirmTurnId` populates `activeController.turnId`
@@ -702,18 +643,37 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           const server = racedServer.value;
           activeServer = server;
 
+          if (input.documentOps !== undefined && input.nativeSessionRef !== null) {
+            docMcpServer = await startStudioDocumentMcpHttpServer(
+              input.documentOps,
+              getStudioDocumentToolSchemas(input),
+              cancelController.signal,
+            );
+          }
+          const resumeConfig =
+            docMcpServer !== undefined
+              ? buildCodexMcpServerConfig(
+                  studioDocumentMcpServerName,
+                  docMcpServer.url,
+                  docMcpServer.token,
+                )
+              : undefined;
           const opened = await openOrResumeCodexThread({
-            server,
+            transport: server.transport,
             input,
             policy,
             abortSignal: cancelController.signal,
+            rpcTimeoutMillis,
+            ...(resumeConfig !== undefined ? { resumeConfig } : {}),
           });
           if (opened === null || isCancelled()) {
-            if (server.retirePromise !== undefined) {
-              await server.retirePromise;
-            }
+            if (server.retirePromise !== undefined) await server.retirePromise;
             emitTerminalOnce({ status: "cancelled" });
             return;
+          }
+          if (opened.fellBackToFreshSession && docMcpServer !== undefined) {
+            await docMcpServer.close().catch(() => undefined);
+            docMcpServer = undefined;
           }
 
           const sessionStillValid = await bindCodexSessionIfValid({
@@ -982,6 +942,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           }
         } finally {
           input.abortSignal.removeEventListener("abort", onOuterAbort);
+          await docMcpServer?.close().catch(() => undefined);
         }
       })();
 
