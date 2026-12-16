@@ -1,6 +1,10 @@
 import { app, BrowserWindow, dialog, utilityProcess } from "electron";
+import { Layer } from "effect";
+import { IpcChannel } from "../../ipc.ts";
+import { sendToAppWindows } from "../appWindows.ts";
 import type { RunnerProcessFactory } from "./RunnerSupervisor.ts";
 import type { ShutdownIntent } from "./ShutdownCoordinator.ts";
+import { StudioListener } from "./Studio.ts";
 
 /**
  * Electron-specific adapters for Studio's supervised runner utility process
@@ -74,3 +78,13 @@ export const confirmActiveStudioRuns = async (
       : await dialog.showMessageBox(dialogOptions);
   return result.response === 1;
 };
+
+/** Broadcasts revisioned Studio push updates and invalidations to app windows. */
+export const electronStudioListener = (appPageUrl: string) =>
+  Layer.succeed(
+    StudioListener,
+    StudioListener.of({
+      changed: (event) => sendToAppWindows(appPageUrl, IpcChannel.studioChanged, event),
+      invalidated: (event) => sendToAppWindows(appPageUrl, IpcChannel.studioInvalidated, event),
+    }),
+  );

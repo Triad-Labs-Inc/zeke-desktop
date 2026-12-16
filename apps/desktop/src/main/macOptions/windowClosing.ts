@@ -20,6 +20,8 @@ export interface WindowClosing {
   readonly onMac: boolean;
   /** "Keep Zeke running when the window is closed". */
   readonly keepRunning: boolean;
+  /** Whether Studio has active nonterminal runs that must survive a window close. */
+  readonly hasActiveRuns?: boolean;
   /** Whether the app is quitting (`before-quit`: ⌘Q, the Dock, a logout). */
   readonly quitting: boolean;
   /** Whether an update's install is closing the windows (`before-quit-for-update`). */
@@ -32,10 +34,11 @@ export type CloseAction = "hide" | "close";
 export const closeActionFor = ({
   onMac,
   keepRunning,
+  hasActiveRuns = false,
   quitting,
   installingUpdate,
 }: WindowClosing): CloseAction =>
-  onMac && keepRunning && !quitting && !installingUpdate ? "hide" : "close";
+  onMac && (keepRunning || hasActiveRuns) && !quitting && !installingUpdate ? "hide" : "close";
 
 /**
  * Whether the app quits once its last window has closed. A hidden window
@@ -47,8 +50,10 @@ export const closeActionFor = ({
 export const quitsWhenLastWindowCloses = ({
   onMac,
   keepRunning,
+  hasActiveRuns = false,
   installingUpdate,
-}: Omit<WindowClosing, "quitting">): boolean => !installingUpdate && (!onMac || !keepRunning);
+}: Omit<WindowClosing, "quitting">): boolean =>
+  !installingUpdate && (!onMac || (!keepRunning && !hasActiveRuns));
 
 /** What hiding needs of a window; Electron's `BrowserWindow` has it, tests use fakes. */
 export interface HideableWindow {

@@ -3,12 +3,14 @@ import {
   type MainToRunnerMessage,
   type RunnerLimits,
   type RunnerProviderCapability,
+  type RunnerSupervisorPhase,
   type StudioApproval,
   type StudioApprovalDecision,
   type StudioProvider,
   type StudioScope,
 } from "@zeke/shared";
 import type { Effect } from "effect";
+import type { CommittedRunEventDetail } from "./runnerEventCommitter.ts";
 import type { StudioStoreError } from "./store/StudioStore.ts";
 
 /**
@@ -16,9 +18,7 @@ import type { StudioStoreError } from "./store/StudioStore.ts";
  */
 
 export { defaultRunnerLimits };
-
-export type RunnerSupervisorPhase =
-  "idle" | "starting" | "ready" | "restarting" | "circuit_open" | "shutting_down" | "stopped";
+export type { CommittedRunEventDetail, RunnerSupervisorPhase };
 
 export interface ActiveRunTrack {
   readonly scope: StudioScope;
@@ -45,10 +45,23 @@ export interface RunnerSupervisorState {
 }
 
 export type SupervisedStudioEvent =
-  | { readonly kind: "committed"; readonly scope: StudioScope; readonly runId: string }
+  | {
+      readonly kind: "committed";
+      readonly scope: StudioScope;
+      readonly chatId: string;
+      readonly runId: string;
+      readonly detail?: CommittedRunEventDetail;
+    }
+  | {
+      readonly kind: "run_dropped";
+      readonly scope: StudioScope;
+      readonly chatId: string;
+      readonly runId: string;
+    }
   | {
       readonly kind: "runner_error";
       readonly scope: StudioScope | null;
+      readonly chatId: string | null;
       readonly runId: string | null;
       readonly code: string;
       readonly message: string;

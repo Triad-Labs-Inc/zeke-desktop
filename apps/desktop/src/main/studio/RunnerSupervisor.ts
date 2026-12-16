@@ -10,7 +10,11 @@ import {
 import { Context, Effect, Layer, Schema } from "effect";
 import { makeEpochPgidRegistry } from "./pgidRegistry.ts";
 import { makeDurableAckTracker } from "./runnerAckTracker.ts";
-import { commitRunPayload, finalizeTracksAsInterrupted } from "./runnerEventCommitter.ts";
+import {
+  type CommittedRunEventDetail,
+  commitRunPayload,
+  finalizeTracksAsInterrupted,
+} from "./runnerEventCommitter.ts";
 import { makeRunnerPowerLifecycle } from "./runnerPowerLifecycle.ts";
 import {
   type LivenessAnswer,
@@ -188,19 +192,31 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     const capabilityProbes =
       makeProbeChannel<ReadonlyArray<RunnerProviderCapability>>(postToRunner);
 
-    const ackTracker = makeDurableAckTracker<ActiveRunTrack>({
+    const ackTracker = makeDurableAckTracker<ActiveRunTrack, CommittedRunEventDetail>({
       getCurrentEpoch: () => epoch,
       isStopped: isShuttingDownOrStopped,
       commit: (track, payload) => runPromise(commitRunPayload(store, track, payload)),
-      onCommitted: (track, payload) => {
+      onCommitted: (track, payload, detail) => {
         if (payload["_tag"] === "RunTerminal") {
           completeRun(payload.runId);
         }
-        notify({ kind: "committed", scope: track.scope, runId: payload.runId });
+        notify({
+          kind: "committed",
+          scope: track.scope,
+          chatId: track.chatId,
+          runId: payload.runId,
+          ...(detail !== undefined ? { detail } : {}),
+        });
       },
-      onPermanentError: (_track, payload) => {
+      onPermanentError: (track, payload) => {
         if (payload["_tag"] === "RunTerminal") {
           completeRun(payload.runId);
+          notify({
+            kind: "run_dropped",
+            scope: track.scope,
+            chatId: track.chatId,
+            runId: payload.runId,
+          });
         }
       },
       sendAck: (targetEpoch, ackedSeq) => {
@@ -302,6 +318,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           notify({
             kind: "runner_error",
             scope: track?.scope ?? null,
+            chatId: track?.chatId ?? null,
             runId: payload.runId,
             code: payload.code,
             message: payload.message,
@@ -382,7 +399,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
             runId: track.runId,
             status: "interrupted",
             errorCode: "runner_crashed",
-            errorMessage: "The Studio runner exited unexpectedly.",
+            errorMessage: "Studio stopped unexpectedly.",
             finishedAt,
           });
           if (enqueued) {
@@ -669,13 +686,18 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           const track = activeRuns.get(runId);
           if (track !== undefined) {
             const transitioned = await runPromise(
-              store.transitionRun(track.scope, { runId, to: "cancelling" }).pipe(
-                Effect.as(true),
-                Effect.orElseSucceed(() => false),
-              ),
+              store
+                .transitionRun(track.scope, { runId, to: "cancelling" })
+                .pipe(Effect.orElseSucceed(() => undefined)),
             );
-            if (transitioned) {
-              notify({ kind: "committed", scope: track.scope, runId });
+            if (transitioned !== undefined) {
+              notify({
+                kind: "committed",
+                scope: track.scope,
+                chatId: track.chatId,
+                runId,
+                detail: { kind: "run_updated", run: transitioned },
+              });
             }
           }
           postToRunner({ _tag: "CancelRun", runId, reason });
@@ -711,7 +733,13 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
               decisionNote: input.decisionNote ?? null,
             });
           }
-          notify({ kind: "committed", scope, runId: updated.runId });
+          notify({
+            kind: "committed",
+            scope,
+            chatId: updated.chatId,
+            runId: updated.runId,
+            detail: { kind: "approval_updated", approval: updated },
+          });
           return updated;
         }),
 

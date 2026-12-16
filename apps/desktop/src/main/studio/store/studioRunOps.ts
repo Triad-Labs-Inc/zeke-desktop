@@ -126,6 +126,16 @@ export const makeRunOps = (args: {
       WHERE status IN (${nonTerminalRunSql})
       ORDER BY created_at ASC, run_id ASC`,
   );
+  const listLatestRunStatusByChatStmt = db.prepare(
+    `SELECT chat_id, status
+       FROM (
+         SELECT chat_id,
+                status,
+                ROW_NUMBER() OVER (PARTITION BY chat_id ORDER BY created_at DESC, run_id DESC) AS rn
+           FROM runs
+       )
+      WHERE rn = 1`,
+  );
   const insertUserMessageStmt = db.prepare(
     `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at)
      VALUES (?, ?, ?, ?, 'user', ?, ?, 1, ?, ?)
@@ -370,6 +380,16 @@ export const makeRunOps = (args: {
         runOp("list_active_runs", () =>
           listActiveRunsStmt.all().map((row) => decodeRunRow(dbPath, row)),
         ),
+
+      listLatestRunStatusByChat: (): ReadonlyMap<string, StudioRunStatus> =>
+        runOp("list_latest_run_status_by_chat", () => {
+          const result = new Map<string, StudioRunStatus>();
+          for (const row of listLatestRunStatusByChatStmt.all()) {
+            const chatId = readTextColumn(dbPath, row.chat_id, "corrupt_run_chat_id");
+            result.set(chatId, decodeRunStatus(dbPath, row.status));
+          }
+          return result;
+        }),
 
       transitionRun: (input: TransitionRunInput): StudioRun =>
         runOp("transition_run", () => {

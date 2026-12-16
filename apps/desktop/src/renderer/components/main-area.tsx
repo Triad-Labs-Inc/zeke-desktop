@@ -24,6 +24,8 @@ import { InvitePage } from "./invite-hub.tsx";
 import { MembersPage } from "./members.tsx";
 import { PageHeader } from "./page-header.tsx";
 import { SearchResultsPage } from "./search-results-page.tsx";
+import { useStudioStore } from "../lib/studioStore.ts";
+import { StudioPage } from "./studio/studio-page.tsx";
 
 /**
  * The main column: the selected workspace's Members or Invite page, its Inbox,
@@ -85,6 +87,7 @@ export function MainArea({
   /** Outlived workspace notices and unsent-message recovery built once in `AppShell`. */
   notices: ReactNode;
 }) {
+  const studioEnabled = useStudioStore((s) => s.enabled);
   const selected = findSelectedEntry(workspaces.view);
   const signedIn = hasUsableAccount(accounts.view);
   const showsWorkspace = signedIn && selected !== undefined;
@@ -257,6 +260,12 @@ export function MainArea({
               channels: channelsOf(channels, selected)?.channels ?? [],
             }}
           />
+        );
+      case "studio":
+        return studioEnabled ? (
+          <StudioPage key={`${accountId} ${workspaceId}`} notices={notices} />
+        ) : (
+          channelPage({ kind: "channel" })
         );
       case "browse-channels":
         return canBrowseChannels(selected.workspace.role) ? (

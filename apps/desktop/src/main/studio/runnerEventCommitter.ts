@@ -1,4 +1,11 @@
-import type { RunnerToMainMessage, StudioScope } from "@zeke/shared";
+import type {
+  RunnerToMainMessage,
+  StudioActivityItem,
+  StudioApproval,
+  StudioMessage,
+  StudioRun,
+  StudioScope,
+} from "@zeke/shared";
 import type { StudioTerminalRunStatus } from "@zeke/shared/studioState";
 import { Effect } from "effect";
 import { safeErrorTag } from "./runnerSupervisorControls.ts";
@@ -25,6 +32,37 @@ import {
  */
 
 export type CommitOutcome = "committed" | "retryable_error" | "permanent_error";
+
+export interface CommitResult<TDetail = CommittedRunEventDetail> {
+  readonly outcome: CommitOutcome;
+  readonly detail?: TDetail;
+}
+
+/**
+ * Committed row/delta detail emitted directly from SQLite write results so
+ * `studioProjection` can push revisioned incremental patches without re-reading
+ * full chat pages or message lists from SQLite.
+ */
+export type CommittedRunEventDetail =
+  | { readonly kind: "run_updated"; readonly run: StudioRun }
+  | {
+      readonly kind: "text_delta";
+      readonly messageId: string;
+      readonly delta: string;
+      readonly createdAt: string;
+    }
+  | { readonly kind: "activity_appended"; readonly item: StudioActivityItem }
+  | {
+      readonly kind: "approval_updated";
+      readonly approval: StudioApproval;
+      readonly run?: StudioRun;
+    }
+  | {
+      readonly kind: "run_finished";
+      readonly run: StudioRun;
+      readonly assistantMessage: StudioMessage | null;
+      readonly settledApprovals: ReadonlyArray<StudioApproval>;
+    };
 
 export type RunScopedRunnerPayload =
   | Extract<
@@ -104,7 +142,7 @@ const readChecked = <A>(
  * 3. Cancels or orphans any unsettled (`pending` / `decided`) approvals while
  *    preserving recorded decisions.
  */
-const finalizeRunInStore = (
+export const finalizeRunInStore = (
   store: StudioStoreService,
   scope: StudioScope,
   input: {
@@ -114,7 +152,7 @@ const finalizeRunInStore = (
     readonly errorMessage: string | null;
     readonly finishedAt: string;
   },
-): Effect.Effect<CommitOutcome> =>
+): Effect.Effect<CommitResult> =>
   Effect.gen(function* () {
     const finishResult = yield* readChecked(
       "finalize_finish_run",
@@ -128,11 +166,13 @@ const finalizeRunInStore = (
       undefined,
     );
     if (finishResult.outcome !== "committed") {
-      return finishResult.outcome;
+      return { outcome: finishResult.outcome };
     }
 
     let outcome: CommitOutcome = "committed";
-    let providerSessionId: string | null = finishResult.value?.run.providerSessionId ?? null;
+    let finalRun: StudioRun | undefined = finishResult.value?.run;
+    const assistantMessage: StudioMessage | null = finishResult.value?.assistantMessage ?? null;
+    let providerSessionId: string | null = finalRun?.providerSessionId ?? null;
     if (finishResult.value === undefined) {
       // `finishRun` hit an already-terminal `StudioInvalidTransitionError` (retry after
       // a partial post-finish failure); fetch the run to finish session/approval cleanup.
@@ -142,6 +182,7 @@ const finalizeRunInStore = (
         undefined,
       );
       outcome = combineOutcomes(outcome, runResult.outcome);
+      finalRun = runResult.value;
       providerSessionId = runResult.value?.providerSessionId ?? null;
     }
 
@@ -177,17 +218,34 @@ const finalizeRunInStore = (
       [] as const,
     );
     outcome = combineOutcomes(outcome, approvalsResult.outcome);
+    const settledApprovals: Array<StudioApproval> = [];
     for (const approval of approvalsResult.value) {
       if (approval.status === "pending" || approval.status === "decided") {
         const settleOp =
           input.status === "cancelled"
             ? store.cancelApproval(scope, approval.approvalId, input.finishedAt)
             : store.orphanApproval(scope, approval.approvalId, input.finishedAt);
-        outcome = combineOutcomes(outcome, yield* runChecked("finalize_settle_approval", settleOp));
+        const settled = yield* readChecked("finalize_settle_approval", settleOp, undefined);
+        outcome = combineOutcomes(outcome, settled.outcome);
+        if (settled.value !== undefined) {
+          settledApprovals.push(settled.value);
+        }
       }
     }
 
-    return outcome;
+    if (outcome === "committed" && finalRun !== undefined) {
+      return {
+        outcome,
+        detail: {
+          kind: "run_finished",
+          run: finalRun,
+          assistantMessage,
+          settledApprovals,
+        },
+      };
+    }
+
+    return { outcome };
   });
 
 /**
@@ -226,25 +284,47 @@ export const commitRunPayload = (
   store: StudioStoreService,
   target: CommitTarget,
   payload: RunScopedRunnerPayload,
-): Effect.Effect<CommitOutcome> => {
+): Effect.Effect<CommitResult> => {
   switch (payload["_tag"]) {
     case "RunStarted":
-      return runChecked(
+      return readChecked(
         "run_started",
         store.transitionRun(target.scope, {
           runId: target.runId,
           to: "running",
           at: payload.startedAt,
         }),
+        undefined,
+      ).pipe(
+        Effect.map((res): CommitResult =>
+          res.outcome === "committed" && res.value !== undefined
+            ? { outcome: res.outcome, detail: { kind: "run_updated", run: res.value } }
+            : { outcome: res.outcome },
+        ),
       );
     case "TextDelta":
-      return runChecked(
+      return readChecked(
         "text_delta",
         store.appendMessageChunk(target.scope, {
           runId: target.runId,
           delta: payload.delta,
           createdAt: payload.createdAt,
         }),
+        undefined,
+      ).pipe(
+        Effect.map((res): CommitResult =>
+          res.outcome === "committed" && res.value !== undefined
+            ? {
+                outcome: res.outcome,
+                detail: {
+                  kind: "text_delta",
+                  messageId: res.value.messageId,
+                  delta: payload.delta,
+                  createdAt: payload.createdAt,
+                },
+              }
+            : { outcome: res.outcome },
+        ),
       );
     case "ActivityEvent":
       return runChecked(
@@ -254,20 +334,36 @@ export const commitRunPayload = (
           kind: "activity",
           payload: payload.item,
         }),
-      );
-    case "PlanUpdated":
-      return runChecked(
-        "plan_updated",
-        store.updateRunPlan(target.scope, target.runId, payload.plan).pipe(
-          Effect.andThen(
-            store.appendRunEvent(target.scope, {
-              runId: target.runId,
-              kind: "plan",
-              payload: payload.plan,
-            }),
-          ),
+      ).pipe(
+        Effect.map((outcome): CommitResult =>
+          outcome === "committed"
+            ? { outcome, detail: { kind: "activity_appended", item: payload.item } }
+            : { outcome },
         ),
       );
+    case "PlanUpdated":
+      return Effect.gen(function* () {
+        const updated = yield* readChecked(
+          "plan_updated_run",
+          store.updateRunPlan(target.scope, target.runId, payload.plan),
+          undefined,
+        );
+        if (updated.outcome !== "committed") {
+          return { outcome: updated.outcome };
+        }
+        const appended = yield* runChecked(
+          "plan_updated",
+          store.appendRunEvent(target.scope, {
+            runId: target.runId,
+            kind: "plan",
+            payload: payload.plan,
+          }),
+        );
+        if (appended === "committed" && updated.value !== undefined) {
+          return { outcome: appended, detail: { kind: "run_updated", run: updated.value } };
+        }
+        return { outcome: appended };
+      });
     case "ApprovalRequested":
       return Effect.gen(function* () {
         // Check first so retries after a partial failure never hit SQLITE_CONSTRAINT_PRIMARYKEY.
@@ -277,17 +373,18 @@ export const commitRunPayload = (
           undefined,
         );
         if (existingResult.outcome !== "committed") {
-          return existingResult.outcome;
+          return { outcome: existingResult.outcome };
         }
-        if (existingResult.value !== undefined) {
-          if (existingResult.value.runId !== target.runId) {
+        let approval: StudioApproval | undefined = existingResult.value;
+        if (approval !== undefined) {
+          if (approval.runId !== target.runId) {
             yield* Effect.logError(
               `Studio ApprovalRequested runId mismatch for approval ${payload.approvalId}`,
             );
-            return "permanent_error";
+            return { outcome: "permanent_error" };
           }
         } else {
-          const created = yield* runChecked(
+          const created = yield* readChecked(
             "approval_requested_create",
             store.createApproval(target.scope, {
               approvalId: payload.approvalId,
@@ -299,19 +396,33 @@ export const commitRunPayload = (
               targetPath: payload.targetPath,
               requestedAt: payload.requestedAt,
             }),
+            undefined,
           );
-          if (created !== "committed") {
-            return created;
+          if (created.outcome !== "committed") {
+            return { outcome: created.outcome };
           }
+          approval = created.value;
         }
-        return yield* runChecked(
+        const transitioned = yield* readChecked(
           "approval_requested_transition",
           store.transitionRun(target.scope, {
             runId: target.runId,
             to: "waiting_approval",
             at: payload.requestedAt,
           }),
+          undefined,
         );
+        if (transitioned.outcome === "committed" && approval !== undefined) {
+          return {
+            outcome: transitioned.outcome,
+            detail: {
+              kind: "approval_updated",
+              approval,
+              ...(transitioned.value !== undefined ? { run: transitioned.value } : {}),
+            },
+          };
+        }
+        return { outcome: transitioned.outcome };
       });
     case "ApprovalSettled":
       return Effect.gen(function* () {
@@ -321,38 +432,55 @@ export const commitRunPayload = (
           undefined,
         );
         if (existingResult.outcome !== "committed") {
-          return existingResult.outcome;
+          return { outcome: existingResult.outcome };
         }
         const existing = existingResult.value;
         if (existing === undefined || existing.runId !== target.runId) {
           yield* Effect.logError(
             `Studio ApprovalSettled approval missing or runId mismatch for ${payload.approvalId}`,
           );
-          return "permanent_error";
+          return { outcome: "permanent_error" };
         }
         if (existing.status !== "decided" && existing.status !== "settled") {
           yield* Effect.logError(
             `Studio ApprovalSettled invalid approval status "${existing.status}" for ${payload.approvalId}`,
           );
-          return "permanent_error";
+          return { outcome: "permanent_error" };
         }
+        let approval: StudioApproval = existing;
         if (existing.status === "decided") {
-          const settled = yield* runChecked(
+          const settled = yield* readChecked(
             "approval_settled_store",
             store.settleApproval(target.scope, payload.approvalId, payload.settledAt),
+            undefined,
           );
-          if (settled !== "committed") {
-            return settled;
+          if (settled.outcome !== "committed") {
+            return { outcome: settled.outcome };
+          }
+          if (settled.value !== undefined) {
+            approval = settled.value;
           }
         }
-        return yield* runChecked(
+        const transitioned = yield* readChecked(
           "approval_settled_transition",
           store.transitionRun(target.scope, {
             runId: target.runId,
             to: "running",
             at: payload.settledAt,
           }),
+          undefined,
         );
+        if (transitioned.outcome === "committed") {
+          return {
+            outcome: transitioned.outcome,
+            detail: {
+              kind: "approval_updated",
+              approval,
+              ...(transitioned.value !== undefined ? { run: transitioned.value } : {}),
+            },
+          };
+        }
+        return { outcome: transitioned.outcome };
       });
     case "ProviderSessionBound":
       return runChecked(
@@ -373,7 +501,7 @@ export const commitRunPayload = (
               store.bindRunProviderSession(target.scope, target.runId, payload.providerSessionId),
             ),
           ),
-      );
+      ).pipe(Effect.map((outcome): CommitResult => ({ outcome })));
     case "RunnerError":
       return runChecked(
         "runner_error",
@@ -382,7 +510,7 @@ export const commitRunPayload = (
           kind: "runner_error",
           payload: { code: payload.code, message: payload.message },
         }),
-      );
+      ).pipe(Effect.map((outcome): CommitResult => ({ outcome })));
     case "RunTerminal":
       return finalizeRunInStore(store, target.scope, {
         runId: target.runId,

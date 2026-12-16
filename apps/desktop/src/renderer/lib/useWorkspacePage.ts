@@ -60,10 +60,10 @@ export type HomeView = "chats" | "threads";
  * `null` is the workspace's own sidebar (Home's Chats and Threads views
  * both stay inside it).
  */
-export type WorkspaceDirectory = "dms" | "inbox" | "docs";
+export type WorkspaceDirectory = "dms" | "inbox" | "docs" | "studio";
 
 const isDirectory = (place: Place): place is WorkspaceDirectory =>
-  place === "dms" || place === "inbox" || place === "docs";
+  place === "dms" || place === "inbox" || place === "docs" || place === "studio";
 
 /** An item picked in the Inbox, numbered so each pick brings its message into view once. */
 export interface InboxPick {

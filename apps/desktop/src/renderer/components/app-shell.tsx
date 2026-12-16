@@ -4,6 +4,7 @@ import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
 import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
 import { useDocs } from "../lib/useDocs.ts";
+import { useStudioSync } from "../lib/studioStore.ts";
 import { inboxOf, useInbox } from "../lib/useInbox.ts";
 import { useAppearance } from "../lib/useAppearance.ts";
 import { useChannels } from "../lib/useChannels.ts";
@@ -113,6 +114,14 @@ export function AppShell() {
   // Narrowed through `settingsOpen` below, so the open section has its type.
   const settingsSection = settings.section;
   const settingsOpen = settingsSection !== undefined;
+  const studioScope = useMemo(
+    () =>
+      selectedEntry !== undefined
+        ? { accountId: selectedEntry.accountId, workspaceId: selectedEntry.workspace.id }
+        : null,
+    [selectedEntry],
+  );
+  useStudioSync(studioScope, pages.page === "studio" && !settingsOpen);
   const [pastingInvite, setPastingInvite] = useState(false);
   const sidebarWidth = useSidebarWidth();
   // In DMs and Inbox the directory manages its own horizontal padding, while

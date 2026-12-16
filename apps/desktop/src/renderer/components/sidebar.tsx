@@ -37,6 +37,8 @@ import { BrowseChannelsRow, ChannelsAddMenu } from "./channel-menus.tsx";
 import { DmsDirectory } from "./dms-directory.tsx";
 import { DocsSidebar } from "./docs-sidebar.tsx";
 import type { DocsController } from "../lib/useDocs.ts";
+import { useStudioStore } from "../lib/studioStore.ts";
+import { StudioSidebar } from "./studio/studio-sidebar.tsx";
 import { InboxDirectory } from "./inbox-directory.tsx";
 import type { InboxController } from "../lib/useInbox.ts";
 import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
@@ -104,6 +106,7 @@ const directoryGapClass: Readonly<Record<WorkspaceDirectory, string | undefined>
   dms: "gap-2",
   inbox: "gap-0",
   docs: undefined,
+  studio: undefined,
 };
 
 /** The sidebar itself, the workspace's or Settings', filling the column above its foot. */
@@ -167,6 +170,7 @@ export function Sidebar({
   /** The account's notification settings: the Inbox says while they are paused. */
   notificationSettings: NotificationSettingsController;
 }) {
+  const studioEnabled = useStudioStore((s) => s.enabled);
   const selected = findSelectedEntry(workspaces.view);
   const directory = selected === undefined ? null : pages.directory;
   const directoryBody = (entry: AccountWorkspace, shown: WorkspaceDirectory) => {
@@ -191,6 +195,8 @@ export function Sidebar({
             notificationSettings={notificationSettings}
           />
         );
+      case "studio":
+        return studioEnabled ? <StudioSidebar key={entryKey(entry)} pages={pages} /> : null;
     }
     return (
       <DocsSidebar

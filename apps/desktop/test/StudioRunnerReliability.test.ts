@@ -372,9 +372,9 @@ describe("Studio Runner Reliability, Durability & Registry Extensibility", () =>
       commit: async (track) => {
         if (track.runId === track1.runId) {
           run1CommitAttempts += 1;
-          return failRun1 ? "retryable_error" : "committed";
+          return { outcome: failRun1 ? "retryable_error" : "committed" };
         }
-        return "committed";
+        return { outcome: "committed" };
       },
       onCommitted: () => {},
       sendAck: (_epoch, seq) => acked.push(seq),

@@ -25,7 +25,7 @@ import { bundledReleasesUpTo } from "./bundledReleaseNotes.ts";
 import { fetchPublishedNotes } from "./publishedNotes.ts";
 import { ReleaseNotes, ReleaseNotesListener } from "./ReleaseNotes.ts";
 import { encodeReleaseNotesView, makeReleaseNotesIpcHandlers } from "./releaseNotesIpc.ts";
-import { thisBuildOf, Updates, UpdatesListener } from "./Updates.ts";
+import { thisBuildOf, Updates, UpdatesListener, type UpdatesOptions } from "./Updates.ts";
 import { UpdatesFile, UpdatesSettings } from "./updatesFile.ts";
 import { encodeUpdatesView, makeUpdatesIpcHandlers } from "./updatesIpc.ts";
 
@@ -345,7 +345,12 @@ export interface UpdatesFiles {
  * never stops it. The release notes run in both; only a run that updates
  * itself fetches the published ones. Both share the settings' file.
  */
-const updatesLayer = (build: DesktopBuild, appPageUrl: string, files: UpdatesFiles) => {
+const updatesLayer = (
+  build: DesktopBuild,
+  appPageUrl: string,
+  files: UpdatesFiles,
+  updatesOptions?: UpdatesOptions,
+) => {
   const thisBuild = thisBuildOf(process.platform, process.arch);
   const runningVersion = app.getVersion();
   const inert = Updates.inert(runningVersion, thisBuild);
@@ -362,7 +367,7 @@ const updatesLayer = (build: DesktopBuild, appPageUrl: string, files: UpdatesFil
     fetchPublished: working ? fetchPublishedNotes(globalThis.fetch) : undefined,
   }).pipe(Layer.provide(electronReleaseNotesListener(appPageUrl)), Layer.provideMerge(settings));
   const updates = working
-    ? Updates.layer(thisBuild).pipe(
+    ? Updates.layer(thisBuild, updatesOptions).pipe(
         Layer.provide([electronUpdater, electronUpdatesListener(appPageUrl)]),
         Layer.catchCause(() =>
           Layer.unwrap(Effect.logWarning("Zeke could not set up updating.").pipe(Effect.as(inert))),
@@ -380,9 +385,14 @@ const updatesLayer = (build: DesktopBuild, appPageUrl: string, files: UpdatesFil
  * itself, what starts a check for the menu's Check for Updates…: the menu
  * offers nothing that would do nothing.
  */
-export const startUpdates = (build: DesktopBuild, appPageUrl: string, files: UpdatesFiles) =>
+export const startUpdates = (
+  build: DesktopBuild,
+  appPageUrl: string,
+  files: UpdatesFiles,
+  updatesOptions?: UpdatesOptions,
+) =>
   Effect.gen(function* () {
-    const context = yield* Layer.build(updatesLayer(build, appPageUrl, files));
+    const context = yield* Layer.build(updatesLayer(build, appPageUrl, files, updatesOptions));
     const updates = Context.get(context, Updates);
     const selfUpdating = (yield* updates.view).status !== "unavailable";
     return {

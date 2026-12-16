@@ -8,11 +8,13 @@ import {
   type LucideIcon,
   MessagesSquareIcon,
   SettingsIcon,
+  SparklesIcon,
   UserPlusIcon,
   UsersRoundIcon,
 } from "lucide-react";
 import { useContext, useState } from "react";
 import { CreateChannelContext } from "../lib/createChannel.ts";
+import { useStudioStore } from "../lib/studioStore.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
 import type { AppearanceController } from "../lib/useAppearance.ts";
 import type { MessagesController } from "../lib/useMessages.ts";
@@ -79,6 +81,8 @@ export function Rail({
   onWorkspaceChosen?: () => void;
 }) {
   const [creating, setCreating] = useState(false);
+  const studioEnabled = useStudioStore((s) => s.enabled);
+  const studioPendingApprovals = useStudioStore((s) => s.pendingApprovals.length);
   const selected = findSelectedEntry(workspaces.view);
   const createWorkspace = () => setCreating(true);
   const canInvite = selected !== undefined && canInvitePeople(selected.workspace.role);
@@ -131,6 +135,22 @@ export function Rail({
                 active={pages.place === "docs"}
                 onClick={() => pages.go("docs")}
               />
+              {studioEnabled ? (
+                <RailPlace
+                  icon={SparklesIcon}
+                  label="Studio"
+                  active={pages.place === "studio"}
+                  badge={{
+                    count: studioPendingApprovals,
+                    words: unreadCountWords(
+                      studioPendingApprovals,
+                      "pending approval",
+                      "pending approvals",
+                    ),
+                  }}
+                  onClick={() => pages.go("studio")}
+                />
+              ) : null}
               {canInvite ? (
                 <RailPlace
                   icon={UserPlusIcon}

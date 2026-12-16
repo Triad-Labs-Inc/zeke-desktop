@@ -1,0 +1,268 @@
+import type {
+  RunnerProviderCapability,
+  StudioApproval,
+  StudioChat,
+  StudioRun,
+  StudioScope,
+} from "@zeke/shared";
+import type {
+  StudioAnswer,
+  StudioChangedEvent,
+  StudioChatPage,
+  StudioInvalidatedEvent,
+  StudioSnapshot,
+  StudioZekeApi,
+} from "../src/studioIpc.ts";
+
+/**
+ * Stand-in for `StudioZekeApi` used by `fakeZeke.tsx` and `StudioUi.test.tsx`.
+ */
+
+export const emptyStudioSnapshot = (scope: StudioScope | null = null): StudioSnapshot => ({
+  enabled: true,
+  scope,
+  scopeRevision: 0,
+  chats: [],
+  activeRuns: [],
+  pendingApprovals: [],
+  capabilities: [],
+  runnerPhase: "ready",
+  notice: null,
+});
+
+export interface FakeStudioOptions {
+  readonly studioSnapshot?: StudioSnapshot;
+  readonly studioHandlers?: Partial<StudioZekeApi>;
+  readonly studioAccountData?: ReadonlyArray<string>;
+}
+
+export function fakeStudioApi(options: FakeStudioOptions) {
+  let currentSnapshot = options.studioSnapshot ?? emptyStudioSnapshot();
+  const changedListeners = new Set<(event: StudioChangedEvent) => void>();
+  const invalidatedListeners = new Set<(event: StudioInvalidatedEvent) => void>();
+  const studioCalls: Array<{ readonly name: string; readonly args: ReadonlyArray<unknown> }> = [];
+  const accountData = new Set(options.studioAccountData ?? []);
+
+  const record = (name: string, ...args: ReadonlyArray<unknown>) => {
+    studioCalls.push({ name, args });
+  };
+
+  const api: StudioZekeApi = {
+    getStudioSnapshot: () => {
+      record("getStudioSnapshot");
+      if (options.studioHandlers?.getStudioSnapshot !== undefined) {
+        return options.studioHandlers.getStudioSnapshot();
+      }
+      return Promise.resolve(currentSnapshot);
+    },
+    getStudioChatPage: (chatId, expectedScope) => {
+      record("getStudioChatPage", chatId, expectedScope);
+      if (options.studioHandlers?.getStudioChatPage !== undefined) {
+        return options.studioHandlers.getStudioChatPage(chatId, expectedScope);
+      }
+      return Promise.resolve<StudioAnswer<StudioChatPage>>({
+        ok: false,
+        error: "not_found",
+        message: "Studio conversation was not found.",
+      });
+    },
+    createStudioChat: (request) => {
+      record("createStudioChat", request);
+      if (options.studioHandlers?.createStudioChat !== undefined) {
+        return options.studioHandlers.createStudioChat(request);
+      }
+      const now = new Date().toISOString();
+      const chat: StudioChat = {
+        chatId: `chat-${studioCalls.length}`,
+        title: request?.title ?? "New conversation",
+        status: "active",
+        workDir: null,
+        draftText: "",
+        lastTarget: request?.lastTarget ?? null,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      };
+      return Promise.resolve<StudioAnswer<StudioChat>>({ ok: true, data: chat });
+    },
+    updateStudioDraft: (request) => {
+      record("updateStudioDraft", request);
+      if (options.studioHandlers?.updateStudioDraft !== undefined) {
+        return options.studioHandlers.updateStudioDraft(request);
+      }
+      const now = new Date().toISOString();
+      return Promise.resolve<StudioAnswer<StudioChat>>({
+        ok: true,
+        data: {
+          chatId: request.chatId,
+          title: "Conversation",
+          status: "active",
+          workDir: null,
+          draftText: request.draftText,
+          lastTarget: request.lastTarget ?? null,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        },
+      });
+    },
+    archiveStudioChat: (chatId, expectedScope) => {
+      record("archiveStudioChat", chatId, expectedScope);
+      if (options.studioHandlers?.archiveStudioChat !== undefined) {
+        return options.studioHandlers.archiveStudioChat(chatId, expectedScope);
+      }
+      const now = new Date().toISOString();
+      return Promise.resolve<StudioAnswer<StudioChat>>({
+        ok: true,
+        data: {
+          chatId,
+          title: "Archived",
+          status: "archived",
+          workDir: null,
+          draftText: "",
+          lastTarget: null,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        },
+      });
+    },
+    deleteStudioChat: (chatId, expectedScope) => {
+      record("deleteStudioChat", chatId, expectedScope);
+      if (options.studioHandlers?.deleteStudioChat !== undefined) {
+        return options.studioHandlers.deleteStudioChat(chatId, expectedScope);
+      }
+      return Promise.resolve({ ok: true, data: { deleted: true, trashedFolder: true } });
+    },
+    setStudioVisibleChat: (chatId, expectedScope) => {
+      record("setStudioVisibleChat", chatId, expectedScope);
+      if (options.studioHandlers?.setStudioVisibleChat !== undefined) {
+        return options.studioHandlers.setStudioVisibleChat(chatId, expectedScope);
+      }
+      return Promise.resolve();
+    },
+    startStudioRun: (request) => {
+      record("startStudioRun", request);
+      if (options.studioHandlers?.startStudioRun !== undefined) {
+        return options.studioHandlers.startStudioRun(request);
+      }
+      const now = new Date().toISOString();
+      const run: StudioRun = {
+        runId: `run-${studioCalls.length}`,
+        chatId: request.chatId,
+        userMessageId: `msg-${studioCalls.length}`,
+        assistantMessageId: null,
+        clientRequestId: request.clientRequestId,
+        requestHash: "hash",
+        target: request.target,
+        origin: "studio",
+        parentRunId: null,
+        recoveryOfRunId: null,
+        providerSessionId: null,
+        status: "queued",
+        plan: null,
+        errorCode: null,
+        errorMessage: null,
+        createdAt: now,
+        startedAt: null,
+        finishedAt: null,
+        suspendedAt: null,
+      };
+      return Promise.resolve({ ok: true, data: { run, replayed: false } });
+    },
+    cancelStudioRun: (request) => {
+      record("cancelStudioRun", request);
+      if (options.studioHandlers?.cancelStudioRun !== undefined) {
+        return options.studioHandlers.cancelStudioRun(request);
+      }
+      return Promise.resolve({ ok: true, data: { cancelled: true } });
+    },
+    decideStudioApproval: (request) => {
+      record("decideStudioApproval", request);
+      if (options.studioHandlers?.decideStudioApproval !== undefined) {
+        return options.studioHandlers.decideStudioApproval(request);
+      }
+      const now = new Date().toISOString();
+      const approval: StudioApproval = {
+        approvalId: request.approvalId,
+        runId: request.runId,
+        chatId: "chat-1",
+        kind: "command",
+        title: "Approval",
+        plainSummary: "Summary",
+        technicalDetails: null,
+        targetPath: null,
+        status: "decided",
+        decision: request.decision,
+        decisionNote: request.decisionNote ?? null,
+        requestedAt: now,
+        decidedAt: now,
+        settledAt: null,
+      };
+      return Promise.resolve({ ok: true, data: approval });
+    },
+    recoverStudioRun: (request) => {
+      record("recoverStudioRun", request);
+      if (options.studioHandlers?.recoverStudioRun !== undefined) {
+        return options.studioHandlers.recoverStudioRun(request);
+      }
+      return Promise.resolve({
+        ok: false,
+        error: "not_found",
+        message: "Interrupted task was not found.",
+      });
+    },
+    getStudioCapabilities: (refresh) => {
+      record("getStudioCapabilities", refresh);
+      if (options.studioHandlers?.getStudioCapabilities !== undefined) {
+        return options.studioHandlers.getStudioCapabilities(refresh);
+      }
+      return Promise.resolve<ReadonlyArray<RunnerProviderCapability>>(currentSnapshot.capabilities);
+    },
+    hasStudioAccountData: (accountId) => {
+      record("hasStudioAccountData", accountId);
+      if (options.studioHandlers?.hasStudioAccountData !== undefined) {
+        return options.studioHandlers.hasStudioAccountData(accountId);
+      }
+      return Promise.resolve(accountData.has(accountId));
+    },
+    deleteStudioAccountData: (accountId) => {
+      record("deleteStudioAccountData", accountId);
+      if (options.studioHandlers?.deleteStudioAccountData !== undefined) {
+        return options.studioHandlers.deleteStudioAccountData(accountId);
+      }
+      const existed = accountData.delete(accountId);
+      return Promise.resolve({ ok: true, data: { trashedAccount: existed } });
+    },
+    onStudioChanged: (listener) => {
+      changedListeners.add(listener);
+      return () => {
+        changedListeners.delete(listener);
+      };
+    },
+    onStudioInvalidated: (listener) => {
+      invalidatedListeners.add(listener);
+      return () => {
+        invalidatedListeners.delete(listener);
+      };
+    },
+  };
+
+  return {
+    api,
+    studioCalls,
+    setStudioSnapshot: (next: StudioSnapshot) => {
+      currentSnapshot = next;
+    },
+    pushStudioChanged: (event: StudioChangedEvent) => {
+      for (const listener of changedListeners) {
+        listener(event);
+      }
+    },
+    pushStudioInvalidated: (event: StudioInvalidatedEvent) => {
+      for (const listener of invalidatedListeners) {
+        listener(event);
+      }
+    },
+  };
+}
