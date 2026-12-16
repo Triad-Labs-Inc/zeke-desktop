@@ -226,11 +226,17 @@ const isSessionRefDisallowed = (
   if (boundary.retiredRefs.has(nativeSessionRef)) {
     return true;
   }
-  if (
-    expectedAccountFingerprint !== null &&
-    expectedAccountFingerprint !== undefined &&
-    observedFingerprint !== expectedAccountFingerprint
+  if (expectedAccountFingerprint !== null && expectedAccountFingerprint !== undefined) {
+    if (observedFingerprint !== expectedAccountFingerprint) {
+      return true;
+    }
+  } else if (
+    !boundary.sessionOrigins.has(nativeSessionRef) &&
+    (expectedAccountFingerprint === null || observedFingerprint !== null)
   ) {
+    // Cold resume without a verified persisted accountFingerprint (e.g., migrated legacy
+    // v2->v3 session or cold resume under a verified live account without an expected
+    // fingerprint): fail closed rather than risking cross-account resume across restarts.
     return true;
   }
   const effectiveMinGeneration = Math.max(boundary.minAllowedGeneration, currentGeneration);

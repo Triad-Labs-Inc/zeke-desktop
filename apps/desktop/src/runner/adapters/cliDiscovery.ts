@@ -193,11 +193,14 @@ const genericIdentityPlaceholders = new Set([
   "...",
 ]);
 
+const placeholderPrefixPattern =
+  /^(?:not|no|none|unknown|unavailable|unassigned|missing|signed|logged|anonymous|default|guest)$/;
+
 /**
  * Extracts explicit identity-bearing material (emails or non-generic account/user/org
  * identifiers) from free-form CLI auth status text so generic messages like "Logged in
- * using ChatGPT", "Account: unknown", or "Login: successful" never masquerade as a
- * verified per-account fingerprint.
+ * using ChatGPT", "Account: unknown", "Account: not-set", or "Login: successful" never
+ * masquerade as a verified per-account fingerprint.
  */
 const extractIdentitySignature = (text: string): string | null => {
   const parts = new Set<string>();
@@ -215,11 +218,15 @@ const extractIdentitySignature = (text: string): string | null => {
       .replace(/^['"([]+/, "")
       .replace(/['")\].:]+$/, "")
       .toLowerCase();
+    const tokenSegments = token !== undefined ? token.split(/[-_./]+/).filter(Boolean) : [];
+    const hasPlaceholderPrefix =
+      tokenSegments.length >= 2 && placeholderPrefixPattern.test(tokenSegments[0] ?? "");
     if (
       baseKey !== undefined &&
       token !== undefined &&
       token.length >= 2 &&
-      !genericIdentityPlaceholders.has(token)
+      !genericIdentityPlaceholders.has(token) &&
+      !hasPlaceholderPrefix
     ) {
       const normalizedKey =
         suffix !== undefined && suffix.length > 0 ? `${baseKey}_${suffix}` : baseKey;

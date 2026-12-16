@@ -15,16 +15,27 @@ import {
   probeProviderCapability,
 } from "../src/runner/adapters/cliDiscovery.ts";
 import {
+  type ClaudeQueryRunner,
+  makeClaudeCodeAdapter,
+} from "../src/runner/adapters/claudeCodeAdapter.ts";
+import { makeCodexAdapter } from "../src/runner/adapters/codexAdapter.ts";
+import {
   canonicalizeConfigDir,
   makeCredentialLock,
 } from "../src/runner/adapters/credentialLock.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { AdapterRunInput, HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
+import { makeProcessHost } from "../src/runner/ProcessHost.ts";
 import {
   buildSanitizedChildEnv,
   extractDelimitedPath,
   mergePathEntries,
 } from "../src/runner/pathResolver.ts";
+import {
+  codexExecOk,
+  makeCodexRunInput,
+  makeMockCodexRpcServer,
+} from "./studioCodexTestHelpers.ts";
 import {
   cleanupTempDirs,
   makeBaseTarget,
@@ -582,5 +593,192 @@ describe("Studio session continuity, credential mismatch retirement, and interru
       ),
       "volatile tokens without stable identity must yield null",
     );
+  });
+
+  it("verifies live identity on fresh sessions within the 15s ready-cache window so new sessions never persist a stale fingerprint", async () => {
+    const workDir = makeTempDir("zeke-claude-fresh-fp-");
+    let activeEmail = "alpha@example.com";
+    const sdkCalls: Array<string | undefined> = [];
+
+    const queryRunner: ClaudeQueryRunner = ({ options }) => {
+      sdkCalls.push(options.resume);
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield {
+            type: "system",
+            subtype: "init",
+            session_id: `sess-${activeEmail.split("@")[0]}`,
+          };
+          yield {
+            type: "result",
+            subtype: "success",
+            is_error: false,
+            session_id: `sess-${activeEmail.split("@")[0]}`,
+          };
+        },
+        interrupt: async () => {},
+        close: () => {},
+      };
+    };
+
+    const makeAdapter = () =>
+      makeClaudeCodeAdapter({
+        queryRunner,
+        discoveryDeps: {
+          resolvedPath: () => "/Users/test/.local/bin",
+          findBinary: () => "/Users/test/.local/bin/claude",
+          execProbe: async (_bin, args) =>
+            args[0] === "--version"
+              ? { exitCode: 0, stdout: "2.1.346 (Claude Code)", stderr: "", timedOut: false }
+              : {
+                  exitCode: 0,
+                  stdout: JSON.stringify({ loggedIn: true, email: activeEmail }),
+                  stderr: "",
+                  timedOut: false,
+                },
+        },
+      });
+
+    const makeInput = (overrides: {
+      readonly runId: string;
+      readonly nativeSessionRef: string | null;
+      readonly expectedAccountFingerprint?: string | null;
+      readonly onBound?: (info: {
+        readonly nativeSessionRef: string;
+        readonly accountFingerprint?: string | null;
+      }) => void;
+      readonly onTerminal?: (info: {
+        readonly status: string;
+        readonly errorCode?: string | null;
+      }) => void;
+    }): AdapterRunInput => ({
+      runId: overrides.runId,
+      chatId: "chat-fresh-fp",
+      prompt: "hi",
+      fallbackPrompt: null,
+      workDir,
+      protectedRoots: [],
+      inputsDir: null,
+      attachments: [],
+      target: {
+        provider: "claude-code",
+        providerInstanceId: "claude-default",
+        model: "claude-sonnet-4-6",
+        options: { permissionMode: "supervised", reasoningEffort: "medium" },
+      },
+      providerSessionId: null,
+      nativeSessionRef: overrides.nativeSessionRef,
+      ...(overrides.expectedAccountFingerprint !== undefined
+        ? { expectedAccountFingerprint: overrides.expectedAccountFingerprint }
+        : {}),
+      resumeGeneration: 0,
+      processHost: makeProcessHost({
+        registerAndAwaitAck: async () => {},
+        notifyExited: () => {},
+      }),
+      emitter: {
+        emitStarted: () => {},
+        emitTextDelta: () => {},
+        emitActivity: () => {},
+        emitPlan: () => {},
+        requestApproval: async () => ({ decision: "denied", decisionNote: null }),
+        emitApprovalSettled: () => {},
+        emitProviderSessionBound: (info) => overrides.onBound?.(info),
+        emitTerminal: (info) => overrides.onTerminal?.(info),
+      },
+      abortSignal: new AbortController().signal,
+    });
+
+    const adapter1 = makeAdapter();
+    const boundA: Array<{
+      readonly nativeSessionRef: string;
+      readonly accountFingerprint?: string | null;
+    }> = [];
+    const hA = await adapter1.startRun(
+      makeInput({ runId: "run-a", nativeSessionRef: null, onBound: (b) => boundA.push(b) }),
+    );
+    await hA.done;
+
+    // Immediately switch CLI account to B within the 15s cache window and run a FRESH session.
+    activeEmail = "beta@example.com";
+    const boundB: Array<{
+      readonly nativeSessionRef: string;
+      readonly accountFingerprint?: string | null;
+    }> = [];
+    const hB = await adapter1.startRun(
+      makeInput({ runId: "run-b", nativeSessionRef: null, onBound: (b) => boundB.push(b) }),
+    );
+    await hB.done;
+
+    assert.isString(boundA[0]?.accountFingerprint);
+    assert.isString(boundB[0]?.accountFingerprint);
+    assert.notStrictEqual(
+      boundA[0]?.accountFingerprint,
+      boundB[0]?.accountFingerprint,
+      "Fresh session on Account B must bind B's live fingerprint, never A's cached fingerprint",
+    );
+
+    // Restart adapter on Account A and attempt to resume B's saved session -> MUST fail closed.
+    activeEmail = "alpha@example.com";
+    const adapter2 = makeAdapter();
+    const terminals: Array<{ readonly status: string; readonly errorCode?: string | null }> = [];
+    const hResume = await adapter2.startRun(
+      makeInput({
+        runId: "run-a-resume-b",
+        nativeSessionRef: boundB[0]?.nativeSessionRef ?? "sess-beta",
+        expectedAccountFingerprint: boundB[0]?.accountFingerprint ?? null,
+        onTerminal: (t) => terminals.push(t),
+      }),
+    );
+    await hResume.done;
+    assert.strictEqual(terminals[0]?.status, "failed");
+    assert.strictEqual(terminals[0]?.errorCode, "claude_session_retired");
+    assert.deepStrictEqual(sdkCalls, [undefined, undefined]);
+  });
+
+  it("refuses unverified cold Codex resumes when a migrated session has a null accountFingerprint", async () => {
+    const workDir = makeTempDir("zeke-codex-legacy-null-");
+    let resumeCalled = false;
+    const adapter = makeCodexAdapter({
+      discoveryDeps: {
+        resolvedPath: () => "/usr/local/bin",
+        findBinary: () => "/usr/local/bin/codex",
+        execProbe: async (_bin, args) =>
+          args[0] === "--version"
+            ? codexExecOk("codex-cli 0.177.4")
+            : codexExecOk("Logged in. Account: acct_beta"),
+      },
+      spawnServer: async () =>
+        makeMockCodexRpcServer((msg, send) => {
+          const method = typeof msg.method === "string" ? msg.method : "";
+          if (method === "initialize") {
+            send({ jsonrpc: "2.0", id: msg.id, result: {} });
+          } else if (method === "thread/resume") {
+            resumeCalled = true;
+            send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "legacy-v2-thread" } } });
+          }
+        }),
+    });
+
+    try {
+      const terminalsNull: Array<{ readonly status: string; readonly errorCode?: string | null }> =
+        [];
+      const h1 = await adapter.startRun({
+        ...makeCodexRunInput({
+          runId: "run-legacy-null",
+          workDir,
+          providerSessionId: "ps-legacy",
+          nativeSessionRef: "legacy-v2-thread",
+          onTerminal: (t) => terminalsNull.push(t),
+        }),
+        expectedAccountFingerprint: null,
+      });
+      await h1.done;
+      assert.strictEqual(terminalsNull[0]?.status, "failed");
+      assert.strictEqual(terminalsNull[0]?.errorCode, "codex_session_retired");
+      assert.isFalse(resumeCalled, "Cold adapter must NEVER call thread/resume for null-fp row");
+    } finally {
+      adapter.dispose?.(50);
+    }
   });
 });

@@ -399,6 +399,9 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
       "Logged in. Account: not provided",
       "Logged in. User: no account",
       "Logged in. Account: unknown user",
+      "Logged in. Account: not-set",
+      "Logged in. Account: not-provided",
+      "Logged in. Account: unknown-user",
     ];
     const codexSpec = makeCodexCliSpec();
     const agySpec = makeAntigravityCliSpec();

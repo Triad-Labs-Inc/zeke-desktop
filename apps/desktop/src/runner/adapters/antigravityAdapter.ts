@@ -508,7 +508,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         configDir: initialConfigDir,
       });
       const probeEpoch = prober.currentEpoch();
-      const capability = await prober.probeForRun({ bypassCache: input.nativeSessionRef !== null });
+      const capability = await prober.probeForRun({ bypassCache: true });
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
@@ -559,7 +559,9 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         observedFingerprint,
         nativeSessionRef: input.nativeSessionRef,
         sessionCredentialGeneration: input.sessionCredentialGeneration ?? null,
-        expectedAccountFingerprint: input.expectedAccountFingerprint ?? null,
+        ...(input.expectedAccountFingerprint !== undefined
+          ? { expectedAccountFingerprint: input.expectedAccountFingerprint }
+          : {}),
         onAccountSwitch: async (nextGeneration) => {
           const matchingRuns = Array.from(activeRuns).filter(
             (run) =>
