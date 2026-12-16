@@ -631,6 +631,48 @@ export const restoreLibraryFileVersion = (
         const restored = restoreAttempt.result;
         const finalRestoredFile = postPublishRestored.current?.file ?? restored.file;
         const finalRestoredVersion = postPublishRestored.current?.version ?? restored.version;
+
+        // Post-publish consistency check: if an external editor wrote or atomically replaced
+        // `current/` right after `link()` succeeded, preserve those newer bytes without touching
+        // `current/` so SQLite, FTS5, and the live file stay consistent, and fail with a clear
+        // message rather than falsely reporting that `current/` holds the restored target.
+        const postLive = yield* inspectLiveCurrent();
+        if (postLive.liveCurrentAbs === null || postLive.liveHash === null) {
+          return yield* Effect.fail(
+            new RestoreFailure({
+              error: "invalid_state",
+              message: "This file was modified by another app during restore. Try restoring again.",
+            }),
+          );
+        }
+        if (postLive.liveHash.sha256 !== targetVersion.sha256) {
+          yield* promoteFileVersionToLibrary({
+            store,
+            directories,
+            scope,
+            fileId,
+            sourceAbsPath: postLive.liveCurrentAbs,
+            expectedSha256: postLive.liveHash.sha256,
+            expectedSizeBytes: postLive.liveHash.sizeBytes,
+            displayName: finalRestoredFile.displayName,
+            relativePath: finalRestoredFile.relativePath,
+            origin: finalRestoredFile.origin,
+            mimeType: finalRestoredFile.mimeType,
+            sourceChatId: finalRestoredFile.sourceChatId,
+            runId: null,
+            skipIfLatestMatches: false,
+            publishCurrent: false,
+            pruneMaxVersions: maxVersions,
+          });
+          return yield* Effect.fail(
+            new RestoreFailure({
+              error: "invalid_state",
+              message:
+                "This file was updated by another app during restore. Your latest edit was saved to version history — try restoring again.",
+            }),
+          );
+        }
+
         onRestored?.(scope, fileId);
         yield* emitLibraryUpserted(projection, scope, finalRestoredFile);
 
