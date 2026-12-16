@@ -5,16 +5,7 @@ import {
   type StudioScope,
 } from "@zeke/shared";
 import { Data, Effect, Semaphore } from "effect";
-import {
-  chmodSync,
-  lstatSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  type Stats,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, lstatSync, readdirSync, rmSync, type Stats } from "node:fs";
 import { chmod, link, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -34,7 +25,22 @@ import {
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import { scopeKeyOf } from "./studioProjection.ts";
+import {
+  readStagedManifest,
+  recordStagedManifestEntries,
+  recordStagedManifestEntry,
+  serializeBoundedStagedManifest,
+  type StagedAttachmentEntry,
+} from "./studioStagedManifest.ts";
 import { extractIndexableTextAsync } from "./studioTextExtract.ts";
+
+export {
+  readStagedManifest,
+  recordStagedManifestEntries,
+  recordStagedManifestEntry,
+  serializeBoundedStagedManifest,
+  type StagedAttachmentEntry,
+};
 
 /**
  * Shared atomic library promotion, per-key Effect locks, safe containment/stat
@@ -46,20 +52,11 @@ import { extractIndexableTextAsync } from "./studioTextExtract.ts";
  */
 
 export const studioMaxLibraryVersions = 20;
-const stagedManifestFileName = "staged-manifest.json";
-const maxStagedManifestBytes = 256 * 1024;
-const maxStagedManifestEntries = 1_024;
 
 export class StudioPromotionError extends Data.TaggedError("StudioPromotionError")<{
   readonly code: "containment" | "io_error" | "concurrent_change";
   readonly message: string;
 }> {}
-
-export interface StagedAttachmentEntry {
-  readonly fileId: string;
-  readonly stagedWorkRelPath: string;
-  readonly stagedSha256: string;
-}
 
 export const safeVersionExtensionFor = (filePath: string): string => {
   const ext = path.extname(filePath).toLowerCase();
@@ -196,147 +193,6 @@ export const extractIndexableTextEffect = (
     catch: () => undefined,
   }).pipe(Effect.orElseSucceed(() => ""));
 
-const isValidStagedEntry = (value: unknown): value is StagedAttachmentEntry =>
-  typeof value === "object" &&
-  value !== null &&
-  "fileId" in value &&
-  typeof value.fileId === "string" &&
-  value.fileId.length > 0 &&
-  "stagedWorkRelPath" in value &&
-  typeof value.stagedWorkRelPath === "string" &&
-  value.stagedWorkRelPath.length > 0 &&
-  "stagedSha256" in value &&
-  typeof value.stagedSha256 === "string" &&
-  value.stagedSha256.length > 0;
-
-/**
- * Reads durable staged-attachment provenance from `chats/<chatId>/staged-manifest.json`
- * (stored in `chatDir`, strictly outside agent-writable `chats/<chatId>/work/`).
- */
-export const readStagedManifest = (
-  chatDir: string,
-): Effect.Effect<ReadonlyArray<StagedAttachmentEntry>> =>
-  Effect.sync(() => {
-    try {
-      const chatStat = lstatIfExists(chatDir);
-      if (chatStat === undefined || chatStat.isSymbolicLink() || !chatStat.isDirectory()) {
-        return [];
-      }
-      const manifestPath = assertContainedPath(chatDir, stagedManifestFileName, {
-        allowNonExistent: true,
-        rejectSymlinks: true,
-      });
-      const stat = lstatIfExists(manifestPath);
-      if (
-        stat === undefined ||
-        stat.isSymbolicLink() ||
-        !stat.isFile() ||
-        stat.size > maxStagedManifestBytes
-      ) {
-        return [];
-      }
-      const parsed: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
-      if (!Array.isArray(parsed)) {
-        return [];
-      }
-      return parsed.filter(isValidStagedEntry).slice(0, maxStagedManifestEntries);
-    } catch {
-      return [];
-    }
-  });
-
-/**
- * Serializes staged-manifest entries while enforcing BOTH `maxEntries` and the
- * reader's `maxBytes` ceiling (`256 KiB`), dropping oldest entries first so
- * large batches with long relative paths are never silently discarded on restart.
- */
-export const serializeBoundedStagedManifest = (
-  entries: ReadonlyArray<StagedAttachmentEntry>,
-  maxEntries: number = maxStagedManifestEntries,
-  maxBytes: number = maxStagedManifestBytes,
-): string => {
-  if (maxEntries <= 0 || maxBytes < 2) {
-    return "[]";
-  }
-  const sliced = entries.slice(-maxEntries);
-  const full = JSON.stringify(sliced);
-  if (Buffer.byteLength(full, "utf8") <= maxBytes) {
-    return full;
-  }
-  let lo = 1;
-  let hi = sliced.length;
-  let best = "[]";
-  while (lo <= hi) {
-    const mid = (lo + hi) >>> 1;
-    const candidate = JSON.stringify(sliced.slice(mid));
-    if (Buffer.byteLength(candidate, "utf8") <= maxBytes) {
-      best = candidate;
-      hi = mid - 1;
-    } else {
-      lo = mid + 1;
-    }
-  }
-  return best;
-};
-
-/**
- * Atomically records a batch of staged working-copy entries in
- * `chats/<chatId>/staged-manifest.json` in a single read-modify-rename pass so
- * large capture batches stay O(N) instead of rewriting the manifest per file.
- */
-export const recordStagedManifestEntries = (
-  chatDir: string,
-  entries: ReadonlyArray<StagedAttachmentEntry>,
-): Effect.Effect<void> =>
-  entries.length === 0
-    ? Effect.void
-    : Effect.gen(function* () {
-        const existing = yield* readStagedManifest(chatDir);
-        yield* Effect.sync(() => {
-          try {
-            const chatStat = lstatIfExists(chatDir);
-            if (chatStat === undefined || chatStat.isSymbolicLink() || !chatStat.isDirectory()) {
-              return;
-            }
-            const manifestPath = assertContainedPath(chatDir, stagedManifestFileName, {
-              allowNonExistent: true,
-              rejectSymlinks: true,
-            });
-            const byRelPath = new Map<string, StagedAttachmentEntry>();
-            for (const item of existing) {
-              byRelPath.set(item.stagedWorkRelPath, item);
-            }
-            for (const entry of entries) {
-              byRelPath.delete(entry.stagedWorkRelPath);
-              byRelPath.set(entry.stagedWorkRelPath, entry);
-            }
-            const serialized = serializeBoundedStagedManifest(Array.from(byRelPath.values()));
-            const tmpPath = assertContainedPath(chatDir, `.tmp-staged-${randomUUID()}`, {
-              allowNonExistent: true,
-              rejectSymlinks: true,
-            });
-            writeFileSync(tmpPath, serialized, { encoding: "utf8", mode: 0o600 });
-            try {
-              renameSync(tmpPath, manifestPath);
-            } catch {
-              rmSync(tmpPath, { force: true });
-            }
-          } catch {
-            // Best-effort durable provenance write; in-memory tracker remains active.
-          }
-        });
-      });
-
-/**
- * Atomically records a staged working-copy entry in `chats/<chatId>/staged-manifest.json`
- * so app restarts and pre-delete drains never misclassify untouched or collision-renamed
- * staged attachments as new generated outputs.
- */
-export const recordStagedManifestEntry = (
-  chatDir: string,
-  entry: StagedAttachmentEntry,
-): Effect.Effect<void> => recordStagedManifestEntries(chatDir, [entry]);
-
 /**
  * Selects version IDs to prune when total versions exceed `maxVersions`.
  * `versionsDesc` is sorted newest-first (`version_number DESC`).
@@ -446,6 +302,13 @@ const unlinkFileBestEffortAsync = async (filePath: string): Promise<void> => {
   }
 };
 
+const errnoCodeOf = (error: unknown): string | undefined =>
+  typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+    ? error.code
+    : undefined;
+
+const hardLinkUnsupportedCodes = new Set(["EPERM", "EOPNOTSUPP", "ENOTSUP", "ENOSYS"]);
+
 export interface PromoteFileVersionArgs {
   readonly store: StudioStoreService;
   readonly directories: StudioDirectoriesService;
@@ -485,16 +348,23 @@ export interface PromoteFileVersionArgs {
   /** Optional Effect hook executed immediately after SQLite commits and before publishing `current/` (for crash-recovery testing). */
   readonly beforePublishCurrent?: () => Effect.Effect<void, StudioPromotionError>;
   /**
-   * When set, creates a guaranteed backup of the previous regular `current/`
-   * file (hard-link, falling back to an exclusive copy, failing before `rename`
-   * if backup creation fails) immediately before `rename(tmp, currentAbs)`, then
-   * invokes this callback after `rename` completes. Calling `restoreBackupToCurrent`
-   * rolls `current/` back from the backup (retaining the backup file on disk if
-   * rollback itself fails) so concurrent external saves can never be lost.
+   * When set, publishes `current/` via a non-clobbering two-step swap:
+   * 1. Atomically moves any existing regular `current/` file aside to a backup
+   *    path via `rename(currentAbs, backupPath)` (capturing both in-place writes
+   *    and any atomic `rename()` completed by an external editor right before).
+   * 2. Publishes the staged file via `link(tmpToPublish, currentAbs)`, which
+   *    fails with `EEXIST` if an external editor atomically created/renamed a
+   *    new file at `currentAbs` between steps 1 and 2 — never overwriting it.
+   *
+   * Invokes this callback with `publishedCurrent: true` after a successful swap
+   * (or `publishedCurrent: false` if `EEXIST` aborted publish after moving an
+   * existing file aside). Calling `recoverBackup` restores `current/` when
+   * `publishedCurrent` is true, or retains the backup out of `.tmp-*` otherwise.
    */
   readonly preserveReplacedCurrent?: (
     replacedBackupAbs: string,
-    restoreBackupToCurrent: Effect.Effect<void>,
+    recoverBackup: Effect.Effect<void>,
+    publishedCurrent: boolean,
   ) => Effect.Effect<void, StudioPromotionError>;
 }
 
@@ -815,9 +685,57 @@ export const promoteFileVersionToLibrary = (
       // Publish staged `current/` atomically only after SQLite transaction succeeded.
       const tmpToPublish = stagedCurrentTmp;
       if (tmpToPublish !== null) {
-        yield* Effect.tryPromise({
-          try: async () => {
-            if (args.preserveReplacedCurrent !== undefined) {
+        if (args.preserveReplacedCurrent !== undefined) {
+          const retainBackupOutOfTmp = async (backupAbs: string): Promise<void> => {
+            retainReplacedBackup = true;
+            try {
+              const durableRecovery = assertContainedPath(
+                libDirs.currentDir,
+                `recovered-${randomUUID()}${safeVersionExtensionFor(safeName)}`,
+                { allowNonExistent: true, rejectSymlinks: true },
+              );
+              await rename(backupAbs, durableRecovery);
+              if (replacedBackupTmp === backupAbs) {
+                replacedBackupTmp = null;
+              }
+            } catch {
+              // Retained at `backupAbs` because `retainReplacedBackup` stays true.
+            }
+          };
+
+          const restoreMovedBackupNonClobbering = async (
+            backupToRestore: string,
+          ): Promise<void> => {
+            try {
+              await link(backupToRestore, currentAbs);
+              await unlinkFileBestEffortAsync(backupToRestore);
+              if (replacedBackupTmp === backupToRestore) {
+                replacedBackupTmp = null;
+              }
+            } catch (restoreErr) {
+              const restoreCode = errnoCodeOf(restoreErr);
+              if (restoreCode !== undefined && hardLinkUnsupportedCodes.has(restoreCode)) {
+                try {
+                  if (lstatIfExists(currentAbs) === undefined) {
+                    await rename(backupToRestore, currentAbs);
+                    if (replacedBackupTmp === backupToRestore) {
+                      replacedBackupTmp = null;
+                    }
+                    return;
+                  }
+                } catch {
+                  // Fall through to durable non-`.tmp-*` retention.
+                }
+              }
+              // Never clobber an intervening file at `currentAbs`; retain moved backup durably.
+              await retainBackupOutOfTmp(backupToRestore);
+            }
+          };
+
+          const publishOutcome = yield* Effect.tryPromise({
+            try: async (): Promise<"published" | "concurrent_create"> => {
+              // Step 1: Atomically move any existing regular `current/` aside so both
+              // in-place saves and any prior external atomic `rename()` are captured.
               const prevStat = lstatIfExists(currentAbs);
               if (prevStat !== undefined) {
                 if (prevStat.isSymbolicLink() || !prevStat.isFile()) {
@@ -832,57 +750,99 @@ export const promoteFileVersionToLibrary = (
                   { allowNonExistent: true, rejectSymlinks: true },
                 );
                 try {
-                  await link(currentAbs, backupPath);
+                  await rename(currentAbs, backupPath);
                   replacedBackupTmp = backupPath;
-                } catch {
-                  // Fall back to an exclusive regular-file copy (no `link()`) on filesystems without hard links.
-                  // If backup creation still fails, abort BEFORE `rename()` so live bytes are never lost.
-                  const copied = await stageVerifiedCopyToDirAsync(currentAbs, libDirs.currentDir, {
-                    mode: 0o600,
-                    maxBytes: studioMaxFileBytes,
-                    verifyReadBack: false,
-                    preferCoW: false,
-                  });
-                  replacedBackupTmp = copied.tmpPath;
+                } catch (moveErr) {
+                  if (errnoCodeOf(moveErr) === "ENOENT") {
+                    return "concurrent_create";
+                  }
+                  throw moveErr;
                 }
               }
-            }
-            await rename(tmpToPublish, currentAbs);
-            stagedCurrentTmp = null;
-          },
-          catch: (error) =>
-            new StudioPromotionError({
-              code: error instanceof StudioPathContainmentError ? "containment" : "io_error",
-              message: "Could not publish Studio library file.",
-            }),
-        });
-        if (replacedBackupTmp !== null && args.preserveReplacedCurrent !== undefined) {
-          const backupAbs = replacedBackupTmp;
-          const restoreBackupToCurrent: Effect.Effect<void> = Effect.promise(async () => {
-            try {
-              await rename(backupAbs, currentAbs);
-              if (replacedBackupTmp === backupAbs) {
-                replacedBackupTmp = null;
-              }
-            } catch {
-              // Keep backup file on disk (renamed out of `.tmp-*` so startup temp cleanup preserves it).
-              retainReplacedBackup = true;
+
+              // Step 2: Non-clobbering publish via `link()` so an external editor's
+              // concurrent atomic save (`EEXIST`) is NEVER overwritten.
               try {
-                const durableRecovery = assertContainedPath(
-                  libDirs.currentDir,
-                  `recovered-${randomUUID()}${safeVersionExtensionFor(safeName)}`,
-                  { allowNonExistent: true, rejectSymlinks: true },
-                );
-                await rename(backupAbs, durableRecovery);
+                await link(tmpToPublish, currentAbs);
+                await unlinkFileBestEffortAsync(tmpToPublish);
+                stagedCurrentTmp = null;
+                return "published";
+              } catch (linkErr) {
+                const code = errnoCodeOf(linkErr);
+                if (code === "EEXIST") {
+                  return "concurrent_create";
+                }
+                if (code !== undefined && hardLinkUnsupportedCodes.has(code)) {
+                  try {
+                    if (lstatIfExists(currentAbs) !== undefined) {
+                      return "concurrent_create";
+                    }
+                    await rename(tmpToPublish, currentAbs);
+                    stagedCurrentTmp = null;
+                    return "published";
+                  } catch (fallbackErr) {
+                    if (replacedBackupTmp !== null) {
+                      await restoreMovedBackupNonClobbering(replacedBackupTmp);
+                    }
+                    throw fallbackErr;
+                  }
+                }
+                // Unexpected I/O failure before publish: restore without clobbering `currentAbs`.
+                if (replacedBackupTmp !== null) {
+                  await restoreMovedBackupNonClobbering(replacedBackupTmp);
+                }
+                throw linkErr;
+              }
+            },
+            catch: (error) =>
+              new StudioPromotionError({
+                code: error instanceof StudioPathContainmentError ? "containment" : "io_error",
+                message: "Could not publish Studio library file.",
+              }),
+          });
+
+          if (publishOutcome === "concurrent_create") {
+            if (replacedBackupTmp !== null) {
+              const backupAbs = replacedBackupTmp;
+              const retainBackup: Effect.Effect<void> = Effect.promise(() =>
+                retainBackupOutOfTmp(backupAbs),
+              );
+              yield* args.preserveReplacedCurrent(backupAbs, retainBackup, false);
+            }
+            return yield* Effect.fail(
+              new StudioPromotionError({
+                code: "concurrent_change",
+                message: "External atomic save detected while publishing Studio file.",
+              }),
+            );
+          }
+
+          if (replacedBackupTmp !== null) {
+            const backupAbs = replacedBackupTmp;
+            const restoreBackupToCurrent: Effect.Effect<void> = Effect.promise(async () => {
+              try {
+                await rename(backupAbs, currentAbs);
                 if (replacedBackupTmp === backupAbs) {
                   replacedBackupTmp = null;
                 }
               } catch {
-                // Retained at `backupAbs` because `retainReplacedBackup` stays true.
+                await retainBackupOutOfTmp(backupAbs);
               }
-            }
+            });
+            yield* args.preserveReplacedCurrent(backupAbs, restoreBackupToCurrent, true);
+          }
+        } else {
+          yield* Effect.tryPromise({
+            try: async () => {
+              await rename(tmpToPublish, currentAbs);
+              stagedCurrentTmp = null;
+            },
+            catch: () =>
+              new StudioPromotionError({
+                code: "io_error",
+                message: "Could not publish Studio library file.",
+              }),
           });
-          yield* args.preserveReplacedCurrent(backupAbs, restoreBackupToCurrent);
         }
       }
 

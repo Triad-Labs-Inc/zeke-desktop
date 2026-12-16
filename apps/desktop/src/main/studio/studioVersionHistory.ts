@@ -460,8 +460,8 @@ export const restoreLibraryFileVersion = (
         }
 
         // 4. Record the restore as a new version, checking for concurrent external saves right before
-        //    committing, right before replacing `current/`, AND via a pre-rename hard-link backup so
-        //    even last-nanosecond in-place saves are preserved in version history.
+        //    committing, right before publishing `current/`, AND via a non-clobbering rename-aside +
+        //    `link()` swap so neither in-place nor atomic external saves can be overwritten.
         const postPublishRestored: {
           current: {
             readonly file: StudioLibraryFile;
@@ -499,9 +499,9 @@ export const restoreLibraryFileVersion = (
               }
               yield* assertNoConcurrentExternalSave(observedLiveSha256);
             }),
-          preserveReplacedCurrent: (replacedBackupAbs, restoreBackupToCurrent) => {
-            const failAndRestore = (message: string): Effect.Effect<never, StudioPromotionError> =>
-              restoreBackupToCurrent.pipe(
+          preserveReplacedCurrent: (replacedBackupAbs, recoverBackup, publishedCurrent) => {
+            const failAndRecover = (message: string): Effect.Effect<never, StudioPromotionError> =>
+              recoverBackup.pipe(
                 Effect.andThen(
                   Effect.fail(new StudioPromotionError({ code: "io_error", message })),
                 ),
@@ -514,17 +514,18 @@ export const restoreLibraryFileVersion = (
                     code: "io_error",
                     message: "Could not verify replaced Studio file after restore.",
                   }),
-              }).pipe(Effect.catch((err) => failAndRestore(err.message)));
+              }).pipe(Effect.catch((err) => failAndRecover(err.message)));
               if (
                 backupHash.sha256 === observedLiveSha256 ||
                 backupHash.sha256 === targetVersion.sha256
               ) {
                 return undefined;
               }
-              // An external editor saved in-place between the final check and `rename()`:
-              // preserve the replaced inode's bytes as a version, then re-record targetVersion
-              // as latest so SQLite stays consistent with live `current/`. Any failure rolls
-              // `current/` back from the backup (retaining it if rollback fails) and fails restore.
+              // An external editor saved (in-place or atomic rename) between the final check and
+              // swap: preserve the moved-aside file as a version first. If `publishedCurrent` is
+              // true, also re-record targetVersion as latest so SQLite stays consistent with live
+              // `current/`; if `publishedCurrent` is false (an external atomic save raced at `link`),
+              // leave the brand-new `current/` untouched for the retry loop to preserve next.
               const captured = yield* promoteFileVersionToLibrary({
                 store,
                 directories,
@@ -543,10 +544,13 @@ export const restoreLibraryFileVersion = (
                 publishCurrent: false,
               }).pipe(
                 Effect.catch(() =>
-                  failAndRestore("Could not preserve concurrent external save during restore."),
+                  failAndRecover("Could not preserve concurrent external save during restore."),
                 ),
               );
               preservedExternalEditVersion = captured.version;
+              if (!publishedCurrent) {
+                return undefined;
+              }
               const reRecorded = yield* promoteFileVersionToLibrary({
                 store,
                 directories,
@@ -565,7 +569,7 @@ export const restoreLibraryFileVersion = (
                 publishCurrent: false,
               }).pipe(
                 Effect.catch(() =>
-                  failAndRestore(
+                  failAndRecover(
                     "Could not finalize restored version after preserving concurrent external save.",
                   ),
                 ),
