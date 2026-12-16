@@ -51,7 +51,7 @@ const maxStagedManifestBytes = 256 * 1024;
 const maxStagedManifestEntries = 1_024;
 
 export class StudioPromotionError extends Data.TaggedError("StudioPromotionError")<{
-  readonly code: "containment" | "io_error";
+  readonly code: "containment" | "io_error" | "concurrent_change";
   readonly message: string;
 }> {}
 
@@ -246,6 +246,40 @@ export const readStagedManifest = (
   });
 
 /**
+ * Serializes staged-manifest entries while enforcing BOTH `maxEntries` and the
+ * reader's `maxBytes` ceiling (`256 KiB`), dropping oldest entries first so
+ * large batches with long relative paths are never silently discarded on restart.
+ */
+export const serializeBoundedStagedManifest = (
+  entries: ReadonlyArray<StagedAttachmentEntry>,
+  maxEntries: number = maxStagedManifestEntries,
+  maxBytes: number = maxStagedManifestBytes,
+): string => {
+  if (maxEntries <= 0 || maxBytes < 2) {
+    return "[]";
+  }
+  const sliced = entries.slice(-maxEntries);
+  const full = JSON.stringify(sliced);
+  if (Buffer.byteLength(full, "utf8") <= maxBytes) {
+    return full;
+  }
+  let lo = 1;
+  let hi = sliced.length;
+  let best = "[]";
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const candidate = JSON.stringify(sliced.slice(mid));
+    if (Buffer.byteLength(candidate, "utf8") <= maxBytes) {
+      best = candidate;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  return best;
+};
+
+/**
  * Atomically records a batch of staged working-copy entries in
  * `chats/<chatId>/staged-manifest.json` in a single read-modify-rename pass so
  * large capture batches stay O(N) instead of rewriting the manifest per file.
@@ -276,12 +310,12 @@ export const recordStagedManifestEntries = (
               byRelPath.delete(entry.stagedWorkRelPath);
               byRelPath.set(entry.stagedWorkRelPath, entry);
             }
-            const bounded = Array.from(byRelPath.values()).slice(-maxStagedManifestEntries);
+            const serialized = serializeBoundedStagedManifest(Array.from(byRelPath.values()));
             const tmpPath = assertContainedPath(chatDir, `.tmp-staged-${randomUUID()}`, {
               allowNonExistent: true,
               rejectSymlinks: true,
             });
-            writeFileSync(tmpPath, JSON.stringify(bounded), { encoding: "utf8", mode: 0o600 });
+            writeFileSync(tmpPath, serialized, { encoding: "utf8", mode: 0o600 });
             try {
               renameSync(tmpPath, manifestPath);
             } catch {
@@ -444,6 +478,8 @@ export interface PromoteFileVersionArgs {
   readonly preferCoWFromSource?: boolean;
   readonly pruneMaxVersions?: number;
   readonly fileLock?: StudioLibraryFileLock;
+  /** Invoked after staging verified files and immediately before SQLite commits. */
+  readonly beforeCommit?: () => Effect.Effect<void, StudioPromotionError>;
   /** Invoked immediately after SQLite commits, before publishing `current/`. */
   readonly onCommitted?: () => void;
   /** Optional Effect hook executed immediately after SQLite commits and before publishing `current/` (for crash-recovery testing). */
@@ -727,6 +763,10 @@ export const promoteFileVersionToLibrary = (
             message: "Could not stage verified Studio library copy.",
           }),
       });
+
+      if (args.beforeCommit !== undefined) {
+        yield* args.beforeCommit();
+      }
 
       const dbCommitted = yield* store.commitLibraryFileWithVersion(scope, {
         file: {

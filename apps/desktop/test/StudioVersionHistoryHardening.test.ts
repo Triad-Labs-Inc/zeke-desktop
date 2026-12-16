@@ -10,13 +10,16 @@ import { captureChatWorkFiles } from "../src/main/studio/studioFileCapture.ts";
 import {
   makeLibraryFileLock,
   promoteFileVersionToLibrary,
+  readStagedManifest,
+  recordStagedManifestEntries,
 } from "../src/main/studio/studioLibraryPromotion.ts";
 import { makeStudioProjection, scopeKeyOf } from "../src/main/studio/studioProjection.ts";
 import { recoverInterruptedScopeStorage } from "../src/main/studio/studioScopeRecovery.ts";
 import { restoreLibraryFileVersion } from "../src/main/studio/studioVersionHistory.ts";
 import { sha256FileNoFollowAsync } from "../src/studio/fsHelpers.ts";
 import type { StudioPatch } from "../src/studioIpc.ts";
-import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
+import { waitForEffect } from "./studioRunnerTestHelpers.ts";
+import { makeStudioHarness, scopeA, scopeB } from "./studioServiceTestHelpers.ts";
 
 describe("Studio PR 11 version history, external watch & recovery hardening", () => {
   it.live(
@@ -210,6 +213,138 @@ describe("Studio PR 11 version history, external watch & recovery hardening", ()
           yield* watcher.closeScopeAndAwait(scopeKeyOf(scopeA));
           const afterClose = yield* watcher.captureExternalEditNow(scopeA, fileId);
           assert.strictEqual(afterClose.status, "missing_file");
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.live(
+    "starts external watchers from Studio.openLibraryFile, bounds staged-manifest byte size <= 256 KiB, and preserves concurrent external saves during restore",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const dirs = yield* StudioDirectories;
+          const fileLock = makeLibraryFileLock();
+
+          const chat = yield* studio.createChat({ title: "Greptile Hardening" });
+          assert.isTrue(chat.ok);
+          if (!chat.ok) return;
+          const chatPaths = yield* dirs.ensureChatWorkDir(scopeA, chat.data.chatId);
+          writeFileSync(path.join(chatPaths.workDir, "report.md"), "Report v1");
+
+          const cap1 = yield* captureChatWorkFiles(store, dirs, scopeA, chat.data.chatId, {
+            strictVerify: true,
+            fileLock,
+          });
+          assert.strictEqual(cap1.captured.length, 1);
+          const fileId = cap1.captured[0]!.file.fileId;
+          const currentAbs = yield* dirs.validateAttachmentRelativePath(
+            scopeA,
+            cap1.captured[0]!.file.storagePath,
+          );
+
+          // 1. Studio.openLibraryFile starts the production external watcher so live edits auto-capture.
+          const openWrongScope = yield* studio.openLibraryFile({
+            fileId,
+            expectedScope: scopeB,
+          });
+          assert.isFalse(openWrongScope.ok);
+          if (!openWrongScope.ok) {
+            assert.strictEqual(openWrongScope.error, "scope_mismatch");
+          }
+          const opened = yield* studio.openLibraryFile({
+            fileId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(opened.ok);
+          if (opened.ok) {
+            assert.isTrue(opened.data.watched);
+          }
+          // Allow macOS FSEvents stream registration to settle, then edit externally.
+          yield* Effect.sleep("25 millis");
+          writeFileSync(currentAbs, "Report v2 via opened external app");
+          yield* waitForEffect(
+            () =>
+              Effect.gen(function* () {
+                const vers = yield* store.listLibraryFileVersions(scopeA, fileId);
+                return vers.length >= 2;
+              }),
+            8_000,
+          );
+
+          // 2. Large staged-manifest batch with long relative paths stays <= 256 KiB and readable after restart.
+          const longPrefix = "nested/".repeat(45);
+          const largeEntries = Array.from({ length: 1_024 }, (_, idx) => ({
+            fileId: `file-${idx}`,
+            stagedWorkRelPath: `${longPrefix}document-${String(idx).padStart(4, "0")}.md`,
+            stagedSha256: `${"a".repeat(56)}${String(idx).padStart(8, "0")}`,
+          }));
+          yield* recordStagedManifestEntries(chatPaths.chatDir, largeEntries);
+          const manifestPath = path.join(chatPaths.chatDir, "staged-manifest.json");
+          assert.isAtMost(lstatSync(manifestPath).size, 256 * 1024);
+          const readBack = yield* readStagedManifest(chatPaths.chatDir);
+          assert.isAbove(readBack.length, 100);
+          assert.strictEqual(
+            readBack[readBack.length - 1]?.stagedWorkRelPath,
+            largeEntries[1_023]?.stagedWorkRelPath,
+          );
+
+          // 3. Concurrent external save during restore (before commit AND before publish) is preserved, never lost!
+          // Use a dedicated unwatched file so Studio's live production watcher from Step 1 never races this harness.
+          writeFileSync(path.join(chatPaths.workDir, "restore-race.md"), "Race v1");
+          const capRace = yield* captureChatWorkFiles(store, dirs, scopeA, chat.data.chatId, {
+            strictVerify: true,
+            fileLock,
+          });
+          const raceEntry = capRace.captured.find((e) => e.file.displayName === "restore-race.md");
+          assert.isDefined(raceEntry);
+          if (!raceEntry) return;
+          const raceFileId = raceEntry.file.fileId;
+          const raceCurrentAbs = yield* dirs.validateAttachmentRelativePath(
+            scopeA,
+            raceEntry.file.storagePath,
+          );
+          writeFileSync(raceCurrentAbs, "Race v2 initial");
+
+          let injectedBeforeCommit = false;
+          let injectedBeforePublish = false;
+          const restored = yield* restoreLibraryFileVersion(
+            { store, directories: dirs, fileLock },
+            scopeA,
+            raceFileId,
+            1,
+            {
+              beforeCommit: () =>
+                Effect.sync(() => {
+                  if (!injectedBeforeCommit) {
+                    injectedBeforeCommit = true;
+                    writeFileSync(raceCurrentAbs, "Concurrent external edit during staging");
+                  }
+                }),
+              beforePublishCurrent: () =>
+                Effect.sync(() => {
+                  if (injectedBeforeCommit && !injectedBeforePublish) {
+                    injectedBeforePublish = true;
+                    writeFileSync(raceCurrentAbs, "Concurrent external edit right before rename");
+                  }
+                }),
+            },
+          );
+          assert.isTrue(restored.ok);
+          assert.strictEqual(readFileSync(raceCurrentAbs, "utf8"), "Race v1");
+
+          const allVersions = yield* store.listLibraryFileVersions(scopeA, raceFileId);
+          const allSnapshots = yield* Effect.all(
+            allVersions.map((ver) =>
+              dirs
+                .validateAttachmentRelativePath(scopeA, ver.snapshotPath)
+                .pipe(Effect.map((snapAbs) => readFileSync(snapAbs, "utf8"))),
+            ),
+          );
+          assert.isTrue(allSnapshots.includes("Concurrent external edit during staging"));
+          assert.isTrue(allSnapshots.includes("Concurrent external edit right before rename"));
         }).pipe(Effect.provide(harness.layer));
       }),
   );

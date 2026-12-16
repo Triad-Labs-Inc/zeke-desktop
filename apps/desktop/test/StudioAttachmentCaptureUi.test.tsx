@@ -742,4 +742,107 @@ describe("Studio attachment picker, captured files bar, and Start new chat with 
     expect(studioStore.getState().fileVersionsById).toEqual({});
     expect(studioStore.getState().renameAmbiguitiesByFileId).toEqual({});
   });
+
+  it("discards delayed listFileVersions and post-restore refresh replies after newer library_file_upserted or soft-delete patches", async () => {
+    const fileV1 = makeLibraryFile({ fileId: "file-race-1", latestVersionId: "ver-1" });
+    const fileV2 = makeLibraryFile({
+      fileId: "file-race-1",
+      latestVersionId: "ver-2",
+      updatedAt: "2026-12-16T09:05:00.000Z",
+    });
+    const fileV3 = makeLibraryFile({
+      fileId: "file-race-1",
+      latestVersionId: "ver-3",
+      updatedAt: "2026-12-16T09:10:00.000Z",
+    });
+    const fileV4 = makeLibraryFile({
+      fileId: "file-race-1",
+      latestVersionId: "ver-4",
+      updatedAt: "2026-12-16T09:15:00.000Z",
+    });
+    const makeVer = (id: string, num: number): StudioLibraryFileVersion => ({
+      versionId: id,
+      fileId: "file-race-1",
+      versionNumber: num,
+      runId: null,
+      snapshotPath: `library/file-race-1/versions/v${num}.md`,
+      sha256: `sha-${num}`,
+      sizeBytes: 100,
+      pinned: num === 1,
+      createdAt: now,
+    });
+    const v1 = makeVer("ver-1", 1);
+    const v2 = makeVer("ver-2", 2);
+    const v3 = makeVer("ver-3", 3);
+
+    const pendingResolvers: Array<(versions: ReadonlyArray<StudioLibraryFileVersion>) => void> = [];
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities,
+        libraryFiles: [fileV1],
+      },
+      studioHandlers: {
+        listStudioLibraryFileVersions: () =>
+          new Promise((resolve) => {
+            pendingResolvers.push((data) => resolve({ ok: true, data }));
+          }),
+        restoreStudioLibraryFileVersion: async () => ({
+          ok: true,
+          data: { file: fileV3, version: v3, preservedExternalEditVersion: null },
+        }),
+      },
+    });
+
+    studioStore.getState().actions.setScope(scopeA);
+    await studioStore.getState().actions.loadSnapshot();
+
+    // 1. Delayed listFileVersions reply for v1 arrives AFTER a v2 library_file_upserted patch -> discarded!
+    const listPromise = studioStore.getState().actions.listFileVersions("file-race-1");
+    expect(pendingResolvers).toHaveLength(1);
+    studioStore.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 1,
+      nextRevision: 2,
+      patches: [{ kind: "library_file_upserted", file: fileV2 }],
+    });
+    pendingResolvers.shift()!([v1]);
+    await listPromise;
+    expect(studioStore.getState().fileVersionsById["file-race-1"]).toBeUndefined();
+
+    // 2. Delayed post-restore refresh reply ([v3, v2, v1]) arrives AFTER v4 lands -> discarded!
+    const restorePromise = studioStore.getState().actions.restoreFileVersion("file-race-1", 1);
+    await waitFor(() => {
+      expect(pendingResolvers).toHaveLength(1);
+    });
+    studioStore.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 2,
+      nextRevision: 3,
+      patches: [{ kind: "library_file_upserted", file: fileV4 }],
+    });
+    pendingResolvers.shift()!([v3, v2, v1]);
+    await restorePromise;
+    expect(studioStore.getState().fileVersionsById["file-race-1"]).toBeUndefined();
+
+    // 3. Soft-delete arrives while listFileVersions is pending -> delayed reply is discarded!
+    const listBeforeDelete = studioStore.getState().actions.listFileVersions("file-race-1");
+    expect(pendingResolvers).toHaveLength(1);
+    studioStore.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 3,
+      nextRevision: 4,
+      patches: [{ kind: "library_file_upserted", file: { ...fileV4, deletedAt: now } }],
+    });
+    pendingResolvers.shift()!([makeVer("ver-4", 4), v3, v2, v1]);
+    await listBeforeDelete;
+    expect(studioStore.getState().fileVersionsById["file-race-1"]).toBeUndefined();
+  });
 });

@@ -145,6 +145,7 @@ export interface StudioStoreActions {
     fileId: string,
     versionNumber: number,
   ) => Promise<StudioRestoreLibraryFileVersionResult | null>;
+  readonly openLibraryFile: (fileId: string) => Promise<boolean>;
   readonly refreshCapabilities: (force?: boolean) => Promise<void>;
   readonly dismissError: () => void;
   readonly applyChangedEvent: (event: StudioChangedEvent) => void;

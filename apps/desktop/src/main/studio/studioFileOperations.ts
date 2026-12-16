@@ -12,6 +12,8 @@ import type {
   StudioImportAttachmentsRequest,
   StudioListLibraryFilesRequest,
   StudioListLibraryFileVersionsRequest,
+  StudioOpenLibraryFileRequest,
+  StudioOpenLibraryFileResult,
   StudioPickAttachmentsRequest,
   StudioRestoreLibraryFileVersionRequest,
   StudioRestoreLibraryFileVersionResult,
@@ -59,6 +61,9 @@ export interface StudioFileOperationsService {
   readonly restoreLibraryFileVersion: (
     request: StudioRestoreLibraryFileVersionRequest,
   ) => Effect.Effect<StudioAnswer<StudioRestoreLibraryFileVersionResult>>;
+  readonly openLibraryFile: (
+    request: StudioOpenLibraryFileRequest,
+  ) => Effect.Effect<StudioAnswer<StudioOpenLibraryFileResult>>;
 }
 
 export interface StudioFileOperationsDeps {
@@ -264,6 +269,46 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
           request.fileId,
           request.versionNumber,
         ),
+      ),
+
+    openLibraryFile: (
+      request: StudioOpenLibraryFileRequest,
+    ): Effect.Effect<StudioAnswer<StudioOpenLibraryFileResult>> =>
+      withActiveScope(request.expectedScope, (scope) =>
+        Effect.gen(function* () {
+          const fileResult = yield* runStoreAnswer(
+            store.getLibraryFile(scope, request.fileId),
+            (err) => recordScopeError(scope, err),
+          );
+          if (!fileResult.ok) {
+            return fileResult;
+          }
+          const file = fileResult.data;
+          if (file === undefined || file.deletedAt !== null) {
+            return {
+              ok: false as const,
+              error: "not_found" as const,
+              message: "That library file was not found.",
+            };
+          }
+          const opened = yield* directories
+            .openLibraryCurrentFile(scope, request.fileId, file.storagePath)
+            .pipe(
+              Effect.as({ ok: true as const }),
+              Effect.catch((error) =>
+                Effect.succeed({
+                  ok: false as const,
+                  error: "storage_error" as const,
+                  message: error.message,
+                }),
+              ),
+            );
+          if (!opened.ok) {
+            return opened;
+          }
+          const watched = externalWatcher.watchLibraryFile(scope, request.fileId);
+          return { ok: true as const, data: { watched } };
+        }),
       ),
   };
 

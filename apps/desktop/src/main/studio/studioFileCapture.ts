@@ -348,7 +348,10 @@ const toCaptureError = (error: unknown, fallback: string): StudioCaptureError =>
     return error;
   }
   if (error instanceof StudioPromotionError) {
-    return new StudioCaptureError({ code: error.code, message: error.message });
+    return new StudioCaptureError({
+      code: error.code === "containment" ? "containment" : "io_error",
+      message: error.message,
+    });
   }
   if (error instanceof StudioPathContainmentError) {
     return new StudioCaptureError({ code: "containment", message: error.message });

@@ -71,6 +71,25 @@ const upsertLibraryFile = (
   return next;
 };
 
+const shouldCacheFileVersions = (
+  prev: StudioStoreSlice,
+  fileId: string,
+  versions: ReadonlyArray<StudioLibraryFileVersion>,
+  hadActiveFileAtStart: boolean,
+): boolean => {
+  const activeFile = prev.libraryFiles.find((file) => file.fileId === fileId);
+  if (activeFile === undefined) {
+    return !hadActiveFileAtStart;
+  }
+  if (activeFile.deletedAt !== null) {
+    return false;
+  }
+  if (activeFile.latestVersionId !== null) {
+    return versions[0]?.versionId === activeFile.latestVersionId;
+  }
+  return true;
+};
+
 export interface StudioFileStoreActionsDeps {
   readonly getApi: StudioApiProvider;
   readonly get: () => StudioStoreSlice;
@@ -91,8 +110,16 @@ export const createStudioFileStoreActions = (
   | "startNewChatWithFile"
   | "listFileVersions"
   | "restoreFileVersion"
+  | "openLibraryFile"
 > => {
   const { getApi, get, set, syncMainVisibility, fetchChatPage, onResetHandoff } = deps;
+  const fileVersionRequestSeq = new Map<string, number>();
+
+  const nextFileVersionSeq = (fileId: string): number => {
+    const next = (fileVersionRequestSeq.get(fileId) ?? 0) + 1;
+    fileVersionRequestSeq.set(fileId, next);
+    return next;
+  };
 
   const appendPendingAttachments = (
     chatId: string | null,
@@ -283,27 +310,35 @@ export const createStudioFileStoreActions = (
         return [];
       }
       const gen = state.scopeGeneration;
+      const reqSeq = nextFileVersionSeq(fileId);
+      const hadActiveFileAtStart = state.libraryFiles.some(
+        (file) => file.fileId === fileId && file.deletedAt === null,
+      );
       try {
         const answer = await api.listStudioLibraryFileVersions({
           fileId,
           expectedScope: state.scope,
         });
-        if (get().scopeGeneration !== gen) {
+        if (get().scopeGeneration !== gen || fileVersionRequestSeq.get(fileId) !== reqSeq) {
           return [];
         }
         if (!answer.ok) {
           set({ actionError: answer.message });
           return [];
         }
-        set((prev) => ({
-          fileVersionsById: {
-            ...prev.fileVersionsById,
-            [fileId]: answer.data,
-          },
-        }));
+        set((prev) =>
+          shouldCacheFileVersions(prev, fileId, answer.data, hadActiveFileAtStart)
+            ? {
+                fileVersionsById: {
+                  ...prev.fileVersionsById,
+                  [fileId]: answer.data,
+                },
+              }
+            : prev,
+        );
         return answer.data;
       } catch {
-        if (get().scopeGeneration === gen) {
+        if (get().scopeGeneration === gen && fileVersionRequestSeq.get(fileId) === reqSeq) {
           set({ actionError: "Could not load file version history. Try again." });
         }
         return [];
@@ -336,6 +371,7 @@ export const createStudioFileStoreActions = (
           return null;
         }
         const restored = answer.data;
+        const refreshSeq = nextFileVersionSeq(fileId);
         set((prev) => {
           let nextAmbiguities = prev.renameAmbiguitiesByFileId;
           if (fileId in prev.renameAmbiguitiesByFileId) {
@@ -360,13 +396,22 @@ export const createStudioFileStoreActions = (
         const refreshed = await api
           .listStudioLibraryFileVersions({ fileId, expectedScope: scope })
           .catch(() => null);
-        if (refreshed !== null && refreshed.ok && get().scopeGeneration === gen) {
-          set((prev) => ({
-            fileVersionsById: {
-              ...prev.fileVersionsById,
-              [fileId]: refreshed.data,
-            },
-          }));
+        if (
+          refreshed !== null &&
+          refreshed.ok &&
+          get().scopeGeneration === gen &&
+          fileVersionRequestSeq.get(fileId) === refreshSeq
+        ) {
+          set((prev) =>
+            shouldCacheFileVersions(prev, fileId, refreshed.data, true)
+              ? {
+                  fileVersionsById: {
+                    ...prev.fileVersionsById,
+                    [fileId]: refreshed.data,
+                  },
+                }
+              : prev,
+          );
         }
         return restored;
       } catch {
@@ -377,6 +422,34 @@ export const createStudioFileStoreActions = (
           });
         }
         return null;
+      }
+    },
+
+    openLibraryFile: async (fileId): Promise<boolean> => {
+      const api = getApi();
+      const state = get();
+      if (api === undefined || state.scope === null) {
+        return false;
+      }
+      const gen = state.scopeGeneration;
+      try {
+        const answer = await api.openStudioLibraryFile({
+          fileId,
+          expectedScope: state.scope,
+        });
+        if (get().scopeGeneration !== gen) {
+          return false;
+        }
+        if (!answer.ok) {
+          set({ actionError: answer.message });
+          return false;
+        }
+        return true;
+      } catch {
+        if (get().scopeGeneration === gen) {
+          set({ actionError: "Could not open this file right now. Try again." });
+        }
+        return false;
       }
     },
   };

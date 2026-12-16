@@ -15,6 +15,7 @@ import type {
   StudioChangedEvent,
   StudioChatPage,
   StudioInvalidatedEvent,
+  StudioOpenLibraryFileResult,
   StudioRestoreLibraryFileVersionResult,
   StudioSnapshot,
   StudioStartNewChatWithFileResult,
@@ -363,6 +364,16 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         ok: false,
         error: "not_found",
         message: "That file version was not found.",
+      });
+    },
+    openStudioLibraryFile: (request) => {
+      record("openStudioLibraryFile", request);
+      if (options.studioHandlers?.openStudioLibraryFile !== undefined) {
+        return options.studioHandlers.openStudioLibraryFile(request);
+      }
+      return Promise.resolve<StudioAnswer<StudioOpenLibraryFileResult>>({
+        ok: true,
+        data: { watched: true },
       });
     },
     onStudioChanged: (listener) => {

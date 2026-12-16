@@ -27,6 +27,7 @@ import {
   type StudioChannel,
   type StudioChatPage,
   StudioIpcChannel,
+  type StudioOpenLibraryFileResult,
   type StudioProviderActionResult,
   studioProviderActionKinds,
   type StudioRestoreLibraryFileVersionResult,
@@ -248,6 +249,13 @@ const decodeRestoreLibraryFileVersion = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeOpenLibraryFile = Schema.decodeUnknownOption(
+  Schema.Struct({
+    fileId: SafeStudioFileId,
+    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+  }),
+);
+
 const invalidRequest = (what: string): Effect.Effect<StudioAnswer<never>> =>
   Effect.succeed({
     ok: false as const,
@@ -330,6 +338,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.restoreStudioLibraryFileVersion]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioRestoreLibraryFileVersionResult>>;
+  readonly [StudioIpcChannel.openStudioLibraryFile]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioOpenLibraryFileResult>>;
 } & Record<StudioChannel, (input: unknown) => Effect.Effect<unknown>>;
 
 export const makeStudioIpcHandlers = Effect.gen(function* () {
@@ -459,6 +470,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeRestoreLibraryFileVersion,
       "restore library file version request",
       (req) => studio.restoreLibraryFileVersion(req),
+    ),
+
+    [StudioIpcChannel.openStudioLibraryFile]: onValid(
+      decodeOpenLibraryFile,
+      "open library file request",
+      (req) => studio.openLibraryFile(req),
     ),
   };
   return handlers;

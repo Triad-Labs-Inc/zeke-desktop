@@ -99,6 +99,8 @@ export const createStudioPreloadApi = (
     ipcRenderer.invoke(StudioIpcChannel.listStudioLibraryFileVersions, request),
   restoreStudioLibraryFileVersion: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.restoreStudioLibraryFileVersion, request),
+  openStudioLibraryFile: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.openStudioLibraryFile, request),
   onStudioChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, event: StudioChangedEvent) => listener(event);
     ipcRenderer.on(StudioIpcChannel.studioChanged, handler);
