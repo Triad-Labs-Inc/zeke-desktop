@@ -315,14 +315,17 @@ export const parseAcpModelDiscovery = (
     const isDefault =
       (chosen.currentModelId !== null && id === chosen.currentModelId) || entry.isDefault === true;
     const explicitEntryEfforts = parseSupportedEfforts(entry.supportedEfforts);
+    const hasThoughtLevelOption = efforts !== undefined && efforts.length > 0;
     const variantEfforts = chosen.variantEffortsByModel?.get(id);
     const entryEfforts =
       explicitEntryEfforts !== undefined
         ? explicitEntryEfforts
-        : chosen.variantEffortsByModel !== null && chosen.variantEffortsByModel.size > 0
-          ? (variantEfforts ?? [])
-          : efforts;
-    const supportsEffort = entryEfforts !== undefined ? entryEfforts.length > 0 : true;
+        : !hasThoughtLevelOption
+          ? undefined
+          : chosen.variantEffortsByModel !== null && chosen.variantEffortsByModel.size > 0
+            ? (variantEfforts ?? [])
+            : efforts;
+    const supportsEffort = entryEfforts !== undefined && entryEfforts.length > 0;
     parsed.push({
       id,
       label,

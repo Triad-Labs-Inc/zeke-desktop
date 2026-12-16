@@ -26,6 +26,7 @@ import { createProbeTracker } from "../src/runner/adapters/modelDiscovery.ts";
 import { isProcessGroupAlive } from "../src/runner/ProcessHost.ts";
 import {
   agyExecOk as ok,
+  createDeferred as deferred,
   makeAntigravityRunInput as makeBaseInput,
   makeMockAcpServer,
   makeReadyAntigravityDeps,
@@ -262,6 +263,24 @@ describe("Antigravity ACP Contract, Discovery & Live Model Selection", () => {
     assert.strictEqual(suffixedBase[0]?.supportsEffort, true);
     assert.strictEqual(suffixedBase[1]?.supportsEffort, true);
 
+    // Model-only ACP responses (no `thought_level` option) must report `supportsEffort: false`
+    // so the UI does not show reasoning-effort choices that `configureAcpSession` cannot apply.
+    const modelOnly = parseAcpModelDiscovery(
+      {},
+      {
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            type: "select",
+            options: [{ value: "gemini-3-flash", name: "Gemini 3 Flash" }],
+          },
+        ],
+      },
+    );
+    assert.strictEqual(modelOnly[0]?.supportsEffort, false);
+    assert.isUndefined(modelOnly[0]?.supportedEfforts);
+
     // 2. Real OS fake `agy acp` discovery probe verifies argv, slow cold start, authRequired, and PGID cleanup.
     const dir = makeTempDir("zeke-agy-model-probe-");
     const argsFile = path.join(dir, "argv.json");
@@ -471,5 +490,144 @@ describe("Antigravity ACP Contract, Discovery & Live Model Selection", () => {
     const refreshedCap = await adapter.probeCapability();
     assert.deepStrictEqual(refreshedCap.models, ["gemini-3.1-pro", "gemini-4-neon"]);
     adapter.dispose?.();
+  });
+
+  it("rejects runs whose credentials are retired while probeForRun() is still awaiting", async () => {
+    const workDir = makeTempDir("zeke-agy-probe-retire-");
+    const probeEntered = deferred();
+    const releaseProbe = deferred();
+    let spawnCount = 0;
+    const boundRefs: Array<string> = [];
+    let terminal: { readonly status: string; readonly errorCode?: string | null } | undefined;
+
+    const adapter = makeAntigravityAdapter({
+      discoveryDeps: {
+        baseEnv: {},
+        resolvedPath: () => "/usr/local/bin",
+        findBinary: () => "/usr/local/bin/agy",
+        execProbe: async (_bin, args) => {
+          if (args[0] === "--version") {
+            return ok("agy 1.5.30");
+          }
+          probeEntered.resolve();
+          await releaseProbe.promise;
+          return ok("Signed in to Antigravity.");
+        },
+      },
+      spawnAcp: async () => {
+        spawnCount += 1;
+        return makeMockAcpServer(() => {});
+      },
+    });
+
+    const startPromise = adapter.startRun(
+      makeBaseInput({
+        workDir,
+        providerSessionId: "old-provider-session",
+        nativeSessionRef: "old-native-acp-session",
+        onBound: (info) => boundRefs.push(info.nativeSessionRef),
+        onTerminal: (info) => {
+          terminal = info;
+        },
+      }),
+    );
+
+    await probeEntered.promise;
+    // Sign-out / credential rotation occurs while `probeForRun()` is still in flight.
+    await adapter.retireSessions({ configDir: null, credentialGeneration: 1 });
+    releaseProbe.resolve();
+
+    const handle = await startPromise;
+    await handle.done;
+    assert.strictEqual(spawnCount, 0, "must never spawn or resume a retired session after probe");
+    assert.deepStrictEqual(boundRefs, []);
+    assert.strictEqual(terminal?.status, "failed");
+    assert.strictEqual(terminal?.errorCode, "antigravity_session_retired");
+    adapter.dispose?.();
+
+    // Also verify env-derived `ANTIGRAVITY_HOME` uses the matching CredentialLock bucket:
+    // 1. After retiring `ANTIGRAVITY_HOME` to gen 1, a fresh run MUST succeed (no false rejection).
+    // 2. A mid-probe retirement advancing `1 -> 2` MUST still fail closed with `antigravity_session_retired`.
+    const customHome = makeTempDir("zeke-agy-env-home-");
+    let holdEnvProbe = false;
+    const envProbeEntered = deferred();
+    const releaseEnvProbe = deferred();
+    let envSpawnCount = 0;
+    const envAdapter = makeAntigravityAdapter({
+      discoveryDeps: {
+        baseEnv: { ANTIGRAVITY_HOME: customHome },
+        resolvedPath: () => "/usr/local/bin",
+        findBinary: () => "/usr/local/bin/agy",
+        execProbe: async (_bin, args) => {
+          if (args[0] === "--version") {
+            return ok("agy 1.5.30");
+          }
+          if (holdEnvProbe) {
+            envProbeEntered.resolve();
+            await releaseEnvProbe.promise;
+          }
+          return ok("Signed in to Antigravity.");
+        },
+      },
+      spawnAcp: async () => {
+        envSpawnCount += 1;
+        return makeMockAcpServer((msg, send) => {
+          if (msg.method === "initialize") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+          } else if (msg.method === "session/new") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-env-1" } });
+          } else if (msg.method === "session/set_mode") {
+            send({ jsonrpc: "2.0", id: msg.id, result: {} });
+          } else if (msg.method === "session/prompt") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+          }
+        });
+      },
+    });
+    try {
+      await envAdapter.retireSessions({ configDir: customHome, credentialGeneration: 1 });
+      let freshStatus = "";
+      await (
+        await envAdapter.startRun(
+          makeBaseInput({
+            workDir,
+            onTerminal: (info) => {
+              freshStatus = info.status;
+            },
+          }),
+        )
+      ).done;
+      assert.strictEqual(freshStatus, "completed");
+      assert.strictEqual(envSpawnCount, 1);
+
+      // Force a fresh probe and retire `customHome` 1 -> 2 mid-probe.
+      await envAdapter.retireSessions({ configDir: customHome, credentialGeneration: 1 });
+      holdEnvProbe = true;
+      let staleEnvTerminal:
+        { readonly status: string; readonly errorCode?: string | null } | undefined;
+      const envStartPromise = envAdapter.startRun(
+        makeBaseInput({
+          workDir,
+          onTerminal: (info) => {
+            staleEnvTerminal = info;
+          },
+        }),
+      );
+      await envProbeEntered.promise;
+      await envAdapter.retireSessions({ configDir: customHome, credentialGeneration: 2 });
+      releaseEnvProbe.resolve();
+      await (
+        await envStartPromise
+      ).done;
+      assert.strictEqual(
+        envSpawnCount,
+        1,
+        "must not spawn after mid-probe ANTIGRAVITY_HOME retire",
+      );
+      assert.strictEqual(staleEnvTerminal?.status, "failed");
+      assert.strictEqual(staleEnvTerminal?.errorCode, "antigravity_session_retired");
+    } finally {
+      envAdapter.dispose?.();
+    }
   });
 });

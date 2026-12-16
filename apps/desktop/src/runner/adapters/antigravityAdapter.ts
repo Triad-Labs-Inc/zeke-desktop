@@ -489,13 +489,27 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
       }
 
       const startDisposeEpoch = disposeEpoch;
+      const baseEnv = options.discoveryDeps?.baseEnv ?? process.env;
+      const initialConfigDir = options.configDir ?? baseEnv.ANTIGRAVITY_HOME ?? null;
+      const initialCanonicalConfigDir = canonicalizeConfigDir(initialConfigDir);
+      const startGeneration = credentialLock.generationOf({
+        provider: "antigravity",
+        configDir: initialConfigDir,
+      });
       const probeEpoch = prober.currentEpoch();
       const capability = await prober.probeForRun();
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
-
+      if (startDisposeEpoch !== disposeEpoch) {
+        input.emitter.emitTerminal({
+          status: "failed",
+          errorCode: "antigravity_adapter_disposed",
+          errorMessage: "Antigravity runner stopped.",
+        });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
       if (capability.status !== "ready" || capability.binaryPath === null) {
         input.emitter.emitTerminal({
           status: "failed",
@@ -503,6 +517,20 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           errorMessage:
             capability.detail ??
             "Antigravity CLI is not ready. Check that `agy` is installed and signed in.",
+        });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+      if (
+        canonicalizeConfigDir(capability.configDir) !== initialCanonicalConfigDir ||
+        credentialLock.generationOf({
+          provider: "antigravity",
+          configDir: capability.configDir,
+        }) !== startGeneration
+      ) {
+        input.emitter.emitTerminal({
+          status: "failed",
+          errorCode: "antigravity_session_retired",
+          errorMessage: "Antigravity credentials changed before the turn could start.",
         });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
@@ -606,6 +634,10 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
               if (isUserCancelled() || startDisposeEpoch !== disposeEpoch) {
                 return null;
               }
+              if (gen !== startGeneration) {
+                retiredByCredentials = true;
+                return null;
+              }
               input.emitter.emitStarted();
               const entry: ActiveAcpRun = {
                 canonicalConfigDir,
@@ -632,16 +664,8 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             },
           );
 
-          if (setup === null || isUserCancelled()) {
-            emitTerminalOnce(
-              isUserCancelled()
-                ? { status: "cancelled" }
-                : {
-                    status: "failed",
-                    errorCode: "antigravity_adapter_disposed",
-                    errorMessage: "Antigravity runner stopped.",
-                  },
-            );
+          if (setup === null || isUserCancelled() || cancelController.signal.aborted) {
+            emitAbortedTerminal("Antigravity credentials changed before the turn could start.");
             return;
           }
 
