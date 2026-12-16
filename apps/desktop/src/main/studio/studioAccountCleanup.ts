@@ -97,18 +97,13 @@ export const hasStudioAccountDataOp = (deps: {
     if (!deps.enabled || deps.isDeletingAccount?.(deps.accountId) === true) {
       return false;
     }
-    const accountsView = yield* deps.accounts.view;
-    if (isAccountSignedIn(accountsView, deps.accountId)) {
-      return false;
-    }
-    const knownWorkspaceIds = yield* resolveKnownWorkspaceIds(
-      deps.workspaces,
-      deps.rememberedWorkspaceIds,
-      deps.accountId,
-    );
+    const [knownWorkspaceIds, knownScopeHashes] = yield* Effect.all([
+      resolveKnownWorkspaceIds(deps.workspaces, deps.rememberedWorkspaceIds, deps.accountId),
+      deps.directories.listAccountScopeHashes(deps.accountId),
+    ]);
     const [hasDirs, hasDbs] = yield* Effect.all([
       deps.directories.hasAccountDirectories(deps.accountId),
-      deps.store.hasAccountData(deps.accountId, knownWorkspaceIds),
+      deps.store.hasAccountData(deps.accountId, knownWorkspaceIds, knownScopeHashes),
     ]);
     return hasDirs || hasDbs;
   });
@@ -139,18 +134,17 @@ export const deleteStudioAccountDataOp = (deps: {
         message: "Sign out of this account before deleting its local Studio files.",
       };
     }
-    const knownWorkspaceIds = yield* resolveKnownWorkspaceIds(
-      deps.workspaces,
-      deps.rememberedWorkspaceIds,
-      deps.accountId,
-    );
+    const [knownWorkspaceIds, knownScopeHashes] = yield* Effect.all([
+      resolveKnownWorkspaceIds(deps.workspaces, deps.rememberedWorkspaceIds, deps.accountId),
+      deps.directories.listAccountScopeHashes(deps.accountId),
+    ]);
     if (account === undefined) {
       // Production `Accounts.signOut` removes the account entry from `AccountStore`, so
       // allow removal when local Studio data exists on disk while still returning `not_found`
       // for genuinely unknown account IDs with no local Studio data.
       const [hasDirs, hasDbs] = yield* Effect.all([
         deps.directories.hasAccountDirectories(deps.accountId),
-        deps.store.hasAccountData(deps.accountId, knownWorkspaceIds),
+        deps.store.hasAccountData(deps.accountId, knownWorkspaceIds, knownScopeHashes),
       ]);
       if (!hasDirs && !hasDbs) {
         return {
@@ -175,8 +169,10 @@ export const deleteStudioAccountDataOp = (deps: {
         };
       }
       yield* deps.clearAccountCapabilities(deps.accountId);
+      const durableScopeHashes = yield* deps.directories.listAccountScopeHashes(deps.accountId);
+      const allScopeHashes = Array.from(new Set([...knownScopeHashes, ...durableScopeHashes]));
       const deletedStoreFiles = yield* deps.store
-        .deleteAccountData(deps.accountId, knownWorkspaceIds)
+        .deleteAccountData(deps.accountId, knownWorkspaceIds, allScopeHashes)
         .pipe(
           Effect.map((count) => ({ ok: true as const, count })),
           Effect.catch((error) => Effect.succeed({ ok: false as const, error })),

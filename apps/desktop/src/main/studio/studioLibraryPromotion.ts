@@ -20,6 +20,7 @@ import { assertContainedPath, StudioPathContainmentError } from "../../studio/pa
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import {
+  hasVerifiedCommittedCopyOnDiskAsync,
   listPreservedBackupsInCurrentDir,
   publishCurrentGuardedAsync,
   repairCurrentFromCommittedSnapshot,
@@ -398,15 +399,76 @@ export const promoteFileVersionToLibrary = (
         committedVersions: existingVersions,
         fallbackSourceAbsPath: args.sourceAbsPath,
       });
-      return {
-        file: existingFile,
-        version: latestVersion,
-        currentAbs: verified.currentAbs,
-        snapshotAbs: verified.snapshotAbs,
-        originalAbs: null,
-        skipped: !verified.repaired,
-        prunedVersionCount: 0,
-      };
+      // Never skip when `current/` holds an unsaved external edit AND the committed
+      // snapshot for `args.expectedSha256` is missing/corrupted on disk — fall through
+      // so the incoming bytes are durably preserved in a fresh immutable snapshot.
+      const protectedCopyVerified =
+        !verified.hasUnsavedExternalEdit ||
+        (yield* Effect.promise(() =>
+          hasVerifiedCommittedCopyOnDiskAsync({
+            studioRoot: directories.studioRoot,
+            scopeDir: directories.scopeDir(scope),
+            versions: existingVersions,
+            expectedSha256: args.expectedSha256,
+          }),
+        ));
+      if (protectedCopyVerified) {
+        return {
+          file: existingFile,
+          version: latestVersion,
+          currentAbs: verified.currentAbs,
+          snapshotAbs: verified.snapshotAbs,
+          originalAbs: null,
+          skipped: !verified.repaired,
+          prunedVersionCount: 0,
+        };
+      }
+      // Snapshot for `args.expectedSha256` is missing/corrupted on disk while live `current/`
+      // holds an unsaved external edit: preserve the incoming bytes in history ONLY
+      // (`publishCurrent: false`) and then preserve the live external edit on top so deleting
+      // a chat NEVER reverts an active external edit in `current/`.
+      const { fileLock: _ignoredLock, pruneMaxVersions: _ignoredPrune, ...unlockedArgs } = args;
+      const archivedIncoming = yield* promoteFileVersionToLibrary({
+        ...unlockedArgs,
+        skipIfLatestMatches: false,
+        publishCurrent: false,
+      });
+      if (verified.liveHash !== undefined) {
+        const preservedLive = yield* promoteFileVersionToLibrary({
+          store,
+          directories,
+          scope,
+          fileId,
+          sourceAbsPath: verified.currentAbs,
+          sourceContainmentRoot: directories.studioRoot,
+          sourceExpectedIdentity: { dev: verified.liveHash.dev, ino: verified.liveHash.ino },
+          expectedSha256: verified.liveHash.sha256,
+          expectedSizeBytes: verified.liveHash.sizeBytes,
+          displayName: archivedIncoming.file.displayName,
+          relativePath: archivedIncoming.file.relativePath,
+          origin: archivedIncoming.file.origin,
+          mimeType: archivedIncoming.file.mimeType,
+          sourceChatId: archivedIncoming.file.sourceChatId,
+          runId: null,
+          skipIfLatestMatches: false,
+          publishCurrent: false,
+          ...(args.pruneMaxVersions !== undefined
+            ? { pruneMaxVersions: args.pruneMaxVersions }
+            : {}),
+        });
+        return preservedLive;
+      }
+      if (args.pruneMaxVersions !== undefined) {
+        const pruned = yield* pruneExcessVersions(
+          store,
+          directories,
+          scope,
+          fileId,
+          args.pruneMaxVersions,
+        );
+        return { ...archivedIncoming, prunedVersionCount: pruned };
+      }
+      return archivedIncoming;
     }
 
     const shouldPublishCurrent = args.publishCurrent !== false;
@@ -687,10 +749,20 @@ export const promoteFileVersionToLibrary = (
               catch: () => undefined,
             }).pipe(Effect.orElseSucceed(() => null));
             if (backupHash !== null) {
-              const alreadyKnown =
-                backupHash.sha256 === staged.sha256 ||
-                existingVersions.some((v) => v.sha256 === backupHash.sha256);
-              if (alreadyKnown) {
+              // Verify actual protected snapshot bytes on disk — never unlink the last
+              // surviving copy solely because a SQLite row recorded a matching hash.
+              const hasProtectedCopyOnDisk = yield* Effect.promise(() =>
+                hasVerifiedCommittedCopyOnDiskAsync({
+                  studioRoot: directories.studioRoot,
+                  scopeDir: directories.scopeDir(scope),
+                  versions: existingVersions,
+                  expectedSha256: backupHash.sha256,
+                  ...(backupHash.sha256 === staged.sha256
+                    ? { extraCandidateAbs: snapshotAbs }
+                    : {}),
+                }),
+              );
+              if (hasProtectedCopyOnDisk) {
                 backupSafeToUnlink = true;
               } else {
                 const preservedConcurrent = yield* promoteFileVersionToLibrary({
@@ -819,3 +891,72 @@ export const promoteFileVersionToLibrary = (
 
   return args.fileLock !== undefined ? args.fileLock(args.scope, args.fileId, work) : work;
 };
+
+/**
+ * Re-records a committed version from its verified on-disk snapshot as the
+ * newest SQLite version WITHOUT modifying live `current/`. Used after saving
+ * an older backup or pruned working draft into history so SQLite and `current/`
+ * stay aligned on the newer content.
+ */
+export const reRecordVerifiedSnapshotAsLatest = (args: {
+  readonly store: StudioStoreService;
+  readonly directories: StudioDirectoriesService;
+  readonly scope: StudioScope;
+  readonly file: StudioLibraryFile;
+  readonly targetVersion: StudioLibraryFileVersion;
+  readonly fallbackLiveCurrentAbs?: string;
+  readonly pruneMaxVersions?: number;
+  readonly fileLock?: StudioLibraryFileLock;
+}): Effect.Effect<PromoteFileVersionResult | null> =>
+  Effect.gen(function* () {
+    const { store, directories, scope, file, targetVersion } = args;
+    const candidates: Array<string> = [];
+    const snapAbs = yield* directories
+      .validateAttachmentRelativePath(scope, targetVersion.snapshotPath)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (snapAbs !== null) {
+      candidates.push(snapAbs);
+    }
+    if (args.fallbackLiveCurrentAbs !== undefined) {
+      candidates.push(args.fallbackLiveCurrentAbs);
+    }
+    for (const candidateAbs of candidates) {
+      const candidateHash = yield* Effect.tryPromise({
+        try: () =>
+          sha256FileNoFollowAsync(candidateAbs, studioMaxFileBytes, {
+            containmentRoot: directories.studioRoot,
+          }),
+        catch: () => undefined,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (candidateHash === null || candidateHash.sha256 !== targetVersion.sha256) {
+        continue;
+      }
+      const recorded = yield* promoteFileVersionToLibrary({
+        store,
+        directories,
+        scope,
+        fileId: file.fileId,
+        sourceAbsPath: candidateAbs,
+        sourceContainmentRoot: directories.studioRoot,
+        sourceExpectedIdentity: { dev: candidateHash.dev, ino: candidateHash.ino },
+        expectedSha256: candidateHash.sha256,
+        expectedSizeBytes: candidateHash.sizeBytes,
+        displayName: file.displayName,
+        relativePath: file.relativePath,
+        origin: file.origin,
+        mimeType: file.mimeType,
+        sourceChatId: file.sourceChatId,
+        writeLibraryOriginal: false,
+        runId: targetVersion.runId,
+        skipIfLatestMatches: false,
+        publishCurrent: false,
+        preferCoWFromSource: candidateAbs === snapAbs,
+        ...(args.pruneMaxVersions !== undefined ? { pruneMaxVersions: args.pruneMaxVersions } : {}),
+        ...(args.fileLock !== undefined ? { fileLock: args.fileLock } : {}),
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (recorded !== null) {
+        return recorded;
+      }
+    }
+    return null;
+  });

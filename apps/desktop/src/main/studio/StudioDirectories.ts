@@ -1,6 +1,6 @@
 import { type StudioAttachmentRef, studioMimeTypeForPath, type StudioScope } from "@zeke/shared";
 import { Context, Data, Effect, Layer } from "effect";
-import { lstatSync, mkdirSync, realpathSync, type Stats } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, realpathSync, type Stats } from "node:fs";
 import path from "node:path";
 import {
   assertSafeIdSegment,
@@ -162,6 +162,7 @@ export interface StudioDirectoriesService {
     chatId: string,
   ) => Effect.Effect<boolean, StudioDirectoryError>;
   readonly hasAccountDirectories: (accountId: string) => Effect.Effect<boolean>;
+  readonly listAccountScopeHashes: (accountId: string) => Effect.Effect<ReadonlyArray<string>>;
   readonly trashAccountDirectories: (
     accountId: string,
   ) => Effect.Effect<boolean, StudioDirectoryError>;
@@ -570,6 +571,32 @@ const makeStudioDirectories = Effect.gen(function* () {
       }
     });
 
+  const listAccountScopeHashes = (accountId: string): Effect.Effect<ReadonlyArray<string>> =>
+    Effect.sync(() => {
+      try {
+        const accountDir = buildAccountDir(buildRoot, accountId);
+        if (
+          !isRealDirectory(lstatIfExists(config.studioRoot)) ||
+          !isRealDirectory(lstatIfExists(buildRoot)) ||
+          !isRealDirectory(lstatIfExists(accountDir))
+        ) {
+          return [];
+        }
+        const hashes: Array<string> = [];
+        for (const entry of readdirSync(accountDir)) {
+          if (!/^[0-9a-f]{32}$/.test(entry)) {
+            continue;
+          }
+          if (isRealDirectory(lstatIfExists(path.join(accountDir, entry)))) {
+            hashes.push(entry);
+          }
+        }
+        return hashes;
+      } catch {
+        return [];
+      }
+    });
+
   const trashAccountDirectories = (
     accountId: string,
   ): Effect.Effect<boolean, StudioDirectoryError> =>
@@ -698,6 +725,7 @@ const makeStudioDirectories = Effect.gen(function* () {
     pickSavePath: fileShell.pickSavePath,
     trashChatWorkDir,
     hasAccountDirectories,
+    listAccountScopeHashes,
     trashAccountDirectories,
     pickFiles: fileShell.pickFiles,
   };

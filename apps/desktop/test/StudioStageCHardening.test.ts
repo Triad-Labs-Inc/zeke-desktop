@@ -274,14 +274,27 @@ describe("Studio M1 Stage C Hardening · Containment, durability, PDF extraction
         rmSync(`${newPath}-shm`, { force: true });
 
         // Boot Studio: opening Scope A automatically migrates legacy `<scopeHash>.sqlite`!
+        // Also seed an UNOPENED legacy workspace (`ws-unopened-legacy`) whose directory exists
+        // under `<accountDir>/<scopeHash>/` and whose legacy DB was never opened in this session
+        // and is NOT in `Workspaces.view`, verifying durable cleanup across restart!
+        const unopenedScope = { accountId: "acct-a", workspaceId: "ws-unopened-legacy" } as const;
+        const unopenedLegacyPath = path.join(
+          storageRoot,
+          studioFolderName,
+          legacyStudioDbFileName(unopenedScope),
+        );
+        writeFileSync(unopenedLegacyPath, readFileSync(legacyPath));
         const harness = makeStudioHarness({ storageRoot, studioRoot });
         yield* Effect.gen(function* () {
           const studio = yield* Studio;
+          const dirs = yield* StudioDirectories;
+          yield* dirs.ensureScopeRoots(unopenedScope);
           const snap = yield* studio.getSnapshot;
           assert.strictEqual(snap.chats.length, 1);
           assert.strictEqual(snap.chats[0]?.chat.title, "Pre-Migration Chat");
           assert.isTrue(existsSync(newPath));
           assert.isFalse(existsSync(legacyPath));
+          assert.isTrue(existsSync(unopenedLegacyPath));
 
           // Simulate production `Accounts.signOut` which REMOVES the account entry completely!
           yield* harness.signOutAccount("acct-a", { removeEntry: true });
@@ -295,11 +308,12 @@ describe("Studio M1 Stage C Hardening · Containment, durability, PDF extraction
             assert.strictEqual(unknownDel.error, "not_found");
           }
 
-          // Explicit account removal succeeds even though the account entry was removed on sign-out!
+          // Explicit account removal deletes BOTH migrated AND unopened legacy DBs!
           const removed = yield* studio.deleteAccountData("acct-a");
           assert.isTrue(removed.ok && removed.data.trashedAccount);
           assert.isFalse(yield* studio.hasAccountData("acct-a"));
           assert.isFalse(existsSync(newPath));
+          assert.isFalse(existsSync(unopenedLegacyPath));
         }).pipe(Effect.provide(harness.layer));
       }),
   );
@@ -443,6 +457,172 @@ describe("Studio M1 Stage C Hardening · Containment, durability, PDF extraction
             1,
           );
           indexer.dispose();
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "preserves last surviving backup copy when snapshot is missing on disk, enforces strictVerify without manifest when live edit differs, and paginates listLibraryFiles",
+    () =>
+      Effect.gen(function* () {
+        const storageRoot = makeTempDir("zeke-stagec-lastcopy-db-");
+        const studioRoot = makeTempDir("zeke-stagec-lastcopy-root-");
+        const harness = makeStudioHarness({ storageRoot, studioRoot });
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const dirs = yield* StudioDirectories;
+
+          const created = yield* studio.createChat({
+            title: "Last Copy Chat",
+            expectedScope: scopeA,
+          });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+          const chatId = created.data.chatId;
+          const chatPaths = yield* dirs.ensureChatWorkDir(scopeA, chatId);
+
+          // 1. Seed a file, delete its v1 snapshot on disk, and leave a `.preserve-prev-*` backup
+          //    whose bytes match the v1 hash recorded in SQLite: recovery MUST NOT unlink it as a
+          //    duplicate; it must promote a fresh verified snapshot first!
+          const workReport = path.join(chatPaths.workDir, "report.txt");
+          writeFileSync(workReport, "last-surviving-v1-bytes");
+          const cap1 = yield* captureChatWorkFiles(store, dirs, scopeA, chatId);
+          assert.strictEqual(cap1.captured.length, 1);
+          const fileId = cap1.captured[0]!.file.fileId;
+          const v1SnapRel = cap1.captured[0]!.version.snapshotPath;
+          const v1SnapAbs = path.join(dirs.scopeDir(scopeA), ...v1SnapRel.split("/"));
+          const libPaths = dirs.libraryFilePaths(scopeA, fileId);
+          rmSync(v1SnapAbs, { force: true });
+          const lastCopyBackup = path.join(libPaths.currentDir, `${preserveBackupPrefix}onlycopy`);
+          writeFileSync(lastCopyBackup, "last-surviving-v1-bytes");
+
+          const rec = yield* recoverInterruptedScopeStorage(store, dirs, scopeA);
+          assert.isTrue(rec.repairedFileIds.includes(fileId));
+          assert.isFalse(existsSync(lastCopyBackup));
+          const versionsAfterBackup = yield* store.listLibraryFileVersions(scopeA, fileId);
+          const hasVerifiedOnDisk = versionsAfterBackup.some((v) => {
+            const p = path.join(dirs.scopeDir(scopeA), ...v.snapshotPath.split("/"));
+            return existsSync(p) && readFileSync(p, "utf8") === "last-surviving-v1-bytes";
+          });
+          assert.isTrue(hasVerifiedOnDisk);
+
+          // 2. Strict pre-delete verification WITHOUT manifest provenance when the latest snapshot
+          //    is missing on disk AND live `current/` holds a different external edit:
+          //    `captureChatWorkFiles(..., { strictVerify: true })` MUST preserve `workReport` in a
+          //    fresh immutable snapshot instead of skipping!
+          const manifestPath = path.join(chatPaths.chatDir, "staged-manifest.json");
+          rmSync(manifestPath, { force: true });
+          const allVersions = yield* store.listLibraryFileVersions(scopeA, fileId);
+          for (const v of allVersions) {
+            rmSync(path.join(dirs.scopeDir(scopeA), ...v.snapshotPath.split("/")), { force: true });
+          }
+          const currentAbs = path.join(libPaths.currentDir, "report.txt");
+          writeFileSync(currentAbs, "unsaved-external-edit-in-current");
+          const strictRes = yield* captureChatWorkFiles(store, dirs, scopeA, chatId, {
+            strictVerify: true,
+          });
+          assert.strictEqual(strictRes.skippedRegularFiles, 0);
+          const versionsAfterStrict = yield* store.listLibraryFileVersions(scopeA, fileId);
+          const hasWorkCopySnapshot = versionsAfterStrict.some((v) => {
+            const p = path.join(dirs.scopeDir(scopeA), ...v.snapshotPath.split("/"));
+            return existsSync(p) && readFileSync(p, "utf8") === "last-surviving-v1-bytes";
+          });
+          const hasExternalEditSnapshot = versionsAfterStrict.some((v) => {
+            const p = path.join(dirs.scopeDir(scopeA), ...v.snapshotPath.split("/"));
+            return existsSync(p) && readFileSync(p, "utf8") === "unsaved-external-edit-in-current";
+          });
+          assert.isTrue(hasWorkCopySnapshot);
+          assert.isTrue(hasExternalEditSnapshot);
+          // Live `current/` MUST remain on the active external edit (never reverted to stale work copy)!
+          assert.strictEqual(readFileSync(currentAbs, "utf8"), "unsaved-external-edit-in-current");
+
+          // 2b. Missing `current/` directory itself is recreated & restored by startup recovery,
+          //     and reconciling an older `.preserve-prev-*` backup preserves it in history WITHOUT
+          //     overwriting newer live `current/` bytes!
+          rmSync(libPaths.currentDir, { recursive: true, force: true });
+          const missingDirRecovery = yield* recoverInterruptedScopeStorage(store, dirs, scopeA);
+          assert.isTrue(missingDirRecovery.repairedFileIds.includes(fileId));
+          assert.strictEqual(readFileSync(currentAbs, "utf8"), "unsaved-external-edit-in-current");
+          const olderBackupAbs = path.join(libPaths.currentDir, `${preserveBackupPrefix}older`);
+          writeFileSync(olderBackupAbs, "older-moved-aside-backup-bytes");
+          yield* recoverInterruptedScopeStorage(store, dirs, scopeA);
+          assert.isFalse(existsSync(olderBackupAbs));
+          // Newer live `current/` MUST remain intact (never regressed to older backup)!
+          assert.strictEqual(readFileSync(currentAbs, "utf8"), "unsaved-external-edit-in-current");
+
+          // 2c. Strict pre-delete verification with a stale pruned working draft (`work/` holds
+          //     v1, library advanced to newer v_new, v1 snapshot removed) preserves v1 in history
+          //     WITHOUT overwriting newer live `current/`!
+          const newerSrc = path.join(chatPaths.workDir, "newer-tmp.txt");
+          writeFileSync(newerSrc, "newer-library-v25-bytes");
+          const newerHash = yield* Effect.promise(() => sha256FileNoFollowAsync(newerSrc));
+          yield* promoteFileVersionToLibrary({
+            store,
+            directories: dirs,
+            scope: scopeA,
+            fileId,
+            sourceAbsPath: newerSrc,
+            expectedSha256: newerHash.sha256,
+            expectedSizeBytes: newerHash.sizeBytes,
+            displayName: "report.txt",
+            relativePath: "report.txt",
+            origin: "generated",
+            mimeType: "text/plain",
+            sourceChatId: chatId,
+          });
+          rmSync(newerSrc, { force: true });
+          // Remove all v1 snapshots AND original so `workReport` ("last-surviving-v1-bytes") is unbacked.
+          for (const v of yield* store.listLibraryFileVersions(scopeA, fileId)) {
+            if (v.sha256 !== newerHash.sha256) {
+              rmSync(path.join(dirs.scopeDir(scopeA), ...v.snapshotPath.split("/")), {
+                force: true,
+              });
+            }
+          }
+          rmSync(path.join(libPaths.originalDir, "report.txt"), { force: true });
+          // Re-seed manifest so `workReport` is recognized as previously captured stale draft.
+          const manifestFile = path.join(chatPaths.chatDir, "staged-manifest.json");
+          const workV1Hash = yield* Effect.promise(() => sha256FileNoFollowAsync(workReport));
+          writeFileSync(
+            manifestFile,
+            JSON.stringify([
+              {
+                fileId,
+                stagedWorkRelPath: "report.txt",
+                stagedSha256: workV1Hash.sha256,
+              },
+            ]),
+          );
+          yield* captureChatWorkFiles(store, dirs, scopeA, chatId, { strictVerify: true });
+          assert.strictEqual(readFileSync(currentAbs, "utf8"), "newer-library-v25-bytes");
+
+          // 3. Keyset pagination via `listLibraryFiles({ limit, after })` visits every file cleanly.
+          for (let i = 0; i < 3; i += 1) {
+            const extraPath = path.join(chatPaths.workDir, `page-${i}.txt`);
+            writeFileSync(extraPath, `page-body-${i}`);
+          }
+          yield* captureChatWorkFiles(store, dirs, scopeA, chatId);
+          const allUnpaged = yield* store.listLibraryFiles(scopeA, { limit: 100 });
+          assert.isTrue(allUnpaged.length >= 4);
+          const pagedIds: Array<string> = [];
+          let cursor: { readonly updatedAt: string; readonly fileId: string } | undefined;
+          while (true) {
+            const batch = yield* store.listLibraryFiles(scopeA, {
+              limit: 2,
+              ...(cursor !== undefined ? { after: cursor } : {}),
+            });
+            if (batch.length === 0) break;
+            for (const f of batch) pagedIds.push(f.fileId);
+            const tail = batch.at(-1)!;
+            cursor = { updatedAt: tail.updatedAt, fileId: tail.fileId };
+            if (batch.length < 2) break;
+          }
+          assert.deepStrictEqual(
+            pagedIds,
+            allUnpaged.map((f) => f.fileId),
+          );
         }).pipe(Effect.provide(harness.layer));
       }),
   );

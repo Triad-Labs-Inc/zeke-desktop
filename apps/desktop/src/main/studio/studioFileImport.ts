@@ -167,7 +167,10 @@ export const stageWorkingCopyForChat = (args: {
     const chatPaths = yield* args.directories.ensureChatWorkDir(args.scope, args.chatId);
     const sanitizedName = sanitizeAttachmentName(args.preferredName);
     const srcHash = yield* Effect.tryPromise({
-      try: () => sha256FileNoFollowAsync(args.sourceAbsPath, studioMaxFileBytes),
+      try: () =>
+        sha256FileNoFollowAsync(args.sourceAbsPath, studioMaxFileBytes, {
+          containmentRoot: args.directories.studioRoot,
+        }),
       catch: () =>
         new StudioStageError({
           message: "Could not verify attachment before staging.",
@@ -193,7 +196,10 @@ export const stageWorkingCopyForChat = (args: {
     );
     if (existingStat !== undefined && !existingStat.isSymbolicLink() && existingStat.isFile()) {
       const existingHash = yield* Effect.tryPromise({
-        try: () => sha256FileNoFollowAsync(directCandidate, studioMaxFileBytes),
+        try: () =>
+          sha256FileNoFollowAsync(directCandidate, studioMaxFileBytes, {
+            containmentRoot: args.directories.studioRoot,
+          }),
         catch: () => new StudioStageError({ message: "existing_unreadable" }),
       }).pipe(Effect.orElseSucceed(() => null));
       if (existingHash !== null && existingHash.sha256 === srcHash.sha256) {
@@ -214,6 +220,8 @@ export const stageWorkingCopyForChat = (args: {
           maxBytes: studioMaxFileBytes,
           expectedSha256: srcHash.sha256,
           verifyReadBack: true,
+          sourceContainmentRoot: args.directories.studioRoot,
+          expectedIdentity: { dev: srcHash.dev, ino: srcHash.ino },
         }),
       catch: () =>
         new StudioStageError({
@@ -337,7 +345,10 @@ export const importAttachmentsToLibrary = (args: {
         }
 
         const hashed = yield* Effect.tryPromise({
-          try: () => sha256FileNoFollowAsync(importAbsPath.absPath, studioMaxFileBytes),
+          try: () =>
+            sha256FileNoFollowAsync(importAbsPath.absPath, studioMaxFileBytes, {
+              containmentRoot: directories.studioRoot,
+            }),
           catch: () =>
             new StudioStageError({
               message: "Could not verify imported attachment.",
@@ -362,6 +373,8 @@ export const importAttachmentsToLibrary = (args: {
           scope,
           fileId,
           sourceAbsPath: importAbsPath.absPath,
+          sourceContainmentRoot: directories.studioRoot,
+          sourceExpectedIdentity: { dev: hashed.hash.dev, ino: hashed.hash.ino },
           expectedSha256: hashed.hash.sha256,
           expectedSizeBytes: hashed.hash.sizeBytes,
           displayName: copied.ref.name,

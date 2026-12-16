@@ -287,6 +287,7 @@ const listAccountStudioDbEntries = (
   storageRoot: string,
   accountId: string,
   knownWorkspaceIds?: ReadonlyArray<string>,
+  knownScopeHashes?: ReadonlyArray<string>,
 ): ReadonlyArray<string> => {
   if (accountId.trim().length === 0 || accountId.includes("\0")) {
     return [];
@@ -306,6 +307,16 @@ const listAccountStudioDbEntries = (
       }
     }
   }
+  if (knownScopeHashes !== undefined) {
+    for (const scopeHash of knownScopeHashes) {
+      if (!/^[0-9a-f]{32}$/.test(scopeHash)) {
+        continue;
+      }
+      for (const suffix of sideFileSuffixes) {
+        legacyExactNames.add(`${scopeHash}.sqlite${suffix}`);
+      }
+    }
+  }
   const matches: Array<string> = [];
   for (const name of readdirSync(folder)) {
     if (!name.startsWith(prefix) && !legacyExactNames.has(name)) {
@@ -319,15 +330,19 @@ const listAccountStudioDbEntries = (
 /**
  * Returns `true` when any Studio SQLite database or sidecar file exists on disk
  * for `accountId` under `<storageRoot>/studio/` (including legacy unprefixed
- * scope DBs for any `knownWorkspaceIds`).
+ * scope DBs matched via `knownWorkspaceIds` or durable `knownScopeHashes`).
  */
 export const hasStudioAccountDbFiles = (
   storageRoot: string,
   accountId: string,
   knownWorkspaceIds?: ReadonlyArray<string>,
+  knownScopeHashes?: ReadonlyArray<string>,
 ): boolean => {
   try {
-    return listAccountStudioDbEntries(storageRoot, accountId, knownWorkspaceIds).length > 0;
+    return (
+      listAccountStudioDbEntries(storageRoot, accountId, knownWorkspaceIds, knownScopeHashes)
+        .length > 0
+    );
   } catch {
     return false;
   }
@@ -342,6 +357,7 @@ export const deleteStudioAccountDbFiles = (
   storageRoot: string,
   accountId: string,
   knownWorkspaceIds?: ReadonlyArray<string>,
+  knownScopeHashes?: ReadonlyArray<string>,
 ): number => {
   const folder = path.join(storageRoot, studioFolderName);
   return withStoreIO(folder, "delete_account_dbs", () => {
@@ -363,7 +379,12 @@ export const deleteStudioAccountDbFiles = (
         code: "ENOTDIR",
       });
     }
-    const entries = listAccountStudioDbEntries(storageRoot, accountId, knownWorkspaceIds);
+    const entries = listAccountStudioDbEntries(
+      storageRoot,
+      accountId,
+      knownWorkspaceIds,
+      knownScopeHashes,
+    );
     let deleted = 0;
     for (const candidate of entries) {
       const stat = lstatIfExists(candidate);

@@ -20,8 +20,10 @@ import {
   makeKeyedEffectLock,
   makeLibraryFileLock,
   promoteFileVersionToLibrary,
+  pruneExcessVersions,
   readStagedManifest,
   recordStagedManifestEntries,
+  reRecordVerifiedSnapshotAsLatest,
   safeLstatEffect,
   selectPrunableVersionIds,
   type StagedAttachmentEntry,
@@ -397,10 +399,11 @@ export const captureChatWorkFiles = (
         }
 
         let forceRepairFromWork = false;
+        let preserveHistoryOnly = false;
         if (matchedFile !== undefined) {
-          // If `work/` still holds the exact previously-captured bytes, skip unconditionally
-          // during ordinary capture so a concurrent restore or external edit is never regressed.
-          // During `strictVerify` (pre-delete), verify the protected copy actually exists on disk!
+          // Skip untouched previously-captured bytes during ordinary capture. During `strictVerify`,
+          // let latest-matching files go through `skipIfLatestMatches` repair, while older/stale
+          // captured drafts whose snapshot was pruned are saved to history ONLY under one `fileLock`.
           const matchedRef = referencedAttachments.find(
             (ref) => ref.file.fileId === matchedFile?.fileId,
           );
@@ -410,18 +413,25 @@ export const captureChatWorkFiles = (
               scannedRelativePaths.push(workFile.relativePath);
               continue;
             }
-            const verifiedOnDisk = yield* verifyProtectedCopyExists(
-              store,
-              directories,
+            const latestMatched = (yield* store.listLibraryFileVersions(
               scope,
-              matchedFile,
-              hashed.sha256,
-            );
-            if (verifiedOnDisk) {
-              scannedRelativePaths.push(workFile.relativePath);
-              continue;
+              matchedFile.fileId,
+            ))[0];
+            if (latestMatched !== undefined && latestMatched.sha256 !== hashed.sha256) {
+              const verifiedOnDisk = yield* verifyProtectedCopyExists(
+                store,
+                directories,
+                scope,
+                matchedFile,
+                hashed.sha256,
+              );
+              if (verifiedOnDisk) {
+                scannedRelativePaths.push(workFile.relativePath);
+                continue;
+              }
+              forceRepairFromWork = true;
+              preserveHistoryOnly = true;
             }
-            forceRepairFromWork = true;
           }
         }
 
@@ -453,6 +463,12 @@ export const captureChatWorkFiles = (
                 continue;
               }
               forceRepairFromWork = true;
+              if (
+                exactRef.latestVersion !== undefined &&
+                exactRef.latestVersion.sha256 !== hashed.sha256
+              ) {
+                preserveHistoryOnly = true;
+              }
             }
             matchedFile = exactRef.file;
           } else {
@@ -493,8 +509,7 @@ export const captureChatWorkFiles = (
 
         const existingMatched = matchedFile;
         const fileId = existingMatched?.fileId ?? randomUUID();
-
-        const promoteResult = yield* promoteFileVersionToLibrary({
+        const basePromoteArgs = {
           store,
           directories,
           scope,
@@ -507,7 +522,7 @@ export const captureChatWorkFiles = (
           displayName: existingMatched?.displayName ?? workFile.displayName,
           relativePath:
             existingMatched === undefined ? workFile.relativePath : existingMatched.relativePath,
-          origin: existingMatched === undefined ? "generated" : existingMatched.origin,
+          origin: existingMatched === undefined ? ("generated" as const) : existingMatched.origin,
           mimeType:
             existingMatched === undefined
               ? studioMimeTypeForPath(workFile.relativePath)
@@ -515,11 +530,61 @@ export const captureChatWorkFiles = (
           sourceChatId: existingMatched === undefined ? chatId : existingMatched.sourceChatId,
           writeLibraryOriginal: existingMatched === undefined,
           runId,
-          skipIfLatestMatches: !forceRepairFromWork,
           preferCoWFromSource: false,
-          pruneMaxVersions: maxVersions,
-          ...(options?.fileLock !== undefined ? { fileLock: options.fileLock } : {}),
-        }).pipe(
+        };
+
+        const runPromotion = preserveHistoryOnly
+          ? (() => {
+              const atomicHistorySave = Effect.gen(function* () {
+                const authoritativeHead = (yield* store.listLibraryFileVersions(scope, fileId))[0];
+                const savedHistory = yield* promoteFileVersionToLibrary({
+                  ...basePromoteArgs,
+                  skipIfLatestMatches: false,
+                  publishCurrent: false,
+                });
+                if (authoritativeHead !== undefined && authoritativeHead.sha256 !== hashed.sha256) {
+                  const restoredHead = yield* reRecordVerifiedSnapshotAsLatest({
+                    store,
+                    directories,
+                    scope,
+                    file: savedHistory.file,
+                    targetVersion: authoritativeHead,
+                    fallbackLiveCurrentAbs: savedHistory.currentAbs,
+                    pruneMaxVersions: maxVersions,
+                  });
+                  if (restoredHead === null) {
+                    return yield* Effect.fail(
+                      new StudioPromotionError({
+                        code: "io_error",
+                        message:
+                          "Could not keep latest Studio library version intact while archiving working draft.",
+                      }),
+                    );
+                  }
+                  return restoredHead;
+                }
+                const pruned = yield* pruneExcessVersions(
+                  store,
+                  directories,
+                  scope,
+                  fileId,
+                  maxVersions,
+                );
+                return { ...savedHistory, prunedVersionCount: pruned };
+              });
+              return options?.fileLock !== undefined
+                ? options.fileLock(scope, fileId, atomicHistorySave)
+                : atomicHistorySave;
+            })()
+          : promoteFileVersionToLibrary({
+              ...basePromoteArgs,
+              skipIfLatestMatches: !forceRepairFromWork,
+              publishCurrent: true,
+              pruneMaxVersions: maxVersions,
+              ...(options?.fileLock !== undefined ? { fileLock: options.fileLock } : {}),
+            });
+
+        const promoteResult = yield* runPromotion.pipe(
           Effect.map((entry) => ({ ok: true as const, entry })),
           Effect.catch((error) =>
             Effect.succeed({
@@ -538,22 +603,23 @@ export const captureChatWorkFiles = (
           }
           continue;
         }
+        const finalEntry = promoteResult.entry;
         scannedRelativePaths.push(workFile.relativePath);
         const capturedEntry = {
-          fileId: promoteResult.entry.file.fileId,
+          fileId: finalEntry.file.fileId,
           stagedWorkRelPath: workFile.relativePath,
           stagedSha256: hashed.sha256,
         };
         options?.stagedTracker?.record(scopeKeyOf(scope), chatId, capturedEntry);
         manifestUpdates.push(capturedEntry);
-        if (promoteResult.entry.skipped) {
+        if (finalEntry.skipped) {
           continue;
         }
-        prunedVersionCount += promoteResult.entry.prunedVersionCount;
-        existingByRelPath.set(promoteResult.entry.file.relativePath, promoteResult.entry.file);
+        prunedVersionCount += finalEntry.prunedVersionCount;
+        existingByRelPath.set(finalEntry.file.relativePath, finalEntry.file);
         captured.push({
-          file: promoteResult.entry.file,
-          version: promoteResult.entry.version,
+          file: finalEntry.file,
+          version: finalEntry.version,
         });
       }
 

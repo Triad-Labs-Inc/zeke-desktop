@@ -18,6 +18,7 @@ import {
   studioMaxLibraryVersions,
   StudioPromotionError,
 } from "./studioLibraryPromotion.ts";
+import { hasVerifiedCommittedCopyOnDiskAsync } from "./studioLibraryPublish.ts";
 import {
   formatStudioStoreError,
   runStoreAnswer,
@@ -236,7 +237,10 @@ export const restoreLibraryFileVersion = (
     }
 
     const snapHashed = yield* Effect.tryPromise({
-      try: () => sha256FileNoFollowAsync(snapshotAbs, studioMaxFileBytes),
+      try: () =>
+        sha256FileNoFollowAsync(snapshotAbs, studioMaxFileBytes, {
+          containmentRoot: directories.studioRoot,
+        }),
       catch: () => new RestoreFailure({ error: "storage_error", message: corruptSnapshotMessage }),
     });
     if (snapHashed.sha256 !== targetVersion.sha256) {
@@ -259,7 +263,12 @@ export const restoreLibraryFileVersion = (
     const inspectLiveCurrent = (): Effect.Effect<
       {
         readonly liveCurrentAbs: string | null;
-        readonly liveHash: { readonly sha256: string; readonly sizeBytes: number } | null;
+        readonly liveHash: {
+          readonly sha256: string;
+          readonly sizeBytes: number;
+          readonly dev: number;
+          readonly ino: number;
+        } | null;
       },
       RestoreFailure | StudioPromotionError
     > =>
@@ -309,7 +318,10 @@ export const restoreLibraryFileVersion = (
           );
         }
         const hashed = yield* Effect.tryPromise({
-          try: () => sha256FileNoFollowAsync(liveCurrentAbs, studioMaxFileBytes),
+          try: () =>
+            sha256FileNoFollowAsync(liveCurrentAbs, studioMaxFileBytes, {
+              containmentRoot: directories.studioRoot,
+            }),
           catch: () =>
             new RestoreFailure({
               error: "storage_error",
@@ -318,7 +330,12 @@ export const restoreLibraryFileVersion = (
         });
         return {
           liveCurrentAbs,
-          liveHash: { sha256: hashed.sha256, sizeBytes: hashed.sizeBytes },
+          liveHash: {
+            sha256: hashed.sha256,
+            sizeBytes: hashed.sizeBytes,
+            dev: hashed.dev,
+            ino: hashed.ino,
+          },
         };
       });
 
@@ -375,7 +392,10 @@ export const restoreLibraryFileVersion = (
           );
         }
         const hashedNow = yield* Effect.tryPromise({
-          try: () => sha256FileNoFollowAsync(currentAbs, studioMaxFileBytes),
+          try: () =>
+            sha256FileNoFollowAsync(currentAbs, studioMaxFileBytes, {
+              containmentRoot: directories.studioRoot,
+            }),
           catch: () =>
             new StudioPromotionError({
               code: "concurrent_change",
@@ -415,7 +435,18 @@ export const restoreLibraryFileVersion = (
         const liveMatchesTarget = observedLiveSha256 === targetVersion.sha256;
 
         if (liveCurrentAbs !== null && liveHash !== null) {
-          if (latestVersion === undefined || liveHash.sha256 !== latestVersion.sha256) {
+          const liveMatchesLatestOnDisk =
+            latestVersion !== undefined &&
+            liveHash.sha256 === latestVersion.sha256 &&
+            (yield* Effect.promise(() =>
+              hasVerifiedCommittedCopyOnDiskAsync({
+                studioRoot: directories.studioRoot,
+                scopeDir,
+                versions: existingVersions,
+                expectedSha256: liveHash.sha256,
+              }),
+            ));
+          if (!liveMatchesLatestOnDisk) {
             // Defer pruning until after the restored version commits so `targetVersion` can never be pruned first.
             // Skip publishing `current/` here because Step 4 atomically replaces it with the restored target.
             const preserved = yield* promoteFileVersionToLibrary({
@@ -424,6 +455,8 @@ export const restoreLibraryFileVersion = (
               scope,
               fileId,
               sourceAbsPath: liveCurrentAbs,
+              sourceContainmentRoot: directories.studioRoot,
+              sourceExpectedIdentity: { dev: liveHash.dev, ino: liveHash.ino },
               expectedSha256: liveHash.sha256,
               expectedSizeBytes: liveHash.sizeBytes,
               displayName: currentFile.displayName,
@@ -480,6 +513,8 @@ export const restoreLibraryFileVersion = (
           scope,
           fileId,
           sourceAbsPath: snapshotAbs,
+          sourceContainmentRoot: directories.studioRoot,
+          sourceExpectedIdentity: { dev: snapHashed.dev, ino: snapHashed.ino },
           expectedSha256: targetVersion.sha256,
           expectedSizeBytes: snapHashed.sizeBytes,
           displayName: currentFile.displayName,
@@ -514,7 +549,10 @@ export const restoreLibraryFileVersion = (
               );
             return Effect.gen(function* () {
               const backupHash = yield* Effect.tryPromise({
-                try: () => sha256FileNoFollowAsync(replacedBackupAbs, studioMaxFileBytes),
+                try: () =>
+                  sha256FileNoFollowAsync(replacedBackupAbs, studioMaxFileBytes, {
+                    containmentRoot: directories.studioRoot,
+                  }),
                 catch: () =>
                   new StudioPromotionError({
                     code: "io_error",
@@ -525,7 +563,23 @@ export const restoreLibraryFileVersion = (
                 backupHash.sha256 === observedLiveSha256 ||
                 backupHash.sha256 === targetVersion.sha256
               ) {
-                return undefined;
+                const currentVersions = yield* store
+                  .listLibraryFileVersions(scope, fileId)
+                  .pipe(Effect.orElseSucceed(() => existingVersions));
+                const verifiedCopyExists = yield* Effect.promise(() =>
+                  hasVerifiedCommittedCopyOnDiskAsync({
+                    studioRoot: directories.studioRoot,
+                    scopeDir,
+                    versions: currentVersions,
+                    expectedSha256: backupHash.sha256,
+                    ...(backupHash.sha256 === targetVersion.sha256
+                      ? { extraCandidateAbs: snapshotAbs }
+                      : {}),
+                  }),
+                );
+                if (verifiedCopyExists) {
+                  return undefined;
+                }
               }
               // An external editor saved (in-place or atomic rename) between the final check and
               // swap: preserve the moved-aside file as a version first. If `publishedCurrent` is
@@ -538,6 +592,8 @@ export const restoreLibraryFileVersion = (
                 scope,
                 fileId,
                 sourceAbsPath: replacedBackupAbs,
+                sourceContainmentRoot: directories.studioRoot,
+                sourceExpectedIdentity: { dev: backupHash.dev, ino: backupHash.ino },
                 expectedSha256: backupHash.sha256,
                 expectedSizeBytes: backupHash.sizeBytes,
                 displayName: currentFile.displayName,
@@ -564,6 +620,8 @@ export const restoreLibraryFileVersion = (
                 scope,
                 fileId,
                 sourceAbsPath: snapshotAbs,
+                sourceContainmentRoot: directories.studioRoot,
+                sourceExpectedIdentity: { dev: snapHashed.dev, ino: snapHashed.ino },
                 expectedSha256: targetVersion.sha256,
                 expectedSizeBytes: snapHashed.sizeBytes,
                 displayName: captured.file.displayName,
@@ -613,6 +671,11 @@ export const restoreLibraryFileVersion = (
                 scope,
                 fileId,
                 sourceAbsPath: latestLive.liveCurrentAbs,
+                sourceContainmentRoot: directories.studioRoot,
+                sourceExpectedIdentity: {
+                  dev: latestLive.liveHash.dev,
+                  ino: latestLive.liveHash.ino,
+                },
                 expectedSha256: latestLive.liveHash.sha256,
                 expectedSizeBytes: latestLive.liveHash.sizeBytes,
                 displayName: currentFile.displayName,
@@ -666,6 +729,8 @@ export const restoreLibraryFileVersion = (
             scope,
             fileId,
             sourceAbsPath: postLive.liveCurrentAbs,
+            sourceContainmentRoot: directories.studioRoot,
+            sourceExpectedIdentity: { dev: postLive.liveHash.dev, ino: postLive.liveHash.ino },
             expectedSha256: postLive.liveHash.sha256,
             expectedSizeBytes: postLive.liveHash.sizeBytes,
             displayName: finalRestoredFile.displayName,

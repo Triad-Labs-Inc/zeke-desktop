@@ -311,12 +311,53 @@ export const publishCurrentGuardedAsync = async (args: {
   }
 };
 
+export const hasVerifiedCommittedCopyOnDiskAsync = async (args: {
+  readonly studioRoot: string;
+  readonly scopeDir: string;
+  readonly versions: ReadonlyArray<StudioLibraryFileVersion>;
+  readonly expectedSha256: string;
+  readonly extraCandidateAbs?: string;
+}): Promise<boolean> => {
+  const candidates: Array<string> = [];
+  if (args.extraCandidateAbs !== undefined) {
+    candidates.push(args.extraCandidateAbs);
+  }
+  for (const version of args.versions) {
+    if (version.sha256 !== args.expectedSha256) {
+      continue;
+    }
+    const candidate = path.isAbsolute(version.snapshotPath)
+      ? version.snapshotPath
+      : path.join(args.scopeDir, ...version.snapshotPath.split("/"));
+    candidates.push(candidate);
+  }
+  for (const candidate of candidates) {
+    try {
+      const verified = assertContainedPath(args.studioRoot, candidate, { rejectSymlinks: true });
+      const hashed = await sha256FileNoFollowAsync(verified, studioMaxFileBytes, {
+        containmentRoot: args.studioRoot,
+      });
+      if (hashed.sha256 === args.expectedSha256) {
+        return true;
+      }
+    } catch {
+      // Missing, corrupted, or out-of-root candidate; keep checking remaining copies.
+    }
+  }
+  return false;
+};
+
 export interface RepairCurrentResult {
   readonly currentAbs: string;
   readonly snapshotAbs: string;
   readonly repaired: boolean;
   readonly hasUnsavedExternalEdit: boolean;
-  readonly liveHash?: { readonly sha256: string; readonly sizeBytes: number };
+  readonly liveHash?: {
+    readonly sha256: string;
+    readonly sizeBytes: number;
+    readonly dev: number;
+    readonly ino: number;
+  };
 }
 
 /**
@@ -349,22 +390,40 @@ export const repairCurrentFromCommittedSnapshot = (args: {
         }),
     });
     const safeName = sanitizeAttachmentName(path.basename(file.storagePath) || file.displayName);
-    const expectedCurrentAbs = yield* safeAssertContainedEffect(libPaths.currentDir, safeName, {
-      allowNonExistent: true,
-      rejectSymlinks: true,
-    }).pipe(
-      Effect.tap((candidate) =>
-        safeAssertContainedEffect(directories.studioRoot, candidate, {
-          allowNonExistent: true,
-          rejectSymlinks: true,
-        }),
-      ),
+    // Check whether `current/` itself exists before calling `assertContainedPath(currentDir, ...)`:
+    // if `current/` was deleted externally or after a crash, treat `liveStat` as missing so
+    // `ensureLibraryFileDirectories` below recreates it and restores the committed snapshot.
+    const currentDirStat = yield* safeLstatEffect(
+      libPaths.currentDir,
+      "Could not inspect live Studio library folder.",
     );
-
-    const liveStat = yield* safeLstatEffect(
-      expectedCurrentAbs,
-      "Could not inspect live Studio library file.",
-    );
+    let expectedCurrentAbs = path.join(libPaths.currentDir, safeName);
+    let liveStat: Stats | undefined;
+    if (currentDirStat !== undefined) {
+      if (currentDirStat.isSymbolicLink() || !currentDirStat.isDirectory()) {
+        return yield* Effect.fail(
+          new StudioPromotionError({
+            code: "containment",
+            message: "Live Studio library folder is not a regular directory.",
+          }),
+        );
+      }
+      expectedCurrentAbs = yield* safeAssertContainedEffect(libPaths.currentDir, safeName, {
+        allowNonExistent: true,
+        rejectSymlinks: true,
+      }).pipe(
+        Effect.tap((candidate) =>
+          safeAssertContainedEffect(directories.studioRoot, candidate, {
+            allowNonExistent: true,
+            rejectSymlinks: true,
+          }),
+        ),
+      );
+      liveStat = yield* safeLstatEffect(
+        expectedCurrentAbs,
+        "Could not inspect live Studio library file.",
+      );
+    }
 
     let knownCommittedVersions: ReadonlyArray<StudioLibraryFileVersion> =
       args.committedVersions ?? [latestVersion];
@@ -396,7 +455,12 @@ export const repairCurrentFromCommittedSnapshot = (args: {
           snapshotAbs: snapAbs ?? expectedCurrentAbs,
           repaired: false,
           hasUnsavedExternalEdit: false,
-          liveHash: { sha256: liveHash.sha256, sizeBytes: liveHash.sizeBytes },
+          liveHash: {
+            sha256: liveHash.sha256,
+            sizeBytes: liveHash.sizeBytes,
+            dev: liveHash.dev,
+            ino: liveHash.ino,
+          },
         };
       }
       knownCommittedVersions =
@@ -404,8 +468,13 @@ export const repairCurrentFromCommittedSnapshot = (args: {
         (yield* store
           .listLibraryFileVersions(scope, file.fileId)
           .pipe(Effect.orElseSucceed(() => [latestVersion])));
-      const matchesHistoricalCommitted = knownCommittedVersions.some(
-        (v) => v.sha256 === liveHash.sha256,
+      const matchesHistoricalCommitted = yield* Effect.promise(() =>
+        hasVerifiedCommittedCopyOnDiskAsync({
+          studioRoot: directories.studioRoot,
+          scopeDir: directories.scopeDir(scope),
+          versions: knownCommittedVersions,
+          expectedSha256: liveHash.sha256,
+        }),
       );
       if (!matchesHistoricalCommitted) {
         return {
@@ -413,7 +482,12 @@ export const repairCurrentFromCommittedSnapshot = (args: {
           snapshotAbs: snapAbs ?? expectedCurrentAbs,
           repaired: false,
           hasUnsavedExternalEdit: true,
-          liveHash: { sha256: liveHash.sha256, sizeBytes: liveHash.sizeBytes },
+          liveHash: {
+            sha256: liveHash.sha256,
+            sizeBytes: liveHash.sizeBytes,
+            dev: liveHash.dev,
+            ino: liveHash.ino,
+          },
         };
       }
     }
@@ -479,7 +553,13 @@ export const repairCurrentFromCommittedSnapshot = (args: {
                 studioMaxFileBytes,
                 { containmentRoot: directories.studioRoot },
               );
-              if (knownCommittedVersions.some((v) => v.sha256 === movedHash.sha256)) {
+              const hasProtectedCopy = await hasVerifiedCommittedCopyOnDiskAsync({
+                studioRoot: directories.studioRoot,
+                scopeDir: directories.scopeDir(scope),
+                versions: knownCommittedVersions,
+                expectedSha256: movedHash.sha256,
+              });
+              if (hasProtectedCopy) {
                 await unlinkFileBestEffortAsync(guarded.replacedBackupAbs);
               }
             } catch {
@@ -515,7 +595,12 @@ export const repairCurrentFromCommittedSnapshot = (args: {
           snapshotAbs: snapAbs ?? targetCurrentAbs,
           repaired: false,
           hasUnsavedExternalEdit: true,
-          liveHash: { sha256: concurrentHash.sha256, sizeBytes: concurrentHash.sizeBytes },
+          liveHash: {
+            sha256: concurrentHash.sha256,
+            sizeBytes: concurrentHash.sizeBytes,
+            dev: concurrentHash.dev,
+            ino: concurrentHash.ino,
+          },
         };
       }
       return {

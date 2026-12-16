@@ -66,6 +66,7 @@ export interface ListLibraryFilesOptions {
   readonly filter?: StudioLibraryFileFilter;
   readonly includeDeleted?: boolean;
   readonly limit?: number;
+  readonly after?: { readonly updatedAt: string; readonly fileId: string };
 }
 
 export interface RecordLibraryFileVersionInput {
@@ -590,6 +591,10 @@ export const makeLibraryOps = (args: {
         const filter = options?.filter ?? "all";
         if (filter !== "all") {
           conditions.push(sqlFilterClause(filter));
+        }
+        if (options?.after !== undefined) {
+          conditions.push("(f.updated_at < ? OR (f.updated_at = ? AND f.file_id > ?))");
+          params.push(options.after.updatedAt, options.after.updatedAt, options.after.fileId);
         }
 
         const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";

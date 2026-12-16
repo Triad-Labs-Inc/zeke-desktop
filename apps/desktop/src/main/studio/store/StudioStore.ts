@@ -51,10 +51,12 @@ export interface StudioStoreService extends ScopedStudioDatabaseOperations {
   readonly hasAccountData: (
     accountId: string,
     knownWorkspaceIds?: ReadonlyArray<string>,
+    knownScopeHashes?: ReadonlyArray<string>,
   ) => Effect.Effect<boolean>;
   readonly deleteAccountData: (
     accountId: string,
     knownWorkspaceIds?: ReadonlyArray<string>,
+    knownScopeHashes?: ReadonlyArray<string>,
   ) => Effect.Effect<number, StudioStoreError>;
   readonly checkpointAll: Effect.Effect<void>;
   readonly closeAll: Effect.Effect<void>;
@@ -171,9 +173,11 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
             pendingReports.delete(key);
           }
         }),
-      hasAccountData: (accountId, knownWorkspaceIds) =>
-        Effect.sync(() => hasStudioAccountDbFiles(storageRoot, accountId, knownWorkspaceIds)),
-      deleteAccountData: (accountId, knownWorkspaceIds) =>
+      hasAccountData: (accountId, knownWorkspaceIds, knownScopeHashes) =>
+        Effect.sync(() =>
+          hasStudioAccountDbFiles(storageRoot, accountId, knownWorkspaceIds, knownScopeHashes),
+        ),
+      deleteAccountData: (accountId, knownWorkspaceIds, knownScopeHashes) =>
         Effect.try({
           try: () => {
             for (const [key, entry] of Array.from(openDatabases.entries())) {
@@ -181,7 +185,12 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
                 closeEntry(key, entry.db);
               }
             }
-            return deleteStudioAccountDbFiles(storageRoot, accountId, knownWorkspaceIds);
+            return deleteStudioAccountDbFiles(
+              storageRoot,
+              accountId,
+              knownWorkspaceIds,
+              knownScopeHashes,
+            );
           },
           catch: (error) => classifyStudioSqliteError(storageRoot, "delete_account_data", error),
         }),

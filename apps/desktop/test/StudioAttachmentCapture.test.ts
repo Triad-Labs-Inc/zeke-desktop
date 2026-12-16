@@ -127,7 +127,8 @@ describe("Studio M1 attachment import, file capture & restart recovery", () => {
           });
           assert.isTrue(runAns.ok);
 
-          // Wait for run completion and post-run capture to finish promoting BOTH executive-summary.md and notes.md v2.
+          // Wait for run completion and post-run capture (commit + current/ publish + FTS5 index)
+          // to finish promoting BOTH executive-summary.md and notes.md v2.
           yield* waitForEffect(() =>
             Effect.gen(function* () {
               const files = yield* store.listLibraryFiles(scopeA);
@@ -135,7 +136,11 @@ describe("Studio M1 attachment import, file capture & restart recovery", () => {
                 return false;
               }
               const notesVers = yield* store.listLibraryFileVersions(scopeA, notesRef.fileId!);
-              return notesVers.length === 2;
+              if (notesVers.length !== 2) {
+                return false;
+              }
+              const indexedNotes = yield* store.searchLibraryFiles(scopeA, "forecast alpha");
+              return indexedNotes.some((m) => m.fileId === notesRef.fileId);
             }),
           );
 
