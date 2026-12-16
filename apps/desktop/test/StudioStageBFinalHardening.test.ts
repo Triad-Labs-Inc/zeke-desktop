@@ -401,7 +401,14 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
       "Logged in. Account: unknown user",
       "Logged in. Account: not-set",
       "Logged in. Account: not-provided",
+      "Logged in. Account: not-known",
+      "Logged in. Account: not-disclosed",
+      "Logged in. Account: not-yet-set",
       "Logged in. Account: unknown-user",
+      "Logged in. Account: api.key",
+      "Logged in. Account: api/key",
+      "Logged in. Org: org_shared",
+      "Logged in. Org: org_shared User: unknown",
     ];
     const codexSpec = makeCodexCliSpec();
     const agySpec = makeAntigravityCliSpec();
@@ -486,6 +493,31 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
     assert.isString(sharedOrgAlpha.accountFingerprint);
     assert.isString(sharedOrgBeta.accountFingerprint);
     assert.notStrictEqual(sharedOrgAlpha.accountFingerprint, sharedOrgBeta.accountFingerprint);
+
+    // Distinct real identifiers starting with words like `guest-` must NOT collide.
+    const guest123 = await probeProviderCapability(codexSpec, {
+      deps: {
+        resolvedPath: () => "/usr/local/bin",
+        findBinary: () => "/usr/local/bin/codex",
+        execProbe: async (_bin, args) =>
+          args[0] === "--version"
+            ? codexExecOk("codex-cli 0.177.4")
+            : codexExecOk("Logged in. Org: org_shared User: guest-123"),
+      },
+    });
+    const guest456 = await probeProviderCapability(codexSpec, {
+      deps: {
+        resolvedPath: () => "/usr/local/bin",
+        findBinary: () => "/usr/local/bin/codex",
+        execProbe: async (_bin, args) =>
+          args[0] === "--version"
+            ? codexExecOk("codex-cli 0.177.4")
+            : codexExecOk("Logged in. Org: org_shared User: guest-456"),
+      },
+    });
+    assert.isString(guest123.accountFingerprint);
+    assert.isString(guest456.accountFingerprint);
+    assert.notStrictEqual(guest123.accountFingerprint, guest456.accountFingerprint);
   });
 
   it("permanently disables Claude fresh-session retry after an empty successful result", async () => {

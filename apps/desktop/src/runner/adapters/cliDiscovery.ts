@@ -162,7 +162,6 @@ const genericIdentityPlaceholders = new Set([
   "sso",
   "api",
   "api_key",
-  "api-key",
   "apikey",
   "token",
   "cli",
@@ -185,29 +184,67 @@ const genericIdentityPlaceholders = new Set([
   "subscription",
   "standard",
   "basic",
+  "n_a",
   "unknown_user",
+  "unknown_account",
+  "unknown_org",
+  "unknown_email",
+  "unknown_id",
+  "unknown_name",
+  "unknown_profile",
+  "unknown_value",
   "not_available",
-  "not-available",
-  "-",
-  "--",
-  "...",
+  "not_set",
+  "not_provided",
+  "not_configured",
+  "not_assigned",
+  "not_found",
+  "not_specified",
+  "not_applicable",
+  "no_account",
+  "no_user",
+  "no_org",
+  "no_workspace",
+  "no_email",
+  "no_id",
+  "no_name",
+  "no_profile",
+  "no_value",
+  "no_identity",
+  "no_data",
+  "default_user",
+  "default_account",
+  "default_org",
+  "default_workspace",
+  "anonymous_user",
+  "anonymous_account",
+  "guest_user",
+  "guest_account",
+  "local_user",
+  "local_account",
+  "_",
 ]);
 
-const placeholderPrefixPattern =
-  /^(?:not|no|none|unknown|unavailable|unassigned|missing|signed|logged|anonymous|default|guest)$/;
+const negationPlaceholderPattern = /^not_[a-z_]+$/;
+const sharedScopeOnlyKeys = new Set(["org", "organization", "workspace"]);
 
 /**
- * Extracts explicit identity-bearing material (emails or non-generic account/user/org
- * identifiers) from free-form CLI auth status text so generic messages like "Logged in
- * using ChatGPT", "Account: unknown", "Account: not-set", or "Login: successful" never
- * masquerade as a verified per-account fingerprint.
+ * Extracts explicit account-specific identity material (emails or non-generic
+ * account/user identifiers, optionally paired with org/workspace fields) from
+ * free-form CLI auth status text. Matches complete delimiter-normalized
+ * placeholder phrases (and alphabetic `not_*` negations such as `not-known`,
+ * `not-disclosed`, `not-yet-set`) so real IDs like `guest-123` stay distinct
+ * while generic placeholders (`not-set`, `api.key`, `unknown-user`) and
+ * shared-org-only strings without user/account evidence return `null`.
  */
 const extractIdentitySignature = (text: string): string | null => {
   const parts = new Set<string>();
+  let hasAccountSpecificEvidence = false;
   for (const match of text.matchAll(identityEmailPattern)) {
     const token = match[0]?.trim().toLowerCase();
     if (token !== undefined && token.length > 0) {
       parts.add(`email:${token}`);
+      hasAccountSpecificEvidence = true;
     }
   }
   for (const match of text.matchAll(identityFieldPattern)) {
@@ -218,22 +255,25 @@ const extractIdentitySignature = (text: string): string | null => {
       .replace(/^['"([]+/, "")
       .replace(/['")\].:]+$/, "")
       .toLowerCase();
-    const tokenSegments = token !== undefined ? token.split(/[-_./]+/).filter(Boolean) : [];
-    const hasPlaceholderPrefix =
-      tokenSegments.length >= 2 && placeholderPrefixPattern.test(tokenSegments[0] ?? "");
+    const normalizedToken = token?.replace(/[-_./]+/g, "_");
     if (
       baseKey !== undefined &&
       token !== undefined &&
+      normalizedToken !== undefined &&
       token.length >= 2 &&
       !genericIdentityPlaceholders.has(token) &&
-      !hasPlaceholderPrefix
+      !genericIdentityPlaceholders.has(normalizedToken) &&
+      !negationPlaceholderPattern.test(normalizedToken)
     ) {
       const normalizedKey =
         suffix !== undefined && suffix.length > 0 ? `${baseKey}_${suffix}` : baseKey;
       parts.add(`field:${normalizedKey}=${token}`);
+      if (!sharedScopeOnlyKeys.has(baseKey)) {
+        hasAccountSpecificEvidence = true;
+      }
     }
   }
-  if (parts.size === 0) {
+  if (parts.size === 0 || !hasAccountSpecificEvidence) {
     return null;
   }
   return Array.from(parts).toSorted().join("\0");
