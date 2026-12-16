@@ -5,9 +5,9 @@ import { Deferred, Effect } from "effect";
  * Pure in-memory concurrency scheduler for Agentic Studio runs:
  * - At most 1 active run per `(scope, chatId)` (strict FIFO queue per chat).
  * - At most `maxGlobalConcurrentRuns` (3 in M1) active runs across all chats.
- * - Tracks runs awaiting runner readiness + `dispatchRun` handoff so
- *   cancellations, chat deletions, or sign-outs during startup never leak an
- *   uncancelled run or race SQLite closure.
+ * - Startup state (`starting?: { cancelReason; gate }`) lives directly on the
+ *   active slot inside `activeRunsById` so there is never a split-brain window
+ *   between startup cancellation, `forgetRun`, and active-slot release.
  */
 
 export const studioMaxGlobalConcurrentRuns = 3;
@@ -31,17 +31,20 @@ export interface ActiveRunEntry {
   readonly runId: string;
 }
 
+export type StartupCancelReason = "caller" | "shutdown";
+
+interface ActiveSlot extends ActiveRunEntry {
+  starting?: {
+    cancelReason: StartupCancelReason | null;
+    readonly gate: Deferred.Deferred<void>;
+  };
+}
+
 const chatKeyOf = (scopeKey: string, chatId: string): string => `${scopeKey}:${chatId}`;
 
 export class StudioRunScheduler {
-  private readonly activeRunsById = new Map<string, ActiveRunEntry>();
+  private readonly activeRunsById = new Map<string, ActiveSlot>();
   private readonly activeRunByChat = new Map<string, string>();
-  private readonly startingRunIds = new Set<string>();
-  private readonly cancelledDuringStartup = new Set<string>();
-  private readonly dispatchingGates = new Map<
-    string,
-    { readonly entry: ActiveRunEntry; readonly gate: Deferred.Deferred<void> }
-  >();
   private readonly queuedOrder: Array<QueuedRunEntry> = [];
   private readonly maxGlobal: number;
 
@@ -51,6 +54,13 @@ export class StudioRunScheduler {
 
   enqueue(entry: QueuedRunEntry): void {
     this.queuedOrder.push(entry);
+  }
+
+  requeueAt(entry: QueuedRunEntry, index: number): void {
+    if (this.queuedOrder.some((item) => item.runId === entry.runId)) {
+      return;
+    }
+    this.queuedOrder.splice(Math.max(0, Math.min(index, this.queuedOrder.length)), 0, entry);
   }
 
   removeQueued(runId: string): QueuedRunEntry | undefined {
@@ -65,13 +75,13 @@ export class StudioRunScheduler {
   removeQueuedMatching(
     runId: string,
     predicate: (entry: QueuedRunEntry) => boolean,
-  ): QueuedRunEntry | undefined {
-    const idx = this.queuedOrder.findIndex((item) => item.runId === runId && predicate(item));
-    if (idx === -1) {
+  ): { readonly entry: QueuedRunEntry; readonly index: number } | undefined {
+    const index = this.queuedOrder.findIndex((item) => item.runId === runId && predicate(item));
+    if (index === -1) {
       return undefined;
     }
-    const [removed] = this.queuedOrder.splice(idx, 1);
-    return removed;
+    const [entry] = this.queuedOrder.splice(index, 1);
+    return entry !== undefined ? { entry, index } : undefined;
   }
 
   /** Pops the earliest FIFO queued run whose chat has no active run, if a global slot is open. */
@@ -91,96 +101,110 @@ export class StudioRunScheduler {
 
   markStarting(entry: QueuedRunEntry): void {
     const cKey = chatKeyOf(entry.scopeKey, entry.chatId);
-    const activeEntry: ActiveRunEntry = {
+    const slot: ActiveSlot = {
       scope: entry.scope,
       scopeKey: entry.scopeKey,
       chatId: entry.chatId,
       runId: entry.runId,
+      starting: {
+        cancelReason: null,
+        gate: Deferred.makeUnsafe<void>(),
+      },
     };
-    this.activeRunsById.set(entry.runId, activeEntry);
+    this.activeRunsById.set(entry.runId, slot);
     this.activeRunByChat.set(cKey, entry.runId);
-    this.startingRunIds.add(entry.runId);
-    // Register the dispatching gate synchronously before forking so `cancelMatchingRuns`
-    // always awaits the full startup fiber before closing SQLite or trashing `workDir`.
-    this.markDispatching(activeEntry);
+  }
+
+  isStarting(runId: string): boolean {
+    return this.activeRunsById.get(runId)?.starting !== undefined;
+  }
+
+  startupCancelReason(runId: string): StartupCancelReason | null {
+    return this.activeRunsById.get(runId)?.starting?.cancelReason ?? null;
   }
 
   isStillStarting(runId: string): boolean {
-    return !this.cancelledDuringStartup.has(runId) && this.activeRunsById.has(runId);
+    const starting = this.activeRunsById.get(runId)?.starting;
+    return starting !== undefined && starting.cancelReason === null;
+  }
+
+  cancelStarting(runId: string, reason: StartupCancelReason = "caller"): void {
+    const starting = this.activeRunsById.get(runId)?.starting;
+    if (starting !== undefined && starting.cancelReason === null) {
+      starting.cancelReason = reason;
+    }
+  }
+
+  cancelAllStarting(reason: StartupCancelReason): void {
+    for (const slot of this.activeRunsById.values()) {
+      if (slot.starting !== undefined && slot.starting.cancelReason === null) {
+        slot.starting.cancelReason = reason;
+      }
+    }
   }
 
   /**
-   * Completes the startup/dispatch window AFTER `supervisor.dispatchRun` has
-   * returned. Returns `true` if the run was cancelled/deleted/revoked during
-   * startup/dispatch and should be forgotten immediately.
+   * Transitions a starting slot to dispatched on the single happy path
+   * (`didDispatch && !cancelled && canFinalizeChat`), resolving its startup gate.
    */
-  completeStarting(runId: string): boolean {
-    this.startingRunIds.delete(runId);
-    const wasCancelled = this.cancelledDuringStartup.delete(runId);
-    if (wasCancelled || !this.activeRunsById.has(runId)) {
-      this.releaseActive(runId);
-      return true;
-    }
-    return false;
-  }
-
-  markDispatching(entry: ActiveRunEntry): void {
-    if (!this.dispatchingGates.has(entry.runId)) {
-      this.dispatchingGates.set(entry.runId, { entry, gate: Deferred.makeUnsafe<void>() });
-    }
-  }
-
-  completeDispatching(runId: string): void {
-    const slot = this.dispatchingGates.get(runId);
-    if (slot !== undefined) {
-      this.dispatchingGates.delete(runId);
-      Deferred.doneUnsafe(slot.gate, Effect.undefined);
+  markDispatched(runId: string): void {
+    const slot = this.activeRunsById.get(runId);
+    if (slot?.starting !== undefined) {
+      const gate = slot.starting.gate;
+      delete slot.starting;
+      Deferred.doneUnsafe(gate, Effect.undefined);
     }
   }
 
   waitForDispatchingToFinish(runId: string): Effect.Effect<void> {
-    const slot = this.dispatchingGates.get(runId);
-    return slot !== undefined ? Deferred.await(slot.gate) : Effect.void;
-  }
-
-  dispatchingMatching(
-    predicate: (entry: ActiveRunEntry) => boolean,
-  ): ReadonlyArray<ActiveRunEntry> {
-    const matches: Array<ActiveRunEntry> = [];
-    for (const slot of this.dispatchingGates.values()) {
-      if (predicate(slot.entry)) {
-        matches.push(slot.entry);
-      }
-    }
-    return matches;
-  }
-
-  isStarting(runId: string): boolean {
-    return this.startingRunIds.has(runId);
-  }
-
-  cancelStarting(runId: string): ActiveRunEntry | undefined {
-    if (this.startingRunIds.has(runId)) {
-      this.cancelledDuringStartup.add(runId);
-    }
-    return this.releaseActive(runId);
+    const gate = this.activeRunsById.get(runId)?.starting?.gate;
+    return gate !== undefined ? Deferred.await(gate) : Effect.void;
   }
 
   releaseActive(runId: string): ActiveRunEntry | undefined {
-    const entry = this.activeRunsById.get(runId);
-    if (entry === undefined) {
+    const slot = this.activeRunsById.get(runId);
+    if (slot === undefined) {
       return undefined;
     }
     this.activeRunsById.delete(runId);
-    const cKey = chatKeyOf(entry.scopeKey, entry.chatId);
+    const cKey = chatKeyOf(slot.scopeKey, slot.chatId);
     if (this.activeRunByChat.get(cKey) === runId) {
       this.activeRunByChat.delete(cKey);
     }
-    return entry;
+    if (slot.starting !== undefined) {
+      const gate = slot.starting.gate;
+      delete slot.starting;
+      Deferred.doneUnsafe(gate, Effect.undefined);
+    }
+    return slot;
+  }
+
+  /** Releases all already-dispatched active entries (leaving runs still starting intact). */
+  releaseDispatchedActive(): ReadonlyArray<ActiveRunEntry> {
+    const released: Array<ActiveRunEntry> = [];
+    for (const slot of Array.from(this.activeRunsById.values())) {
+      if (slot.starting === undefined) {
+        this.releaseActive(slot.runId);
+        released.push(slot);
+      }
+    }
+    return released;
+  }
+
+  /** Drains and returns all queued entries (used when the runner shuts down). */
+  releaseAllQueued(): ReadonlyArray<QueuedRunEntry> {
+    if (this.queuedOrder.length === 0) {
+      return [];
+    }
+    return this.queuedOrder.splice(0, this.queuedOrder.length);
   }
 
   getActive(runId: string): ActiveRunEntry | undefined {
     return this.activeRunsById.get(runId);
+  }
+
+  activeAndQueuedCount(): number {
+    return this.activeRunsById.size + this.queuedOrder.length;
   }
 
   queuedMatching(predicate: (entry: QueuedRunEntry) => boolean): ReadonlyArray<QueuedRunEntry> {

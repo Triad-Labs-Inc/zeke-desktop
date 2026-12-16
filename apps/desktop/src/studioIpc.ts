@@ -64,6 +64,14 @@ export type StudioStream = "scope" | `chat:${string}`;
 
 export const studioChatStream = (chatId: string): `chat:${string}` => `chat:${chatId}`;
 
+export const parseStudioChatStream = (stream: StudioStream): string | null => {
+  if (!stream.startsWith("chat:")) {
+    return null;
+  }
+  const chatId = stream.slice("chat:".length);
+  return chatId.length > 0 ? chatId : null;
+};
+
 export type StudioRecoverMode = "retry" | "continue";
 
 export type StudioErrorCode =
@@ -178,7 +186,12 @@ export interface StudioChangedEvent {
 }
 
 export type StudioInvalidationReason =
-  "scope_changed" | "background_chat_changed" | "runner_crashed" | "reconciled" | "resync_required";
+  | "scope_changed"
+  | "background_chat_changed"
+  | "runner_crashed"
+  | "runner_stopped"
+  | "reconciled"
+  | "resync_required";
 
 export interface StudioInvalidatedEvent {
   readonly accountId: string | null;

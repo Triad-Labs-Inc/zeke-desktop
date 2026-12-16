@@ -128,3 +128,13 @@ export const initialScopedFields = (): Omit<
   sending: false,
   actionError: null,
 });
+
+export const initialStudioStoreState = (): StudioStoreState => ({
+  scope: null,
+  scopeGeneration: 0,
+  visible: false,
+  enabled: false,
+  capabilities: [],
+  runnerPhase: "idle",
+  ...initialScopedFields(),
+});

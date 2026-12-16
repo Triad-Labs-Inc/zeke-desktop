@@ -175,6 +175,7 @@ import {
   type StudioBootstrap,
   studioServiceLayer,
 } from "./studio/electronServices.ts";
+import { Studio } from "./studio/Studio.ts";
 import { makeStudioIpcHandlers, type StudioIpcHandlers } from "./studio/studioIpcHandlers.ts";
 import { electronSlackListener } from "./slack/electronServices.ts";
 import { Slack } from "./slack/Slack.ts";
@@ -757,6 +758,8 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       searchHandlers.resolve(yield* makeSearchIpcHandlers);
       docsHandlers.resolve(yield* makeDocsIpcHandlers);
       docMediaHandlers.resolve(yield* makeDocMediaIpcHandlers);
+      const studioService = yield* Studio;
+      studioBootstrap.setActiveRunCountSource(() => studioService.activeRunCount());
       studioHandlers.resolve(yield* makeStudioIpcHandlers);
       // Electron calls these outside this Effect; they run with its services.
       const services = yield* Effect.context<

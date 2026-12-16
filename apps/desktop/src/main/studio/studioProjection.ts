@@ -513,44 +513,27 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
     });
 
   const buildSnapshot = (args: {
-    readonly enabled: boolean;
-    readonly scope: StudioScope | null;
+    readonly scope: StudioScope;
     readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
     readonly runnerPhase: RunnerSupervisorPhase;
     readonly notice: string | null;
   }): Effect.Effect<StudioSnapshot, StudioStoreError> =>
-    Effect.gen(function* () {
-      if (!args.enabled || args.scope === null) {
+    emitMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const data = yield* buildStudioScopeData(deps.store, args.scope);
         return {
-          enabled: args.enabled,
+          enabled: true,
           scope: args.scope,
-          scopeRevision: 0,
-          chats: [],
-          activeRuns: [],
-          pendingApprovals: [],
+          scopeRevision: currentRevision(args.scope, "scope"),
+          chats: data.chats,
+          activeRuns: data.activeRuns,
+          pendingApprovals: data.pendingApprovals,
           capabilities: args.capabilities,
           runnerPhase: args.runnerPhase,
           notice: args.notice,
         };
-      }
-      const scope = args.scope;
-      return yield* emitMutex.withPermits(1)(
-        Effect.gen(function* () {
-          const data = yield* buildStudioScopeData(deps.store, scope);
-          return {
-            enabled: args.enabled,
-            scope,
-            scopeRevision: currentRevision(scope, "scope"),
-            chats: data.chats,
-            activeRuns: data.activeRuns,
-            pendingApprovals: data.pendingApprovals,
-            capabilities: args.capabilities,
-            runnerPhase: args.runnerPhase,
-            notice: args.notice,
-          };
-        }),
-      );
-    });
+      }),
+    );
 
   const loadChatPage = (
     scope: StudioScope,

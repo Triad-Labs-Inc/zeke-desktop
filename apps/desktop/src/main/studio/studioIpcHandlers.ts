@@ -22,6 +22,7 @@ import {
   type StudioSnapshot,
 } from "../../studioIpc.ts";
 import { Studio } from "./Studio.ts";
+import { isSafeIdSegment } from "../../studio/fsHelpers.ts";
 
 /**
  * Effect Schema-validated IPC handlers for Agentic Studio's private-chat loop.
@@ -31,12 +32,8 @@ import { Studio } from "./Studio.ts";
  * always derives the authoritative active scope from `Accounts` + `Workspaces`.
  */
 
-const safeIdRegex = /^[A-Za-z0-9_-]{1,128}$/;
-
 const SafeStudioChatId = StudioChatId.pipe(
-  Schema.check(
-    Schema.makeFilter((value) => safeIdRegex.test(value), { title: "SafeStudioChatId" }),
-  ),
+  Schema.check(Schema.makeFilter((value) => isSafeIdSegment(value), { title: "SafeStudioChatId" })),
 );
 
 const ExpectedScopeSchema = Schema.Struct({
@@ -81,6 +78,28 @@ const decodeVisibleChat = Schema.decodeUnknownOption(
   }),
 );
 
+const isSafeAttachmentRelativePath = (relativePath: string): boolean => {
+  if (
+    relativePath.length === 0 ||
+    relativePath.includes("\0") ||
+    relativePath.includes("\\") ||
+    relativePath.startsWith("/") ||
+    /^[A-Za-z]:/.test(relativePath)
+  ) {
+    return false;
+  }
+  const segments = relativePath.split("/");
+  return segments.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
+};
+
+const SafeStudioAttachmentRef = StudioAttachmentRef.pipe(
+  Schema.check(
+    Schema.makeFilter((att) => isSafeAttachmentRelativePath(att.relativePath), {
+      title: "SafeStudioAttachmentRef",
+    }),
+  ),
+);
+
 const decodeStartRun = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: SafeStudioChatId,
@@ -88,7 +107,7 @@ const decodeStartRun = Schema.decodeUnknownOption(
     prompt: NonBlankPrompt,
     target: RunTarget,
     attachments: Schema.optionalKey(
-      Schema.Array(StudioAttachmentRef).check(Schema.isMaxLength(32)),
+      Schema.Array(SafeStudioAttachmentRef).check(Schema.isMaxLength(32)),
     ),
     expectedScope: Schema.optionalKey(ExpectedScopeSchema),
   }),

@@ -73,6 +73,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     const runSync = Effect.runSyncWith(effectContext);
     const limits = options.limits ?? defaultRunnerLimits;
     const livenessTimeoutMillis = options.livenessTimeoutMillis ?? 3_000;
+    const forgetStopTimeoutMillis = options.forgetStopTimeoutMillis ?? 1_500;
     const ackRetryBaseMillis = options.ackRetryBaseMillis ?? 50;
     const ackRetryMaxMillis = options.ackRetryMaxMillis ?? 2_000;
     const pgids = makeEpochPgidRegistry(options.pgidKillGraceMillis ?? 500);
@@ -97,8 +98,16 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
 
     const activeRuns = new Map<string, ActiveRunTrack>();
     const overflowedRuns = new Map<string, { readonly code: string; readonly message: string }>();
+    const forgetStopWaiters = new Map<string, () => void>();
     const listeners = new Set<(event: SupervisedStudioEvent) => void>();
     const readyWaiters = new Set<(ready: boolean) => void>();
+
+    const resolveAllForgetStopWaiters = () => {
+      for (const resolve of Array.from(forgetStopWaiters.values())) {
+        resolve();
+      }
+      forgetStopWaiters.clear();
+    };
 
     const isShuttingDownOrStopped = () => phase === "shutting_down" || phase === "stopped";
 
@@ -470,6 +479,9 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         if (envelope.epoch !== myEpoch) {
           return;
         }
+        if (envelope.payload["_tag"] === "RunTerminal") {
+          forgetStopWaiters.get(envelope.payload.runId)?.();
+        }
         if (envelope.payload["_tag"] === "ChildRegistered") {
           const recorded =
             currentRunnerPid !== undefined &&
@@ -507,6 +519,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           deadRunIds: getActiveTracksForEpoch(deadEpoch).map((t) => t.runId),
         });
         capabilityProbes.drain([]);
+        resolveAllForgetStopWaiters();
         shutdownResolver?.();
         shutdownResolver = undefined;
 
@@ -602,6 +615,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         detachCurrentProcess();
         livenessProbes.drain({ aliveRunIds: [], deadRunIds: [] });
         capabilityProbes.drain([]);
+        resolveAllForgetStopWaiters();
         proc?.kill();
 
         await recoveryInFlight;
@@ -705,11 +719,42 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
 
       forgetRun: (runId, reason) =>
         Effect.promise(async () => {
+          const track = activeRuns.get(runId);
+          const targetEpoch = track?.epoch ?? epoch;
+          const wasActiveInCurrentEpoch =
+            track !== undefined && track.epoch === epoch && currentProcess !== undefined;
           completeRun(runId);
           ackTracker.dropRun(runId);
-          postToRunner({ _tag: "CancelRun", runId, reason });
+
+          let stopWaiter: Promise<void> | undefined;
+          if (wasActiveInCurrentEpoch) {
+            stopWaiter = new Promise<void>((resolve) => {
+              const finish = () => {
+                clearTimeout(timer);
+                if (forgetStopWaiters.get(runId) === finish) {
+                  forgetStopWaiters.delete(runId);
+                }
+                resolve();
+              };
+              const timer = setTimeout(finish, forgetStopTimeoutMillis);
+              forgetStopWaiters.get(runId)?.();
+              forgetStopWaiters.set(runId, finish);
+            });
+          }
+
+          if (!postToRunner({ _tag: "CancelRun", runId, reason }, targetEpoch)) {
+            forgetStopWaiters.get(runId)?.();
+          }
+          // Wait boundedly for runner stop confirmation (RunTerminal) AND reap any
+          // tracked OS child PGIDs before returning so callers never trash workDir
+          // or release a slot while child processes can still write.
+          if (stopWaiter !== undefined) {
+            await stopWaiter;
+          }
+          await pgids.killForRun(targetEpoch, runId);
           await drainCommitChain();
           ackTracker.dropRun(runId);
+          await pgids.killForRun(targetEpoch, runId);
         }),
 
       decideApproval: (scope, input) =>

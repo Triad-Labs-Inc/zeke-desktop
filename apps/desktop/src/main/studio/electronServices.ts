@@ -38,6 +38,7 @@ export interface StudioBootstrap {
   readonly supervisor: RunnerSupervisorService;
   readonly enabled: boolean;
   readonly hasActiveRuns: () => boolean;
+  readonly setActiveRunCountSource: (getCount: () => number) => void;
   readonly setDocSyncHooks: (hooks: StudioDocSyncHooks) => void;
   readonly updateInstallHooks: {
     readonly beforeInstall: Effect.Effect<"proceed" | "cancelled">;
@@ -58,19 +59,22 @@ export const startStudioBootstrap = (options: {
     const supervisorLayer = RunnerSupervisor.layer({
       spawnRunner: makeElectronRunnerFactory(options.runnerScriptPath),
     }).pipe(Layer.provideMerge(storeLayer));
-    const context = yield* Layer.build(supervisorLayer);
-    const store = Context.get(context, StudioStore);
-    const supervisor = Context.get(context, RunnerSupervisor);
+    const serviceContext = yield* Layer.build(supervisorLayer);
+    const store = Context.get(serviceContext, StudioStore);
+    const supervisor = Context.get(serviceContext, RunnerSupervisor);
+    const context = yield* Effect.context();
+    const runFork = Effect.runForkWith(context);
+    const runPromise = Effect.runPromiseWith(context);
 
     if (enabled) {
       yield* supervisor.start;
     }
 
     const onSuspend = () => {
-      Effect.runFork(supervisor.onSuspend);
+      runFork(supervisor.onSuspend);
     };
     const onResume = () => {
-      Effect.runFork(supervisor.onResume);
+      runFork(supervisor.onResume);
     };
     powerMonitor.on("suspend", onSuspend);
     powerMonitor.on("resume", onResume);
@@ -82,13 +86,16 @@ export const startStudioBootstrap = (options: {
     );
 
     let docSyncHooks: StudioDocSyncHooks | null = null;
+    let studioActiveRunCount: (() => number) | null = null;
+    const getActiveRunCount = () =>
+      Math.max(supervisor.activeRunCount(), studioActiveRunCount?.() ?? 0);
     const shutdownCoordinator = makeShutdownCoordinator({
-      getActiveRunCount: () => supervisor.activeRunCount(),
+      getActiveRunCount,
       needsDocSave: () => docSyncHooks?.needsSave() ?? false,
       confirmActiveRuns: confirmActiveStudioRuns,
       saveDocSync: () => docSyncHooks?.saveNow() ?? Promise.resolve(),
-      shutdownRunner: () => Effect.runPromise(supervisor.shutdown(2_000)),
-      checkpointStudio: () => Effect.runPromise(store.checkpointAll),
+      shutdownRunner: () => runPromise(supervisor.shutdown(2_000)),
+      checkpointStudio: () => runPromise(store.checkpointAll),
       quit: () => app.quit(),
       onQuittingChanged: options.onQuittingChanged,
       withinMillis: 4_000,
@@ -108,7 +115,10 @@ export const startStudioBootstrap = (options: {
       store,
       supervisor,
       enabled,
-      hasActiveRuns: () => supervisor.activeRunCount() > 0,
+      hasActiveRuns: () => getActiveRunCount() > 0,
+      setActiveRunCountSource: (getCount) => {
+        studioActiveRunCount = getCount;
+      },
       setDocSyncHooks: (hooks) => {
         docSyncHooks = hooks;
       },

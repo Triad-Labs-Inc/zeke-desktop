@@ -24,18 +24,23 @@ import type {
 import { Accounts } from "../accounts/Accounts.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { RunnerSupervisor, type SupervisedStudioEvent } from "./RunnerSupervisor.ts";
+import { finalizeTracksAsInterrupted } from "./runnerEventCommitter.ts";
 import { StudioStore, type StudioStoreError } from "./store/StudioStore.ts";
 import { StudioDirectories } from "./StudioDirectories.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
 import {
-  buildSingleChatSummary,
   formatStudioStoreError,
   isRecoveryStoreError,
   makeStudioProjection,
   runStoreAnswer as runStoreAnswerWithHandler,
   scopeKeyOf,
 } from "./studioProjection.ts";
-import { StudioRunScheduler, studioMaxGlobalConcurrentRuns } from "./studioScheduler.ts";
+import {
+  type ActiveRunEntry,
+  type QueuedRunEntry,
+  StudioRunScheduler,
+  studioMaxGlobalConcurrentRuns,
+} from "./studioScheduler.ts";
 
 export { studioMaxGlobalConcurrentRuns };
 
@@ -113,10 +118,17 @@ export interface StudioService {
   readonly deleteAccountData: (
     accountId: string,
   ) => Effect.Effect<StudioAnswer<{ readonly trashedAccount: boolean }>>;
+  /** Count of active, starting, and queued Studio tasks across supervisor and scheduler. */
+  readonly activeRunCount: () => number;
 }
 
 const chatDeleteKey = (scopeKey: string, chatId: string): string => `${scopeKey}:${chatId}`;
 const studioStoppedNotice = "Studio stopped after repeated errors.";
+const studioDisabledAnswer = () => ({
+  ok: false as const,
+  error: "disabled" as const,
+  message: "Agentic Studio is currently disabled.",
+});
 
 const makeStudio = Effect.gen(function* () {
   const accounts = yield* Accounts;
@@ -159,6 +171,11 @@ const makeStudio = Effect.gen(function* () {
       scopeNotices.set(scopeKeyOf(scope), formatStudioStoreError(error).message);
     }
   };
+
+  const scopeNoticeFor = (scope: StudioScope, runnerPhase: RunnerSupervisorPhase): string | null =>
+    runnerPhase === "circuit_open"
+      ? studioStoppedNotice
+      : (scopeNotices.get(scopeKeyOf(scope)) ?? null);
 
   const runStoreAnswer = <A>(
     scope: StudioScope,
@@ -238,12 +255,7 @@ const makeStudio = Effect.gen(function* () {
   const closeAndTeardownScope = (scope: StudioScope, reason: string): Effect.Effect<void> =>
     Effect.gen(function* () {
       const sKey = scopeKeyOf(scope);
-      yield* dispatcher.cancelMatchingRuns(
-        (entry) => entry.scopeKey === sKey,
-        (entry) => entry.scopeKey === sKey,
-        reason,
-        false,
-      );
+      yield* dispatcher.cancelMatchingRuns((entry) => entry.scopeKey === sKey, reason, false);
       knownOpenScopes.delete(sKey);
       scopeNotices.delete(sKey);
       projection.resetScope(scope);
@@ -326,11 +338,7 @@ const makeStudio = Effect.gen(function* () {
     scopeSyncMutex.withPermits(1)(
       Effect.gen(function* () {
         if (!config.enabled) {
-          return {
-            ok: false as const,
-            error: "disabled" as const,
-            message: "Agentic Studio is currently disabled.",
-          };
+          return studioDisabledAnswer();
         }
         const activeScope = yield* resolveActiveScope;
         if (activeScope === null) {
@@ -365,7 +373,15 @@ const makeStudio = Effect.gen(function* () {
       }),
     );
 
-  const handleSupervisorEvent = (event: SupervisedStudioEvent): Effect.Effect<void> =>
+  type DrainedShutdownEntries = {
+    readonly released: ReadonlyArray<ActiveRunEntry>;
+    readonly queued: ReadonlyArray<QueuedRunEntry>;
+  };
+
+  const handleSupervisorEvent = (
+    event: SupervisedStudioEvent,
+    drainedShutdown?: DrainedShutdownEntries,
+  ): Effect.Effect<void> =>
     Effect.gen(function* () {
       switch (event.kind) {
         case "committed": {
@@ -419,16 +435,42 @@ const makeStudio = Effect.gen(function* () {
           return;
         }
         case "state_changed": {
+          if (
+            drainedShutdown !== undefined &&
+            (event.state.phase === "shutting_down" || event.state.phase === "stopped")
+          ) {
+            // Use ONLY the entries drained synchronously in `supervisor.subscribe` so an
+            // async catch-up on `supervisorEventChain` never cancels a brand-new run
+            // started after a failed update install returned the app to active use.
+            const { released, queued } = drainedShutdown;
+            const affectedScopes = new Map<string, StudioScope>();
+            for (const entry of released) {
+              if (knownOpenScopes.has(entry.scopeKey)) {
+                affectedScopes.set(entry.scopeKey, entry.scope);
+              }
+            }
+            const openQueued = queued.filter((entry) => knownOpenScopes.has(entry.scopeKey));
+            for (const entry of openQueued) {
+              affectedScopes.set(entry.scopeKey, entry.scope);
+            }
+            if (openQueued.length > 0) {
+              yield* finalizeTracksAsInterrupted({
+                store,
+                tracks: openQueued,
+                errorCode: "app_shutdown",
+                errorMessage: "Zeke shut down.",
+              });
+            }
+            for (const scope of affectedScopes.values()) {
+              yield* projection.emitScopeInvalidated(scope, "runner_stopped");
+            }
+          }
           if (currentScope !== null && knownOpenScopes.has(scopeKeyOf(currentScope))) {
-            const notice =
-              event.state.phase === "circuit_open"
-                ? studioStoppedNotice
-                : (scopeNotices.get(scopeKeyOf(currentScope)) ?? null);
             yield* projection.emitScopePatches(currentScope, [
               {
                 kind: "runner_state_changed",
                 runnerPhase: event.state.phase,
-                notice,
+                notice: scopeNoticeFor(currentScope, event.state.phase),
               },
             ]);
           }
@@ -446,12 +488,26 @@ const makeStudio = Effect.gen(function* () {
     if (serviceClosed) {
       return;
     }
+    // Drain scheduler state synchronously on shutdown transitions BEFORE chaining async
+    // SQLite/projection work so no queued pre-shutdown event or starting fiber can pump
+    // and resurrect a stopped runner while `supervisorEventChain` catches up.
+    let drainedShutdown: DrainedShutdownEntries | undefined;
+    if (
+      event.kind === "state_changed" &&
+      (event.state.phase === "shutting_down" || event.state.phase === "stopped")
+    ) {
+      scheduler.cancelAllStarting("shutdown");
+      drainedShutdown = {
+        released: event.state.phase === "stopped" ? scheduler.releaseDispatchedActive() : [],
+        queued: scheduler.releaseAllQueued(),
+      };
+    }
     supervisorEventChain = supervisorEventChain
       .then(() =>
         serviceClosed
           ? undefined
           : runPromise(
-              handleSupervisorEvent(event).pipe(
+              handleSupervisorEvent(event, drainedShutdown).pipe(
                 Effect.catchCause((cause) =>
                   Effect.logError(`Studio supervisor event handling failed (${event.kind})`, cause),
                 ),
@@ -569,18 +625,12 @@ const makeStudio = Effect.gen(function* () {
           );
         }
 
-        const notice =
-          runnerPhase === "circuit_open"
-            ? studioStoppedNotice
-            : (scopeNotices.get(scopeKeyOf(activeScope)) ?? null);
-
         return yield* projection
           .buildSnapshot({
-            enabled: true,
             scope: activeScope,
             capabilities: cachedCapabilities,
             runnerPhase,
-            notice,
+            notice: scopeNoticeFor(activeScope, runnerPhase),
           })
           .pipe(
             Effect.catch((error) => {
@@ -629,17 +679,17 @@ const makeStudio = Effect.gen(function* () {
           if (!created.ok) {
             return created;
           }
-          const summary = yield* buildSingleChatSummary(store, scope, created.data.chatId).pipe(
-            Effect.orElseSucceed(() => ({
-              chat: created.data,
-              activeRunStatus: null,
-              pendingApprovalCount: 0,
-              hasInterruptedRun: false,
-            })),
-          );
-          if (summary !== null) {
-            yield* projection.emitScopePatches(scope, [{ kind: "chat_upserted", summary }]);
-          }
+          yield* projection.emitScopePatches(scope, [
+            {
+              kind: "chat_upserted",
+              summary: {
+                chat: created.data,
+                activeRunStatus: null,
+                pendingApprovalCount: 0,
+                hasInterruptedRun: false,
+              },
+            },
+          ]);
           return created;
         }),
       ),
@@ -661,7 +711,6 @@ const makeStudio = Effect.gen(function* () {
         Effect.gen(function* () {
           const sKey = scopeKeyOf(scope);
           yield* dispatcher.cancelMatchingRuns(
-            (entry) => entry.scopeKey === sKey && entry.chatId === chatId,
             (entry) => entry.scopeKey === sKey && entry.chatId === chatId,
             "chat_archived",
             true,
@@ -689,7 +738,6 @@ const makeStudio = Effect.gen(function* () {
           deletingChatKeys.add(delKey);
           return yield* Effect.gen(function* () {
             yield* dispatcher.cancelMatchingRuns(
-              (entry) => entry.scopeKey === sKey && entry.chatId === chatId,
               (entry) => entry.scopeKey === sKey && entry.chatId === chatId,
               "chat_deleted",
               false,
@@ -753,11 +801,7 @@ const makeStudio = Effect.gen(function* () {
       scopeSyncMutex.withPermits(1)(
         Effect.gen(function* () {
           if (!config.enabled) {
-            return {
-              ok: false as const,
-              error: "disabled" as const,
-              message: "Agentic Studio is currently disabled.",
-            };
+            return studioDisabledAnswer();
           }
           const accountsView = yield* accounts.view;
           const account = accountsView.accounts.find((a) => a.id === accountId);
@@ -784,6 +828,8 @@ const makeStudio = Effect.gen(function* () {
           );
         }),
       ),
+
+    activeRunCount: () => Math.max(supervisor.activeRunCount(), scheduler.activeAndQueuedCount()),
   };
 
   return service;

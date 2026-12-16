@@ -17,10 +17,11 @@ import type {
   StudioStartRunRequest,
 } from "../../studioIpc.ts";
 import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
-import { finalizeRunInStore } from "./runnerEventCommitter.ts";
+import { type CommitOutcome, finalizeRunInStore } from "./runnerEventCommitter.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import {
+  buildSingleChatSummary,
   deriveChatTitle,
   runStoreAnswer,
   scopeKeyOf,
@@ -39,7 +40,13 @@ export interface StudioDispatchDeps {
   readonly directories: StudioDirectoriesService;
   readonly supervisor: Pick<
     RunnerSupervisorService,
-    "start" | "waitUntilReady" | "dispatchRun" | "cancelRun" | "forgetRun" | "decideApproval"
+    | "start"
+    | "state"
+    | "waitUntilReady"
+    | "dispatchRun"
+    | "cancelRun"
+    | "forgetRun"
+    | "decideApproval"
   >;
   readonly scheduler: StudioRunScheduler;
   readonly projection: StudioProjection;
@@ -57,6 +64,12 @@ export interface StartRunExtraOptions {
 }
 
 const nowIso = () => new Date().toISOString();
+
+const cancelStorageError = () => ({
+  ok: false as const,
+  error: "storage_error" as const,
+  message: "Could not stop this task right now. Try again.",
+});
 
 const findReusableSession = (
   sessions: ReadonlyArray<StudioProviderSession>,
@@ -93,7 +106,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       readonly errorCode: string | null;
       readonly errorMessage: string | null;
     },
-  ): Effect.Effect<void> =>
+  ): Effect.Effect<CommitOutcome> =>
     Effect.gen(function* () {
       const result = yield* finalizeRunInStore(store, scope, {
         runId: input.runId,
@@ -105,55 +118,90 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       if (result.detail !== undefined && knownOpenScopes.has(scopeKeyOf(scope))) {
         yield* projection.emitCommittedDetail(scope, chatId, input.runId, result.detail);
       }
+      return result.outcome;
     });
+
+  const finalizeWithRetry = (
+    scope: StudioScope,
+    chatId: string,
+    input: {
+      readonly runId: string;
+      readonly status: "cancelled" | "failed" | "interrupted";
+      readonly errorCode: string | null;
+      readonly errorMessage: string | null;
+    },
+  ): Effect.Effect<CommitOutcome> =>
+    Effect.gen(function* () {
+      const sKey = scopeKeyOf(scope);
+      const retryDelaysMillis = [25, 50, 100, 200, 400] as const;
+      let outcome = yield* finalizeAndEmit(scope, chatId, input);
+      for (const delay of retryDelaysMillis) {
+        if (outcome !== "retryable_error" || !knownOpenScopes.has(sKey)) {
+          break;
+        }
+        yield* Effect.sleep(delay);
+        if (!knownOpenScopes.has(sKey)) {
+          break;
+        }
+        outcome = yield* finalizeAndEmit(scope, chatId, input);
+      }
+      return outcome;
+    });
+
+  const isShuttingDown = (): boolean => supervisor.state().phase === "shutting_down";
 
   const canFinalizeChat = (entry: QueuedRunEntry): boolean =>
     knownOpenScopes.has(entry.scopeKey) && !isChatDeleting(entry.scopeKey, entry.chatId);
 
   const shouldAbortStartup = (entry: QueuedRunEntry): boolean =>
-    !scheduler.isStillStarting(entry.runId) || !canFinalizeChat(entry);
+    !scheduler.isStillStarting(entry.runId) || isShuttingDown() || !canFinalizeChat(entry);
 
-  const abortBeforeDispatch = (entry: QueuedRunEntry, reason: string): Effect.Effect<void> =>
+  const finalizeAbortedStartup = (entry: QueuedRunEntry): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const wasCancelled = scheduler.completeStarting(entry.runId);
-      scheduler.releaseActive(entry.runId);
-      if (!wasCancelled && canFinalizeChat(entry)) {
-        yield* finalizeAndEmit(entry.scope, entry.chatId, {
-          runId: entry.runId,
-          status: "cancelled",
-          errorCode: reason,
-          errorMessage: null,
-        });
+      const cancelReason = scheduler.startupCancelReason(entry.runId);
+      if (cancelReason === "caller" || !canFinalizeChat(entry)) {
+        return;
       }
-      yield* pumpScheduler;
+      if (cancelReason === "shutdown" || isShuttingDown()) {
+        yield* finalizeWithRetry(entry.scope, entry.chatId, {
+          runId: entry.runId,
+          status: "interrupted",
+          errorCode: "app_shutdown",
+          errorMessage: "Zeke shut down.",
+        });
+        return;
+      }
+      yield* finalizeWithRetry(entry.scope, entry.chatId, {
+        runId: entry.runId,
+        status: "cancelled",
+        errorCode: "cancelled_during_startup",
+        errorMessage: null,
+      });
     });
 
   const dispatchSingleQueued = (entry: QueuedRunEntry): Effect.Effect<void> =>
     Effect.gen(function* () {
       if (shouldAbortStartup(entry)) {
-        yield* abortBeforeDispatch(entry, "cancelled_during_startup");
+        yield* finalizeAbortedStartup(entry);
         return;
       }
 
       yield* supervisor.start;
       const ready = yield* supervisor.waitUntilReady(5_000);
       if (shouldAbortStartup(entry)) {
-        yield* abortBeforeDispatch(entry, "cancelled_during_startup");
+        yield* finalizeAbortedStartup(entry);
         return;
       }
 
       if (!ready) {
-        const wasCancelled = scheduler.completeStarting(entry.runId);
-        scheduler.releaseActive(entry.runId);
-        if (!wasCancelled && canFinalizeChat(entry)) {
-          yield* finalizeAndEmit(entry.scope, entry.chatId, {
+        if (canFinalizeChat(entry)) {
+          yield* finalizeWithRetry(entry.scope, entry.chatId, {
             runId: entry.runId,
             status: "failed",
             errorCode: "runner_unavailable",
             errorMessage: "Studio could not start this task in time. Try again.",
           });
         }
-        yield* pumpScheduler;
         return;
       }
 
@@ -167,7 +215,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       );
 
       if (shouldAbortStartup(entry)) {
-        yield* abortBeforeDispatch(entry, "cancelled_during_startup");
+        yield* finalizeAbortedStartup(entry);
         return;
       }
 
@@ -182,7 +230,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       }
 
       if (shouldAbortStartup(entry)) {
-        yield* abortBeforeDispatch(entry, "cancelled_during_startup");
+        yield* finalizeAbortedStartup(entry);
         return;
       }
 
@@ -200,36 +248,55 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         resumeGeneration: entry.resumeGeneration,
       });
 
-      const cancelledWhileStarting = scheduler.completeStarting(entry.runId);
-      if (cancelledWhileStarting || !canFinalizeChat(entry)) {
-        scheduler.releaseActive(entry.runId);
+      if (shouldAbortStartup(entry)) {
         if (didDispatch) {
-          yield* supervisor.forgetRun(entry.runId, "cancelled_during_startup");
+          yield* supervisor.forgetRun(
+            entry.runId,
+            isShuttingDown() || scheduler.startupCancelReason(entry.runId) === "shutdown"
+              ? "app_shutdown"
+              : "cancelled_during_startup",
+          );
         }
-        yield* pumpScheduler;
+        yield* finalizeAbortedStartup(entry);
         return;
       }
 
       if (!didDispatch) {
-        scheduler.releaseActive(entry.runId);
         if (canFinalizeChat(entry)) {
-          yield* finalizeAndEmit(entry.scope, entry.chatId, {
+          yield* finalizeWithRetry(entry.scope, entry.chatId, {
             runId: entry.runId,
             status: "interrupted",
             errorCode: "runner_suspended_or_busy",
             errorMessage: "Task could not start right now. Retry when ready.",
           });
         }
-        yield* pumpScheduler;
+        return;
       }
-    }).pipe(Effect.ensuring(Effect.sync(() => scheduler.completeDispatching(entry.runId))));
+
+      // Single happy path: clear starting state and unblock any startup-gate waiters.
+      scheduler.markDispatched(entry.runId);
+    }).pipe(
+      Effect.ensuring(
+        Effect.gen(function* () {
+          // Any non-happy-path exit (abort, failure, or defect) still holds `starting`:
+          // release the active slot (resolving the startup gate) and pump remaining work.
+          if (scheduler.isStarting(entry.runId)) {
+            scheduler.releaseActive(entry.runId);
+            yield* pumpScheduler;
+          }
+        }),
+      ),
+    );
 
   /**
    * Claims open scheduler slots synchronously (<= 1 per chat, <= 3 globally)
    * and forks each dispatch into `serviceScope` so IPC mutations never block
-   * on runner readiness.
+   * on runner readiness. Never starts new work while the runner is shutting down.
    */
   const pumpScheduler: Effect.Effect<void> = Effect.gen(function* () {
+    if (isShuttingDown()) {
+      return;
+    }
     while (true) {
       const next = scheduler.popNextDispatchable();
       if (next === undefined) {
@@ -291,18 +358,14 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       const workDir = dirResult.paths.workDir;
       const shouldSetTitle =
         chat.title.trim().length === 0 || chat.title.trim() === "New conversation";
-      let updatedChat = chat;
       if (chat.workDir !== workDir || shouldSetTitle) {
-        const savedChat = yield* store
+        yield* store
           .updateChat(scope, {
             chatId: request.chatId,
             workDir,
             ...(shouldSetTitle ? { title: deriveChatTitle(request.prompt) } : {}),
           })
           .pipe(Effect.orElseSucceed(() => undefined));
-        if (savedChat !== undefined) {
-          updatedChat = savedChat;
-        }
       }
 
       const startedAnswer = yield* runStoreAnswer(
@@ -329,32 +392,21 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         return { ok: true as const, data: { run, replayed: true } };
       }
 
-      // Emit immediate incremental patches so the user message, queued run, and
-      // derived first-prompt title appear at once on both chat and scope streams.
+      // Compute the real summary once and emit it to both `chat:<chatId>` and `"scope"`
+      // so `lastTarget`, `draftText`, derived title, and real approval/run state stay in sync.
+      const summary = yield* buildSingleChatSummary(store, scope, request.chatId).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const summaryPatch: ReadonlyArray<StudioPatch> =
+        summary !== null ? [{ kind: "chat_upserted", summary }] : [];
       const chatPatches: Array<StudioPatch> = [
         { kind: "message_upserted", message: userMessage },
         { kind: "run_upserted", run },
+        ...summaryPatch,
       ];
-      if (shouldSetTitle) {
-        chatPatches.push({
-          kind: "chat_upserted",
-          summary: {
-            chat: {
-              ...updatedChat,
-              lastTarget: request.target,
-              draftText: (extra?.clearDraft ?? true) ? "" : updatedChat.draftText,
-              updatedAt: run.createdAt,
-            },
-            activeRunStatus: run.status,
-            pendingApprovalCount: 0,
-            hasInterruptedRun: false,
-          },
-        });
-      }
+      const scopePatches: Array<StudioPatch> = [{ kind: "run_upserted", run }, ...summaryPatch];
       yield* projection.emitChatPatchesOrInvalidate(scope, request.chatId, chatPatches);
-      yield* projection.emitSummaryAndScopePatches(scope, request.chatId, [
-        { kind: "run_upserted", run },
-      ]);
+      yield* projection.emitScopePatches(scope, scopePatches);
 
       scheduler.enqueue({
         scope,
@@ -381,12 +433,19 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         sameStudioScope(entry.scope, scope),
       );
       if (removedQueue !== undefined) {
-        yield* finalizeAndEmit(scope, removedQueue.chatId, {
+        const outcome = yield* finalizeAndEmit(scope, removedQueue.entry.chatId, {
           runId: request.runId,
           status: "cancelled",
           errorCode: "user_stop",
           errorMessage: null,
         });
+        if (outcome !== "committed") {
+          if (outcome === "retryable_error") {
+            scheduler.requeueAt(removedQueue.entry, removedQueue.index);
+            yield* pumpScheduler;
+          }
+          return cancelStorageError();
+        }
         return { ok: true as const, data: { cancelled: true } };
       }
 
@@ -394,13 +453,17 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       if (active !== undefined && sameStudioScope(active.scope, scope)) {
         if (scheduler.isStarting(request.runId)) {
           scheduler.cancelStarting(request.runId);
-          yield* finalizeAndEmit(scope, active.chatId, {
+          yield* scheduler.waitForDispatchingToFinish(request.runId);
+          const outcome = yield* finalizeWithRetry(scope, active.chatId, {
             runId: request.runId,
             status: "cancelled",
             errorCode: "user_stop",
             errorMessage: null,
           });
           yield* pumpScheduler;
+          if (outcome !== "committed") {
+            return cancelStorageError();
+          }
           return { ok: true as const, data: { cancelled: true } };
         }
         yield* supervisor.cancelRun(request.runId, "user_stop");
@@ -412,12 +475,15 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         .getRun(scope, request.runId)
         .pipe(Effect.orElseSucceed(() => undefined));
       if (storedRun !== undefined && !isTerminalRunStatus(storedRun.status)) {
-        yield* finalizeAndEmit(scope, storedRun.chatId, {
+        const outcome = yield* finalizeAndEmit(scope, storedRun.chatId, {
           runId: storedRun.runId,
           status: "cancelled",
           errorCode: "user_stop",
           errorMessage: null,
         });
+        if (outcome !== "committed") {
+          return cancelStorageError();
+        }
         return { ok: true as const, data: { cancelled: true } };
       }
 
@@ -494,65 +560,65 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
   /**
    * Cancels and forgets all queued, starting, and dispatched runs matching
-   * `matchQueued` / `matchActive`. Uses `supervisor.forgetRun` and waits for
-   * any in-flight `dispatchRun` gate before returning so callers can safely
-   * close the scope SQLite DB immediately afterward.
+   * `match`. Uses `supervisor.forgetRun` and waits for any in-flight
+   * `dispatchRun` gate concurrently before returning so callers can safely
+   * close the scope SQLite DB or trash `workDir` immediately afterward.
    */
   const cancelMatchingRuns = (
-    matchQueued: (entry: QueuedRunEntry) => boolean,
-    matchActive: (entry: ActiveRunEntry) => boolean,
+    match: (entry: ActiveRunEntry) => boolean,
     reason: string,
     finalizeInStore = true,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const toFinalize: Array<{
-        readonly scope: StudioScope;
-        readonly chatId: string;
-        readonly runId: string;
-      }> = [];
+      const toFinalize: Array<ActiveRunEntry> = [];
       const seenFinalizeIds = new Set<string>();
-      const queueFinalize = (entry: {
-        readonly scope: StudioScope;
-        readonly chatId: string;
-        readonly runId: string;
-      }) => {
+      const queueFinalize = (entry: ActiveRunEntry) => {
         if (finalizeInStore && !seenFinalizeIds.has(entry.runId)) {
           seenFinalizeIds.add(entry.runId);
           toFinalize.push(entry);
         }
       };
 
-      for (const item of scheduler.queuedMatching(matchQueued)) {
+      for (const item of scheduler.queuedMatching(match)) {
         scheduler.removeQueued(item.runId);
         queueFinalize(item);
       }
 
+      const dispatchedToForget: Array<ActiveRunEntry> = [];
       const dispatchingToAwait = new Set<string>();
-      for (const item of scheduler.activeMatching(matchActive)) {
+      for (const item of scheduler.activeMatching(match)) {
         if (scheduler.isStarting(item.runId)) {
           scheduler.cancelStarting(item.runId);
           dispatchingToAwait.add(item.runId);
         } else {
-          scheduler.releaseActive(item.runId);
-          yield* supervisor.forgetRun(item.runId, reason);
+          dispatchedToForget.push(item);
         }
         queueFinalize(item);
       }
 
-      for (const item of scheduler.dispatchingMatching(matchActive)) {
-        scheduler.cancelStarting(item.runId);
-        dispatchingToAwait.add(item.runId);
-        queueFinalize(item);
-      }
-
-      // Await all in-flight startup/dispatch fibers BEFORE finalizing in SQLite or
-      // returning to callers that may close the DB or trash `workDir`.
-      for (const runId of dispatchingToAwait) {
-        yield* scheduler.waitForDispatchingToFinish(runId);
-      }
+      // Stop dispatched runs and await in-flight startup/dispatch fibers concurrently
+      // BEFORE finalizing in SQLite or returning to callers that close the DB or trash `workDir`.
+      yield* Effect.all(
+        [
+          Effect.forEach(
+            dispatchedToForget,
+            (item) =>
+              supervisor
+                .forgetRun(item.runId, reason)
+                .pipe(Effect.tap(() => Effect.sync(() => scheduler.releaseActive(item.runId)))),
+            { concurrency: "unbounded", discard: true },
+          ),
+          Effect.forEach(
+            Array.from(dispatchingToAwait),
+            (runId) => scheduler.waitForDispatchingToFinish(runId),
+            { concurrency: "unbounded", discard: true },
+          ),
+        ],
+        { concurrency: "unbounded", discard: true },
+      );
 
       for (const item of toFinalize) {
-        yield* finalizeAndEmit(item.scope, item.chatId, {
+        yield* finalizeWithRetry(item.scope, item.chatId, {
           runId: item.runId,
           status: "cancelled",
           errorCode: reason,

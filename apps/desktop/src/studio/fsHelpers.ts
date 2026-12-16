@@ -36,8 +36,10 @@ export class StudioFileTooLargeError extends Error {
 
 const safeIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
 
+export const isSafeIdSegment = (segment: string): boolean => safeIdPattern.test(segment);
+
 export const assertSafeIdSegment = (segment: string, label: string): string => {
-  if (!safeIdPattern.test(segment)) {
+  if (!isSafeIdSegment(segment)) {
     throw new StudioPathContainmentError({
       reason: "invalid_id",
       message: `Invalid Studio ${label} identifier.`,

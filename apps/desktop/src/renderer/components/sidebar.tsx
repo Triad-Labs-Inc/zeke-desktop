@@ -172,7 +172,8 @@ export function Sidebar({
 }) {
   const studioEnabled = useStudioStore((s) => s.enabled);
   const selected = findSelectedEntry(workspaces.view);
-  const directory = selected === undefined ? null : pages.directory;
+  const directory =
+    selected === undefined || (pages.place === "studio" && !studioEnabled) ? null : pages.directory;
   const directoryBody = (entry: AccountWorkspace, shown: WorkspaceDirectory) => {
     switch (shown) {
       case "dms":
@@ -196,7 +197,7 @@ export function Sidebar({
           />
         );
       case "studio":
-        return studioEnabled ? <StudioSidebar key={entryKey(entry)} pages={pages} /> : null;
+        return <StudioSidebar key={entryKey(entry)} pages={pages} />;
     }
     return (
       <DocsSidebar

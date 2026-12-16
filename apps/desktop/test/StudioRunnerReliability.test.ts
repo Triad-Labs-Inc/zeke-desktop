@@ -151,7 +151,7 @@ describe("Studio Runner Reliability, Durability & Registry Extensibility", () =>
 
         yield* withReadySupervisor(
           root,
-          { spawnRunner: scripted.factory, baseBackoffMillis: 20 },
+          { spawnRunner: scripted.factory, baseBackoffMillis: 20, forgetStopTimeoutMillis: 25 },
           ({ store, supervisor }) =>
             Effect.gen(function* () {
               const chat = yield* store.createChat(scope, { title: "Fault injection", workDir });
@@ -227,7 +227,7 @@ describe("Studio Runner Reliability, Durability & Registry Extensibility", () =>
 
         yield* withReadySupervisor(
           root,
-          { spawnRunner: scripted.factory, baseBackoffMillis: 20 },
+          { spawnRunner: scripted.factory, baseBackoffMillis: 20, forgetStopTimeoutMillis: 25 },
           ({ store, supervisor }) =>
             Effect.gen(function* () {
               const chat = yield* store.createChat(scope, { title: "Approval ownership", workDir });
@@ -303,7 +303,7 @@ describe("Studio Runner Reliability, Durability & Registry Extensibility", () =>
 
         yield* withReadySupervisor(
           root,
-          { spawnRunner: scripted.factory, baseBackoffMillis: 20 },
+          { spawnRunner: scripted.factory, baseBackoffMillis: 20, forgetStopTimeoutMillis: 25 },
           ({ store, supervisor }) =>
             Effect.gen(function* () {
               const chat = yield* store.createChat(scope, { title: "Forget run", workDir });
@@ -750,7 +750,7 @@ describe("Studio Runner Reliability, Durability & Registry Extensibility", () =>
 
         yield* withReadySupervisor(
           root,
-          { spawnRunner: scripted.factory, baseBackoffMillis: 20 },
+          { spawnRunner: scripted.factory, baseBackoffMillis: 20, forgetStopTimeoutMillis: 25 },
           ({ store, supervisor }) =>
             Effect.gen(function* () {
               const seenErrors: Array<{ readonly runId: string | null; readonly code: string }> =
@@ -882,7 +882,7 @@ describe("Studio Runner Reliability, Durability & Registry Extensibility", () =>
 
         yield* withReadySupervisor(
           root,
-          { spawnRunner: scripted.factory, baseBackoffMillis: 20 },
+          { spawnRunner: scripted.factory, baseBackoffMillis: 20, forgetStopTimeoutMillis: 25 },
           ({ store, supervisor }) =>
             Effect.gen(function* () {
               const chat = yield* store.createChat(scope, { title: "Perm terminal", workDir });

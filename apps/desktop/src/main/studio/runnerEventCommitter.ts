@@ -171,11 +171,12 @@ export const finalizeRunInStore = (
 
     let outcome: CommitOutcome = "committed";
     let finalRun: StudioRun | undefined = finishResult.value?.run;
-    const assistantMessage: StudioMessage | null = finishResult.value?.assistantMessage ?? null;
+    let assistantMessage: StudioMessage | null = finishResult.value?.assistantMessage ?? null;
     let providerSessionId: string | null = finalRun?.providerSessionId ?? null;
     if (finishResult.value === undefined) {
       // `finishRun` hit an already-terminal `StudioInvalidTransitionError` (retry after
-      // a partial post-finish failure); fetch the run to finish session/approval cleanup.
+      // a partial post-finish failure); recover the finalized run and assistant message
+      // so the eventual `run_finished` patch never leaves streaming UI behind.
       const runResult = yield* readChecked(
         "finalize_get_run",
         store.getRun(scope, input.runId),
@@ -184,6 +185,15 @@ export const finalizeRunInStore = (
       outcome = combineOutcomes(outcome, runResult.outcome);
       finalRun = runResult.value;
       providerSessionId = runResult.value?.providerSessionId ?? null;
+      if (finalRun !== undefined && finalRun.assistantMessageId !== null) {
+        const messageResult = yield* readChecked(
+          "finalize_get_assistant_message",
+          store.getMessage(scope, finalRun.assistantMessageId),
+          undefined,
+        );
+        outcome = combineOutcomes(outcome, messageResult.outcome);
+        assistantMessage = messageResult.value ?? null;
+      }
     }
 
     if (providerSessionId !== null) {
@@ -230,6 +240,11 @@ export const finalizeRunInStore = (
         if (settled.value !== undefined) {
           settledApprovals.push(settled.value);
         }
+      } else if (
+        finishResult.value === undefined &&
+        (approval.status === "cancelled" || approval.status === "orphaned")
+      ) {
+        settledApprovals.push(approval);
       }
     }
 

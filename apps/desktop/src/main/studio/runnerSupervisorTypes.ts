@@ -87,6 +87,7 @@ export interface RunnerSupervisorOptions {
   readonly circuitBreakerWindowMillis?: number;
   readonly livenessTimeoutMillis?: number;
   readonly pgidKillGraceMillis?: number;
+  readonly forgetStopTimeoutMillis?: number;
   readonly ackRetryBaseMillis?: number;
   readonly ackRetryMaxMillis?: number;
 }
