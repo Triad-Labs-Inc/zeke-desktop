@@ -6,6 +6,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   StudioIdempotencyConflictError,
+  StudioInvalidInputError,
   StudioStoreCorruptError,
   StudioStoreIOError,
   StudioStoreVersionError,
@@ -26,7 +27,7 @@ const makeTempRoot = createTempRootTracker();
 
 describe("StudioStore migrations & non-destructive preflight", () => {
   it.effect(
-    "migrates a populated legacy user_version = 1 DB losslessly to v2, cleaning NULL/sentinel FTS rows and preserving idempotency, chunks, and library files",
+    "migrates a populated legacy user_version = 1 DB losslessly to v3, cleaning NULL/sentinel FTS rows and preserving idempotency, chunks, provider sessions, and library files",
     () =>
       Effect.gen(function* () {
         const root = makeTempRoot();
@@ -53,6 +54,15 @@ describe("StudioStore migrations & non-destructive preflight", () => {
             `INSERT INTO chats (chat_id, title, status, work_dir, draft_text, last_target_json, created_at, updated_at, deleted_at)
              VALUES ('chat-v1', 'Legacy Q3', 'active', NULL, '', ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL)`,
           ).run(JSON.stringify(defaultTarget));
+
+          v1.prepare(
+            `INSERT INTO provider_sessions (
+               provider_session_id, chat_id, provider, provider_instance_id,
+               native_session_ref, config_dir, credential_generation, status,
+               created_at, updated_at, last_used_at
+             ) VALUES ('ps-v1-1', 'chat-v1', 'claude-code', 'claude-default', 'sess-v1', NULL, 0, 'idle',
+                       '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z', '2026-01-01T00:00:01Z')`,
+          ).run();
 
           v1.prepare(
             `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at)
@@ -158,6 +168,12 @@ describe("StudioStore migrations & non-destructive preflight", () => {
             } finally {
               inspect.close();
             }
+
+            const migratedSessions = yield* studio.listProviderSessionsForChat(scopeA, "chat-v1");
+            assert.strictEqual(migratedSessions.length, 1);
+            assert.strictEqual(migratedSessions[0]?.providerSessionId, "ps-v1-1");
+            assert.strictEqual(migratedSessions[0]?.nativeSessionRef, "sess-v1");
+            assert.strictEqual(migratedSessions[0]?.accountFingerprint, null);
 
             const replay1 = yield* studio.startRun(scopeA, {
               chatId: "chat-v1",
@@ -394,13 +410,13 @@ describe("StudioStore migrations & non-destructive preflight", () => {
         assert.deepStrictEqual(readFileSync(dbPathV1Col), beforeV1Col);
         assert.isFalse(existsSync(`${dbPathV1Col}-wal`));
 
-        // Case 5: damaged current-version DB with all table names present but missing a required column.
+        // Case 5: damaged user_version = 2 DB (missing column and FK violation) stays untouched.
         const scopeV2Col = { accountId: "acct-v2-col", workspaceId: "ws-v2-col" };
         const dbPathV2Col = studioDbPath(root, scopeV2Col);
         const damagedV2Col = new DatabaseSync(dbPathV2Col);
         studioMigrations[0]!(damagedV2Col, dbPathV2Col);
         studioMigrations[1]!(damagedV2Col, dbPathV2Col);
-        damagedV2Col.exec(`PRAGMA user_version = ${studioSchemaVersion};`);
+        damagedV2Col.exec("PRAGMA user_version = 2;");
         damagedV2Col.exec("ALTER TABLE library_files DROP COLUMN original_path;");
         damagedV2Col.close();
         const beforeV2Col = readFileSync(dbPathV2Col);
@@ -414,6 +430,122 @@ describe("StudioStore migrations & non-destructive preflight", () => {
         );
         assert.deepStrictEqual(readFileSync(dbPathV2Col), beforeV2Col);
         assert.isFalse(existsSync(`${dbPathV2Col}-wal`));
+
+        const scopeV2Fk = { accountId: "acct-v2-fk", workspaceId: "ws-v2-fk" };
+        const dbPathV2Fk = studioDbPath(root, scopeV2Fk);
+        const damagedV2Fk = new DatabaseSync(dbPathV2Fk);
+        studioMigrations[0]!(damagedV2Fk, dbPathV2Fk);
+        studioMigrations[1]!(damagedV2Fk, dbPathV2Fk);
+        damagedV2Fk.exec("PRAGMA user_version = 2;");
+        damagedV2Fk.exec("PRAGMA foreign_keys = OFF;");
+        damagedV2Fk.exec(
+          `INSERT INTO provider_sessions (
+             provider_session_id, chat_id, provider, provider_instance_id,
+             native_session_ref, config_dir, credential_generation, status,
+             created_at, updated_at, last_used_at
+           ) VALUES ('ps-orphan', 'missing-chat', 'codex', 'codex-default', 'thr', NULL, 0, 'idle',
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL)`,
+        );
+        damagedV2Fk.close();
+        const beforeV2Fk = readFileSync(dbPathV2Fk);
+
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            const failure = yield* studio.openScope(scopeV2Fk).pipe(Effect.flip);
+            assert.instanceOf(failure, StudioStoreCorruptError);
+            assert.strictEqual(failure.reason, "foreign_key_check_failed");
+          }),
+        );
+        assert.deepStrictEqual(readFileSync(dbPathV2Fk), beforeV2Fk);
+        assert.isFalse(existsSync(`${dbPathV2Fk}-wal`));
+
+        // Case 6: damaged current-version (v3) DB missing a single required column (`account_fingerprint`).
+        const scopeV3Col = { accountId: "acct-v3-col", workspaceId: "ws-v3-col" };
+        const dbPathV3Col = studioDbPath(root, scopeV3Col);
+        const damagedV3Col = new DatabaseSync(dbPathV3Col);
+        studioMigrations[0]!(damagedV3Col, dbPathV3Col);
+        studioMigrations[1]!(damagedV3Col, dbPathV3Col);
+        studioMigrations[2]!(damagedV3Col, dbPathV3Col);
+        damagedV3Col.exec(`PRAGMA user_version = ${studioSchemaVersion};`);
+        damagedV3Col.exec("ALTER TABLE provider_sessions DROP COLUMN account_fingerprint;");
+        damagedV3Col.close();
+        const beforeV3Col = readFileSync(dbPathV3Col);
+
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            const failure = yield* studio.openScope(scopeV3Col).pipe(Effect.flip);
+            assert.instanceOf(failure, StudioStoreCorruptError);
+            assert.strictEqual(failure.reason, "missing_expected_columns");
+          }),
+        );
+        assert.deepStrictEqual(readFileSync(dbPathV3Col), beforeV3Col);
+        assert.isFalse(existsSync(`${dbPathV3Col}-wal`));
+      }),
+  );
+
+  it.effect(
+    "migrates a populated user_version = 2 DB losslessly to v3 and validates accountFingerprint on write",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+        const dbPath = studioDbPath(root, scopeA);
+        mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+
+        const v2 = new DatabaseSync(dbPath);
+        try {
+          v2.exec("PRAGMA foreign_keys = ON;");
+          studioMigrations[0]!(v2, dbPath);
+          studioMigrations[1]!(v2, dbPath);
+          v2.exec("PRAGMA user_version = 2;");
+          v2.prepare(
+            `INSERT INTO chats (chat_id, title, status, work_dir, draft_text, last_target_json, created_at, updated_at, deleted_at)
+             VALUES ('chat-v2', 'V2 Chat', 'active', NULL, '', ?, '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z', NULL)`,
+          ).run(JSON.stringify(defaultTarget));
+          v2.prepare(
+            `INSERT INTO provider_sessions (
+               provider_session_id, chat_id, provider, provider_instance_id,
+               native_session_ref, config_dir, credential_generation, status,
+               created_at, updated_at, last_used_at
+             ) VALUES ('ps-v2-1', 'chat-v2', 'codex', 'codex-default', 'thr-v2', NULL, 1, 'idle',
+                       '2026-02-01T00:00:00Z', '2026-02-01T00:00:01Z', '2026-02-01T00:00:01Z')`,
+          ).run();
+        } finally {
+          v2.close();
+        }
+
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            yield* studio.openScope(scopeA);
+
+            const sessions = yield* studio.listProviderSessionsForChat(scopeA, "chat-v2");
+            assert.strictEqual(sessions.length, 1);
+            assert.strictEqual(sessions[0]?.providerSessionId, "ps-v2-1");
+            assert.strictEqual(sessions[0]?.accountFingerprint, null);
+
+            const updated = yield* studio.upsertProviderSession(scopeA, {
+              providerSessionId: "ps-v2-1",
+              chatId: "chat-v2",
+              provider: "codex",
+              providerInstanceId: "codex-default",
+              accountFingerprint: "codex:0123456789abcdef",
+              status: "busy",
+            });
+            assert.strictEqual(updated.accountFingerprint, "codex:0123456789abcdef");
+
+            const invalidFailure = yield* studio
+              .upsertProviderSession(scopeA, {
+                providerSessionId: "ps-v2-1",
+                chatId: "chat-v2",
+                provider: "codex",
+                providerInstanceId: "codex-default",
+                accountFingerprint: "x".repeat(65),
+                status: "busy",
+              })
+              .pipe(Effect.flip);
+            assert.instanceOf(invalidFailure, StudioInvalidInputError);
+            assert.strictEqual(invalidFailure.field, "accountFingerprint");
+          }),
+        );
       }),
   );
 

@@ -524,9 +524,6 @@ export const makeStudioCapabilities = (
       }
       return {
         ...(tracked.configDir !== undefined ? { expectedConfigDir: tracked.configDir } : {}),
-        ...(tracked.accountFingerprint !== undefined
-          ? { expectedAccountFingerprint: tracked.accountFingerprint }
-          : {}),
         minCredentialGeneration: tracked.generation,
         ...(tracked.credentialChangedAt !== null
           ? { minSessionUpdatedAt: tracked.credentialChangedAt }

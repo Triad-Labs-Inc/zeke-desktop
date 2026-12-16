@@ -285,6 +285,9 @@ export const StudioProviderSession = Schema.Struct({
   providerInstanceId: StudioNonEmptyId,
   nativeSessionRef: Schema.NullOr(Schema.String),
   configDir: Schema.NullOr(Schema.String),
+  accountFingerprint: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(64))),
+  ),
   credentialGeneration: StudioNonNegativeInt,
   status: StudioProviderSessionStatus,
   createdAt: StudioIsoTimestamp,

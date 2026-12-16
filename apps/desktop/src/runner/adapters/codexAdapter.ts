@@ -358,6 +358,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         providerSessionId,
         nativeSessionRef: params.threadId,
         configDir: params.codexHome,
+        accountFingerprint: params.observedFingerprint,
         credentialGeneration: params.expectedGen,
       });
       accountTracker.recordBoundSession({

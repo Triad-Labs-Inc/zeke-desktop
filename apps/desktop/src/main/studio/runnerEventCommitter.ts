@@ -562,6 +562,7 @@ export const commitRunPayload = (
             providerInstanceId: payload.providerInstanceId,
             nativeSessionRef: payload.nativeSessionRef,
             configDir: payload.configDir,
+            accountFingerprint: payload.accountFingerprint ?? null,
             credentialGeneration: payload.credentialGeneration,
             status: "busy",
           })

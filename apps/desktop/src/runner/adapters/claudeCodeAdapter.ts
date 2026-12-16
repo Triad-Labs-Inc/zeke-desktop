@@ -406,6 +406,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                     providerSessionId: attemptProviderSessionId,
                     nativeSessionRef: incomingSessionId,
                     configDir,
+                    accountFingerprint: observedFingerprint,
                     credentialGeneration: setup.gen,
                   });
                   accountTracker.recordBoundSession({

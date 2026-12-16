@@ -458,6 +458,31 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
     assert.isString(realAlpha.accountFingerprint);
     assert.isString(realBeta.accountFingerprint);
     assert.notStrictEqual(realAlpha.accountFingerprint, realBeta.accountFingerprint);
+
+    // Multiple whitespace-separated identity fields on one line must ALL contribute.
+    const sharedOrgAlpha = await probeProviderCapability(codexSpec, {
+      deps: {
+        resolvedPath: () => "/usr/local/bin",
+        findBinary: () => "/usr/local/bin/codex",
+        execProbe: async (_bin, args) =>
+          args[0] === "--version"
+            ? codexExecOk("codex-cli 0.177.4")
+            : codexExecOk("Logged in. Org: org_shared Account: acct_alpha"),
+      },
+    });
+    const sharedOrgBeta = await probeProviderCapability(codexSpec, {
+      deps: {
+        resolvedPath: () => "/usr/local/bin",
+        findBinary: () => "/usr/local/bin/codex",
+        execProbe: async (_bin, args) =>
+          args[0] === "--version"
+            ? codexExecOk("codex-cli 0.177.4")
+            : codexExecOk("Logged in. Org: org_shared Account: acct_beta"),
+      },
+    });
+    assert.isString(sharedOrgAlpha.accountFingerprint);
+    assert.isString(sharedOrgBeta.accountFingerprint);
+    assert.notStrictEqual(sharedOrgAlpha.accountFingerprint, sharedOrgBeta.accountFingerprint);
   });
 
   it("permanently disables Claude fresh-session retry after an empty successful result", async () => {
@@ -631,7 +656,7 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
         },
         3,
       );
-      releaseIdlessEof();
+      process.nextTick(() => releaseIdlessEof());
 
       await waitFor(() => terminalStatus !== null, 4_000);
       assert.strictEqual(terminalStatus, "cancelled");
@@ -835,34 +860,92 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
           );
           assert.strictEqual(freshB?.configDir, customCodexHome);
           assert.isAtLeast(freshB?.credentialGeneration ?? 0, 1);
+          assert.isString(
+            freshB?.accountFingerprint,
+            "Fresh session must persist Account B's verified accountFingerprint in SQLite",
+          );
 
-          // 4. Direct check: a brand-new cold adapter rejects a stale resume when
-          // `expectedAccountFingerprint` mismatches live account identity.
-          const coldAdapter = makeFreshCodexAdapter();
-          try {
-            const coldTerminals: Array<{
-              readonly status: string;
-              readonly errorCode?: string | null;
-            }> = [];
-            const coldHandle = yield* Effect.promise(() =>
-              coldAdapter.startRun({
-                ...makeCodexRunInput({
-                  runId: "run-cold-fp-mismatch",
-                  workDir: customCodexHome,
-                  providerSessionId: sessionsAfterA[0]?.providerSessionId ?? null,
-                  nativeSessionRef: "thread-epoch-1",
-                  onTerminal: (t) => coldTerminals.push(t),
-                }),
-                expectedAccountFingerprint: "codex:0000000000000000",
-              }),
-            );
-            yield* Effect.promise(() => coldHandle.done);
-            assert.strictEqual(coldTerminals[0]?.status, "failed");
-            assert.strictEqual(coldTerminals[0]?.errorCode, "codex_session_retired");
-            assert.deepStrictEqual(resumedRefs, []);
-          } finally {
-            coldAdapter.dispose?.(50);
-          }
+          // 4. Crash the runner AGAIN and switch to Account C (cold epoch 3).
+          // Because `thread-epoch-2` persisted Account B's fingerprint in SQLite, Main
+          // sends `expectedAccountFingerprint` on cold resume and Epoch 3 rejects
+          // `thread-epoch-2` with `codex_session_retired` instead of resuming B's session.
+          crashRunner();
+          activeAccount = "acct_gamma";
+
+          const run4 = yield* studio.startRun({
+            chatId,
+            clientRequestId: "req-acct-c-cold-stale",
+            prompt: "Attempt resume after second crash + switch to Account C",
+            target,
+          });
+          assert.isTrue(run4.ok);
+          if (!run4.ok) return;
+
+          yield* waitForEffect(() =>
+            Effect.all([
+              store.listRuns(scopeA, chatId),
+              store.listProviderSessionsForChat(scopeA, chatId),
+            ]).pipe(
+              Effect.map(
+                ([runs, sessions]) =>
+                  runs.some(
+                    (r) =>
+                      r.runId === run4.data.run.runId &&
+                      r.status === "failed" &&
+                      r.errorCode === "codex_session_retired",
+                  ) && sessions.every((s) => s.status === "retired"),
+              ),
+            ),
+          );
+          assert.deepStrictEqual(resumedRefs, []);
+
+          // 5. Next turn on Account C binds a brand-new session with Account C's fingerprint,
+          // and a subsequent follow-up on Account C resumes it cleanly without re-probing Main.
+          const run5 = yield* studio.startRun({
+            chatId,
+            clientRequestId: "req-acct-c-fresh",
+            prompt: "Fresh turn on Account C",
+            target,
+          });
+          assert.isTrue(run5.ok);
+          if (!run5.ok) return;
+
+          yield* waitForEffect(() =>
+            store
+              .listRuns(scopeA, chatId)
+              .pipe(
+                Effect.map((runs) =>
+                  runs.some((r) => r.runId === run5.data.run.runId && r.status === "completed"),
+                ),
+              ),
+          );
+          assert.deepStrictEqual(resumedRefs, []);
+          const sessionsAfterC = yield* store.listProviderSessionsForChat(scopeA, chatId);
+          const freshC = sessionsAfterC.find((s) => s.status !== "retired");
+          assert.isDefined(freshC);
+          assert.notStrictEqual(freshC?.nativeSessionRef, "thread-epoch-2");
+          assert.isString(freshC?.accountFingerprint);
+          assert.notStrictEqual(freshC?.accountFingerprint, freshB?.accountFingerprint);
+
+          const run6 = yield* studio.startRun({
+            chatId,
+            clientRequestId: "req-acct-c-followup",
+            prompt: "Valid follow-up on Account C",
+            target,
+          });
+          assert.isTrue(run6.ok);
+          if (!run6.ok) return;
+
+          yield* waitForEffect(() =>
+            store
+              .listRuns(scopeA, chatId)
+              .pipe(
+                Effect.map((runs) =>
+                  runs.some((r) => r.runId === run6.data.run.runId && r.status === "completed"),
+                ),
+              ),
+          );
+          assert.deepStrictEqual(resumedRefs, [freshC?.nativeSessionRef]);
         }).pipe(Effect.provide(layer));
       }),
   );

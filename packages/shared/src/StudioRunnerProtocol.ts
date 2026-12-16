@@ -240,6 +240,9 @@ export const ProviderSessionBoundEvent = Schema.TaggedStruct("ProviderSessionBou
   providerInstanceId: StudioNonEmptyId,
   nativeSessionRef: Schema.String.check(Schema.isMinLength(1)),
   configDir: Schema.NullOr(Schema.String),
+  accountFingerprint: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(64))),
+  ),
   credentialGeneration: StudioNonNegativeInt,
 });
 

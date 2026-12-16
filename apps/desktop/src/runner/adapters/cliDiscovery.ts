@@ -96,7 +96,7 @@ const hashAccountFingerprint = (provider: StudioProvider, material: string): str
 
 const identityEmailPattern = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const identityFieldPattern =
-  /\b(account|user|username|org|organization|workspace|email|profile|subject|sub)(?:[_ -]?(id|uuid|uid|name|handle|email))?\s*[:=]\s*([^\r\n,;]+)/gi;
+  /\b(account|user|username|org|organization|workspace|email|profile|subject|sub)(?:[_ -]?(id|uuid|uid|name|handle|email))?[ \t]*[:=][ \t]*([^\s,;]+)/gi;
 
 const genericIdentityPlaceholders = new Set([
   "unknown",
@@ -210,30 +210,20 @@ const extractIdentitySignature = (text: string): string | null => {
   for (const match of text.matchAll(identityFieldPattern)) {
     const baseKey = match[1]?.trim().toLowerCase();
     const suffix = match[2]?.trim().toLowerCase();
-    const fullSegment = match[3]?.trim() ?? "";
-    const firstToken = fullSegment
-      .split(/\s+/)[0]
-      ?.replace(/^['"([]+/, "")
-      .replace(/['")\].:]+$/, "")
-      .toLowerCase();
-    const normalizedPhrase = fullSegment
+    const token = match[3]
+      ?.trim()
       .replace(/^['"([]+/, "")
       .replace(/['")\].:]+$/, "")
-      .replace(/\s+/g, " ")
       .toLowerCase();
     if (
       baseKey !== undefined &&
-      firstToken !== undefined &&
-      firstToken.length >= 2 &&
-      !genericIdentityPlaceholders.has(firstToken) &&
-      !genericIdentityPlaceholders.has(normalizedPhrase) &&
-      !/^(?:not|no|none|unknown|unavailable|unassigned|missing|signed|logged)\b/.test(
-        normalizedPhrase,
-      )
+      token !== undefined &&
+      token.length >= 2 &&
+      !genericIdentityPlaceholders.has(token)
     ) {
       const normalizedKey =
         suffix !== undefined && suffix.length > 0 ? `${baseKey}_${suffix}` : baseKey;
-      parts.add(`field:${normalizedKey}=${firstToken}`);
+      parts.add(`field:${normalizedKey}=${token}`);
     }
   }
   if (parts.size === 0) {

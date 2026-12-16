@@ -311,6 +311,7 @@ const startAdapterRun = (args: {
         providerInstanceId: command.target.providerInstanceId,
         nativeSessionRef: info.nativeSessionRef,
         configDir: info.configDir,
+        accountFingerprint: info.accountFingerprint ?? null,
         credentialGeneration: info.credentialGeneration,
       });
     },

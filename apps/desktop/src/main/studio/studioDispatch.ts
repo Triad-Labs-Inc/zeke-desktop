@@ -457,7 +457,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         providerSessionId: reusable?.providerSessionId ?? null,
         nativeSessionRef: reusable?.nativeSessionRef ?? null,
         sessionCredentialGeneration: reusable?.credentialGeneration ?? null,
-        expectedAccountFingerprint: sessionPolicy.expectedAccountFingerprint ?? null,
+        expectedAccountFingerprint: reusable?.accountFingerprint ?? null,
         resumeGeneration: entry.resumeGeneration,
       });
 

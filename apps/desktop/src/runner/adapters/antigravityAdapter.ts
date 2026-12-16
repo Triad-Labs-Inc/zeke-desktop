@@ -857,6 +857,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 providerSessionId,
                 nativeSessionRef: boundSessionId,
                 configDir: antigravityHome,
+                accountFingerprint: observedFingerprint,
                 credentialGeneration: setup.expectedGen,
               });
               accountTracker.recordBoundSession({

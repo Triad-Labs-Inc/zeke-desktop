@@ -57,6 +57,7 @@ export interface AdapterRunEmitter {
     readonly providerSessionId: string;
     readonly nativeSessionRef: string;
     readonly configDir: string | null;
+    readonly accountFingerprint?: string | null;
     readonly credentialGeneration: number;
   }) => void;
   readonly emitTerminal: (info: {
