@@ -332,6 +332,7 @@ const startAdapterRun = (args: {
         providerSessionId: command.providerSessionId,
         nativeSessionRef: command.nativeSessionRef,
         sessionCredentialGeneration: command.sessionCredentialGeneration ?? null,
+        expectedAccountFingerprint: command.expectedAccountFingerprint ?? null,
         resumeGeneration: command.resumeGeneration,
         processHost,
         emitter,

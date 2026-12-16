@@ -200,6 +200,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         observedFingerprint,
         nativeSessionRef: input.nativeSessionRef,
         sessionCredentialGeneration: input.sessionCredentialGeneration ?? null,
+        expectedAccountFingerprint: input.expectedAccountFingerprint ?? null,
         onAccountSwitch: async () => {},
       });
       if (reconciled.retired) {

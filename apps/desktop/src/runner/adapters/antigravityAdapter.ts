@@ -559,6 +559,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         observedFingerprint,
         nativeSessionRef: input.nativeSessionRef,
         sessionCredentialGeneration: input.sessionCredentialGeneration ?? null,
+        expectedAccountFingerprint: input.expectedAccountFingerprint ?? null,
         onAccountSwitch: async (nextGeneration) => {
           const matchingRuns = Array.from(activeRuns).filter(
             (run) =>

@@ -565,6 +565,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         observedFingerprint,
         nativeSessionRef: input.nativeSessionRef,
         sessionCredentialGeneration: input.sessionCredentialGeneration ?? null,
+        expectedAccountFingerprint: input.expectedAccountFingerprint ?? null,
         onAccountSwitch: async (nextGeneration) => {
           catalogEpoch += 1;
           rawWireEffortsByModel.clear();
@@ -710,6 +711,9 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             abortSignal: cancelController.signal,
           });
           if (opened === null || isCancelled()) {
+            if (server.retirePromise !== undefined) {
+              await server.retirePromise;
+            }
             emitTerminalOnce({ status: "cancelled" });
             return;
           }
@@ -725,6 +729,9 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             isCancelled,
           });
           if (!sessionStillValid) {
+            if (server.retirePromise !== undefined) {
+              await server.retirePromise;
+            }
             emitTerminalOnce(
               isCancelled()
                 ? { status: "cancelled" }
@@ -790,6 +797,9 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           );
           if (releaseTurnStart === null || isCancelled()) {
             releaseTurnStart?.();
+            if (server.retirePromise !== undefined) {
+              await server.retirePromise;
+            }
             controller.settle({ status: "cancelled" });
             emitTerminalOnce({ status: "cancelled" });
             return;
@@ -841,7 +851,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
                       rejectedReason: "cancelled_turn_interrupt_failed",
                     });
                     server.router.unregisterTurn(controller);
-                  } else if (!server.transport.isClosed()) {
+                  } else {
                     await retireServer(
                       server.key,
                       server,
@@ -853,15 +863,13 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
                 } else {
                   const lateTurnId = extractTurnId(lateResp.value) ?? controller.turnId;
                   if (lateTurnId === undefined) {
-                    if (!server.transport.isClosed()) {
-                      await retireServer(
-                        server.key,
-                        server,
-                        server.poolEntry,
-                        "cancelled_turn_start_missing_id",
-                        cancelRetireGraceMillis,
-                      );
-                    }
+                    await retireServer(
+                      server.key,
+                      server,
+                      server.poolEntry,
+                      "cancelled_turn_start_missing_id",
+                      cancelRetireGraceMillis,
+                    );
                   } else {
                     // Bind temporarily so `turn/completed` can confirm interruption before retiring.
                     server.router.confirmTurnId(opened.threadId, controller, lateTurnId);
@@ -902,6 +910,9 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
                 releaseTurnStart();
               }
 
+              if (server.retirePromise !== undefined) {
+                await server.retirePromise;
+              }
               if (isCancelled()) {
                 controller.settle({ status: "cancelled" });
                 emitTerminalOnce({ status: "cancelled" });

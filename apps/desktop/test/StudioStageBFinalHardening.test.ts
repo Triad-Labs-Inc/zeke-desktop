@@ -1,5 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
+import { Effect } from "effect";
 import { afterEach } from "vitest";
+import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
+import { Studio } from "../src/main/studio/Studio.ts";
 import { isRecord } from "../src/runner/adapters/adapterUtils.ts";
 import {
   makeAntigravityCliSpec,
@@ -26,7 +29,9 @@ import {
   makeReadyClaudeDiscoveryDeps,
   makeTempDir,
   waitFor,
+  waitForEffect,
 } from "./studioRunnerTestHelpers.ts";
+import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
 
@@ -389,6 +394,11 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
       "Logged in. Login: successful",
       "Authenticated. User: default",
       "Logged in. Org: none",
+      "Logged in. Account: not available",
+      "Logged in. Account: not set",
+      "Logged in. Account: not provided",
+      "Logged in. User: no account",
+      "Logged in. Account: unknown user",
     ];
     const codexSpec = makeCodexCliSpec();
     const agySpec = makeAntigravityCliSpec();
@@ -523,4 +533,337 @@ describe("Stage B Final Hardening (P1-5, P1-7, Generic Identity, Claude Post-Suc
     assert.strictEqual(terminals.length, 1);
     assert.strictEqual(terminals[0]?.status, "failed");
   });
+
+  it("awaits in-flight daemon retirement before publishing cancellation when an ID-less turn/start result arrives at stdout EOF", async () => {
+    const workDir = makeTempDir("zeke-codex-idless-eof-");
+    const timeline: Array<string> = [];
+    const startReceived = createDeferred();
+    let releaseIdlessEof!: () => void;
+    let terminalStatus: string | null = null;
+
+    const adapter = makeCodexAdapter({
+      discoveryDeps: makeReadyCodexDeps(),
+      spawnServer: async () => {
+        const mock = makeMockCodexRpcServer((msg, send) => {
+          const method = typeof msg.method === "string" ? msg.method : "";
+          if (method === "initialize") {
+            send({ jsonrpc: "2.0", id: msg.id, result: {} });
+          } else if (method === "thread/start") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thread-eof" } } });
+          } else if (method === "turn/start") {
+            startReceived.resolve();
+            releaseIdlessEof = () => {
+              // Emit an ID-less result AND close stdout in the same tick so transport
+              // closes before `lateResp` finishes handling the missing turnId.
+              send({ jsonrpc: "2.0", id: msg.id, result: {} });
+              mock.stdout.end();
+            };
+          }
+        });
+        return {
+          stdin: mock.stdin,
+          stdout: mock.stdout,
+          terminate: async () => {
+            timeline.push("retiring");
+            await new Promise((resolve) => setTimeout(resolve, 80));
+            await mock.terminate();
+            timeline.push("daemon_terminated");
+          },
+        };
+      },
+    });
+
+    const harness = makeDirectRuntimeHarness({
+      adapters: [adapter],
+      onOutbound: (env) => {
+        if (env.payload["_tag"] === "RunTerminal" && env.payload.runId === "run-idless-eof") {
+          terminalStatus = env.payload.status;
+          timeline.push("run_terminal");
+        }
+      },
+    });
+
+    try {
+      harness.sendMain(
+        {
+          _tag: "Initialize",
+          limits: {
+            maxInFlightBytesPerRun: 1024 * 1024,
+            maxInFlightBytesGlobal: 4 * 1024 * 1024,
+            controlReserveBytes: 64 * 1024,
+          },
+        },
+        1,
+      );
+      await waitFor(() => harness.outbound.some((env) => env.payload["_tag"] === "Ready"));
+
+      harness.sendMain(
+        {
+          _tag: "StartRun",
+          runId: "run-idless-eof",
+          chatId: "chat-idless-eof",
+          prompt: "Start then EOF",
+          fallbackPrompt: null,
+          workDir,
+          protectedRoots: [],
+          inputsDir: null,
+          attachments: [],
+          target: {
+            provider: "codex",
+            providerInstanceId: "codex-default",
+            model: "gpt-5.4",
+            options: { permissionMode: "supervised", reasoningEffort: "medium" },
+          },
+          providerSessionId: null,
+          nativeSessionRef: null,
+          sessionCredentialGeneration: null,
+          resumeGeneration: 0,
+        },
+        2,
+      );
+
+      await startReceived.promise;
+      harness.sendMain(
+        {
+          _tag: "CancelRun",
+          runId: "run-idless-eof",
+          reason: "user_cancelled",
+        },
+        3,
+      );
+      releaseIdlessEof();
+
+      await waitFor(() => terminalStatus !== null, 4_000);
+      assert.strictEqual(terminalStatus, "cancelled");
+      assert.deepStrictEqual(timeline, ["retiring", "daemon_terminated", "run_terminal"]);
+    } finally {
+      await harness.runtime.stop();
+      adapter.dispose?.(50);
+    }
+  });
+
+  it.effect(
+    "persists session retirement in SQLite, resyncs recreated runners on crash, and binds fresh sessions even with custom configDir",
+    () =>
+      Effect.gen(function* () {
+        const customCodexHome = makeTempDir("zeke-codex-custom-home-");
+        let activeAccount = "acct_alpha";
+        let adapterEpoch = 0;
+        const resumedRefs: Array<string> = [];
+        const retiredCallsByEpoch: Array<{
+          readonly epoch: number;
+          readonly configDir: string | null;
+          readonly credentialGeneration: number;
+        }> = [];
+
+        const makeFreshCodexAdapter = () => {
+          adapterEpoch += 1;
+          const currentEpoch = adapterEpoch;
+          let turnSeq = 0;
+          const inner = makeCodexAdapter({
+            configDir: customCodexHome,
+            discoveryDeps: {
+              resolvedPath: () => "/usr/local/bin",
+              findBinary: () => "/usr/local/bin/codex",
+              execProbe: async (_bin, args) =>
+                args[0] === "--version"
+                  ? codexExecOk("codex-cli 0.177.4")
+                  : codexExecOk(`Logged in. Account: ${activeAccount}`),
+            },
+            spawnServer: async () =>
+              makeMockCodexRpcServer((msg, send) => {
+                const method = typeof msg.method === "string" ? msg.method : "";
+                if (method === "initialize") {
+                  send({ jsonrpc: "2.0", id: msg.id, result: {} });
+                } else if (method === "thread/start") {
+                  send({
+                    jsonrpc: "2.0",
+                    id: msg.id,
+                    result: { thread: { id: `thread-epoch-${currentEpoch}` } },
+                  });
+                } else if (method === "thread/resume") {
+                  const params = isRecord(msg.params) ? msg.params : undefined;
+                  const threadId =
+                    typeof params?.threadId === "string"
+                      ? params.threadId
+                      : `thread-epoch-${currentEpoch}`;
+                  resumedRefs.push(threadId);
+                  send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: threadId } } });
+                } else if (method === "turn/start") {
+                  const params = isRecord(msg.params) ? msg.params : undefined;
+                  turnSeq += 1;
+                  const turnId = `turn-${currentEpoch}-${turnSeq}`;
+                  send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: turnId } } });
+                  send({
+                    jsonrpc: "2.0",
+                    method: "turn/completed",
+                    params: {
+                      threadId: typeof params?.threadId === "string" ? params.threadId : undefined,
+                      turn: { id: turnId, status: "completed" },
+                    },
+                  });
+                }
+              }),
+          });
+          return {
+            ...inner,
+            retireSessions: async (filter: {
+              readonly configDir: string | null;
+              readonly credentialGeneration: number;
+            }) => {
+              retiredCallsByEpoch.push({
+                epoch: currentEpoch,
+                configDir: filter.configDir,
+                credentialGeneration: filter.credentialGeneration,
+              });
+              return inner.retireSessions(filter);
+            },
+          };
+        };
+
+        const { layer, crashRunner } = makeStudioHarness({
+          adapters: () => [makeFreshCodexAdapter()],
+        });
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+
+          const created = yield* studio.createChat({ title: "Account Switch Persistence" });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+          const chatId = created.data.chatId;
+
+          const target = {
+            provider: "codex" as const,
+            providerInstanceId: "codex-default",
+            model: "gpt-5.4",
+            options: { permissionMode: "supervised" as const, reasoningEffort: "medium" as const },
+          };
+
+          // 1. Account A binds `thread-epoch-1` in SQLite at generation 0 under `customCodexHome`.
+          const run1 = yield* studio.startRun({
+            chatId,
+            clientRequestId: "req-acct-a-1",
+            prompt: "Hello from Account A",
+            target,
+          });
+          assert.isTrue(run1.ok);
+          if (!run1.ok) return;
+
+          yield* waitForEffect(() =>
+            store
+              .listRuns(scopeA, chatId)
+              .pipe(
+                Effect.map((runs) =>
+                  runs.some((r) => r.runId === run1.data.run.runId && r.status === "completed"),
+                ),
+              ),
+          );
+          const sessionsAfterA = yield* store.listProviderSessionsForChat(scopeA, chatId);
+          assert.strictEqual(sessionsAfterA.length, 1);
+          assert.strictEqual(sessionsAfterA[0]?.nativeSessionRef, "thread-epoch-1");
+          assert.strictEqual(sessionsAfterA[0]?.configDir, customCodexHome);
+          assert.notStrictEqual(sessionsAfterA[0]?.status, "retired");
+
+          // 2. Switch CLI to Account B without probing capabilities and send a follow-up turn.
+          activeAccount = "acct_beta";
+          const run2 = yield* studio.startRun({
+            chatId,
+            clientRequestId: "req-acct-b-stale",
+            prompt: "Follow-up after silent account switch",
+            target,
+          });
+          assert.isTrue(run2.ok);
+          if (!run2.ok) return;
+
+          // Adapter detects switch -> emits `codex_session_retired` -> Main persists SQLite retirement.
+          yield* waitForEffect(() =>
+            Effect.all([
+              store.listRuns(scopeA, chatId),
+              store.listProviderSessionsForChat(scopeA, chatId),
+            ]).pipe(
+              Effect.map(
+                ([runs, sessions]) =>
+                  runs.some(
+                    (r) =>
+                      r.runId === run2.data.run.runId &&
+                      r.status === "failed" &&
+                      r.errorCode === "codex_session_retired",
+                  ) && sessions.every((s) => s.status === "retired"),
+              ),
+            ),
+          );
+
+          // 3. Crash and recreate the runner through Main. Main must resync retirement
+          // (`credentialGeneration: 1`) to epoch 2 and start a fresh session on `thread-epoch-2`
+          // preserving custom `configDir` without ever resuming `thread-epoch-1`.
+          crashRunner();
+
+          const run3 = yield* studio.startRun({
+            chatId,
+            clientRequestId: "req-acct-b-fresh-after-crash",
+            prompt: "Fresh turn after runner recreation",
+            target,
+          });
+          assert.isTrue(run3.ok);
+          if (!run3.ok) return;
+
+          yield* waitForEffect(() =>
+            store
+              .listRuns(scopeA, chatId)
+              .pipe(
+                Effect.map((runs) =>
+                  runs.some((r) => r.runId === run3.data.run.runId && r.status === "completed"),
+                ),
+              ),
+          );
+
+          assert.isAtLeast(adapterEpoch, 2);
+          assert.isTrue(
+            retiredCallsByEpoch.some(
+              (c) => c.epoch >= 2 && c.configDir === customCodexHome && c.credentialGeneration >= 1,
+            ),
+            "Recreated runner must receive resynced retirement boundary for customCodexHome",
+          );
+          assert.deepStrictEqual(resumedRefs, []);
+          const sessionsAfterB = yield* store.listProviderSessionsForChat(scopeA, chatId);
+          const freshB = sessionsAfterB.find((s) => s.nativeSessionRef === "thread-epoch-2");
+          assert.isDefined(
+            freshB,
+            "Fresh session on customCodexHome must persist after retirement",
+          );
+          assert.strictEqual(freshB?.configDir, customCodexHome);
+          assert.isAtLeast(freshB?.credentialGeneration ?? 0, 1);
+
+          // 4. Direct check: a brand-new cold adapter rejects a stale resume when
+          // `expectedAccountFingerprint` mismatches live account identity.
+          const coldAdapter = makeFreshCodexAdapter();
+          try {
+            const coldTerminals: Array<{
+              readonly status: string;
+              readonly errorCode?: string | null;
+            }> = [];
+            const coldHandle = yield* Effect.promise(() =>
+              coldAdapter.startRun({
+                ...makeCodexRunInput({
+                  runId: "run-cold-fp-mismatch",
+                  workDir: customCodexHome,
+                  providerSessionId: sessionsAfterA[0]?.providerSessionId ?? null,
+                  nativeSessionRef: "thread-epoch-1",
+                  onTerminal: (t) => coldTerminals.push(t),
+                }),
+                expectedAccountFingerprint: "codex:0000000000000000",
+              }),
+            );
+            yield* Effect.promise(() => coldHandle.done);
+            assert.strictEqual(coldTerminals[0]?.status, "failed");
+            assert.strictEqual(coldTerminals[0]?.errorCode, "codex_session_retired");
+            assert.deepStrictEqual(resumedRefs, []);
+          } finally {
+            coldAdapter.dispose?.(50);
+          }
+        }).pipe(Effect.provide(layer));
+      }),
+  );
 });

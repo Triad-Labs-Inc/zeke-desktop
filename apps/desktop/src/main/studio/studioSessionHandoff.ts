@@ -37,6 +37,7 @@ import {
 
 export interface ProviderSessionPolicy {
   readonly expectedConfigDir?: string | null;
+  readonly expectedAccountFingerprint?: string | null;
   readonly minCredentialGeneration: number;
   readonly minSessionUpdatedAt?: string | null;
 }

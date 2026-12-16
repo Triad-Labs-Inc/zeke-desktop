@@ -111,6 +111,9 @@ export const StartRunCommand = Schema.TaggedStruct("StartRun", {
   providerSessionId: Schema.NullOr(StudioProviderSessionId),
   nativeSessionRef: Schema.NullOr(Schema.String),
   sessionCredentialGeneration: Schema.optionalKey(Schema.NullOr(StudioNonNegativeInt)),
+  expectedAccountFingerprint: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(64))),
+  ),
   resumeGeneration: StudioNonNegativeInt,
 });
 

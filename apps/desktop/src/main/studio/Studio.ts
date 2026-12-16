@@ -424,6 +424,15 @@ const makeStudio = Effect.gen(function* () {
           }
           if (event.detail?.kind === "run_finished") {
             dispatcher.clearPendingFallbackReceipt(event.runId);
+            if (
+              event.detail.run.status === "failed" &&
+              event.detail.run.errorCode !== null &&
+              event.detail.run.errorCode.endsWith("_session_retired")
+            ) {
+              // Persist session retirement in SQLite and advance Main's credential
+              // generation so runner crashes/restarts never re-admit the stale ref.
+              yield* capabilities.retireProviderOnSessionRetired(event.detail.run.target.provider);
+            }
             scheduler.releaseActive(event.runId);
             yield* dispatcher.pumpScheduler;
           }
@@ -476,7 +485,7 @@ const makeStudio = Effect.gen(function* () {
         }
         case "state_changed": {
           if (event.state.phase === "ready") {
-            yield* capabilities.resyncAllToRunner();
+            yield* capabilities.resyncAllToRunner;
           }
           if (
             drainedShutdown !== undefined &&

@@ -216,6 +216,7 @@ const isSessionRefDisallowed = (
   boundary: ConfigDirAccountBoundary,
   nativeSessionRef: string | null,
   sessionCredentialGeneration: number | null | undefined,
+  expectedAccountFingerprint: string | null | undefined,
   currentGeneration: number,
   observedFingerprint: string | null,
 ): boolean => {
@@ -223,6 +224,13 @@ const isSessionRefDisallowed = (
     return false;
   }
   if (boundary.retiredRefs.has(nativeSessionRef)) {
+    return true;
+  }
+  if (
+    expectedAccountFingerprint !== null &&
+    expectedAccountFingerprint !== undefined &&
+    observedFingerprint !== expectedAccountFingerprint
+  ) {
     return true;
   }
   const effectiveMinGeneration = Math.max(boundary.minAllowedGeneration, currentGeneration);
@@ -259,6 +267,7 @@ export interface AccountSessionTracker {
     readonly observedFingerprint: string | null;
     readonly nativeSessionRef: string | null;
     readonly sessionCredentialGeneration?: number | null;
+    readonly expectedAccountFingerprint?: string | null;
     readonly onAccountSwitch: (nextGeneration: number) => Promise<void>;
   }) => Promise<AccountFingerprintReconcileResult>;
 }
@@ -320,6 +329,7 @@ export const makeAccountSessionTracker = (): AccountSessionTracker => {
       observedFingerprint,
       nativeSessionRef,
       sessionCredentialGeneration,
+      expectedAccountFingerprint,
       onAccountSwitch,
     }) => {
       const boundary = getOrCreateBoundary(canonicalConfigDir);
@@ -379,6 +389,7 @@ export const makeAccountSessionTracker = (): AccountSessionTracker => {
               boundary,
               nativeSessionRef,
               sessionCredentialGeneration,
+              expectedAccountFingerprint,
               gen,
               observedFingerprint,
             )
