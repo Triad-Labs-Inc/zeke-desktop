@@ -277,6 +277,48 @@ export const isProtectedStudioWritePath = (
 };
 
 /**
+ * Returns `true` (fail closed) when a candidate write/delete/directory-grant path
+ * cannot be canonicalized, traverses a dangling symlink, or encloses any
+ * protected Studio root (including via `symlink/..` POSIX VFS traversal).
+ */
+export const doesDirectoryGrantEncloseProtectedRoot = (
+  candidatePath: string,
+  workDir: string,
+  protectedRoots: ReadonlyArray<string>,
+): boolean => {
+  if (protectedRoots.length === 0) {
+    return false;
+  }
+  const trimmedCandidate = candidatePath.trim();
+  if (trimmedCandidate.length === 0) {
+    return true;
+  }
+  const canonicalWorkDir = resolveExistingDirectory(workDir);
+  if (canonicalWorkDir === null) {
+    return true;
+  }
+  const allowedAncestors = collectAllowedAncestorSymlinks(workDir, canonicalWorkDir);
+  const walked = walkPathResolvingSymlinks(canonicalWorkDir, trimmedCandidate, allowedAncestors);
+  if (!walked.ok || walked.danglingSymlink) {
+    return true;
+  }
+  for (const rawRoot of protectedRoots) {
+    const trimmedRoot = rawRoot.trim();
+    if (trimmedRoot.length === 0) {
+      continue;
+    }
+    const canonicalRoot = canonicalizePathWithMissingTail(path.resolve(trimmedRoot));
+    if (
+      canonicalRoot === null ||
+      isWithinDirectoryCaseInsensitive(walked.resolvedPath, canonicalRoot)
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
  * Single centralized fail-closed file-write policy evaluator shared by Main
  * and all runner adapters (`claude-code`, `codex`, `antigravity`).
  */

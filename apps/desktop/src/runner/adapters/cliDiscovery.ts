@@ -7,6 +7,11 @@ import semver from "semver";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { buildProviderChildEnv, isRecord } from "./adapterUtils.ts";
 import {
+  antigravityModelProbeTimeoutMillis,
+  parseAntigravityAuthStatus,
+  probeAntigravityModels,
+} from "./antigravityProtocol.ts";
+import {
   defaultModelProbeTimeoutMillis,
   probeClaudeModels,
   probeCodexModels,
@@ -143,6 +148,28 @@ export const makeCodexCliSpec = (
   parseAuthStatus: parseCodexAuthStatus,
   discoverModels: discoverModels ?? ((input) => probeCodexModels(input, probeTracker)),
   defaultModelProbeTimeoutMillis,
+});
+
+export const makeAntigravityCliSpec = (
+  probeTracker?: ProbeTracker,
+  discoverModels?: ProviderModelDiscoverer,
+): ProviderCliSpec => ({
+  provider: "antigravity",
+  binaryName: "agy",
+  minimumVersion: "1.5.1",
+  installCommand: "Download Antigravity (>= 1.5.1) from https://antigravity.google/download",
+  authCommand: "agy login",
+  configDirEnvKey: "ANTIGRAVITY_HOME",
+  authArgs: ["login", "--status"],
+  fallbackModels: ["gemini-3.1-pro", "gemini-3-flash"],
+  extraCandidates: (home) => [
+    "/Applications/Antigravity.app/Contents/Resources/app/bin/agy",
+    path.join(home, ".antigravity", "bin", "agy"),
+    path.join(home, ".local", "bin", "agy"),
+  ],
+  parseAuthStatus: parseAntigravityAuthStatus,
+  discoverModels: discoverModels ?? ((input) => probeAntigravityModels(input, probeTracker)),
+  defaultModelProbeTimeoutMillis: antigravityModelProbeTimeoutMillis,
 });
 
 /** Verifies `candidate` is an executable regular file (never a directory on `PATH`). */
@@ -355,7 +382,7 @@ export const probeProviderCapability = async (
   });
 };
 
-interface ProbedCliIdentity {
+export interface ProbedCliIdentity {
   readonly binaryPath: string | null;
   readonly version: string | null;
   readonly configDir: string | null;
@@ -403,6 +430,7 @@ export const createCapabilityProber = (options: {
       return capability;
     }
     if (capability.status !== "ready") {
+      invalidationEpoch += 1;
       cachedReady = undefined;
       lastModels = undefined;
       return capability;
@@ -426,6 +454,7 @@ export const createCapabilityProber = (options: {
   };
 
   return {
+    currentEpoch: (): number => invalidationEpoch,
     probeFresh: async (): Promise<RunnerProviderCapability> => {
       const startEpoch = invalidationEpoch;
       const capability = await probeProviderCapability(options.spec, {
@@ -446,6 +475,26 @@ export const createCapabilityProber = (options: {
         ...(options.deps !== undefined ? { deps: options.deps } : {}),
       });
       return commitProbeResult(startEpoch, capability);
+    },
+    recordDiscoveredModels: (
+      models: ReadonlyArray<RunnerModelInfo>,
+      identity: ProbedCliIdentity,
+      expectedEpoch: number,
+    ) => {
+      if (models.length === 0 || expectedEpoch !== invalidationEpoch) {
+        return;
+      }
+      const identityKey = cliIdentityKeyOf(identity);
+      if (cachedReady !== undefined && cliIdentityKeyOf(cachedReady.capability) !== identityKey) {
+        return;
+      }
+      lastModels = { identity: identityKey, modelInfos: models };
+      if (cachedReady !== undefined) {
+        cachedReady = {
+          ...cachedReady,
+          capability: withModelInfos(cachedReady.capability, models),
+        };
+      }
     },
     invalidate: () => {
       invalidationEpoch += 1;

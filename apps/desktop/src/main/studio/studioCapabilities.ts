@@ -182,7 +182,10 @@ export const makeStudioCapabilities = (
           .runPromise(
             Effect.gen(function* () {
               yield* deps.supervisor.start;
-              const caps = yield* deps.supervisor.probeCapabilities(undefined, 15_000);
+              // Worst-case sequential Antigravity budget: 5s `--version` + 5s `login --status`
+              // + 20s `agy acp` model discovery + 5s headroom so healthy Claude/Codex results
+              // are never dropped by a premature Main IPC timeout.
+              const caps = yield* deps.supervisor.probeCapabilities(undefined, 35_000);
               if (probeSeq !== capabilityProbeSeq) {
                 return cachedCapabilities;
               }

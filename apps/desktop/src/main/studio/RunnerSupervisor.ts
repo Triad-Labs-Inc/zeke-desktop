@@ -817,7 +817,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           return updated;
         }),
 
-      probeCapabilities: (providers, timeoutMillis = 15_000) =>
+      probeCapabilities: (providers, timeoutMillis = 35_000) =>
         Effect.gen(function* () {
           const ready = yield* waitUntilReadyEffect(Math.min(timeoutMillis, 5_000));
           if (!ready) {

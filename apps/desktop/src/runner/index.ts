@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { makeAntigravityAdapter } from "./adapters/antigravityAdapter.ts";
 import { makeClaudeCodeAdapter } from "./adapters/claudeCodeAdapter.ts";
 import { makeCodexAdapter } from "./adapters/codexAdapter.ts";
 import { makeCredentialLock } from "./adapters/credentialLock.ts";
@@ -102,7 +103,11 @@ if (port !== undefined) {
   const credentialLock = makeCredentialLock();
   const adapters: ReadonlyArray<HarnessAdapter> = shouldEnableFakeAdapter()
     ? [makeFakeAdapter()]
-    : [makeClaudeCodeAdapter({ credentialLock }), makeCodexAdapter({ credentialLock })];
+    : [
+        makeClaudeCodeAdapter({ credentialLock }),
+        makeCodexAdapter({ credentialLock }),
+        makeAntigravityAdapter({ credentialLock }),
+      ];
   startRunnerRuntime({
     port,
     registry: makeHarnessRegistry(adapters),
