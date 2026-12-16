@@ -11,6 +11,7 @@ import type {
   StudioLibraryFile,
   StudioLibraryFileFilter,
   StudioLibraryFileOrigin,
+  StudioLibraryFileVersion,
   StudioLibrarySearchMatch,
   StudioMessage,
   StudioProvider,
@@ -49,6 +50,8 @@ export const StudioIpcChannel = {
   listStudioLibraryFiles: "studio:list-library-files",
   searchStudioLibraryFiles: "studio:search-library-files",
   startNewStudioChatWithFile: "studio:start-new-chat-with-file",
+  listStudioLibraryFileVersions: "studio:list-library-file-versions",
+  restoreStudioLibraryFileVersion: "studio:restore-library-file-version",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
   studioChanged: "studio:changed",
   /** Main -> window: coarse invalidation for hidden chats, scope switches, or crashes. */
@@ -77,6 +80,8 @@ export const studioChannels = [
   StudioIpcChannel.listStudioLibraryFiles,
   StudioIpcChannel.searchStudioLibraryFiles,
   StudioIpcChannel.startNewStudioChatWithFile,
+  StudioIpcChannel.listStudioLibraryFileVersions,
+  StudioIpcChannel.restoreStudioLibraryFileVersion,
 ] as const;
 
 export type StudioChannel = (typeof studioChannels)[number];
@@ -222,6 +227,13 @@ export type StudioPatch =
   | {
       readonly kind: "library_file_upserted";
       readonly file: StudioLibraryFile;
+    }
+  | {
+      readonly kind: "library_file_rename_ambiguous";
+      readonly fileId: string;
+      readonly expectedName: string;
+      readonly candidateNames: ReadonlyArray<string>;
+      readonly message: string;
     };
 
 export interface StudioChangedEvent {
@@ -359,6 +371,21 @@ export interface StudioStartNewChatWithFileResult {
   readonly attachment: StudioAttachmentRef;
 }
 
+export interface StudioListLibraryFileVersionsRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+}
+
+export interface StudioRestoreLibraryFileVersionRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  readonly versionNumber: number;
+}
+
+export interface StudioRestoreLibraryFileVersionResult {
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion;
+  readonly preservedExternalEditVersion: StudioLibraryFileVersion | null;
+}
+
 export interface StudioZekeApi {
   readonly getStudioSnapshot: () => Promise<StudioSnapshot>;
   readonly getStudioChatPage: (
@@ -423,6 +450,12 @@ export interface StudioZekeApi {
   readonly startNewStudioChatWithFile: (
     request: StudioStartNewChatWithFileRequest,
   ) => Promise<StudioAnswer<StudioStartNewChatWithFileResult>>;
+  readonly listStudioLibraryFileVersions: (
+    request: StudioListLibraryFileVersionsRequest,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioLibraryFileVersion>>>;
+  readonly restoreStudioLibraryFileVersion: (
+    request: StudioRestoreLibraryFileVersionRequest,
+  ) => Promise<StudioAnswer<StudioRestoreLibraryFileVersionResult>>;
   readonly onStudioChanged: (listener: (event: StudioChangedEvent) => void) => () => void;
   readonly onStudioInvalidated: (listener: (event: StudioInvalidatedEvent) => void) => () => void;
 }

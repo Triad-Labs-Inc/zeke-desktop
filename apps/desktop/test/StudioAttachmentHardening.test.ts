@@ -394,8 +394,8 @@ describe("Studio PR 10 security, concurrency, crash-repair & durability hardenin
           assert.strictEqual(readFileSync(currentAbs, "utf8"), "Version 2 fresh committed text");
           assert.strictEqual((yield* store.listLibraryFileVersions(scopeA, fileId)).length, 2);
 
-          // Startup recovery ALSO repairs stale current/ even if workDir no longer has the file!
-          writeFileSync(currentAbs, "Version 1 stale text again");
+          // Startup recovery ALSO repairs stale current/ (matching historical v1) even if workDir no longer has the file!
+          writeFileSync(currentAbs, "Version 1 stale text");
           const rec = yield* recoverInterruptedScopeStorage(store, dirs, scopeA);
           assert.isTrue(rec.repairedFileIds.includes(fileId));
           assert.strictEqual(readFileSync(currentAbs, "utf8"), "Version 2 fresh committed text");
@@ -404,19 +404,49 @@ describe("Studio PR 10 security, concurrency, crash-repair & durability hardenin
           const bigChat = yield* studio.createChat({ title: "Large Chat 505" });
           assert.isTrue(bigChat.ok);
           if (!bigChat.ok) return;
+          // Seed 501 committed rows so listLibraryFiles(limit: 500) saturates and excludes item-0000.txt.
+          for (let i = 0; i < 501; i += 1) {
+            const name = `item-${String(i).padStart(4, "0")}.txt`;
+            const fid = `big-file-${String(i).padStart(4, "0")}`;
+            yield* store.commitLibraryFileWithVersion(scopeA, {
+              file: {
+                fileId: fid,
+                sourceChatId: bigChat.data.chatId,
+                origin: "generated",
+                relativePath: name,
+                storagePath: `library/${fid}/current/${name}`,
+                originalPath: `library/${fid}/original/${name}`,
+                displayName: name,
+                mimeType: "text/plain",
+                sizeBytes: 10,
+              },
+              version: {
+                versionNumber: 1,
+                runId: null,
+                snapshotPath: `library/${fid}/versions/v1.txt`,
+                sha256: `seed-sha-${i}`,
+                sizeBytes: 10,
+                pinned: true,
+              },
+            });
+          }
           const bigWorkDir = (yield* dirs.ensureChatWorkDir(scopeA, bigChat.data.chatId)).workDir;
-          for (let i = 0; i < 505; i += 1) {
+          // Update item-0000.txt (outside the 500-row list cap) AND add 4 brand-new files -> deleteChat
+          // MUST resolve item-0000.txt via getLibraryFileByChatPath with ZERO UNIQUE constraint errors!
+          writeFileSync(path.join(bigWorkDir, "item-0000.txt"), "updated-item-0000-v2");
+          for (let i = 501; i < 505; i += 1) {
             writeFileSync(
               path.join(bigWorkDir, `item-${String(i).padStart(4, "0")}.txt`),
               `payload-${i}`,
             );
           }
-          // deleteChat drains ALL 505 files across multiple batches with strictVerify and ZERO constraint errors!
           const delBig = yield* studio.deleteChat(bigChat.data.chatId, scopeA);
           assert.isTrue(delBig.ok);
           assert.isFalse(existsSync(bigWorkDir));
           const allAfterBig = yield* store.listLibraryFiles(scopeA, { limit: 1_000 });
           assert.strictEqual(allAfterBig.length, 506);
+          const item0Versions = yield* store.listLibraryFileVersions(scopeA, "big-file-0000");
+          assert.strictEqual(item0Versions.length, 2);
 
           // 3. Studio.deleteChat directly drains uncaptured outputs and preserves FTS5 search!
           const chat3 = yield* studio.createChat({ title: "Direct Delete Drain" });

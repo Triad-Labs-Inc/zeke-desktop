@@ -6,6 +6,7 @@ import type {
   StudioAttachmentRef,
   StudioChat,
   StudioLibraryFile,
+  StudioLibraryFileVersion,
   StudioMessage,
   StudioRun,
   StudioScope,
@@ -503,5 +504,242 @@ describe("Studio attachment picker, captured files bar, and Start new chat with 
     expect(studioStore.getState().pendingAttachmentsByChat[chat1.chatId]).toHaveLength(32);
     expect(studioStore.getState().actionError).toContain("At most 32 files");
     expect(studioStore.getState().actionError).toContain("doc-33.txt");
+  });
+
+  it("loads file versions, tracks rename ambiguity notices, and restores versions via studioStore actions", async () => {
+    const fileV2 = makeLibraryFile({ fileId: "file-ver-1", latestVersionId: "ver-2" });
+    const fileV3 = makeLibraryFile({
+      fileId: "file-ver-1",
+      latestVersionId: "ver-3",
+      updatedAt: "2026-12-16T09:05:00.000Z",
+    });
+    const v1: StudioLibraryFileVersion = {
+      versionId: "ver-1",
+      fileId: "file-ver-1",
+      versionNumber: 1,
+      runId: null,
+      snapshotPath: "library/file-ver-1/versions/v1.md",
+      sha256: "aaa",
+      sizeBytes: 100,
+      pinned: true,
+      createdAt: now,
+    };
+    const v2: StudioLibraryFileVersion = {
+      ...v1,
+      versionId: "ver-2",
+      versionNumber: 2,
+      snapshotPath: "library/file-ver-1/versions/v2.md",
+      sha256: "bbb",
+      pinned: false,
+    };
+    const v3: StudioLibraryFileVersion = {
+      ...v1,
+      versionId: "ver-3",
+      versionNumber: 3,
+      snapshotPath: "library/file-ver-1/versions/v3.md",
+      sha256: "aaa",
+      pinned: false,
+      createdAt: "2026-12-16T09:05:00.000Z",
+    };
+
+    let versions: ReadonlyArray<StudioLibraryFileVersion> = [v2, v1];
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities,
+        libraryFiles: [fileV2],
+      },
+      studioHandlers: {
+        listStudioLibraryFileVersions: async () => ({ ok: true, data: versions }),
+        restoreStudioLibraryFileVersion: async () => {
+          versions = [v3, v2, v1];
+          return {
+            ok: true,
+            data: { file: fileV3, version: v3, preservedExternalEditVersion: null },
+          };
+        },
+      },
+    });
+
+    studioStore.getState().actions.setScope(scopeA);
+    await studioStore.getState().actions.loadSnapshot();
+
+    const listed = await studioStore.getState().actions.listFileVersions("file-ver-1");
+    expect(listed).toHaveLength(2);
+    expect(studioStore.getState().fileVersionsById["file-ver-1"]).toHaveLength(2);
+
+    studioStore.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 1,
+      nextRevision: 2,
+      patches: [
+        {
+          kind: "library_file_rename_ambiguous",
+          fileId: "file-ver-1",
+          expectedName: "q4-summary.md",
+          candidateNames: ["q4-summary-copy.md"],
+          message:
+            'Found "q4-summary-copy.md" instead of "q4-summary.md". Your previous saved version is safe.',
+        },
+      ],
+    });
+    expect(studioStore.getState().renameAmbiguitiesByFileId["file-ver-1"]).toBeDefined();
+
+    const restored = await studioStore.getState().actions.restoreFileVersion("file-ver-1", 1);
+    expect(restored?.version.versionNumber).toBe(3);
+    expect(studioStore.getState().libraryFiles[0]?.latestVersionId).toBe("ver-3");
+    expect(studioStore.getState().fileVersionsById["file-ver-1"]).toHaveLength(3);
+    expect(studioStore.getState().renameAmbiguitiesByFileId["file-ver-1"]).toBeUndefined();
+  });
+
+  it("evicts stale fileVersionsById and renameAmbiguitiesByFileId on version advance, soft-delete, scope_changed, and failed post-restore refresh", async () => {
+    const fileV1 = makeLibraryFile({ fileId: "file-cache-1", latestVersionId: "ver-1" });
+    const fileV2 = makeLibraryFile({
+      fileId: "file-cache-1",
+      latestVersionId: "ver-2",
+      updatedAt: "2026-12-16T09:05:00.000Z",
+    });
+    const fileV3 = makeLibraryFile({
+      fileId: "file-cache-1",
+      latestVersionId: "ver-3",
+      updatedAt: "2026-12-16T09:10:00.000Z",
+    });
+    const v1: StudioLibraryFileVersion = {
+      versionId: "ver-1",
+      fileId: "file-cache-1",
+      versionNumber: 1,
+      runId: null,
+      snapshotPath: "library/file-cache-1/versions/v1.md",
+      sha256: "aaa",
+      sizeBytes: 100,
+      pinned: true,
+      createdAt: now,
+    };
+    const v2: StudioLibraryFileVersion = {
+      ...v1,
+      versionId: "ver-2",
+      versionNumber: 2,
+      snapshotPath: "library/file-cache-1/versions/v2.md",
+      sha256: "bbb",
+      pinned: false,
+    };
+    const v3: StudioLibraryFileVersion = {
+      ...v1,
+      versionId: "ver-3",
+      versionNumber: 3,
+      snapshotPath: "library/file-cache-1/versions/v3.md",
+      sha256: "aaa",
+      pinned: false,
+    };
+
+    let failVersionRefresh = false;
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities,
+        libraryFiles: [fileV1],
+      },
+      studioHandlers: {
+        listStudioLibraryFileVersions: async () =>
+          failVersionRefresh
+            ? { ok: false, error: "storage_error", message: "Refresh failed." }
+            : { ok: true, data: [v1] },
+        restoreStudioLibraryFileVersion: async () => ({
+          ok: true,
+          data: { file: fileV3, version: v3, preservedExternalEditVersion: null },
+        }),
+      },
+    });
+
+    studioStore.getState().actions.setScope(scopeA);
+    await studioStore.getState().actions.loadSnapshot();
+    await studioStore.getState().actions.listFileVersions("file-cache-1");
+    expect(studioStore.getState().fileVersionsById["file-cache-1"]).toHaveLength(1);
+
+    // 1. Same latestVersionId keeps fileVersionsById referentially identical.
+    const versionsRefBefore = studioStore.getState().fileVersionsById;
+    studioStore.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 1,
+      nextRevision: 2,
+      patches: [{ kind: "library_file_upserted", file: fileV1 }],
+    });
+    expect(studioStore.getState().fileVersionsById).toBe(versionsRefBefore);
+
+    // 2. Version advance via library_file_upserted evicts stale cached version list.
+    studioStore.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 2,
+      nextRevision: 3,
+      patches: [{ kind: "library_file_upserted", file: fileV2 }],
+    });
+    expect(studioStore.getState().fileVersionsById["file-cache-1"]).toBeUndefined();
+
+    // 3. Re-seed cache, then fail post-restore version refresh -> restoreFileVersion still evicts stale cache immediately!
+    studioStore.setState((prev) => ({
+      fileVersionsById: { ...prev.fileVersionsById, "file-cache-1": [v2, v1] },
+    }));
+    const ambiguitiesBeforeRestore = studioStore.getState().renameAmbiguitiesByFileId;
+    failVersionRefresh = true;
+    const restored = await studioStore.getState().actions.restoreFileVersion("file-cache-1", 1);
+    expect(restored?.version.versionNumber).toBe(3);
+    expect(studioStore.getState().fileVersionsById["file-cache-1"]).toBeUndefined();
+    expect(studioStore.getState().renameAmbiguitiesByFileId).toBe(ambiguitiesBeforeRestore);
+
+    // 4. Soft-delete via library_file_upserted evicts fileVersionsById and renameAmbiguitiesByFileId.
+    studioStore.setState((prev) => ({
+      fileVersionsById: { ...prev.fileVersionsById, "file-cache-1": [v3, v2, v1] },
+      renameAmbiguitiesByFileId: {
+        ...prev.renameAmbiguitiesByFileId,
+        "file-cache-1": {
+          fileId: "file-cache-1",
+          expectedName: "q4-summary.md",
+          candidateNames: ["copy.md"],
+          message: "Ambiguous",
+        },
+      },
+    }));
+    studioStore.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 3,
+      nextRevision: 4,
+      patches: [{ kind: "library_file_upserted", file: { ...fileV3, deletedAt: now } }],
+    });
+    expect(studioStore.getState().fileVersionsById["file-cache-1"]).toBeUndefined();
+    expect(studioStore.getState().renameAmbiguitiesByFileId["file-cache-1"]).toBeUndefined();
+
+    // 5. scope_changed invalidation clears both fileVersionsById and renameAmbiguitiesByFileId.
+    studioStore.setState((prev) => ({
+      fileVersionsById: { ...prev.fileVersionsById, "file-cache-1": [v3, v2, v1] },
+      renameAmbiguitiesByFileId: {
+        ...prev.renameAmbiguitiesByFileId,
+        "file-cache-1": {
+          fileId: "file-cache-1",
+          expectedName: "q4-summary.md",
+          candidateNames: ["copy.md"],
+          message: "Ambiguous",
+        },
+      },
+    }));
+    studioStore.getState().actions.applyInvalidatedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 0,
+      nextRevision: 0,
+      reason: "scope_changed",
+    });
+    expect(studioStore.getState().fileVersionsById).toEqual({});
+    expect(studioStore.getState().renameAmbiguitiesByFileId).toEqual({});
   });
 });

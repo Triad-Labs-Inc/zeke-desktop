@@ -15,7 +15,11 @@ import {
 } from "../../studio/fsHelpers.ts";
 import { assertContainedPath, StudioPathContainmentError } from "../../studio/pathContainment.ts";
 import type { StudioAnswer, StudioPatch } from "../../studioIpc.ts";
-import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import {
+  type StudioStoreError,
+  StudioStoreIOError,
+  type StudioStoreService,
+} from "./store/StudioStore.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import type { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
 import {
@@ -23,8 +27,10 @@ import {
   makeLibraryFileLock,
   promoteFileVersionToLibrary,
   readStagedManifest,
+  recordStagedManifestEntries,
   safeLstatEffect,
   selectPrunableVersionIds,
+  type StagedAttachmentEntry,
   type StudioLibraryFileLock,
   studioMaxLibraryVersions,
   StudioPromotionError,
@@ -93,6 +99,7 @@ export interface CaptureScanSummary {
   readonly scannedRelativePaths: ReadonlyArray<string>;
   readonly hasDeferredFiles: boolean;
   readonly skippedRegularFiles: number;
+  readonly retryableErrorCount: number;
   readonly captured: ReadonlyArray<CapturedFileEntry>;
   readonly prunedVersionCount: number;
 }
@@ -102,6 +109,7 @@ export const emptyCaptureSummary: CaptureScanSummary = {
   scannedRelativePaths: [],
   hasDeferredFiles: false,
   skippedRegularFiles: 0,
+  retryableErrorCount: 0,
   captured: [],
   prunedVersionCount: 0,
 };
@@ -127,6 +135,7 @@ interface CollectWorkFilesResult {
   readonly files: ReadonlyArray<DiscoveredWorkFile>;
   readonly truncated: boolean;
   readonly skippedRegularFiles: number;
+  readonly retryableWalkErrors: number;
 }
 
 const collectWorkFiles = (
@@ -137,16 +146,17 @@ const collectWorkFiles = (
   try {
     const workStat = lstatIfExists(workDir);
     if (workStat === undefined || workStat.isSymbolicLink() || !workStat.isDirectory()) {
-      return { files: [], truncated: false, skippedRegularFiles: 0 };
+      return { files: [], truncated: false, skippedRegularFiles: 0, retryableWalkErrors: 0 };
     }
     workReal = realpathSync.native(workDir);
   } catch {
-    return { files: [], truncated: false, skippedRegularFiles: 1 };
+    return { files: [], truncated: false, skippedRegularFiles: 1, retryableWalkErrors: 1 };
   }
 
   const discovered: Array<DiscoveredWorkFile> = [];
   let truncated = false;
   let skippedRegularFiles = 0;
+  let retryableWalkErrors = 0;
 
   const walk = (dir: string, relPrefix: string, depth: number): void => {
     if (depth > studioMaxScanDepth) {
@@ -158,6 +168,7 @@ const collectWorkFiles = (
       entries = readdirSync(dir).toSorted();
     } catch {
       skippedRegularFiles += 1;
+      retryableWalkErrors += 1;
       return;
     }
     for (const name of entries) {
@@ -170,6 +181,7 @@ const collectWorkFiles = (
         stat = lstatSync(fullPath);
       } catch {
         skippedRegularFiles += 1;
+        retryableWalkErrors += 1;
         continue;
       }
       if (stat.isSymbolicLink()) {
@@ -217,7 +229,7 @@ const collectWorkFiles = (
   };
 
   walk(workReal, "", 0);
-  return { files: discovered, truncated, skippedRegularFiles };
+  return { files: discovered, truncated, skippedRegularFiles, retryableWalkErrors };
 };
 
 export interface CaptureChatOptions {
@@ -371,7 +383,7 @@ export const captureChatWorkFiles = (
           toCaptureError(workStatResult.error, "Could not inspect Studio working directory."),
         );
       }
-      return emptyCaptureSummary;
+      return { ...emptyCaptureSummary, retryableErrorCount: 1 };
     }
     const workStat = workStatResult.stat;
     if (workStat === undefined || workStat.isSymbolicLink() || !workStat.isDirectory()) {
@@ -394,6 +406,7 @@ export const captureChatWorkFiles = (
         ...emptyCaptureSummary,
         hasDeferredFiles: walkResult.truncated,
         skippedRegularFiles: walkResult.skippedRegularFiles,
+        retryableErrorCount: walkResult.retryableWalkErrors,
       };
     }
 
@@ -427,168 +440,210 @@ export const captureChatWorkFiles = (
 
     const scannedRelativePaths: Array<string> = [];
     const captured: Array<CapturedFileEntry> = [];
+    const manifestUpdates: Array<StagedAttachmentEntry> = [];
     let prunedVersionCount = 0;
     let scannedBytes = 0;
+    let retryableErrorCount = 0;
     let hasDeferredFiles = walkResult.truncated;
 
-    for (let index = 0; index < discovered.length; index += 1) {
-      const workFile = discovered[index]!;
-      if (options?.shouldContinue !== undefined && !options.shouldContinue()) {
-        hasDeferredFiles = true;
-        break;
-      }
-      if (
-        scannedRelativePaths.length > 0 &&
-        scannedBytes + workFile.sizeBytes > maxScanTotalBytes
-      ) {
-        hasDeferredFiles = true;
-        break;
-      }
+    return yield* Effect.gen(function* () {
+      for (let index = 0; index < discovered.length; index += 1) {
+        const workFile = discovered[index]!;
+        if (options?.shouldContinue !== undefined && !options.shouldContinue()) {
+          hasDeferredFiles = true;
+          break;
+        }
+        if (
+          scannedRelativePaths.length > 0 &&
+          scannedBytes + workFile.sizeBytes > maxScanTotalBytes
+        ) {
+          hasDeferredFiles = true;
+          break;
+        }
 
-      if (options?.onBeforeFile !== undefined) {
-        const hookErr = yield* options.onBeforeFile(workFile.relativePath, index).pipe(
-          Effect.as(null),
-          Effect.catch(() =>
-            Effect.succeed(
-              new StudioCaptureError({
-                code: "io_error",
-                message: "File capture was interrupted.",
-              }),
+        if (options?.onBeforeFile !== undefined) {
+          const hookErr = yield* options.onBeforeFile(workFile.relativePath, index).pipe(
+            Effect.as(null),
+            Effect.catch(() =>
+              Effect.succeed(
+                new StudioCaptureError({
+                  code: "io_error",
+                  message: "File capture was interrupted.",
+                }),
+              ),
             ),
+          );
+          if (hookErr !== null) {
+            return yield* Effect.fail(hookErr);
+          }
+        }
+
+        const hashedResult = yield* Effect.tryPromise({
+          try: () => sha256FileNoFollowAsync(workFile.absolutePath, studioMaxFileBytes),
+          catch: (error) => toCaptureError(error, "Could not hash generated file."),
+        }).pipe(
+          Effect.map((hash) => ({ ok: true as const, hash })),
+          Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+        );
+        if (!hashedResult.ok) {
+          if (strictVerify) {
+            return yield* Effect.fail(hashedResult.error);
+          }
+          if (hashedResult.error.code === "io_error") {
+            retryableErrorCount += 1;
+          }
+          continue;
+        }
+
+        const hashed = hashedResult.hash;
+        scannedBytes += hashed.sizeBytes;
+
+        // 1. Match existing generated file for this chat by work-relative path
+        //    (falling back to direct indexed lookup when a chat exceeds the list cap).
+        let matchedFile = existingByRelPath.get(workFile.relativePath);
+        if (matchedFile === undefined && chatMayHaveMoreFiles) {
+          const directMatch = yield* store.getLibraryFileByChatPath(
+            scope,
+            chatId,
+            workFile.relativePath,
+          );
+          if (directMatch !== undefined && directMatch.deletedAt === null) {
+            matchedFile = directMatch;
+            existingByRelPath.set(directMatch.relativePath, directMatch);
+          }
+        }
+
+        if (matchedFile !== undefined) {
+          // If `work/` still holds the exact previously-captured bytes, skip unconditionally
+          // so a concurrent restore or external edit can never be regressed by stale `work/` bytes.
+          const matchedRef = referencedAttachments.find(
+            (ref) => ref.file.fileId === matchedFile?.fileId,
+          );
+          const lastCapturedShas = matchedRef?.exactPaths.get(workFile.relativePath);
+          if (lastCapturedShas?.has(hashed.sha256) === true) {
+            scannedRelativePaths.push(workFile.relativePath);
+            continue;
+          }
+        }
+
+        if (matchedFile === undefined) {
+          // 2. Check exact staged-manifest/tracker path first (handles collision-renamed files like notes-2.md).
+          const exactRef = referencedAttachments.find((ref) =>
+            ref.exactPaths.has(workFile.relativePath),
+          );
+          if (exactRef !== undefined) {
+            const stagedShas = exactRef.exactPaths.get(workFile.relativePath);
+            if (
+              stagedShas?.has(hashed.sha256) === true ||
+              exactRef.latestVersion?.sha256 === hashed.sha256
+            ) {
+              // Untouched staged working copy — never duplicate or regress newer versions.
+              scannedRelativePaths.push(workFile.relativePath);
+              continue;
+            }
+            matchedFile = exactRef.file;
+          } else {
+            // 3. Fallback for pre-manifest chats: match by fallback displayName ONLY if hash matches (untouched) or uniquely matched.
+            const fallbackUntouched = referencedAttachments.find(
+              (ref) =>
+                ref.fallbackDisplayNames.has(workFile.relativePath) &&
+                ref.latestVersion?.sha256 === hashed.sha256,
+            );
+            if (fallbackUntouched !== undefined) {
+              scannedRelativePaths.push(workFile.relativePath);
+              continue;
+            }
+            const fallbackMatches = referencedAttachments.filter((ref) =>
+              ref.fallbackDisplayNames.has(workFile.relativePath),
+            );
+            if (fallbackMatches.length === 1) {
+              matchedFile = fallbackMatches[0]!.file;
+            }
+          }
+        }
+
+        const existingMatched = matchedFile;
+        const fileId = existingMatched?.fileId ?? randomUUID();
+
+        const promoteResult = yield* promoteFileVersionToLibrary({
+          store,
+          directories,
+          scope,
+          fileId,
+          sourceAbsPath: workFile.absolutePath,
+          expectedSha256: hashed.sha256,
+          expectedSizeBytes: hashed.sizeBytes,
+          displayName: existingMatched?.displayName ?? workFile.displayName,
+          relativePath:
+            existingMatched === undefined ? workFile.relativePath : existingMatched.relativePath,
+          origin: existingMatched === undefined ? "generated" : existingMatched.origin,
+          mimeType:
+            existingMatched === undefined
+              ? studioMimeTypeForPath(workFile.relativePath)
+              : existingMatched.mimeType,
+          sourceChatId: existingMatched === undefined ? chatId : existingMatched.sourceChatId,
+          writeLibraryOriginal: existingMatched === undefined,
+          runId,
+          skipIfLatestMatches: true,
+          preferCoWFromSource: false,
+          pruneMaxVersions: maxVersions,
+          ...(options?.fileLock !== undefined ? { fileLock: options.fileLock } : {}),
+        }).pipe(
+          Effect.map((entry) => ({ ok: true as const, entry })),
+          Effect.catch((error) =>
+            Effect.succeed({
+              ok: false as const,
+              error: toCaptureError(error, "Could not save generated file to Studio library."),
+            }),
           ),
         );
-        if (hookErr !== null) {
-          return yield* Effect.fail(hookErr);
-        }
-      }
 
-      const hashedResult = yield* Effect.tryPromise({
-        try: () => sha256FileNoFollowAsync(workFile.absolutePath, studioMaxFileBytes),
-        catch: (error) => toCaptureError(error, "Could not hash generated file."),
-      }).pipe(
-        Effect.map((hash) => ({ ok: true as const, hash })),
-        Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-      );
-      if (!hashedResult.ok) {
-        if (strictVerify) {
-          return yield* Effect.fail(hashedResult.error);
-        }
-        continue;
-      }
-
-      const hashed = hashedResult.hash;
-      scannedRelativePaths.push(workFile.relativePath);
-      scannedBytes += hashed.sizeBytes;
-
-      // 1. Match existing generated file for this chat by work-relative path
-      //    (falling back to direct indexed lookup when a chat exceeds the list cap).
-      let matchedFile = existingByRelPath.get(workFile.relativePath);
-      if (matchedFile === undefined && chatMayHaveMoreFiles) {
-        const directMatch = yield* store.getLibraryFileByChatPath(
-          scope,
-          chatId,
-          workFile.relativePath,
-        );
-        if (directMatch !== undefined && directMatch.deletedAt === null) {
-          matchedFile = directMatch;
-          existingByRelPath.set(directMatch.relativePath, directMatch);
-        }
-      }
-
-      if (matchedFile === undefined) {
-        // 2. Check exact staged-manifest/tracker path first (handles collision-renamed files like notes-2.md).
-        const exactRef = referencedAttachments.find((ref) =>
-          ref.exactPaths.has(workFile.relativePath),
-        );
-        if (exactRef !== undefined) {
-          const stagedShas = exactRef.exactPaths.get(workFile.relativePath);
-          if (
-            stagedShas?.has(hashed.sha256) === true ||
-            exactRef.latestVersion?.sha256 === hashed.sha256
-          ) {
-            // Untouched staged working copy — never duplicate or regress newer versions.
-            continue;
+        if (!promoteResult.ok) {
+          if (strictVerify) {
+            return yield* Effect.fail(promoteResult.error);
           }
-          matchedFile = exactRef.file;
-        } else {
-          // 3. Fallback for pre-manifest chats: match by fallback displayName ONLY if hash matches (untouched) or uniquely matched.
-          const fallbackUntouched = referencedAttachments.find(
-            (ref) =>
-              ref.fallbackDisplayNames.has(workFile.relativePath) &&
-              ref.latestVersion?.sha256 === hashed.sha256,
-          );
-          if (fallbackUntouched !== undefined) {
-            continue;
+          if (promoteResult.error.code === "io_error") {
+            retryableErrorCount += 1;
           }
-          const fallbackMatches = referencedAttachments.filter((ref) =>
-            ref.fallbackDisplayNames.has(workFile.relativePath),
-          );
-          if (fallbackMatches.length === 1) {
-            matchedFile = fallbackMatches[0]!.file;
-          }
+          continue;
         }
+        scannedRelativePaths.push(workFile.relativePath);
+        const capturedEntry = {
+          fileId: promoteResult.entry.file.fileId,
+          stagedWorkRelPath: workFile.relativePath,
+          stagedSha256: hashed.sha256,
+        };
+        options?.stagedTracker?.record(scopeKeyOf(scope), chatId, capturedEntry);
+        manifestUpdates.push(capturedEntry);
+        if (promoteResult.entry.skipped) {
+          continue;
+        }
+        prunedVersionCount += promoteResult.entry.prunedVersionCount;
+        existingByRelPath.set(promoteResult.entry.file.relativePath, promoteResult.entry.file);
+        captured.push({
+          file: promoteResult.entry.file,
+          version: promoteResult.entry.version,
+        });
       }
 
-      const existingMatched = matchedFile;
-      const fileId = existingMatched?.fileId ?? randomUUID();
-
-      const promoteResult = yield* promoteFileVersionToLibrary({
-        store,
-        directories,
-        scope,
-        fileId,
-        sourceAbsPath: workFile.absolutePath,
-        expectedSha256: hashed.sha256,
-        expectedSizeBytes: hashed.sizeBytes,
-        displayName: existingMatched?.displayName ?? workFile.displayName,
-        relativePath:
-          existingMatched === undefined ? workFile.relativePath : existingMatched.relativePath,
-        origin: existingMatched === undefined ? "generated" : existingMatched.origin,
-        mimeType:
-          existingMatched === undefined
-            ? studioMimeTypeForPath(workFile.relativePath)
-            : existingMatched.mimeType,
-        sourceChatId: existingMatched === undefined ? chatId : existingMatched.sourceChatId,
-        writeLibraryOriginal: existingMatched === undefined,
-        runId,
-        skipIfLatestMatches: true,
-        pruneMaxVersions: maxVersions,
-        ...(options?.fileLock !== undefined ? { fileLock: options.fileLock } : {}),
-      }).pipe(
-        Effect.map((entry) => ({ ok: true as const, entry })),
-        Effect.catch((error) =>
-          Effect.succeed({
-            ok: false as const,
-            error: toCaptureError(error, "Could not save generated file to Studio library."),
-          }),
+      return {
+        scannedCount: scannedRelativePaths.length,
+        scannedRelativePaths,
+        hasDeferredFiles,
+        skippedRegularFiles: walkResult.skippedRegularFiles,
+        retryableErrorCount: retryableErrorCount + walkResult.retryableWalkErrors,
+        captured,
+        prunedVersionCount,
+      };
+    }).pipe(
+      Effect.ensuring(
+        Effect.suspend(() =>
+          manifestUpdates.length > 0
+            ? recordStagedManifestEntries(chatPaths.chatDir, manifestUpdates)
+            : Effect.void,
         ),
-      );
-
-      if (!promoteResult.ok) {
-        if (strictVerify) {
-          return yield* Effect.fail(promoteResult.error);
-        }
-        continue;
-      }
-      if (promoteResult.entry.skipped) {
-        continue;
-      }
-      prunedVersionCount += promoteResult.entry.prunedVersionCount;
-      existingByRelPath.set(promoteResult.entry.file.relativePath, promoteResult.entry.file);
-      captured.push({
-        file: promoteResult.entry.file,
-        version: promoteResult.entry.version,
-      });
-    }
-
-    return {
-      scannedCount: scannedRelativePaths.length,
-      scannedRelativePaths,
-      hasDeferredFiles,
-      skippedRegularFiles: walkResult.skippedRegularFiles,
-      captured,
-      prunedVersionCount,
-    };
+      ),
+    );
   });
 
 export interface StudioFileCaptureControllerDeps {
@@ -604,7 +659,17 @@ export interface StudioFileCaptureControllerDeps {
   readonly maxVersions?: number;
   readonly maxScanTotalBytes?: number;
   readonly yieldDelayMs?: number;
+  readonly maxRetryAttempts?: number;
+  readonly retryDelayMs?: number;
 }
+
+const defaultCaptureMaxRetries = 3;
+const defaultCaptureRetryDelayMs = 250;
+
+const isRetryableCaptureError = (error: StudioStoreError | StudioCaptureError): boolean =>
+  error instanceof StudioCaptureError
+    ? error.code === "io_error"
+    : error instanceof StudioStoreIOError;
 
 const captureChatKey = (scopeKey: string, chatId: string): string => `${scopeKey}:${chatId}`;
 
@@ -685,12 +750,17 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
     const isCurrent = () =>
       activeTokens.get(key) === token &&
       deps.isScopeOpen(sKey) &&
+      !deps.isChatDeleting(sKey, chatId) &&
       !deps.hasActiveRunForChat(sKey, chatId);
+
+    const maxRetries = Math.max(0, deps.maxRetryAttempts ?? defaultCaptureMaxRetries);
+    const retryDelayMs = Math.max(1, deps.retryDelayMs ?? defaultCaptureRetryDelayMs);
 
     const task = trackInflight(
       key,
       Effect.gen(function* () {
         const scannedInSweep = new Set<string>();
+        let retryAttempts = 0;
         for (let pass = 0; pass < maxDrainPasses; pass += 1) {
           if (pass > 0) {
             yield* Effect.sleep(`${deps.yieldDelayMs ?? 15} millis`);
@@ -698,12 +768,12 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
           if (!isCurrent()) {
             return;
           }
-          const summary = yield* withChatFileLock(
+          const passResult = yield* withChatFileLock(
             scope,
             chatId,
             Effect.gen(function* () {
               if (!isCurrent()) {
-                return null;
+                return { status: "cancelled" as const };
               }
               return yield* captureChatWorkFiles(deps.store, deps.directories, scope, chatId, {
                 runId,
@@ -718,21 +788,48 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
                 ...(extraOptions?.onBeforeFile !== undefined
                   ? { onBeforeFile: extraOptions.onBeforeFile }
                   : {}),
-              }).pipe(Effect.orElseSucceed(() => null));
+              }).pipe(
+                Effect.map((summary) => ({ status: "ok" as const, summary })),
+                Effect.catch((error) =>
+                  Effect.succeed({
+                    status: "failed" as const,
+                    retryable: isRetryableCaptureError(error),
+                  }),
+                ),
+              );
             }),
           );
-          if (summary === null) {
+          if (passResult.status === "cancelled") {
             return;
           }
+          if (passResult.status === "failed") {
+            if (!passResult.retryable || retryAttempts >= maxRetries || !isCurrent()) {
+              return;
+            }
+            retryAttempts += 1;
+            yield* Effect.sleep(`${retryDelayMs * retryAttempts} millis`);
+            continue;
+          }
+          const { summary } = passResult;
           for (const rel of summary.scannedRelativePaths) {
             scannedInSweep.add(rel);
           }
           if (summary.captured.length > 0 && deps.isScopeOpen(sKey)) {
             yield* emitCapturedPatches(scope, chatId, summary.captured);
           }
-          if (!summary.hasDeferredFiles || summary.scannedCount === 0 || !isCurrent()) {
+          if (!isCurrent()) {
             return;
           }
+          if (summary.hasDeferredFiles && summary.scannedCount > 0) {
+            retryAttempts = 0;
+            continue;
+          }
+          if (summary.retryableErrorCount > 0 && retryAttempts < maxRetries) {
+            retryAttempts += 1;
+            yield* Effect.sleep(`${retryDelayMs * retryAttempts} millis`);
+            continue;
+          }
+          return;
         }
       }).pipe(
         Effect.ensuring(

@@ -4,11 +4,12 @@ import type {
   StudioApproval,
   StudioAttachmentRef,
   StudioLibraryFile,
+  StudioLibraryFileVersion,
   StudioMessage,
   StudioPermissionMode,
   StudioRun,
 } from "@zeke/shared";
-import type { StudioPendingHandoff } from "./studioStoreTypes.ts";
+import type { StudioPendingHandoff, StudioRenameAmbiguityNotice } from "./studioStoreTypes.ts";
 import { isTerminalRunStatus, upsertStudioActivity } from "@zeke/shared/studioState";
 import type {
   RunnerSupervisorPhase,
@@ -31,7 +32,56 @@ export interface ScopePatchTarget {
   readonly runnerPhase: RunnerSupervisorPhase;
   readonly notice: string | null;
   readonly libraryFiles?: ReadonlyArray<StudioLibraryFile>;
+  readonly fileVersionsById?: Readonly<Record<string, ReadonlyArray<StudioLibraryFileVersion>>>;
+  readonly renameAmbiguitiesByFileId?: Readonly<Record<string, StudioRenameAmbiguityNotice>>;
 }
+
+/**
+ * Prunes cached `fileVersionsById` and `renameAmbiguitiesByFileId` entries
+ * against a fresh list of active library files, preserving referential identity
+ * when no cached entries changed.
+ */
+export const pruneFileCachesForLibraryFiles = (
+  libraryFiles: ReadonlyArray<StudioLibraryFile>,
+  fileVersionsById: Readonly<Record<string, ReadonlyArray<StudioLibraryFileVersion>>>,
+  renameAmbiguitiesByFileId: Readonly<Record<string, StudioRenameAmbiguityNotice>>,
+): {
+  readonly fileVersionsById: Readonly<Record<string, ReadonlyArray<StudioLibraryFileVersion>>>;
+  readonly renameAmbiguitiesByFileId: Readonly<Record<string, StudioRenameAmbiguityNotice>>;
+} => {
+  const activeById = new Map<string, StudioLibraryFile>();
+  for (const file of libraryFiles) {
+    if (file.deletedAt === null) {
+      activeById.set(file.fileId, file);
+    }
+  }
+
+  let nextVersions = fileVersionsById;
+  for (const [fileId, cached] of Object.entries(fileVersionsById)) {
+    const active = activeById.get(fileId);
+    if (active === undefined || cached[0]?.versionId !== active.latestVersionId) {
+      if (nextVersions === fileVersionsById) {
+        nextVersions = { ...fileVersionsById };
+      }
+      delete (nextVersions as Record<string, ReadonlyArray<StudioLibraryFileVersion>>)[fileId];
+    }
+  }
+
+  let nextAmbiguities = renameAmbiguitiesByFileId;
+  for (const fileId of Object.keys(renameAmbiguitiesByFileId)) {
+    if (!activeById.has(fileId)) {
+      if (nextAmbiguities === renameAmbiguitiesByFileId) {
+        nextAmbiguities = { ...renameAmbiguitiesByFileId };
+      }
+      delete (nextAmbiguities as Record<string, StudioRenameAmbiguityNotice>)[fileId];
+    }
+  }
+
+  return {
+    fileVersionsById: nextVersions,
+    renameAmbiguitiesByFileId: nextAmbiguities,
+  };
+};
 
 const upsertLibraryFile = (
   files: ReadonlyArray<StudioLibraryFile>,
@@ -116,6 +166,8 @@ export const applyScopePatches = (
   let runnerPhase = current.runnerPhase;
   let notice = current.notice;
   let libraryFiles = current.libraryFiles;
+  let fileVersionsById = current.fileVersionsById;
+  let renameAmbiguitiesByFileId = current.renameAmbiguitiesByFileId;
   let capabilitiesChanged = false;
   const deletedChatIds: Array<string> = [];
 
@@ -158,6 +210,37 @@ export const applyScopePatches = (
         break;
       case "library_file_upserted":
         libraryFiles = upsertLibraryFile(libraryFiles ?? [], patch.file);
+        if (fileVersionsById !== undefined) {
+          const cachedVersions = fileVersionsById[patch.file.fileId];
+          if (
+            cachedVersions !== undefined &&
+            (patch.file.deletedAt !== null ||
+              cachedVersions[0]?.versionId !== patch.file.latestVersionId)
+          ) {
+            const nextVersions = { ...fileVersionsById };
+            delete nextVersions[patch.file.fileId];
+            fileVersionsById = nextVersions;
+          }
+        }
+        if (
+          renameAmbiguitiesByFileId !== undefined &&
+          renameAmbiguitiesByFileId[patch.file.fileId] !== undefined
+        ) {
+          const nextAmbiguities = { ...renameAmbiguitiesByFileId };
+          delete nextAmbiguities[patch.file.fileId];
+          renameAmbiguitiesByFileId = nextAmbiguities;
+        }
+        break;
+      case "library_file_rename_ambiguous":
+        renameAmbiguitiesByFileId = {
+          ...renameAmbiguitiesByFileId,
+          [patch.fileId]: {
+            fileId: patch.fileId,
+            expectedName: patch.expectedName,
+            candidateNames: patch.candidateNames,
+            message: patch.message,
+          },
+        };
         break;
       case "text_delta":
       case "message_upserted":
@@ -176,6 +259,8 @@ export const applyScopePatches = (
       runnerPhase,
       notice,
       ...(libraryFiles !== undefined ? { libraryFiles } : {}),
+      ...(fileVersionsById !== undefined ? { fileVersionsById } : {}),
+      ...(renameAmbiguitiesByFileId !== undefined ? { renameAmbiguitiesByFileId } : {}),
     },
     deletedChatIds,
     capabilitiesChanged,
@@ -404,6 +489,7 @@ export const applyChatPatches = (
       case "runner_state_changed":
       case "capabilities_updated":
       case "runner_error":
+      case "library_file_rename_ambiguous":
         break;
     }
   }

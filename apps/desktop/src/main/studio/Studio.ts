@@ -3,11 +3,8 @@ import {
   type RunnerSupervisorPhase,
   sameStudioScope,
   type StudioApproval,
-  type StudioAttachmentRef,
   type StudioChat,
   type StudioHandoffPreview,
-  type StudioLibraryFile,
-  type StudioLibrarySearchMatch,
   type StudioRun,
   type StudioScope,
 } from "@zeke/shared";
@@ -20,17 +17,11 @@ import type {
   StudioCreateChatRequest,
   StudioDecideApprovalRequest,
   StudioHandoffPreviewRequest,
-  StudioImportAttachmentsRequest,
   StudioInvalidatedEvent,
-  StudioListLibraryFilesRequest,
-  StudioPickAttachmentsRequest,
   StudioProviderActionRequest,
   StudioProviderActionResult,
   StudioRecoverRunRequest,
-  StudioSearchLibraryFilesRequest,
   StudioSnapshot,
-  StudioStartNewChatWithFileRequest,
-  StudioStartNewChatWithFileResult,
   StudioStartRunRequest,
   StudioUpdateDraftRequest,
 } from "../../studioIpc.ts";
@@ -46,7 +37,10 @@ import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
-import { makeStudioFileOperations } from "./studioFileOperations.ts";
+import {
+  makeStudioFileOperations,
+  type StudioFileOperationsService,
+} from "./studioFileOperations.ts";
 import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
 import { runScopedStudioProviderAction } from "./studioProviderActions.ts";
 import {
@@ -100,7 +94,7 @@ export class StudioConfig extends Context.Service<
   }
 >()("@zeke/desktop/StudioConfig") {}
 
-export interface StudioService {
+export interface StudioService extends StudioFileOperationsService {
   readonly getSnapshot: Effect.Effect<StudioSnapshot>;
   readonly getChatPage: (
     chatId: string,
@@ -149,21 +143,6 @@ export interface StudioService {
   readonly deleteAccountData: (
     accountId: string,
   ) => Effect.Effect<StudioAnswer<{ readonly trashedAccount: boolean }>>;
-  readonly pickAttachments: (
-    request: StudioPickAttachmentsRequest,
-  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>;
-  readonly importAttachments: (
-    request: StudioImportAttachmentsRequest,
-  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>;
-  readonly listLibraryFiles: (
-    request?: StudioListLibraryFilesRequest,
-  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
-  readonly searchLibraryFiles: (
-    request: StudioSearchLibraryFilesRequest,
-  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibrarySearchMatch>>>;
-  readonly startNewChatWithFile: (
-    request: StudioStartNewChatWithFileRequest,
-  ) => Effect.Effect<StudioAnswer<StudioStartNewChatWithFileResult>>;
   /** Count of active, starting, and queued Studio tasks across supervisor and scheduler. */
   readonly activeRunCount: () => number;
 }
@@ -334,6 +313,7 @@ const makeStudio = Effect.gen(function* () {
     Effect.gen(function* () {
       const sKey = scopeKeyOf(scope);
       yield* dispatcher.cancelMatchingRuns((entry) => entry.scopeKey === sKey, reason, false);
+      yield* fileOps.closeScopeWatchersAndAwait(sKey);
       yield* fileCapture.cancelScopeAndAwait(sKey);
       stagedTracker.clearScope(sKey);
       knownOpenScopes.delete(sKey);
@@ -452,6 +432,20 @@ const makeStudio = Effect.gen(function* () {
         return yield* work(activeScope);
       }),
     );
+
+  const fileOps = makeStudioFileOperations({
+    enabled: config.enabled,
+    store,
+    directories,
+    projection,
+    stagedTracker,
+    fileLock: fileCapture.fileLock,
+    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+    runPromise,
+    resolveActiveScope,
+    withActiveScope,
+    recordScopeError,
+  });
 
   type DrainedShutdownEntries = {
     readonly released: ReadonlyArray<ActiveRunEntry>;
@@ -635,6 +629,7 @@ const makeStudio = Effect.gen(function* () {
     Effect.gen(function* () {
       serviceClosed = true;
       unsubscribeSupervisor();
+      yield* fileOps.closeAllWatchersAndAwait();
       yield* Effect.promise(() => supervisorEventChain);
       for (const sKey of Array.from(knownOpenScopes.keys())) {
         yield* fileCapture.cancelScopeAndAwait(sKey);
@@ -671,18 +666,6 @@ const makeStudio = Effect.gen(function* () {
       runnerPhase,
       notice,
     });
-
-  const fileOps = makeStudioFileOperations({
-    enabled: config.enabled,
-    store,
-    directories,
-    projection,
-    stagedTracker,
-    fileLock: fileCapture.fileLock,
-    resolveActiveScope,
-    withActiveScope,
-    recordScopeError,
-  });
 
   const service: StudioService = {
     getSnapshot: scopeSyncMutex.withPermits(1)(
@@ -974,11 +957,7 @@ const makeStudio = Effect.gen(function* () {
         }),
       ),
 
-    pickAttachments: fileOps.pickAttachments,
-    importAttachments: fileOps.importAttachments,
-    listLibraryFiles: fileOps.listLibraryFiles,
-    searchLibraryFiles: fileOps.searchLibraryFiles,
-    startNewChatWithFile: fileOps.startNewChatWithFile,
+    ...fileOps.publicApi,
     activeRunCount: () => Math.max(supervisor.activeRunCount(), scheduler.activeAndQueuedCount()),
   };
 

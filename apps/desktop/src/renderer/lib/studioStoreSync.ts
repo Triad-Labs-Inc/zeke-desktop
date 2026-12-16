@@ -12,7 +12,12 @@ import {
   type StudioInvalidatedEvent,
   type StudioStream,
 } from "../../studioIpc.ts";
-import { applyChatPatches, applyScopePatches, removeChatsFromState } from "./studioPatches.ts";
+import {
+  applyChatPatches,
+  applyScopePatches,
+  pruneFileCachesForLibraryFiles,
+  removeChatsFromState,
+} from "./studioPatches.ts";
 import {
   sameStudioScope,
   type StudioApiProvider,
@@ -171,6 +176,14 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
 
       set((prev) => {
         const removed = removeChatsFromState(prev, disappearedIds);
+        const prunedFileCaches =
+          snapshot.libraryFiles !== undefined
+            ? pruneFileCachesForLibraryFiles(
+                snapshot.libraryFiles,
+                prev.fileVersionsById,
+                prev.renameAmbiguitiesByFileId,
+              )
+            : null;
         return {
           ...removed.patch,
           enabled: snapshot.enabled,
@@ -184,7 +197,13 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           ...(shouldApplyCapabilities ? { capabilities: snapshot.capabilities } : {}),
           runnerPhase: snapshot.runnerPhase,
           notice: snapshot.notice,
-          ...(snapshot.libraryFiles !== undefined ? { libraryFiles: snapshot.libraryFiles } : {}),
+          ...(snapshot.libraryFiles !== undefined && prunedFileCaches !== null
+            ? {
+                libraryFiles: snapshot.libraryFiles,
+                fileVersionsById: prunedFileCaches.fileVersionsById,
+                renameAmbiguitiesByFileId: prunedFileCaches.renameAmbiguitiesByFileId,
+              }
+            : {}),
           ...modelUpdate,
         };
       });
@@ -492,6 +511,8 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           runnerPhase: state.runnerPhase,
           notice: state.notice,
           libraryFiles: state.libraryFiles,
+          fileVersionsById: state.fileVersionsById,
+          renameAmbiguitiesByFileId: state.renameAmbiguitiesByFileId,
         },
         event.patches,
       );
@@ -592,6 +613,8 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           dirtyChats: {},
           chatLoading: {},
           chatErrors: {},
+          fileVersionsById: {},
+          renameAmbiguitiesByFileId: {},
         });
         resyncStream("scope", 0, { rerunIfInFlight: true, allowRevisionReset: true });
         if (state.visible && state.selectedChatId !== null) {

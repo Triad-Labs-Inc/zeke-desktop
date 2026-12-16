@@ -2,6 +2,7 @@ import {
   sameStudioScope,
   type StudioAttachmentRef,
   type StudioLibraryFile,
+  type StudioLibraryFileVersion,
   type StudioLibrarySearchMatch,
   type StudioScope,
 } from "@zeke/shared";
@@ -10,25 +11,55 @@ import type {
   StudioAnswer,
   StudioImportAttachmentsRequest,
   StudioListLibraryFilesRequest,
+  StudioListLibraryFileVersionsRequest,
   StudioPickAttachmentsRequest,
+  StudioRestoreLibraryFileVersionRequest,
+  StudioRestoreLibraryFileVersionResult,
   StudioSearchLibraryFilesRequest,
   StudioStartNewChatWithFileRequest,
   StudioStartNewChatWithFileResult,
 } from "../../studioIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import { makeStudioExternalWatchController } from "./studioExternalWatch.ts";
 import {
   importAttachmentsToLibrary,
   startNewChatWithLibraryFile,
   type StudioStagedAttachmentTracker,
 } from "./studioFileImport.ts";
-import type { StudioLibraryFileLock } from "./studioLibraryPromotion.ts";
+import { makeLibraryFileLock, type StudioLibraryFileLock } from "./studioLibraryPromotion.ts";
 import { runStoreAnswer, studioDisabledAnswer, type StudioProjection } from "./studioProjection.ts";
+import { listLibraryFileVersions, restoreLibraryFileVersion } from "./studioVersionHistory.ts";
 
 /**
- * Main-process scoped file & library operations for Agentic Studio, separated
- * from `Studio.ts` to keep the main orchestrator concise and modular.
+ * Main-process scoped file, library, version-history, and external-watch
+ * operations for Agentic Studio, separated from `Studio.ts` to keep the main
+ * orchestrator concise and modular.
  */
+
+export interface StudioFileOperationsService {
+  readonly pickAttachments: (
+    request: StudioPickAttachmentsRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>;
+  readonly importAttachments: (
+    request: StudioImportAttachmentsRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>>;
+  readonly listLibraryFiles: (
+    request?: StudioListLibraryFilesRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
+  readonly searchLibraryFiles: (
+    request: StudioSearchLibraryFilesRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibrarySearchMatch>>>;
+  readonly startNewChatWithFile: (
+    request: StudioStartNewChatWithFileRequest,
+  ) => Effect.Effect<StudioAnswer<StudioStartNewChatWithFileResult>>;
+  readonly listLibraryFileVersions: (
+    request: StudioListLibraryFileVersionsRequest,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFileVersion>>>;
+  readonly restoreLibraryFileVersion: (
+    request: StudioRestoreLibraryFileVersionRequest,
+  ) => Effect.Effect<StudioAnswer<StudioRestoreLibraryFileVersionResult>>;
+}
 
 export interface StudioFileOperationsDeps {
   readonly enabled: boolean;
@@ -37,6 +68,8 @@ export interface StudioFileOperationsDeps {
   readonly projection: StudioProjection;
   readonly stagedTracker: StudioStagedAttachmentTracker;
   readonly fileLock?: StudioLibraryFileLock;
+  readonly isScopeOpen: (scopeKey: string) => boolean;
+  readonly runPromise: <A>(effect: Effect.Effect<A>) => Promise<A>;
   readonly resolveActiveScope: Effect.Effect<StudioScope | null>;
   readonly withActiveScope: <A>(
     expectedScope: StudioScope | undefined,
@@ -52,13 +85,25 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     directories,
     projection,
     stagedTracker,
-    fileLock,
+    isScopeOpen,
+    runPromise,
     resolveActiveScope,
     withActiveScope,
     recordScopeError,
   } = deps;
+  const fileLock = deps.fileLock ?? makeLibraryFileLock();
 
-  return {
+  const externalWatcher = makeStudioExternalWatchController({
+    store,
+    directories,
+    fileLock,
+    projection,
+    isScopeOpen,
+    runPromise,
+    onStoreError: recordScopeError,
+  });
+
+  const publicApi: StudioFileOperationsService = {
     pickAttachments: (
       request: StudioPickAttachmentsRequest,
     ): Effect.Effect<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>> =>
@@ -115,7 +160,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
             chatId: request.chatId,
             filePaths: picked.paths,
             stagedTracker,
-            ...(fileLock !== undefined ? { fileLock } : {}),
+            fileLock,
             projection,
             onStoreError: recordScopeError,
           }).pipe(
@@ -137,7 +182,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
           chatId: request.chatId,
           filePaths: request.filePaths,
           stagedTracker,
-          ...(fileLock !== undefined ? { fileLock } : {}),
+          fileLock,
           projection,
           onStoreError: recordScopeError,
         }).pipe(
@@ -192,5 +237,41 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
           onStoreError: recordScopeError,
         }),
       ),
+
+    listLibraryFileVersions: (
+      request: StudioListLibraryFileVersionsRequest,
+    ): Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFileVersion>>> =>
+      withActiveScope(request.expectedScope, (scope) =>
+        listLibraryFileVersions({ store, onStoreError: recordScopeError }, scope, request.fileId),
+      ),
+
+    restoreLibraryFileVersion: (
+      request: StudioRestoreLibraryFileVersionRequest,
+    ): Effect.Effect<StudioAnswer<StudioRestoreLibraryFileVersionResult>> =>
+      withActiveScope(request.expectedScope, (scope) =>
+        restoreLibraryFileVersion(
+          {
+            store,
+            directories,
+            fileLock,
+            projection,
+            onStoreError: recordScopeError,
+            onRestored: (restoredScope, restoredFileId) => {
+              externalWatcher.clearAmbiguity(restoredScope, restoredFileId);
+            },
+          },
+          scope,
+          request.fileId,
+          request.versionNumber,
+        ),
+      ),
+  };
+
+  return {
+    ...publicApi,
+    publicApi,
+    externalWatcher,
+    closeScopeWatchersAndAwait: (scopeKey: string) => externalWatcher.closeScopeAndAwait(scopeKey),
+    closeAllWatchersAndAwait: () => externalWatcher.closeAllAndAwait(),
   };
 };
