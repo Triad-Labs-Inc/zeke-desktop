@@ -225,17 +225,66 @@ const genericIdentityPlaceholders = new Set([
   "_",
 ]);
 
-const negationPlaceholderPattern = /^not_[a-z_]+$/;
+const negationPlaceholderPattern =
+  /^(?:not|no|none|unknown|unavailable|unassigned|missing|unset|unverified|unauthenticated)_[a-z_]+$/;
+
+const genericIdentityWords = new Set([
+  ...genericIdentityPlaceholders,
+  "id",
+  "uuid",
+  "uid",
+  "name",
+  "username",
+  "email",
+  "address",
+  "handle",
+  "value",
+  "info",
+  "data",
+  "identity",
+  "session",
+  "login",
+  "status",
+  "key",
+  "secret",
+  "provided",
+  "available",
+  "set",
+  "configured",
+  "assigned",
+  "found",
+  "specified",
+  "applicable",
+  "disclosed",
+  "known",
+  "yet",
+  "in",
+]);
+
+const isGenericIdentityToken = (token: string): boolean => {
+  if (genericIdentityPlaceholders.has(token)) {
+    return true;
+  }
+  const normalizedToken = token.replace(/[-_./]+/g, "_");
+  if (
+    genericIdentityPlaceholders.has(normalizedToken) ||
+    negationPlaceholderPattern.test(normalizedToken)
+  ) {
+    return true;
+  }
+  const segments = normalizedToken.split("_").filter((segment) => segment.length > 0);
+  return segments.every((segment) => genericIdentityWords.has(segment));
+};
+
 const sharedScopeOnlyKeys = new Set(["org", "organization", "workspace"]);
 
 /**
  * Extracts explicit account-specific identity material (emails or non-generic
  * account/user identifiers, optionally paired with org/workspace fields) from
- * free-form CLI auth status text. Matches complete delimiter-normalized
- * placeholder phrases (and alphabetic `not_*` negations such as `not-known`,
- * `not-disclosed`, `not-yet-set`) so real IDs like `guest-123` stay distinct
- * while generic placeholders (`not-set`, `api.key`, `unknown-user`) and
- * shared-org-only strings without user/account evidence return `null`.
+ * free-form CLI auth status text. Rejects complete placeholder tokens,
+ * purely-generic multi-word tokens (`unknown-user-id`, `no-account-id`,
+ * `api.key`), and alphabetic negation phrases (`not-known`, `not-yet-set`),
+ * while preserving distinct real identifiers such as `guest-123` vs `guest-456`.
  */
 const extractIdentitySignature = (text: string): string | null => {
   const parts = new Set<string>();
@@ -255,15 +304,11 @@ const extractIdentitySignature = (text: string): string | null => {
       .replace(/^['"([]+/, "")
       .replace(/['")\].:]+$/, "")
       .toLowerCase();
-    const normalizedToken = token?.replace(/[-_./]+/g, "_");
     if (
       baseKey !== undefined &&
       token !== undefined &&
-      normalizedToken !== undefined &&
       token.length >= 2 &&
-      !genericIdentityPlaceholders.has(token) &&
-      !genericIdentityPlaceholders.has(normalizedToken) &&
-      !negationPlaceholderPattern.test(normalizedToken)
+      !isGenericIdentityToken(token)
     ) {
       const normalizedKey =
         suffix !== undefined && suffix.length > 0 ? `${baseKey}_${suffix}` : baseKey;
