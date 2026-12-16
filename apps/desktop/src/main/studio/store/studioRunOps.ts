@@ -124,20 +124,30 @@ export const makeRunOps = (args: {
   const selectRunSummaryStmt = db.prepare("SELECT chat_id, status FROM runs WHERE run_id = ?");
   const selectRunByClientReqStmt = db.prepare("SELECT * FROM runs WHERE client_request_id = ?");
   const listRunsStmt = db.prepare(
-    "SELECT * FROM runs WHERE chat_id = ? ORDER BY created_at ASC, run_id ASC",
+    `SELECT r.*
+       FROM runs r
+       LEFT JOIN messages m ON m.message_id = r.user_message_id
+      WHERE r.chat_id = ?
+      ORDER BY COALESCE(m.seq, 0) ASC, r.rowid ASC, r.created_at ASC, r.run_id ASC`,
   );
   const listActiveRunsStmt = db.prepare(
-    `SELECT * FROM runs
-      WHERE status IN (${nonTerminalRunSql})
-      ORDER BY created_at ASC, run_id ASC`,
+    `SELECT r.*
+       FROM runs r
+       LEFT JOIN messages m ON m.message_id = r.user_message_id
+      WHERE r.status IN (${nonTerminalRunSql})
+      ORDER BY COALESCE(m.seq, 0) ASC, r.rowid ASC, r.created_at ASC, r.run_id ASC`,
   );
   const listLatestRunStatusByChatStmt = db.prepare(
     `SELECT chat_id, status
        FROM (
-         SELECT chat_id,
-                status,
-                ROW_NUMBER() OVER (PARTITION BY chat_id ORDER BY created_at DESC, run_id DESC) AS rn
-           FROM runs
+         SELECT r.chat_id,
+                r.status,
+                ROW_NUMBER() OVER (
+                  PARTITION BY r.chat_id
+                  ORDER BY COALESCE(m.seq, 0) DESC, r.rowid DESC, r.created_at DESC, r.run_id DESC
+                ) AS rn
+           FROM runs r
+           LEFT JOIN messages m ON m.message_id = r.user_message_id
        )
       WHERE rn = 1`,
   );
@@ -193,7 +203,12 @@ export const makeRunOps = (args: {
     "UPDATE runs SET target_json = ? WHERE run_id = ? RETURNING *",
   );
   const selectLatestRunIdForChatStmt = db.prepare(
-    "SELECT run_id FROM runs WHERE chat_id = ? ORDER BY created_at DESC, run_id DESC LIMIT 1",
+    `SELECT r.run_id
+       FROM runs r
+       LEFT JOIN messages m ON m.message_id = r.user_message_id
+      WHERE r.chat_id = ?
+      ORDER BY COALESCE(m.seq, 0) DESC, r.rowid DESC, r.created_at DESC, r.run_id DESC
+      LIMIT 1`,
   );
   const updateChatLastTargetStmt = db.prepare(
     "UPDATE chats SET last_target_json = ? WHERE chat_id = ?",

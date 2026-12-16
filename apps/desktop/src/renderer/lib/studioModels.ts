@@ -132,12 +132,13 @@ export const studioPermissionChoices: ReadonlyArray<{
   {
     value: "supervised",
     label: "Supervised",
-    summary: "Ask before editing existing files, running commands, or browsing.",
+    summary: "Ask before editing existing files, running untrusted commands, or browsing.",
   },
   {
     value: "allow_edits",
     label: "Allow edits",
-    summary: "Edit files inside this conversation's workspace; ask before commands.",
+    summary:
+      "Edit files inside this conversation's workspace; ask before untrusted commands (provider CLI allow-rules still apply).",
   },
   {
     value: "full_access",

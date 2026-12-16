@@ -8,6 +8,7 @@ import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import {
   type CliExecResult,
+  extractCodexAuthFileFingerprint,
   findCliBinary,
   makeClaudeCliSpec,
   parseCliVersion,
@@ -44,6 +45,43 @@ const ok = (stdout: string): CliExecResult => ({
 afterEach(() => {
   cleanupTempDirs();
 });
+
+const makeTestJwt = (payload: Record<string, unknown>): string => {
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return `${header}.${body}.sig`;
+};
+
+const makeCodexTestAuthJson = (opts: {
+  readonly accountId: string;
+  readonly sub: string;
+  readonly email: string;
+  readonly accessToken: string;
+  readonly refreshToken: string;
+  readonly lastRefresh: string;
+  readonly iat: number;
+}) =>
+  JSON.stringify({
+    auth_mode: "chatgpt",
+    last_refresh: opts.lastRefresh,
+    tokens: {
+      account_id: opts.accountId,
+      access_token: opts.accessToken,
+      refresh_token: opts.refreshToken,
+      id_token: makeTestJwt({
+        iss: "https://auth.openai.com",
+        sub: opts.sub,
+        email: opts.email,
+        iat: opts.iat,
+        exp: opts.iat + 3600,
+        jti: `jti-${opts.iat}`,
+        "https://api.openai.com/auth": {
+          chatgpt_account_id: opts.accountId,
+          chatgpt_user_id: opts.sub,
+        },
+      }),
+    },
+  });
 
 describe("Studio CLI 4-state discovery, CredentialLock & pathResolver", () => {
   it("reports not_installed with exact vendor install commands without auto-installing", async () => {
@@ -491,4 +529,58 @@ describe("Studio session continuity, credential mismatch retirement, and interru
         }).pipe(Effect.provide(harness.layer));
       }),
   );
+
+  it("Codex auth.json fingerprint stays stable across OAuth token refresh and changes on account switch", () => {
+    const beforeRefresh = extractCodexAuthFileFingerprint(
+      makeCodexTestAuthJson({
+        accountId: "acct-1",
+        sub: "user-1",
+        email: "alice@example.com",
+        accessToken: "access-token-v1",
+        refreshToken: "refresh-token-v1",
+        lastRefresh: "2026-12-16T08:00:00Z",
+        iat: 1_700_000_000,
+      }),
+    );
+    const afterRefresh = extractCodexAuthFileFingerprint(
+      makeCodexTestAuthJson({
+        accountId: "acct-1",
+        sub: "user-1",
+        email: "alice@example.com",
+        accessToken: "access-token-v2-rotated",
+        refreshToken: "refresh-token-v2-rotated",
+        lastRefresh: "2026-12-16T09:00:00Z",
+        iat: 1_700_003_600,
+      }),
+    );
+    const switchedAccount = extractCodexAuthFileFingerprint(
+      makeCodexTestAuthJson({
+        accountId: "acct-2",
+        sub: "user-2",
+        email: "bob@example.com",
+        accessToken: "access-token-v3",
+        refreshToken: "refresh-token-v3",
+        lastRefresh: "2026-12-16T09:05:00Z",
+        iat: 1_700_003_900,
+      }),
+    );
+
+    assert.isNotNull(beforeRefresh);
+    assert.strictEqual(
+      beforeRefresh,
+      afterRefresh,
+      "routine OAuth token refresh must NOT change Codex accountFingerprint",
+    );
+    assert.notStrictEqual(
+      beforeRefresh,
+      switchedAccount,
+      "switching to another Codex account MUST change accountFingerprint",
+    );
+    assert.isNull(
+      extractCodexAuthFileFingerprint(
+        JSON.stringify({ tokens: { access_token: "only-volatile" } }),
+      ),
+      "volatile tokens without stable identity must yield null",
+    );
+  });
 });

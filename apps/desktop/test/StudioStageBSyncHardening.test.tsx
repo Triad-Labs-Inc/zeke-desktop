@@ -178,4 +178,73 @@ describe("Stage B Renderer Sync Hardening (Greptile #3 + Astra P2-1)", () => {
     expect(chatCCalls).toBe(2);
     expect(store.getState().dirtyChats["chat-c"]).toBeUndefined();
   });
+
+  it("P2-1 stale response after hidden invalidation still triggers catch-up fetch on return", async () => {
+    const chatA = makeChat("chat-a", "Chat A");
+    const chatD = makeChat("chat-d", "Chat D");
+    let resolveStaleRev10!: (page: StudioChatPage) => void;
+    let chatDCalls = 0;
+
+    const fake = fakeStudioApi({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        chats: [makeSummary(chatA), makeSummary(chatD)],
+      },
+      studioHandlers: {
+        getStudioChatPage: (chatId) => {
+          if (chatId === "chat-a") {
+            return Promise.resolve({ ok: true, data: makePage(chatA, 1) });
+          }
+          chatDCalls += 1;
+          if (chatDCalls === 1) {
+            return Promise.resolve({ ok: true, data: makePage(chatD, 10) });
+          }
+          if (chatDCalls === 2) {
+            return new Promise((resolve) => {
+              resolveStaleRev10 = (page) => resolve({ ok: true, data: page });
+            });
+          }
+          return Promise.resolve({ ok: true, data: makePage(chatD, 12) });
+        },
+      },
+    });
+
+    const store = createStudioStore(() => fake.api);
+    store.getState().actions.setScope(scopeA);
+    store.getState().actions.setVisible(true);
+    await vi.waitFor(() => expect(store.getState().snapshotLoaded).toBe(true));
+    await store.getState().actions.selectChat("chat-d");
+    expect(store.getState().chatRevisions["chat-d"]).toBe(10);
+
+    // Start a reload (call #2, will return stale rev 10), advance chat-d to rev 11 via contiguous
+    // patch, switch away, receive hidden invalidation at rev 12, then switch back BEFORE rev 10 resolves.
+    const staleLoad = store.getState().actions.loadChatPage("chat-d");
+    store.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: studioChatStream("chat-d"),
+      baseRevision: 10,
+      nextRevision: 11,
+      patches: [],
+    });
+    await store.getState().actions.selectChat("chat-a");
+    store.getState().actions.applyInvalidatedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: studioChatStream("chat-d"),
+      baseRevision: 11,
+      nextRevision: 12,
+      reason: "background_chat_changed",
+      chatId: "chat-d",
+    });
+    await store.getState().actions.selectChat("chat-d");
+
+    resolveStaleRev10(makePage(chatD, 10));
+    await staleLoad;
+
+    await vi.waitFor(() => expect(store.getState().chatRevisions["chat-d"]).toBe(12));
+    expect(chatDCalls).toBe(3);
+    expect(store.getState().dirtyChats["chat-d"]).toBeUndefined();
+  });
 });

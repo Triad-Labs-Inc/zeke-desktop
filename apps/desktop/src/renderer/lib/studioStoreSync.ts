@@ -290,14 +290,23 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           chatLoading: { ...prev.chatLoading, [chatId]: false },
         }));
         const stream = studioChatStream(chatId);
+        const currentDirtySeq = dirtyChatSeq.get(chatId) ?? 0;
+        const requiredDirtyRev = dirtyChatMinRev.get(chatId);
         const pendingRev = Math.max(
           pendingChatHighestRev.get(chatId) ?? 0,
           resyncInFlight.get(stream)?.highestArrivedDuringFetch ?? 0,
+          requiredDirtyRev ?? 0,
         );
         pendingChatHighestRev.delete(chatId);
         const currentRev = latest.chatRevisions[chatId] ?? page.chatRevision;
         if (pendingRev > currentRev) {
           resyncStream(stream, pendingRev, { rerunIfInFlight: true });
+        } else if (
+          currentDirtySeq !== dirtySeqAtStart &&
+          latest.visible &&
+          latest.selectedChatId === chatId
+        ) {
+          resyncStream(stream, requiredDirtyRev ?? 0, { rerunIfInFlight: true });
         }
         return false;
       }

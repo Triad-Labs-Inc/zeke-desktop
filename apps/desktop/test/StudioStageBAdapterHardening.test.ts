@@ -14,6 +14,7 @@ import {
 } from "../src/main/studio/studioProviderActions.ts";
 import { isRecord } from "../src/runner/adapters/adapterUtils.ts";
 import { makeAntigravityAdapter } from "../src/runner/adapters/antigravityAdapter.ts";
+import { parseCodexAuthStatus } from "../src/runner/adapters/cliDiscovery.ts";
 import {
   type ClaudeQueryRunner,
   makeClaudeCodeAdapter,
@@ -142,6 +143,7 @@ describe("Stage B Adapter & Credential Security Hardening", () => {
 
     const policy = mapCodexPermissionPolicy("allow_edits", workDir, [scopeDir, libraryDir]);
     assert.strictEqual(policy.approvalPolicy, "untrusted");
+    assert.strictEqual(policy.approvalsReviewer, "user");
     assert.strictEqual(policy.sandbox, "workspace-write");
     assert.deepStrictEqual(policy.sandboxPolicy.writableRoots, [realpathSync.native(workDir)]);
 
@@ -155,7 +157,9 @@ describe("Stage B Adapter & Credential Security Hardening", () => {
     const serverRef: { current: MockCodexRpcServer | null } = { current: null };
     const responses = new Map<number, Record<string, unknown>>();
     const promptedKinds: Array<string> = [];
+    let threadStartReviewer: unknown;
     let turnStartApprovalPolicy: unknown;
+    let turnStartReviewer: unknown;
 
     const adapter = makeCodexAdapter({
       discoveryDeps: makeReadyCodexDeps(),
@@ -169,10 +173,13 @@ describe("Stage B Adapter & Credential Security Hardening", () => {
           if (method === "initialize") {
             send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "codex/0.177.4" } });
           } else if (method === "thread/start") {
+            const params = isRecord(msg.params) ? msg.params : {};
+            threadStartReviewer = params.approvalsReviewer;
             send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr-ae-1" } } });
           } else if (method === "turn/start") {
             const params = isRecord(msg.params) ? msg.params : {};
             turnStartApprovalPolicy = params.approvalPolicy;
+            turnStartReviewer = params.approvalsReviewer;
             send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "turn-ae-1" } } });
           }
         });
@@ -199,7 +206,9 @@ describe("Stage B Adapter & Credential Security Hardening", () => {
     );
 
     await waitFor(() => turnStartApprovalPolicy !== undefined);
+    assert.strictEqual(threadStartReviewer, "user");
     assert.strictEqual(turnStartApprovalPolicy, "untrusted");
+    assert.strictEqual(turnStartReviewer, "user");
 
     // 1. Command inside workDir MUST prompt in allow_edits.
     serverRef.current?.send({
@@ -741,5 +750,237 @@ describe("Stage B Adapter & Credential Security Hardening", () => {
     assert.strictEqual(queryCalls, 1, "must never retry fresh after a tool/approval interaction");
     assert.strictEqual(approvalCalls, 1, "must never prompt the user a second time");
     assert.strictEqual(terminal?.status, "failed");
+  });
+
+  it("P1-5 pre-ack, P1-7 direct account switch, P1-8c Claude mid-init single bind & P2-4 sensitive model IDs", async () => {
+    // 1. P1-5 pre-ack cancel: cancel while `turn/start` is pending -> late turn/start ack +
+    //    turn/interrupt ack with NO `turn/completed` MUST retire & terminate the pooled daemon.
+    const preAckDir = makeTempDir("zeke-codex-preack-");
+    let preAckTerminates = 0;
+    const startReceived = createDeferred();
+    let resolveTurnStart!: () => void;
+    let preAckStatus: string | undefined;
+
+    const preAckAdapter = makeCodexAdapter({
+      discoveryDeps: makeReadyCodexDeps(),
+      cancelConfirmTimeoutMillis: 80,
+      spawnServer: async () => {
+        const srv = makeMockCodexRpcServer((msg, send) => {
+          const method = typeof msg.method === "string" ? msg.method : "";
+          if (method === "initialize") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "codex/0.177.4" } });
+          } else if (method === "thread/start") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr-pre-1" } } });
+          } else if (method === "turn/start") {
+            startReceived.resolve();
+            resolveTurnStart = () =>
+              send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "turn-pre-1" } } });
+          } else if (method === "turn/interrupt") {
+            // Acknowledge interrupt, but deliberately never send `turn/completed`.
+            send({ jsonrpc: "2.0", id: msg.id, result: {} });
+          }
+        });
+        const origTerminate = srv.terminate;
+        return {
+          ...srv,
+          terminate: async (grace) => {
+            preAckTerminates += 1;
+            return origTerminate(grace);
+          },
+        };
+      },
+    });
+    const preAckHandle = await preAckAdapter.startRun(
+      makeCodexRunInput({
+        workDir: preAckDir,
+        onTerminal: (info) => {
+          preAckStatus = info.status;
+        },
+      }),
+    );
+    await startReceived.promise;
+    const cancelWork = preAckHandle.cancel("user_cancelled");
+    resolveTurnStart();
+    await Promise.all([cancelWork, preAckHandle.done]);
+    assert.strictEqual(preAckStatus, "cancelled");
+    assert.isAtLeast(
+      preAckTerminates,
+      1,
+      "pre-ack cancel with unconfirmed interrupt must retire & terminate daemon",
+    );
+    preAckAdapter.dispose?.();
+
+    // 2. P1-7: generic auth text yields `accountFingerprint: null`, while email/ID yields hash;
+    //    direct in-adapter account switch retires old daemon and refuses to resume old thread.
+    assert.isNull(parseCodexAuthStatus(codexExecOk("Logged in using ChatGPT")).accountFingerprint);
+    assert.isNotNull(
+      parseCodexAuthStatus(codexExecOk("Logged in as alice@example.com")).accountFingerprint,
+    );
+
+    const switchDir = makeTempDir("zeke-codex-acct-switch-");
+    let currentAccountStatus = "Logged in as alice@example.com";
+    let spawnCount = 0;
+    let terminateCount = 0;
+    let resumedAttempted = false;
+    const switchAdapter = makeCodexAdapter({
+      discoveryDeps: {
+        ...makeReadyCodexDeps(),
+        execProbe: async (_bin, args) =>
+          args[0] === "--version"
+            ? codexExecOk("codex-cli 0.177.4")
+            : codexExecOk(currentAccountStatus),
+      },
+      spawnServer: async () => {
+        spawnCount += 1;
+        const idx = spawnCount;
+        const srv = makeMockCodexRpcServer((msg, send) => {
+          const method = typeof msg.method === "string" ? msg.method : "";
+          if (method === "initialize") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "codex/0.177.4" } });
+          } else if (method === "thread/resume") {
+            resumedAttempted = true;
+            send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr-old" } } });
+          } else if (method === "thread/start") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: `thr-acct-${idx}` } } });
+          } else if (method === "turn/start") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: `turn-acct-${idx}` } } });
+            send({
+              jsonrpc: "2.0",
+              method: "turn/completed",
+              params: {
+                threadId: `thr-acct-${idx}`,
+                turn: { id: `turn-acct-${idx}`, status: "completed" },
+              },
+            });
+          }
+        });
+        const origTerminate = srv.terminate;
+        return {
+          ...srv,
+          terminate: async (grace) => {
+            terminateCount += 1;
+            return origTerminate(grace);
+          },
+        };
+      },
+    });
+    const run1 = await switchAdapter.startRun(makeCodexRunInput({ workDir: switchDir }));
+    await run1.done;
+    assert.strictEqual(spawnCount, 1);
+
+    // Switch CLI account directly between runs (probe discovers Account B, no Main recheck):
+    // resuming Account A's old thread MUST fail closed and retire Account A's daemon!
+    currentAccountStatus = "Logged in as bob@example.com";
+    await switchAdapter.probeCapability();
+    let run2Terminal: { readonly status: string; readonly errorCode?: string | null } | undefined;
+    const run2 = await switchAdapter.startRun(
+      makeCodexRunInput({
+        workDir: switchDir,
+        providerSessionId: "ps-acct-1",
+        nativeSessionRef: "thr-acct-1",
+        onTerminal: (info) => {
+          run2Terminal = info;
+        },
+      }),
+    );
+    await run2.done;
+    assert.strictEqual(run2Terminal?.status, "failed");
+    assert.strictEqual(run2Terminal?.errorCode, "codex_session_retired");
+    assert.isFalse(resumedAttempted);
+    assert.isAtLeast(terminateCount, 1, "account switch must retire previous account daemon");
+
+    // Fresh turn under Account B spawns a brand-new daemon.
+    const run3 = await switchAdapter.startRun(makeCodexRunInput({ workDir: switchDir }));
+    await run3.done;
+    assert.strictEqual(spawnCount, 2);
+    switchAdapter.dispose?.();
+
+    // 3. P1-8c: Claude SDK mid-init retry emits ONLY the final fresh bind (never dual binds).
+    const claudeInitDir = makeTempDir("zeke-claude-mid-init-");
+    let attemptNum = 0;
+    const boundRefs: Array<string> = [];
+    const midInitAdapter = makeClaudeCodeAdapter({
+      discoveryDeps: makeReadyClaudeDiscoveryDeps("claude-sonnet-4-6"),
+      queryRunner: () => {
+        attemptNum += 1;
+        const currentAttempt = attemptNum;
+        const gen = (async function* (): AsyncGenerator {
+          if (currentAttempt === 1) {
+            yield { type: "system", subtype: "init", session_id: "claude-old-init" };
+            yield {
+              type: "result",
+              subtype: "error",
+              is_error: true,
+              errors: ["No conversation found with session ID: claude-old-init"],
+            };
+            return;
+          }
+          yield { type: "system", subtype: "init", session_id: "claude-fresh-2" };
+          yield { type: "result", subtype: "success", result: "Recovered cleanly" };
+        })();
+        return Object.assign(gen, { interrupt: async () => {}, close: () => {} });
+      },
+    });
+    const midInitHandle = await midInitAdapter.startRun(
+      makeClaudeInput({
+        workDir: claudeInitDir,
+        providerSessionId: "ps-old-init",
+        nativeSessionRef: "claude-old-init",
+        fallbackPrompt: "Full fallback prompt",
+        onBound: (info) => boundRefs.push(info.nativeSessionRef),
+      }),
+    );
+    await midInitHandle.done;
+    assert.deepStrictEqual(
+      boundRefs,
+      ["claude-fresh-2"],
+      "mid-init resume failure must never emit a premature bind before fresh fallback",
+    );
+
+    // 4. P2-4: Sensitive model IDs (emails / secret tokens) are dropped from persisted cache.
+    const cacheDir = makeTempDir("zeke-cache-id-redact-");
+    const cachePath = path.join(cacheDir, "cache.json");
+    const cache = makeFileStudioModelCache(cachePath);
+    await Effect.runPromise(
+      cache.save(() => ({
+        capabilities: [
+          makeCap("claude-code", {
+            models: ["sk-ant-secret1234567890abcdef", "alice@example.com", "claude-sonnet-4-6"],
+            modelInfos: [
+              {
+                id: "sk-ant-secret1234567890abcdef",
+                label: "",
+                description: null,
+                isDefault: false,
+                supportsEffort: false,
+                supportedEfforts: [],
+              },
+              {
+                id: "alice@example.com",
+                label: "",
+                description: null,
+                isDefault: false,
+                supportsEffort: false,
+                supportedEfforts: [],
+              },
+              {
+                id: "claude-sonnet-4-6",
+                label: "Sonnet 4.6",
+                description: null,
+                isDefault: true,
+                supportsEffort: true,
+                supportedEfforts: ["medium"],
+              },
+            ],
+          }),
+        ],
+        disconnectedByScope: {},
+      })),
+    );
+    const diskText = readFileSync(cachePath, "utf8");
+    assert.notInclude(diskText, "sk-ant-secret1234567890abcdef");
+    assert.notInclude(diskText, "alice@example.com");
+    const reloaded = cache.load();
+    assert.deepStrictEqual(reloaded.capabilities[0]?.models, ["claude-sonnet-4-6"]);
   });
 });

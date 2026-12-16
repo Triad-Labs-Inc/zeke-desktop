@@ -51,6 +51,7 @@ export type CodexApprovalPolicy =
 
 export interface CodexPermissionPolicy {
   readonly approvalPolicy: CodexApprovalPolicy;
+  readonly approvalsReviewer: "user";
   readonly sandbox: "read-only" | "workspace-write" | "danger-full-access";
   readonly sandboxPolicy: Record<string, unknown>;
 }
@@ -136,15 +137,17 @@ export const mapCodexPermissionPolicy = (
     case "supervised":
       return {
         approvalPolicy: "untrusted",
+        approvalsReviewer: "user",
         sandbox: "read-only",
         sandboxPolicy: { type: "readOnly", networkAccess: false },
       };
     case "allow_edits":
-      // Use `untrusted` (not `on-request`) so Codex ALWAYS asks approval before running
-      // commands while `handleFileChangeApproval` auto-approves verified writes inside
-      // `workDir` (and outside `protectedRoots`).
+      // Use `untrusted` + `approvalsReviewer: "user"` so Codex routes approval prompts
+      // to Studio (never `auto_review`) while `handleFileChangeApproval` auto-approves
+      // verified writes inside `workDir` (and outside `protectedRoots`).
       return {
         approvalPolicy: "untrusted",
+        approvalsReviewer: "user",
         sandbox: "workspace-write",
         sandboxPolicy: {
           type: "workspaceWrite",
@@ -167,6 +170,7 @@ export const mapCodexPermissionPolicy = (
       if (hasProtectedRoots) {
         return {
           approvalPolicy,
+          approvalsReviewer: "user",
           sandbox: "workspace-write",
           sandboxPolicy: {
             type: "workspaceWrite",
@@ -179,6 +183,7 @@ export const mapCodexPermissionPolicy = (
       }
       return {
         approvalPolicy,
+        approvalsReviewer: "user",
         sandbox: "danger-full-access",
         sandboxPolicy: { type: "dangerFullAccess" },
       };

@@ -279,9 +279,11 @@ export interface StudioHandoffPackage {
   readonly isDelta: boolean;
   readonly omittedDetails: ReadonlyArray<string>;
   readonly summaryExcerpt: string;
+  readonly retainedEntryKeys?: ReadonlySet<string>;
 }
 
 interface HandoffEntry {
+  readonly key: string;
   readonly role: "user" | "assistant" | "system";
   readonly runId: string | null;
   readonly text: string;
@@ -603,6 +605,7 @@ export const buildStudioHandoffPackage = (
     if (formatted.text.length > 0) {
       const firstLine = sanitizeInlineLabel(msg.content.trim() || metadataLines[0] || "", 120);
       formattedEntries.push({
+        key: `msg:${msg.messageId}`,
         role: msg.role,
         runId: msg.runId,
         text: `${speaker}:\n${formatted.text}`,
@@ -627,6 +630,7 @@ export const buildStudioHandoffPackage = (
             : "Assistant";
         const workBody = sanitizeTranscriptText(workLines.join("\n"), maxHandoffMetadataChars);
         formattedEntries.push({
+          key: `work:${msg.runId}`,
           role: "assistant",
           runId: msg.runId,
           text: `${workSpeaker}:\n${workBody.text}`,
@@ -638,7 +642,28 @@ export const buildStudioHandoffPackage = (
     }
   }
 
-  if (formattedEntries.length === 0) {
+  const totalFormattedCount = formattedEntries.length;
+  let omittedEarlier = false;
+  let omittedMiddle = false;
+
+  // Guarantee delta handoffs are always a subset of the full previewed transfer so
+  // resuming an earlier provider can never send a message the full preview omitted.
+  let activeEntries: ReadonlyArray<HandoffEntry> = formattedEntries;
+  if (isDelta) {
+    const fullKeys = buildStudioHandoffPackage({
+      ...input,
+      reusableProviderSessionId: null,
+    }).retainedEntryKeys;
+    if (fullKeys !== undefined) {
+      const intersected = formattedEntries.filter((entry) => fullKeys.has(entry.key));
+      if (intersected.length < formattedEntries.length) {
+        omittedEarlier = true;
+      }
+      activeEntries = intersected;
+    }
+  }
+
+  if (activeEntries.length === 0) {
     return emptyPackage();
   }
 
@@ -652,8 +677,8 @@ export const buildStudioHandoffPackage = (
   const frameOverhead = header.length + 1 + beginMarker.length + 1 + 1 + endMarker.length;
   const maxSectionsChars = Math.max(0, maxHandoffChars - frameOverhead);
 
-  const pinnedIndex = !isDelta ? formattedEntries.findIndex((entry) => entry.role === "user") : -1;
-  let pinnedEntry = pinnedIndex >= 0 ? formattedEntries[pinnedIndex] : undefined;
+  const pinnedIndex = !isDelta ? activeEntries.findIndex((entry) => entry.role === "user") : -1;
+  let pinnedEntry = pinnedIndex >= 0 ? activeEntries[pinnedIndex] : undefined;
   if (pinnedEntry !== undefined && pinnedEntry.text.length > maxSectionsChars) {
     const trimmedPinned = sanitizeTranscriptText(pinnedEntry.text, maxSectionsChars);
     pinnedEntry = { ...pinnedEntry, text: trimmedPinned.text, truncated: true };
@@ -667,14 +692,12 @@ export const buildStudioHandoffPackage = (
   }
 
   const tailReversed: Array<{ readonly index: number; readonly entry: HandoffEntry }> = [];
-  let omittedEarlier = false;
-  let omittedMiddle = false;
 
-  for (let i = formattedEntries.length - 1; i >= 0; i -= 1) {
+  for (let i = activeEntries.length - 1; i >= 0; i -= 1) {
     if (i === pinnedIndex) {
       continue;
     }
-    const entry = formattedEntries[i];
+    const entry = activeEntries[i];
     if (entry === undefined) {
       continue;
     }
@@ -765,18 +788,20 @@ export const buildStudioHandoffPackage = (
   }
 
   const { retainedEntries, sections } = assembled;
-  if (sections.length === 0) {
+  if (retainedEntries.length === 0) {
     return emptyPackage();
   }
 
   const promptBlock = [header, beginMarker, sections.join("\n\n"), endMarker].join("\n");
 
   const includedMessageCount = retainedEntries.length;
-  const totalMessageCount = formattedEntries.length;
+  const totalMessageCount = totalFormattedCount;
   const omittedMessageCount = Math.max(0, totalMessageCount - includedMessageCount);
   const truncatedMessageCount = retainedEntries.filter((entry) => entry.truncated).length;
   const activityRuns = new Set<string>();
+  const retainedEntryKeys = new Set<string>();
   for (const entry of retainedEntries) {
+    retainedEntryKeys.add(entry.key);
     if (entry.hasWorkSummary && entry.runId !== null) {
       activityRuns.add(entry.runId);
     }
@@ -800,6 +825,7 @@ export const buildStudioHandoffPackage = (
       hasPriorAttachments,
     }),
     summaryExcerpt: buildSummaryExcerpt(retainedEntries),
+    retainedEntryKeys,
   };
 };
 

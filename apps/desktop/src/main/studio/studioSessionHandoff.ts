@@ -216,7 +216,10 @@ export const buildResumeFallbackPrompt = (
  * permissions will be preserved or narrowed when switching providers mid-chat.
  */
 export const previewChatHandoff = (deps: {
-  readonly store: StudioStoreService;
+  readonly store: Pick<
+    StudioStoreService,
+    "getChat" | "listRuns" | "listMessages" | "listProviderSessionsForChat" | "listRunEvents"
+  >;
   readonly scope: StudioScope;
   readonly request: StudioHandoffPreviewRequest;
   readonly policy: ProviderSessionPolicy;
@@ -239,19 +242,36 @@ export const previewChatHandoff = (deps: {
       };
     }
 
-    const [runs, messages, sessions] = yield* Effect.all([
-      deps.store
-        .listRuns(deps.scope, deps.request.chatId)
-        .pipe(Effect.orElseSucceed(() => [] as const)),
-      deps.store
-        .listMessages(deps.scope, deps.request.chatId)
-        .pipe(Effect.orElseSucceed(() => [] as const)),
-      deps.store
-        .listProviderSessionsForChat(deps.scope, deps.request.chatId)
-        .pipe(Effect.orElseSucceed(() => [] as const)),
-    ]);
-
-    const activitiesByRun = yield* loadActivitiesByRun(deps.store, deps.scope, runs);
+    const historyAnswer = yield* runStoreAnswer(
+      Effect.gen(function* () {
+        const [runs, messages, sessions] = yield* Effect.all([
+          deps.store.listRuns(deps.scope, deps.request.chatId),
+          deps.store.listMessages(deps.scope, deps.request.chatId),
+          deps.store.listProviderSessionsForChat(deps.scope, deps.request.chatId),
+        ]);
+        const activitiesByRun: Record<string, ReadonlyArray<StudioActivityItem>> = {};
+        const eventLists = yield* Effect.all(
+          runs.map((run) => deps.store.listRunEvents(deps.scope, run.runId)),
+        );
+        for (let i = 0; i < runs.length; i += 1) {
+          const run = runs[i];
+          const events = eventLists[i];
+          if (run === undefined || events === undefined) {
+            continue;
+          }
+          const activities = extractActivitiesForRun(events);
+          if (activities.length > 0) {
+            activitiesByRun[run.runId] = activities;
+          }
+        }
+        return { runs, messages, sessions, activitiesByRun };
+      }),
+      (err) => deps.onStoreError(deps.scope, err),
+    );
+    if (!historyAnswer.ok) {
+      return historyAnswer;
+    }
+    const { runs, messages, sessions, activitiesByRun } = historyAnswer.data;
     const { reusable } = selectCompatibleSessions(
       sessions,
       deps.request.target.provider,

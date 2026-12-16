@@ -162,3 +162,96 @@ export const makeCredentialLock = (): CredentialLockService => {
     generationOf: (location) => buckets.get(canonicalCredentialKey(location))?.generation ?? 0,
   };
 };
+
+export interface AccountFingerprintReconcileResult {
+  readonly retired: boolean;
+  readonly runCredentialGeneration: number;
+}
+
+/**
+ * Synchronizes an adapter's observed CLI `accountFingerprint` against its
+ * per-`configDir` cache under `credentialLock` so:
+ * - Concurrent runs observing the same account switch perform shared teardown
+ *   exactly once, yet EVERY resuming run (`nativeSessionRef !== null`) fails closed.
+ * - Any interleaved `retireSessions` barrier (whether advancing generation or
+ *   clearing the fingerprint cache) is never overwritten by a stale pre-retirement
+ *   probe and always marks the stale run `retired: true`.
+ */
+export const reconcileAdapterAccountFingerprint = async (params: {
+  readonly credentialLock: CredentialLockService;
+  readonly lastFingerprintByConfigDir: Map<string, string | null>;
+  readonly provider: StudioProvider;
+  readonly configDir: string | null;
+  readonly canonicalConfigDir: string;
+  readonly startGeneration: number;
+  readonly observedFingerprint: string | null;
+  readonly hasNativeSessionRef: boolean;
+  readonly onAccountSwitch: (nextGeneration: number) => Promise<void>;
+}): Promise<AccountFingerprintReconcileResult> => {
+  const {
+    credentialLock,
+    lastFingerprintByConfigDir,
+    provider,
+    configDir,
+    canonicalConfigDir,
+    startGeneration,
+    observedFingerprint,
+    hasNativeSessionRef,
+    onAccountSwitch,
+  } = params;
+
+  let runCredentialGeneration = startGeneration;
+  let switchedAccount = false;
+  let retiredDuringSetup = false;
+
+  const prevFingerprint = lastFingerprintByConfigDir.get(canonicalConfigDir);
+  if (prevFingerprint !== undefined && prevFingerprint !== observedFingerprint) {
+    await credentialLock.withWriteLock(
+      { provider, configDir },
+      async (nextGeneration) => {
+        const lockedPrev = lastFingerprintByConfigDir.get(canonicalConfigDir);
+        if (nextGeneration > startGeneration + 1 || lockedPrev === undefined) {
+          // Concurrent `retireSessions` or another retirement advanced past this switch;
+          // never write a stale pre-retirement fingerprint back into the cache.
+          retiredDuringSetup = true;
+          return;
+        }
+        if (lockedPrev === prevFingerprint) {
+          switchedAccount = true;
+          runCredentialGeneration = nextGeneration;
+          await onAccountSwitch(nextGeneration);
+          lastFingerprintByConfigDir.set(canonicalConfigDir, observedFingerprint);
+          return;
+        }
+        if (lockedPrev === observedFingerprint) {
+          // A sibling run already executed this exact account switch; skip duplicate
+          // teardown while still rejecting any resuming run from the prior account.
+          switchedAccount = true;
+          runCredentialGeneration = nextGeneration;
+          return;
+        }
+        // A third account intervened while waiting for the write lock.
+        retiredDuringSetup = true;
+      },
+      startGeneration + 1,
+    );
+  } else if (prevFingerprint === undefined) {
+    await credentialLock.withReadLock({ provider, configDir }, async (gen) => {
+      if (gen !== startGeneration) {
+        retiredDuringSetup = true;
+        return;
+      }
+      const current = lastFingerprintByConfigDir.get(canonicalConfigDir);
+      if (current === undefined) {
+        lastFingerprintByConfigDir.set(canonicalConfigDir, observedFingerprint);
+      } else if (current !== observedFingerprint) {
+        retiredDuringSetup = true;
+      }
+    });
+  }
+
+  return {
+    retired: retiredDuringSetup || (switchedAccount && hasNativeSessionRef),
+    runCredentialGeneration,
+  };
+};

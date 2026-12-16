@@ -94,7 +94,36 @@ const defaultReadyCacheTtlMillis = 15_000;
 const hashAccountFingerprint = (provider: StudioProvider, material: string): string =>
   `${provider}:${createHash("sha256").update(`${provider}\0${material}`).digest("hex").slice(0, 16)}`;
 
-const readSafeSmallFileHash = (filePath: string): string | null => {
+const identityEmailPattern = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const identityFieldPattern =
+  /\b(?:account|user|org|organization|workspace|email|login|profile)(?:[_ -]?(?:id|uuid|name))?\s*[:=]\s*([^\s,;]+)/gi;
+
+/**
+ * Extracts explicit identity-bearing material (emails or account/user/org IDs)
+ * from free-form CLI auth status text so generic messages like "Logged in using
+ * ChatGPT" never masquerade as a verified per-account fingerprint.
+ */
+const extractIdentitySignature = (text: string): string | null => {
+  const parts = new Set<string>();
+  for (const match of text.matchAll(identityEmailPattern)) {
+    const token = match[0]?.trim().toLowerCase();
+    if (token !== undefined && token.length > 0) {
+      parts.add(`email:${token}`);
+    }
+  }
+  for (const match of text.matchAll(identityFieldPattern)) {
+    const raw = match[0]?.trim().toLowerCase();
+    if (raw !== undefined && raw.length > 0) {
+      parts.add(`field:${raw}`);
+    }
+  }
+  if (parts.size === 0) {
+    return null;
+  }
+  return Array.from(parts).toSorted().join("\0");
+};
+
+const readSafeSmallFileText = (filePath: string): string | null => {
   const flags =
     fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
   let fd: number | undefined;
@@ -104,7 +133,7 @@ const readSafeSmallFileHash = (filePath: string): string | null => {
     if (!stats.isFile() || stats.size === 0 || stats.size > 64 * 1024) {
       return null;
     }
-    return createHash("sha256").update(readFileSync(fd)).digest("hex").slice(0, 16);
+    return readFileSync(fd, "utf8");
   } catch {
     return null;
   } finally {
@@ -116,6 +145,88 @@ const readSafeSmallFileHash = (filePath: string): string | null => {
       }
     }
   }
+};
+
+const decodeJwtPayload = (token: unknown): Record<string, unknown> | null => {
+  if (typeof token !== "string") {
+    return null;
+  }
+  const segments = token.split(".");
+  if (segments.length < 2 || segments[1] === undefined || segments[1].length === 0) {
+    return null;
+  }
+  try {
+    const decoded: unknown = JSON.parse(Buffer.from(segments[1], "base64url").toString("utf8"));
+    return isRecord(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Extracts a stable one-way account fingerprint from Codex `auth.json` using ONLY
+ * non-volatile identity fields (`auth_mode`, `tokens.account_id`, JWT `iss`/`sub`/
+ * `email`/`https://api.openai.com/auth.{chatgpt_account_id,chatgpt_user_id,user_id}`,
+ * or static `OPENAI_API_KEY` when in API-key mode). Deliberately ignores rotating
+ * `access_token`, `refresh_token`, `last_refresh`, and JWT `iat`/`exp`/`jti` so
+ * normal OAuth token refreshes never look like an account switch.
+ */
+export const extractCodexAuthFileFingerprint = (rawJson: string): string | null => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) {
+    return null;
+  }
+  const parts: Array<string> = [];
+  const pushStr = (label: string, val: unknown) => {
+    if (typeof val === "string" && val.trim().length > 0) {
+      parts.push(`${label}=${val.trim()}`);
+    }
+  };
+  const authMode =
+    typeof parsed.auth_mode === "string" && parsed.auth_mode.trim().length > 0
+      ? parsed.auth_mode.trim()
+      : null;
+
+  if (isRecord(parsed.tokens)) {
+    pushStr("account_id", parsed.tokens.account_id);
+    const idClaims = decodeJwtPayload(parsed.tokens.id_token);
+    if (idClaims !== null) {
+      pushStr("iss", idClaims.iss);
+      pushStr("sub", idClaims.sub);
+      pushStr("email", typeof idClaims.email === "string" ? idClaims.email.toLowerCase() : null);
+      const openaiAuth = idClaims["https://api.openai.com/auth"];
+      if (isRecord(openaiAuth)) {
+        pushStr("chatgpt_account_id", openaiAuth.chatgpt_account_id);
+        pushStr("chatgpt_user_id", openaiAuth.chatgpt_user_id);
+        pushStr("user_id", openaiAuth.user_id);
+      }
+    }
+  }
+
+  if (
+    parts.length === 0 &&
+    typeof parsed.OPENAI_API_KEY === "string" &&
+    parsed.OPENAI_API_KEY.trim().length > 0
+  ) {
+    const keyDigest = createHash("sha256")
+      .update(parsed.OPENAI_API_KEY.trim())
+      .digest("hex")
+      .slice(0, 16);
+    parts.push(`api_key=${keyDigest}`);
+  }
+
+  if (parts.length === 0) {
+    return null;
+  }
+  if (authMode !== null) {
+    parts.unshift(`auth_mode=${authMode}`);
+  }
+  return hashAccountFingerprint("codex", parts.join("\0"));
 };
 
 const claudeIdentityFields = [
@@ -191,12 +302,13 @@ export const parseCodexAuthStatus = (result: CliExecResult): ProviderCliAuthStat
     return { signedIn: false, detail: "Sign in with `codex login`." };
   }
   if (combined.includes("logged in") || combined.includes("authenticated")) {
-    const normalized = combined.replace(/\s+/g, " ").trim();
+    const rawCombined = `${result.stdout}\n${result.stderr}`;
+    const identitySignature = extractIdentitySignature(rawCombined);
     return {
       signedIn: true,
       detail: "Signed in to Codex.",
       accountFingerprint:
-        normalized.length > 0 ? hashAccountFingerprint("codex", normalized) : null,
+        identitySignature !== null ? hashAccountFingerprint("codex", identitySignature) : null,
     };
   }
   return { signedIn: false, detail: "Sign in with `codex login`." };
@@ -449,20 +561,25 @@ export const probeProviderCapability = async (
   const resolvedConfigDir = requestedConfigDir ?? baseEnv[spec.configDirEnvKey] ?? null;
   let accountFingerprint: string | null | undefined = auth.accountFingerprint;
   if (auth.signedIn && spec.provider === "codex" && deps.execProbe === undefined) {
-    // Augment Codex status fingerprint with a one-way hash of `auth.json` when present
-    // so same-profile account switches invalidate cached sessions immediately.
+    // Augment Codex status fingerprint with stable account identity extracted from
+    // `auth.json` (ignoring rotating OAuth tokens/timestamps) so account switches
+    // retire sessions without false-positive retirement on routine token refreshes.
     const codexDir = resolvedConfigDir ?? path.join(explicitHome ?? homedir(), ".codex");
-    const authFileHash = readSafeSmallFileHash(path.join(codexDir, "auth.json"));
-    if (authFileHash !== null) {
-      accountFingerprint = hashAccountFingerprint(
-        "codex",
-        `${accountFingerprint ?? ""}\0${authFileHash}`,
-      );
+    const rawAuthJson = readSafeSmallFileText(path.join(codexDir, "auth.json"));
+    const authFileFingerprint =
+      rawAuthJson !== null ? extractCodexAuthFileFingerprint(rawAuthJson) : null;
+    if (authFileFingerprint !== null) {
+      accountFingerprint =
+        accountFingerprint !== null && accountFingerprint !== undefined
+          ? hashAccountFingerprint("codex", `${accountFingerprint}\0${authFileFingerprint}`)
+          : authFileFingerprint;
     }
   } else if (auth.signedIn && spec.provider === "antigravity" && accountFingerprint === undefined) {
-    const normalized = `${authResult.stdout}\n${authResult.stderr}`.replace(/\s+/g, " ").trim();
+    const identitySignature = extractIdentitySignature(
+      `${authResult.stdout}\n${authResult.stderr}`,
+    );
     accountFingerprint =
-      normalized.length > 0 ? hashAccountFingerprint("antigravity", normalized) : null;
+      identitySignature !== null ? hashAccountFingerprint("antigravity", identitySignature) : null;
   }
 
   return buildCapability(spec, {

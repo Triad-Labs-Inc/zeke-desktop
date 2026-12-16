@@ -44,6 +44,7 @@ import {
   canonicalizeConfigDir,
   type CredentialLockService,
   makeCredentialLock,
+  reconcileAdapterAccountFingerprint,
 } from "./credentialLock.ts";
 import {
   createJsonRpcTransport,
@@ -446,6 +447,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
   const promptTimeoutMillis = options.promptTimeoutMillis ?? defaultPromptTimeoutMillis;
   const spawnAcp = options.spawnAcp ?? defaultSpawnAcp;
   const probeTracker = createProbeTracker();
+  const lastFingerprintByConfigDir = new Map<string, string | null>();
   const activeRuns = new Set<ActiveAcpRun>();
   let disposeEpoch = 0;
 
@@ -468,6 +470,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         async (nextGeneration) => {
           prober.invalidate();
           const targetCanonical = canonicalizeConfigDir(configDir);
+          lastFingerprintByConfigDir.delete(targetCanonical);
           const matchingRuns = Array.from(activeRuns).filter(
             (run) =>
               run.canonicalConfigDir === targetCanonical &&
@@ -546,6 +549,34 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
       const binaryPath = capability.binaryPath;
       const antigravityHome = capability.configDir;
       const canonicalConfigDir = canonicalizeConfigDir(antigravityHome);
+      const observedFingerprint = capability.accountFingerprint ?? null;
+      const reconciled = await reconcileAdapterAccountFingerprint({
+        credentialLock,
+        lastFingerprintByConfigDir,
+        provider: "antigravity",
+        configDir: antigravityHome,
+        canonicalConfigDir,
+        startGeneration,
+        observedFingerprint,
+        hasNativeSessionRef: input.nativeSessionRef !== null,
+        onAccountSwitch: async (nextGeneration) => {
+          const matchingRuns = Array.from(activeRuns).filter(
+            (run) =>
+              run.canonicalConfigDir === canonicalConfigDir &&
+              run.credentialGeneration < nextGeneration,
+          );
+          await Promise.all(matchingRuns.map((run) => run.retire()));
+        },
+      });
+      if (reconciled.retired) {
+        input.emitter.emitTerminal({
+          status: "failed",
+          errorCode: "antigravity_session_retired",
+          errorMessage: "Antigravity account changed before the session could resume.",
+        });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+      const runCredentialGeneration = reconciled.runCredentialGeneration;
       const cancelController = new AbortController();
       let userCancelled = false;
       let retiredByCredentials = false;
@@ -642,7 +673,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
               if (isUserCancelled() || startDisposeEpoch !== disposeEpoch) {
                 return null;
               }
-              if (gen !== startGeneration) {
+              if (gen !== runCredentialGeneration) {
                 retiredByCredentials = true;
                 return null;
               }

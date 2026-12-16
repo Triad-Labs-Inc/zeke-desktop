@@ -88,13 +88,23 @@ const sensitiveTokenPattern =
 const sanitizeCachedText = (value: string): string =>
   value.replace(sensitiveTokenPattern, "[redacted]");
 
-const sanitizeCachedModelInfo = (info: RunnerModelInfo): RunnerModelInfo => {
+const containsSensitiveToken = (value: string): boolean => {
+  sensitiveTokenPattern.lastIndex = 0;
+  return sensitiveTokenPattern.test(value);
+};
+
+const sanitizeCachedModelInfo = (info: RunnerModelInfo): RunnerModelInfo | null => {
+  const safeId = info.id.trim();
+  if (safeId.length === 0 || containsSensitiveToken(safeId)) {
+    return null;
+  }
   const safeLabel = sanitizeCachedText(info.label).trim();
   const safeDescription =
     info.description !== null ? sanitizeCachedText(info.description).trim() : null;
   return {
     ...info,
-    label: safeLabel.length > 0 ? safeLabel : info.id,
+    id: safeId,
+    label: safeLabel.length > 0 ? safeLabel : safeId,
     description: safeDescription !== null && safeDescription.length > 0 ? safeDescription : null,
   };
 };
@@ -138,6 +148,13 @@ const toCacheEntries = (
     ) {
       continue;
     }
+    const safeModels = cap.modelInfos
+      .slice(0, maxCachedModelsPerProvider)
+      .map(sanitizeCachedModelInfo)
+      .filter((entry): entry is RunnerModelInfo => entry !== null);
+    if (safeModels.length === 0) {
+      continue;
+    }
     // Validate each candidate individually so one oversize entry cannot invalidate the whole cache.
     const candidate = decodeCacheEntry({
       provider: cap.provider,
@@ -148,7 +165,7 @@ const toCacheEntries = (
       ...(cap.accountFingerprint !== undefined
         ? { accountFingerprint: cap.accountFingerprint }
         : {}),
-      modelInfos: cap.modelInfos.slice(0, maxCachedModelsPerProvider).map(sanitizeCachedModelInfo),
+      modelInfos: safeModels,
       updatedAt,
     });
     if (Option.isNone(candidate)) {

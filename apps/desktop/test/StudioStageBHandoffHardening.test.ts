@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { type RunTarget, type StudioMessage, type StudioRun } from "@zeke/shared";
 import { Effect } from "effect";
-import { afterEach } from "vitest";
+import { afterEach, vi } from "vitest";
 import { StudioStore, StudioStoreIOError } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import {
@@ -10,7 +10,10 @@ import {
   maxHandoffMessageChars,
 } from "../src/main/studio/studioContextHandoff.ts";
 import { scopeKeyOf } from "../src/main/studio/studioProjection.ts";
-import { persistAndEmitHandoffReceipt } from "../src/main/studio/studioSessionHandoff.ts";
+import {
+  persistAndEmitHandoffReceipt,
+  previewChatHandoff,
+} from "../src/main/studio/studioSessionHandoff.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { AdapterRunHandle, AdapterRunInput } from "../src/runner/HarnessAdapter.ts";
 import { cleanupTempDirs, waitForEffect } from "./studioRunnerTestHelpers.ts";
@@ -607,5 +610,164 @@ describe("Stage B Handoff, Idempotency & Renderer Sync Hardening", () => {
     assert.strictEqual(appendAttempts, 4);
     assert.deepStrictEqual(emittedChatErrors, ["handoff_receipt_persist_failed"]);
     assert.deepStrictEqual(emittedScopeErrors, ["handoff_receipt_persist_failed"]);
+  });
+
+  it("Astra P1-3 tied timestamps + P1-8 preview error propagation & 26-message delta subset invariant", async () => {
+    // 1. P1-3: Runs inserted in the same millisecond with reversed random UUIDs still order
+    //    strictly by durable user-message `seq` so predecessor permission ceilings never invert.
+    const harness = makeStudioHarness({
+      adapters: () => [makeFakeAdapter({ provider: "claude-code", models: ["claude-sonnet-4-6"] })],
+    });
+    const claudeTarget: RunTarget = {
+      providerInstanceId: "claude-code:default",
+      provider: "claude-code",
+      model: "claude-sonnet-4-6",
+      options: { permissionMode: "supervised", reasoningEffort: "medium" },
+    };
+    const codexTarget: RunTarget = {
+      providerInstanceId: "codex:default",
+      provider: "codex",
+      model: "gpt-5.3-codex",
+      options: { permissionMode: "full_access", reasoningEffort: "medium" },
+    };
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const studio = yield* Studio;
+        const created = yield* studio.createChat({ title: "Tied timestamps" });
+        assert.isTrue(created.ok);
+        if (!created.ok) return;
+        const chatId = created.data.chatId;
+        const tiedAt = "2026-12-16T08:30:00.000Z";
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date(tiedAt));
+        let firstRunId = "";
+        let secondRunId = "";
+        try {
+          const first = yield* store.startRun(scopeA, {
+            runId: "zzz-run-first",
+            chatId,
+            prompt: "First turn",
+            attachments: [],
+            clientRequestId: "tied-1",
+            target: codexTarget,
+          });
+          const second = yield* store.startRun(scopeA, {
+            runId: "aaa-run-second",
+            chatId,
+            prompt: "Second turn (supervised)",
+            attachments: [],
+            clientRequestId: "tied-2",
+            target: claudeTarget,
+          });
+          firstRunId = first.run.runId;
+          secondRunId = second.run.runId;
+        } finally {
+          vi.useRealTimers();
+        }
+        const ordered = yield* store.listRuns(scopeA, chatId);
+        assert.deepStrictEqual(
+          ordered.map((r) => r.runId),
+          [firstRunId, secondRunId],
+          "runs must order by monotonic user-message seq even on tied timestamps",
+        );
+        // Narrowing the actual latest run (`aaa-run-second`) must also update `chats.last_target_json`.
+        const narrowedTarget: RunTarget = {
+          ...claudeTarget,
+          options: { permissionMode: "allow_edits", reasoningEffort: "low" },
+        };
+        yield* store.updateRunTarget(scopeA, secondRunId, narrowedTarget);
+        const updatedChat = yield* store.getChat(scopeA, chatId);
+        assert.strictEqual(
+          updatedChat?.lastTarget?.options.permissionMode,
+          "allow_edits",
+          "updateRunTarget on latest tied-timestamp run must update chats.last_target_json",
+        );
+      }).pipe(Effect.provide(harness.layer), Effect.scoped),
+    );
+
+    // 2. P1-8a: previewChatHandoff returns an error answer (NOT `required: false`) when SQLite fails.
+    const fakeChat = {
+      chatId: "chat-io",
+      title: "IO fail",
+      status: "active" as const,
+      workDir: "/tmp/io",
+      draftText: "",
+      lastTarget: null,
+      createdAt: isoAt(1),
+      updatedAt: isoAt(1),
+      deletedAt: null,
+    };
+    let sawStoreError = false;
+    const previewErr = await Effect.runPromise(
+      previewChatHandoff({
+        store: {
+          getChat: () => Effect.succeed(fakeChat),
+          listRuns: () =>
+            Effect.fail(
+              new StudioStoreIOError({
+                dbPath: "/tmp/studio.sqlite",
+                operation: "listRuns",
+                code: "SQLITE_BUSY",
+              }),
+            ),
+          listMessages: () => Effect.succeed([]),
+          listProviderSessionsForChat: () => Effect.succeed([]),
+          listRunEvents: () => Effect.succeed([]),
+        },
+        scope: scopeA,
+        request: { chatId: "chat-io", target: codexTarget, prompt: "Next" },
+        policy: { minCredentialGeneration: 0 },
+        onStoreError: () => {
+          sawStoreError = true;
+        },
+      }),
+    );
+    assert.isFalse(previewErr.ok, "previewChatHandoff must propagate storage errors");
+    assert.isTrue(sawStoreError);
+
+    // 3. P1-8b: In a 26-message fixture (Claude saw turn 1 = msgs 1..2; Codex added turns 2..13 =
+    //    msgs 3..26), delta handoff MUST be a strict subset of the full preview (never sends msg #3).
+    const runs26: Array<StudioRun> = [];
+    const msgs26: Array<StudioMessage> = [];
+    for (let i = 1; i <= 13; i += 1) {
+      const runId = `r26-${i}`;
+      const isFirst = i === 1;
+      runs26.push(
+        makeRunFixture(runId, {
+          providerSessionId: isFirst ? "ps-claude-orig" : "ps-codex-1",
+          target: isFirst ? claudeTarget : codexTarget,
+          createdAt: isoAt(i),
+        }),
+      );
+      msgs26.push(
+        makeMsgFixture(`u26-${i}`, "user", `UNIQUE_USER_MARKER_${i}`, runId, i),
+        makeMsgFixture(`a26-${i}`, "assistant", `UNIQUE_ASST_MARKER_${i}`, runId, i),
+      );
+    }
+    const full26 = buildStudioHandoffPackage({
+      currentRunId: "r26-next",
+      reusableProviderSessionId: null,
+      runs: runs26,
+      messages: msgs26,
+      activitiesByRun: {},
+    });
+    const delta26 = buildStudioHandoffPackage({
+      currentRunId: "r26-next",
+      reusableProviderSessionId: "ps-claude-orig",
+      runs: runs26,
+      messages: msgs26,
+      activitiesByRun: {},
+    });
+    assert.isDefined(full26.retainedEntryKeys);
+    assert.isDefined(delta26.retainedEntryKeys);
+    for (const key of delta26.retainedEntryKeys ?? []) {
+      assert.isTrue(
+        full26.retainedEntryKeys?.has(key) ?? false,
+        `delta entry ${key} must also be included in the full preview`,
+      );
+    }
+    assert.notInclude(full26.promptBlock ?? "", "UNIQUE_USER_MARKER_2");
+    assert.notInclude(delta26.promptBlock ?? "", "UNIQUE_USER_MARKER_2");
   });
 });

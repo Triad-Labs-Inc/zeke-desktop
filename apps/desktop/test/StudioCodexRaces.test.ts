@@ -371,6 +371,14 @@ describe("Codex Adapter Concurrency, Races & Pooled Daemon Cleanup", () => {
                   }
                 } else if (msg.method === "turn/interrupt") {
                   send({ jsonrpc: "2.0", id: msg.id, result: {} });
+                  send({
+                    jsonrpc: "2.0",
+                    method: "turn/completed",
+                    params: {
+                      threadId: "thread-shared",
+                      turn: { id: "turn-1", status: "interrupted" },
+                    },
+                  });
                 }
               }
             }
