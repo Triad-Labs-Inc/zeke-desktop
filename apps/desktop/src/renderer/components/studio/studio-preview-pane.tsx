@@ -7,6 +7,7 @@ import type {
   FilePreviewSource,
   FilePreviewVersionOption,
 } from "../file-preview/file-preview-types.ts";
+import { StudioSlidesViewer } from "./studio-slides-viewer.tsx";
 
 /**
  * Self-subscribed Studio split-pane preview wrapper.
@@ -139,9 +140,39 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
     };
   }, [previewTarget, versions, actions]);
 
+  const readyPayload =
+    previewTarget !== null &&
+    previewState.status === "ready" &&
+    previewState.payload.fileId === previewTarget.fileId
+      ? previewState.payload
+      : null;
+
   if (source === null || previewActions === null) {
     return null;
   }
 
-  return <FilePreviewShell source={source} actions={previewActions} busy={busyAction} />;
+  const customViewer =
+    readyPayload?.kind === "slides" ? (
+      <StudioSlidesViewer
+        key={`${source.id}:${source.activeVersionNumber ?? "latest"}:${readyPayload.versionId ?? "live"}`}
+        deck={readyPayload.deck}
+        charts={readyPayload.charts}
+        overflowIssues={readyPayload.overflowIssues}
+        resolvedAssets={readyPayload.resolvedAssets}
+        title={source.displayName}
+      />
+    ) : undefined;
+
+  const notice =
+    readyPayload !== null && readyPayload.kind !== "slides" ? readyPayload.notice : undefined;
+
+  return (
+    <FilePreviewShell
+      source={source}
+      actions={previewActions}
+      busy={busyAction}
+      customViewer={customViewer}
+      notice={notice}
+    />
+  );
 });

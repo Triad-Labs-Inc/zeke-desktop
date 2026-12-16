@@ -1,5 +1,6 @@
 import {
   computeStudioChartLayout,
+  type StudioChartLayout,
   type StudioChartRenderOptions,
   type StudioChartSpec,
   validateStudioChartSpec,
@@ -12,65 +13,34 @@ export interface StudioChartSvgProps extends StudioChartRenderOptions {
 }
 
 /**
- * Plain React SVG chart renderer backed directly by `computeStudioChartLayout`.
- *
- * Uses theme CSS custom properties (`--foreground`, `--muted-foreground`,
- * `--border`, `--chart-1..5`) when no custom hex palette is set and never
- * injects raw HTML or SVG markup.
+ * Pure SVG primitives for a precomputed `StudioChartLayout`, shared by
+ * standalone `<StudioChartSvg>` and embedded slide charts in `<StudioSlideCanvas>`.
  */
-export const StudioChartSvg = memo(function StudioChartSvg({
-  spec,
-  width = 640,
-  height = 360,
-  theme = "light",
-  className,
-}: StudioChartSvgProps) {
-  const layout = useMemo(() => {
-    const validated = validateStudioChartSpec(spec);
-    if (!validated.ok) {
-      return null;
-    }
-    return computeStudioChartLayout(validated.value, { width, height, theme });
-  }, [spec, width, height, theme]);
-
-  if (layout === null) {
-    return (
-      <div
-        className={className}
-        role="status"
-        style={{
-          color: "var(--muted-foreground, #72716e)",
-          fontSize: 12,
-          padding: 12,
-        }}
-      >
-        Chart data could not be displayed.
-      </div>
-    );
-  }
-
-  const ariaLabel = layout.title?.text ?? `${layout.kind} chart`;
-
+export const StudioChartSvgPrimitives = memo(function StudioChartSvgPrimitives({
+  layout,
+  backgroundFill = "var(--card, #ffffff)",
+  foregroundFill = "var(--foreground, #37352f)",
+  mutedFill = "var(--muted-foreground, #72716e)",
+  borderStroke = "var(--border, #e9e9e7)",
+  fontFamily = "var(--font-sans, system-ui, sans-serif)",
+}: {
+  readonly layout: StudioChartLayout;
+  readonly backgroundFill?: string;
+  readonly foregroundFill?: string;
+  readonly mutedFill?: string;
+  readonly borderStroke?: string;
+  readonly fontFamily?: string;
+}) {
   return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox={`0 0 ${layout.width} ${layout.height}`}
-      width={layout.width}
-      height={layout.height}
-      role="img"
-      aria-label={ariaLabel}
-      data-chart-id={layout.chartId}
-      data-chart-kind={layout.kind}
-      className={className}
-    >
-      <rect x={0} y={0} width={layout.width} height={layout.height} fill="var(--card, #ffffff)" />
+    <>
+      <rect x={0} y={0} width={layout.width} height={layout.height} fill={backgroundFill} />
 
       {layout.title !== null && (
         <text
           x={layout.title.x}
           y={layout.title.y}
-          fill="var(--foreground, #37352f)"
-          fontFamily="var(--font-sans, system-ui, sans-serif)"
+          fill={foregroundFill}
+          fontFamily={fontFamily}
           fontSize={15}
           fontWeight={600}
         >
@@ -82,8 +52,8 @@ export const StudioChartSvg = memo(function StudioChartSvg({
         <text
           x={layout.subtitle.x}
           y={layout.subtitle.y}
-          fill="var(--muted-foreground, #72716e)"
-          fontFamily="var(--font-sans, system-ui, sans-serif)"
+          fill={mutedFill}
+          fontFamily={fontFamily}
           fontSize={12}
         >
           {layout.subtitle.text}
@@ -97,7 +67,7 @@ export const StudioChartSvg = memo(function StudioChartSvg({
           y1={line.y1}
           x2={line.x2}
           y2={line.y2}
-          stroke="var(--border, #e9e9e7)"
+          stroke={borderStroke}
           strokeWidth={1}
         />
       ))}
@@ -109,7 +79,7 @@ export const StudioChartSvg = memo(function StudioChartSvg({
           y1={axis.y1}
           x2={axis.x2}
           y2={axis.y2}
-          stroke="var(--muted-foreground, #72716e)"
+          stroke={mutedFill}
           strokeWidth={1}
         />
       ))}
@@ -120,8 +90,8 @@ export const StudioChartSvg = memo(function StudioChartSvg({
           x={tick.x}
           y={tick.y}
           textAnchor={tick.anchor}
-          fill="var(--muted-foreground, #72716e)"
-          fontFamily="var(--font-sans, system-ui, sans-serif)"
+          fill={mutedFill}
+          fontFamily={fontFamily}
           fontSize={11}
         >
           {tick.label}
@@ -134,8 +104,8 @@ export const StudioChartSvg = memo(function StudioChartSvg({
           x={tick.x}
           y={tick.y}
           textAnchor={tick.anchor}
-          fill="var(--muted-foreground, #72716e)"
-          fontFamily="var(--font-sans, system-ui, sans-serif)"
+          fill={mutedFill}
+          fontFamily={fontFamily}
           fontSize={11}
         >
           {tick.label}
@@ -200,7 +170,7 @@ export const StudioChartSvg = memo(function StudioChartSvg({
           key={`slice-${slice.seriesId}-${slice.categoryIndex}`}
           d={slice.path}
           fill={slice.cssColor}
-          stroke="var(--card, #ffffff)"
+          stroke={backgroundFill}
           strokeWidth={1.5}
           data-chart-id={layout.chartId}
           data-series-id={slice.seriesId}
@@ -227,8 +197,8 @@ export const StudioChartSvg = memo(function StudioChartSvg({
           x={label.x}
           y={label.y}
           textAnchor={label.anchor}
-          fill="var(--foreground, #37352f)"
-          fontFamily="var(--font-sans, system-ui, sans-serif)"
+          fill={foregroundFill}
+          fontFamily={fontFamily}
           fontSize={10}
         >
           {label.text}
@@ -241,14 +211,71 @@ export const StudioChartSvg = memo(function StudioChartSvg({
           <text
             x={item.x + 15}
             y={item.y + 1}
-            fill="var(--foreground, #37352f)"
-            fontFamily="var(--font-sans, system-ui, sans-serif)"
+            fill={foregroundFill}
+            fontFamily={fontFamily}
             fontSize={11}
           >
             {item.label}
           </text>
         </g>
       ))}
+    </>
+  );
+});
+
+/**
+ * Plain React SVG chart renderer backed directly by `computeStudioChartLayout`.
+ *
+ * Uses theme CSS custom properties (`--foreground`, `--muted-foreground`,
+ * `--border`, `--chart-1..5`) when no custom hex palette is set and never
+ * injects raw HTML or SVG markup.
+ */
+export const StudioChartSvg = memo(function StudioChartSvg({
+  spec,
+  width = 640,
+  height = 360,
+  theme = "light",
+  className,
+}: StudioChartSvgProps) {
+  const layout = useMemo(() => {
+    const validated = validateStudioChartSpec(spec);
+    if (!validated.ok) {
+      return null;
+    }
+    return computeStudioChartLayout(validated.value, { width, height, theme });
+  }, [spec, width, height, theme]);
+
+  if (layout === null) {
+    return (
+      <div
+        className={className}
+        role="status"
+        style={{
+          color: "var(--muted-foreground, #72716e)",
+          fontSize: 12,
+          padding: 12,
+        }}
+      >
+        Chart data could not be displayed.
+      </div>
+    );
+  }
+
+  const ariaLabel = layout.title?.text ?? `${layout.kind} chart`;
+
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox={`0 0 ${layout.width} ${layout.height}`}
+      width={layout.width}
+      height={layout.height}
+      role="img"
+      aria-label={ariaLabel}
+      data-chart-id={layout.chartId}
+      data-chart-kind={layout.kind}
+      className={className}
+    >
+      <StudioChartSvgPrimitives layout={layout} />
     </svg>
   );
 });

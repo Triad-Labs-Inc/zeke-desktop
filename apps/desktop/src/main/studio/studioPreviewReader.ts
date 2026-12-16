@@ -1,10 +1,23 @@
 import {
+  checkStudioDeckOverflow,
+  collectEnvelopeAndDeckCharts,
+  collectReferencedSlideAssetIds,
+  detectFileKind,
+  fileContentTypes,
+  isSafeDocumentId,
+  isSafeLibraryAssetFileId,
+  StudioDocumentEnvelopeSchema,
   type StudioLibraryFile,
   type StudioLibraryFileVersion,
+  studioMaxDocumentAssets,
+  studioMaxDocumentBytes,
+  studioMaxDocumentCharts,
+  studioMaxDocumentElements,
   type StudioScope,
+  validateStudioSlidesDeck,
 } from "@zeke/shared";
 import { studioFileKindForPath, studioSafeServeMimeType } from "@zeke/shared/studioFileUrls";
-import { Effect } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, createReadStream } from "node:fs";
 import { open, rename, rm } from "node:fs/promises";
@@ -19,6 +32,7 @@ import { assertContainedPath } from "../../studio/pathContainment.ts";
 import type {
   StudioAnswer,
   StudioLibraryFilePreviewPayload,
+  StudioResolvedPreviewAsset,
   StudioSaveLibraryFileCopyResult,
 } from "../../studioIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
@@ -43,6 +57,17 @@ import { runStoreAnswer } from "./studioProjection.ts";
 export const studioMaxPreviewBytes = 32 * 1024 * 1024;
 export const studioMaxTextPreviewBytes = 4 * 1024 * 1024;
 export const studioMaxImagePreviewBytes = 16 * 1024 * 1024;
+export const studioMaxSlidesAssetPreviewBytes = 8 * 1024 * 1024;
+export const studioMaxSlidesTotalAssetsPreviewBytes = 24 * 1024 * 1024;
+
+const decodeStudioDocumentEnvelope = Schema.decodeUnknownOption(StudioDocumentEnvelopeSchema);
+
+const isSlidesDocumentPath = (filePath: string): boolean =>
+  filePath.toLowerCase().endsWith(".slides.json");
+
+const isSlidesLibraryFile = (
+  file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
+): boolean => isSlidesDocumentPath(file.relativePath) || isSlidesDocumentPath(file.displayName);
 
 export interface ResolvedContainedLibraryFile {
   readonly file: StudioLibraryFile;
@@ -64,9 +89,15 @@ const inlinePreviewableMimes = new Set([
   "text/plain",
 ]);
 
-const isInlinePreviewableFile = (relativePath: string, safeMimeType: string): boolean => {
-  const kind = studioFileKindForPath(relativePath);
-  const ext = path.extname(relativePath).toLowerCase();
+const isInlinePreviewableFile = (
+  file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
+  safeMimeType: string,
+): boolean => {
+  if (isSlidesLibraryFile(file)) {
+    return true;
+  }
+  const kind = studioFileKindForPath(file.relativePath);
+  const ext = path.extname(file.relativePath).toLowerCase();
   if (
     kind === "pdf" ||
     kind === "image" ||
@@ -81,9 +112,14 @@ const isInlinePreviewableFile = (relativePath: string, safeMimeType: string): bo
   return inlinePreviewableMimes.has(safeMimeType);
 };
 
-const previewByteLimitForPath = (relativePath: string): number => {
-  const kind = studioFileKindForPath(relativePath);
-  const ext = path.extname(relativePath).toLowerCase();
+const previewByteLimitForFile = (
+  file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
+): number => {
+  if (isSlidesLibraryFile(file)) {
+    return studioMaxDocumentBytes;
+  }
+  const kind = studioFileKindForPath(file.relativePath);
+  const ext = path.extname(file.relativePath).toLowerCase();
   if (
     kind === "markdown" ||
     kind === "csv" ||
@@ -419,7 +455,7 @@ export const readStudioLibraryFilePreview = (args: {
     }
     const { file, version, absolutePath, isLatest } = resolved.data;
     const safeMimeType = studioSafeServeMimeType(file.mimeType);
-    if (!isInlinePreviewableFile(file.relativePath, safeMimeType)) {
+    if (!isInlinePreviewableFile(file, safeMimeType)) {
       const sizeBytes = statFileNoFollowSize(absolutePath, args.directories.studioRoot);
       if (sizeBytes === null) {
         return {
@@ -443,7 +479,7 @@ export const readStudioLibraryFilePreview = (args: {
         },
       };
     }
-    const maxBytes = previewByteLimitForPath(file.relativePath);
+    const maxBytes = previewByteLimitForFile(file);
     const read = yield* Effect.promise(() =>
       readFileBytesNoFollowAsync(absolutePath, maxBytes, args.directories.studioRoot),
     );
@@ -462,6 +498,20 @@ export const readStudioLibraryFilePreview = (args: {
       };
     }
 
+    if (isSlidesLibraryFile(file)) {
+      return yield* buildSlidesPreviewPayload({
+        store: args.store,
+        directories: args.directories,
+        scope: args.scope,
+        file,
+        version,
+        isLatest,
+        safeMimeType,
+        bytes: read.bytes,
+        ...(args.onStoreError !== undefined ? { onStoreError: args.onStoreError } : {}),
+      });
+    }
+
     return {
       ok: true as const,
       data: {
@@ -474,6 +524,174 @@ export const readStudioLibraryFilePreview = (args: {
         mimeType: safeMimeType,
         sizeBytes: read.bytes.byteLength,
         bytes: read.bytes,
+      },
+    };
+  });
+
+const buildSlidesPreviewPayload = (args: {
+  readonly store: StudioStoreService;
+  readonly directories: StudioDirectoriesService;
+  readonly scope: StudioScope;
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion | null;
+  readonly isLatest: boolean;
+  readonly safeMimeType: string;
+  readonly bytes: Uint8Array;
+  readonly onStoreError?: (error: StudioStoreError) => void;
+}): Effect.Effect<StudioAnswer<StudioLibraryFilePreviewPayload>> =>
+  Effect.gen(function* () {
+    const {
+      store,
+      directories,
+      scope,
+      file,
+      version,
+      isLatest,
+      safeMimeType,
+      bytes,
+      onStoreError,
+    } = args;
+    const textFallback = (notice: string): StudioAnswer<StudioLibraryFilePreviewPayload> => ({
+      ok: true,
+      data: {
+        kind: "text",
+        fileId: file.fileId,
+        versionId: version?.versionId ?? file.latestVersionId,
+        versionNumber: version?.versionNumber ?? null,
+        isLatest,
+        displayName: file.displayName,
+        relativePath: file.relativePath,
+        mimeType: safeMimeType,
+        sizeBytes: bytes.byteLength,
+        bytes,
+        notice,
+      },
+    });
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    } catch {
+      return textFallback(
+        "This slides document is not valid JSON. Showing raw source text instead.",
+      );
+    }
+
+    const decoded = decodeStudioDocumentEnvelope(parsedJson);
+    if (Option.isNone(decoded) || decoded.value.kind !== "slides") {
+      return textFallback(
+        "This file is not a valid Studio slides document. Showing raw source text instead.",
+      );
+    }
+
+    const envelope = decoded.value;
+    if (
+      envelope.assets.length > studioMaxDocumentAssets ||
+      envelope.charts.length > studioMaxDocumentCharts ||
+      envelope.elements.length > studioMaxDocumentElements
+    ) {
+      return textFallback(
+        "This slides document exceeds preview size limits. Showing raw source text instead.",
+      );
+    }
+
+    const assetIds = new Set<string>(envelope.assets.map((asset) => asset.assetId));
+    const chartIds = new Set<string>(envelope.charts.map((chart) => chart.id));
+    for (const el of envelope.elements) {
+      if (el.chart !== undefined) {
+        chartIds.add(el.chart.id);
+      }
+    }
+
+    const validatedDeck = validateStudioSlidesDeck(envelope.body?.deck, { assetIds, chartIds });
+    if (!validatedDeck.ok) {
+      return textFallback(
+        "This slides deck failed structure validation. Showing raw source text instead.",
+      );
+    }
+
+    const deck = validatedDeck.value;
+    const referencedAssetIds = collectReferencedSlideAssetIds(deck);
+    const resolvedAssets: Record<string, StudioResolvedPreviewAsset> = {};
+    const seenAssetIds = new Set<string>();
+    let totalAssetBytes = 0;
+
+    for (const asset of envelope.assets) {
+      if (
+        !isSafeDocumentId(asset.assetId) ||
+        seenAssetIds.has(asset.assetId) ||
+        !referencedAssetIds.has(asset.assetId) ||
+        !isSafeLibraryAssetFileId(asset.libraryFileId)
+      ) {
+        continue;
+      }
+      seenAssetIds.add(asset.assetId);
+      const remainingBudget = studioMaxSlidesTotalAssetsPreviewBytes - totalAssetBytes;
+      if (remainingBudget <= 0) {
+        break;
+      }
+      const resolvedAsset = yield* resolveContainedLibraryFile({
+        store,
+        directories,
+        scope,
+        fileId: asset.libraryFileId,
+        ...(onStoreError !== undefined ? { onStoreError } : {}),
+      });
+      if (!resolvedAsset.ok) {
+        continue;
+      }
+      const perAssetMax = Math.min(studioMaxSlidesAssetPreviewBytes, remainingBudget);
+      const assetRead = yield* Effect.promise(() =>
+        readFileBytesNoFollowAsync(
+          resolvedAsset.data.absolutePath,
+          perAssetMax,
+          directories.studioRoot,
+        ),
+      );
+      if (!assetRead.ok) {
+        continue;
+      }
+      // Sniff actual magic bytes instead of trusting stored metadata MIME types.
+      const detectedKind = detectFileKind(assetRead.bytes);
+      if (detectedKind === null) {
+        continue;
+      }
+      const detectedMime = fileContentTypes[detectedKind];
+      totalAssetBytes += assetRead.bytes.byteLength;
+      const base64 = Buffer.from(assetRead.bytes).toString("base64");
+      Object.defineProperty(resolvedAssets, asset.assetId, {
+        value: {
+          dataUrl: `data:${detectedMime};base64,${base64}`,
+          mimeType: detectedMime,
+        },
+        enumerable: true,
+        configurable: true,
+        writable: false,
+      });
+    }
+
+    const charts = collectEnvelopeAndDeckCharts(envelope, deck);
+    const overflowIssues = checkStudioDeckOverflow(deck);
+
+    return {
+      ok: true as const,
+      data: {
+        kind: "slides" as const,
+        fileId: file.fileId,
+        versionId: version?.versionId ?? file.latestVersionId,
+        versionNumber: version?.versionNumber ?? null,
+        isLatest,
+        displayName: file.displayName,
+        relativePath: file.relativePath,
+        mimeType: safeMimeType,
+        sizeBytes: bytes.byteLength,
+        bytes,
+        file,
+        version,
+        deck,
+        charts,
+        overflowIssues,
+        resolvedAssets,
       },
     };
   });

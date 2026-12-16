@@ -5,6 +5,7 @@ import type {
   StudioApproval,
   StudioApprovalDecision,
   StudioAttachmentRef,
+  StudioChartSpec,
   StudioChat,
   StudioDocumentCreateRequest,
   StudioDocumentCreateResult,
@@ -27,6 +28,8 @@ import type {
   StudioProvider,
   StudioRun,
   StudioScope,
+  StudioSlideOverflowIssue,
+  StudioSlidesDeck,
 } from "@zeke/shared";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
 
@@ -437,7 +440,13 @@ export interface StudioReadLibraryFilePreviewRequest extends StudioExpectedScope
   readonly versionNumber?: number;
 }
 
-export interface StudioLibraryFilePreviewPayload {
+export interface StudioResolvedPreviewAsset {
+  readonly dataUrl: string;
+  readonly mimeType: string;
+}
+
+export interface StudioLibraryFileBinaryPreviewPayload {
+  readonly kind?: "bytes" | "text";
   readonly fileId: string;
   readonly versionId: string | null;
   readonly versionNumber: number | null;
@@ -447,7 +456,30 @@ export interface StudioLibraryFilePreviewPayload {
   readonly mimeType: string;
   readonly sizeBytes: number;
   readonly bytes: Uint8Array;
+  readonly notice?: string;
 }
+
+export interface StudioLibraryFileSlidesPreviewPayload {
+  readonly kind: "slides";
+  readonly fileId: string;
+  readonly versionId: string | null;
+  readonly versionNumber: number | null;
+  readonly isLatest: boolean;
+  readonly displayName: string;
+  readonly relativePath: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly bytes: Uint8Array;
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion | null;
+  readonly deck: StudioSlidesDeck;
+  readonly charts: ReadonlyArray<StudioChartSpec>;
+  readonly overflowIssues: ReadonlyArray<StudioSlideOverflowIssue>;
+  readonly resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>>;
+}
+
+export type StudioLibraryFilePreviewPayload =
+  StudioLibraryFileBinaryPreviewPayload | StudioLibraryFileSlidesPreviewPayload;
 
 export interface StudioRevealLibraryFileRequest extends StudioExpectedScopeGuard {
   readonly fileId: string;

@@ -1,0 +1,201 @@
+import {
+  createDefaultStudioSlidesDeck,
+  extractSlidesDeckFromEnvelope,
+  renderStudioChartSvg,
+  sanitizeDocumentFileStem,
+  type StudioChartSpec,
+  type StudioDocumentEnvelope,
+  studioMaxDocumentCharts,
+  validateStudioSlidesDeck,
+} from "@zeke/shared";
+import { Effect } from "effect";
+import { failDocOp, type StudioDocumentKindHandler } from "./studioDocumentValidation.ts";
+
+/**
+ * Main-process `StudioDocumentKindHandler` for Native Slides (`.slides.json`).
+ *
+ * - On `create`, synthesizes a clean 1-slide title deck when `doc.body?.deck`
+ *   is omitted; preserves caller-supplied `doc.body.deck` verbatim for strict
+ *   validation.
+ * - Validates every `StudioSlidesDeck` against declared `doc.assets` and
+ *   `doc.charts`, enforces combined chart limits (`studioMaxDocumentCharts`)
+ *   and unique chart IDs across envelope + slides, and maps asset / limit /
+ *   schema violations to typed `StudioDocumentFailureCode`s so the last good
+ *   version is always preserved on failure.
+ */
+
+const findInlineSlideChart = (
+  doc: StudioDocumentEnvelope,
+  chartId?: string,
+): StudioChartSpec | undefined => {
+  const deck = extractSlidesDeckFromEnvelope(doc);
+  if (deck === null) {
+    return undefined;
+  }
+  for (const slide of deck.slides) {
+    for (const el of slide.elements) {
+      if (el.kind === "chart" && el.chart !== undefined) {
+        if (chartId === undefined || el.chart.id === chartId) {
+          return el.chart;
+        }
+      }
+    }
+  }
+  return undefined;
+};
+
+const normalizeSlidesBodyIfValid = (document: StudioDocumentEnvelope): StudioDocumentEnvelope => {
+  if (
+    document.body === undefined ||
+    !("deck" in document.body) ||
+    document.body.deck === undefined
+  ) {
+    return document;
+  }
+  const assetIds = new Set<string>(document.assets.map((asset) => asset.assetId));
+  const chartIds = new Set<string>(document.charts.map((chart) => chart.id));
+  for (const element of document.elements) {
+    if (element.chart !== undefined) {
+      chartIds.add(element.chart.id);
+    }
+  }
+  const validated = validateStudioSlidesDeck(document.body.deck, { assetIds, chartIds });
+  if (!validated.ok) {
+    // Preserve raw payload so `validateEnvelope` reports the exact structured error code.
+    return document;
+  }
+  return {
+    ...document,
+    body: {
+      ...document.body,
+      deck: validated.value,
+    },
+  };
+};
+
+export const makeStudioSlidesHandler = (): StudioDocumentKindHandler => ({
+  kind: "slides",
+
+  prepareEnvelope: ({ document }) => {
+    const hasDeck =
+      document.body !== undefined && "deck" in document.body && document.body.deck !== undefined;
+    if (hasDeck) {
+      return Effect.succeed({ ok: true as const, document: normalizeSlidesBodyIfValid(document) });
+    }
+    const synthesizedDeck = createDefaultStudioSlidesDeck(document.title);
+    return Effect.succeed({
+      ok: true as const,
+      document: {
+        ...document,
+        body: {
+          ...document.body,
+          deck: synthesizedDeck,
+        },
+      },
+    });
+  },
+
+  applyKindPatch: ({ next }) =>
+    Effect.succeed({ ok: true as const, document: normalizeSlidesBodyIfValid(next) }),
+
+  validateEnvelope: (document) => {
+    if (
+      document.body === undefined ||
+      !("deck" in document.body) ||
+      document.body.deck === undefined
+    ) {
+      return failDocOp("invalid_payload", "Slides document body must contain a deck.");
+    }
+
+    const assetIds = new Set<string>(document.assets.map((asset) => asset.assetId));
+    const seenChartIds = new Set<string>();
+    let totalChartCount = 0;
+
+    for (const chart of document.charts) {
+      seenChartIds.add(chart.id);
+      totalChartCount += 1;
+    }
+    for (const element of document.elements) {
+      if (element.chart !== undefined) {
+        seenChartIds.add(element.chart.id);
+        totalChartCount += 1;
+      }
+    }
+
+    const validated = validateStudioSlidesDeck(document.body.deck, {
+      assetIds,
+      chartIds: seenChartIds,
+    });
+    if (!validated.ok) {
+      const unauthorized = validated.issues.find((i) => i.code === "unauthorized_asset");
+      if (unauthorized !== undefined) {
+        return failDocOp("unauthorized_asset", unauthorized.message);
+      }
+      const limit = validated.issues.find((i) => i.code === "limit_exceeded");
+      if (limit !== undefined) {
+        return failDocOp("limit_exceeded", limit.message);
+      }
+      const first = validated.issues[0];
+      return failDocOp("invalid_payload", first?.message ?? "Invalid slides deck payload.");
+    }
+
+    for (const slide of validated.value.slides) {
+      for (const el of slide.elements) {
+        if (el.kind === "chart" && el.chart !== undefined) {
+          totalChartCount += 1;
+          if (totalChartCount > studioMaxDocumentCharts) {
+            return failDocOp(
+              "limit_exceeded",
+              `Slides document exceeds maximum of ${studioMaxDocumentCharts} charts.`,
+            );
+          }
+          if (seenChartIds.has(el.chart.id)) {
+            return failDocOp(
+              "invalid_payload",
+              `Duplicate chart identifier "${el.chart.id}" in slides document.`,
+            );
+          }
+          seenChartIds.add(el.chart.id);
+        }
+      }
+    }
+
+    return { ok: true as const };
+  },
+
+  exportDocument: ({ document, file, version, format, chartId }) => {
+    if (format !== "svg") {
+      return Effect.succeed(undefined);
+    }
+    // Let default handler serve top-level / element charts first; fall back to inline slide charts.
+    const hasTopLevel =
+      chartId !== undefined
+        ? document.charts.some((c) => c.id === chartId) ||
+          document.elements.some((e) => e.chart?.id === chartId)
+        : document.charts.length > 0 || document.elements.some((e) => e.chart !== undefined);
+    if (hasTopLevel) {
+      return Effect.succeed(undefined);
+    }
+    const inlineChart = findInlineSlideChart(document, chartId);
+    if (inlineChart === undefined) {
+      return Effect.succeed(undefined);
+    }
+    const svg = renderStudioChartSvg(inlineChart);
+    const stem = sanitizeDocumentFileStem(document.title);
+    const safeChartStem = sanitizeDocumentFileStem(inlineChart.id);
+    return Effect.succeed({
+      ok: true as const,
+      data: {
+        fileId: file.fileId,
+        versionId: version.versionId,
+        versionNumber: version.versionNumber,
+        format: "svg" as const,
+        mimeType: "image/svg+xml",
+        fileName: `${stem}-${safeChartStem}.svg`,
+        encoding: "utf8" as const,
+        contentUtf8: svg,
+        byteLength: Buffer.byteLength(svg, "utf8"),
+      },
+    });
+  },
+});
