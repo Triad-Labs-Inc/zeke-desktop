@@ -27,7 +27,11 @@ import {
   createCapabilityProber,
   makeClaudeCliSpec,
 } from "./cliDiscovery.ts";
-import { type CredentialLockService, makeCredentialLock } from "./credentialLock.ts";
+import {
+  canonicalizeConfigDir,
+  type CredentialLockService,
+  makeCredentialLock,
+} from "./credentialLock.ts";
 import { createProbeTracker } from "./modelDiscovery.ts";
 
 /**
@@ -92,7 +96,7 @@ const isClaudeResumeSessionMissingError = (message: string): boolean => {
   ) {
     return false;
   }
-  return /no conversation found|session\b[^\n]*\bnot found|could not (?:find|resume) (?:conversation|session)|invalid session|unknown session|failed to resume/i.test(
+  return /no conversation found|session(?:\s+id)?\b[^\n]*\bnot found|could not (?:find|resume) (?:conversation|session)|invalid session|unknown session/i.test(
     message,
   );
 };
@@ -135,6 +139,19 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 
+      const baseEnv = options.discoveryDeps?.baseEnv ?? process.env;
+      const initialConfigDir =
+        configuredDir ??
+        (typeof baseEnv.CLAUDE_CONFIG_DIR === "string" &&
+        baseEnv.CLAUDE_CONFIG_DIR.trim().length > 0
+          ? baseEnv.CLAUDE_CONFIG_DIR.trim()
+          : null);
+      const initialCanonicalConfigDir = canonicalizeConfigDir(initialConfigDir);
+      const startGeneration = credentialLock.generationOf({
+        provider: "claude-code",
+        configDir: initialConfigDir,
+      });
+
       const capability = await prober.probeForRun();
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
@@ -148,6 +165,21 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
           errorMessage:
             capability.detail ??
             "Claude Code is not ready. Check that it is installed and signed in.",
+        });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+
+      if (
+        canonicalizeConfigDir(capability.configDir) !== initialCanonicalConfigDir ||
+        credentialLock.generationOf({
+          provider: "claude-code",
+          configDir: capability.configDir,
+        }) !== startGeneration
+      ) {
+        input.emitter.emitTerminal({
+          status: "failed",
+          errorCode: "claude_session_retired",
+          errorMessage: "Claude Code credentials changed before the turn could start.",
         });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
@@ -183,6 +215,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
 
       const done = (async () => {
         let emittedAnyOutput = false;
+        let hadToolOrApprovalInteraction = false;
         let startedEmitted = false;
         let terminalEmitted = false;
         let currentPlanSteps: ReadonlyArray<StudioPlanStep> = [];
@@ -205,6 +238,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         const canRetryFresh = (resumeSessionRef: string | null, errMessage: string): boolean =>
           resumeSessionRef !== null &&
           !emittedAnyOutput &&
+          !hadToolOrApprovalInteraction &&
           !isCancelled() &&
           isClaudeResumeSessionMissingError(errMessage);
 
@@ -218,7 +252,10 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
           let sessionBindingSuppressed = false;
           const streamTracker = createClaudeAttemptStreamTracker({
             emitTextDelta: (delta) => input.emitter.emitTextDelta(delta),
-            emitActivity: (item) => input.emitter.emitActivity(item),
+            emitActivity: (item) => {
+              hadToolOrApprovalInteraction = true;
+              input.emitter.emitActivity(item);
+            },
           });
 
           try {
@@ -228,15 +265,25 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
               { provider: "claude-code", configDir },
               async (gen) => {
                 if (isCancelled()) {
-                  return null;
+                  return { kind: "cancelled" as const };
+                }
+                if (gen !== startGeneration) {
+                  return { kind: "retired" as const };
                 }
                 if (!startedEmitted) {
                   startedEmitted = true;
                   input.emitter.emitStarted();
                 }
 
-                const canUseTool: CanUseTool = (toolName, toolInput, toolOptions) =>
-                  evaluateClaudeToolPermission(input, toolName, toolInput, toolOptions.signal);
+                const canUseTool: CanUseTool = (toolName, toolInput, toolOptions) => {
+                  hadToolOrApprovalInteraction = true;
+                  return evaluateClaudeToolPermission(
+                    input,
+                    toolName,
+                    toolInput,
+                    toolOptions.signal,
+                  );
+                };
 
                 const effort = mapReasoningEffort(input.target.options.reasoningEffort);
                 const sandbox = buildClaudeSandboxSettings(input.workDir, input.protectedRoots);
@@ -268,11 +315,19 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
 
                 const stream = queryRunner({ prompt: promptText, options: sdkOptions });
                 activeQuery = stream;
-                return { stream, gen };
+                return { kind: "ready" as const, stream, gen };
               },
             );
 
-            if (setup === null || isCancelled()) {
+            if (setup.kind === "retired") {
+              emitTerminalOnce({
+                status: "failed",
+                errorCode: "claude_session_retired",
+                errorMessage: "Claude Code credentials changed before the turn could start.",
+              });
+              return "done";
+            }
+            if (setup.kind === "cancelled" || isCancelled()) {
               emitTerminalOnce({ status: "cancelled" });
               return "done";
             }

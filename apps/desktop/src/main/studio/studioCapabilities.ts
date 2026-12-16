@@ -43,6 +43,7 @@ interface TrackedProviderCredential {
   readonly binaryPath: string | null;
   readonly version: string | null;
   readonly configDir: string | null;
+  readonly accountFingerprint: string | null | undefined;
   readonly status: StudioProviderHealthStatus;
   readonly generation: number;
   readonly credentialChangedAt: string | null;
@@ -97,6 +98,14 @@ export interface StudioCapabilitiesController {
 
 const emptyProviderSet: ReadonlySet<StudioProvider> = new Set();
 
+const stripPrivateFields = (cap: RunnerProviderCapability): RunnerProviderCapability => {
+  if (!("accountFingerprint" in cap)) {
+    return cap;
+  }
+  const { accountFingerprint: _omitted, ...publicCap } = cap;
+  return publicCap;
+};
+
 export const makeStudioCapabilities = (
   deps: StudioCapabilitiesDeps,
 ): StudioCapabilitiesController => {
@@ -127,6 +136,7 @@ export const makeStudioCapabilities = (
         binaryPath: cap.binaryPath,
         version: cap.version,
         configDir: cap.configDir,
+        accountFingerprint: cap.accountFingerprint,
         status: "ready",
         generation: 0,
         credentialChangedAt: null,
@@ -159,7 +169,9 @@ export const makeStudioCapabilities = (
     scope?: StudioScope | null,
   ): ReadonlyArray<RunnerProviderCapability> => {
     const disconnectedSet = disconnectedSetFor(scope);
-    const overlaid = applyDisconnectedOverlay(rawCapabilities, disconnectedSet);
+    const overlaid = applyDisconnectedOverlay(rawCapabilities, disconnectedSet).map(
+      stripPrivateFields,
+    );
     if (disconnectedSet.size === 0) {
       return overlaid;
     }
@@ -294,6 +306,7 @@ export const makeStudioCapabilities = (
         binaryPath: prev?.binaryPath ?? currentCap?.binaryPath ?? null,
         version: prev?.version ?? currentCap?.version ?? null,
         configDir: prev?.configDir ?? currentCap?.configDir ?? null,
+        accountFingerprint: prev?.accountFingerprint ?? currentCap?.accountFingerprint,
         status: prev?.status ?? currentCap?.status ?? "disconnected",
         generation: nextGeneration,
         credentialChangedAt: changedAt,
@@ -333,6 +346,7 @@ export const makeStudioCapabilities = (
             binaryPath: cap.binaryPath,
             version: cap.version,
             configDir: cap.configDir,
+            accountFingerprint: cap.accountFingerprint,
             status: cap.status,
             generation: 0,
             credentialChangedAt: null,
@@ -343,7 +357,20 @@ export const makeStudioCapabilities = (
         const binaryChanged = prev.binaryPath !== cap.binaryPath;
         const versionChanged = prev.version !== cap.version;
         const readinessChanged = (prev.status === "ready") !== (cap.status === "ready");
-        if (!configChanged && !binaryChanged && !versionChanged && !readinessChanged) {
+        // Detect same-profile CLI account switches: retire whenever the hashed
+        // account fingerprint changes OR a live ready probe explicitly reports
+        // `accountFingerprint: null` (identity continuity could not be verified).
+        const fingerprintChanged =
+          prev.status === "ready" &&
+          cap.status === "ready" &&
+          (prev.accountFingerprint !== cap.accountFingerprint || cap.accountFingerprint === null);
+        if (
+          !configChanged &&
+          !binaryChanged &&
+          !versionChanged &&
+          !readinessChanged &&
+          !fingerprintChanged
+        ) {
           continue;
         }
         const scanned = yield* scanPersistedSessions(
@@ -356,6 +383,7 @@ export const makeStudioCapabilities = (
           binaryPath: cap.binaryPath,
           version: cap.version,
           configDir: cap.configDir,
+          accountFingerprint: cap.accountFingerprint,
           status: cap.status,
           generation: nextGeneration,
           credentialChangedAt: changedAt,
@@ -433,7 +461,7 @@ export const makeStudioCapabilities = (
               } else if (refresh || isTargetedMissingRetry) {
                 lastMissingRetryAt = now();
               }
-              yield* reconcileProviderCredentials(rawCapabilities);
+              yield* reconcileProviderCredentials(probed);
               yield* persistCache;
               const projected = projectedCapabilities(scope);
               if (probeSeq === capabilityProbeSeq) {

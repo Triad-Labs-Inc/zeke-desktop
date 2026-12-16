@@ -162,6 +162,18 @@ const handleCommandApproval = async (
   if (!additionalCheck.ok) {
     return { decision: "decline" };
   }
+  if (
+    typeof params.cwd === "string" &&
+    params.cwd.trim().length > 0 &&
+    (hasDeniedWritePath(turn, [params.cwd]) ||
+      doesDirectoryGrantEncloseProtectedRoot(
+        params.cwd,
+        turn.input.workDir,
+        turn.input.protectedRoots,
+      ))
+  ) {
+    return { decision: "decline" };
+  }
 
   const command = readCodexCommandText(params.command);
   const reason =
@@ -212,6 +224,40 @@ const handleFileChangeApproval = async (
   const candidatePaths = mergeUniquePaths(extractCodexFileChangePaths(params), cachedPaths);
   if (hasDeniedWritePath(turn, candidatePaths)) {
     return { decision: "decline" };
+  }
+
+  // In `allow_edits`, auto-approve file changes strictly verified inside `workDir`
+  // and outside `protectedRoots` while commands continue to require explicit approval.
+  const grantRootSafeForAutoApprove =
+    typeof params.grantRoot !== "string" ||
+    params.grantRoot.trim().length === 0 ||
+    evaluateStudioFileWritePolicy({
+      workDir: turn.input.workDir,
+      targetPath: params.grantRoot.trim(),
+      mode: "allow_edits",
+      protectedRoots: turn.input.protectedRoots,
+      allowCreateInSupervised: false,
+      canEnforceNewFileOnly: false,
+    }).decision === "allow";
+  if (
+    turn.input.target.options.permissionMode === "allow_edits" &&
+    candidatePaths.length > 0 &&
+    grantRootSafeForAutoApprove
+  ) {
+    const allAllowed = candidatePaths.every(
+      (candidate) =>
+        evaluateStudioFileWritePolicy({
+          workDir: turn.input.workDir,
+          targetPath: candidate,
+          mode: "allow_edits",
+          protectedRoots: turn.input.protectedRoots,
+          allowCreateInSupervised: false,
+          canEnforceNewFileOnly: false,
+        }).decision === "allow",
+    );
+    if (allAllowed) {
+      return { decision: "accept" };
+    }
   }
 
   const primaryPath = candidatePaths[0] ?? null;
@@ -318,24 +364,36 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
 
   const resolveTurn = (params: Record<string, unknown>): ActiveTurnController | undefined => {
     const incomingTurnId = extractTurnId(params);
+    const incomingThreadId =
+      typeof params.threadId === "string" && params.threadId.length > 0
+        ? params.threadId
+        : undefined;
     if (incomingTurnId !== undefined) {
       if (retiredTurnIds.has(incomingTurnId)) {
         return undefined;
       }
       const direct = activeTurnsByTurnId.get(incomingTurnId);
       if (direct !== undefined) {
+        // Reject contradictory `(threadId, turnId)` ownership so a mismatched
+        // notification or approval can never route across concurrent chats.
+        if (incomingThreadId !== undefined && direct.threadId !== incomingThreadId) {
+          return undefined;
+        }
         return direct;
       }
     }
-    const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
-    if (threadId !== undefined) {
-      const pending = pendingTurnByThread.get(threadId);
+    if (incomingThreadId !== undefined) {
+      const pending = pendingTurnByThread.get(incomingThreadId);
       if (pending !== undefined) {
         if (incomingTurnId !== undefined) {
           if (pending.turnId !== undefined && pending.turnId !== incomingTurnId) {
             return undefined;
           }
           if (pending.turnId === undefined) {
+            const existingOwner = activeTurnsByTurnId.get(incomingTurnId);
+            if (existingOwner !== undefined && existingOwner !== pending) {
+              return undefined;
+            }
             pending.turnId = incomingTurnId;
             activeTurnsByTurnId.set(incomingTurnId, pending);
           }

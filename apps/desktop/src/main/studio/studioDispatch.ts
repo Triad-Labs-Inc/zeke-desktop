@@ -1,5 +1,4 @@
 import {
-  capPermissionMode,
   isTerminalRunStatus,
   sameStudioScope,
   type StudioApproval,
@@ -38,9 +37,8 @@ import {
   type StudioProjection,
 } from "./studioProjection.ts";
 import type { ActiveRunEntry, QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
-import { findLastEligibleRun } from "./studioContextHandoff.ts";
 import {
-  loadActivitiesByRun,
+  computeAdmissionEffectiveTarget,
   type PendingFallbackReceipt,
   persistAndEmitHandoffReceipt,
   type ProviderSessionPolicy,
@@ -162,6 +160,21 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           scope,
           chatId,
           receipt: pending.receipt,
+        });
+      } else if (pending.resumeReceipt !== undefined && pending.resumeReceipt !== null) {
+        // Record the delta handoff receipt once native resume is confirmed, while keeping
+        // the fallback entry armed in case a later retry within the same run falls back.
+        pendingFallbackReceipts.set(runId, {
+          expectedProviderSessionId: pending.expectedProviderSessionId,
+          receipt: pending.receipt,
+        });
+        yield* persistAndEmitHandoffReceipt({
+          store,
+          projection,
+          knownOpenScopes,
+          scope,
+          chatId,
+          receipt: pending.resumeReceipt,
         });
       }
     });
@@ -336,24 +349,43 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       const sessionPolicy = deps.getProviderSessionPolicy?.(entry.target.provider) ?? {
         minCredentialGeneration: 0,
       };
-      const { reusable, dispatchPrompt, fallbackPrompt, immediateReceipt, pendingFallbackReceipt } =
-        yield* resolveSessionAndPrompts({
-          store,
-          supervisor,
-          scope: entry.scope,
-          chatId: entry.chatId,
-          runId: entry.runId,
-          prompt: entry.prompt,
-          target: entry.target,
-          ...(entry.requestedPermissionMode !== undefined
-            ? { requestedPermissionMode: entry.requestedPermissionMode }
-            : {}),
-          resumeGeneration: entry.resumeGeneration,
-          policy: sessionPolicy,
-          ...(deps.ensureRunnerCredentialsSynced !== undefined
-            ? { ensureRunnerSynced: deps.ensureRunnerCredentialsSynced }
-            : {}),
-        });
+      const {
+        reusable,
+        effectiveTarget,
+        targetPersistFailed,
+        dispatchPrompt,
+        fallbackPrompt,
+        immediateReceipt,
+        pendingFallbackReceipt,
+      } = yield* resolveSessionAndPrompts({
+        store,
+        supervisor,
+        scope: entry.scope,
+        chatId: entry.chatId,
+        runId: entry.runId,
+        prompt: entry.prompt,
+        target: entry.target,
+        ...(entry.requestedPermissionMode !== undefined
+          ? { requestedPermissionMode: entry.requestedPermissionMode }
+          : {}),
+        resumeGeneration: entry.resumeGeneration,
+        policy: sessionPolicy,
+        ...(deps.ensureRunnerCredentialsSynced !== undefined
+          ? { ensureRunnerSynced: deps.ensureRunnerCredentialsSynced }
+          : {}),
+      });
+
+      if (targetPersistFailed) {
+        if (canFinalizeChat(entry)) {
+          yield* finalizeWithRetry(entry.scope, entry.chatId, {
+            runId: entry.runId,
+            status: "interrupted",
+            errorCode: "storage_error",
+            errorMessage: "Could not save narrowed permissions before starting this task.",
+          });
+        }
+        return;
+      }
 
       if (shouldAbortStartup(entry)) {
         yield* finalizeAbortedStartup(entry);
@@ -421,7 +453,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         protectedRoots: directories.protectedRootsForScope(entry.scope),
         inputsDir: null,
         attachments: entry.attachments,
-        target: entry.target,
+        target: effectiveTarget,
         providerSessionId: reusable?.providerSessionId ?? null,
         nativeSessionRef: reusable?.nativeSessionRef ?? null,
         resumeGeneration: entry.resumeGeneration,
@@ -590,44 +622,14 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       }
 
       // Never widen permissions during a cross-provider handoff (authoritative Main enforcement).
-      const priorRuns = yield* store
-        .listRuns(scope, request.chatId)
-        .pipe(Effect.orElseSucceed(() => [] as const));
       const requestedPermissionMode = request.target.options.permissionMode;
-      let effectivePermissionMode = requestedPermissionMode;
-      if (priorRuns.some((r) => r.target.provider !== request.target.provider)) {
-        const existingReplayRun = priorRuns.find(
-          (r) => r.clientRequestId === request.clientRequestId,
-        );
-        const [priorMessages, priorActivitiesByRun] = yield* Effect.all([
-          store.listMessages(scope, request.chatId).pipe(Effect.orElseSucceed(() => [] as const)),
-          loadActivitiesByRun(store, scope, priorRuns),
-        ]);
-        const previousEligibleRun = findLastEligibleRun(priorRuns, priorMessages, {
-          excludeRunId: existingReplayRun?.runId ?? null,
-          activitiesByRun: priorActivitiesByRun,
-          includeQueued: true,
-        });
-        if (
-          previousEligibleRun !== null &&
-          previousEligibleRun.target.provider !== request.target.provider
-        ) {
-          effectivePermissionMode = capPermissionMode(
-            requestedPermissionMode,
-            previousEligibleRun.target.options.permissionMode,
-          );
-        }
-      }
-      const effectiveTarget =
-        effectivePermissionMode === requestedPermissionMode
-          ? request.target
-          : {
-              ...request.target,
-              options: {
-                ...request.target.options,
-                permissionMode: effectivePermissionMode,
-              },
-            };
+      const effectiveTarget = yield* computeAdmissionEffectiveTarget({
+        store,
+        scope,
+        chatId: request.chatId,
+        clientRequestId: request.clientRequestId,
+        target: request.target,
+      });
 
       const startedAnswer = yield* runStoreAnswer(
         store.startRun(scope, {
@@ -636,6 +638,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           prompt: request.prompt,
           ...(request.attachments !== undefined ? { attachments: request.attachments } : {}),
           target: effectiveTarget,
+          requestTarget: request.target,
           origin: extra?.origin ?? "studio",
           ...(extra?.recoveryOfRunId !== undefined
             ? { recoveryOfRunId: extra.recoveryOfRunId }

@@ -182,6 +182,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       transitionRun: lift((db) => db.transitionRun),
       finishRun: lift((db) => db.finishRun),
       updateRunPlan: lift((db) => db.updateRunPlan),
+      updateRunTarget: lift((db) => db.updateRunTarget),
       updateRunSuspendedAt: lift((db) => db.updateRunSuspendedAt),
       bindRunProviderSession: lift((db) => db.bindRunProviderSession),
       appendMessageChunk: lift((db) => db.appendMessageChunk),

@@ -189,6 +189,7 @@ const makeStudio = Effect.gen(function* () {
     runPromise,
     ...(config.modelCache !== undefined ? { modelCache: config.modelCache } : {}),
   });
+  supervisor.setSessionPolicyProvider?.((provider) => capabilities.getPolicy(provider));
 
   const recordScopeError = (scope: StudioScope, error: StudioStoreError) => {
     if (isRecoveryStoreError(error)) {

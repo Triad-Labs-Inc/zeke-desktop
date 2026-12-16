@@ -1,6 +1,15 @@
 import type { RunnerModelInfo, RunnerProviderCapability, StudioProvider } from "@zeke/shared";
 import { execFile } from "node:child_process";
-import { accessSync, constants as fsConstants, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  accessSync,
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import semver from "semver";
@@ -44,6 +53,7 @@ export interface CliExecResult {
 export interface ProviderCliAuthStatus {
   readonly signedIn: boolean;
   readonly detail: string;
+  readonly accountFingerprint?: string | null;
 }
 
 export interface ProviderCliSpec {
@@ -81,6 +91,46 @@ export interface CliDiscoveryDeps {
 const defaultProbeTimeoutMillis = 5_000;
 const defaultReadyCacheTtlMillis = 15_000;
 
+const hashAccountFingerprint = (provider: StudioProvider, material: string): string =>
+  `${provider}:${createHash("sha256").update(`${provider}\0${material}`).digest("hex").slice(0, 16)}`;
+
+const readSafeSmallFileHash = (filePath: string): string | null => {
+  const flags =
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  let fd: number | undefined;
+  try {
+    fd = openSync(filePath, flags);
+    const stats = fstatSync(fd);
+    if (!stats.isFile() || stats.size === 0 || stats.size > 64 * 1024) {
+      return null;
+    }
+    return createHash("sha256").update(readFileSync(fd)).digest("hex").slice(0, 16);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors on read-only fd.
+      }
+    }
+  }
+};
+
+const claudeIdentityFields = [
+  "email",
+  "accountId",
+  "userId",
+  "orgId",
+  "organizationId",
+  "organizationUuid",
+  "orgName",
+  "authMethod",
+  "apiProvider",
+  "subscriptionType",
+] as const;
+
 export const parseClaudeAuthStatus = (result: CliExecResult): ProviderCliAuthStatus => {
   if (result.timedOut || result.exitCode !== 0) {
     return { signedIn: false, detail: "Sign in with `claude auth login`." };
@@ -88,7 +138,21 @@ export const parseClaudeAuthStatus = (result: CliExecResult): ProviderCliAuthSta
   try {
     const parsed: unknown = JSON.parse(result.stdout);
     if (isRecord(parsed) && parsed.loggedIn === true) {
-      return { signedIn: true, detail: "Signed in to Claude Code." };
+      const identityParts: Array<string> = [];
+      for (const field of claudeIdentityFields) {
+        const val = parsed[field];
+        if (typeof val === "string" && val.trim().length > 0) {
+          identityParts.push(`${field}=${val.trim()}`);
+        }
+      }
+      return {
+        signedIn: true,
+        detail: "Signed in to Claude Code.",
+        accountFingerprint:
+          identityParts.length > 0
+            ? hashAccountFingerprint("claude-code", identityParts.join("\0"))
+            : null,
+      };
     }
   } catch {
     // Non-JSON output is treated as signed out.
@@ -127,7 +191,13 @@ export const parseCodexAuthStatus = (result: CliExecResult): ProviderCliAuthStat
     return { signedIn: false, detail: "Sign in with `codex login`." };
   }
   if (combined.includes("logged in") || combined.includes("authenticated")) {
-    return { signedIn: true, detail: "Signed in to Codex." };
+    const normalized = combined.replace(/\s+/g, " ").trim();
+    return {
+      signedIn: true,
+      detail: "Signed in to Codex.",
+      accountFingerprint:
+        normalized.length > 0 ? hashAccountFingerprint("codex", normalized) : null,
+    };
   }
   return { signedIn: false, detail: "Sign in with `codex login`." };
 };
@@ -258,6 +328,7 @@ const buildCapability = (
     readonly binaryPath: string | null;
     readonly version: string | null;
     readonly configDir: string | null;
+    readonly accountFingerprint?: string | null;
     readonly detail: string;
     readonly modelInfos?: ReadonlyArray<RunnerModelInfo> | null;
   },
@@ -275,6 +346,9 @@ const buildCapability = (
     version: overrides.version,
     minimumVersion: spec.minimumVersion,
     configDir: overrides.configDir,
+    ...(overrides.accountFingerprint !== undefined
+      ? { accountFingerprint: overrides.accountFingerprint }
+      : {}),
     models: discovered !== undefined ? discovered.map((m) => m.id) : spec.fallbackModels,
     ...(discovered !== undefined ? { modelInfos: discovered } : {}),
     authCommand: spec.authCommand,
@@ -372,11 +446,31 @@ export const probeProviderCapability = async (
       modelInfos = null;
     }
   }
+  const resolvedConfigDir = requestedConfigDir ?? baseEnv[spec.configDirEnvKey] ?? null;
+  let accountFingerprint: string | null | undefined = auth.accountFingerprint;
+  if (auth.signedIn && spec.provider === "codex" && deps.execProbe === undefined) {
+    // Augment Codex status fingerprint with a one-way hash of `auth.json` when present
+    // so same-profile account switches invalidate cached sessions immediately.
+    const codexDir = resolvedConfigDir ?? path.join(explicitHome ?? homedir(), ".codex");
+    const authFileHash = readSafeSmallFileHash(path.join(codexDir, "auth.json"));
+    if (authFileHash !== null) {
+      accountFingerprint = hashAccountFingerprint(
+        "codex",
+        `${accountFingerprint ?? ""}\0${authFileHash}`,
+      );
+    }
+  } else if (auth.signedIn && spec.provider === "antigravity" && accountFingerprint === undefined) {
+    const normalized = `${authResult.stdout}\n${authResult.stderr}`.replace(/\s+/g, " ").trim();
+    accountFingerprint =
+      normalized.length > 0 ? hashAccountFingerprint("antigravity", normalized) : null;
+  }
+
   return buildCapability(spec, {
     status: auth.signedIn ? "ready" : "signed_out",
     binaryPath,
     version,
-    configDir: requestedConfigDir ?? baseEnv[spec.configDirEnvKey] ?? null,
+    configDir: resolvedConfigDir,
+    ...(auth.signedIn && accountFingerprint !== undefined ? { accountFingerprint } : {}),
     detail: auth.detail,
     modelInfos,
   });
@@ -386,10 +480,11 @@ export interface ProbedCliIdentity {
   readonly binaryPath: string | null;
   readonly version: string | null;
   readonly configDir: string | null;
+  readonly accountFingerprint?: string | null;
 }
 
 const cliIdentityKeyOf = (identity: ProbedCliIdentity): string =>
-  `${identity.binaryPath ?? ""}\0${identity.version ?? ""}\0${identity.configDir ?? ""}`;
+  `${identity.binaryPath ?? ""}\0${identity.version ?? ""}\0${identity.configDir ?? ""}\0${identity.accountFingerprint ?? ""}`;
 
 const withModelInfos = (
   capability: RunnerProviderCapability,

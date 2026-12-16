@@ -91,23 +91,105 @@ export const selectCompatibleSessions = (
   return { reusable, mismatched };
 };
 
+export const loadActivitiesByRunChecked = (
+  store: StudioStoreService,
+  scope: StudioScope,
+  runs: ReadonlyArray<StudioRun>,
+): Effect.Effect<{
+  readonly ok: boolean;
+  readonly activitiesByRun: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>;
+}> =>
+  Effect.gen(function* () {
+    const map: Record<string, ReadonlyArray<StudioActivityItem>> = {};
+    let ok = true;
+    for (const run of runs) {
+      const evResult = yield* store.listRunEvents(scope, run.runId).pipe(
+        Effect.map((events) => ({ ok: true as const, events })),
+        Effect.orElseSucceed(() => ({ ok: false as const, events: [] as const })),
+      );
+      if (!evResult.ok) {
+        ok = false;
+        continue;
+      }
+      const activities = extractActivitiesForRun(evResult.events);
+      if (activities.length > 0) {
+        map[run.runId] = activities;
+      }
+    }
+    return { ok, activitiesByRun: map };
+  });
+
 export const loadActivitiesByRun = (
   store: StudioStoreService,
   scope: StudioScope,
   runs: ReadonlyArray<StudioRun>,
 ): Effect.Effect<Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>> =>
+  loadActivitiesByRunChecked(store, scope, runs).pipe(Effect.map((res) => res.activitiesByRun));
+
+/**
+ * Authoritative admission-time permission ceiling enforcement: never widens
+ * permissions on a cross-provider handoff and fails closed to `supervised` if
+ * prior chat history cannot be read reliably.
+ */
+export const computeAdmissionEffectiveTarget = (deps: {
+  readonly store: StudioStoreService;
+  readonly scope: StudioScope;
+  readonly chatId: string;
+  readonly clientRequestId: string;
+  readonly target: RunTarget;
+}): Effect.Effect<RunTarget> =>
   Effect.gen(function* () {
-    const map: Record<string, ReadonlyArray<StudioActivityItem>> = {};
-    for (const run of runs) {
-      const events = yield* store
-        .listRunEvents(scope, run.runId)
-        .pipe(Effect.orElseSucceed(() => [] as const));
-      const activities = extractActivitiesForRun(events);
-      if (activities.length > 0) {
-        map[run.runId] = activities;
+    const requestedPermissionMode = deps.target.options.permissionMode;
+    let effectivePermissionMode = requestedPermissionMode;
+    const priorRunsResult = yield* deps.store.listRuns(deps.scope, deps.chatId).pipe(
+      Effect.map((runs) => ({ ok: true as const, runs })),
+      Effect.orElseSucceed(() => ({ ok: false as const, runs: [] as ReadonlyArray<StudioRun> })),
+    );
+    if (!priorRunsResult.ok) {
+      effectivePermissionMode = "supervised";
+    } else if (priorRunsResult.runs.some((r) => r.target.provider !== deps.target.provider)) {
+      const existingReplayRun = priorRunsResult.runs.find(
+        (r) => r.clientRequestId === deps.clientRequestId,
+      );
+      const [priorMessagesResult, activitiesResult] = yield* Effect.all([
+        deps.store.listMessages(deps.scope, deps.chatId).pipe(
+          Effect.map((messages) => ({ ok: true as const, messages })),
+          Effect.orElseSucceed(() => ({ ok: false as const, messages: [] as const })),
+        ),
+        loadActivitiesByRunChecked(deps.store, deps.scope, priorRunsResult.runs),
+      ]);
+      if (!priorMessagesResult.ok || !activitiesResult.ok) {
+        effectivePermissionMode = "supervised";
+      } else {
+        const previousEligibleRun = findLastEligibleRun(
+          priorRunsResult.runs,
+          priorMessagesResult.messages,
+          {
+            excludeRunId: existingReplayRun?.runId ?? null,
+            activitiesByRun: activitiesResult.activitiesByRun,
+            includeQueued: true,
+          },
+        );
+        if (
+          previousEligibleRun !== null &&
+          previousEligibleRun.target.provider !== deps.target.provider
+        ) {
+          effectivePermissionMode = capPermissionMode(
+            requestedPermissionMode,
+            previousEligibleRun.target.options.permissionMode,
+          );
+        }
       }
     }
-    return map;
+    return effectivePermissionMode === requestedPermissionMode
+      ? deps.target
+      : {
+          ...deps.target,
+          options: {
+            ...deps.target.options,
+            permissionMode: effectivePermissionMode,
+          },
+        };
   });
 
 /**
@@ -177,49 +259,107 @@ export const previewChatHandoff = (deps: {
       deps.policy,
     );
 
+    // Preview the MAXIMUM possible transfer (`reusableProviderSessionId: null`) so
+    // a runtime resume fallback can never transfer more history than the user approved.
     const preview = computeStudioHandoffPreview({
       target: deps.request.target,
       runs,
       messages,
       activitiesByRun,
-      reusableProviderSessionId: reusable?.providerSessionId ?? null,
+      reusableProviderSessionId: null,
     });
-    return { ok: true as const, data: preview };
+    const finalPreview: StudioHandoffPreview =
+      reusable !== undefined && preview.required
+        ? {
+            ...preview,
+            omittedDetails: [
+              ...preview.omittedDetails,
+              "If the existing session resumes cleanly, only newer turns since its last reply will be sent",
+            ],
+          }
+        : preview;
+    return { ok: true as const, data: finalPreview };
   });
 
 export const persistAndEmitHandoffReceipt = (deps: {
-  readonly store: StudioStoreService;
-  readonly projection: StudioProjection;
+  readonly store: Pick<StudioStoreService, "appendRunEvent">;
+  readonly projection: Pick<StudioProjection, "emitChatPatchesOrInvalidate" | "emitScopePatches">;
   readonly knownOpenScopes: ReadonlyMap<string, StudioScope>;
   readonly scope: StudioScope;
   readonly chatId: string;
   readonly receipt: StudioHandoffReceipt;
-}): Effect.Effect<void> =>
+}): Effect.Effect<boolean> =>
   Effect.gen(function* () {
-    const saved = yield* deps.store
-      .appendRunEvent(deps.scope, {
-        runId: deps.receipt.runId,
-        kind: "handoff_receipt",
-        payload: deps.receipt,
-      })
-      .pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
+    const sKey = scopeKeyOf(deps.scope);
+    const retryDelaysMs = [25, 50, 100] as const;
+    let saved = false;
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+      if (!deps.knownOpenScopes.has(sKey)) {
+        return false;
+      }
+      const outcome = yield* deps.store
+        .appendRunEvent(deps.scope, {
+          runId: deps.receipt.runId,
+          kind: "handoff_receipt",
+          payload: deps.receipt,
+        })
+        .pipe(
+          Effect.as("saved" as const),
+          Effect.catch((error) =>
+            Effect.succeed(
+              error["_tag"] === "StudioStoreIOError"
+                ? ("retryable" as const)
+                : ("permanent" as const),
+            ),
+          ),
+        );
+      if (outcome === "saved") {
+        saved = true;
+        break;
+      }
+      if (outcome === "permanent") {
+        break;
+      }
+      const delay = retryDelaysMs[attempt];
+      if (delay !== undefined) {
+        yield* Effect.sleep(delay);
+      }
+    }
+    if (!saved) {
+      yield* Effect.logError(
+        `Studio failed to persist handoff receipt ${deps.receipt.receiptId} for run ${deps.receipt.runId}.`,
       );
-    if (saved && deps.knownOpenScopes.has(scopeKeyOf(deps.scope))) {
+      if (deps.knownOpenScopes.has(sKey)) {
+        const errorPatch = {
+          kind: "runner_error" as const,
+          chatId: deps.chatId,
+          runId: deps.receipt.runId,
+          code: "handoff_receipt_persist_failed",
+          message: "Could not save the context handoff receipt for this turn.",
+        };
+        yield* deps.projection.emitChatPatchesOrInvalidate(deps.scope, deps.chatId, [errorPatch]);
+        yield* deps.projection.emitScopePatches(deps.scope, [errorPatch]);
+      }
+      return false;
+    }
+    if (deps.knownOpenScopes.has(sKey)) {
       yield* deps.projection.emitChatPatchesOrInvalidate(deps.scope, deps.chatId, [
         { kind: "handoff_receipt_recorded", chatId: deps.chatId, receipt: deps.receipt },
       ]);
     }
+    return true;
   });
 
 export interface PendingFallbackReceipt {
   readonly expectedProviderSessionId: string;
   readonly receipt: StudioHandoffReceipt;
+  readonly resumeReceipt?: StudioHandoffReceipt | null;
 }
 
 export interface ResolvedRunSessionAndPrompts {
   readonly reusable: StudioProviderSession | undefined;
+  readonly effectiveTarget: RunTarget;
+  readonly targetPersistFailed: boolean;
   readonly dispatchPrompt: string;
   readonly fallbackPrompt: string | null;
   readonly immediateReceipt: StudioHandoffReceipt | null;
@@ -315,14 +455,19 @@ export const resolveSessionAndPrompts = (deps: {
       }
     }
 
-    const runs = yield* deps.store
-      .listRuns(deps.scope, deps.chatId)
-      .pipe(Effect.orElseSucceed(() => [] as const));
+    const runsResult = yield* deps.store.listRuns(deps.scope, deps.chatId).pipe(
+      Effect.map((list) => ({ ok: true as const, list })),
+      Effect.orElseSucceed(() => ({ ok: false as const, list: [] as ReadonlyArray<StudioRun> })),
+    );
+    const runs = runsResult.list;
+    let historyReadFailed = !runsResult.ok;
 
     const priorRuns = runs.filter((r) => r.runId !== deps.runId);
-    if (priorRuns.length === 0) {
+    if (!historyReadFailed && priorRuns.length === 0) {
       return {
         reusable,
+        effectiveTarget: deps.target,
+        targetPersistFailed: false,
         dispatchPrompt: deps.prompt,
         fallbackPrompt: null,
         immediateReceipt: null,
@@ -330,11 +475,22 @@ export const resolveSessionAndPrompts = (deps: {
       };
     }
 
-    const messages = yield* deps.store
-      .listMessages(deps.scope, deps.chatId)
-      .pipe(Effect.orElseSucceed(() => [] as const));
+    const [messagesResult, activitiesResult] = yield* Effect.all([
+      deps.store.listMessages(deps.scope, deps.chatId).pipe(
+        Effect.map((list) => ({ ok: true as const, list })),
+        Effect.orElseSucceed(() => ({
+          ok: false as const,
+          list: [] as ReadonlyArray<StudioMessage>,
+        })),
+      ),
+      loadActivitiesByRunChecked(deps.store, deps.scope, priorRuns),
+    ]);
+    if (!messagesResult.ok || !activitiesResult.ok) {
+      historyReadFailed = true;
+    }
+    const messages = messagesResult.list;
+    const activitiesByRun = activitiesResult.activitiesByRun;
 
-    const activitiesByRun = yield* loadActivitiesByRun(deps.store, deps.scope, priorRuns);
     const previousRun = findLastEligibleRun(runs, messages, {
       excludeRunId: deps.runId,
       activitiesByRun,
@@ -342,13 +498,43 @@ export const resolveSessionAndPrompts = (deps: {
     const isCrossProviderSwitch =
       previousRun !== null && previousRun.target.provider !== deps.target.provider;
     const previousPermissionMode = previousRun?.target.options.permissionMode ?? null;
-    const effectivePermissionMode = deps.target.options.permissionMode;
-    const permissionNarrowed =
-      deps.requestedPermissionMode !== undefined
-        ? effectivePermissionMode !== deps.requestedPermissionMode
-        : previousPermissionMode !== null &&
-          capPermissionMode(effectivePermissionMode, previousPermissionMode) !==
-            effectivePermissionMode;
+
+    // Authoritative dispatch-time permission ceiling recheck:
+    // - Fail closed to `supervised` if prior history could not be read reliably.
+    // - If queued work ahead of this run was cancelled/failed without output and
+    //   exposed an earlier cross-provider run with narrower access, narrow and
+    //   durably persist the effective target before dispatch.
+    const effectivePermissionMode: StudioPermissionMode = historyReadFailed
+      ? "supervised"
+      : isCrossProviderSwitch && previousPermissionMode !== null
+        ? capPermissionMode(deps.target.options.permissionMode, previousPermissionMode)
+        : deps.target.options.permissionMode;
+    const effectiveTarget: RunTarget =
+      effectivePermissionMode === deps.target.options.permissionMode
+        ? deps.target
+        : {
+            ...deps.target,
+            options: {
+              ...deps.target.options,
+              permissionMode: effectivePermissionMode,
+            },
+          };
+
+    let targetPersistFailed = false;
+    if (effectiveTarget !== deps.target) {
+      const persisted = yield* deps.store
+        .updateRunTarget(deps.scope, deps.runId, effectiveTarget)
+        .pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+      if (!persisted) {
+        targetPersistFailed = true;
+      }
+    }
+
+    const requestedMode = deps.requestedPermissionMode ?? deps.target.options.permissionMode;
+    const permissionNarrowed = effectivePermissionMode !== requestedMode;
 
     const fullPackage = buildStudioHandoffPackage({
       currentRunId: deps.runId,
@@ -375,7 +561,7 @@ export const resolveSessionAndPrompts = (deps: {
           ? wrapPromptWithHandoff(fullPackage.promptBlock, deps.prompt)
           : null;
 
-      const immediateReceipt =
+      const resumeReceipt =
         isCrossProviderSwitch && deltaPackage.promptBlock !== null
           ? buildStudioHandoffReceipt({
               runId: deps.runId,
@@ -391,13 +577,17 @@ export const resolveSessionAndPrompts = (deps: {
             })
           : null;
 
+      // Always classify runtime fallback receipts as `resume_fallback` so audit
+      // history distinguishes a failed-resume expansion from a normal delta handoff.
+      // Defer `resumeReceipt` until `ProviderSessionBound` confirms native resume succeeded
+      // so a fallback never leaves behind a stale `cross_provider_handoff` receipt.
       const pendingFallbackReceipt: PendingFallbackReceipt | null =
         fullPackage.promptBlock !== null
           ? {
               expectedProviderSessionId: reusable.providerSessionId,
               receipt: buildStudioHandoffReceipt({
                 runId: deps.runId,
-                kind: isCrossProviderSwitch ? "cross_provider_handoff" : "resume_fallback",
+                kind: "resume_fallback",
                 fromProvider: previousRun?.target.provider ?? null,
                 fromModel: previousRun?.target.model ?? null,
                 toProvider: provider,
@@ -407,14 +597,17 @@ export const resolveSessionAndPrompts = (deps: {
                 permissionNarrowed,
                 pkg: fullPackage,
               }),
+              ...(resumeReceipt !== null ? { resumeReceipt } : {}),
             }
           : null;
 
       return {
         reusable,
+        effectiveTarget,
+        targetPersistFailed,
         dispatchPrompt,
         fallbackPrompt,
-        immediateReceipt,
+        immediateReceipt: pendingFallbackReceipt === null ? resumeReceipt : null,
         pendingFallbackReceipt,
       };
     }
@@ -451,6 +644,8 @@ export const resolveSessionAndPrompts = (deps: {
 
     return {
       reusable: undefined,
+      effectiveTarget,
+      targetPersistFailed,
       dispatchPrompt,
       fallbackPrompt: null,
       immediateReceipt,

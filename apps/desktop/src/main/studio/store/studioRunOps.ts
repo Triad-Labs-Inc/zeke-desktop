@@ -59,6 +59,11 @@ export interface StartRunInput {
   readonly prompt: string;
   readonly attachments?: ReadonlyArray<StudioAttachmentRef>;
   readonly target: RunTarget;
+  /**
+   * Original caller-requested target used solely for `clientRequestId` idempotency
+   * hashing when Main narrows `target.options.permissionMode` at admission time.
+   */
+  readonly requestTarget?: RunTarget;
   readonly origin?: StudioRunOrigin;
   readonly parentRunId?: string | null;
   readonly recoveryOfRunId?: string | null;
@@ -184,6 +189,15 @@ export const makeRunOps = (args: {
   const updateRunPlanStmt = db.prepare(
     "UPDATE runs SET plan_json = ? WHERE run_id = ? RETURNING *",
   );
+  const updateRunTargetStmt = db.prepare(
+    "UPDATE runs SET target_json = ? WHERE run_id = ? RETURNING *",
+  );
+  const selectLatestRunIdForChatStmt = db.prepare(
+    "SELECT run_id FROM runs WHERE chat_id = ? ORDER BY created_at DESC, run_id DESC LIMIT 1",
+  );
+  const updateChatLastTargetStmt = db.prepare(
+    "UPDATE chats SET last_target_json = ? WHERE chat_id = ?",
+  );
   const updateRunSuspendedAtStmt = db.prepare(
     "UPDATE runs SET suspended_at = ? WHERE run_id = ? RETURNING *",
   );
@@ -291,7 +305,7 @@ export const makeRunOps = (args: {
               chatId: input.chatId,
               prompt: input.prompt,
               attachments,
-              target: input.target,
+              target: input.requestTarget ?? input.target,
               origin,
               parentRunId,
               recoveryOfRunId,
@@ -509,6 +523,28 @@ export const makeRunOps = (args: {
               throw new StudioNotFoundError({ entity: "run", id: runId });
             }
             return decodeRunRow(dbPath, row);
+          });
+        }),
+
+      updateRunTarget: (runId: string, target: RunTarget): StudioRun =>
+        runOp("update_run_target", () => {
+          assertNonEmptyId("run", "runId", runId);
+          assertGuard("run", "target", "invalid_run_target", isRunTarget, target);
+          return inStudioTransaction(db, () => {
+            const targetJson = JSON.stringify(target);
+            const row = updateRunTargetStmt.get(targetJson, runId);
+            if (row === undefined) {
+              throw new StudioNotFoundError({ entity: "run", id: runId });
+            }
+            const updated = decodeRunRow(dbPath, row);
+            const latestRow = selectLatestRunIdForChatStmt.get(updated.chatId);
+            if (
+              latestRow !== undefined &&
+              readTextColumn(dbPath, latestRow.run_id, "corrupt_latest_run_id") === updated.runId
+            ) {
+              updateChatLastTargetStmt.run(targetJson, updated.chatId);
+            }
+            return updated;
           });
         }),
 

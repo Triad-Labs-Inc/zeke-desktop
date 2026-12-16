@@ -140,8 +140,11 @@ export const mapCodexPermissionPolicy = (
         sandboxPolicy: { type: "readOnly", networkAccess: false },
       };
     case "allow_edits":
+      // Use `untrusted` (not `on-request`) so Codex ALWAYS asks approval before running
+      // commands while `handleFileChangeApproval` auto-approves verified writes inside
+      // `workDir` (and outside `protectedRoots`).
       return {
-        approvalPolicy: "on-request",
+        approvalPolicy: "untrusted",
         sandbox: "workspace-write",
         sandboxPolicy: {
           type: "workspaceWrite",
@@ -457,7 +460,11 @@ export const validateCodexFileSystemPermissions = (
       if (typeof item !== "string" || item.trim().length === 0) {
         return { ok: false, reason: "invalid_read_entry" };
       }
-      readPaths.push(item.trim());
+      const checked = validateDirectoryWriteCandidate(item, options);
+      if (!checked.ok) {
+        return checked;
+      }
+      readPaths.push(checked.canonicalTarget);
     }
     sanitized.read = readPaths;
   }
@@ -504,13 +511,15 @@ export const validateCodexFileSystemPermissions = (
         return { ok: false, reason: "empty_entry_fields" };
       }
       const normalizedAccess = access.toLowerCase();
-      if (normalizedAccess !== "read" && normalizedAccess !== "none") {
+      if (normalizedAccess !== "none") {
         const checked = validateDirectoryWriteCandidate(trimmedPath, options);
         if (!checked.ok) {
           return checked;
         }
         sanitizedEntries.push({ path: checked.canonicalTarget, access });
-        writePaths.push(checked.canonicalTarget);
+        if (normalizedAccess !== "read") {
+          writePaths.push(checked.canonicalTarget);
+        }
       } else {
         sanitizedEntries.push({ path: trimmedPath, access });
       }

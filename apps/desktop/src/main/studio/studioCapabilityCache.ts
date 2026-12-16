@@ -27,9 +27,9 @@ export const disconnectedScopeKeyOf = (scope: StudioScope): string =>
  *   version, configDir)` plus `disconnectedProviders` — never auth tokens, API
  *   keys, cookies, emails, `detail` strings, or shell `authCommand` /
  *   `installCommand` strings (those always hydrate from static trusted constants).
- * - Rejects symlinks (`lstatSync`), non-regular files, and oversized files
- *   (> 512 KiB) before reading, and enforces bounded Effect `Schema` validation
- *   on both load and per-entry write.
+ * - Rejects symlinks (`openSync` with `O_NOFOLLOW | O_NONBLOCK`), non-regular
+ *   files (`fstatSync(fd)`), and oversized files (> 512 KiB) before reading,
+ *   and enforces bounded Effect `Schema` validation on both load and per-entry write.
  * - Writes atomically through canonical `writePrivateFile` (`open("wx", 0o600)`
  *   + rename) via a serialized chain that always reads the latest monotonic state.
  */
@@ -45,6 +45,9 @@ const CachedProviderModels = Schema.Struct({
   version: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
   minimumVersion: Schema.NullOr(Schema.String.check(Schema.isMaxLength(128))),
   configDir: Schema.NullOr(Schema.String.check(Schema.isMaxLength(1024))),
+  accountFingerprint: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(64))),
+  ),
   modelInfos: Schema.Array(RunnerModelInfo).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(maxCachedModelsPerProvider),
@@ -79,6 +82,23 @@ export interface StudioModelCacheStore {
   readonly save: (getLatest: () => StudioCapabilityCacheSnapshot) => Effect.Effect<void>;
 }
 
+const sensitiveTokenPattern =
+  /(?:\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{8,}\b|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b|\bxox[a-z]-[A-Za-z0-9-]{10,}\b|\bAIza[0-9A-Za-z_-]{20,}\b|\bBearer\s+[A-Za-z0-9._~+/-]{12,}\b|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b)/gi;
+
+const sanitizeCachedText = (value: string): string =>
+  value.replace(sensitiveTokenPattern, "[redacted]");
+
+const sanitizeCachedModelInfo = (info: RunnerModelInfo): RunnerModelInfo => {
+  const safeLabel = sanitizeCachedText(info.label).trim();
+  const safeDescription =
+    info.description !== null ? sanitizeCachedText(info.description).trim() : null;
+  return {
+    ...info,
+    label: safeLabel.length > 0 ? safeLabel : info.id,
+    description: safeDescription !== null && safeDescription.length > 0 ? safeDescription : null,
+  };
+};
+
 const toSeedCapability = (entry: CachedProviderModels): RunnerProviderCapability => ({
   provider: entry.provider,
   status: "ready",
@@ -86,6 +106,9 @@ const toSeedCapability = (entry: CachedProviderModels): RunnerProviderCapability
   version: entry.version,
   minimumVersion: entry.minimumVersion,
   configDir: entry.configDir,
+  ...(entry.accountFingerprint !== undefined
+    ? { accountFingerprint: entry.accountFingerprint }
+    : {}),
   models: entry.modelInfos.map((m) => m.id),
   modelInfos: entry.modelInfos,
   // Always hydrate commands from static trusted constants, never from disk.
@@ -122,7 +145,10 @@ const toCacheEntries = (
       version: cap.version,
       minimumVersion: cap.minimumVersion,
       configDir: cap.configDir,
-      modelInfos: cap.modelInfos.slice(0, maxCachedModelsPerProvider),
+      ...(cap.accountFingerprint !== undefined
+        ? { accountFingerprint: cap.accountFingerprint }
+        : {}),
+      modelInfos: cap.modelInfos.slice(0, maxCachedModelsPerProvider).map(sanitizeCachedModelInfo),
       updatedAt,
     });
     if (Option.isNone(candidate)) {
@@ -135,9 +161,10 @@ const toCacheEntries = (
 };
 
 const readPrivateCacheFileSync = (filePath: string): string | null => {
-  // Open with `O_NOFOLLOW` and `fstatSync(fd)` on the opened descriptor so a
-  // symlink/FIFO swap between stat and read cannot bypass containment or size caps.
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  // Open with `O_NOFOLLOW | O_NONBLOCK` and `fstatSync(fd)` on the opened descriptor so a
+  // symlink or FIFO swap cannot block Main or bypass containment/size caps.
+  const flags =
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
   let fd: number | undefined;
   try {
     fd = openSync(filePath, flags);

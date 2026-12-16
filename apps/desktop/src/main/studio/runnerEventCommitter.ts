@@ -3,6 +3,7 @@ import type {
   StudioActivityItem,
   StudioApproval,
   StudioMessage,
+  StudioProvider,
   StudioRun,
   StudioScope,
 } from "@zeke/shared";
@@ -330,11 +331,17 @@ export const finalizeTracksAsInterrupted = (args: {
   );
 };
 
+export interface ProviderSessionBindingPolicy {
+  readonly minCredentialGeneration: number;
+  readonly expectedConfigDir?: string | null;
+}
+
 /** Commits a single run-scoped runner event durably to `StudioStore`. */
 export const commitRunPayload = (
   store: StudioStoreService,
   target: CommitTarget,
   payload: RunScopedRunnerPayload,
+  getSessionPolicy?: (provider: StudioProvider) => ProviderSessionBindingPolicy,
 ): Effect.Effect<CommitResult> => {
   switch (payload["_tag"]) {
     case "RunStarted":
@@ -533,7 +540,18 @@ export const commitRunPayload = (
         }
         return { outcome: transitioned.outcome };
       });
-    case "ProviderSessionBound":
+    case "ProviderSessionBound": {
+      // Defense-in-depth: reject stale or wrong-profile session bindings in Main even if
+      // an adapter raced credential retirement before emitting ProviderSessionBound.
+      const policy = getSessionPolicy?.(payload.provider);
+      if (
+        policy !== undefined &&
+        (payload.credentialGeneration < policy.minCredentialGeneration ||
+          (policy.expectedConfigDir !== undefined &&
+            payload.configDir !== policy.expectedConfigDir))
+      ) {
+        return Effect.succeed({ outcome: "committed" });
+      }
       return runChecked(
         "provider_session_bound",
         store
@@ -565,6 +583,7 @@ export const commitRunPayload = (
             : { outcome },
         ),
       );
+    }
     case "RunnerError":
       return runChecked(
         "runner_error",

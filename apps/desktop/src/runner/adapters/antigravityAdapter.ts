@@ -216,11 +216,16 @@ const handleAcpPermissionRequest = async (
     }
   }
 
+  // Because `agy acp` has no OS-level write sandbox to lock `library/`, `imports/`,
+  // `studio.sqlite`, or other accounts' scopes, reject unsandboxed `execute` commands
+  // whenever `protectedRoots` are active so containment can never be bypassed.
+  if (toolKind === "execute" && hasProtectedRoots) {
+    return rejectResult();
+  }
+
   // In `full_access`:
   // - Auto-approve read-only / network tools (`read`, `search`, `think`, `fetch`).
-  // - Only auto-approve unsandboxed `execute` commands when NO protected roots are active
-  //   (since `agy acp` has no OS-level write sandbox to lock `library/`, `imports/`, or
-  //   `studio.sqlite`).
+  // - Only auto-approve `execute` commands when NO protected roots are active.
   // - Never auto-approve pathless writes or unclassified `"other"`/unknown tools.
   // Still cancels if only `allow_always` exists.
   if (
@@ -366,11 +371,14 @@ const configureAcpSession = async (params: {
     if (signal.aborted || isJsonRpcTransportFailure(rpc, modeError)) {
       throw modeError;
     }
-    // Fail closed if `modes` were advertised and the session isn't already in the supervised mode.
+    // Fail closed whenever supervision cannot be verified — including when ACP omits
+    // `modes` metadata and rejects `session/set_mode` — unless the server explicitly
+    // advertised modes and is already in the verified supervised mode.
     const alreadySupervised =
+      modeInfo.advertisesModes &&
       modeInfo.currentModeId !== null &&
       modeInfo.currentModeId.toLowerCase() === targetModeId.toLowerCase();
-    if (modeInfo.advertisesModes && !alreadySupervised) {
+    if (!alreadySupervised) {
       throw new Error("antigravity_supervised_mode_unavailable", { cause: modeError });
     }
   }
@@ -787,6 +795,9 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 binaryPath,
                 version: capability.version,
                 configDir: antigravityHome,
+                ...(capability.accountFingerprint !== undefined
+                  ? { accountFingerprint: capability.accountFingerprint }
+                  : {}),
               },
               probeEpoch,
             );
@@ -910,7 +921,11 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             const authExpired = isAntigravityAuthError(errMessage);
             emitTerminalOnce({
               status: "failed",
-              errorCode: authExpired ? "provider_signed_out" : "antigravity_acp_error",
+              errorCode: authExpired
+                ? "provider_signed_out"
+                : errMessage === "antigravity_supervised_mode_unavailable"
+                  ? "antigravity_supervised_mode_unavailable"
+                  : "antigravity_acp_error",
               errorMessage: errMessage,
             });
           }
