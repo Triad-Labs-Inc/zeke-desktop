@@ -156,38 +156,70 @@ export const finalizeRunInStore = (
   },
 ): Effect.Effect<CommitResult> =>
   Effect.gen(function* () {
-    const finishResult = yield* readChecked(
-      "finalize_finish_run",
-      store.finishRun(scope, {
+    type FinishAttempt =
+      | {
+          readonly kind: "finished";
+          readonly run: StudioRun;
+          readonly assistantMessage: StudioMessage | null;
+        }
+      | { readonly kind: "invalid_transition" }
+      | { readonly kind: "error"; readonly outcome: CommitOutcome };
+
+    const finishAttempt: FinishAttempt = yield* store
+      .finishRun(scope, {
         runId: input.runId,
         status: input.status,
         errorCode: input.errorCode,
         errorMessage: input.errorMessage,
         at: input.finishedAt,
-      }),
-      undefined,
-    );
-    if (finishResult.outcome !== "committed") {
-      return { outcome: finishResult.outcome };
+      })
+      .pipe(
+        Effect.map((value): FinishAttempt => ({
+          kind: "finished",
+          run: value.run,
+          assistantMessage: value.assistantMessage,
+        })),
+        Effect.catch((error): Effect.Effect<FinishAttempt> => {
+          if (error instanceof StudioInvalidTransitionError) {
+            return Effect.succeed({ kind: "invalid_transition" });
+          }
+          return handleStoreError("finalize_finish_run", error).pipe(
+            Effect.map((outcome): FinishAttempt => ({ kind: "error", outcome })),
+          );
+        }),
+      );
+    if (finishAttempt.kind === "error") {
+      return { outcome: finishAttempt.outcome, runPersistedTerminal: false };
     }
 
     let outcome: CommitOutcome = "committed";
-    let finalRun: StudioRun | undefined = finishResult.value?.run;
-    let assistantMessage: StudioMessage | null = finishResult.value?.assistantMessage ?? null;
+    let finalRun: StudioRun | undefined =
+      finishAttempt.kind === "finished" ? finishAttempt.run : undefined;
+    let assistantMessage: StudioMessage | null =
+      finishAttempt.kind === "finished" ? finishAttempt.assistantMessage : null;
     let providerSessionId: string | null = finalRun?.providerSessionId ?? null;
-    if (finishResult.value === undefined) {
-      // `finishRun` hit an already-terminal `StudioInvalidTransitionError` (retry after
-      // a partial post-finish failure); recover the finalized run and assistant message
-      // so the eventual `run_finished` patch never leaves streaming UI behind.
+    const isTerminalRetry = finishAttempt.kind === "invalid_transition";
+    if (isTerminalRetry) {
+      // Only treat `StudioInvalidTransitionError` as a benign terminal retry if the
+      // stored run has ACTUALLY reached a terminal status. Rejecting e.g.
+      // `waiting_approval -> completed` MUST NOT emit a false `run_finished`.
       const runResult = yield* readChecked(
         "finalize_get_run",
         store.getRun(scope, input.runId),
         undefined,
       );
-      outcome = combineOutcomes(outcome, runResult.outcome);
+      if (runResult.outcome !== "committed") {
+        return { outcome: runResult.outcome, runPersistedTerminal: false };
+      }
       finalRun = runResult.value;
-      providerSessionId = runResult.value?.providerSessionId ?? null;
-      if (finalRun !== undefined && finalRun.assistantMessageId !== null) {
+      if (finalRun === undefined || !isTerminalRunStatus(finalRun.status)) {
+        yield* Effect.logError(
+          `Studio finalizeRunInStore rejected non-terminal invalid transition for run ${input.runId} (stored status: ${finalRun?.status ?? "missing"}, requested: ${input.status})`,
+        );
+        return { outcome: "permanent_error", runPersistedTerminal: false };
+      }
+      providerSessionId = finalRun.providerSessionId;
+      if (finalRun.assistantMessageId !== null) {
         const messageResult = yield* readChecked(
           "finalize_get_assistant_message",
           store.getMessage(scope, finalRun.assistantMessageId),
@@ -243,21 +275,17 @@ export const finalizeRunInStore = (
           settledApprovals.push(settled.value);
         }
       } else if (
-        finishResult.value === undefined &&
+        isTerminalRetry &&
         (approval.status === "cancelled" || approval.status === "orphaned")
       ) {
         settledApprovals.push(approval);
       }
     }
 
-    const runPersistedTerminal =
-      finishResult.value !== undefined ||
-      (finalRun !== undefined && isTerminalRunStatus(finalRun.status));
-
     if (outcome === "committed" && finalRun !== undefined) {
       return {
         outcome,
-        runPersistedTerminal,
+        runPersistedTerminal: true,
         detail: {
           kind: "run_finished",
           run: finalRun,
@@ -267,7 +295,7 @@ export const finalizeRunInStore = (
       };
     }
 
-    return { outcome, runPersistedTerminal };
+    return { outcome, runPersistedTerminal: true };
   });
 
 /**

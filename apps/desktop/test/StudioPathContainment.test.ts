@@ -325,7 +325,7 @@ describe("Shared Studio path containment & write policy", () => {
     });
     expect(newFileGrant.decision).toBe("allow");
 
-    // Nonexistent target with canEnforceNewFileOnly omitted defaults to allow when allowCreateInSupervised is true.
+    // Nonexistent target with canEnforceNewFileOnly omitted MUST fail closed to approval!
     expect(
       evaluateStudioFileWritePolicy({
         workDir,
@@ -333,8 +333,12 @@ describe("Shared Studio path containment & write policy", () => {
         mode: "supervised",
         protectedRoots,
         allowCreateInSupervised: true,
-      }).decision,
-    ).toBe("allow");
+      }),
+    ).toEqual({
+      decision: "prompt",
+      canonicalTarget: path.join(realpathSync.native(workDir), "brand-new-2.md"),
+      reason: "new_file_enforcement_unavailable",
+    });
 
     // Nonexistent target when canEnforceNewFileOnly is false -> MUST fall back to approval!
     const fallbackToPrompt = evaluateStudioFileWritePolicy({

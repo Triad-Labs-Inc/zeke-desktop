@@ -373,6 +373,7 @@ describe("Studio wire, library & protocol schemas", () => {
       prompt: "Summarize",
       fallbackPrompt: null,
       workDir: "/tmp/work",
+      protectedRoots: ["/tmp/studio"],
       inputsDir: null,
       attachments: [],
       target,

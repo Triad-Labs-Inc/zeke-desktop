@@ -1,16 +1,24 @@
 import type { StudioAttachmentRef } from "@zeke/shared";
 import { assert, describe, it } from "@effect/vitest";
 import { Deferred, Effect, Fiber } from "effect";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach } from "vitest";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { finalizeRunInStore } from "../src/main/studio/runnerEventCommitter.ts";
 import { StudioStore, StudioStoreIOError } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
+import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { makeStudioIpcHandlers } from "../src/main/studio/studioIpcHandlers.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import { StudioIpcChannel, studioChatStream } from "../src/studioIpc.ts";
-import { cleanupTempDirs, makeBaseTarget, waitForEffect } from "./studioRunnerTestHelpers.ts";
+import {
+  cleanupTempDirs,
+  makeBaseTarget,
+  makeTempDir,
+  waitForEffect,
+} from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
@@ -575,13 +583,19 @@ describe("StudioService reliability & edge-case regressions", () => {
             }
           }
 
-          // Positive control: a well-formed relative attachment path MUST be accepted.
+          // Positive control: a real imported attachment inside scope imports MUST be accepted.
+          const directories = yield* StudioDirectories;
+          const srcDir = makeTempDir("zeke-att-src-");
+          const srcFile = path.join(srcDir, "file.txt");
+          writeFileSync(srcFile, "hello attachment");
+          const imported = yield* directories.copyAttachmentToImports(scopeA, "imp-1", srcFile);
+
           const validRes = yield* handlers[StudioIpcChannel.startStudioRun]({
             chatId: created.data.chatId,
             clientRequestId: "req-good-attachment",
             prompt: "Inspect valid attachment",
             target: makeBaseTarget({ fakeScenario: "normal" }),
-            attachments: [makeAttachment("imports/imp-1/file.txt")],
+            attachments: [imported],
           });
           assert.isTrue(validRes.ok);
           yield* waitForEffect(() => Effect.sync(() => studio.activeRunCount() === 0));
@@ -679,6 +693,245 @@ describe("StudioService reliability & edge-case regressions", () => {
             page.data.runs.find((r) => r.runId === r2.data.run.runId)?.status,
             "cancelled",
           );
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "transmits Main-derived protectedRoots to adapters and rejects attachments outside imports/library",
+    () =>
+      Effect.gen(function* () {
+        let observedProtectedRoots: ReadonlyArray<string> = [];
+        const baseFake = makeFakeAdapter({ provider: "claude-code" });
+        const inspectingAdapter: HarnessAdapter = {
+          ...baseFake,
+          startRun: (input) => {
+            observedProtectedRoots = input.protectedRoots;
+            return baseFake.startRun(input);
+          },
+        };
+        const harness = makeStudioHarness({ adapters: () => [inspectingAdapter] });
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const created = yield* studio.createChat({ title: "Protected roots test" });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+
+          // Attachment path pointing outside imports/library MUST be rejected before admission.
+          const badAtt = yield* studio.startRun({
+            chatId: created.data.chatId,
+            clientRequestId: "req-att-outside",
+            prompt: "Read other chat",
+            target: makeBaseTarget({ fakeScenario: "normal" }),
+            attachments: [makeAttachment("chats/other-chat/secret.txt")],
+          });
+          assert.isFalse(badAtt.ok);
+          if (!badAtt.ok) {
+            assert.strictEqual(badAtt.error, "invalid_request");
+          }
+
+          const started = yield* studio.startRun({
+            chatId: created.data.chatId,
+            clientRequestId: "req-prot-roots",
+            prompt: "Inspect roots",
+            target: makeBaseTarget({ fakeScenario: "normal" }),
+          });
+          assert.isTrue(started.ok);
+          yield* waitForEffect(() => Effect.sync(() => studio.activeRunCount() === 0));
+          assert.isTrue(observedProtectedRoots.length >= 3);
+          assert.isTrue(observedProtectedRoots.some((r) => r.endsWith("imports")));
+          assert.isTrue(observedProtectedRoots.some((r) => r.endsWith("library")));
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "downgrades elevated permissions to Supervised when recovering an interrupted full_access run",
+    () =>
+      Effect.gen(function* () {
+        let recoveredPermissionMode: string | null = null;
+        const baseFake = makeFakeAdapter({ provider: "claude-code" });
+        const trackingAdapter: HarnessAdapter = {
+          ...baseFake,
+          startRun: (input) => {
+            recoveredPermissionMode = input.target.options.permissionMode;
+            return baseFake.startRun(input);
+          },
+        };
+        const harness = makeStudioHarness({ adapters: () => [trackingAdapter] });
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const created = yield* studio.createChat({ title: "Elevated recovery test" });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+          const chatId = created.data.chatId;
+
+          const baseTarget = makeBaseTarget({ fakeScenario: "normal" });
+          const started = yield* store.startRun(scopeA, {
+            chatId,
+            clientRequestId: "req-elev-1",
+            prompt: "Originally full access",
+            target: {
+              ...baseTarget,
+              options: { ...baseTarget.options, permissionMode: "full_access" },
+            },
+            origin: "studio",
+          });
+          yield* store.finishRun(scopeA, {
+            runId: started.run.runId,
+            status: "interrupted",
+            errorCode: "runner_crashed",
+            errorMessage: "Interrupted",
+            at: "2026-01-01T00:00:05.000Z",
+          });
+
+          const recovered = yield* studio.recoverRun({
+            chatId,
+            runId: started.run.runId,
+            mode: "continue",
+            clientRequestId: "req-elev-recover",
+          });
+          assert.isTrue(recovered.ok);
+          if (!recovered.ok) return;
+          assert.strictEqual(recovered.data.run.target.options.permissionMode, "supervised");
+
+          yield* waitForEffect(() => Effect.sync(() => studio.activeRunCount() === 0));
+          assert.strictEqual(recoveredPermissionMode, "supervised");
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "refuses to dispatch when durable starting transition fails and rejects non-terminal finalizeRunInStore transitions",
+    () =>
+      Effect.gen(function* () {
+        let adapterDispatched = false;
+        const baseFake = makeFakeAdapter({ provider: "claude-code" });
+        const trackingAdapter: HarnessAdapter = {
+          ...baseFake,
+          startRun: (input) => {
+            adapterDispatched = true;
+            return baseFake.startRun(input);
+          },
+        };
+        const harness = makeStudioHarness({
+          adapters: () => [trackingAdapter],
+          wrapStore: (real) => ({
+            transitionRun: (scope, input) => {
+              if (input.to === "starting") {
+                return Effect.fail(
+                  new StudioStoreIOError({
+                    dbPath: "/tmp/test.sqlite",
+                    operation: "transitionRun",
+                    code: "SQLITE_BUSY",
+                  }),
+                );
+              }
+              return real.transitionRun(scope, input);
+            },
+          }),
+        });
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const created = yield* studio.createChat({ title: "Durable start check" });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+
+          const r1 = yield* studio.startRun({
+            chatId: created.data.chatId,
+            clientRequestId: "req-start-fail",
+            prompt: "Must not dispatch",
+            target: makeBaseTarget({ fakeScenario: "normal" }),
+          });
+          assert.isTrue(r1.ok);
+          if (!r1.ok) return;
+
+          yield* waitForEffect(() => Effect.sync(() => studio.activeRunCount() === 0));
+          assert.isFalse(adapterDispatched);
+          const page = yield* studio.getChatPage(created.data.chatId);
+          assert.isTrue(page.ok);
+          if (!page.ok) return;
+          assert.strictEqual(
+            page.data.runs.find((r) => r.runId === r1.data.run.runId)?.status,
+            "interrupted",
+          );
+
+          // Non-terminal invalid transition (`waiting_approval -> completed`) MUST NOT emit `run_finished`.
+          const r2 = yield* store.startRun(scopeA, {
+            chatId: created.data.chatId,
+            clientRequestId: "req-wait-appr",
+            prompt: "Wait approval",
+            target: makeBaseTarget({ fakeScenario: "normal" }),
+            origin: "studio",
+          });
+          yield* store.transitionRun(scopeA, { runId: r2.run.runId, to: "running" });
+          yield* store.transitionRun(scopeA, { runId: r2.run.runId, to: "waiting_approval" });
+
+          const invalidFinal = yield* finalizeRunInStore(store, scopeA, {
+            runId: r2.run.runId,
+            status: "completed",
+            errorCode: null,
+            errorMessage: null,
+            finishedAt: "2026-01-01T00:00:10.000Z",
+          });
+          assert.strictEqual(invalidFinal.outcome, "permanent_error");
+          assert.isFalse(invalidFinal.runPersistedTerminal);
+          assert.isUndefined(invalidFinal.detail);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "rejects invalid schema approval requests deterministically instead of hanging the task",
+    () =>
+      Effect.gen(function* () {
+        let approvalError: string | null = null;
+        const baseFake = makeFakeAdapter({ provider: "claude-code" });
+        const badApprovalAdapter: HarnessAdapter = {
+          ...baseFake,
+          startRun: async (input) => {
+            input.emitter.emitStarted();
+            const done = (async () => {
+              try {
+                await input.emitter.requestApproval({
+                  approvalId: "appr-too-long",
+                  kind: "command",
+                  title: "x".repeat(501),
+                  plainSummary: "Invalid title exceeds schema max length",
+                });
+              } catch (error) {
+                approvalError = error instanceof Error ? error.message : String(error);
+              }
+            })();
+            return { cancel: async () => {}, done };
+          },
+        };
+        const harness = makeStudioHarness({ adapters: () => [badApprovalAdapter] });
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const created = yield* studio.createChat({ title: "Invalid approval check" });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+
+          const started = yield* studio.startRun({
+            chatId: created.data.chatId,
+            clientRequestId: "req-bad-appr",
+            prompt: "Trigger malformed approval",
+            target: makeBaseTarget({ fakeScenario: "normal" }),
+          });
+          assert.isTrue(started.ok);
+          if (!started.ok) return;
+
+          yield* waitForEffect(() => Effect.sync(() => studio.activeRunCount() === 0));
+          assert.strictEqual(approvalError, "invalid_approval_request");
+          const page = yield* studio.getChatPage(created.data.chatId);
+          assert.isTrue(page.ok);
+          if (!page.ok) return;
+          const failedRun = page.data.runs.find((r) => r.runId === started.data.run.runId);
+          assert.strictEqual(failedRun?.status, "failed");
+          assert.strictEqual(failedRun?.errorCode, "invalid_approval_request");
         }).pipe(Effect.provide(harness.layer));
       }),
   );

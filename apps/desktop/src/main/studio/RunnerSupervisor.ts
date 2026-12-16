@@ -218,7 +218,36 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         });
       },
       onPermanentError: (track, payload) => {
+        if (payload["_tag"] === "ApprovalRequested") {
+          // Never leave an adapter awaiting an approval that permanently failed to persist.
+          postToRunner(
+            {
+              _tag: "DecideApproval",
+              runId: payload.runId,
+              approvalId: payload.approvalId,
+              decision: "denied",
+              decisionNote: "Approval request could not be saved.",
+            },
+            track.epoch,
+          );
+          return;
+        }
         if (payload["_tag"] === "RunTerminal") {
+          if (payload.status === "completed") {
+            // A non-terminal run (e.g. still `waiting_approval` or `queued`) rejected
+            // `completed`: route it into explicit `interrupted` recovery instead of
+            // releasing ownership while leaving SQLite stuck non-terminal.
+            ackTracker.enqueueSyntheticTerminal(track.epoch, track, {
+              _tag: "RunTerminal",
+              runId: payload.runId,
+              status: "interrupted",
+              errorCode: "invalid_terminal_transition",
+              errorMessage: "This task ended unexpectedly. Continue or retry when ready.",
+              finishedAt: new Date().toISOString(),
+            });
+            void enqueueCommit(() => ackTracker.flush(track.epoch));
+            return;
+          }
           completeRun(payload.runId);
           notify({
             kind: "run_dropped",

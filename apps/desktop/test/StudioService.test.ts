@@ -527,10 +527,21 @@ describe("StudioService full private-chat desktop loop", () => {
           assert.deepStrictEqual(snapB.scope, scopeB);
           assert.strictEqual(snapB.chats.length, 0);
 
-          // While signed in, deleteAccountData refuses.
+          // Unknown account IDs are rejected by both existence probe and removal.
+          assert.isFalse(yield* studio.hasAccountData("acct-unknown"));
+          const unknownDelete = yield* studio.deleteAccountData("acct-unknown");
+          assert.isFalse(unknownDelete.ok);
+          if (!unknownDelete.ok) {
+            assert.strictEqual(unknownDelete.error, "not_found");
+          }
+
+          // While signed in, both hasAccountData (signed-out-only cleanup probe) and deleteAccountData refuse.
           const refusedDelete = yield* studio.deleteAccountData("acct-a");
           assert.isFalse(refusedDelete.ok);
-          assert.isTrue(yield* studio.hasAccountData("acct-a"));
+          if (!refusedDelete.ok) {
+            assert.strictEqual(refusedDelete.error, "invalid_state");
+          }
+          assert.isFalse(yield* studio.hasAccountData("acct-a"));
 
           // Sign out acct-a -> active runs forgotten, scope closed, invalidation emitted, files retained until explicit delete.
           yield* harness.signOutAccount("acct-a");

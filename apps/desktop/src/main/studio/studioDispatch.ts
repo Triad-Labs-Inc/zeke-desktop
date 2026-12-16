@@ -243,7 +243,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
             Effect.succeed(
               error instanceof StudioInvalidTransitionError || error instanceof StudioNotFoundError
                 ? ({ kind: "aborted" as const } as const)
-                : ({ kind: "io_error" as const } as const),
+                : ({ kind: "storage_error" as const } as const),
             ),
           ),
         );
@@ -251,7 +251,19 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         // Run already reached a terminal status (e.g. cancelled) or was deleted; never dispatch.
         return;
       }
-      if (transitionResult.kind === "ok" && canFinalizeChat(entry)) {
+      if (transitionResult.kind === "storage_error") {
+        // Never authorize execution when durable `starting` admission fails.
+        if (canFinalizeChat(entry)) {
+          yield* finalizeWithRetry(entry.scope, entry.chatId, {
+            runId: entry.runId,
+            status: "interrupted",
+            errorCode: "storage_error",
+            errorMessage: "Could not start this task right now. Retry when ready.",
+          });
+        }
+        return;
+      }
+      if (canFinalizeChat(entry)) {
         yield* projection.emitCommittedDetail(entry.scope, entry.chatId, entry.runId, {
           kind: "run_updated",
           run: transitionResult.run,
@@ -269,6 +281,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         prompt: entry.prompt,
         fallbackPrompt: null,
         workDir: entry.workDir,
+        protectedRoots: directories.protectedRootsForScope(entry.scope),
         inputsDir: null,
         attachments: entry.attachments,
         target: entry.target,
@@ -364,6 +377,26 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           error: "not_found" as const,
           message: "Studio conversation was not found.",
         };
+      }
+
+      if (request.attachments !== undefined && request.attachments.length > 0) {
+        for (const attachment of request.attachments) {
+          const validPath = yield* directories
+            .validateAttachmentRelativePath(scope, attachment.relativePath)
+            .pipe(
+              Effect.as({ ok: true as const }),
+              Effect.catch((error) =>
+                Effect.succeed({ ok: false as const, message: error.message }),
+              ),
+            );
+          if (!validPath.ok) {
+            return {
+              ok: false as const,
+              error: "invalid_request" as const,
+              message: validPath.message,
+            };
+          }
+        }
       }
 
       // Provision private managed working directory automatically — zero folder prompt.
@@ -589,13 +622,23 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           ? (originalUserMsg?.content ?? "Retry the previous request.")
           : "Continue from where the previous interrupted task left off.";
 
+      // Always default recovery to Supervised so elevated permissions from an
+      // interrupted task are never silently restored without fresh user consent.
+      const recoveredTarget = {
+        ...run.target,
+        options: {
+          ...run.target.options,
+          permissionMode: "supervised" as const,
+        },
+      };
+
       return yield* startRun(
         scope,
         {
           chatId: run.chatId,
           clientRequestId: request.clientRequestId,
           prompt,
-          target: run.target,
+          target: recoveredTarget,
           ...(request.mode === "retry" && originalUserMsg !== undefined
             ? { attachments: originalUserMsg.attachments }
             : {}),

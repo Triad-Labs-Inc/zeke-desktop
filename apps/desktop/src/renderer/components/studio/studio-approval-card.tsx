@@ -167,6 +167,9 @@ export function StudioInterruptedBanner({
           <p className="text-[12px]/4 wrap-anywhere text-muted-foreground">
             {run.errorMessage ??
               "Choose whether to continue from the saved session or retry the prompt."}
+            {run.target.options.permissionMode !== "supervised"
+              ? " Resumes in Supervised mode."
+              : null}
           </p>
         </div>
       </div>

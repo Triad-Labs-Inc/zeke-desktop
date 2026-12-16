@@ -128,13 +128,11 @@ export const parseStudioModelValue = (
   }
   const provider = value.slice(0, sep);
   const model = value.slice(sep + 2);
-  if (
-    model.length === 0 ||
-    (provider !== "claude-code" && provider !== "codex" && provider !== "antigravity")
-  ) {
+  const matchedProvider = studioProviders.find((candidate) => candidate === provider);
+  if (model.length === 0 || matchedProvider === undefined) {
     return null;
   }
-  return { provider, model };
+  return { provider: matchedProvider, model };
 };
 
 const toModelChoice = (provider: StudioProvider, info: RunnerModelInfo): StudioModelChoice => {

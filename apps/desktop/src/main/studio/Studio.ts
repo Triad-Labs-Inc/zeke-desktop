@@ -795,7 +795,17 @@ const makeStudio = Effect.gen(function* () {
     getCapabilities,
 
     hasAccountData: (accountId) =>
-      config.enabled ? directories.hasAccountDirectories(accountId) : Effect.succeed(false),
+      Effect.gen(function* () {
+        if (!config.enabled) {
+          return false;
+        }
+        const accountsView = yield* accounts.view;
+        const account = accountsView.accounts.find((a) => a.id === accountId);
+        if (account === undefined || account.status !== "signed-out") {
+          return false;
+        }
+        return yield* directories.hasAccountDirectories(accountId);
+      }),
 
     deleteAccountData: (accountId) =>
       scopeSyncMutex.withPermits(1)(
@@ -805,7 +815,14 @@ const makeStudio = Effect.gen(function* () {
           }
           const accountsView = yield* accounts.view;
           const account = accountsView.accounts.find((a) => a.id === accountId);
-          if (account !== undefined && account.status !== "signed-out") {
+          if (account === undefined) {
+            return {
+              ok: false as const,
+              error: "not_found" as const,
+              message: "Account was not found.",
+            };
+          }
+          if (account.status !== "signed-out") {
             return {
               ok: false as const,
               error: "invalid_state" as const,

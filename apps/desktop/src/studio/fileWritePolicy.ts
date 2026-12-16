@@ -311,7 +311,7 @@ export const evaluateStudioFileWritePolicy = (
     };
   }
   if (options.allowCreateInSupervised) {
-    if (options.canEnforceNewFileOnly === false) {
+    if (options.canEnforceNewFileOnly !== true) {
       return {
         decision: "prompt",
         canonicalTarget: inspected.canonicalTarget,
