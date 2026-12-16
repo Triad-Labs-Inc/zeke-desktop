@@ -260,24 +260,22 @@ describe("Studio timeline model-switch and cross-provider handoff UI", () => {
       await studioStore.getState().actions.selectChat(chat.chatId);
     });
 
-    // Historical Claude Code -> Codex handoff divider renders in timeline.
-    expect(
-      await screen.findByRole("separator", {
-        name: "Switched from Claude Code · Sonnet 4.6 to Codex · GPT-5.4",
-      }),
-    ).toBeTruthy();
+    // Historical Claude Code -> Codex switch divider renders in timeline without claiming summary handoff.
+    const historicalDivider = await screen.findByRole("separator", {
+      name: "Switched from Claude Code · Sonnet 4.6 to Codex · GPT-5.4",
+    });
+    expect(historicalDivider.textContent).not.toMatch(/summary/i);
 
-    // Switching the combined picker to Antigravity shows the pending handoff divider at the bottom.
+    // Switching the combined picker to Antigravity shows the pending switch divider at the bottom.
     await user.click(screen.getByRole("button", { name: /GPT-5\.4/i }));
     const picker = await screen.findByRole("dialog");
     await user.click(within(picker).getByRole("tab", { name: /Antigravity/i }));
     await user.click(within(picker).getByRole("button", { name: "Gemini 3.1 Pro" }));
 
-    expect(
-      await screen.findByRole("separator", {
-        name: "Next message will switch from Codex · GPT-5.4 to Antigravity · Gemini 3.1 Pro",
-      }),
-    ).toBeTruthy();
+    const pendingDivider = await screen.findByRole("separator", {
+      name: "Next message will switch from Codex · GPT-5.4 to Antigravity · Gemini 3.1 Pro",
+    });
+    expect(pendingDivider.textContent).not.toMatch(/summary/i);
   });
 
   it("drops stale late getStudioCapabilities replies and isolates scoped favorites and sticky efforts", async () => {

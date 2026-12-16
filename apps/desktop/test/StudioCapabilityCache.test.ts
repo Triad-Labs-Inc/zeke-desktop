@@ -782,4 +782,159 @@ describe("Studio capability cache, provider states, and consent-guided actions",
         }).pipe(Effect.provide(harness.layer));
       }),
   );
+
+  it.effect(
+    "does not block cancelRun on another provider or sign-out while disconnect awaits slow run shutdown",
+    () =>
+      Effect.gen(function* () {
+        let markCodexStarted!: () => void;
+        let markCancelStarted!: () => void;
+        let releaseCancel!: () => void;
+        const codexStarted = new Promise<void>((resolve) => {
+          markCodexStarted = resolve;
+        });
+        const cancelStarted = new Promise<void>((resolve) => {
+          markCancelStarted = resolve;
+        });
+        const cancelGate = new Promise<void>((resolve) => {
+          releaseCancel = resolve;
+        });
+        const baseCodex = makeFakeAdapter({ provider: "codex" });
+        const slowCancelCodex: HarnessAdapter = {
+          ...baseCodex,
+          startRun: async (input) => {
+            input.emitter.emitStarted();
+            markCodexStarted();
+            const done = (async () => {
+              await cancelGate;
+              input.emitter.emitTerminal({
+                status: "cancelled",
+                errorCode: "provider_disconnected",
+                errorMessage: null,
+              });
+            })();
+            return {
+              cancel: async () => {
+                markCancelStarted();
+                await cancelGate;
+              },
+              done,
+            };
+          },
+        };
+        const harness = makeStudioHarness({
+          adapters: () => [makeFakeAdapter({ provider: "claude-code" }), slowCancelCodex],
+        });
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          yield* studio.getCapabilities(true);
+          const codexChat = yield* studio.createChat({ title: "Slow codex cancel" });
+          const claudeChat = yield* studio.createChat({ title: "Other provider stop" });
+          assert.strictEqual(codexChat.ok, true);
+          assert.strictEqual(claudeChat.ok, true);
+
+          const codexRun = yield* studio.startRun({
+            chatId: codexChat.data.chatId,
+            clientRequestId: "req-slow-codex",
+            prompt: "Stall on codex",
+            target: {
+              providerInstanceId: "codex:default",
+              provider: "codex",
+              model: "fake-default",
+              options: { permissionMode: "supervised" },
+            },
+            expectedScope: scopeA,
+          });
+          const claudeRun = yield* studio.startRun({
+            chatId: claudeChat.data.chatId,
+            clientRequestId: "req-fast-claude",
+            prompt: "Stall on claude",
+            target: {
+              providerInstanceId: "claude-code:default",
+              provider: "claude-code",
+              model: "fake-default",
+              options: {
+                permissionMode: "supervised",
+                extra: { fakeScenario: "stall_for_cancel" },
+              },
+            },
+            expectedScope: scopeA,
+          });
+          assert.strictEqual(codexRun.ok, true);
+          assert.strictEqual(claudeRun.ok, true);
+          if (!codexRun.ok || !claudeRun.ok) {
+            return;
+          }
+
+          // Deterministically wait until both runs are dispatched and running.
+          yield* Effect.promise(() => codexStarted);
+          for (let attempt = 0; attempt < 100; attempt += 1) {
+            const cRun = yield* store.getRun(scopeA, codexRun.data.run.runId);
+            const clRun = yield* store.getRun(scopeA, claudeRun.data.run.runId);
+            if (cRun?.status === "running" && clRun?.status === "running") {
+              break;
+            }
+            yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 10)));
+          }
+
+          let disconnectSettled = false;
+          const disconnectFiber = yield* Effect.forkChild(
+            studio
+              .triggerProviderAction({
+                provider: "codex",
+                action: "disconnect",
+                expectedScope: scopeA,
+              })
+              .pipe(Effect.tap(() => Effect.sync(() => (disconnectSettled = true)))),
+          );
+          yield* Effect.promise(() => cancelStarted);
+
+          // While codex disconnect awaits slow run shutdown outside scopeSyncMutex,
+          // stopping another provider's run and signing out another account must not block.
+          const stoppedClaude = yield* studio.cancelRun({
+            runId: claudeRun.data.run.runId,
+            expectedScope: scopeA,
+          });
+          assert.strictEqual(stoppedClaude.ok, true);
+          yield* harness.signOutAccount(scopeOtherAccount.accountId);
+          assert.strictEqual(
+            disconnectSettled,
+            false,
+            "disconnect must still be awaiting slow codex shutdown while Stop and sign-out completed",
+          );
+
+          // Meanwhile, deleting the chat whose codex run is STILL shutting down MUST
+          // coalesce onto the in-flight forgetRun and wait until shutdown finishes before
+          // trashing its workDir.
+          let deleteCompleted = false;
+          const deleteFiber = yield* Effect.forkChild(
+            studio
+              .deleteChat(codexChat.data.chatId, scopeA)
+              .pipe(Effect.tap(() => Effect.sync(() => (deleteCompleted = true)))),
+          );
+          yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 40)));
+          assert.strictEqual(
+            deleteCompleted,
+            false,
+            "deleteChat must wait for in-flight disconnect shutdown before trashing workDir",
+          );
+          assert.strictEqual(harness.trashedPaths.length, 0);
+
+          releaseCancel();
+          const [disconnectResult, deleteResult] = yield* Effect.all([
+            Fiber.join(disconnectFiber),
+            Fiber.join(deleteFiber),
+          ]);
+          assert.strictEqual(disconnectResult.ok, true);
+          assert.strictEqual(deleteResult.ok, true);
+          assert.strictEqual(harness.trashedPaths.length, 1);
+          assert.strictEqual(
+            disconnectResult.data.capabilities?.find((c) => c.provider === "codex")?.status,
+            "disconnected",
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
 });

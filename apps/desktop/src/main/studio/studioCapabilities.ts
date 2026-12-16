@@ -58,10 +58,6 @@ export interface StudioCapabilitiesDeps {
   readonly projection: Pick<StudioProjection, "emitScopePatches">;
   readonly knownOpenScopes: ReadonlyMap<string, StudioScope>;
   readonly getCurrentScope: () => StudioScope | null;
-  readonly onDisconnectProvider?: (
-    provider: StudioProvider,
-    scope: StudioScope,
-  ) => Effect.Effect<void>;
   readonly runPromise: <A, E>(effect: Effect.Effect<A, E>) => Promise<A>;
   readonly modelCache?: StudioModelCacheStore;
   readonly probeTimeoutMillis?: number;
@@ -507,10 +503,6 @@ export const makeStudioCapabilities = (
             disconnectedByScope.set(sKey, set);
           }
           set.add(provider);
-          // Cancel active/starting/queued runs for this provider in the active scope first.
-          if (deps.onDisconnectProvider !== undefined) {
-            yield* deps.onDisconnectProvider(provider, resolvedScope);
-          }
           // Retire all persisted SQLite sessions (all configDirs) for this scope only.
           yield* deps.store
             .retireProviderSessions(resolvedScope, { provider })

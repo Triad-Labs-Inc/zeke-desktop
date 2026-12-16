@@ -4,7 +4,6 @@ import {
   sameStudioScope,
   type StudioApproval,
   type StudioChat,
-  type StudioProvider,
   type StudioRun,
   type StudioScope,
 } from "@zeke/shared";
@@ -33,7 +32,7 @@ import { StudioStore, type StudioStoreError } from "./store/StudioStore.ts";
 import { StudioDirectories } from "./StudioDirectories.ts";
 import { makeStudioCapabilities } from "./studioCapabilities.ts";
 import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
-import { makeStudioDispatcher } from "./studioDispatch.ts";
+import { makeStudioDispatcher, type PreparedRunCancellation } from "./studioDispatch.ts";
 import { executeStudioProviderAction } from "./studioProviderActions.ts";
 import {
   formatStudioStoreError,
@@ -177,9 +176,6 @@ const makeStudio = Effect.gen(function* () {
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
   });
 
-  let cancelDisconnectedRuns:
-    ((provider: StudioProvider, scope: StudioScope) => Effect.Effect<void>) | undefined;
-
   const capabilities = makeStudioCapabilities({
     enabled: config.enabled,
     store,
@@ -187,8 +183,6 @@ const makeStudio = Effect.gen(function* () {
     projection,
     knownOpenScopes,
     getCurrentScope: () => currentScope,
-    onDisconnectProvider: (provider, scope) =>
-      cancelDisconnectedRuns !== undefined ? cancelDisconnectedRuns(provider, scope) : Effect.void,
     runPromise,
     ...(config.modelCache !== undefined ? { modelCache: config.modelCache } : {}),
   });
@@ -224,12 +218,6 @@ const makeStudio = Effect.gen(function* () {
     ensureRunnerCredentialsSynced: (provider) => capabilities.ensureRunnerSynced(provider),
     isProviderDisconnected: (provider, scope) => capabilities.isDisconnected(provider, scope),
   });
-  cancelDisconnectedRuns = (provider, scope) =>
-    dispatcher.cancelMatchingRuns(
-      (entry) => entry.provider === provider && sameStudioScope(entry.scope, scope),
-      "provider_disconnected",
-      true,
-    );
 
   /**
    * Always derives the authoritative active `(accountId, workspaceId)` directly
@@ -808,15 +796,21 @@ const makeStudio = Effect.gen(function* () {
         type ActionPhase =
           | { readonly kind: "answer"; readonly answer: StudioAnswer<StudioProviderActionResult> }
           | {
+              readonly kind: "disconnect";
+              readonly activeScope: StudioScope;
+              readonly updated: ReadonlyArray<RunnerProviderCapability>;
+              readonly preparedCancel: PreparedRunCancellation;
+            }
+          | {
               readonly kind: "local";
               readonly cachedCapabilities: ReadonlyArray<RunnerProviderCapability>;
             }
           | { readonly kind: "probe"; readonly activeScope: StudioScope };
 
         // Hold scopeSyncMutex ONLY for auth/scope validation, opening the scope
-        // when needed, and fast local state mutations. Run slow CLI probes and
-        // external browser/clipboard calls outside the mutex so sign-out teardown
-        // and emergency Stop (`cancelRun`) stay immediately responsive.
+        // when needed, and fast local state mutations. Run slow run shutdowns,
+        // CLI probes, and external browser/clipboard calls outside the mutex so
+        // sign-out teardown and emergency Stop (`cancelRun`) stay responsive.
         const phase: ActionPhase = yield* scopeSyncMutex.withPermits(1)(
           Effect.gen(function* () {
             if (!config.enabled) {
@@ -858,10 +852,20 @@ const makeStudio = Effect.gen(function* () {
               yield* ensureScopeOpenLocked(activeScope);
             }
             if (request.action === "disconnect") {
+              const sKey = scopeKeyOf(activeScope);
+              // Synchronously drop queued runs, signal starting runs, and snapshot
+              // active runs under the lock before marking the provider disconnected.
+              const preparedCancel = dispatcher.prepareCancelMatchingRuns(
+                (entry) => entry.provider === request.provider && entry.scopeKey === sKey,
+                "provider_disconnected",
+                true,
+              );
               const updated = yield* capabilities.disconnectProvider(request.provider, activeScope);
               return {
-                kind: "answer" as const,
-                answer: { ok: true as const, data: { capabilities: updated } },
+                kind: "disconnect" as const,
+                activeScope,
+                updated,
+                preparedCancel,
               };
             }
             if (request.action === "connect") {
@@ -881,6 +885,29 @@ const makeStudio = Effect.gen(function* () {
 
         if (phase.kind === "answer") {
           return phase.answer;
+        }
+        if (phase.kind === "disconnect") {
+          yield* dispatcher.completeCancelMatchingRuns(phase.preparedCancel);
+          // Re-retire persisted sessions if any starting/active run finished binding
+          // a session while shutting down, guarded by scope openness and disconnect state.
+          if (
+            phase.preparedCancel.dispatchedToForget.length > 0 ||
+            phase.preparedCancel.dispatchingToAwait.length > 0
+          ) {
+            yield* scopeSyncMutex.withPermits(1)(
+              Effect.gen(function* () {
+                if (
+                  knownOpenScopes.has(scopeKeyOf(phase.activeScope)) &&
+                  capabilities.isDisconnected(request.provider, phase.activeScope)
+                ) {
+                  yield* store
+                    .retireProviderSessions(phase.activeScope, { provider: request.provider })
+                    .pipe(Effect.orElseSucceed(() => 0));
+                }
+              }),
+            );
+          }
+          return { ok: true as const, data: { capabilities: phase.updated } };
         }
         if (phase.kind === "probe") {
           const fresh = yield* capabilities.getCapabilities(true, phase.activeScope);

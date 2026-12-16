@@ -87,6 +87,13 @@ const cancelStorageError = () => ({
   message: "Could not stop this task right now. Try again.",
 });
 
+export interface PreparedRunCancellation {
+  readonly reason: string;
+  readonly toFinalize: ReadonlyArray<ActiveRunEntry>;
+  readonly dispatchedToForget: ReadonlyArray<ActiveRunEntry>;
+  readonly dispatchingToAwait: ReadonlyArray<string>;
+}
+
 export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
   const {
     store,
@@ -747,6 +754,103 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     });
 
   /**
+   * Synchronous cancellation setup (safe to hold under `scopeSyncMutex`):
+   * removes matching queued runs, signals matching starting runs, and snapshots
+   * the exact active/starting runs to shut down asynchronously.
+   */
+  const prepareCancelMatchingRuns = (
+    match: (entry: ActiveRunEntry) => boolean,
+    reason: string,
+    finalizeInStore = true,
+  ): PreparedRunCancellation => {
+    const toFinalize: Array<ActiveRunEntry> = [];
+    const seenFinalizeIds = new Set<string>();
+    const queueFinalize = (entry: ActiveRunEntry) => {
+      if (finalizeInStore && !seenFinalizeIds.has(entry.runId)) {
+        seenFinalizeIds.add(entry.runId);
+        toFinalize.push(entry);
+      }
+    };
+
+    for (const item of scheduler.queuedMatching((queued) =>
+      match({
+        scope: queued.scope,
+        scopeKey: queued.scopeKey,
+        chatId: queued.chatId,
+        runId: queued.runId,
+        provider: queued.target.provider,
+      }),
+    )) {
+      scheduler.removeQueued(item.runId);
+      queueFinalize({
+        scope: item.scope,
+        scopeKey: item.scopeKey,
+        chatId: item.chatId,
+        runId: item.runId,
+        provider: item.target.provider,
+      });
+    }
+
+    const dispatchedToForget: Array<ActiveRunEntry> = [];
+    const dispatchingToAwait = new Set<string>();
+    for (const item of scheduler.activeMatching(match)) {
+      if (scheduler.isStarting(item.runId)) {
+        scheduler.cancelStarting(item.runId);
+        dispatchingToAwait.add(item.runId);
+      } else {
+        dispatchedToForget.push(item);
+      }
+      queueFinalize(item);
+    }
+
+    return {
+      reason,
+      toFinalize,
+      dispatchedToForget,
+      dispatchingToAwait: Array.from(dispatchingToAwait),
+    };
+  };
+
+  /**
+   * Asynchronous cancellation completion (safe to run outside `scopeSyncMutex`):
+   * awaits runner shutdown and in-flight dispatch fibers, finalizes cancelled
+   * runs in SQLite (guarded by `knownOpenScopes` & `isChatDeleting`), and pumps
+   * the scheduler.
+   */
+  const completeCancelMatchingRuns = (prepared: PreparedRunCancellation): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      yield* Effect.all(
+        [
+          Effect.forEach(
+            prepared.dispatchedToForget,
+            (item) =>
+              supervisor
+                .forgetRun(item.runId, prepared.reason)
+                .pipe(Effect.tap(() => Effect.sync(() => scheduler.releaseActive(item.runId)))),
+            { concurrency: "unbounded", discard: true },
+          ),
+          Effect.forEach(
+            prepared.dispatchingToAwait,
+            (runId) => scheduler.waitForDispatchingToFinish(runId),
+            { concurrency: "unbounded", discard: true },
+          ),
+        ],
+        { concurrency: "unbounded", discard: true },
+      );
+
+      for (const item of prepared.toFinalize) {
+        yield* finalizeWithRetry(item.scope, item.chatId, {
+          runId: item.runId,
+          status: "cancelled",
+          errorCode: prepared.reason,
+          errorMessage: null,
+        });
+      }
+
+      yield* pumpScheduler;
+    });
+
+  /**
    * Cancels and forgets all queued, starting, and dispatched runs matching
    * `match`. Uses `supervisor.forgetRun` and waits for any in-flight
    * `dispatchRun` gate concurrently before returning so callers can safely
@@ -757,79 +861,9 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     reason: string,
     finalizeInStore = true,
   ): Effect.Effect<void> =>
-    Effect.gen(function* () {
-      const toFinalize: Array<ActiveRunEntry> = [];
-      const seenFinalizeIds = new Set<string>();
-      const queueFinalize = (entry: ActiveRunEntry) => {
-        if (finalizeInStore && !seenFinalizeIds.has(entry.runId)) {
-          seenFinalizeIds.add(entry.runId);
-          toFinalize.push(entry);
-        }
-      };
-
-      for (const item of scheduler.queuedMatching((queued) =>
-        match({
-          scope: queued.scope,
-          scopeKey: queued.scopeKey,
-          chatId: queued.chatId,
-          runId: queued.runId,
-          provider: queued.target.provider,
-        }),
-      )) {
-        scheduler.removeQueued(item.runId);
-        queueFinalize({
-          scope: item.scope,
-          scopeKey: item.scopeKey,
-          chatId: item.chatId,
-          runId: item.runId,
-          provider: item.target.provider,
-        });
-      }
-
-      const dispatchedToForget: Array<ActiveRunEntry> = [];
-      const dispatchingToAwait = new Set<string>();
-      for (const item of scheduler.activeMatching(match)) {
-        if (scheduler.isStarting(item.runId)) {
-          scheduler.cancelStarting(item.runId);
-          dispatchingToAwait.add(item.runId);
-        } else {
-          dispatchedToForget.push(item);
-        }
-        queueFinalize(item);
-      }
-
-      // Stop dispatched runs and await in-flight startup/dispatch fibers concurrently
-      // BEFORE finalizing in SQLite or returning to callers that close the DB or trash `workDir`.
-      yield* Effect.all(
-        [
-          Effect.forEach(
-            dispatchedToForget,
-            (item) =>
-              supervisor
-                .forgetRun(item.runId, reason)
-                .pipe(Effect.tap(() => Effect.sync(() => scheduler.releaseActive(item.runId)))),
-            { concurrency: "unbounded", discard: true },
-          ),
-          Effect.forEach(
-            Array.from(dispatchingToAwait),
-            (runId) => scheduler.waitForDispatchingToFinish(runId),
-            { concurrency: "unbounded", discard: true },
-          ),
-        ],
-        { concurrency: "unbounded", discard: true },
-      );
-
-      for (const item of toFinalize) {
-        yield* finalizeWithRetry(item.scope, item.chatId, {
-          runId: item.runId,
-          status: "cancelled",
-          errorCode: reason,
-          errorMessage: null,
-        });
-      }
-
-      yield* pumpScheduler;
-    });
+    Effect.suspend(() =>
+      completeCancelMatchingRuns(prepareCancelMatchingRuns(match, reason, finalizeInStore)),
+    );
 
   return {
     startRun,
@@ -837,6 +871,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     decideApproval,
     recoverRun,
     pumpScheduler,
+    prepareCancelMatchingRuns,
+    completeCancelMatchingRuns,
     cancelMatchingRuns,
   };
 };

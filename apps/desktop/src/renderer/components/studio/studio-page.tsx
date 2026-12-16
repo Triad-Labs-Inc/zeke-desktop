@@ -246,7 +246,7 @@ function StudioMessageTimeline({
                 >
                   <span className="h-px flex-1 bg-border" />
                   <span>
-                    {handoff.fromLabel} → {handoff.toLabel} · Continuing with conversation summary
+                    {handoff.fromLabel} → {handoff.toLabel}
                   </span>
                   <span className="h-px flex-1 bg-border" />
                 </div>
@@ -324,7 +324,7 @@ function StudioMessageTimeline({
           <span className="h-px flex-1 bg-border" />
           <span>
             Next message switches {switches.pendingHandoff.fromLabel} →{" "}
-            {switches.pendingHandoff.toLabel} with a conversation summary
+            {switches.pendingHandoff.toLabel}
           </span>
           <span className="h-px flex-1 bg-border" />
         </div>
