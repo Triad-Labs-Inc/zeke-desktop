@@ -1,5 +1,6 @@
 import type { Editor } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
+import { CellSelection, isInTable } from "@tiptap/pm/tables";
 import {
   useCallback,
   useEffect,
@@ -43,6 +44,7 @@ type ToolbarSnapshot =
       readonly open: true;
       readonly block: BlockKind;
       readonly inCode: boolean;
+      readonly inTable: boolean;
       readonly bold: boolean;
       readonly italic: boolean;
       readonly strike: boolean;
@@ -78,7 +80,13 @@ export function SelectionToolbar({
   const [snapshot, refresh] = useEditorSnapshot<ToolbarSnapshot>(editor, () => {
     const { selection } = editor.state;
     const { from, to, empty } = selection;
-    if (empty || selection instanceof NodeSelection || blurred.current) return closed;
+    if (
+      empty ||
+      selection instanceof NodeSelection ||
+      selection instanceof CellSelection ||
+      blurred.current
+    )
+      return closed;
     if (dismissed.current === selectionKey(selection)) return closed;
     const link: unknown = editor.getAttributes("link")["href"];
     return {
@@ -88,6 +96,7 @@ export function SelectionToolbar({
       ...anchorOf(editor, container.current, from, to),
       block: activeBlockKind(editor),
       inCode: editor.isActive("codeBlock"),
+      inTable: isInTable(editor.state),
       bold: editor.isActive("bold"),
       italic: editor.isActive("italic"),
       strike: editor.isActive("strike"),
@@ -213,47 +222,51 @@ function ToolbarBody({
           <span className="zeke-doc-toolbar__divider" aria-hidden="true" />
         </>
       )}
-      <div className="zeke-doc-toolbar__group">
-        <button
-          type="button"
-          className="zeke-doc-toolbar__block"
-          aria-haspopup="menu"
-          aria-expanded={panel === "blocks"}
-          onMouseDown={keepSelection}
-          onClick={() => setPanel(panel === "blocks" ? "none" : "blocks")}
-        >
-          {blockLabel(snapshot.block)}
-          <ChevronDownIcon />
-        </button>
-        {panel === "blocks" ? (
-          <div
-            className="zeke-doc-menu zeke-doc-toolbar__blocks"
-            role="menu"
-            aria-label="Turn into"
+      {snapshot.inTable ? null : (
+        <div className="zeke-doc-toolbar__group">
+          <button
+            type="button"
+            className="zeke-doc-toolbar__block"
+            aria-haspopup="menu"
+            aria-expanded={panel === "blocks"}
+            onMouseDown={keepSelection}
+            onClick={() => setPanel(panel === "blocks" ? "none" : "blocks")}
           >
-            {blockOptions.map((option) => (
-              <button
-                key={option.kind}
-                type="button"
-                role="menuitemradio"
-                aria-checked={snapshot.block === option.kind}
-                className="zeke-doc-menu__item"
-                onMouseDown={keepSelection}
-                onClick={() => {
-                  setPanel("none");
-                  setBlockKind(editor, option.kind);
-                }}
-              >
-                <span className="zeke-doc-menu__label">{option.label}</span>
-                {snapshot.block === option.kind ? <CheckIcon /> : null}
-              </button>
-            ))}
-          </div>
-        ) : null}
-      </div>
+            {blockLabel(snapshot.block)}
+            <ChevronDownIcon />
+          </button>
+          {panel === "blocks" ? (
+            <div
+              className="zeke-doc-menu zeke-doc-toolbar__blocks"
+              role="menu"
+              aria-label="Turn into"
+            >
+              {blockOptions.map((option) => (
+                <button
+                  key={option.kind}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={snapshot.block === option.kind}
+                  className="zeke-doc-menu__item"
+                  onMouseDown={keepSelection}
+                  onClick={() => {
+                    setPanel("none");
+                    setBlockKind(editor, option.kind);
+                  }}
+                >
+                  <span className="zeke-doc-menu__label">{option.label}</span>
+                  {snapshot.block === option.kind ? <CheckIcon /> : null}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      )}
       {snapshot.inCode ? null : (
         <>
-          <span className="zeke-doc-toolbar__divider" aria-hidden="true" />
+          {snapshot.inTable ? null : (
+            <span className="zeke-doc-toolbar__divider" aria-hidden="true" />
+          )}
           <MarkButton
             label="Bold"
             active={snapshot.bold}

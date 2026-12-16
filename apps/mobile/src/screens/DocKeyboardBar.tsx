@@ -151,42 +151,47 @@ export function DocKeyboardBar({
           <View
             accessibilityRole="toolbar"
             accessibilityLabel="More formatting"
-            style={[styles.trayMarks, { borderBottomColor: colors.border }]}
+            style={[
+              styles.trayMarks,
+              toolbar.inTable ? { borderBottomWidth: 0 } : { borderBottomColor: colors.border },
+            ]}
           >
             {trayButtons.map((button) => renderButton(button, true))}
           </View>
-          <View accessibilityRole="menu" accessibilityLabel="Turn into" style={styles.trayBlocks}>
-            {blockChoices.map((choice) => {
-              const active = choice === toolbar.block;
-              return (
-                <Pressable
-                  key={choice}
-                  accessibilityRole="menuitem"
-                  accessibilityLabel={blockChoiceLabels[choice]}
-                  accessibilityState={{ selected: active }}
-                  onPress={() => {
-                    setBlocksOpen(false);
-                    // Chosen from the menu, a kind is set, never toggled back to text.
-                    onCommand({ kind: "block", block: choice });
-                  }}
-                  style={({ pressed }) => [
-                    styles.trayItem,
-                    {
-                      borderRadius: radii.sm,
-                      backgroundColor: pressed || active ? colors.selected : "transparent",
-                    },
-                  ]}
-                >
-                  <AppText variant="body" numberOfLines={1} style={styles.trayLabel}>
-                    {blockChoiceLabels[choice]}
-                  </AppText>
-                  {active ? (
-                    <Check size={16} color={colors.onSurface} strokeWidth={iconStrokeWidth} />
-                  ) : null}
-                </Pressable>
-              );
-            })}
-          </View>
+          {toolbar.inTable ? null : (
+            <View accessibilityRole="menu" accessibilityLabel="Turn into" style={styles.trayBlocks}>
+              {blockChoices.map((choice) => {
+                const active = choice === toolbar.block;
+                return (
+                  <Pressable
+                    key={choice}
+                    accessibilityRole="menuitem"
+                    accessibilityLabel={blockChoiceLabels[choice]}
+                    accessibilityState={{ selected: active }}
+                    onPress={() => {
+                      setBlocksOpen(false);
+                      // Chosen from the menu, a kind is set, never toggled back to text.
+                      onCommand({ kind: "block", block: choice });
+                    }}
+                    style={({ pressed }) => [
+                      styles.trayItem,
+                      {
+                        borderRadius: radii.sm,
+                        backgroundColor: pressed || active ? colors.selected : "transparent",
+                      },
+                    ]}
+                  >
+                    <AppText variant="body" numberOfLines={1} style={styles.trayLabel}>
+                      {blockChoiceLabels[choice]}
+                    </AppText>
+                    {active ? (
+                      <Check size={16} color={colors.onSurface} strokeWidth={iconStrokeWidth} />
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
         </View>
       ) : null}
       <View

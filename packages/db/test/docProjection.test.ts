@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { DocBlockKind } from "@zeke/shared/docRules";
+import { docFormatVersion, docTableFormatVersion, type DocBlockKind } from "@zeke/shared/docRules";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, drizzleOf, toDatabaseError } from "../src/Database.ts";
@@ -431,23 +431,89 @@ describe("a doc the projection cannot reach", () => {
   );
 
   it.live(
-    "never overwrites the copy from a newer format than the doc's",
+    "never overwrites the copy from a format newer than this code knows, and raises docs.format_version for known newer formats",
     () =>
       atLocalDatabase(
         Effect.gen(function* () {
           const doc = yield* makeDoc("Fernhill");
           yield* doc.project([block("a", "One")]);
-          const result = yield* projectDocBlocks({
+          const future = yield* projectDocBlocks({
             workspaceId: doc.workspaceId,
             docId: doc.docId,
-            formatVersion: 2,
+            formatVersion: docFormatVersion + 1,
             blocks: [block("z", "Future")],
             editedAt: new Date(),
           });
-          assert.deepStrictEqual(result, { kind: "unsupported_format" });
+          assert.deepStrictEqual(future, { kind: "unsupported_format" });
           assert.deepStrictEqual(
             (yield* listDocBlocks(doc.access)).map((row) => row.blockId),
             ["a"],
+          );
+
+          // A doc room that raised its format to v3 on a table edit raises
+          // Postgres' `docs.format_version` and stores the `table` block row.
+          const raised = yield* projectDocBlocks({
+            workspaceId: doc.workspaceId,
+            docId: doc.docId,
+            formatVersion: docTableFormatVersion,
+            blocks: [block("t1", "Check\tStatus\nCI\tPending", "table")],
+            editedAt: new Date(Date.now() + 1_000),
+          });
+          assert.strictEqual(raised.kind, "updated");
+          const storedBlocks = yield* listDocBlocks(doc.access);
+          assert.deepStrictEqual(
+            storedBlocks.map(({ blockId, kind, text }) => ({ blockId, kind, text })),
+            [{ blockId: "t1", kind: "table", text: "Check\tStatus\nCI\tPending" }],
+          );
+          const refreshed = yield* findDocAccess(doc.member, doc.docId);
+          assert.strictEqual(refreshed.formatVersion, docTableFormatVersion);
+
+          // Non-integer formatVersion is refused.
+          const nonInt = yield* projectDocBlocks({
+            workspaceId: doc.workspaceId,
+            docId: doc.docId,
+            formatVersion: 1.5,
+            blocks: [block("x", "Bad")],
+            editedAt: new Date(Date.now() + 2_000),
+          });
+          assert.deepStrictEqual(nonInt, { kind: "unsupported_format" });
+
+          // A stale projection with a higher formatVersion must NOT mutate docs.format_version.
+          const staleDoc = yield* makeDoc("StaleCheck");
+          const tNew = new Date("2030-02-02T00:00:00Z");
+          yield* staleDoc.project([block("a", "Fresh")], tNew);
+          const staleRes = yield* projectDocBlocks({
+            workspaceId: staleDoc.workspaceId,
+            docId: staleDoc.docId,
+            formatVersion: docTableFormatVersion,
+            blocks: [block("t", "Old", "table")],
+            editedAt: new Date("2030-02-01T00:00:00Z"),
+          });
+          assert.deepStrictEqual(staleRes, { kind: "stale" });
+          assert.strictEqual(
+            (yield* findDocAccess(staleDoc.member, staleDoc.docId)).formatVersion,
+            1,
+          );
+
+          // If Postgres already holds a future format (> docFormatVersion), a delayed older projection
+          // must return unsupported_format and leave doc_blocks untouched.
+          const drizzle = drizzleOf(yield* Database);
+          yield* drizzle
+            .update(docs)
+            .set({ formatVersion: docFormatVersion + 1 })
+            .where(eq(docs.id, doc.docId))
+            .pipe(Effect.mapError(toDatabaseError));
+          const delayed = yield* projectDocBlocks({
+            workspaceId: doc.workspaceId,
+            docId: doc.docId,
+            formatVersion: docFormatVersion,
+            blocks: [block("overwrite", "Should not land")],
+            editedAt: new Date(Date.now() + 5_000),
+          });
+          assert.deepStrictEqual(delayed, { kind: "unsupported_format" });
+          assert.deepStrictEqual(
+            (yield* listDocBlocks(doc.access)).map((row) => row.blockId),
+            ["t1"],
           );
         }),
       ),

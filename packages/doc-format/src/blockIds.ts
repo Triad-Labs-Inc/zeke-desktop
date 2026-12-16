@@ -6,11 +6,12 @@ import { ySyncPluginKey } from "@tiptap/y-tiptap";
 
 /**
  * The nodes that carry a permanent `blockId`: every text block, the
- * horizontal rule, and the media blocks (an image, a link preview), which a
- * comment can stand on by their id. Each one is one row of the readable
- * copy (`extractDocBlocks`). Containers (lists, list items, task items,
- * quotes) carry no id, so a row never holds another row; a paragraph
- * inside a list item takes its kind from that item instead.
+ * horizontal rule, tables, and the media blocks (an image, a link preview),
+ * which a comment can stand on by their id. Each one is one row of the
+ * readable copy (`extractDocBlocks`). Containers (lists, list items, task
+ * items, quotes) carry no id, so a row never holds another row; a paragraph
+ * inside a list item takes its kind from that item instead, and paragraphs
+ * inside a table stay part of the table's own block.
  */
 export const blockIdNodeTypes = [
   "paragraph",
@@ -19,6 +20,7 @@ export const blockIdNodeTypes = [
   "horizontalRule",
   "docImage",
   "docLinkPreview",
+  "table",
 ] as const;
 
 const blockIdNodeTypeSet: ReadonlySet<string> = new Set(blockIdNodeTypes);
@@ -165,6 +167,7 @@ export const BlockId = Extension.create({
 
           const occurrences = new Map<string, number[]>();
           const missing: number[] = [];
+          const staleNested: number[] = [];
           newState.doc.descendants((node, position) => {
             if (!carriesBlockId(node)) {
               return true;
@@ -179,6 +182,16 @@ export const BlockId = Extension.create({
               } else {
                 positions.push(position);
               }
+            }
+            // Clear any stale `blockId` carried by paragraphs pasted inside a table
+            // so `blockElementOf` / `findBlock` never match a cell instead of the original block.
+            if (node.type.name === "table") {
+              node.descendants((child, offset) => {
+                if (carriesBlockId(child) && blockIdOf(child) !== null) {
+                  staleNested.push(position + 1 + offset);
+                }
+                return true;
+              });
             }
             return false;
           });
@@ -217,6 +230,9 @@ export const BlockId = Extension.create({
           }
           for (const position of needsId) {
             transaction.setNodeAttribute(position, "blockId", crypto.randomUUID());
+          }
+          for (const position of staleNested) {
+            transaction.setNodeAttribute(position, "blockId", null);
           }
           if (!transaction.docChanged && blockIdPluginKey.getState(newState) === false) {
             return null;

@@ -5,7 +5,9 @@ export { docBlockKinds, type DocBlockKind } from "@zeke/shared/docRules";
 export {
   decodeYDocFromUpdate,
   extractDocBlocks,
+  inspectYjsUpdateFormat,
   readProseMirrorDocFromYDoc,
+  requiredDocFormatVersionOfNodeName,
   type ExtractedDocBlock,
 } from "./docReading.ts";
 export {
@@ -23,6 +25,17 @@ export {
   stripCommentMarksFromYjsUpdate,
 } from "./docCommentMarks.ts";
 export { DocImage, DocLinkPreview } from "./docMediaNodes.ts";
+export {
+  docTableAlignments,
+  docTableMaxSpan,
+  docTableNodeNames,
+  normalizeDocTableAlignment,
+  Table,
+  TableCell,
+  TableHeader,
+  TableRow,
+  type DocTableAlignment,
+} from "./docTableNodes.ts";
 export {
   collectDocImageIdsFromYjsUpdate,
   collectDocLinkPreviewUrlsFromYjsUpdate,

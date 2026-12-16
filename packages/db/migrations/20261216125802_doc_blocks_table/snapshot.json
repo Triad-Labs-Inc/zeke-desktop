@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "80a865cc-b60d-4d40-831a-9c8546cee65d",
+  "prevIds": [
+    "70e2ebdc-9d4f-4aa0-b856-63d56667ba20"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "doc_blocks"
+      ],
+      "writes": [
+        "s|ck|public.doc_blocks.doc_blocks_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.doc_blocks",
+        "n|sch|public",
+        "n|col|public.doc_blocks.kind",
+        "e|col|public.doc_blocks.kind"
+      ],
+      "sqlHash": "43c9836aa72cad8d"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"doc_blocks\",\"doc_blocks_kind_check\"]",
+      "set": {
+        "value": "\"kind\" in ('paragraph', 'heading1', 'heading2', 'heading3', 'bulletItem', 'orderedItem', 'taskItem', 'blockquote', 'codeBlock', 'horizontalRule', 'image', 'linkPreview', 'table')"
+      }
+    }
+  ]
+}

@@ -1,5 +1,10 @@
 import { Fragment, Mark, type Node as ProseMirrorNode, type Schema, Slice } from "@tiptap/pm/model";
-import { docHeadingLevels, isSafeDocLinkUrl } from "@zeke/doc-format";
+import {
+  docHeadingLevels,
+  docTableMaxSpan,
+  isSafeDocLinkUrl,
+  type DocTableAlignment,
+} from "@zeke/doc-format";
 
 /**
  * Pure, linear-time CommonMark/GFM Markdown parser that builds a ProseMirror
@@ -8,13 +13,17 @@ import { docHeadingLevels, isSafeDocLinkUrl } from "@zeke/doc-format";
  * Security & performance invariants:
  * - Never constructs HTML strings or invokes an HTML parser.
  * - Every link URL is validated with `isSafeDocLinkUrl` (only absolute
- *   `http:`, `https:`, and `mailto:`); unsafe links stay literal plain text.
+ *   `http:`, `https:`, and `mailto:`); links with other URI schemes (such as
+ *   `t3-thread:`, `slack:`, `javascript:`, `data:`, `file:`) render only their
+ *   readable label as inert text with no `link` mark, and non-URI targets stay
+ *   literal plain text.
  * - Markdown images (`![alt](url)`) never create `docImage` nodes and stay
  *   literal plain text.
  * - Input length is capped (`maxMarkdownPasteChars`), block nesting is capped
- *   (`maxBlockNestingDepth`), and inline scanning uses precomputed lookup
- *   tables + CommonMark's `openersBottom` delimiter algorithm so hostile input
- *   runs in linear time without backtracking regexes.
+ *   (`maxBlockNestingDepth`), table dimensions are capped (`maxTableColumns`,
+ *   `maxTableCells`), and inline scanning uses precomputed lookup tables +
+ *   CommonMark's `openersBottom` delimiter algorithm so hostile input runs in
+ *   linear time without backtracking regexes.
  * - Returns `null` when no actual Markdown construct matched so plain-text
  *   pastes and standalone URL pastes (`LinkPreviewPaste`) run untouched.
  */
@@ -22,6 +31,8 @@ import { docHeadingLevels, isSafeDocLinkUrl } from "@zeke/doc-format";
 export const maxMarkdownPasteChars = 500_000;
 export const maxBlockNestingDepth = 8;
 export const maxEmphasisDepth = 8;
+export const maxTableColumns = docTableMaxSpan;
+export const maxTableCells = 5_000;
 
 const maxHeadingLevel = Math.max(...docHeadingLevels);
 const maxUrlParenDepth = 8;
@@ -417,6 +428,325 @@ const matchListMarker = (line: string, maxIndent = 3): ListMarkerMatch | null =>
 const isSameListKind = (a: ListMarkerMatch, b: ListMarkerMatch): boolean =>
   a.kind === b.kind && (a.kind !== "ordered" || a.delimiter === b.delimiter);
 
+// ---------------------------------------------------------------------------
+// GFM Table helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Builds a linear-time backtick-run index for a single table row line so pipes
+ * inside inline code spans (`` `a | b` ``) do not split table cells.
+ */
+const buildBacktickRuns = (line: string): ReadonlyMap<number, ReadonlyArray<number>> => {
+  const runs = new Map<number, number[]>();
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== "`") {
+      i += 1;
+      continue;
+    }
+    const start = i;
+    while (i < line.length && line[i] === "`") {
+      i += 1;
+    }
+    const len = i - start;
+    const existing = runs.get(len);
+    if (existing === undefined) {
+      runs.set(len, [start]);
+    } else {
+      existing.push(start);
+    }
+  }
+  return runs;
+};
+
+const findRowClosingBackticks = (
+  runs: ReadonlyMap<number, ReadonlyArray<number>>,
+  start: number,
+  runLength: number,
+  end: number,
+): number | undefined => {
+  const starts = runs.get(runLength);
+  if (starts === undefined) return undefined;
+  const minPos = start + runLength;
+  let lo = 0;
+  let hi = starts.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (starts[mid]! < minPos) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  const closing = starts[lo];
+  if (closing === undefined || closing + runLength > end) return undefined;
+  return closing;
+};
+
+/** Unescapes GFM `\|` inside a table cell code span while preserving `\\`. */
+const unescapePipesInCodeSpan = (raw: string): string => {
+  if (!raw.includes("\\|")) return raw;
+  let out = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (ch === "\\" && i + 1 < raw.length) {
+      const next = raw[i + 1]!;
+      if (next === "|") {
+        out += "|";
+        i += 1;
+        continue;
+      }
+      if (next === "\\") {
+        out += "\\\\";
+        i += 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+};
+
+/**
+ * Splits a single GFM table row into trimmed cell strings, or `null` if the
+ * line is indented past 3 columns or has no unescaped `|` delimiter outside
+ * inline code spans. Preserves escaped pipes (`\|`) and pipes inside code spans
+ * (`` `a | b` ``).
+ */
+const splitTableRow = (line: string): string[] | null => {
+  const { columns, index } = indentInfo(line);
+  if (columns > 3 || index >= line.length || !line.includes("|")) return null;
+
+  let end = line.length;
+  while (end > index && (line[end - 1] === " " || line[end - 1] === "\t")) {
+    end -= 1;
+  }
+  if (end <= index) return null;
+
+  const hasLeadingPipe = line[index] === "|";
+  let scanStart = hasLeadingPipe ? index + 1 : index;
+
+  // Check if the last character is an unescaped trailing border pipe.
+  let hasTrailingPipe = false;
+  let scanEnd = end;
+  if (scanEnd > scanStart && line[scanEnd - 1] === "|") {
+    let slashes = 0;
+    for (let i = scanEnd - 2; i >= scanStart && line[i] === "\\"; i -= 1) {
+      slashes += 1;
+    }
+    if (slashes % 2 === 0) {
+      hasTrailingPipe = true;
+      scanEnd -= 1;
+    }
+  }
+
+  // A bare single `|` with nothing else is not a table row.
+  if (hasLeadingPipe && !hasTrailingPipe && scanStart === scanEnd) {
+    return null;
+  }
+
+  const backtickRuns = line.includes("`") ? buildBacktickRuns(line) : null;
+  const cells: string[] = [];
+  let current = "";
+  let foundInnerPipe = false;
+  let i = scanStart;
+
+  while (i < scanEnd) {
+    const ch = line[i]!;
+    if (ch === "\\" && i + 1 < scanEnd) {
+      const next = line[i + 1]!;
+      if (next === "|") {
+        current += "|";
+        i += 2;
+        continue;
+      }
+      if (next === "\\") {
+        // Keep `\\` intact so `parseInlines` unescapes it to `\` and any
+        // immediately following `|` acts as a real cell delimiter.
+        current += "\\\\";
+        i += 2;
+        continue;
+      }
+      if (escapable.has(next)) {
+        // Consume escaped punctuation (including `\``) as a pair so an escaped
+        // backtick cannot open a code span and swallow a column separator.
+        current += ch + next;
+        i += 2;
+        continue;
+      }
+      current += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "`" && backtickRuns !== null) {
+      let runEnd = i;
+      while (runEnd < scanEnd && line[runEnd] === "`") {
+        runEnd += 1;
+      }
+      const runLength = runEnd - i;
+      const closing = findRowClosingBackticks(backtickRuns, i, runLength, scanEnd);
+      if (closing !== undefined) {
+        current += line.slice(i, runEnd);
+        current += unescapePipesInCodeSpan(line.slice(runEnd, closing));
+        current += line.slice(closing, closing + runLength);
+        i = closing + runLength;
+        continue;
+      }
+      current += line.slice(i, runEnd);
+      i = runEnd;
+      continue;
+    }
+    if (ch === "|") {
+      foundInnerPipe = true;
+      cells.push(current.trim());
+      current = "";
+      i += 1;
+      continue;
+    }
+    current += ch;
+    i += 1;
+  }
+
+  if (!hasLeadingPipe && !hasTrailingPipe && !foundInnerPipe) {
+    return null;
+  }
+  cells.push(current.trim());
+  return cells;
+};
+
+/**
+ * Parses a GFM table delimiter row (e.g. `|---|:---:|---:|`), returning each
+ * column's alignment, or `null` if the line is not a valid delimiter row.
+ */
+const parseTableDelimiterRow = (line: string): ReadonlyArray<DocTableAlignment | null> | null => {
+  const { columns, index } = indentInfo(line);
+  if (columns > 3 || index >= line.length || !line.includes("|")) return null;
+  for (let i = index; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (ch !== "|" && ch !== "-" && ch !== ":" && ch !== " " && ch !== "\t") {
+      return null;
+    }
+  }
+  const cells = splitTableRow(line);
+  if (cells === null || cells.length === 0 || cells.length > maxTableColumns) return null;
+
+  const alignments: Array<DocTableAlignment | null> = [];
+  for (const cell of cells) {
+    if (cell.length === 0) return null;
+    const leftColon = cell.startsWith(":");
+    const rightColon = cell.endsWith(":");
+    const dashStart = leftColon ? 1 : 0;
+    const dashEnd = rightColon ? cell.length - 1 : cell.length;
+    if (dashEnd <= dashStart) return null;
+    for (let i = dashStart; i < dashEnd; i += 1) {
+      if (cell[i] !== "-") return null;
+    }
+    alignments.push(
+      leftColon && rightColon ? "center" : leftColon ? "left" : rightColon ? "right" : null,
+    );
+  }
+  return alignments;
+};
+
+interface TableHeaderMatch {
+  readonly headers: ReadonlyArray<string>;
+  readonly alignments: ReadonlyArray<DocTableAlignment | null>;
+}
+
+const matchTableStart = (
+  lines: ReadonlyArray<string>,
+  index: number,
+  end: number,
+): TableHeaderMatch | null => {
+  if (index + 1 >= end) return null;
+  const alignments = parseTableDelimiterRow(lines[index + 1]!);
+  if (alignments === null) return null;
+  const headers = splitTableRow(lines[index]!);
+  if (headers === null || headers.length !== alignments.length) return null;
+  return { headers, alignments };
+};
+
+type ParsedTable =
+  | { readonly kind: "table"; readonly node: ProseMirrorNode; readonly nextIndex: number }
+  | { readonly kind: "overflow"; readonly skipUntil: number };
+
+const parseTable = (
+  lines: ReadonlyArray<string>,
+  start: number,
+  end: number,
+  headerMatch: TableHeaderMatch,
+  depth: number,
+  ctx: ParseContext,
+): ParsedTable | null => {
+  const { schema } = ctx;
+  const tableType = schema.nodes["table"];
+  const rowType = schema.nodes["tableRow"];
+  const headerType = schema.nodes["tableHeader"];
+  const cellType = schema.nodes["tableCell"];
+  const paragraphType = schema.nodes["paragraph"];
+  if (
+    tableType === undefined ||
+    rowType === undefined ||
+    headerType === undefined ||
+    cellType === undefined ||
+    paragraphType === undefined
+  ) {
+    return null;
+  }
+
+  const colCount = headerMatch.alignments.length;
+  const bodyRows: string[][] = [];
+  let scan = start + 2;
+  let totalCells = colCount;
+
+  while (scan < end) {
+    const candidate = lines[scan]!;
+    if (isBlankLine(candidate)) break;
+    if (startsBlockConstruct(candidate, depth)) break;
+    const cells = splitTableRow(candidate);
+    if (cells === null) break;
+    totalCells += colCount;
+    if (totalCells > maxTableCells) {
+      // Advance past the entire contiguous pipe-row block once so `parseBlocks`
+      // never re-scans subsequent header/delimiter pairs inside an oversized run.
+      scan += 1;
+      while (scan < end) {
+        const trailing = lines[scan]!;
+        if (isBlankLine(trailing) || startsBlockConstruct(trailing, depth)) break;
+        if (splitTableRow(trailing) === null) break;
+        scan += 1;
+      }
+      return { kind: "overflow", skipUntil: scan };
+    }
+    bodyRows.push(cells);
+    scan += 1;
+  }
+
+  const buildRow = (cells: ReadonlyArray<string>, isHeader: boolean): ProseMirrorNode => {
+    const cellNodeType = isHeader ? headerType : cellType;
+    const cellNodes: ProseMirrorNode[] = [];
+    for (let col = 0; col < colCount; col += 1) {
+      const raw = col < cells.length ? cells[col]! : "";
+      const inlineNodes = raw === "" ? [] : parseInlines(raw, ctx);
+      const paragraph =
+        inlineNodes.length === 0 ? paragraphType.create() : paragraphType.create(null, inlineNodes);
+      const align = headerMatch.alignments[col] ?? null;
+      cellNodes.push(cellNodeType.create(align === null ? null : { align }, [paragraph]));
+    }
+    return rowType.create(null, cellNodes);
+  };
+
+  const rows: ProseMirrorNode[] = [
+    buildRow(headerMatch.headers, true),
+    ...bodyRows.map((row) => buildRow(row, false)),
+  ];
+  return {
+    kind: "table",
+    node: tableType.create(null, rows),
+    nextIndex: scan,
+  };
+};
+
 const startsBlockConstruct = (line: string, depth: number): boolean => {
   if (matchFenceOpening(line) !== null) return true;
   if (isHorizontalRule(line)) return true;
@@ -471,6 +801,7 @@ const parseBlocks = (
   const { schema } = ctx;
   const blocks: ProseMirrorNode[] = [];
   let index = start;
+  let skipTablesBefore = start;
 
   while (index < end) {
     const line = lines[index]!;
@@ -569,6 +900,23 @@ const parseBlocks = (
       }
     }
 
+    // 5.5. GFM Table
+    if (schema.nodes["table"] !== undefined && index >= skipTablesBefore) {
+      const tableStart = matchTableStart(lines, index, end);
+      if (tableStart !== null) {
+        const parsed = parseTable(lines, index, end, tableStart, depth, ctx);
+        if (parsed !== null) {
+          if (parsed.kind === "table") {
+            blocks.push(parsed.node);
+            ctx.hasMarkdownFormatting = true;
+            index = parsed.nextIndex;
+            continue;
+          }
+          skipTablesBefore = parsed.skipUntil;
+        }
+      }
+    }
+
     // 6. Paragraph (or Setext heading if immediately underlined with `=` / `-`)
     const paraLines: string[] = [line];
     let next = index + 1;
@@ -583,6 +931,13 @@ const parseBlocks = (
         break;
       }
       if (startsBlockConstruct(candidate, depth)) break;
+      if (
+        schema.nodes["table"] !== undefined &&
+        next >= skipTablesBefore &&
+        matchTableStart(lines, next, end) !== null
+      ) {
+        break;
+      }
       paraLines.push(candidate);
       next += 1;
     }
@@ -736,7 +1091,8 @@ const parseList = (
           !startsBlockConstruct(line, depth) &&
           !startsBlockConstruct(trimmed, depth) &&
           matchSetextUnderline(line) === null &&
-          matchSetextUnderline(trimmed) === null
+          matchSetextUnderline(trimmed) === null &&
+          (schema.nodes["table"] === undefined || matchTableStart(lines, scan, end) === null)
         ) {
           rawContinuation.push({ line: trimmed, indent: columns, lazy: true });
           scan += 1;
@@ -1165,12 +1521,33 @@ interface DelimToken {
   readonly canClose: boolean;
 }
 
+/**
+ * Whether `url` has a syntactically valid URI scheme (such as `t3-thread:`,
+ * `slack:`, `vscode:`, `javascript:`, `data:`, `file:`) that `isSafeDocLinkUrl`
+ * does not allow. Non-URI targets like `/relative/path` or `bar` return `false`
+ * so plain text/code stays untouched.
+ */
+const hasUnsupportedLinkScheme = (url: string): boolean => {
+  const trimmed = url.trim();
+  if (trimmed === "" || isSafeDocLinkUrl(trimmed)) return false;
+  try {
+    return new URL(trimmed).protocol !== "";
+  } catch {
+    return false;
+  }
+};
+
 type InlineToken =
   | { readonly kind: "text"; text: string }
   | { readonly kind: "code"; readonly text: string }
   | {
       readonly kind: "link";
       readonly url: string;
+      readonly labelStart: number;
+      readonly labelEnd: number;
+    }
+  | {
+      readonly kind: "inert-link";
       readonly labelStart: number;
       readonly labelEnd: number;
     }
@@ -1473,10 +1850,7 @@ const parseInlineRange = (
       if (link === undefined) {
         appendPlainToken(tokens, "[");
         index += 1;
-      } else if (!isSafeDocLinkUrl(link.url)) {
-        appendPlainToken(tokens, source.slice(index, link.end));
-        index = link.end;
-      } else {
+      } else if (isSafeDocLinkUrl(link.url)) {
         tokens.push({
           kind: "link",
           url: link.url.trim(),
@@ -1484,6 +1858,22 @@ const parseInlineRange = (
           labelEnd: link.labelEnd,
         });
         ctx.hasMarkdownFormatting = true;
+        index = link.end;
+      } else if (
+        hasUnsupportedLinkScheme(link.url) &&
+        source.slice(index + 1, link.labelEnd).trim() !== ""
+      ) {
+        // Unsupported URI schemes (e.g. `t3-thread://`, `slack://`, `javascript:`)
+        // render their readable label as inert text with no link mark.
+        tokens.push({
+          kind: "inert-link",
+          labelStart: index + 1,
+          labelEnd: link.labelEnd,
+        });
+        ctx.hasMarkdownFormatting = true;
+        index = link.end;
+      } else {
+        appendPlainToken(tokens, source.slice(index, link.end));
         index = link.end;
       }
       continue;
@@ -1621,6 +2011,18 @@ const parseInlineRange = (
         token.labelEnd,
         false,
         linkMarks,
+        ctx,
+      );
+      out.push(...children);
+      continue;
+    }
+    if (token.kind === "inert-link") {
+      const children = parseInlineRange(
+        tables,
+        token.labelStart,
+        token.labelEnd,
+        false,
+        activeMarks(),
         ctx,
       );
       out.push(...children);

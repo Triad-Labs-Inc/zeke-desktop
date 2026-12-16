@@ -19,6 +19,7 @@ import {
 export const initialToolbarState: ToolbarState = {
   block: "paragraph",
   inCode: false,
+  inTable: false,
   bold: false,
   italic: false,
   strike: false,
@@ -31,6 +32,7 @@ export const initialToolbarState: ToolbarState = {
 export const sameToolbarState = (left: ToolbarState, right: ToolbarState): boolean =>
   left.block === right.block &&
   left.inCode === right.inCode &&
+  left.inTable === right.inTable &&
   left.bold === right.bold &&
   left.italic === right.italic &&
   left.strike === right.strike &&
@@ -49,6 +51,7 @@ export const blockChoiceLabels: Readonly<Record<BlockChoice, string>> = {
   taskList: "To-do list",
   blockquote: "Quote",
   codeBlock: "Code block",
+  table: "Table",
   divider: "Divider",
 };
 
@@ -117,12 +120,19 @@ export const isButtonActive = (
   }
 };
 
-/** Whether the button can be pressed: no inline formatting goes into a code block. */
-export const isButtonEnabled = (button: KeyboardBarButton, state: ToolbarState): boolean =>
-  !(
+/** Whether the button can be pressed: no inline formatting in code blocks, and no block conversions inside table cells. */
+export const isButtonEnabled = (button: KeyboardBarButton, state: ToolbarState): boolean => {
+  if (
     state.inCode &&
     ((inlineMarks as ReadonlyArray<string>).includes(button.id) || button.id === "link")
-  );
+  ) {
+    return false;
+  }
+  if (state.inTable && (button.id === "bulletList" || button.id === "taskList")) {
+    return false;
+  }
+  return true;
+};
 
 /** What pressing the button does. */
 export type ButtonAction =
@@ -135,7 +145,8 @@ export type ButtonAction =
 /** Choosing a block: the kind it already is turns it back into text, as a toggle. */
 const blockCommand = (choice: BlockChoice, state: ToolbarState): FormatCommand => ({
   kind: "block",
-  block: choice !== "divider" && choice === state.block ? "paragraph" : choice,
+  block:
+    choice !== "divider" && choice !== "table" && choice === state.block ? "paragraph" : choice,
 });
 
 export const buttonAction = (button: KeyboardBarButton, state: ToolbarState): ButtonAction => {

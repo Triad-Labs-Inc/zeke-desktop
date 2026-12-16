@@ -4,6 +4,7 @@ import type { DocBlockKind } from "@zeke/shared/docRules";
 import { uuidPattern } from "@zeke/shared/uuids";
 import { decodeYDocFromUpdate, readProseMirrorDocFromYDoc } from "./docReading.ts";
 import { isSafeDocLinkUrl } from "./docLinks.ts";
+import { docTableMaxSpan, normalizeDocTableAlignment } from "./docTableNodes.ts";
 
 /**
  * A doc's text as read-only HTML, for its public page (`/p/<token>` on the
@@ -223,6 +224,82 @@ const renderLinkPreview = (rawUrl: unknown, media: PublicDocMedia): string => {
   );
 };
 
+const spanAttrOf = (value: unknown): number | null =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 2 && value <= docTableMaxSpan
+    ? value
+    : null;
+
+const renderTableCell = (node: ProseMirrorNode, media: PublicDocMedia): string => {
+  const tag = node.type.name === "tableHeader" ? "th" : "td";
+  const align = normalizeDocTableAlignment(node.attrs["align"]);
+  const colspan = spanAttrOf(node.attrs["colspan"]);
+  const rowspan = spanAttrOf(node.attrs["rowspan"]);
+  const attrs =
+    (align === null ? "" : ` class="doc-cell-align-${align}"`) +
+    (colspan === null ? "" : ` colspan="${colspan}"`) +
+    (rowspan === null ? "" : ` rowspan="${rowspan}"`);
+  return `<${tag}${attrs}>${renderChildren(node, media)}</${tag}>`;
+};
+
+const renderTableRow = (row: ProseMirrorNode, media: PublicDocMedia): string => {
+  let cells = "";
+  row.forEach((cell) => {
+    cells += renderTableCell(cell, media);
+  });
+  return `<tr>${cells}</tr>`;
+};
+
+const isHeaderRow = (row: ProseMirrorNode): boolean => {
+  if (row.childCount === 0) return false;
+  let allHeaders = true;
+  row.forEach((cell) => {
+    // HTML5 forbids rowspans from crossing `<thead>` into `<tbody>`.
+    if (cell.type.name !== "tableHeader" || spanAttrOf(cell.attrs["rowspan"]) !== null) {
+      allHeaders = false;
+    }
+  });
+  return allHeaders;
+};
+
+const renderTable = (table: ProseMirrorNode, media: PublicDocMedia): string => {
+  const rows: ProseMirrorNode[] = [];
+  table.forEach((row) => {
+    rows.push(row);
+  });
+  if (rows.length === 0) return "";
+  const first = rows[0]!;
+  if (isHeaderRow(first)) {
+    const head = `<thead>${renderTableRow(first, media)}</thead>`;
+    const bodyRows = rows
+      .slice(1)
+      .map((row) => renderTableRow(row, media))
+      .join("");
+    const body = bodyRows === "" ? "" : `<tbody>${bodyRows}</tbody>`;
+    return `<div class="doc-table-wrap"><table>${head}${body}</table></div>`;
+  }
+  const bodyRows = rows.map((row) => renderTableRow(row, media)).join("");
+  return `<div class="doc-table-wrap"><table><tbody>${bodyRows}</tbody></table></div>`;
+};
+
+const renderTableBlock = (rawText: string): string => {
+  if (rawText === "") return "";
+  const lines = rawText.split("\n");
+  const rows = lines.map((line) => line.split("\t"));
+  if (rows.length > 1) {
+    const headCells = rows[0]!.map((cell) => `<th><p>${escapeHtml(cell)}</p></th>`).join("");
+    const bodyRows = rows
+      .slice(1)
+      .map(
+        (cells) =>
+          `<tr>${cells.map((cell) => `<td><p>${escapeHtml(cell)}</p></td>`).join("")}</tr>`,
+      )
+      .join("");
+    return `<div class="doc-table-wrap"><table><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
+  }
+  const bodyCells = rows[0]!.map((cell) => `<td><p>${escapeHtml(cell)}</p></td>`).join("");
+  return `<div class="doc-table-wrap"><table><tbody><tr>${bodyCells}</tr></tbody></table></div>`;
+};
+
 const renderChildren = (node: ProseMirrorNode, media: PublicDocMedia): string => {
   let html = "";
   node.forEach((child) => {
@@ -269,6 +346,13 @@ const renderNode = (node: ProseMirrorNode, media: PublicDocMedia): string => {
       return renderImage(node, media);
     case "docLinkPreview":
       return renderLinkPreview(node.attrs["url"], media);
+    case "table":
+      return renderTable(node, media);
+    case "tableRow":
+      return renderTableRow(node, media);
+    case "tableHeader":
+    case "tableCell":
+      return renderTableCell(node, media);
     default:
       // A node this renderer does not name: its content, never its markup.
       return node.isText ? renderText(node) : renderChildren(node, media);
@@ -343,6 +427,8 @@ const renderBlock = (block: PublicDocBlock, media: PublicDocMedia): string => {
         : `<figure class="doc-image ${docImageAlignmentClass(undefined)}">${figcaption(block.text.trim())}</figure>`;
     case "linkPreview":
       return renderLinkPreview(block.text, media);
+    case "table":
+      return renderTableBlock(block.text);
     default:
       return `<p>${text}</p>`;
   }

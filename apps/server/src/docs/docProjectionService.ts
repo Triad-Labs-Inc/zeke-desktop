@@ -118,7 +118,9 @@ export const makeDocProjection = (deps: {
           yield* Effect.logWarning("The shrink guard kept a doc's readable copy.");
           break;
         case "unsupported_format":
-          yield* Effect.logWarning("A doc projection's format is newer than its doc's; skipped.");
+          yield* Effect.logWarning(
+            "A doc projection met a format this server does not know; skipped.",
+          );
           break;
         case "stale":
           // A newer snapshot was already projected; this one is done.

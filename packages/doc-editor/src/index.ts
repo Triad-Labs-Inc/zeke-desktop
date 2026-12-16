@@ -7,6 +7,18 @@ export {
 } from "./DocEditor.tsx";
 export { activeBlockKind, setBlockKind, slashCommands } from "./blocks.ts";
 export {
+  addTableColumnAfter,
+  addTableColumnBefore,
+  addTableRowAfter,
+  addTableRowBefore,
+  deleteCurrentTable,
+  deleteTableColumn,
+  deleteTableRow,
+  exitTableAfter,
+  insertTable,
+  isInTable,
+} from "./docTables.ts";
+export {
   commentableSelectionOf,
   commentRefusalOf,
   domSelectionRange,

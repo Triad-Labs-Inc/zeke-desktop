@@ -1,4 +1,4 @@
-import type { AnyExtension } from "@tiptap/core";
+import { InputRule, type AnyExtension } from "@tiptap/core";
 import { Placeholder } from "@tiptap/extensions";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import { createCollaborativeDocExtensions, isSafeDocLinkUrl } from "@zeke/doc-format";
@@ -23,6 +23,7 @@ import {
 import type { CommentSelection } from "./commentSelection.ts";
 import { DocImageWithView } from "./DocImageView.tsx";
 import { DocLinkPreviewWithView } from "./DocLinkPreviewView.tsx";
+import { DocTableWithView, isInTable } from "./docTables.ts";
 import {
   createImageUploadController,
   discardSources,
@@ -55,6 +56,7 @@ import {
 } from "./remoteCursors.ts";
 import { SelectionToolbar } from "./SelectionToolbar.tsx";
 import { SlashMenu } from "./SlashMenu.tsx";
+import { TableToolbar } from "./TableToolbar.tsx";
 import { UploadPlaceholders } from "./UploadCards.tsx";
 
 /** What the person may do in the body: the doc role they hold. */
@@ -189,6 +191,43 @@ const withoutPasteRules = (extension: AnyExtension): AnyExtension => {
   return extended;
 };
 
+// Typing `---` or invoking `setHorizontalRule` inside a table cell would break
+// out and split the table into two malformed tables; block it inside tables
+// while keeping the exact schema of `HorizontalRule`.
+const horizontalRuleGuarded = new WeakMap<AnyExtension, AnyExtension>();
+const withoutHorizontalRuleInTable = (extension: AnyExtension): AnyExtension => {
+  const cached = horizontalRuleGuarded.get(extension);
+  if (cached !== undefined) return cached;
+  const extended = extension.extend({
+    addCommands() {
+      const parent = this.parent?.();
+      if (parent === undefined || typeof parent.setHorizontalRule !== "function")
+        return parent ?? {};
+      const original = parent.setHorizontalRule;
+      return {
+        ...parent,
+        setHorizontalRule: () => (props) => (isInTable(props.state) ? false : original()(props)),
+      };
+    },
+    addInputRules() {
+      const rules = this.parent?.() ?? [];
+      return rules.map(
+        (rule) =>
+          new InputRule({
+            find: rule.find,
+            undoable: rule.undoable,
+            handler: (props) => {
+              if (isInTable(props.state)) return null;
+              return rule.handler(props);
+            },
+          }),
+      );
+    },
+  });
+  horizontalRuleGuarded.set(extension, extended);
+  return extended;
+};
+
 /** The element of the block `blockId`, matched by attribute value so no id goes into a selector. */
 const blockElementOf = (root: HTMLElement, blockId: string): Element | undefined =>
   [...root.querySelectorAll("[data-block-id]")].find(
@@ -304,15 +343,19 @@ export function DocEditor({
 
   const extensions = useMemo(
     () => [
-      // The media blocks keep `@zeke/doc-format`'s schema and draw with the app's node views.
+      // The media blocks and tables keep `@zeke/doc-format`'s schema and draw with the app's node views.
       ...createCollaborativeDocExtensions(ydoc).map((extension) =>
         extension.name === DocImageWithView.name
           ? DocImageWithView
           : extension.name === DocLinkPreviewWithView.name
             ? DocLinkPreviewWithView
-            : inlineMarkdownMarkNames.has(extension.name)
-              ? withoutPasteRules(extension)
-              : extension,
+            : extension.name === DocTableWithView.name
+              ? DocTableWithView
+              : extension.name === "horizontalRule"
+                ? withoutHorizontalRuleInTable(extension)
+                : inlineMarkdownMarkNames.has(extension.name)
+                  ? withoutPasteRules(extension)
+                  : extension,
       ),
       Placeholder.configure({ placeholder: placeholderText.get }),
       DocEditorKeys.configure({ router: keyRouter }),
@@ -526,12 +569,15 @@ export function DocEditor({
         <UploadPlaceholders uploads={uploads} />
       </DocMediaContext.Provider>
       {mode === "edit" && showSelectionToolbar ? (
-        <SelectionToolbar
-          editor={editor}
-          container={container}
-          keyRouter={keyRouter}
-          {...(onRequestComment === undefined ? {} : { onRequestComment })}
-        />
+        <>
+          <SelectionToolbar
+            editor={editor}
+            container={container}
+            keyRouter={keyRouter}
+            {...(onRequestComment === undefined ? {} : { onRequestComment })}
+          />
+          <TableToolbar editor={editor} container={container} keyRouter={keyRouter} />
+        </>
       ) : null}
       {mode === "edit" && showSlashMenu ? (
         <SlashMenu

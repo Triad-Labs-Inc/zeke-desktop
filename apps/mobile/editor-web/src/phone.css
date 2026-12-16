@@ -141,6 +141,24 @@ body {
   line-height: 22px;
 }
 
+/* Narrow phone layout: tables scroll sideways inside their wrapper without widening the page. */
+.zeke-doc-page .zeke-doc-editor .ProseMirror .zeke-doc-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+.zeke-doc-page .zeke-doc-editor .ProseMirror table {
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.zeke-doc-page .zeke-doc-editor .ProseMirror :is(th, td) {
+  min-width: 88px;
+  padding: 8px 10px;
+}
+
 /*
  * Derived: the chip that opens the link under the caret while editing, a
  * quiet pill under the link's line, inside the page's 20pt margins.

@@ -1,4 +1,5 @@
 import type { EditorState } from "@tiptap/pm/state";
+import { isInTable } from "@tiptap/pm/tables";
 
 export type SlashMatch = {
   /** The position of the `/`. */
@@ -12,10 +13,10 @@ export type SlashMatch = {
 // digits or dashes, ending at the caret.
 const slashPattern = /(?:^|\s)\/([\p{L}\p{N}-]{0,24})$/u;
 
-/** The `/query` the caret sits at the end of, if any. Never inside code. */
+/** The `/query` the caret sits at the end of, if any. Never inside code or tables. */
 export const findSlashMatch = (state: EditorState): SlashMatch | null => {
   const { selection } = state;
-  if (!selection.empty) return null;
+  if (!selection.empty || isInTable(state)) return null;
   const { $from } = selection;
   const parent = $from.parent;
   if (!parent.isTextblock || parent.type.spec.code === true) return null;

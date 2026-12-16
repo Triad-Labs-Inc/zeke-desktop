@@ -227,9 +227,16 @@ describe("reading messages", () => {
     for (const message of messages) {
       expect(readEditorToNative(encodeMessage(message))).toEqual(message);
     }
+    // Older WebView messages omitting `inTable` default cleanly to `false`.
+    const { inTable: _omit, ...legacyToolbarState } = boldHeading;
+    expect(
+      readEditorToNative(JSON.stringify({ type: "toolbarState", state: legacyToolbarState })),
+    ).toEqual({ type: "toolbarState", state: { ...boldHeading, inTable: false } });
     for (const bad of [
       '{"type":"focus","focused":true}',
       `{"type":"toolbarState","state":${JSON.stringify({ ...boldHeading, block: "divider" })}}`,
+      `{"type":"toolbarState","state":${JSON.stringify({ ...boldHeading, block: "table" })}}`,
+      `{"type":"toolbarState","state":${JSON.stringify({ ...boldHeading, inTable: "yes" })}}`,
       `{"type":"toolbarState","state":${JSON.stringify({ ...boldHeading, bold: "yes" })}}`,
       `{"type":"toolbarState","state":${JSON.stringify({ ...boldHeading, link: 7 })}}`,
       '{"type":"commentRequested","selection":{"from":4,"to":4,"text":"","anchor":null}}',
@@ -704,9 +711,18 @@ describe("the page Metro serves", () => {
 });
 
 /** What the tests use of the Tiptap editor the page puts on its body's element. */
+interface PageEditorNode {
+  readonly type: { readonly name: string };
+  readonly textContent: string;
+  readonly firstChild: { readonly content: { readonly size: number } } | null;
+}
+
 interface PageEditor {
   readonly state: {
-    readonly doc: { readonly content: { readonly size: number } };
+    readonly doc: {
+      readonly content: { readonly size: number };
+      readonly descendants: (f: (node: PageEditorNode, pos: number) => boolean | undefined) => void;
+    };
     readonly selection: { readonly from: number; readonly to: number };
   };
   readonly commands: {
@@ -1115,9 +1131,10 @@ describe("the editor's page", () => {
       taskList: "<taskList",
       blockquote: "<blockquote",
       codeBlock: "<codeBlock",
+      table: "<table",
       divider: "<horizontalRule",
     };
-    for (const block of blockChoices) {
+    for (const block of blockChoices.filter((choice) => choice !== "table")) {
       editor().commands.setTextSelection(3);
       command({ kind: "block", block });
       expect(document.activeElement).toBe(bodyElement());
@@ -1128,6 +1145,13 @@ describe("the editor's page", () => {
         await roomAfterEdits(room);
       }
     }
+    const tableRoom = docWith("Intro");
+    send(snapshotOf(tableRoom));
+    bodyElement().focus();
+    editor().commands.setTextSelection(6);
+    command({ kind: "block", block: "table" });
+    expect(document.activeElement).toBe(bodyElement());
+    expect(await roomAfterEdits(tableRoom)).toContain(blockTags.table);
   });
 
   it("links the selection with a safe address, refuses an unsafe one, and removes it", async () => {
@@ -1662,5 +1686,123 @@ describe("the editor's page", () => {
     expect(root().querySelector(".zeke-doc-link-preview__image")?.getAttribute("src")).toBe(
       pngDataUrl,
     );
+  });
+
+  it("pastes the Markdown table + unsupported-scheme repro sample cleanly in the mobile WebView and syncs cell edits", async () => {
+    const room = docWith("");
+    send(snapshotOf(room));
+    bodyElement().focus();
+
+    const sample = [
+      "**[PR #396](https://github.com/Triad-Labs-Inc/zeke-desktop/pull/396)** is now open.",
+      "",
+      "| Check | Status |",
+      "|---|---|",
+      "| Issue reproduced | ✅ |",
+      "| Full `pnpm check` | ✅ |",
+      "| GitHub CI | Pending |",
+      "",
+      "The [Neon thread](t3-thread://v2/example/thread) is monitoring checks.",
+    ].join("\n");
+
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", {
+      value: {
+        getData: (type: string) => (type === "text/plain" ? sample : ""),
+        files: [],
+        items: [],
+        types: ["text/plain"],
+      },
+    });
+    bodyElement().dispatchEvent(paste);
+
+    const synced = await roomAfterEdits(room);
+    expect(synced).toContain("<table");
+    expect(root().querySelector(".zeke-doc-table-wrap table")).not.toBeNull();
+    expect([...root().querySelectorAll("th")].map((el) => el.textContent)).toEqual([
+      "Check",
+      "Status",
+    ]);
+    expect(root().querySelector("td code")?.textContent).toBe("pnpm check");
+    expect([...root().querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([
+      "https://github.com/Triad-Labs-Inc/zeke-desktop/pull/396",
+    ]);
+    expect(root().textContent).toContain("The Neon thread is monitoring checks.");
+    expect(root().textContent).not.toContain("t3-thread://");
+
+    // Explicitly place the caret inside the last <td> ("Pending"), verify inTable toolbar state,
+    // verify divider is a no-op inside a cell, and verify cell edits + inline formatting sync to Y.Doc.
+    let pendingCellStart = -1;
+    let pendingCellEnd = -1;
+    editor().state.doc.descendants((node, pos) => {
+      if (node.type.name === "tableCell" && node.textContent === "Pending") {
+        pendingCellStart = pos + 2;
+        pendingCellEnd = pos + 2 + node.firstChild!.content.size;
+        return false;
+      }
+      return true;
+    });
+    expect(pendingCellEnd).toBeGreaterThan(pendingCellStart);
+    editor().commands.setTextSelection(pendingCellEnd);
+    await settle();
+    const toolbarMessages = posted.filter((m) => m.type === "toolbarState");
+    expect(toolbarMessages.at(-1)?.state.inTable).toBe(true);
+
+    // Sending divider inside a table cell must NOT split the table.
+    command({ kind: "block", block: "divider" });
+    await settle();
+    expect(root().querySelector("hr")).toBeNull();
+    expect(root().querySelectorAll("table")).toHaveLength(1);
+
+    // Bold inline formatting inside a table cell works cleanly.
+    editor().commands.setTextSelection({ from: pendingCellStart, to: pendingCellEnd });
+    command({ kind: "mark", mark: "bold" });
+    await settle();
+    expect(root().querySelector("td strong")?.textContent).toBe("Pending");
+
+    editor().commands.setTextSelection(pendingCellEnd);
+    editor().commands.insertContent(" (green)");
+    const updatedXml = await roomAfterEdits(room);
+    expect([...root().querySelectorAll("td")].at(-1)?.textContent).toBe("Pending (green)");
+    expect(updatedXml).toContain("Pending (green)");
+
+    // Inserting a table from the mobile formatting menu at the end of a non-empty paragraph
+    // moves the caret into the new table AND appends a trailing paragraph so touch users are never trapped.
+    const introRoom = docWith("Intro");
+    send(snapshotOf(introRoom));
+    bodyElement().focus();
+    editor().commands.setTextSelection(6);
+    command({ kind: "block", block: "table" });
+    await settle();
+    expect(root().querySelectorAll("table")).toHaveLength(1);
+    const introToolbar = posted.filter((m) => m.type === "toolbarState");
+    expect(introToolbar.at(-1)?.state.inTable).toBe(true);
+    expect(root().querySelectorAll(".ProseMirror > p")).toHaveLength(2);
+
+    // Pasting a rich HTML table from a browser or another doc into an empty mobile doc
+    // also appends a trailing paragraph below the table so touch users can keep typing.
+    const htmlTableRoom = docWith("");
+    send(snapshotOf(htmlTableRoom));
+    bodyElement().focus();
+    const htmlPaste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(htmlPaste, "clipboardData", {
+      value: {
+        getData: (type: string) =>
+          type === "text/html"
+            ? "<table><tr><th>Check</th><th>Status</th></tr><tr><td>CI</td><td>Green</td></tr></table>"
+            : type === "text/plain"
+              ? "Check\tStatus\nCI\tGreen"
+              : "",
+        files: [],
+        items: [],
+        types: ["text/plain", "text/html"],
+      },
+    });
+    bodyElement().dispatchEvent(htmlPaste);
+    await settle();
+    expect(root().querySelectorAll("table")).toHaveLength(1);
+    const topLevelChildren = [...bodyElement().children].map((el) => el.tagName);
+    expect(topLevelChildren).toEqual(["DIV", "P"]);
+    expect(bodyElement().firstElementChild?.className).toBe("zeke-doc-table-wrap");
   });
 });

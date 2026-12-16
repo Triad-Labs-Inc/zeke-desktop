@@ -79,6 +79,18 @@ describe("the keyboard's formatting bar", () => {
     expect(isButtonEnabled(button("blocks"), inCode)).toBe(true);
   });
 
+  it("keeps inline formatting enabled inside a table cell while disabling list conversions", () => {
+    const inTable: ToolbarState = { ...initialToolbarState, inTable: true };
+    for (const id of ["bold", "italic", "strike", "code", "link", "blocks"] as const) {
+      expect(isButtonEnabled(button(id), inTable)).toBe(true);
+    }
+    for (const id of ["bulletList", "taskList"] as const) {
+      expect(isButtonEnabled(button(id), inTable)).toBe(false);
+      expect(buttonAction(button(id), inTable)).toEqual({ kind: "none" });
+    }
+    expect(sameToolbarState(initialToolbarState, inTable)).toBe(false);
+  });
+
   it("compares states value by value, so the page posts only a change", () => {
     expect(sameToolbarState(boldHeading, { ...boldHeading })).toBe(true);
     expect(sameToolbarState(boldHeading, { ...boldHeading, canComment: false })).toBe(false);

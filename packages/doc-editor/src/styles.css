@@ -230,6 +230,65 @@
   border-top-color: var(--doc-ring);
 }
 
+/* Editable tables: 1px borders, quiet header tint, horizontal scroll on narrow screens. */
+.zeke-doc-editor .ProseMirror .zeke-doc-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.zeke-doc-editor .ProseMirror table {
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  table-layout: auto;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.zeke-doc-editor .ProseMirror :is(th, td) {
+  position: relative;
+  min-width: 96px;
+  padding: 7px 10px;
+  border: 1px solid var(--doc-border);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+
+.zeke-doc-editor .ProseMirror th {
+  background: var(--doc-muted);
+  font-weight: 600;
+}
+
+.zeke-doc-editor .ProseMirror :is(th, td)[data-align="left"] {
+  text-align: left;
+}
+
+.zeke-doc-editor .ProseMirror :is(th, td)[data-align="center"] {
+  text-align: center;
+}
+
+.zeke-doc-editor .ProseMirror :is(th, td)[data-align="right"] {
+  text-align: right;
+}
+
+.zeke-doc-editor .ProseMirror :is(th, td) > p {
+  margin: 0;
+}
+
+.zeke-doc-editor .ProseMirror :is(th, td) > p + p {
+  margin-top: 6px;
+}
+
+.zeke-doc-editor .ProseMirror .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--doc-ring) 14%, transparent);
+  pointer-events: none;
+}
+
 /*
  * Comments (commentHighlights.ts), from boards U4 and S5: an open
  * comment's text in the tertiary ink with a thin underline; the selected
@@ -316,6 +375,31 @@
   gap: 6px;
   padding: 0 8px;
   font-weight: 500;
+}
+
+.zeke-doc-table-toolbar__action {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.zeke-doc-table-toolbar__action:hover:not(:disabled) {
+  background: var(--doc-hover);
+}
+
+.zeke-doc-table-toolbar__action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.zeke-doc-toolbar .zeke-doc-table-toolbar__danger {
+  color: var(--doc-danger);
 }
 
 .zeke-doc-toolbar__button {

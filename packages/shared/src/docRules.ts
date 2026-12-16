@@ -39,15 +39,17 @@ export const docFolderNameMaxLength = 100;
  * The newest stored document format this code reads and writes. A client
  * that meets a higher one than it knows opens the doc read-only. Version 2
  * added the image and link preview blocks (`docImage`, `docLinkPreview` in
- * `@zeke/doc-format`).
+ * `@zeke/doc-format`), and version 3 added editable tables (`table`,
+ * `tableRow`, `tableHeader`, `tableCell`).
  */
-export const docFormatVersion = 2;
+export const docFormatVersion = 3;
 
 /**
  * The stored format a new doc starts with (the `docs.format_version`
  * default): the oldest, so an app that knows only version 1 still edits a
- * doc until it holds media. A doc rises to {@link docMediaFormatVersion}
- * only when its first image or link preview is added.
+ * doc until it holds media or tables. A doc rises to
+ * {@link docMediaFormatVersion} when media is added and to
+ * {@link docTableFormatVersion} when a table is added.
  */
 export const docStartFormatVersion = 1;
 
@@ -59,6 +61,14 @@ export const docStartFormatVersion = 1;
  * opens it read-only rather than dropping blocks it cannot draw.
  */
 export const docMediaFormatVersion = 2;
+
+/**
+ * The stored format a doc needs once it holds a table: the doc room raises
+ * its stored format to at least this before relaying any table update, and
+ * the projection raises `docs.format_version` to match, so an app that knows
+ * only version 1 or 2 turns read-only rather than stripping the table.
+ */
+export const docTableFormatVersion = 3;
 
 /**
  * The shortest time between two versions the server keeps of one doc, in
@@ -89,6 +99,7 @@ export const docBlockKinds = [
   "horizontalRule",
   "image",
   "linkPreview",
+  "table",
 ] as const;
 
 export type DocBlockKind = (typeof docBlockKinds)[number];

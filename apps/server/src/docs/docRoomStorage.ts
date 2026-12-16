@@ -1,3 +1,4 @@
+import { inspectYjsUpdateFormat } from "@zeke/doc-format";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import * as Y from "yjs";
 
@@ -83,15 +84,14 @@ export type AppendResult =
 /** The encoding of a Yjs update that changes nothing. */
 export const emptyYjsUpdate = new Uint8Array([0, 0]);
 
-/** Whether `update` is a Yjs update this room can merge: `null` when it is not, else whether it is empty. */
-export const readYjsUpdate = (update: Uint8Array): { readonly empty: boolean } | null => {
-  try {
-    const decoded = Y.decodeUpdate(update);
-    return { empty: decoded.structs.length === 0 && decoded.ds.clients.size === 0 };
-  } catch {
-    return null;
-  }
-};
+/**
+ * Whether `update` is a Yjs update this room can merge: `null` when it is not,
+ * else whether it is empty and the minimum `docFormatVersion` its elements need.
+ */
+export const readYjsUpdate = (
+  update: Uint8Array,
+): { readonly empty: boolean; readonly requiredFormatVersion: number } | null =>
+  inspectYjsUpdateFormat(update);
 
 /**
  * The doc `updates` make, in order, encoded as one update with deleted

@@ -1,4 +1,4 @@
-import type { DocAccessRole } from "@zeke/shared/docRules";
+import { type DocAccessRole, docStartFormatVersion } from "@zeke/shared/docRules";
 import {
   decodeDocSyncFrame,
   type DocSyncErrorCode,
@@ -327,6 +327,17 @@ export const makeDocRoomCore = (input: {
         );
         return;
       }
+      // Raise the room's format and notify EVERY connected peer with a lower
+      // attachment format BEFORE relaying an update that introduces newer-format
+      // nodes (or when meta was already bumped without notifying older sockets),
+      // so older clients turn read-only before receiving it and cannot strip nodes.
+      const targetFormat = Math.max(
+        storage.readMeta()?.formatVersion ?? docStartFormatVersion,
+        read.requiredFormatVersion,
+      );
+      if (targetFormat > docStartFormatVersion) {
+        raiseFormat(targetFormat);
+      }
       const encoded = encodeDocSyncFrame({ kind: "Update", clientSeq: 0, update });
       for (const other of openSockets()) {
         if (other.attachment.connectionId !== open.attachment.connectionId) {
@@ -484,6 +495,9 @@ export const makeDocRoomCore = (input: {
       }
       applyUserRole(request.userId, role, roleReadAtMicros);
       send(socket, hello(attachment));
+      if (attachment.formatVersion > docStartFormatVersion) {
+        raiseFormat(attachment.formatVersion);
+      }
       send(socket, {
         kind: "SyncStep1",
         stateVector: storage.readStateVector(),
@@ -717,7 +731,7 @@ export const makeDocRoomCore = (input: {
       storage.writeMeta({
         workspaceId: seed.workspaceId,
         docId: seed.docId,
-        formatVersion: seed.formatVersion,
+        formatVersion: Math.max(seed.formatVersion, read.requiredFormatVersion),
         updatedAt: now,
       });
       if (storage.append(seed.update, now, { edit: true }).kind !== "stored") {
