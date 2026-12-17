@@ -1,0 +1,558 @@
+import { evaluateStudioFileWritePolicy } from "../../studio/fileWritePolicy.ts";
+import type { AdapterRunInput } from "../HarnessAdapter.ts";
+import {
+  clampStudioTitle,
+  isRecord,
+  raceWithAbort,
+  requestMediatedApproval,
+} from "./adapterUtils.ts";
+import {
+  doesDirectoryGrantEncloseProtectedRoot,
+  extractCodexFileChangePaths,
+  isCodexAuthError,
+  mapCodexItemActivity,
+  mapCodexPlan,
+  readCodexCommandText,
+  validateCodexAdditionalPermissions,
+  validateCodexFileSystemPermissions,
+  validateCodexNetworkPermissions,
+} from "./codexProtocol.ts";
+import type { JsonRpcNotification, JsonRpcServerRequest } from "./jsonRpcTransport.ts";
+
+/**
+ * Cohesive per-server Codex turn router and approval mediator.
+ *
+ * Security & concurrency invariants:
+ * - Encapsulates `activeTurnsByTurnId`, `pendingTurnByThread`, `retiredTurnIds`,
+ *   and per-thread `turn/start` serialization inside `createCodexTurnRouter()`.
+ * - Routes every notification and approval request strictly by `turnId` (using
+ *   `pendingTurnByThread` only during a serialized `turn/start` handshake) and
+ *   drops late events for `retiredTurnIds`.
+ * - Enforces `evaluateStudioFileWritePolicy` (`canEnforceNewFileOnly: false`)
+ *   AND directory-grant ancestor containment across file changes, `grantRoot`,
+ *   `item/permissions/requestApproval` (reconstructed, never echoed verbatim),
+ *   and `item/commandExecution/requestApproval` `additionalPermissions`.
+ * - Mediates approvals via shared `requestMediatedApproval` (zero unhandled
+ *   rejections, `ApprovalSettled` only after non-aborted Main decision, always
+ *   single-use `"accept"` / `"turn"`).
+ */
+
+export interface TurnTerminalResult {
+  readonly status: "completed" | "cancelled" | "failed";
+  readonly errorCode?: string;
+  readonly errorMessage?: string;
+}
+
+export interface ActiveTurnController {
+  readonly input: AdapterRunInput;
+  readonly threadId: string;
+  readonly cancelController: AbortController;
+  readonly isUserCancelled: () => boolean;
+  readonly fileChangePathsByItemId: Map<string, ReadonlyArray<string>>;
+  readonly streamedAgentMessageIds: Set<string>;
+  hasUnkeyedAgentDelta: boolean;
+  turnId: string | undefined;
+  readonly settle: (result: TurnTerminalResult) => void;
+  settled: boolean;
+}
+
+export interface CodexTurnRouter {
+  /**
+   * Acquires the per-thread `turn/start` gate (preventing a cancelled pre-ack
+   * turn from leaking into a subsequent turn on the same thread) and registers
+   * `controller` as pending. Returns a release function or `null` if aborted.
+   */
+  readonly beginTurnStart: (
+    threadId: string,
+    controller: ActiveTurnController,
+    signal: AbortSignal,
+  ) => Promise<(() => void) | null>;
+  readonly confirmTurnId: (
+    threadId: string,
+    controller: ActiveTurnController,
+    turnId: string,
+  ) => void;
+  readonly recordRetiredTurnId: (turnId: string) => void;
+  readonly unregisterTurn: (controller: ActiveTurnController) => void;
+  readonly failAllTurns: (reason: string) => void;
+  readonly handleNotification: (notification: JsonRpcNotification) => void;
+  readonly handleServerRequest: (request: JsonRpcServerRequest) => Promise<unknown>;
+}
+
+const maxRetiredTurnIds = 500;
+
+export const extractThreadId = (response: unknown): string | undefined => {
+  if (isRecord(response) && isRecord(response.thread) && typeof response.thread.id === "string") {
+    return response.thread.id;
+  }
+  if (isRecord(response) && typeof response.threadId === "string") {
+    return response.threadId;
+  }
+  return undefined;
+};
+
+export const extractTurnId = (response: unknown): string | undefined => {
+  if (isRecord(response) && isRecord(response.turn) && typeof response.turn.id === "string") {
+    return response.turn.id;
+  }
+  if (isRecord(response) && typeof response.turnId === "string") {
+    return response.turnId;
+  }
+  return undefined;
+};
+
+const mergeUniquePaths = (
+  primary: ReadonlyArray<string>,
+  secondary: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  if (secondary.length === 0) {
+    return primary;
+  }
+  if (primary.length === 0) {
+    return secondary;
+  }
+  const seen = new Set<string>(primary);
+  const merged = [...primary];
+  for (const item of secondary) {
+    if (!seen.has(item)) {
+      seen.add(item);
+      merged.push(item);
+    }
+  }
+  return merged;
+};
+
+const isTurnActive = (turn: ActiveTurnController | undefined): turn is ActiveTurnController =>
+  turn !== undefined &&
+  !turn.settled &&
+  !turn.cancelController.signal.aborted &&
+  !turn.input.abortSignal.aborted;
+
+const hasDeniedWritePath = (turn: ActiveTurnController, paths: ReadonlyArray<string>): boolean => {
+  for (const candidate of paths) {
+    const policy = evaluateStudioFileWritePolicy({
+      workDir: turn.input.workDir,
+      targetPath: candidate,
+      mode: turn.input.target.options.permissionMode,
+      protectedRoots: turn.input.protectedRoots,
+      allowCreateInSupervised: false,
+      canEnforceNewFileOnly: false,
+    });
+    if (policy.decision === "deny") {
+      return true;
+    }
+  }
+  return false;
+};
+
+const handleCommandApproval = async (
+  turn: ActiveTurnController | undefined,
+  params: Record<string, unknown>,
+): Promise<unknown> => {
+  if (!isTurnActive(turn)) {
+    return { decision: "decline" };
+  }
+  const additionalCheck = validateCodexAdditionalPermissions(params.additionalPermissions, {
+    workDir: turn.input.workDir,
+    mode: turn.input.target.options.permissionMode,
+    protectedRoots: turn.input.protectedRoots,
+  });
+  if (!additionalCheck.ok) {
+    return { decision: "decline" };
+  }
+
+  const command = readCodexCommandText(params.command);
+  const reason =
+    typeof params.reason === "string" && params.reason.trim().length > 0
+      ? params.reason.trim()
+      : null;
+  const isNetwork = isRecord(params.networkApprovalContext);
+  const mediated = await requestMediatedApproval({
+    input: turn.input,
+    signal: turn.cancelController.signal,
+    kind: isNetwork ? "network" : "command",
+    title: isNetwork ? "Allow network access" : "Run terminal command",
+    plainSummary:
+      reason ??
+      (command.length > 0
+        ? `Codex wants to run: ${command.slice(0, 140)}`
+        : "Codex wants to run a terminal command."),
+    technicalDetails: params,
+    targetPath: typeof params.cwd === "string" ? params.cwd : null,
+  });
+  if (mediated.outcome === "approved") {
+    // Always respond with single-use `accept` (never `acceptForSession`).
+    return { decision: "accept" };
+  }
+  return { decision: mediated.outcome === "cancelled" ? "cancel" : "decline" };
+};
+
+const handleFileChangeApproval = async (
+  turn: ActiveTurnController | undefined,
+  params: Record<string, unknown>,
+): Promise<unknown> => {
+  if (!isTurnActive(turn)) {
+    return { decision: "decline" };
+  }
+  if (
+    typeof params.grantRoot === "string" &&
+    params.grantRoot.trim().length > 0 &&
+    doesDirectoryGrantEncloseProtectedRoot(
+      params.grantRoot,
+      turn.input.workDir,
+      turn.input.protectedRoots,
+    )
+  ) {
+    return { decision: "decline" };
+  }
+  const itemId = typeof params.itemId === "string" ? params.itemId : undefined;
+  const cachedPaths = itemId !== undefined ? (turn.fileChangePathsByItemId.get(itemId) ?? []) : [];
+  const candidatePaths = mergeUniquePaths(extractCodexFileChangePaths(params), cachedPaths);
+  if (hasDeniedWritePath(turn, candidatePaths)) {
+    return { decision: "decline" };
+  }
+
+  const primaryPath = candidatePaths[0] ?? null;
+  const mediated = await requestMediatedApproval({
+    input: turn.input,
+    signal: turn.cancelController.signal,
+    kind: "file_write",
+    title: clampStudioTitle(
+      primaryPath !== null ? `Edit files in ${primaryPath}` : "",
+      "Modify files",
+    ),
+    plainSummary:
+      typeof params.reason === "string" && params.reason.trim().length > 0
+        ? params.reason.trim()
+        : primaryPath !== null
+          ? `Codex wants permission to modify ${primaryPath}.`
+          : "Codex wants permission to modify files.",
+    technicalDetails: candidatePaths.length > 0 ? { ...params, candidatePaths } : params,
+    targetPath: primaryPath,
+  });
+  if (mediated.outcome === "approved") {
+    return { decision: "accept" };
+  }
+  return { decision: mediated.outcome === "cancelled" ? "cancel" : "decline" };
+};
+
+const handlePermissionsApproval = async (
+  turn: ActiveTurnController | undefined,
+  params: Record<string, unknown>,
+): Promise<unknown> => {
+  if (!isTurnActive(turn)) {
+    return { permissions: {}, scope: "turn" };
+  }
+  const permissions = isRecord(params.permissions) ? params.permissions : {};
+  const hasFileSystem = permissions.fileSystem !== undefined && permissions.fileSystem !== null;
+  const hasNetwork = permissions.network !== undefined && permissions.network !== null;
+
+  let sanitizedFileSystem: Record<string, unknown> | undefined;
+  let sanitizedNetwork: Record<string, unknown> | undefined;
+  let primaryWrite: string | null = null;
+  if (hasFileSystem) {
+    const validated = validateCodexFileSystemPermissions(permissions.fileSystem, {
+      workDir: turn.input.workDir,
+      mode: turn.input.target.options.permissionMode,
+      protectedRoots: turn.input.protectedRoots,
+    });
+    if (!validated.ok) {
+      return { permissions: {}, scope: "turn" };
+    }
+    sanitizedFileSystem = validated.sanitizedFileSystem;
+    primaryWrite = validated.writePaths[0] ?? null;
+  }
+  if (hasNetwork) {
+    const validated = validateCodexNetworkPermissions(permissions.network);
+    if (!validated.ok) {
+      return { permissions: {}, scope: "turn" };
+    }
+    sanitizedNetwork = validated.sanitizedNetwork;
+  }
+
+  const mediated = await requestMediatedApproval({
+    input: turn.input,
+    signal: turn.cancelController.signal,
+    kind: hasNetwork && !hasFileSystem ? "network" : hasFileSystem ? "file_write" : "tool",
+    title: hasNetwork && !hasFileSystem ? "Allow network access" : "Grant additional permissions",
+    plainSummary:
+      typeof params.reason === "string" && params.reason.trim().length > 0
+        ? params.reason.trim()
+        : "Codex wants additional permissions for this turn.",
+    technicalDetails: params,
+    targetPath: primaryWrite,
+  });
+  if (mediated.outcome !== "approved") {
+    return { permissions: {}, scope: "turn" };
+  }
+  const granted: Record<string, unknown> = {};
+  if (sanitizedNetwork !== undefined) {
+    // Reconstructed strictly from validated fields — never echo untrusted `network` verbatim.
+    granted.network = sanitizedNetwork;
+  }
+  if (sanitizedFileSystem !== undefined) {
+    // Reconstructed strictly from validated fields — never echo untrusted `fileSystem` verbatim.
+    granted.fileSystem = sanitizedFileSystem;
+  }
+  // Always scope to `"turn"`, never `"session"`.
+  return { permissions: granted, scope: "turn" };
+};
+
+export const createCodexTurnRouter = (): CodexTurnRouter => {
+  const activeTurnsByTurnId = new Map<string, ActiveTurnController>();
+  const pendingTurnByThread = new Map<string, ActiveTurnController>();
+  const retiredTurnIds = new Set<string>();
+  const threadStartLocks = new Map<string, Promise<void>>();
+
+  const recordRetiredTurnId = (turnId: string) => {
+    retiredTurnIds.add(turnId);
+    if (retiredTurnIds.size > maxRetiredTurnIds) {
+      const oldest = retiredTurnIds.values().next().value;
+      if (oldest !== undefined) {
+        retiredTurnIds.delete(oldest);
+      }
+    }
+  };
+
+  const resolveTurn = (params: Record<string, unknown>): ActiveTurnController | undefined => {
+    const incomingTurnId = extractTurnId(params);
+    if (incomingTurnId !== undefined) {
+      if (retiredTurnIds.has(incomingTurnId)) {
+        return undefined;
+      }
+      const direct = activeTurnsByTurnId.get(incomingTurnId);
+      if (direct !== undefined) {
+        return direct;
+      }
+    }
+    const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
+    if (threadId !== undefined) {
+      const pending = pendingTurnByThread.get(threadId);
+      if (pending !== undefined) {
+        if (incomingTurnId !== undefined) {
+          if (pending.turnId !== undefined && pending.turnId !== incomingTurnId) {
+            return undefined;
+          }
+          if (pending.turnId === undefined) {
+            pending.turnId = incomingTurnId;
+            activeTurnsByTurnId.set(incomingTurnId, pending);
+          }
+        }
+        return pending;
+      }
+    }
+    return undefined;
+  };
+
+  return {
+    beginTurnStart: async (threadId, controller, signal) => {
+      if (signal.aborted) {
+        return null;
+      }
+      while (true) {
+        const prev = threadStartLocks.get(threadId);
+        if (prev === undefined) {
+          break;
+        }
+        const raced = await raceWithAbort(prev, signal);
+        if (raced.aborted || signal.aborted) {
+          return null;
+        }
+      }
+      let releaseLock!: () => void;
+      const nextLock = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+      threadStartLocks.set(threadId, nextLock);
+      pendingTurnByThread.set(threadId, controller);
+
+      let released = false;
+      return () => {
+        if (released) {
+          return;
+        }
+        released = true;
+        if (pendingTurnByThread.get(threadId) === controller) {
+          pendingTurnByThread.delete(threadId);
+        }
+        if (threadStartLocks.get(threadId) === nextLock) {
+          threadStartLocks.delete(threadId);
+        }
+        releaseLock();
+      };
+    },
+
+    confirmTurnId: (threadId, controller, turnId) => {
+      if (controller.settled) {
+        recordRetiredTurnId(turnId);
+        return;
+      }
+      if (pendingTurnByThread.get(threadId) === controller) {
+        pendingTurnByThread.delete(threadId);
+      }
+      if (controller.turnId !== undefined && controller.turnId !== turnId) {
+        activeTurnsByTurnId.delete(controller.turnId);
+        recordRetiredTurnId(controller.turnId);
+      }
+      controller.turnId = turnId;
+      activeTurnsByTurnId.set(turnId, controller);
+    },
+
+    recordRetiredTurnId,
+
+    unregisterTurn: (controller) => {
+      if (pendingTurnByThread.get(controller.threadId) === controller) {
+        pendingTurnByThread.delete(controller.threadId);
+      }
+      if (controller.turnId !== undefined) {
+        if (activeTurnsByTurnId.get(controller.turnId) === controller) {
+          activeTurnsByTurnId.delete(controller.turnId);
+        }
+        recordRetiredTurnId(controller.turnId);
+      }
+    },
+
+    failAllTurns: (reason) => {
+      const allTurns = new Set<ActiveTurnController>([
+        ...activeTurnsByTurnId.values(),
+        ...pendingTurnByThread.values(),
+      ]);
+      activeTurnsByTurnId.clear();
+      pendingTurnByThread.clear();
+      for (const turn of allTurns) {
+        if (!turn.cancelController.signal.aborted) {
+          turn.cancelController.abort(reason);
+        }
+        if (!turn.settled) {
+          turn.settle(
+            turn.isUserCancelled()
+              ? { status: "cancelled" }
+              : {
+                  status: "failed",
+                  errorCode: "codex_server_exited",
+                  errorMessage: "Codex app-server stopped unexpectedly.",
+                },
+          );
+        }
+      }
+    },
+
+    handleServerRequest: async (request) => {
+      const params = isRecord(request.params) ? request.params : {};
+      const turn = resolveTurn(params);
+      switch (request.method) {
+        case "item/commandExecution/requestApproval":
+        case "execCommandApproval":
+          return handleCommandApproval(turn, params);
+        case "item/fileChange/requestApproval":
+        case "applyPatchApproval":
+          return handleFileChangeApproval(turn, params);
+        case "item/permissions/requestApproval":
+          return handlePermissionsApproval(turn, params);
+        case "mcpServer/elicitation/request":
+          return { action: "decline", content: null };
+        case "item/tool/requestUserInput":
+          return { answers: {} };
+        default:
+          return { decision: "decline" };
+      }
+    },
+
+    handleNotification: (notification) => {
+      const params = isRecord(notification.params) ? notification.params : {};
+      const turn = resolveTurn(params);
+      if (turn === undefined || turn.settled) {
+        return;
+      }
+
+      if (
+        notification.method === "item/agentMessage/delta" &&
+        typeof params.delta === "string" &&
+        params.delta.length > 0
+      ) {
+        if (typeof params.itemId === "string" && params.itemId.length > 0) {
+          turn.streamedAgentMessageIds.add(params.itemId);
+        } else {
+          turn.hasUnkeyedAgentDelta = true;
+        }
+        turn.input.emitter.emitTextDelta(params.delta);
+        return;
+      }
+
+      if (notification.method === "turn/plan/updated") {
+        const plan = mapCodexPlan(params);
+        if (plan !== null) {
+          turn.input.emitter.emitPlan(plan);
+        }
+        return;
+      }
+
+      if (notification.method === "item/fileChange/patchUpdated") {
+        const itemId = typeof params.itemId === "string" ? params.itemId : undefined;
+        if (itemId !== undefined) {
+          const nextPaths = extractCodexFileChangePaths(params);
+          if (nextPaths.length > 0) {
+            const prev = turn.fileChangePathsByItemId.get(itemId) ?? [];
+            turn.fileChangePathsByItemId.set(itemId, mergeUniquePaths(prev, nextPaths));
+          }
+        }
+        return;
+      }
+
+      if (
+        (notification.method === "item/started" || notification.method === "item/completed") &&
+        isRecord(params.item)
+      ) {
+        const item = params.item;
+        if (item.type === "fileChange" && typeof item.id === "string" && item.id.length > 0) {
+          const paths = extractCodexFileChangePaths(item);
+          if (paths.length > 0) {
+            const prev = turn.fileChangePathsByItemId.get(item.id) ?? [];
+            turn.fileChangePathsByItemId.set(item.id, mergeUniquePaths(prev, paths));
+          }
+        }
+        if (
+          notification.method === "item/completed" &&
+          item.type === "agentMessage" &&
+          typeof item.text === "string" &&
+          item.text.length > 0 &&
+          !turn.hasUnkeyedAgentDelta &&
+          (typeof item.id !== "string" || !turn.streamedAgentMessageIds.has(item.id))
+        ) {
+          turn.input.emitter.emitTextDelta(item.text);
+          return;
+        }
+        const activity = mapCodexItemActivity(
+          item,
+          notification.method === "item/started" ? "running" : "completed",
+        );
+        if (activity !== null) {
+          turn.input.emitter.emitActivity(activity);
+        }
+        return;
+      }
+
+      if (notification.method === "turn/completed") {
+        const turnObj = isRecord(params.turn) ? params.turn : {};
+        const status = typeof turnObj.status === "string" ? turnObj.status : "completed";
+        if (status === "interrupted" || status === "cancelled") {
+          turn.settle({ status: "cancelled" });
+        } else if (status === "failed") {
+          const errorObj = isRecord(turnObj.error) ? turnObj.error : undefined;
+          const errMsg =
+            errorObj !== undefined && typeof errorObj.message === "string"
+              ? errorObj.message
+              : "Codex turn failed.";
+          const authExpired = isCodexAuthError(errorObj?.codexErrorInfo, errMsg);
+          turn.settle({
+            status: "failed",
+            errorCode: authExpired ? "provider_signed_out" : "codex_turn_failed",
+            errorMessage: errMsg,
+          });
+        } else {
+          turn.settle({ status: "completed" });
+        }
+      }
+    },
+  };
+};

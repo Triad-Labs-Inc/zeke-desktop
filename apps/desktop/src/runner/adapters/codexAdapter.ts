@@ -1,0 +1,772 @@
+import type { RunnerProviderCapability } from "@zeke/shared";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import type {
+  AdapterRunHandle,
+  AdapterRunInput,
+  HarnessAdapter,
+  HarnessAdapterDescriptor,
+} from "../HarnessAdapter.ts";
+import {
+  canonicalizeFsPath,
+  clampStudioId,
+  clampStudioTitle,
+  raceWithAbort,
+  resolveEffectivePrompt,
+  type SpawnedStdioTransport,
+  spawnTrackedStdioChild,
+  studioClientVersion,
+} from "./adapterUtils.ts";
+import { type CliDiscoveryDeps, createCapabilityProber, makeCodexCliSpec } from "./cliDiscovery.ts";
+import {
+  type CodexPermissionPolicy,
+  isCodexAuthError,
+  isCodexNonRetryableResumeError,
+  mapCodexPermissionPolicy,
+  resolveCodexTurnEffort,
+} from "./codexProtocol.ts";
+import {
+  type ActiveTurnController,
+  type CodexTurnRouter,
+  createCodexTurnRouter,
+  extractThreadId,
+  extractTurnId,
+  type TurnTerminalResult,
+} from "./codexRouting.ts";
+import {
+  canonicalizeConfigDir,
+  type CredentialLockService,
+  makeCredentialLock,
+} from "./credentialLock.ts";
+import {
+  createJsonRpcTransport,
+  isJsonRpcTransportFailure,
+  type JsonRpcTransport,
+} from "./jsonRpcTransport.ts";
+import { createProbeTracker, probeCodexModelCatalog } from "./modelDiscovery.ts";
+
+/**
+ * Codex harness adapter backed by user-installed `codex app-server --stdio`.
+ *
+ * Security & lifecycle invariants:
+ * - Shares one persistent `codex app-server --stdio` daemon per
+ *   `(canonicalBinaryPath, canonicalCodexHome, credentialGeneration)` spawned
+ *   with `cwd: tmpdir()` and `sharedDaemon: true` so no chat directory leaks
+ *   across chats/workspaces/accounts and single-turn cancellation never kills
+ *   sibling chats, while `retireSessions` (generation-gated), `dispose(graceMillis)`,
+ *   shutdown, and runner crashes cleanly reap its detached PGID.
+ * - Maps Zeke's 3 permission tiers fail-closed onto Codex v2 `approvalPolicy`
+ *   and `sandboxPolicy`; keeps OS-level `workspace-write` (never
+ *   `danger-full-access`) whenever `protectedRoots` are active, even in
+ *   `full_access` mode.
+ * - Holds `CredentialLock` read lock during setup and re-checks generation
+ *   before emitting `ProviderSessionBound`.
+ */
+
+export const codexDescriptor: HarnessAdapterDescriptor = {
+  provider: "codex",
+  displayName: "Codex",
+  supportsResume: true,
+  supportsReasoningEffort: true,
+  canEnforceNewFileOnly: false,
+  supportsAllowOnce: true,
+  supportsModelDiscovery: true,
+  installHint: "npm install -g @openai/codex",
+  authHint: "codex login",
+};
+
+export interface CodexAdapterOptions {
+  readonly discoveryDeps?: CliDiscoveryDeps;
+  readonly credentialLock?: CredentialLockService;
+  readonly configDir?: string | null;
+  readonly rpcTimeoutMillis?: number;
+  readonly spawnServer?: (options: {
+    readonly runId: string;
+    readonly binaryPath: string;
+    readonly cwd: string;
+    readonly codexHome: string | null;
+    readonly processHost: AdapterRunInput["processHost"];
+  }) => Promise<SpawnedStdioTransport>;
+}
+
+interface PooledCodexServer {
+  readonly key: string;
+  readonly canonicalCodexHome: string;
+  readonly credentialGeneration: number;
+  readonly transport: JsonRpcTransport;
+  readonly terminate: (graceMillis?: number) => Promise<void>;
+  readonly router: CodexTurnRouter;
+  poolEntry: PoolEntry | undefined;
+  retired: boolean;
+}
+
+interface PoolEntry {
+  readonly canonicalCodexHome: string;
+  readonly credentialGeneration: number;
+  readonly promise: Promise<PooledCodexServer>;
+}
+
+const defaultSpawnCodexServer = (options: {
+  readonly runId: string;
+  readonly binaryPath: string;
+  readonly cwd: string;
+  readonly codexHome: string | null;
+  readonly processHost: AdapterRunInput["processHost"];
+}): Promise<SpawnedStdioTransport> =>
+  spawnTrackedStdioChild({
+    configDirEnvKey: "CODEX_HOME",
+    runId: options.runId,
+    binaryPath: options.binaryPath,
+    args: ["app-server", "--stdio"],
+    cwd: options.cwd,
+    configDir: options.codexHome,
+    processHost: options.processHost,
+    sharedDaemon: true,
+    killGraceMillis: 1_000,
+  });
+
+const codexServerKeyOf = (
+  binaryPath: string,
+  codexHome: string | null,
+  credentialGeneration: number,
+): string =>
+  `${canonicalizeFsPath(binaryPath)}::${canonicalizeConfigDir(codexHome)}::${credentialGeneration}`;
+
+export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdapter => {
+  const credentialLock = options.credentialLock ?? makeCredentialLock();
+  const rpcTimeoutMillis = options.rpcTimeoutMillis ?? 30_000;
+  const spawnServer = options.spawnServer ?? defaultSpawnCodexServer;
+  const probeTracker = createProbeTracker();
+  const rawWireEffortsByModel = new Map<string, ReadonlyArray<string>>();
+  const pool = new Map<string, PoolEntry>();
+  const liveServers = new Set<PooledCodexServer>();
+  let disposeEpoch = 0;
+  let catalogEpoch = 0;
+
+  const discoverCodexModels = async (probeInput: Parameters<typeof probeCodexModelCatalog>[0]) => {
+    const startCatalogEpoch = catalogEpoch;
+    const catalog = await probeCodexModelCatalog(probeInput, probeTracker);
+    if (catalog === null) {
+      return null;
+    }
+    if (startCatalogEpoch === catalogEpoch) {
+      rawWireEffortsByModel.clear();
+      for (const [modelId, efforts] of catalog.rawWireEffortsByModel) {
+        rawWireEffortsByModel.set(modelId, efforts);
+      }
+    }
+    return catalog.models;
+  };
+
+  const prober = createCapabilityProber({
+    spec: makeCodexCliSpec(probeTracker, discoverCodexModels),
+    configDir: options.configDir ?? null,
+    ...(options.discoveryDeps !== undefined ? { deps: options.discoveryDeps } : {}),
+  });
+
+  const retireServer = async (
+    key: string,
+    server: PooledCodexServer | undefined,
+    poolEntry: PoolEntry | undefined,
+    reason = "server_retired",
+    graceMillis?: number,
+  ) => {
+    const effectiveEntry = poolEntry ?? server?.poolEntry;
+    if (effectiveEntry !== undefined && pool.get(key) === effectiveEntry) {
+      pool.delete(key);
+    }
+    if (server === undefined || server.retired) {
+      return;
+    }
+    server.retired = true;
+    liveServers.delete(server);
+    server.transport.close(reason);
+    server.router.failAllTurns(reason);
+    await server.terminate(graceMillis).catch(() => undefined);
+  };
+
+  const getOrCreateServer = (
+    input: AdapterRunInput,
+    binaryPath: string,
+    codexHome: string | null,
+    credentialGeneration: number,
+  ): Promise<PooledCodexServer> => {
+    const key = codexServerKeyOf(binaryPath, codexHome, credentialGeneration);
+    const existing = pool.get(key);
+    if (existing !== undefined) {
+      return existing.promise;
+    }
+
+    const startDisposeEpoch = disposeEpoch;
+    const canonicalCodexHome = canonicalizeConfigDir(codexHome);
+    let entryRef: PoolEntry | undefined;
+
+    const promise: Promise<PooledCodexServer> = (async (): Promise<PooledCodexServer> => {
+      // Always spawn the shared daemon in `tmpdir()` — never Chat 1's `workDir` —
+      // so no chat's workspace leaks across sibling chats/accounts or blocks deletion.
+      const proc = await spawnServer({
+        runId: `codex-server-${randomUUID()}`,
+        binaryPath,
+        cwd: tmpdir(),
+        codexHome,
+        processHost: input.processHost,
+      });
+
+      if (startDisposeEpoch !== disposeEpoch) {
+        await proc.terminate().catch(() => undefined);
+        throw new Error("codex_adapter_disposed");
+      }
+
+      const router = createCodexTurnRouter();
+      let serverInstance: PooledCodexServer | undefined;
+      const transport = createJsonRpcTransport({
+        stdin: proc.stdin,
+        stdout: proc.stdout,
+        onNotification: (notification) => router.handleNotification(notification),
+        onServerRequest: (request) => router.handleServerRequest(request),
+        onClose: (reason) => {
+          void retireServer(key, serverInstance, entryRef, reason);
+        },
+      });
+
+      const server: PooledCodexServer = {
+        key,
+        canonicalCodexHome,
+        credentialGeneration,
+        transport,
+        terminate: proc.terminate,
+        router,
+        poolEntry: entryRef,
+        retired: false,
+      };
+      serverInstance = server;
+      liveServers.add(server);
+
+      try {
+        await transport.request(
+          "initialize",
+          {
+            clientInfo: { name: "zeke-desktop", version: studioClientVersion },
+            capabilities: null,
+          },
+          rpcTimeoutMillis,
+        );
+        transport.notify("initialized", {});
+      } catch (error) {
+        await retireServer(key, server, entryRef, "initialize_failed");
+        throw error;
+      }
+
+      if (startDisposeEpoch !== disposeEpoch) {
+        await retireServer(key, server, entryRef, "adapter_disposed");
+        throw new Error("codex_adapter_disposed");
+      }
+
+      return server;
+    })();
+
+    const entry: PoolEntry = { canonicalCodexHome, credentialGeneration, promise };
+    entryRef = entry;
+    pool.set(key, entry);
+    void promise.then(
+      (resolvedServer) => {
+        resolvedServer.poolEntry = entry;
+      },
+      () => {
+        if (pool.get(key) === entry) {
+          pool.delete(key);
+        }
+      },
+    );
+    return promise;
+  };
+
+  const openOrResumeCodexThread = async (params: {
+    readonly server: PooledCodexServer;
+    readonly input: AdapterRunInput;
+    readonly policy: CodexPermissionPolicy;
+    readonly abortSignal: AbortSignal;
+  }): Promise<{ readonly threadId: string; readonly fellBackToFreshSession: boolean } | null> => {
+    const { server, input, policy, abortSignal } = params;
+    let threadId: string | undefined;
+    let fellBackToFreshSession = false;
+
+    if (input.nativeSessionRef !== null) {
+      try {
+        const racedResume = await raceWithAbort(
+          server.transport.request(
+            "thread/resume",
+            {
+              threadId: input.nativeSessionRef,
+              model: input.target.model,
+              cwd: input.workDir,
+              approvalPolicy: policy.approvalPolicy,
+              sandbox: policy.sandbox,
+            },
+            rpcTimeoutMillis,
+          ),
+          abortSignal,
+        );
+        if (racedResume.aborted) {
+          return null;
+        }
+        threadId = extractThreadId(racedResume.value) ?? input.nativeSessionRef;
+      } catch (resumeError) {
+        if (
+          isJsonRpcTransportFailure(server.transport, resumeError) ||
+          isCodexNonRetryableResumeError(resumeError)
+        ) {
+          throw resumeError;
+        }
+        threadId = undefined;
+        fellBackToFreshSession = true;
+      }
+    }
+
+    if (threadId === undefined) {
+      const racedStart = await raceWithAbort(
+        server.transport.request(
+          "thread/start",
+          {
+            model: input.target.model,
+            cwd: input.workDir,
+            approvalPolicy: policy.approvalPolicy,
+            sandbox: policy.sandbox,
+          },
+          rpcTimeoutMillis,
+        ),
+        abortSignal,
+      );
+      if (racedStart.aborted) {
+        return null;
+      }
+      threadId = extractThreadId(racedStart.value);
+    }
+
+    if (threadId === undefined) {
+      throw new Error("codex_thread_id_missing");
+    }
+    return { threadId, fellBackToFreshSession };
+  };
+
+  const bindCodexSessionIfValid = (params: {
+    readonly input: AdapterRunInput;
+    readonly server: PooledCodexServer;
+    readonly codexHome: string | null;
+    readonly expectedGen: number;
+    readonly threadId: string;
+    readonly fellBackToFreshSession: boolean;
+    readonly isCancelled: () => boolean;
+  }): Promise<boolean> =>
+    credentialLock.withReadLock({ provider: "codex", configDir: params.codexHome }, async (gen) => {
+      if (gen !== params.expectedGen || params.server.retired || params.isCancelled()) {
+        return false;
+      }
+      const providerSessionId =
+        params.fellBackToFreshSession || params.input.providerSessionId === null
+          ? randomUUID()
+          : params.input.providerSessionId;
+      params.input.emitter.emitProviderSessionBound({
+        providerSessionId,
+        nativeSessionRef: params.threadId,
+        configDir: params.codexHome,
+        credentialGeneration: params.expectedGen,
+      });
+      return true;
+    });
+
+  return {
+    kind: "local_cli",
+    provider: "codex",
+    descriptor: codexDescriptor,
+
+    probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
+
+    retireSessions: async ({ configDir, credentialGeneration }) => {
+      await credentialLock.withWriteLock(
+        { provider: "codex", configDir },
+        async (nextGeneration) => {
+          catalogEpoch += 1;
+          prober.invalidate();
+          rawWireEffortsByModel.clear();
+          const targetCanonical = canonicalizeConfigDir(configDir);
+          // Filter synchronously by `(canonicalCodexHome, credentialGeneration < nextGeneration)`
+          // so unrelated profiles are never awaited and healthy gen >= nextGeneration daemons survive.
+          const matchingEntries = Array.from(pool.entries()).filter(
+            ([, entry]) =>
+              entry.canonicalCodexHome === targetCanonical &&
+              entry.credentialGeneration < nextGeneration,
+          );
+          const matchingLiveServers = Array.from(liveServers).filter(
+            (server) =>
+              server.canonicalCodexHome === targetCanonical &&
+              server.credentialGeneration < nextGeneration,
+          );
+          await Promise.all([
+            ...matchingEntries.map(async ([key, entry]) => {
+              const server = await entry.promise.catch(() => undefined);
+              if (server === undefined) {
+                if (pool.get(key) === entry) {
+                  pool.delete(key);
+                }
+                return;
+              }
+              await retireServer(key, server, entry, "sessions_retired");
+            }),
+            ...matchingLiveServers.map((server) =>
+              retireServer(server.key, server, server.poolEntry, "sessions_retired"),
+            ),
+          ]);
+        },
+        credentialGeneration,
+      );
+    },
+
+    dispose: (graceMillis) => {
+      disposeEpoch += 1;
+      catalogEpoch += 1;
+      probeTracker.terminateAll();
+      prober.invalidate();
+      rawWireEffortsByModel.clear();
+      const serversToRetire = Array.from(liveServers);
+      pool.clear();
+      for (const server of serversToRetire) {
+        void retireServer(server.key, server, undefined, "adapter_disposed", graceMillis);
+      }
+    },
+
+    startRun: async (input: AdapterRunInput): Promise<AdapterRunHandle> => {
+      if (input.abortSignal.aborted) {
+        input.emitter.emitTerminal({ status: "cancelled" });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+
+      const capability = await prober.probeForRun();
+      if (input.abortSignal.aborted) {
+        input.emitter.emitTerminal({ status: "cancelled" });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+
+      if (capability.status !== "ready" || capability.binaryPath === null) {
+        input.emitter.emitTerminal({
+          status: "failed",
+          errorCode: `provider_${capability.status}`,
+          errorMessage:
+            capability.detail ??
+            "Codex CLI is not ready. Check that it is installed and signed in.",
+        });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+
+      const binaryPath = capability.binaryPath;
+      const codexHome = capability.configDir;
+      const cancelController = new AbortController();
+      let userCancelled = false;
+      const isCancelled = () => userCancelled || input.abortSignal.aborted;
+      let activeServer: PooledCodexServer | undefined;
+      let activeController: ActiveTurnController | undefined;
+      let cancelPromise: Promise<void> | undefined;
+      let terminalEmitted = false;
+
+      const emitTerminalOnce = (info: TurnTerminalResult) => {
+        if (terminalEmitted) {
+          return;
+        }
+        terminalEmitted = true;
+        if (info.status === "failed") {
+          prober.invalidate();
+        }
+        input.emitter.emitTerminal(info);
+      };
+
+      const cancel = (): Promise<void> => {
+        if (cancelPromise !== undefined) {
+          return cancelPromise;
+        }
+        userCancelled = true;
+        if (!cancelController.signal.aborted) {
+          cancelController.abort("cancelled");
+        }
+        cancelPromise = (async () => {
+          if (
+            activeServer !== undefined &&
+            activeController !== undefined &&
+            activeController.turnId !== undefined &&
+            !activeServer.transport.isClosed()
+          ) {
+            try {
+              await activeServer.transport.request(
+                "turn/interrupt",
+                { threadId: activeController.threadId, turnId: activeController.turnId },
+                3_000,
+              );
+            } catch {
+              // Best-effort interrupt before settling locally.
+            }
+          }
+          activeController?.settle({ status: "cancelled" });
+        })();
+        return cancelPromise;
+      };
+
+      const onOuterAbort = () => {
+        void cancel();
+      };
+      if (input.abortSignal.aborted) {
+        onOuterAbort();
+      } else {
+        input.abortSignal.addEventListener("abort", onOuterAbort, { once: true });
+      }
+
+      const done = (async () => {
+        try {
+          const policy = mapCodexPermissionPolicy(
+            input.target.options.permissionMode,
+            input.workDir,
+            input.protectedRoots,
+          );
+
+          const setup = await credentialLock.withReadLock(
+            { provider: "codex", configDir: codexHome },
+            async (gen) => {
+              if (isCancelled()) {
+                return null;
+              }
+              input.emitter.emitStarted();
+              const serverPromise = getOrCreateServer(input, binaryPath, codexHome, gen);
+              return { gen, serverPromise };
+            },
+          );
+
+          if (setup === null || isCancelled()) {
+            emitTerminalOnce({ status: "cancelled" });
+            return;
+          }
+
+          const racedServer = await raceWithAbort(setup.serverPromise, cancelController.signal);
+          if (racedServer.aborted || isCancelled()) {
+            emitTerminalOnce({ status: "cancelled" });
+            return;
+          }
+          const server = racedServer.value;
+          activeServer = server;
+
+          const opened = await openOrResumeCodexThread({
+            server,
+            input,
+            policy,
+            abortSignal: cancelController.signal,
+          });
+          if (opened === null || isCancelled()) {
+            emitTerminalOnce({ status: "cancelled" });
+            return;
+          }
+
+          const sessionStillValid = await bindCodexSessionIfValid({
+            input,
+            server,
+            codexHome,
+            expectedGen: setup.gen,
+            threadId: opened.threadId,
+            fellBackToFreshSession: opened.fellBackToFreshSession,
+            isCancelled,
+          });
+          if (!sessionStillValid) {
+            emitTerminalOnce(
+              isCancelled()
+                ? { status: "cancelled" }
+                : {
+                    status: "failed",
+                    errorCode: "codex_session_retired",
+                    errorMessage: "Codex credentials changed before the turn could start.",
+                  },
+            );
+            return;
+          }
+
+          const effectivePrompt = resolveEffectivePrompt(input, opened.fellBackToFreshSession);
+          const resolvedEffort = resolveCodexTurnEffort({
+            modelId: input.target.model,
+            requestedEffort: input.target.options.reasoningEffort,
+            modelInfos: capability.modelInfos,
+            rawWireEffortsByModel,
+          });
+          if (resolvedEffort.note !== null) {
+            const now = new Date().toISOString();
+            input.emitter.emitActivity({
+              id: clampStudioId(`codex-effort-${input.runId}`),
+              kind: "note",
+              title: clampStudioTitle(resolvedEffort.note.title, "Reasoning effort adjusted"),
+              detail: resolvedEffort.note.detail,
+              status: "completed",
+              startedAt: now,
+              finishedAt: now,
+            });
+          }
+
+          let resolveTurnFinished!: (result: TurnTerminalResult) => void;
+          const turnFinished = new Promise<TurnTerminalResult>((resolve) => {
+            resolveTurnFinished = resolve;
+          });
+          const controller: ActiveTurnController = {
+            input,
+            threadId: opened.threadId,
+            cancelController,
+            isUserCancelled: isCancelled,
+            fileChangePathsByItemId: new Map(),
+            streamedAgentMessageIds: new Set(),
+            hasUnkeyedAgentDelta: false,
+            turnId: undefined,
+            settled: false,
+            settle: (result) => {
+              if (controller.settled) {
+                return;
+              }
+              controller.settled = true;
+              server.router.unregisterTurn(controller);
+              resolveTurnFinished(result);
+            },
+          };
+          activeController = controller;
+
+          const releaseTurnStart = await server.router.beginTurnStart(
+            opened.threadId,
+            controller,
+            cancelController.signal,
+          );
+          if (releaseTurnStart === null || isCancelled()) {
+            releaseTurnStart?.();
+            controller.settle({ status: "cancelled" });
+            emitTerminalOnce({ status: "cancelled" });
+            return;
+          }
+
+          const startRpcPromise = server.transport.request(
+            "turn/start",
+            {
+              threadId: opened.threadId,
+              input: [{ type: "text", text: effectivePrompt, text_elements: [] }],
+              cwd: input.workDir,
+              model: input.target.model,
+              approvalPolicy: policy.approvalPolicy,
+              sandboxPolicy: policy.sandboxPolicy,
+              ...(resolvedEffort.wireEffort !== undefined
+                ? { effort: resolvedEffort.wireEffort }
+                : {}),
+            },
+            rpcTimeoutMillis,
+          );
+
+          try {
+            const racedStart = await raceWithAbort(startRpcPromise, cancelController.signal);
+            if (racedStart.aborted) {
+              // Keep the per-thread start gate held until the in-flight RPC completes so
+              // its returned `turnId` is recorded in `retiredTurnIds` before a next turn starts.
+              void startRpcPromise
+                .then(
+                  async (resp) => {
+                    const lateTurnId = extractTurnId(resp) ?? controller.turnId;
+                    if (lateTurnId === undefined) {
+                      if (!server.transport.isClosed()) {
+                        await retireServer(
+                          server.key,
+                          server,
+                          server.poolEntry,
+                          "cancelled_turn_start_missing_id",
+                        );
+                      }
+                      return;
+                    }
+                    server.router.recordRetiredTurnId(lateTurnId);
+                    if (!server.transport.isClosed()) {
+                      try {
+                        await server.transport.request(
+                          "turn/interrupt",
+                          { threadId: opened.threadId, turnId: lateTurnId },
+                          3_000,
+                        );
+                      } catch (interruptError) {
+                        if (isJsonRpcTransportFailure(server.transport, interruptError)) {
+                          await retireServer(
+                            server.key,
+                            server,
+                            server.poolEntry,
+                            "cancelled_turn_interrupt_failed",
+                          );
+                        }
+                      }
+                    }
+                  },
+                  async (startError) => {
+                    if (isJsonRpcTransportFailure(server.transport, startError)) {
+                      await retireServer(
+                        server.key,
+                        server,
+                        server.poolEntry,
+                        "cancelled_turn_start_failed",
+                      );
+                    }
+                  },
+                )
+                .catch(() => undefined)
+                .finally(releaseTurnStart);
+
+              if (isCancelled()) {
+                controller.settle({ status: "cancelled" });
+                emitTerminalOnce({ status: "cancelled" });
+              } else {
+                const terminal = await turnFinished;
+                emitTerminalOnce(terminal);
+              }
+              return;
+            }
+
+            const turnId = extractTurnId(racedStart.value);
+            if (turnId !== undefined) {
+              server.router.confirmTurnId(opened.threadId, controller, turnId);
+            } else if (!controller.settled && controller.turnId === undefined) {
+              throw new Error("codex_turn_id_missing");
+            }
+            releaseTurnStart();
+          } catch (error) {
+            releaseTurnStart();
+            if (!controller.settled) {
+              controller.settle({ status: isCancelled() ? "cancelled" : "failed" });
+            }
+            throw error;
+          }
+
+          const finalResult = await turnFinished;
+          emitTerminalOnce(finalResult);
+        } catch (error) {
+          if (
+            activeServer !== undefined &&
+            isJsonRpcTransportFailure(activeServer.transport, error)
+          ) {
+            await retireServer(
+              activeServer.key,
+              activeServer,
+              activeServer.poolEntry,
+              "rpc_timeout_or_closed",
+            );
+          }
+          if (isCancelled()) {
+            emitTerminalOnce({ status: "cancelled" });
+          } else {
+            const errMessage = error instanceof Error ? error.message : "Codex execution failed.";
+            const authExpired = isCodexAuthError(undefined, errMessage);
+            emitTerminalOnce({
+              status: "failed",
+              errorCode: authExpired ? "provider_signed_out" : "codex_adapter_error",
+              errorMessage: errMessage,
+            });
+          }
+        } finally {
+          input.abortSignal.removeEventListener("abort", onOuterAbort);
+        }
+      })();
+
+      return { cancel, done };
+    },
+  };
+};

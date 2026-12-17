@@ -424,10 +424,12 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
           reject(new Error("run_cancelled_during_spawn"));
           return;
         }
-        const runEntry = activeRuns.get(info.runId);
-        if (runEntry === undefined || runEntry.abortController.signal.aborted) {
-          reject(new Error("run_cancelled_during_spawn"));
-          return;
+        if (info.sharedDaemon !== true) {
+          const runEntry = activeRuns.get(info.runId);
+          if (runEntry === undefined || runEntry.abortController.signal.aborted) {
+            reject(new Error("run_cancelled_during_spawn"));
+            return;
+          }
         }
         const key = childAckKey(info.runId, info.pgid);
         const timer = setTimeout(() => {
@@ -558,7 +560,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
     // Reserve part of graceMillis so queued TextDelta / completed RunTerminal frames
     // can drain and be Acked by Main before ShutdownComplete kills the runner.
     const killBudget = Math.floor(Math.max(0, graceMillis) * 0.6);
-    options.registry.disposeAll();
+    options.registry.disposeAll(killBudget);
     await Effect.runPromise(processHost.terminateAll(killBudget));
     coalescer.flushAll();
     if (emitComplete && !closed) {

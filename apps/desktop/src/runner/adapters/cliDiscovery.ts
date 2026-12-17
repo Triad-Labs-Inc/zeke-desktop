@@ -9,6 +9,7 @@ import { buildProviderChildEnv, isRecord } from "./adapterUtils.ts";
 import {
   defaultModelProbeTimeoutMillis,
   probeClaudeModels,
+  probeCodexModels,
   type ProbeTracker,
   type ProviderModelDiscoverer,
 } from "./modelDiscovery.ts";
@@ -104,6 +105,43 @@ export const makeClaudeCliSpec = (probeTracker?: ProbeTracker): ProviderCliSpec 
   extraCandidates: (home) => [path.join(home, ".local", "bin", "claude")],
   parseAuthStatus: parseClaudeAuthStatus,
   discoverModels: (input) => probeClaudeModels(input, probeTracker),
+  defaultModelProbeTimeoutMillis,
+});
+
+export const parseCodexAuthStatus = (result: CliExecResult): ProviderCliAuthStatus => {
+  if (result.timedOut || result.exitCode !== 0) {
+    return { signedIn: false, detail: "Sign in with `codex login`." };
+  }
+  const combined = `${result.stdout}\n${result.stderr}`.toLowerCase();
+  if (
+    combined.includes("not logged in") ||
+    combined.includes("logged out") ||
+    combined.includes("unauthenticated") ||
+    combined.includes("no active")
+  ) {
+    return { signedIn: false, detail: "Sign in with `codex login`." };
+  }
+  if (combined.includes("logged in") || combined.includes("authenticated")) {
+    return { signedIn: true, detail: "Signed in to Codex." };
+  }
+  return { signedIn: false, detail: "Sign in with `codex login`." };
+};
+
+export const makeCodexCliSpec = (
+  probeTracker?: ProbeTracker,
+  discoverModels?: ProviderModelDiscoverer,
+): ProviderCliSpec => ({
+  provider: "codex",
+  binaryName: "codex",
+  minimumVersion: "0.100.0",
+  installCommand: "npm install -g @openai/codex",
+  authCommand: "codex login",
+  configDirEnvKey: "CODEX_HOME",
+  authArgs: ["login", "status"],
+  fallbackModels: ["gpt-5.4", "gpt-5.3-codex"],
+  extraCandidates: () => ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"],
+  parseAuthStatus: parseCodexAuthStatus,
+  discoverModels: discoverModels ?? ((input) => probeCodexModels(input, probeTracker)),
   defaultModelProbeTimeoutMillis,
 });
 

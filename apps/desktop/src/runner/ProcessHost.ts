@@ -35,6 +35,12 @@ export interface ChildRegistrationInfo {
   readonly pid: number;
   readonly pgid: number;
   readonly binary: string;
+  /**
+   * Set to `true` for long-lived pooled provider daemons (e.g. shared
+   * `codex app-server --stdio`) whose lifecycle spans multiple turns rather
+   * than a single `StartRunCommand.runId`.
+   */
+  readonly sharedDaemon?: boolean;
 }
 
 export interface ChildExitInfo {
@@ -52,6 +58,7 @@ export interface SpawnTrackedOptions {
   readonly cwd: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly stdio?: StdioOptions;
+  readonly sharedDaemon?: boolean;
   /**
    * Synchronous hook invoked immediately after `spawn()` (before `ChildRegisteredAck`),
    * allowing adapters to attach `stdout`/`stderr` listeners before a fast-exiting child
@@ -104,6 +111,7 @@ interface TrackedEntry {
   readonly child: ChildProcess;
   readonly pid: number;
   readonly pgid: number;
+  readonly sharedDaemon: boolean;
   exited: boolean;
   reapPromise: Promise<void> | undefined;
 }
@@ -302,7 +310,10 @@ export const makeProcessHost = (callbacks: ProcessHostCallbacks): ProcessHostSer
       if (!trackedEntry.exited) {
         trackedEntry.exited = true;
         untrackEntry(trackedEntry);
-        if (finalSignal !== null || (finalCode !== null && finalCode !== 0)) {
+        if (
+          !trackedEntry.sharedDaemon &&
+          (finalSignal !== null || (finalCode !== null && finalCode !== 0))
+        ) {
           abnormalExitRuns.add(options.runId);
         }
       }
@@ -428,6 +439,7 @@ export const makeProcessHost = (callbacks: ProcessHostCallbacks): ProcessHostSer
             child,
             pid,
             pgid,
+            sharedDaemon: options.sharedDaemon === true,
             exited: false,
             reapPromise: undefined,
           };
@@ -440,6 +452,7 @@ export const makeProcessHost = (callbacks: ProcessHostCallbacks): ProcessHostSer
               pid,
               pgid,
               binary: options.command,
+              ...(options.sharedDaemon === true ? { sharedDaemon: true } : {}),
             });
           } catch (error) {
             await lifecycle.abortAfterAckFailure(entry);
@@ -476,7 +489,8 @@ export const makeProcessHost = (callbacks: ProcessHostCallbacks): ProcessHostSer
             }
           }
         }
-        return escalateKillProcessGroup(pgid, graceMillis);
+        // Entry is already reaped/untracked: never signal a potentially recycled PID.
+        return Promise.resolve();
       }),
 
     terminateAll: (graceMillis = defaultKillGraceMillis) =>

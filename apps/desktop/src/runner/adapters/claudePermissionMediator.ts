@@ -6,7 +6,6 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { StudioApprovalKind } from "@zeke/shared";
 import { Effect } from "effect";
-import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -14,7 +13,11 @@ import { evaluateStudioFileWritePolicy } from "../../studio/fileWritePolicy.ts";
 import { canonicalizePathWithMissingTail, isPathWithinRoot } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import { killProcessGroup } from "../ProcessHost.ts";
-import { buildProviderChildEnv, clampStudioTitle } from "./adapterUtils.ts";
+import {
+  buildProviderChildEnv,
+  clampStudioTitle,
+  requestMediatedApproval,
+} from "./adapterUtils.ts";
 import {
   claudeFileCreateOrWriteTools,
   claudeFileEditTools,
@@ -547,32 +550,6 @@ export const createTrackedSdkProcessProxy = (
   return facade;
 };
 
-const raceWithAbort = async <T>(
-  promise: Promise<T>,
-  signal: AbortSignal,
-): Promise<{ readonly aborted: true } | { readonly aborted: false; readonly value: T }> => {
-  // Attach a no-op catch handler so a rejected `promise` never triggers an
-  // `UnhandledPromiseRejection` crash if `signal` is already aborted or aborts first.
-  void promise.catch(() => undefined);
-  if (signal.aborted) {
-    return { aborted: true };
-  }
-  let onAbort: (() => void) | undefined;
-  try {
-    return await Promise.race([
-      promise.then((value) => ({ aborted: false as const, value })),
-      new Promise<{ readonly aborted: true }>((resolve) => {
-        onAbort = () => resolve({ aborted: true });
-        signal.addEventListener("abort", onAbort, { once: true });
-      }),
-    ]);
-  } finally {
-    if (onAbort !== undefined) {
-      signal.removeEventListener("abort", onAbort);
-    }
-  }
-};
-
 const requestInteractiveClaudeApproval = async (
   input: AdapterRunInput,
   toolName: string,
@@ -581,38 +558,28 @@ const requestInteractiveClaudeApproval = async (
   signal: AbortSignal,
 ): Promise<PermissionResult> => {
   const summary = summarizeToolRequest(toolName, toolInput, targetPath);
-  const approvalId = randomUUID();
-  try {
-    const raced = await raceWithAbort(
-      input.emitter.requestApproval({
-        approvalId,
-        kind: approvalKindForTool(toolName),
-        title: summary.title,
-        plainSummary: summary.plainSummary,
-        technicalDetails: { toolName, input: toolInput },
-        targetPath,
-      }),
-      signal,
-    );
-    if (raced.aborted || input.abortSignal.aborted) {
-      // Never emit `ApprovalSettled` on cancel/abort: the approval is still `pending` in Main.
-      return { behavior: "deny", message: "Task was stopped.", interrupt: true };
-    }
-    input.emitter.emitApprovalSettled(approvalId);
-    if (raced.value.decision === "approved") {
-      return { behavior: "allow", updatedInput: toolInput };
-    }
-    return {
-      behavior: "deny",
-      message:
-        raced.value.decisionNote !== null && raced.value.decisionNote.trim().length > 0
-          ? raced.value.decisionNote
-          : "User declined permission.",
-    };
-  } catch {
-    // Delivery/cancel rejection: do not emit `ApprovalSettled` for an undecided approval.
+  const mediated = await requestMediatedApproval({
+    input,
+    signal,
+    kind: approvalKindForTool(toolName),
+    title: summary.title,
+    plainSummary: summary.plainSummary,
+    technicalDetails: { toolName, input: toolInput },
+    targetPath,
+  });
+  if (mediated.outcome === "cancelled") {
     return { behavior: "deny", message: "Task was stopped.", interrupt: true };
   }
+  if (mediated.outcome === "approved") {
+    return { behavior: "allow", updatedInput: toolInput };
+  }
+  return {
+    behavior: "deny",
+    message:
+      mediated.decisionNote !== null && mediated.decisionNote.trim().length > 0
+        ? mediated.decisionNote
+        : "User declined permission.",
+  };
 };
 
 export const evaluateClaudeToolPermission = async (
