@@ -587,16 +587,20 @@ describe("Studio XLSX security & fidelity hardening (PR 18)", () => {
           // 1. Numeric date (44927.5 with mm-dd-yy) & time (0.5 with h:mm) preserve serials across import -> create -> export!
           const dateTimeStyles = `<?xml version="1.0" encoding="UTF-8"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy"/></numFmts>
+  <numFmts count="2">
+    <numFmt numFmtId="164" formatCode="yyyy"/>
+    <numFmt numFmtId="165" formatCode="&quot;=&quot;yyyy"/>
+  </numFmts>
   <fonts count="1"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts>
   <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
   <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="4">
+  <cellXfs count="5">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
     <xf numFmtId="20" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
     <xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
   </cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
@@ -629,7 +633,7 @@ describe("Studio XLSX security & fidelity hardening (PR 18)", () => {
             {
               name: "xl/worksheets/sheet1.xml",
               data: utf8(
-                `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><v>44927.5</v></c><c r="B1"><f>HOUR(A1)</f></c><c r="C1" s="2"><v>0.5</v></c><c r="D1"><f>SUM(C1:C1)</f></c><c r="E1"><f>ISNUMBER(C1)</f></c><c r="F1" s="3"><v>44927.5</v></c><c r="G1"><f>YEAR(F1)</f></c></row></sheetData></worksheet>`,
+                `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><v>44927.5</v></c><c r="B1"><f>HOUR(A1)</f></c><c r="C1" s="2"><v>0.5</v></c><c r="D1"><f>SUM(C1:C1)</f></c><c r="E1"><f>ISNUMBER(C1)</f></c><c r="F1" s="3"><v>44927.5</v></c><c r="G1"><f>YEAR(F1)</f></c><c r="H1" s="4"><v>44927.5</v></c><c r="I1"><f>YEAR(H1)</f></c></row></sheetData></worksheet>`,
               ),
             },
           ]);
@@ -691,6 +695,9 @@ describe("Studio XLSX security & fidelity hardening (PR 18)", () => {
             assert.strictEqual(dtWb.sheets[0]!.cells.F1?.value, 44927.5);
             assert.strictEqual(dtWb.sheets[0]!.cells.F1?.formatted, "2023");
             assert.strictEqual(dtWb.sheets[0]!.cells.G1?.value, 2023);
+            assert.strictEqual(dtWb.sheets[0]!.cells.H1?.value, 44927.5);
+            assert.strictEqual(dtWb.sheets[0]!.cells.H1?.formatted, "=2023");
+            assert.strictEqual(dtWb.sheets[0]!.cells.I1?.value, 2023);
 
             // 2. 1904 workbook must be rejected cleanly with explicit explanation.
             const legacyImport = yield* studio.importSpreadsheetCopy({
@@ -715,6 +722,9 @@ describe("Studio XLSX security & fidelity hardening (PR 18)", () => {
                     B1: { input: "=A1*2" },
                     C1: { input: "50%" },
                     D1: { input: "=Sheet2!A1*2" },
+                    E1: { input: "+Sheet2!A1" },
+                    F1: { input: "-Sheet2!A1" },
+                    G1: { input: "='Sheet2' !A1" },
                   },
                 },
                 {
@@ -777,6 +787,12 @@ describe("Studio XLSX security & fidelity hardening (PR 18)", () => {
             const afterDel = extractSheetsWorkbookFromEnvelope(delPatch.data.document)!;
             assert.strictEqual(afterDel.sheets[0]!.cells.D1?.input, "=#REF!*2");
             assert.strictEqual(afterDel.sheets[0]!.cells.D1?.error, "#REF!");
+            assert.strictEqual(afterDel.sheets[0]!.cells.E1?.input, "+#REF!");
+            assert.strictEqual(afterDel.sheets[0]!.cells.E1?.error, "#REF!");
+            assert.strictEqual(afterDel.sheets[0]!.cells.F1?.input, "-#REF!");
+            assert.strictEqual(afterDel.sheets[0]!.cells.F1?.error, "#REF!");
+            assert.strictEqual(afterDel.sheets[0]!.cells.G1?.input, "=#REF!");
+            assert.strictEqual(afterDel.sheets[0]!.cells.G1?.error, "#REF!");
 
             // Externally mutate A1.input from "10" -> "100" on disk while keeping stale value/formatted!
             const livePath = path.join(dirs.scopeDir(scopeA), created.data.file.storagePath);

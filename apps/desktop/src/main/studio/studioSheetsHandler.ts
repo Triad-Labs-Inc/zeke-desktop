@@ -258,15 +258,12 @@ export const makeStudioSheetsHandler = (
         }
 
         // If the workbook was already evaluated by this IronCalc engine (e.g.
-        // during off-lock Phase 2 of `importSpreadsheetCopy`) and carries a valid
-        // binary snapshot, reuse it directly without repeating WASM evaluation
-        // under `scopeSyncMutex`.
+        // during off-lock Phase 2 of `importSpreadsheetCopy`), reuse it directly
+        // without repeating WASM evaluation under `scopeSyncMutex`. The digest
+        // binds both inputs/outputs AND `ironCalcSnapshotBase64` (including `null`
+        // for large snapshot-omitted workbooks), so untrusted inputs cannot bypass it.
         let evaluatedWorkbook: StudioSheetsWorkbook;
-        if (
-          hasWorkbook &&
-          workbook.ironCalcSnapshotBase64 !== undefined &&
-          engine.isEvaluatedWorkbookTrusted(workbook)
-        ) {
+        if (hasWorkbook && engine.isEvaluatedWorkbookTrusted(workbook)) {
           evaluatedWorkbook = workbook;
         } else {
           const evaluated = yield* engine.evaluateWorkbook({ workbook, verifySnapshot }).pipe(

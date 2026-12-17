@@ -279,44 +279,55 @@ const tryHydrateSnapshotWithDeltas = (
 // misformats 3-digit exponents (`1e100` -> `E+10100`).
 const exactNumericReadbackFormat = "0.00000000000000E+0";
 
+const readNumericCellExact = (
+  model: Model,
+  sheetIdx: number,
+  row: number,
+  col: number,
+  input: string,
+): { readonly value: number | null; readonly isFormula: boolean } => {
+  const prevFmt = model.getCellStyle(sheetIdx, row, col).style.num_fmt;
+  // Only take the `getCellContent` fast-path for unformatted / General cells:
+  // custom date/time formats like `"yyyy"`, `"mm"`, `"dd"`, `"yyyymmdd"`, or
+  // `"="yyyy` cause `getCellContent` to return formatted text (e.g. `"2023"` or
+  // `"=2023"`) instead of the underlying Excel serial number (`44927.5`).
+  if (!input.startsWith("=") && (prevFmt.length === 0 || prevFmt.toLowerCase() === "general")) {
+    const content = model.getCellContent(sheetIdx, row, col);
+    if (content.length > 0) {
+      const parsed = Number(content);
+      if (Number.isFinite(parsed)) {
+        return { value: parsed, isFormula: false };
+      }
+    }
+  }
+  // Read the underlying numeric result independently of display formatting
+  // (including rounding formats like "0.00", currency/percent, hidden ";;;",
+  // custom date/literal formats like `"="yyyy`, and General-rounded decimals/large
+  // integers) at full 15-digit Excel scientific precision, then restore `prevFmt`.
+  const area = { sheet: sheetIdx, row, column: col, width: 1, height: 1 };
+  model.updateRangeStyle(area, "num_fmt", exactNumericReadbackFormat);
+  try {
+    // Under a plain numeric format, `getCellContent` starts with `=` if and only
+    // if the cell actually holds a formula (not a formatted literal like `"="yyyy`).
+    const isFormula = model.getCellContent(sheetIdx, row, col).startsWith("=");
+    const plain = model.getFormattedCellValue(sheetIdx, row, col);
+    if (plain.length === 0) {
+      return { value: null, isFormula };
+    }
+    const parsedPlain = Number(plain);
+    return { value: Number.isFinite(parsedPlain) ? parsedPlain : null, isFormula };
+  } finally {
+    model.updateRangeStyle(area, "num_fmt", prevFmt.length > 0 ? prevFmt : "General");
+  }
+};
+
 const readNumericValueExact = (
   model: Model,
   sheetIdx: number,
   row: number,
   col: number,
   input: string,
-): number | null => {
-  const prevFmt = model.getCellStyle(sheetIdx, row, col).style.num_fmt;
-  // Only take the `getCellContent` fast-path for unformatted / General cells:
-  // custom date/time formats like `"yyyy"`, `"mm"`, `"dd"`, or `"yyyymmdd"` cause
-  // `getCellContent` to return a formatted digit string (e.g. `"2023"`) instead of
-  // the underlying Excel serial number (`44927.5`).
-  if (!input.startsWith("=") && (prevFmt.length === 0 || prevFmt.toLowerCase() === "general")) {
-    const content = model.getCellContent(sheetIdx, row, col);
-    if (content.length > 0) {
-      const parsed = Number(content);
-      if (Number.isFinite(parsed)) {
-        return parsed;
-      }
-    }
-  }
-  // Read the underlying numeric result independently of display formatting
-  // (including rounding formats like "0.00", currency/percent, hidden ";;;",
-  // and General-rounded decimals/large integers) at full 15-digit Excel
-  // scientific precision, then restore the cell's original format.
-  const area = { sheet: sheetIdx, row, column: col, width: 1, height: 1 };
-  model.updateRangeStyle(area, "num_fmt", exactNumericReadbackFormat);
-  try {
-    const plain = model.getFormattedCellValue(sheetIdx, row, col);
-    if (plain.length === 0) {
-      return null;
-    }
-    const parsedPlain = Number(plain);
-    return Number.isFinite(parsedPlain) ? parsedPlain : null;
-  } finally {
-    model.updateRangeStyle(area, "num_fmt", prevFmt.length > 0 ? prevFmt : "General");
-  }
-};
+): number | null => readNumericCellExact(model, sheetIdx, row, col, input).value;
 
 const evaluateWorkbookRequest = (req: SheetsWorkerEvaluateRequest): SheetsWorkerResponse => {
   const tStart = performance.now();
@@ -499,7 +510,7 @@ const xlsxDeps = {
   ensureWasmInitialized,
   isWasmTrapError,
   buildModelTwoPass,
-  readNumericValueExact,
+  readNumericCellExact,
 };
 
 const handleRequest = (raw: unknown, reply: (message: SheetsWorkerResponse) => void): void => {

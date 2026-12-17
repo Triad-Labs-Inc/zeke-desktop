@@ -205,13 +205,13 @@ export interface SheetsWorkerXlsxDeps {
   readonly ensureWasmInitialized: () => void;
   readonly isWasmTrapError: (error: unknown) => boolean;
   readonly buildModelTwoPass: (workbook: StudioSheetsWorkbook) => Model;
-  readonly readNumericValueExact: (
+  readonly readNumericCellExact: (
     model: Model,
     sheetIdx: number,
     row: number,
     col: number,
     input: string,
-  ) => number | null;
+  ) => { readonly value: number | null; readonly isFormula: boolean };
 }
 
 export const handleImportXlsxRequest = (
@@ -342,12 +342,14 @@ export const handleImportXlsxRequest = (
           let exactNumericValue: number | null = null;
           let input = rawInput.length > 0 ? rawInput : initialFormatted;
           if (cellType === 1) {
-            exactNumericValue = deps.readNumericValueExact(model, sIdx, row, col, rawInput);
-            // For non-formula numeric cells (especially dates and times where
-            // `getCellContent` returns formatted text like `"01-01-23"` or `"12:00"`),
-            // persist the exact underlying numeric serial as `input` while retaining
-            // `numberFormat` separately so subsequent rebuilds never lose precision or type.
-            if (!rawInput.startsWith("=") && exactNumericValue !== null) {
+            const numMeta = deps.readNumericCellExact(model, sIdx, row, col, rawInput);
+            exactNumericValue = numMeta.value;
+            // For non-formula numeric cells (including dates/times and custom
+            // formats such as `"="yyyy` where `getCellContent` returns formatted
+            // text like `"=2023"`, `"01-01-23"`, or `"12:00"`), persist the exact
+            // underlying numeric serial as `input` while retaining `numberFormat`
+            // separately so rebuilds never lose precision or type.
+            if (!numMeta.isFormula && exactNumericValue !== null) {
               input = String(exactNumericValue);
             }
           } else if (cellType === 2 && !quotePrefix && rawInput.length > 0) {

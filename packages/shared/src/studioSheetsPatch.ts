@@ -288,12 +288,13 @@ export const rewriteSheetReferencesInFormula = (
         unescaped += formula[j]!;
         j += 1;
       }
-      if (closed && formula[j] === "!") {
+      const bangIdx = closed ? skipInlineWs(formula, j) : -1;
+      if (closed && formula[bangIdx] === "!") {
         // External workbook refs (`'[Book.xlsx]Sheet1'!` or `'C:\[Book.xlsx]A:B'!`)
         // always contain `[` or `]` (which `isValidSheetName` forbids locally).
         if (unescaped.includes("[") || unescaped.includes("]")) {
-          out += formula.slice(start, j + 1);
-          i = j + 1;
+          out += formula.slice(start, bangIdx + 1);
+          i = bangIdx + 1;
           continue;
         }
         const colonIdx = unescaped.indexOf(":");
@@ -311,14 +312,14 @@ export const rewriteSheetReferencesInFormula = (
               out += `${nextLeft}:${nextRight}!`;
             }
           } else {
-            out += formula.slice(start, j + 1);
+            out += formula.slice(start, bangIdx + 1);
           }
         } else if (unescaped.toLowerCase() === oldLower) {
           out += `${formatSheetPrefix(newName)}!`;
         } else {
-          out += formula.slice(start, j + 1);
+          out += formula.slice(start, bangIdx + 1);
         }
-        i = j + 1;
+        i = bangIdx + 1;
         continue;
       }
       out += ch;
@@ -372,13 +373,14 @@ export const rewriteSheetReferencesInFormula = (
         j += 1;
       }
       const ident1 = formula.slice(i, j);
-      if (formula[j] === "!") {
+      const bang1 = skipInlineWs(formula, j);
+      if (formula[bang1] === "!") {
         if (ident1.toLowerCase() === oldLower) {
           out += `${formatSheetPrefix(newName)}!`;
         } else {
-          out += `${ident1}!`;
+          out += formula.slice(i, bang1 + 1);
         }
-        i = j + 1;
+        i = bang1 + 1;
         continue;
       }
       const canBeUnquotedSheet =
@@ -394,7 +396,8 @@ export const rewriteSheetReferencesInFormula = (
           k += 1;
         }
         const ident2 = formula.slice(j + 1, k);
-        if (formula[k] === "!") {
+        const bang2 = skipInlineWs(formula, k);
+        if (formula[bang2] === "!") {
           const match1 = ident1.toLowerCase() === oldLower;
           const match2 = ident2.toLowerCase() === oldLower;
           if (match1 || match2) {
@@ -406,9 +409,9 @@ export const rewriteSheetReferencesInFormula = (
               out += `${nextLeft}:${nextRight}!`;
             }
           } else {
-            out += `${ident1}:${ident2}!`;
+            out += formula.slice(i, bang2 + 1);
           }
-          i = k + 1;
+          i = bang2 + 1;
           continue;
         }
       }
@@ -424,8 +427,34 @@ export const rewriteSheetReferencesInFormula = (
   return out;
 };
 
+const plainSignedNumberPattern =
+  /^[+-](?:(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
+
+const isFormulaInput = (input: string): boolean => {
+  const trimmed = input.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  if (trimmed.startsWith("=")) {
+    return true;
+  }
+  if (trimmed.startsWith("+") || trimmed.startsWith("-")) {
+    return !(plainSignedNumberPattern.test(trimmed) && Number.isFinite(Number(trimmed)));
+  }
+  return false;
+};
+
+const skipInlineWs = (formula: string, pos: number): number => {
+  let p = pos;
+  while (p < formula.length && (formula[p] === " " || formula[p] === "\t")) {
+    p += 1;
+  }
+  return p;
+};
+
 const consumeSheetTargetRef = (formula: string, startAfterBang: number): number => {
   const len = formula.length;
+  const start = skipInlineWs(formula, startAfterBang);
   const readToken = (pos: number): number => {
     let p = pos;
     if (p < len && formula[p] === "$") {
@@ -449,8 +478,8 @@ const consumeSheetTargetRef = (formula: string, startAfterBang: number): number 
     return pos;
   };
 
-  let end = readToken(startAfterBang);
-  if (end === startAfterBang) {
+  let end = readToken(start);
+  if (end === start) {
     return startAfterBang;
   }
   if (end < len && formula[end] === ":") {
@@ -521,10 +550,11 @@ export const invalidateDeletedSheetReferencesInFormula = (
         unescaped += formula[j]!;
         j += 1;
       }
-      if (closed && formula[j] === "!") {
+      const bangIdx = closed ? skipInlineWs(formula, j) : -1;
+      if (closed && formula[bangIdx] === "!") {
         if (unescaped.includes("[") || unescaped.includes("]")) {
-          out += formula.slice(start, j + 1);
-          i = j + 1;
+          out += formula.slice(start, bangIdx + 1);
+          i = bangIdx + 1;
           continue;
         }
         const colonIdx = unescaped.indexOf(":");
@@ -535,11 +565,11 @@ export const invalidateDeletedSheetReferencesInFormula = (
             : unescaped.toLowerCase() === deletedLower;
         if (matchesDeleted) {
           out += "#REF!";
-          i = consumeSheetTargetRef(formula, j + 1);
+          i = consumeSheetTargetRef(formula, bangIdx + 1);
           continue;
         }
-        out += formula.slice(start, j + 1);
-        i = j + 1;
+        out += formula.slice(start, bangIdx + 1);
+        i = bangIdx + 1;
         continue;
       }
       out += ch;
@@ -593,14 +623,15 @@ export const invalidateDeletedSheetReferencesInFormula = (
         j += 1;
       }
       const ident1 = formula.slice(i, j);
-      if (formula[j] === "!") {
+      const bang1 = skipInlineWs(formula, j);
+      if (formula[bang1] === "!") {
         if (ident1.toLowerCase() === deletedLower) {
           out += "#REF!";
-          i = consumeSheetTargetRef(formula, j + 1);
+          i = consumeSheetTargetRef(formula, bang1 + 1);
           continue;
         }
-        out += `${ident1}!`;
-        i = j + 1;
+        out += formula.slice(i, bang1 + 1);
+        i = bang1 + 1;
         continue;
       }
       const canBeUnquotedSheet =
@@ -616,14 +647,15 @@ export const invalidateDeletedSheetReferencesInFormula = (
           k += 1;
         }
         const ident2 = formula.slice(j + 1, k);
-        if (formula[k] === "!") {
+        const bang2 = skipInlineWs(formula, k);
+        if (formula[bang2] === "!") {
           if (ident1.toLowerCase() === deletedLower || ident2.toLowerCase() === deletedLower) {
             out += "#REF!";
-            i = consumeSheetTargetRef(formula, k + 1);
+            i = consumeSheetTargetRef(formula, bang2 + 1);
             continue;
           }
-          out += `${ident1}:${ident2}!`;
-          i = k + 1;
+          out += formula.slice(i, bang2 + 1);
+          i = bang2 + 1;
           continue;
         }
       }
@@ -651,7 +683,7 @@ const invalidateDeletedSheetInWorkbook = (
   }> = [];
   for (const sheet of sheets) {
     for (const [addr, cell] of Object.entries(sheet.cells)) {
-      if (!cell.input.startsWith("=")) {
+      if (!isFormulaInput(cell.input)) {
         continue;
       }
       const rewritten = invalidateDeletedSheetReferencesInFormula(cell.input, deletedName);
@@ -707,7 +739,7 @@ const normalizeSheetRenameInWorkbook = (
   }> = [];
   for (const sheet of sheets) {
     for (const [addr, cell] of Object.entries(sheet.cells)) {
-      if (!cell.input.startsWith("=")) {
+      if (!isFormulaInput(cell.input)) {
         continue;
       }
       const rewritten = rewriteSheetReferencesInFormula(cell.input, oldName, newName);
