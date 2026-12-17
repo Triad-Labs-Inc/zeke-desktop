@@ -1,4 +1,8 @@
-import { type StudioSlideElement, studioSlideWidth } from "./studioSlidesTypes.ts";
+import {
+  type StudioSlideElement,
+  studioSlideHeight,
+  studioSlideWidth,
+} from "./studioSlidesTypes.ts";
 
 /**
  * Geometry for moving, resizing and rotating slide objects. Everything is in
@@ -179,6 +183,24 @@ export const boxCorners = (box: SlideBox): ReadonlyArray<SlidePoint> => {
 };
 
 /** The smallest upright rectangle around every box. */
+/** The smallest upright rectangle around one turned box. */
+export const boxBounds = (box: SlideBox): SlideRect => {
+  const corners = boxCorners(box);
+  const xs = corners.map((c) => c.x);
+  const ys = corners.map((c) => c.y);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+};
+
+/** The whole slide, in slide units. */
+export const studioSlideRect: SlideRect = {
+  x: 0,
+  y: 0,
+  width: studioSlideWidth,
+  height: studioSlideHeight,
+};
+
 export const boundsOfBoxes = (boxes: ReadonlyArray<SlideBox>): SlideRect | null => {
   if (boxes.length === 0) {
     return null;
@@ -207,10 +229,7 @@ export const boxContainsPoint = (box: SlideBox, point: SlidePoint, slop = 0): bo
 
 /** Whether a marquee touches the box's upright bounds. */
 export const rectTouchesBox = (rect: SlideRect, box: SlideBox): boolean => {
-  const bounds = boundsOfBoxes([box]);
-  if (bounds === null) {
-    return false;
-  }
+  const bounds = boxBounds(box);
   return (
     bounds.x <= rect.x + rect.width &&
     bounds.x + bounds.width >= rect.x &&
@@ -334,7 +353,7 @@ export interface SnapLines {
 
 /** The slide's edges and centre lines, then each object's edges and centre. */
 export const snapLinesFor = (others: ReadonlyArray<SlideBox>, slide: SlideRect): SnapLines => {
-  const rects = [slide, ...others.flatMap((box) => boundsOfBoxes([box]) ?? [])];
+  const rects = [slide, ...others.map(boxBounds)];
   return {
     x: rects.flatMap((r) => [r.x, r.x + r.width / 2, r.x + r.width]),
     y: rects.flatMap((r) => [r.y, r.y + r.height / 2, r.y + r.height]),
@@ -411,10 +430,7 @@ export const alignBoxes = (
   to: SlideRect,
 ): ReadonlyArray<SlideBox> =>
   boxes.map((box) => {
-    const b = boundsOfBoxes([box]);
-    if (b === null) {
-      return box;
-    }
+    const b = boxBounds(box);
     switch (alignment) {
       case "left":
         return moveBox(box, to.x - b.x, 0);
@@ -448,7 +464,7 @@ export const distributeBoxes = (
     return boxes;
   }
   const across = axis === "across";
-  const placed = boxes.map((box, index) => ({ box, index, bounds: boundsOfBoxes([box])! }));
+  const placed = boxes.map((box, index) => ({ box, index, bounds: boxBounds(box) }));
   const start = (r: SlideRect) => (across ? r.x : r.y);
   const size = (r: SlideRect) => (across ? r.width : r.height);
   const sorted = placed.toSorted((a, b) => start(a.bounds) - start(b.bounds));

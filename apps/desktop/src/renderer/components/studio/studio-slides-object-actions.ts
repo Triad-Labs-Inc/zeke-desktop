@@ -10,80 +10,79 @@ import {
   roundBox,
   type SlideAlignment,
   type SlideBox,
-  type SlideRect,
+  studioSlideRect,
 } from "@zeke/shared/studioSlidesGeometry";
-import {
-  type StudioSlide,
-  type StudioSlideElement,
-  studioSlideHeight,
-  studioSlideWidth,
-} from "@zeke/shared/studioSlides";
+import type { StudioSlide, StudioSlideElement } from "@zeke/shared/studioSlides";
 
 /**
- * The commands behind the Format panel and the Align and Arrange menus, for
- * the selected objects on one slide. Each returns one gesture's commands, or
- * nothing when it would change nothing.
+ * The commands behind the Format panel, the Align and Arrange menus and the
+ * canvas's own gestures, for the selected objects on one slide. Callers only
+ * offer them with something selected.
  */
 
-const slideRect: SlideRect = { x: 0, y: 0, width: studioSlideWidth, height: studioSlideHeight };
-
-const geometry = (
+/** Places objects in new boxes, rounded as the deck stores them. */
+export const setGeometryCommand = (
   slideId: string,
-  elements: ReadonlyArray<StudioSlideElement>,
+  boxes: ReadonlyMap<string, SlideBox>,
+): StudioSlidesCommand => ({
+  type: "set_geometry",
+  slideId,
+  boxes: [...boxes].map(([elementId, box]) => ({ elementId, ...roundBox(box) })),
+});
+
+const boxesById = (
+  selected: ReadonlyArray<StudioSlideElement>,
   boxes: ReadonlyArray<SlideBox>,
-): ReadonlyArray<StudioSlidesCommand> => [
-  {
-    type: "set_geometry",
-    slideId,
-    boxes: elements.map((el, i) => ({ elementId: el.id, ...roundBox(boxes[i]!) })),
-  },
-];
+): ReadonlyMap<string, SlideBox> =>
+  new Map(
+    selected.flatMap((el, i) => (boxes[i] === undefined ? [] : [[el.id, boxes[i]] as const])),
+  );
 
-/** One object aligns to the slide; several align to their own bounds. */
-export const alignTarget = (selected: ReadonlyArray<StudioSlideElement>): "slide" | "selection" =>
-  selected.length > 1 ? "selection" : "slide";
+/** What objects align to: one always to the slide; several to their bounds, unless asked. */
+export const alignTarget = (
+  selected: ReadonlyArray<StudioSlideElement>,
+  toSlide: boolean,
+): "slide" | "selection" => (selected.length <= 1 || toSlide ? "slide" : "selection");
 
-export const alignCommands = (
+export const alignCommand = (
   slide: StudioSlide,
   selected: ReadonlyArray<StudioSlideElement>,
   alignment: SlideAlignment,
-): ReadonlyArray<StudioSlidesCommand> => {
+  toSlide: boolean,
+): StudioSlidesCommand => {
   const boxes = selected.map(elementBox);
-  const to = alignTarget(selected) === "slide" ? slideRect : boundsOfBoxes(boxes);
-  return selected.length === 0 || to === null
-    ? []
-    : geometry(slide.id, selected, alignBoxes(boxes, alignment, to));
+  const to =
+    alignTarget(selected, toSlide) === "slide"
+      ? studioSlideRect
+      : (boundsOfBoxes(boxes) ?? studioSlideRect);
+  return setGeometryCommand(slide.id, boxesById(selected, alignBoxes(boxes, alignment, to)));
 };
 
 /** Spacing needs three or more objects. */
 export const canDistribute = (selected: ReadonlyArray<StudioSlideElement>) => selected.length >= 3;
 
-export const distributeCommands = (
+export const distributeCommand = (
   slide: StudioSlide,
   selected: ReadonlyArray<StudioSlideElement>,
   axis: "across" | "down",
-): ReadonlyArray<StudioSlidesCommand> =>
-  canDistribute(selected)
-    ? geometry(slide.id, selected, distributeBoxes(selected.map(elementBox), axis))
-    : [];
+): StudioSlidesCommand =>
+  setGeometryCommand(
+    slide.id,
+    boxesById(selected, distributeBoxes(selected.map(elementBox), axis)),
+  );
 
-export const arrangeCommands = (
+export const arrangeCommand = (
   slide: StudioSlide,
   selected: ReadonlyArray<StudioSlideElement>,
   to: StudioSlideArrangement,
-): ReadonlyArray<StudioSlidesCommand> =>
-  selected.length === 0
-    ? []
-    : [
-        {
-          type: "arrange_elements",
-          slideId: slide.id,
-          elementIds: selected.map((el) => el.id),
-          to,
-        },
-      ];
+): StudioSlidesCommand => ({
+  type: "arrange_elements",
+  slideId: slide.id,
+  elementIds: selected.map((el) => el.id),
+  to,
+});
 
-export const alignmentLabels: ReadonlyArray<{
+export const alignments: ReadonlyArray<{
   readonly alignment: SlideAlignment;
   readonly label: string;
 }> = [
@@ -95,15 +94,55 @@ export const alignmentLabels: ReadonlyArray<{
   { alignment: "bottom", label: "Align bottom" },
 ];
 
-export const arrangementLabels: ReadonlyArray<{
+export const distributions: ReadonlyArray<{
+  readonly axis: "across" | "down";
+  readonly label: string;
+}> = [
+  { axis: "across", label: "Distribute across" },
+  { axis: "down", label: "Distribute down" },
+];
+
+/** The arrange actions and their shortcuts: ⌘] and ⌘[, with Shift for all the way. */
+export const arrangements: ReadonlyArray<{
   readonly to: StudioSlideArrangement;
   readonly label: string;
-  /** For menus and `aria-keyshortcuts`. */
+  readonly code: "BracketRight" | "BracketLeft";
+  readonly shiftKey: boolean;
+  /** For `aria-keyshortcuts`. */
   readonly keys: string;
+  /** As shown in menus. */
   readonly shortcut: string;
 }> = [
-  { to: "front", label: "Bring to front", keys: "Shift+Meta+]", shortcut: "⇧⌘]" },
-  { to: "forward", label: "Bring forward", keys: "Meta+]", shortcut: "⌘]" },
-  { to: "backward", label: "Send backward", keys: "Meta+[", shortcut: "⌘[" },
-  { to: "back", label: "Send to back", keys: "Shift+Meta+[", shortcut: "⇧⌘[" },
+  {
+    to: "front",
+    label: "Bring to front",
+    code: "BracketRight",
+    shiftKey: true,
+    keys: "Shift+Meta+]",
+    shortcut: "⇧⌘]",
+  },
+  {
+    to: "forward",
+    label: "Bring forward",
+    code: "BracketRight",
+    shiftKey: false,
+    keys: "Meta+]",
+    shortcut: "⌘]",
+  },
+  {
+    to: "backward",
+    label: "Send backward",
+    code: "BracketLeft",
+    shiftKey: false,
+    keys: "Meta+[",
+    shortcut: "⌘[",
+  },
+  {
+    to: "back",
+    label: "Send to back",
+    code: "BracketLeft",
+    shiftKey: true,
+    keys: "Shift+Meta+[",
+    shortcut: "⇧⌘[",
+  },
 ];

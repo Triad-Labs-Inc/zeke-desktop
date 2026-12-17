@@ -3,7 +3,6 @@ import {
   elementBox,
   minElementSize,
   normalizeRotation,
-  roundBox,
   scaleBoxInto,
   selectionFrame,
   type SlideAlignment,
@@ -15,12 +14,14 @@ import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import {
-  alignCommands,
-  alignmentLabels,
+  alignCommand,
+  alignments,
   alignTarget,
-  arrangeCommands,
+  arrangeCommand,
   canDistribute,
-  distributeCommands,
+  distributeCommand,
+  distributions,
+  setGeometryCommand,
 } from "./studio-slides-object-actions.ts";
 
 export interface StudioSlidesFormatPanelProps {
@@ -28,6 +29,9 @@ export interface StudioSlidesFormatPanelProps {
   /** The selected objects, in drawing order; never empty. */
   readonly selected: ReadonlyArray<StudioSlideElement>;
   readonly canEdit: boolean;
+  /** Whether several objects align to the slide rather than to their own bounds. */
+  readonly alignToSlide: boolean;
+  readonly onAlignToSlideChange: (toSlide: boolean) => void;
   readonly apply: (
     commands: ReadonlyArray<StudioSlidesCommand>,
     options?: SlidesApplyOptions,
@@ -71,6 +75,8 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   slide,
   selected,
   canEdit,
+  alignToSlide,
+  onAlignToSlideChange,
   apply,
 }: StudioSlidesFormatPanelProps) {
   const [lockRatio, setLockRatio] = useState(false);
@@ -85,11 +91,10 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
 
   const setBoxes = (next: ReadonlyArray<SlideBox>) =>
     apply([
-      {
-        type: "set_geometry",
-        slideId: slide.id,
-        boxes: selected.map((el, i) => ({ elementId: el.id, ...roundBox(next[i]!) })),
-      },
+      setGeometryCommand(
+        slide.id,
+        new Map(selected.map((el, i) => [el.id, next[i] ?? boxes[i]!] as const)),
+      ),
     ]);
 
   /** Moves or resizes the selection so its frame becomes `to`. */
@@ -100,11 +105,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
       width: Math.max(min, to.width),
       height: Math.max(min, to.height),
     };
-    setBoxes(
-      only !== undefined
-        ? [{ ...only, ...target, rotation: only.rotation }]
-        : boxes.map((box) => scaleBoxInto(box, frame, target)),
-    );
+    setBoxes(only !== undefined ? [target] : boxes.map((box) => scaleBoxInto(box, frame, target)));
   };
 
   const setSize = (field: "width" | "height", value: number) => {
@@ -113,12 +114,6 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
       reframe({ ...frame, width: value, height: lockRatio ? value / ratio : frame.height });
     } else {
       reframe({ ...frame, height: value, width: lockRatio ? value * ratio : frame.width });
-    }
-  };
-
-  const run = (commands: ReadonlyArray<StudioSlidesCommand>) => {
-    if (commands.length > 0) {
-      apply(commands);
     }
   };
 
@@ -203,10 +198,24 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
         <section aria-label="Align" className="flex flex-col gap-2 px-4 pb-3.5 pt-3">
           <div className="flex justify-between">
             <h4 className="font-semibold text-muted-foreground">Align</h4>
-            <span className="text-muted-foreground">to {alignTarget(selected)}</span>
+            {selected.length > 1 ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="md"
+                aria-label={`Align to ${alignTarget(selected, alignToSlide)}; switch`}
+                disabled={!canEdit}
+                onClick={() => onAlignToSlideChange(!alignToSlide)}
+                className="h-auto px-1 py-0 text-[12px] font-normal text-muted-foreground"
+              >
+                to {alignTarget(selected, alignToSlide)}
+              </Button>
+            ) : (
+              <span className="text-muted-foreground">to slide</span>
+            )}
           </div>
           <div className="flex gap-1">
-            {alignmentLabels.map(({ alignment, label }) => (
+            {alignments.map(({ alignment, label }) => (
               <Button
                 key={alignment}
                 type="button"
@@ -215,7 +224,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
                 aria-label={label}
                 title={label}
                 disabled={!canEdit}
-                onClick={() => run(alignCommands(slide, selected, alignment))}
+                onClick={() => apply([alignCommand(slide, selected, alignment, alignToSlide)])}
                 className="h-7 w-9 shrink-0 bg-muted p-0 text-muted-foreground [&_svg]:size-4"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor">
@@ -233,18 +242,15 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
             ))}
           </div>
           <div className="flex gap-1.5">
-            <PanelButton
-              disabled={!canEdit || !canDistribute(selected)}
-              onClick={() => run(distributeCommands(slide, selected, "across"))}
-            >
-              Distribute across
-            </PanelButton>
-            <PanelButton
-              disabled={!canEdit || !canDistribute(selected)}
-              onClick={() => run(distributeCommands(slide, selected, "down"))}
-            >
-              Distribute down
-            </PanelButton>
+            {distributions.map(({ axis, label }) => (
+              <PanelButton
+                key={axis}
+                disabled={!canEdit || !canDistribute(selected)}
+                onClick={() => apply([distributeCommand(slide, selected, axis)])}
+              >
+                {label}
+              </PanelButton>
+            ))}
           </div>
         </section>
 
@@ -256,13 +262,13 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
           <div className="flex flex-wrap gap-1.5">
             <PanelButton
               disabled={!canEdit}
-              onClick={() => run(arrangeCommands(slide, selected, "forward"))}
+              onClick={() => apply([arrangeCommand(slide, selected, "forward")])}
             >
               Bring forward
             </PanelButton>
             <PanelButton
               disabled={!canEdit}
-              onClick={() => run(arrangeCommands(slide, selected, "backward"))}
+              onClick={() => apply([arrangeCommand(slide, selected, "backward")])}
             >
               Send backward
             </PanelButton>
@@ -323,8 +329,8 @@ function NumberField({
       return;
     }
     setDraft(null);
-    const parsed = Number.parseFloat(draft.replace(unit, "").trim());
-    if (Number.isFinite(parsed) && draft.trim() !== text) {
+    const parsed = Number.parseFloat(draft.replaceAll(unit, "").trim());
+    if (Number.isFinite(parsed) && parsed !== value) {
       onCommit(parsed);
     }
   };

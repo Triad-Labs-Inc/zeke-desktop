@@ -163,6 +163,18 @@ describe("the Format panel", () => {
     expect(elementOf(session, "b")).toMatchObject({ x: 400, y: 100 });
   });
 
+  it("aligns several objects to the slide when switched", () => {
+    const session = makeSession(deckWith([shape("a", 100, 100), shape("b", 400, 300)]));
+    renderEditor(session);
+    fireEvent.keyDown(stageAt(1), { key: "a", metaKey: true });
+    const panel = screen.getByRole("complementary", { name: "Format" });
+    fireEvent.click(within(panel).getByRole("button", { name: /Align to selection; switch/ }));
+    expect(within(panel).getByText("to slide")).toBeTruthy();
+    fireEvent.click(within(panel).getByRole("button", { name: "Align right" }));
+    expect(elementOf(session, "a")).toMatchObject({ x: 1180 });
+    expect(elementOf(session, "b")).toMatchObject({ x: 1180 });
+  });
+
   it("aligns one object to the slide", () => {
     const session = makeSession(deckWith([shape("a", 100, 100)]));
     renderEditor(session);

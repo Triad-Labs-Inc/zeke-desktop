@@ -21,11 +21,11 @@ import {
   rectTouchesBox,
   resizeBox,
   rotationTowards,
-  roundBox,
   boxesStillAt,
   scaleBoxInto,
   screenToSlidePoint,
   selectionFrame,
+  studioSlideRect,
   slideCornerHandles,
   type SlideBox,
   type SlidePoint,
@@ -39,7 +39,6 @@ import {
   type StudioSlideElement,
   type StudioSlideResolvedAsset,
   type StudioSlideTheme,
-  studioSlideHeight,
   studioSlideWidth,
 } from "@zeke/shared/studioSlides";
 import {
@@ -54,7 +53,11 @@ import {
 } from "react";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
-import { arrangeCommands } from "./studio-slides-object-actions.ts";
+import {
+  arrangeCommand,
+  arrangements,
+  setGeometryCommand,
+} from "./studio-slides-object-actions.ts";
 import { BoxOutline, SelectionFrame } from "./studio-slides-selection-frame.tsx";
 
 /** "fit" sizes the slide to the space; a number is a zoom, where 1 is 1280 px wide. */
@@ -205,6 +208,12 @@ interface DragFrame {
   readonly guides: SnapLines;
 }
 
+/** What a running drag shows over the slide. */
+interface ShownDrag extends DragFrame {
+  /** Where a move began, drawn dashed. */
+  readonly ghost: SlideBox | null;
+}
+
 const noGuides: SnapLines = { x: [], y: [] };
 
 /**
@@ -289,17 +298,16 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       onSelectionChange(ids);
     }
   };
-  const [preview, setPreviewState] = useState<ReadonlyMap<string, SlideBox> | null>(null);
-  // The latest preview, for the gesture's end, which may come before it renders.
-  const previewRef = useRef<ReadonlyMap<string, SlideBox> | null>(null);
-  const setPreview = (next: ReadonlyMap<string, SlideBox> | null) => {
-    previewRef.current = next;
-    setPreviewState(next);
+  // What a running drag shows: where its objects are, the guides it snapped
+  // to, and the outline of where it began. The ref holds the same, for the
+  // drag's end, which may come before it renders.
+  const [drag, setDragState] = useState<ShownDrag | null>(null);
+  const dragRef = useRef<ShownDrag | null>(null);
+  const setDrag = (next: ShownDrag | null) => {
+    dragRef.current = next;
+    setDragState(next);
   };
   const [marquee, setMarquee] = useState<SlideRect | null>(null);
-  // While a move runs: the lines it snapped to, and where it began.
-  const [guides, setGuides] = useState<SnapLines>(noGuides);
-  const [ghost, setGhost] = useState<SlideBox | null>(null);
   const [scale, setScale] = useState(1);
 
   useLayoutEffect(() => {
@@ -335,7 +343,8 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   const selectedIds = useMemo(() => selected.map((el) => el.id), [selected]);
 
   const shownSlide = useMemo(() => {
-    if (preview === null) {
+    const preview = drag?.boxes;
+    if (preview === undefined) {
       return slide;
     }
     return {
@@ -345,9 +354,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         return box === undefined ? el : withElementBox(el, box);
       }),
     };
-  }, [preview, slide]);
+  }, [drag, slide]);
 
-  const shownBox = (el: StudioSlideElement): SlideBox => preview?.get(el.id) ?? elementBox(el);
+  const shownBox = (el: StudioSlideElement): SlideBox => drag?.boxes.get(el.id) ?? elementBox(el);
 
   /** Screen pixels per slide unit right now, read from the stage itself. */
   const liveScale = () => {
@@ -375,9 +384,8 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     );
 
   const commitBoxes = (boxes: ReadonlyMap<string, SlideBox>, options?: SlidesApplyOptions) => {
-    const changed = [...boxes].map(([elementId, box]) => ({ elementId, ...roundBox(box) }));
-    if (changed.length > 0) {
-      apply([{ type: "set_geometry", slideId: slide.id, boxes: changed }], options);
+    if (boxes.size > 0) {
+      apply([setGeometryCommand(slide.id, boxes)], options);
     }
   };
 
@@ -495,7 +503,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         startBoxes,
         snapLines: snapLinesFor(
           slide.elements.filter((el) => !startBoxes.has(el.id)).map(elementBox),
-          { x: 0, y: 0, width: studioSlideWidth, height: studioSlideHeight },
+          studioSlideRect,
         ),
       };
       gestureRef.current = gesture;
@@ -507,21 +515,18 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       event.shiftKey,
       event.metaKey || event.ctrlKey ? null : snapThresholdPx / liveScale(),
     );
-    setPreview(dragged.boxes);
-    setGuides(dragged.guides);
-    if (gesture.kind === "move") {
-      setGhost(selectionFrame([...gesture.startBoxes.values()]));
-    }
+    setDrag({
+      ...dragged,
+      ghost: gesture.kind === "move" ? selectionFrame([...gesture.startBoxes.values()]) : null,
+    });
   };
 
   /** Stops the gesture and puts back what it showed; a marquee gives back the selection from before it. */
   const cancelGesture = () => {
     const gesture = gestureRef.current;
     gestureRef.current = null;
-    setPreview(null);
+    setDrag(null);
     setMarquee(null);
-    setGuides(noGuides);
-    setGhost(null);
     if (gesture?.kind === "marquee") {
       select(gesture.before);
     }
@@ -537,11 +542,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       return;
     }
     gestureRef.current = null;
-    const boxes = previewRef.current;
-    setPreview(null);
+    const boxes = dragRef.current?.boxes ?? null;
+    setDrag(null);
     setMarquee(null);
-    setGuides(noGuides);
-    setGhost(null);
     if (gesture.kind === "press") {
       if (gesture.narrowTo !== null) {
         select([gesture.narrowTo]);
@@ -674,24 +677,12 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     if (!canEdit || selectedIds.length === 0) {
       return;
     }
-    const bracket =
-      event.code === "BracketRight" ? "up" : event.code === "BracketLeft" ? "down" : null;
-    if (mod && !event.altKey && bracket !== null) {
-      // ⌘] and ⌘[ step through the stack; with Shift, all the way.
+    const arrangement = mod
+      ? arrangements.find((a) => a.code === event.code && a.shiftKey === event.shiftKey)
+      : undefined;
+    if (arrangement !== undefined && !event.altKey) {
       event.preventDefault();
-      apply(
-        arrangeCommands(
-          slide,
-          selected,
-          bracket === "up"
-            ? event.shiftKey
-              ? "front"
-              : "forward"
-            : event.shiftKey
-              ? "back"
-              : "backward",
-        ),
-      );
+      apply([arrangeCommand(slide, selected, arrangement.to)]);
       return;
     }
     const arrow = arrows[event.key];
@@ -798,19 +789,19 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
             onKnobPointerDown={onKnobPointerDown}
           />
         ) : null}
-        {ghost !== null ? (
+        {drag?.ghost != null ? (
           <div
             data-testid="slides-drag-ghost"
             className="absolute border border-dashed border-muted-foreground/70"
             style={{
-              left: ghost.x * scale - 4,
-              top: ghost.y * scale - 4,
-              width: ghost.width * scale + 8,
-              height: ghost.height * scale + 8,
+              left: drag.ghost.x * scale - 4,
+              top: drag.ghost.y * scale - 4,
+              width: drag.ghost.width * scale + 8,
+              height: drag.ghost.height * scale + 8,
             }}
           />
         ) : null}
-        {guides.x.map((x) => (
+        {(drag?.guides.x ?? []).map((x) => (
           <div
             key={`x${x}`}
             data-testid="slides-guide"
@@ -818,7 +809,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
             style={{ left: x * scale }}
           />
         ))}
-        {guides.y.map((y) => (
+        {(drag?.guides.y ?? []).map((y) => (
           <div
             key={`y${y}`}
             data-testid="slides-guide"

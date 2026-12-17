@@ -64,13 +64,14 @@ import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
 import { StudioSlidesFormatPanel } from "./studio-slides-format-panel.tsx";
 import {
-  alignCommands,
-  alignmentLabels,
+  alignCommand,
+  alignments,
   alignTarget,
-  arrangeCommands,
-  arrangementLabels,
+  arrangeCommand,
+  arrangements,
   canDistribute,
-  distributeCommands,
+  distributeCommand,
+  distributions,
 } from "./studio-slides-object-actions.ts";
 import { type SlidesZoom, StudioSlidesStage } from "./studio-slides-stage.tsx";
 
@@ -152,6 +153,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const [zoom, setZoom] = useState<SlidesZoom>("fit");
   // In a narrow pane the Format panel opens over the slide only when asked.
   const [formatOpen, setFormatOpen] = useState(false);
+  // Several objects align to their own bounds unless switched to the slide.
+  const [alignToSlide, setAlignToSlide] = useState(false);
   // The selected objects on the current slide. A new slide starts with none;
   // objects another writer removed drop out.
   const [selection, setSelection] = useState<ReadonlyArray<string>>([]);
@@ -440,7 +443,13 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           </ToolbarButton>
           <ZoomMenu zoom={zoom} onZoomChange={setZoom} />
           {canEdit && currentSlide !== undefined ? (
-            <ObjectMenus slide={currentSlide} selected={selectedElements} apply={apply} />
+            <ObjectMenus
+              slide={currentSlide}
+              selected={selectedElements}
+              alignToSlide={alignToSlide}
+              onAlignToSlideChange={setAlignToSlide}
+              apply={apply}
+            />
           ) : null}
           {compact ? (
             <ToolbarButton
@@ -570,6 +579,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                 slide={currentSlide}
                 selected={selectedElements}
                 canEdit={canEdit}
+                alignToSlide={alignToSlide}
+                onAlignToSlideChange={setAlignToSlide}
                 apply={apply}
               />
             </div>
@@ -627,81 +638,71 @@ const zoomLabel = (zoom: SlidesZoom) => (zoom === "fit" ? "Fit" : `${Math.round(
 function ObjectMenus({
   slide,
   selected,
+  alignToSlide,
+  onAlignToSlideChange,
   apply,
 }: {
   readonly slide: StudioSlide;
   readonly selected: ReadonlyArray<StudioSlideElement>;
+  readonly alignToSlide: boolean;
+  readonly onAlignToSlideChange: (toSlide: boolean) => void;
   readonly apply: (commands: ReadonlyArray<StudioSlidesCommand>) => boolean;
 }) {
-  const run = (commands: ReadonlyArray<StudioSlidesCommand>) => {
-    if (commands.length > 0) {
-      apply(commands);
-    }
-  };
   const nothing = selected.length === 0;
+  const trigger = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="md"
+      disabled={nothing}
+      className="h-[30px] gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
+    />
+  );
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              disabled={nothing}
-              className="h-[30px] gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
-            />
-          }
-        >
+        <DropdownMenuTrigger render={trigger}>
           Align
           <ChevronDownIcon aria-hidden="true" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-48">
-          <DropdownMenuLabel>To the {alignTarget(selected)}</DropdownMenuLabel>
-          {alignmentLabels.map(({ alignment, label }) => (
+          <DropdownMenuLabel>To the {alignTarget(selected, alignToSlide)}</DropdownMenuLabel>
+          {alignments.map(({ alignment, label }) => (
             <DropdownMenuItem
               key={alignment}
-              onClick={() => run(alignCommands(slide, selected, alignment))}
+              onClick={() => apply([alignCommand(slide, selected, alignment, alignToSlide)])}
             >
               {label}
             </DropdownMenuItem>
           ))}
+          {selected.length > 1 ? (
+            <DropdownMenuItem onClick={() => onAlignToSlideChange(!alignToSlide)}>
+              {alignToSlide ? "Align to the selection instead" : "Align to the slide instead"}
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuSeparator />
-          <DropdownMenuItem
-            disabled={!canDistribute(selected)}
-            onClick={() => run(distributeCommands(slide, selected, "across"))}
-          >
-            Distribute across
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={!canDistribute(selected)}
-            onClick={() => run(distributeCommands(slide, selected, "down"))}
-          >
-            Distribute down
-          </DropdownMenuItem>
+          {distributions.map(({ axis, label }) => (
+            <DropdownMenuItem
+              key={axis}
+              disabled={!canDistribute(selected)}
+              onClick={() => apply([distributeCommand(slide, selected, axis)])}
+            >
+              {label}
+            </DropdownMenuItem>
+          ))}
         </DropdownMenuContent>
       </DropdownMenu>
       <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              disabled={nothing}
-              className="h-[30px] gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
-            />
-          }
-        >
+        <DropdownMenuTrigger render={trigger}>
           Arrange
           <ChevronDownIcon aria-hidden="true" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-52">
-          {arrangementLabels.map(({ to, label, keys, shortcut }) => (
+          {arrangements.map(({ to, label, keys, shortcut }) => (
             <DropdownMenuItem
               key={to}
               aria-keyshortcuts={keys}
-              onClick={() => run(arrangeCommands(slide, selected, to))}
+              onClick={() => apply([arrangeCommand(slide, selected, to)])}
             >
               <span className="flex-1">{label}</span>
               <span className="text-muted-foreground">{shortcut}</span>
