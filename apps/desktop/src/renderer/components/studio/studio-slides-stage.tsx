@@ -474,6 +474,10 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     }
     if (boxesStillAt(gesture.startBoxes, boxesOf([...gesture.startBoxes.keys()]))) {
       commitBoxes(boxes);
+    } else {
+      onNotice(
+        "Someone else moved this object while you were dragging, so your change was not kept.",
+      );
     }
   };
 

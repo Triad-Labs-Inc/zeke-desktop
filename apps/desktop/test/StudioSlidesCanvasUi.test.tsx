@@ -373,6 +373,7 @@ describe("editing objects on the slide", () => {
     fireEvent.pointerUp(stageAt(1), { pointerId: 1, ...at(1, 300, 300) });
     expect(elementOf(session, "a")).toMatchObject({ x: 700, y: 500 });
     expect(session.getSnapshot().canUndo).toBe(false);
+    expect(screen.getByText(/Someone else moved this object/)).toBeTruthy();
   });
 
   it("keeps a drag when someone else changes only another slide", () => {
