@@ -23,6 +23,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
 import { ToolbarButton, ToolbarSeparator } from "../ui/toolbar.tsx";
 import {
+  customTextColor,
   type SlideBoxTextChanges,
   slideFontSizes,
   slideLineSpacings,
@@ -49,8 +50,6 @@ const fontName = (family: StudioSlideFontFamily, theme: StudioSlideTheme): strin
     .split(",")[0]!
     .trim()
     .replaceAll(/^["']|["']$/g, "");
-
-const hexColorPattern = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 
 /** The deck theme's six colours, in the design's order: text, muted, border, surface, accent, background. */
 const themeColors = (theme: StudioSlideTheme) => [
@@ -372,9 +371,9 @@ function ColourMenu({
   const onCustomKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter") {
       event.preventDefault();
-      const value = custom.trim().startsWith("#") ? custom.trim() : `#${custom.trim()}`;
-      if (hexColorPattern.test(value)) {
-        choose(value.toLowerCase());
+      const color = customTextColor(custom);
+      if (color !== null) {
+        choose(color);
         setCustom("");
       }
     }

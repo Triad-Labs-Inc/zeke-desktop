@@ -1,3 +1,4 @@
+import { isValidStudioChartHexColor } from "@zeke/shared/studioCharts";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import type {
   StudioSlideElement,
@@ -130,3 +131,14 @@ export const slideTextAligns: ReadonlyArray<{
   { align: "center", label: "Centre" },
   { align: "right", label: "Right" },
 ];
+
+/**
+ * A colour typed in the Custom colour field as the deck takes it, `#rrggbb`,
+ * with or without the `#`; a short `#abc` is written out. Null if it is not one.
+ */
+export const customTextColor = (typed: string): string | null => {
+  const digits = typed.trim().replace(/^#/, "");
+  const full = /^[0-9a-f]{3}$/i.test(digits) ? digits.replaceAll(/./g, "$&$&") : digits;
+  const color = `#${full}`.toLowerCase();
+  return isValidStudioChartHexColor(color) ? color : null;
+};

@@ -444,6 +444,40 @@ describe("inline text editing on a slide", () => {
     expectEditorMatchesCanvas();
   });
 
+  it("pastes the text of a copy whose colour the deck does not take, without that colour", async () => {
+    const { paragraphsNow } = renderBox(plain("Start"));
+    const editor = startEditing();
+    const clipboardData = {
+      types: ["text/html", "text/plain"],
+      getData: (type: string) =>
+        type === "text/html"
+          ? '<p data-pm-slice="1 1 []"> <span data-color="#abc">short</span> <span data-color="#11223344">alpha</span></p>'
+          : "",
+    };
+    fireEvent.paste(editor, { clipboardData });
+    await settle();
+    expect(paragraphsNow()).toEqual(plain("Start short alpha"));
+  });
+
+  it("takes a custom colour only as the deck takes it, writing out a short one", async () => {
+    const { session, applied } = renderBox(plain("Revenue"));
+    stage().focus();
+    key(stage(), { key: "Tab" });
+    const customColour = async (typed: string) => {
+      if (screen.queryByRole("textbox", { name: "Custom colour" }) === null) {
+        fireEvent.click(screen.getByRole("button", { name: "Text colour" }));
+      }
+      const field = await screen.findByRole("textbox", { name: "Custom colour" });
+      fireEvent.change(field, { target: { value: typed } });
+      key(field, { key: "Enter" });
+    };
+    await customColour("#11223344");
+    expect(applied).toHaveLength(0);
+    await customColour("#abc");
+    const el = session.getSnapshot().deck.slides[0]!.elements[0]!;
+    expect(el.kind === "text" ? el.color : null).toBe("#aabbcc");
+  });
+
   it("formats a whole selected box from the keyboard and the toolbar", () => {
     const { paragraphsNow, session } = renderBox(plain("One", "Two"));
     stage().focus();

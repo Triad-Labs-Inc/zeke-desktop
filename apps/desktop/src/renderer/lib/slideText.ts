@@ -1,6 +1,7 @@
 import { Fragment, type Mark, type Node, Schema, Slice } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
 import { AddMarkStep, AttrStep, RemoveMarkStep, type Step } from "@tiptap/pm/transform";
+import { isValidStudioChartHexColor } from "@zeke/shared/studioCharts";
 import {
   deleteStudioSlideText,
   insertStudioSlideText,
@@ -21,9 +22,6 @@ import type { StudioSlideTextParagraph, StudioSlideTextRun } from "@zeke/shared/
  */
 
 const boldWeight = /^(?:bold(?:er)?|[6-9]00)$/;
-
-/** A colour the deck accepts on a run: `#rgb`, `#rrggbb` or with alpha. */
-const runColorPattern = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
 export const slideTextSchema = new Schema({
   nodes: {
@@ -80,7 +78,8 @@ export const slideTextSchema = new Schema({
           tag: "span[data-color]",
           getAttrs: (dom) => {
             const color = dom.getAttribute("data-color") ?? "";
-            return runColorPattern.test(color) ? { color } : false;
+            // Only colours the deck accepts, so a paste is never refused for one.
+            return isValidStudioChartHexColor(color) ? { color } : false;
           },
         },
       ],
