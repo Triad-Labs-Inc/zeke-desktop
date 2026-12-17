@@ -531,6 +531,30 @@ describe("inline text editing on a slide", () => {
     expect(paragraphsNow()).toEqual(plain("Draft"));
   });
 
+  it("adds composed text where it was typed when the deck takes text before it mid-composition", async () => {
+    const { session, paragraphsNow } = renderBox(plain("Draft"));
+    const editor = startEditing();
+    fireEvent.compositionStart(editor, { data: "" });
+    const composing = textIn(0);
+    composing.data = "Draft か";
+    document.getSelection()!.collapse(composing, composing.data.length);
+    await settle();
+    act(() => {
+      session.receiveVersion({
+        deck: deckWith(plain("Intro Draft")),
+        versionId: "ver-2",
+        versionNumber: 2,
+      });
+    });
+    composing.data = "Draft 画";
+    fireEvent.compositionEnd(editor, { data: "画" });
+    // Once for ProseMirror to read the last change, once for the composition's end, which waits on it.
+    await settle();
+    await settle();
+    expect(paragraphsNow()).toEqual(plain("Intro Draft 画"));
+    expect(textEditor().textContent).toBe("Intro Draft 画");
+  });
+
   it("formats a range, with undo and redo, and the toolbar shows it", async () => {
     const { applied, paragraphsNow } = renderBox(plain("Revenue grew 18% in Q4"));
     startEditing();

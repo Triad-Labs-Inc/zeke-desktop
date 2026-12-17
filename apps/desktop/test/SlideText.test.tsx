@@ -14,6 +14,7 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   droppedSpaces,
+  rebasedChangeCommands,
   sameSlideText,
   slideTextChangeCommands,
   slideTextDoc,
@@ -93,6 +94,27 @@ describe("slide text as a ProseMirror document", () => {
       const commands = slideTextChangeCommands(before, after, target);
       expect(commands.map((c) => c.type)).not.toContain("update_element");
       expect(sameSlideText(applied(before, commands), after)).toBe(true);
+    }
+  });
+
+  it("makes a held change in the deck's newer text, around what the deck changed", () => {
+    const cases: ReadonlyArray<
+      readonly [start: string, edited: string, deck: string, result: string]
+    > = [
+      // Typed at the end; the deck added text before it.
+      ["Draft", "Draft 画", "Intro Draft", "Intro Draft 画"],
+      // Typed at the end; the deck added text at the same place, which stays after it.
+      ["Draft", "Draft 画", "Draft, v2", "Draft 画, v2"],
+      // A selection replaced; the deck added text before it.
+      ["Hello world", "Hello 世界", "Oh, Hello world", "Oh, Hello 世界"],
+      // A selection replaced; the deck changed text after it.
+      ["Hello world, all", "Hello 世界, all", "Hello world, everyone", "Hello 世界, everyone"],
+      // Both changed the same word: the deck's stays, the typed text goes after it.
+      ["Hello world", "Hello 世界", "Hello there", "Hello there世界"],
+    ];
+    for (const [start, edited, deck, result] of cases) {
+      const commands = rebasedChangeCommands(plain(start), plain(edited), plain(deck), target);
+      expect(applied(plain(deck), commands)).toEqual(plain(result));
     }
   });
 

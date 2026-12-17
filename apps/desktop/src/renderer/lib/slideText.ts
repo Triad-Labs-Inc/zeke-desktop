@@ -265,48 +265,52 @@ const positionAfter = (at: StudioSlideTextPosition, text: string): StudioSlideTe
 };
 
 /**
- * The commands that turn `before` into `after`: one delete of what changed in
- * the middle, an insert for each stretch of new text with one format, then
- * the bullets that differ.
+ * Where two token lists differ: `old` keeps `prefix` tokens at the start and
+ * `suffix` at the end, and what lies between is replaced.
  */
-export const slideTextChangeCommands = (
-  before: ReadonlyArray<StudioSlideTextParagraph>,
-  after: ReadonlyArray<StudioSlideTextParagraph>,
-  target: { readonly slideId: string; readonly elementId: string },
-): ReadonlyArray<StudioSlidesCommand> => {
-  const old = tokensOf(before);
-  const next = tokensOf(after);
+const changedSpan = (old: ReadonlyArray<TextToken>, next: ReadonlyArray<TextToken>) => {
   let prefix = 0;
-  while (
-    prefix < old.tokens.length &&
-    prefix < next.tokens.length &&
-    sameToken(old.tokens[prefix]!, next.tokens[prefix]!)
-  ) {
+  while (prefix < old.length && prefix < next.length && sameToken(old[prefix]!, next[prefix]!)) {
     prefix += 1;
   }
   let suffix = 0;
   while (
-    suffix < old.tokens.length - prefix &&
-    suffix < next.tokens.length - prefix &&
-    sameToken(
-      old.tokens[old.tokens.length - 1 - suffix]!,
-      next.tokens[next.tokens.length - 1 - suffix]!,
-    )
+    suffix < old.length - prefix &&
+    suffix < next.length - prefix &&
+    sameToken(old[old.length - 1 - suffix]!, next[next.length - 1 - suffix]!)
   ) {
     suffix += 1;
   }
+  return {
+    from: prefix,
+    to: old.length - suffix,
+    inserted: next.slice(prefix, next.length - suffix),
+  };
+};
 
+/**
+ * The commands that replace tokens `from` to `to` of `before` with `inserted`:
+ * one delete, then an insert for each stretch of new text with one format.
+ * Also the paragraphs they make.
+ */
+const replaceCommands = (
+  before: ReadonlyArray<StudioSlideTextParagraph>,
+  from: number,
+  to: number,
+  inserted: ReadonlyArray<TextToken>,
+  target: { readonly slideId: string; readonly elementId: string },
+) => {
+  const { positionAt } = tokensOf(before);
   const commands: Array<StudioSlidesCommand> = [];
   let paragraphs = before;
-  const start = old.positionAt(prefix);
-  if (prefix < old.tokens.length - suffix) {
-    const range: StudioSlideTextRange = { start, end: old.positionAt(old.tokens.length - suffix) };
+  const start = positionAt(from);
+  if (from < to) {
+    const range: StudioSlideTextRange = { start, end: positionAt(to) };
     commands.push({ type: "delete_text", ...target, range });
     paragraphs = deleteStudioSlideText(paragraphs, range);
   }
 
   // Each stretch of one format is one insert; a paragraph break joins the stretch it sits in.
-  const inserted = next.tokens.slice(prefix, next.tokens.length - suffix);
   let at = start;
   let index = 0;
   while (index < inserted.length) {
@@ -328,6 +332,21 @@ export const slideTextChangeCommands = (
     }
     at = positionAfter(at, text);
   }
+  return { commands, paragraphs };
+};
+
+/**
+ * The commands that turn `before` into `after`: one delete of what changed in
+ * the middle, an insert for each stretch of new text with one format, then
+ * the bullets that differ.
+ */
+export const slideTextChangeCommands = (
+  before: ReadonlyArray<StudioSlideTextParagraph>,
+  after: ReadonlyArray<StudioSlideTextParagraph>,
+  target: { readonly slideId: string; readonly elementId: string },
+): ReadonlyArray<StudioSlidesCommand> => {
+  const { from, to, inserted } = changedSpan(tokensOf(before).tokens, tokensOf(after).tokens);
+  const { commands, paragraphs } = replaceCommands(before, from, to, inserted, target);
 
   // New paragraphs take the bullet of the one they split from; set the rest.
   for (let i = 0; i < after.length; i += 1) {
@@ -343,6 +362,35 @@ export const slideTextChangeCommands = (
     }
   }
   return commands;
+};
+
+/**
+ * The commands that make in `deck` the change `edited` made to `start`, for
+ * a change held while the deck moved on, as an input method's composition
+ * is: the changed range moves with the deck's text around it. Where both
+ * changed the same text, the edited text goes after the deck's change and
+ * deletes nothing.
+ */
+export const rebasedChangeCommands = (
+  start: ReadonlyArray<StudioSlideTextParagraph>,
+  edited: ReadonlyArray<StudioSlideTextParagraph>,
+  deck: ReadonlyArray<StudioSlideTextParagraph>,
+  target: { readonly slideId: string; readonly elementId: string },
+): ReadonlyArray<StudioSlidesCommand> => {
+  if (sameSlideText(start, deck)) {
+    return slideTextChangeCommands(start, edited, target);
+  }
+  const startTokens = tokensOf(start).tokens;
+  const deckTokens = tokensOf(deck).tokens;
+  const ours = changedSpan(startTokens, tokensOf(edited).tokens);
+  const theirs = changedSpan(startTokens, deckTokens);
+  const shift = deckTokens.length - startTokens.length;
+  // Typing at the very place the deck inserted text goes before it.
+  const isBefore = ours.from === ours.to ? ours.from <= theirs.from : ours.to <= theirs.from;
+  const isAfter = !isBefore && ours.from >= theirs.to;
+  const from = isBefore ? ours.from : isAfter ? ours.from + shift : theirs.to + shift;
+  const to = isBefore ? ours.to : isAfter ? ours.to + shift : from;
+  return replaceCommands(deck, from, to, ours.inserted, target).commands;
 };
 
 const formatChangeOf = (mark: Mark, on: boolean): StudioSlideTextFormatChange | null => {

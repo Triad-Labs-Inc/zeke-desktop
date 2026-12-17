@@ -20,11 +20,11 @@ import {
   formatOfMarks,
   isSlideTextCopy,
   pastedTextDoc,
+  rebasedChangeCommands,
   runsFormatState,
   sameSlideText,
   type SlideTextFormatState,
   slideTextDoc,
-  slideTextChangeCommands,
   slideTextParagraphs,
   slideTextPlainCopy,
   slideTextSchema,
@@ -335,9 +335,11 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
     const composition = createSlideTextComposition({
       layout: (doc) => layoutDecorations(doc, latest.current.element),
       sendChange: (startDoc, composedDoc) => {
-        const commands = slideTextChangeCommands(
+        // The deck may have taken a new version while the composition ran.
+        const commands = rebasedChangeCommands(
           slideTextParagraphs(startDoc),
           slideTextParagraphs(composedDoc),
+          latest.current.element.paragraphs,
           target(),
         );
         send(commands, true);
