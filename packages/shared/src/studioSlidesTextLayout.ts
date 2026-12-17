@@ -52,6 +52,9 @@ const estimateCharWidthFactor = (ch: string, fontFamily: StudioSlideFontFamily):
   return fontFamily === "serif" ? 0.54 : 0.53;
 };
 
+const charWidth = (ch: string, fontSize: number, fontFamily: StudioSlideFontFamily): number =>
+  estimateCharWidthFactor(ch, fontFamily) * fontSize;
+
 export const estimateStudioSlideTextWidth = (
   text: string,
   fontSize: number,
@@ -59,7 +62,7 @@ export const estimateStudioSlideTextWidth = (
 ): number => {
   let width = 0;
   for (const ch of text) {
-    width += estimateCharWidthFactor(ch, fontFamily) * fontSize;
+    width += charWidth(ch, fontSize, fontFamily);
   }
   return width;
 };
@@ -79,7 +82,7 @@ const widthOf = (
 ): number => {
   let width = 0;
   for (const { ch } of chars) {
-    width += estimateCharWidthFactor(ch, fontFamily) * fontSize;
+    width += charWidth(ch, fontSize, fontFamily);
   }
   return width;
 };
@@ -94,7 +97,7 @@ const breakLongWord = (
   let current: Array<StyledChar> = [];
   let currentWidth = 0;
   for (const char of word) {
-    const chWidth = estimateCharWidthFactor(char.ch, fontFamily) * fontSize;
+    const chWidth = charWidth(char.ch, fontSize, fontFamily);
     if (current.length > 0 && currentWidth + chWidth > maxWidthPx) {
       parts.push(current);
       current = [char];
@@ -128,7 +131,7 @@ const wrapStyledParagraph = (
     safeFontSize,
     Number.isFinite(maxWidthPx) && maxWidthPx > 0 ? maxWidthPx : safeFontSize,
   );
-  const spaceWidth = estimateCharWidthFactor(" ", fontFamily) * safeFontSize;
+  const spaceWidth = charWidth(" ", safeFontSize, fontFamily);
 
   const words: Array<{
     readonly chars: Array<StyledChar>;

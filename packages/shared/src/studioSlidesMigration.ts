@@ -44,8 +44,11 @@ const migrateTextElement = (el: Record<string, unknown>): Record<string, unknown
   }
   const { text, bullets, ...rest } = el;
   // Version 2 has no line break inside a paragraph, so each line of a
-  // version 1 bullet becomes its own bullet. Blank lines drew nothing, so they
-  // are dropped, but a bullet that was empty still drew its dot.
+  // version 1 bullet becomes its own bullet. A blank line inside a bullet drew
+  // no dot but took a line of height; it is dropped rather than drawn as an
+  // empty bullet, so such a box comes out one line shorter. A bullet that was
+  // empty drew its dot and stays. Lead text keeps blank lines, because a plain
+  // empty paragraph draws exactly what version 1 drew.
   const bulletParagraphs = (bullets ?? []).flatMap((bullet) => {
     const lines = bullet.split(/\r\n|\r|\n/).filter((line) => line.trim().length > 0);
     return lines.length > 0

@@ -236,9 +236,12 @@ const validateTextParagraphs = (
   elPath: string,
   push: ElementValidationContext["push"],
 ): ReadonlyArray<StudioSlideTextParagraph> => {
-  // Migration already turned well-formed version 1 text into paragraphs, unless
-  // the deck's schemaVersion was wrong, which the deck-level issue reports.
   if (rawEl.text !== undefined || rawEl.bullets !== undefined) {
+    // Well-formed version 1 text is here only when migration skipped a deck
+    // with the wrong schemaVersion, which the deck-level issue reports.
+    if (isVersion1Text(rawEl)) {
+      return [];
+    }
     if (rawEl.paragraphs !== undefined) {
       push(
         `${elPath}.paragraphs`,
@@ -247,7 +250,7 @@ const validateTextParagraphs = (
       );
     } else if (typeof rawEl.text !== "string") {
       push(`${elPath}.text`, "invalid_payload", "Text element text must be a string.");
-    } else if (rawEl.bullets !== undefined && !isStringArray(rawEl.bullets)) {
+    } else {
       push(
         `${elPath}.bullets`,
         "invalid_payload",
