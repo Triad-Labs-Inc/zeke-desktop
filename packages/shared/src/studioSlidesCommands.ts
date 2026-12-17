@@ -724,9 +724,9 @@ export const applyStudioSlidesCommand = (
           new Set(command.elementIds),
           command.to,
         );
-        const unchanged =
-          arranged.every((el, i) => el === slide.elements[i]) &&
-          slide.elements.every((el) => el.zIndex === undefined);
+        // The same drawing order is no change, even if layers came from zIndex.
+        const before = elementsBottomUp(slide.elements);
+        const unchanged = arranged.every((el, i) => el === before[i]);
         if (unchanged) {
           return slide;
         }

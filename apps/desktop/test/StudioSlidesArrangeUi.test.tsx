@@ -214,6 +214,21 @@ describe("the Format panel", () => {
   });
 });
 
+describe("the Format panel's edge cases", () => {
+  it("stays in place with nothing selected, and keeps a line flat with Lock ratio", () => {
+    const line: StudioSlideElement = { ...shape("l", 100, 300, 400, 0), shape: "line" };
+    const session = makeSession(deckWith([line]));
+    renderEditor(session);
+    expect(screen.getByRole("complementary", { name: "Format" }).textContent).toContain(
+      "Select an object",
+    );
+    fireEvent.keyDown(stageAt(1), { key: "a", metaKey: true });
+    fireEvent.click(screen.getByRole("button", { name: "Lock ratio" }));
+    typeInto("Width", "600");
+    expect(elementOf(session, "l")).toMatchObject({ width: 600, height: 0 });
+  });
+});
+
 describe("arranging layers", () => {
   it("brings forward, sends backward and goes to the front and back, as drawn", () => {
     const session = makeSession(

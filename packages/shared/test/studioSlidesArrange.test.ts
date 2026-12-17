@@ -144,6 +144,18 @@ describe("arranging layers", () => {
     expect(ids(arrangeStudioSlideElements(stack, new Set(["d"]), "forward"))).toEqual(ids(stack));
   });
 
+  it("changes nothing when the drawing order stays the same, even with zIndex", () => {
+    const deck = deckWith([shape("a"), shape("b", 5)]);
+    expect(
+      applyStudioSlidesCommand(deck, {
+        type: "arrange_elements",
+        slideId: "s1",
+        elementIds: ["b"],
+        to: "front",
+      }),
+    ).toEqual({ ok: true, deck });
+  });
+
   it("writes the new order into the list and drops zIndex, so the SVG draws it", () => {
     // c is drawn on top by its zIndex, though it comes first in the list.
     const deck = deckWith([shape("c", 5), shape("a"), shape("b")]);

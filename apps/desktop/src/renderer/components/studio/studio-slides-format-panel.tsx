@@ -84,7 +84,20 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   const only = boxes.length === 1 ? boxes[0] : undefined;
   const frame = selectionFrame(boxes);
   if (frame === null) {
-    return null;
+    // Kept in place with nothing selected, so the slide beside it never moves.
+    return (
+      <aside
+        aria-label="Format"
+        className="flex w-[296px] shrink-0 flex-col border-l border-border bg-background text-[12px]/4"
+      >
+        <div className="flex h-11 shrink-0 items-center border-b border-border px-4">
+          <span className="text-[13px] font-semibold text-foreground">Format</span>
+        </div>
+        <p className="px-4 py-4 text-muted-foreground">
+          Select an object to set its position, size and place in the stack.
+        </p>
+      </aside>
+    );
   }
   const rotations = new Set(boxes.map((b) => b.rotation));
   const sharedRotation = rotations.size === 1 ? boxes[0]!.rotation : null;
@@ -109,11 +122,13 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   };
 
   const setSize = (field: "width" | "height", value: number) => {
-    const ratio = frame.height > 0 ? frame.width / frame.height : 1;
+    // A flat side (a line, say) has no ratio to keep.
+    const keep = lockRatio && frame.width > 0 && frame.height > 0;
+    const ratio = keep ? frame.width / frame.height : 1;
     if (field === "width") {
-      reframe({ ...frame, width: value, height: lockRatio ? value / ratio : frame.height });
+      reframe({ ...frame, width: value, height: keep ? value / ratio : frame.height });
     } else {
-      reframe({ ...frame, height: value, width: lockRatio ? value * ratio : frame.width });
+      reframe({ ...frame, height: value, width: keep ? value * ratio : frame.width });
     }
   };
 
@@ -343,6 +358,9 @@ function NumberField({
       event.preventDefault();
       event.stopPropagation();
       setDraft(null);
+    } else if ((event.metaKey || event.ctrlKey) && ["z", "y"].includes(event.key.toLowerCase())) {
+      // Undo in a field undoes the typing, not the deck.
+      event.stopPropagation();
     }
   };
   return (

@@ -169,6 +169,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       ? []
       : elementsBottomUp(currentSlide.elements).filter((el) => ids.has(el.id));
   }, [currentSlide, selection]);
+  if (formatOpen && selectedElements.length === 0) {
+    setFormatOpen(false);
+  }
   const chartIds = useMemo(
     () =>
       new Set([
@@ -572,7 +575,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               />
             ) : null}
           </div>
-          {currentSlide !== undefined && selectedElements.length > 0 && (!compact || formatOpen) ? (
+          {currentSlide !== undefined &&
+          (compact ? formatOpen && selectedElements.length > 0 : true) ? (
             // Beside the slide when there is room; over its right side in a narrow pane.
             <div className={compact ? "absolute inset-y-0 right-0 z-10 flex shadow-lg" : "flex"}>
               <StudioSlidesFormatPanel

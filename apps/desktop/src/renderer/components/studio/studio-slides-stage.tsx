@@ -43,6 +43,8 @@ import {
 } from "@zeke/shared/studioSlides";
 import {
   type ClipboardEvent,
+  type Dispatch,
+  type SetStateAction,
   type KeyboardEvent,
   memo,
   type PointerEvent,
@@ -77,7 +79,7 @@ export interface StudioSlidesStageProps {
   readonly zoom: SlidesZoom;
   /** The selected objects' ids; the editor keeps them, for its Format panel. */
   readonly selection: ReadonlyArray<string>;
-  readonly onSelectionChange: (ids: ReadonlyArray<string>) => void;
+  readonly onSelectionChange: Dispatch<SetStateAction<ReadonlyArray<string>>>;
   /** Applies one gesture's commands as one undo step; false if refused. */
   readonly apply: (
     commands: ReadonlyArray<StudioSlidesCommand>,
@@ -293,11 +295,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
 }: StudioSlidesStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
-  const select = (ids: ReadonlyArray<string>) => {
-    if (!sameIds(selection, ids)) {
-      onSelectionChange(ids);
-    }
-  };
+  // Compared with the latest selection, which two quick moves can outrun.
+  const select = (ids: ReadonlyArray<string>) =>
+    onSelectionChange((current) => (sameIds(current, ids) ? current : ids));
   // What a running drag shows: where its objects are, the guides it snapped
   // to, and the outline of where it began. The ref holds the same, for the
   // drag's end, which may come before it renders.
@@ -798,6 +798,8 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
               top: drag.ghost.y * scale - 4,
               width: drag.ghost.width * scale + 8,
               height: drag.ghost.height * scale + 8,
+              transform:
+                drag.ghost.rotation !== 0 ? `rotate(${drag.ghost.rotation}deg)` : undefined,
             }}
           />
         ) : null}
