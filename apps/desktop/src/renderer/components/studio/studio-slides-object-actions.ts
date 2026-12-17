@@ -148,19 +148,22 @@ export const grownBoxes = (
   dw: number,
   dh: number,
 ): ReadonlyMap<string, SlideBox> => {
-  const grow = (box: SlideBox, min: number): SlideBox => ({
-    ...box,
-    width: Math.max(min, box.width + dw),
-    height: Math.max(min, box.height + dh),
-  });
+  const grow = (box: SlideBox, unit: ReadonlyArray<StudioSlideElement>): SlideBox => {
+    const min = minFrameSize(unit);
+    return {
+      ...box,
+      width: Math.max(min, box.width + dw),
+      height: Math.max(min, box.height + dh),
+    };
+  };
   return new Map(
     unitsOf(selected).flatMap((unit) => {
       if (unit.length === 1) {
         const el = unit[0]!;
-        return [[el.id, grow(elementBox(el), minElementSize(el))] as const];
+        return [[el.id, grow(elementBox(el), unit)] as const];
       }
       const frame = unitFrame(unit);
-      const to = grow(frame, 1);
+      const to = grow(frame, unit);
       return unit.map((el) => [el.id, scaleBoxInto(elementBox(el), frame, to)] as const);
     }),
   );
