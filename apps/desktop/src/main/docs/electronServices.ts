@@ -7,6 +7,8 @@ import { DocMediaShell } from "./DocMedia.ts";
 import { DocsListener } from "./Docs.ts";
 import { encodeDocsView } from "./docsIpc.ts";
 import { DocSyncListener } from "./DocSync.ts";
+import { SpacesListener } from "../spaces/Spaces.ts";
+import { encodeSpacesView } from "../spaces/spacesIpc.ts";
 
 /** Sends every new docs view, and each change of a doc's comments, to the app's windows. */
 export const electronDocsListener = (appPageUrl: string) =>
@@ -17,6 +19,16 @@ export const electronDocsListener = (appPageUrl: string) =>
       // Names the doc and nothing else: the window asks for the comments.
       commentsChanged: (change) =>
         sendToAppWindows(appPageUrl, IpcChannel.docCommentsChanged, change),
+    }),
+  );
+
+/** Sends every new Spaces view to the app's windows. */
+export const electronSpacesListener = (appPageUrl: string) =>
+  Layer.succeed(
+    SpacesListener,
+    SpacesListener.of({
+      changed: (view) =>
+        sendToAppWindows(appPageUrl, IpcChannel.spacesChanged, encodeSpacesView(view)),
     }),
   );
 

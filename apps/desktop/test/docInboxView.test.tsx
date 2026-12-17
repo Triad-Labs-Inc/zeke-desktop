@@ -258,7 +258,7 @@ describe("Opening a doc comment", () => {
     await waitFor(() => expect(screen.queryByRole("main", { name: "Board update" })).toBeNull());
     await openDocsPlace(user);
     await screen.findByRole("main", { name: "Board update" });
-    const shared = within(docsNav()).getByRole("list", { name: "Shared" });
+    const shared = within(docsNav()).getByRole("list", { name: "Shared in channels" });
     await user.click(within(shared).getByRole("button", { name: "Board update" }));
     await screen.findByRole("main", { name: "Board update" });
     // Give the comments time to load, as the first opening waited for them.

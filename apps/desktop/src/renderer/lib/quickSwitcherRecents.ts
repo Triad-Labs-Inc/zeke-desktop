@@ -5,8 +5,8 @@ import { usableAccounts } from "./useAccounts.ts";
 
 /**
  * What the quick switcher remembers per account and workspace: the
- * channels and direct messages opened lately, and the searches run
- * lately. Kept in the window's own `localStorage`, like
+ * channels and direct messages opened lately, the docs opened lately (a
+ * Space's among them), and the searches run lately. Kept in the window's own `localStorage`, like
  * `sidebarPreferences.ts`: nothing the server or another computer needs.
  * Storage that is blocked, full or holds something else only means an
  * empty list, never an error.
@@ -20,16 +20,19 @@ export interface QuickSwitcherRecents {
   readonly channelIds: ReadonlyArray<string>;
   /** Searches as typed (trimmed), newest first, each once. */
   readonly searches: ReadonlyArray<string>;
+  /** Doc ids, newest first, each once. */
+  readonly docIds: ReadonlyArray<string>;
 }
 
 /** How many channels and searches are kept. */
 export const recentChannelsLimit = 12;
 export const recentSearchesLimit = 8;
+export const recentDocsLimit = 8;
 
 /** Prefix shared by every workspace's stored quick-switcher recents. */
 const storagePrefix = "zeke.quickSwitcher.";
 
-export const noRecents: QuickSwitcherRecents = { channelIds: [], searches: [] };
+export const noRecents: QuickSwitcherRecents = { channelIds: [], searches: [], docIds: [] };
 
 const storageKey = (accountId: string, workspaceId: string) =>
   `${storagePrefix}${accountId}.${workspaceId}`;
@@ -75,6 +78,19 @@ export function parseQuickSwitcherRecents(raw: string | null): QuickSwitcherRece
       recentSearchesLimit,
       searchMaxQueryLength,
     ),
+    // Missing from what an app from before docs here stored: none.
+    docIds: strings("docIds" in parsed ? parsed.docIds : undefined, recentDocsLimit, 200),
+  };
+}
+
+/** `docId` as the newest recent doc. */
+export function withRecentDoc(recents: QuickSwitcherRecents, docId: string): QuickSwitcherRecents {
+  if (recents.docIds[0] === docId) {
+    return recents;
+  }
+  return {
+    ...recents,
+    docIds: [docId, ...recents.docIds.filter((id) => id !== docId)].slice(0, recentDocsLimit),
   };
 }
 
@@ -183,6 +199,9 @@ export const recordChannelVisit = (accountId: string, workspaceId: string, chann
     withRecentChannel(recents, channelId),
   );
 
+export const recordDocVisit = (accountId: string, workspaceId: string, docId: string) =>
+  updateQuickSwitcherRecents(accountId, workspaceId, (recents) => withRecentDoc(recents, docId));
+
 export const recordRecentSearch = (accountId: string, workspaceId: string, query: string) =>
   updateQuickSwitcherRecents(accountId, workspaceId, (recents) => withRecentSearch(recents, query));
 
@@ -268,6 +287,19 @@ export function useRecordChannelVisits(
       recordChannelVisit(accountId, workspaceId, channelId);
     }
   }, [accountId, workspaceId, channelId]);
+}
+
+/**
+ * Remembers each doc that comes on screen in Docs, however it got there:
+ * the sidebar, a Space's home, the switcher. `docId` is the one open,
+ * `null` while none is on screen.
+ */
+export function useRecordDocVisits(accountId: string, workspaceId: string, docId: string | null) {
+  useEffect(() => {
+    if (docId !== null) {
+      recordDocVisit(accountId, workspaceId, docId);
+    }
+  }, [accountId, workspaceId, docId]);
 }
 
 /** Cleans up recents when accounts sign out or workspaces are left/removed. */

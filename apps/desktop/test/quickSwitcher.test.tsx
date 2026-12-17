@@ -77,6 +77,9 @@ const source = (extra: Partial<SwitcherSource> = {}): SwitcherSource => ({
   recentSearches: [],
   currentChannelId: null,
   badgeOf: () => 0,
+  docs: [],
+  recentDocIds: [],
+  currentDocId: null,
   ...extra,
 });
 

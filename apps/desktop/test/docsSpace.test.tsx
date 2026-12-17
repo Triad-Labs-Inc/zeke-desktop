@@ -33,7 +33,8 @@ const notes = fakeDoc("d-notes", "My notes");
 const shared = (id: string, title: string, extra: Parameters<typeof fakeDoc>[2] = {}) =>
   fakeDoc(id, title, { isOwner: false, isShared: true, ownerId: "u-grace", ...extra });
 
-const section = (name: "Private" | "Shared") => within(docsNav()).getByRole("list", { name });
+const section = (name: "Private" | "Shared in channels") =>
+  within(docsNav()).getByRole("list", { name });
 const rowTitles = (list: HTMLElement) =>
   within(list)
     .getAllByRole("button")
@@ -62,7 +63,7 @@ describe("The Docs place", () => {
       "page",
     );
     expect(rowTitles(section("Private"))).toEqual(["My notes"]);
-    expect(rowTitles(section("Shared"))).toEqual(["Hiring plan"]);
+    expect(rowTitles(section("Shared in channels"))).toEqual(["Hiring plan"]);
     expect(await screen.findByRole("main", { name: "Docs" })).toBeTruthy();
 
     await user.click(within(section("Private")).getByRole("button", { name: "My notes" }));
@@ -98,7 +99,7 @@ describe("The Docs place", () => {
     const nav = await openDocsPlace(user);
     await user.click(within(nav).getByRole("button", { name: "Private" }));
     await screen.findByRole("main", { name: "My notes" });
-    await user.click(within(nav).getByRole("button", { name: "Shared" }));
+    await user.click(within(nav).getByRole("button", { name: "Shared in channels" }));
     await screen.findByRole("main", { name: "Hiring plan" });
 
     await user.click(within(sidebarOf()).getByRole("button", { name: "New doc" }));
@@ -322,7 +323,7 @@ describe("The Shared section", () => {
     const user = userEvent.setup();
     render(<App />);
     const nav = await openDocsPlace(user);
-    const list = section("Shared");
+    const list = section("Shared in channels");
     const top = within(list)
       .getAllByRole("button")
       .filter((button) => !button.hasAttribute("aria-haspopup"))

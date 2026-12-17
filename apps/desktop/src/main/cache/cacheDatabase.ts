@@ -22,6 +22,7 @@ import {
   toCarriedDocUpdates,
 } from "./cacheDocs.ts";
 import { cacheLayoutVersion, docsLayoutVersion, migrations } from "./cacheMigrations.ts";
+import { makeSpaceRows } from "./cacheSpaces.ts";
 import { detailsColumnOf, detailsOfColumn } from "./channelDetails.ts";
 import {
   CacheFileUnusable,
@@ -728,6 +729,8 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
 
   /** The statements on the doc tables (`cacheDocs.ts`). */
   const docs = makeDocRows(database, (work) => durably(database, work));
+  /** The statements on the Space tables (`cacheSpaces.ts`). */
+  const spaces = makeSpaceRows(database);
 
   /**
    * Deletes a workspace's channels and its row, and drops their runs; and
@@ -736,6 +739,7 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
    */
   const deleteWorkspaceRows = (workspaceId: string) => {
     docs.deleteWorkspaceDocs(workspaceId);
+    spaces.deleteWorkspaceSpaces(workspaceId);
     for (const row of statements.runsOf.all(workspaceId)) {
       statements.dropRun.run(textOf(row["runId"]));
     }
@@ -871,6 +875,8 @@ const makeCacheDatabase = (database: DatabaseSync, migrated: boolean) => {
   return {
     /** The doc list, snapshots and unsent doc edits (`cacheDocs.ts`). */
     docs,
+    /** The Space list and Space homes (`cacheSpaces.ts`). */
+    spaces,
 
     close: () => database.close(),
 

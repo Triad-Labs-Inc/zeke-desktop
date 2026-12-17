@@ -7,7 +7,7 @@ import {
   canSetGuestAccessEnd,
   isAlwaysInGeneral,
 } from "@zeke/shared/workspacePermissions";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
@@ -18,7 +18,7 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { users, type WorkspaceRole, workspaceMembers } from "./schema.ts";
+import { spaceMembers, users, type WorkspaceRole, workspaceMembers } from "./schema.ts";
 import { takeSlackTokensOf } from "./slack/slackConnections.ts";
 import {
   lockSpacesOfDeparting,
@@ -66,6 +66,12 @@ export interface WorkspaceDeparture {
   readonly slackTokens: ReadonlyArray<string>;
   /** The Spaces the departure deleted or gave a new editor. */
   readonly spaces: ReadonlyArray<SpaceAfterDeparture>;
+  /**
+   * Everyone still in a Space the person was in, each once, sorted: their
+   * Space lists changed (a member fewer) even when the Space was not
+   * settled.
+   */
+  readonly spaceMemberUserIds: ReadonlyArray<string>;
 }
 
 /**
@@ -85,7 +91,24 @@ const departLocked = (tx: Transaction, workspaceId: string, userId: string) =>
       )
       .pipe(Effect.mapError(toDatabaseError));
     const spaces = yield* settleSpacesAfterDeparture(tx, workspaceId, spaceIds);
-    return { slackTokens, spaces };
+    const remaining =
+      spaceIds.length === 0
+        ? []
+        : yield* tx
+            .selectDistinct({ userId: spaceMembers.userId })
+            .from(spaceMembers)
+            .where(
+              and(
+                eq(spaceMembers.workspaceId, workspaceId),
+                inArray(spaceMembers.spaceId, [...spaceIds]),
+              ),
+            )
+            .pipe(Effect.mapError(toDatabaseError));
+    return {
+      slackTokens,
+      spaces,
+      spaceMemberUserIds: remaining.map((row) => row.userId).toSorted(),
+    };
   });
 
 /** The person to change or remove has no row in this workspace. */

@@ -565,6 +565,19 @@ export const LiveDocsChanged = Schema.TaggedStruct("DocsChanged", {});
 export type LiveDocsChanged = typeof LiveDocsChanged.Type;
 
 /**
+ * The person's Spaces changed (a Space created, renamed, described or
+ * deleted, or its members changed): read the Space list again
+ * (`workspaceSpacesPath`) and any Space home on screen. A change of a
+ * Space's documents is `DocsChanged` alone. Sent only to the connections
+ * of the people who are or were in the Space, never to a workspace owner
+ * or admin who is not, so it never tells anyone a Space exists. It says
+ * nothing but that. An app that does not know it ignores it.
+ */
+export const LiveSpacesChanged = Schema.TaggedStruct("SpacesChanged", {});
+
+export type LiveSpacesChanged = typeof LiveSpacesChanged.Type;
+
+/**
  * A doc's comments changed (one added, replied to, resolved or reopened):
  * read them again (`docCommentsPath`). Sent only to the connections of
  * the people who have `comment` or `edit` on the doc now, never to a
@@ -595,6 +608,7 @@ export const LiveNotice = Schema.Union([
   LiveSlackChanged,
   LiveCustomEmojiChanged,
   LiveDocsChanged,
+  LiveSpacesChanged,
   LiveDocCommentsChanged,
   LivePresenceNotice,
   LiveTypingNotice,

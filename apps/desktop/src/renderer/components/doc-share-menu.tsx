@@ -21,6 +21,7 @@ import {
   shareRoles,
 } from "../lib/docShare.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
+import { useComboboxActive } from "../lib/useComboboxActive.ts";
 import { useCopyFeedback } from "../lib/useCopyFeedback.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -455,34 +456,11 @@ function SharePicker({
 }) {
   const listId = useId();
   const pickable = candidates.filter((candidate) => candidate.kind !== "slack");
-  const [activeKey, setActiveKey] = useState<string | null>(null);
-  const active =
-    pickable.find((candidate) => candidateKey(candidate) === activeKey) ?? pickable[0] ?? null;
+  const { active, setActiveKey, onKey } = useComboboxActive(pickable, candidateKey);
   const open = query.trim() !== "" && candidates.length > 0;
-  const move = (step: number) => {
-    if (pickable.length === 0) {
-      return;
-    }
-    const index = active === null ? -1 : pickable.indexOf(active);
-    const next = pickable[(index + step + pickable.length) % pickable.length];
-    setActiveKey(next === undefined ? null : candidateKey(next));
-  };
+  // Escape clears the words first; the next one closes the menu.
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      move(1);
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      move(-1);
-    } else if (event.key === "Enter" && open && active !== null) {
-      event.preventDefault();
-      onPick(active);
-    } else if (event.key === "Escape" && query !== "") {
-      // Clears the words first; the next Escape closes the menu.
-      event.preventDefault();
-      event.stopPropagation();
-      onQuery("");
-    }
+    onKey(event, { open, query, onPick, onQuery });
   };
   return (
     <>

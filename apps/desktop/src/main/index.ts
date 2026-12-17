@@ -35,6 +35,7 @@ import {
   customEmojiChannels,
   docMediaChannels,
   docsChannels,
+  spacesChannels,
   workspaceStorageChannels,
   messageRetentionChannels,
   unreadChannels,
@@ -108,9 +109,12 @@ import { type DocMediaIpcHandlers, makeDocMediaIpcHandlers } from "./docs/docMed
 import {
   electronDocMediaShell,
   electronDocsListener,
+  electronSpacesListener,
   electronDocSyncListener,
 } from "./docs/electronServices.ts";
 import { openNetWebSocket } from "./docs/netWebSocket.ts";
+import { Spaces } from "./spaces/Spaces.ts";
+import { makeSpacesIpcHandlers, type SpacesIpcHandlers } from "./spaces/spacesIpc.ts";
 import { electronInboxListener } from "./inbox/electronServices.ts";
 import { Inbox } from "./inbox/Inbox.ts";
 import { type InboxIpcHandlers, makeInboxIpcHandlers } from "./inbox/inboxIpc.ts";
@@ -435,6 +439,8 @@ const servicesLayer = (
     Layer.provide([server, electronDocsListener(appPageUrl())]),
     Layer.provideMerge(docSync),
   );
+  // The Spaces and their homes, kept live by `Live`'s `SpacesChanged`.
+  const spaces = Spaces.layer.pipe(Layer.provide([server, electronSpacesListener(appPageUrl())]));
   const docMedia = DocMedia.layer.pipe(Layer.provide([server, electronDocMediaShell]));
   const studio = studioServiceLayer({
     build,
@@ -443,7 +449,7 @@ const servicesLayer = (
     appPageUrl: appPageUrl(),
     bootstrap: studioBootstrap,
   });
-  return Layer.mergeAll(followedThreads, inbox, search, docs, docMedia, studio).pipe(
+  return Layer.mergeAll(followedThreads, inbox, search, docs, spaces, docMedia, studio).pipe(
     Layer.provideMerge(Layer.mergeAll(live, slackReads, messageLinks)),
     Layer.provideMerge(
       notifications.pipe(
@@ -547,6 +553,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const inboxHandlers = Promise.withResolvers<InboxIpcHandlers>();
     const searchHandlers = Promise.withResolvers<SearchIpcHandlers>();
     const docsHandlers = Promise.withResolvers<DocsIpcHandlers>();
+    const spacesHandlers = Promise.withResolvers<SpacesIpcHandlers>();
     const docMediaHandlers = Promise.withResolvers<DocMediaIpcHandlers>();
     const studioHandlers = Promise.withResolvers<StudioIpcHandlers>();
     // The window's doc edits come by `send`, not `invoke` (typing never
@@ -597,6 +604,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(inboxChannels, inboxHandlers.promise);
     answerWindowCalls(searchChannels, searchHandlers.promise);
     answerWindowCalls(docsChannels, docsHandlers.promise);
+    answerWindowCalls(spacesChannels, spacesHandlers.promise);
     answerWindowCalls(docMediaChannels, docMediaHandlers.promise);
     answerWindowCalls(studioChannels, studioHandlers.promise);
 
@@ -757,6 +765,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       inboxHandlers.resolve(yield* makeInboxIpcHandlers);
       searchHandlers.resolve(yield* makeSearchIpcHandlers);
       docsHandlers.resolve(yield* makeDocsIpcHandlers);
+      spacesHandlers.resolve(yield* makeSpacesIpcHandlers);
       docMediaHandlers.resolve(yield* makeDocMediaIpcHandlers);
       const studioService = yield* Studio;
       studioBootstrap.setActiveRunCountSource(() => studioService.activeRunCount());

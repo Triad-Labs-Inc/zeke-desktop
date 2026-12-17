@@ -82,6 +82,7 @@ export const refusalStatuses = {
   SpaceNotFound: 404,
   SpaceActionNotAllowed: 403,
   SpaceLastEditor: 409,
+  SpaceMemberNotAddable: 400,
 } as const;
 
 /** The tag of a refusal the server answers with (see {@link refusalStatuses}). */

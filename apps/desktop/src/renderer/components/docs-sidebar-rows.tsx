@@ -1,12 +1,14 @@
 import type { WorkspaceRole } from "@zeke/shared";
-import { ChevronRightIcon, EllipsisIcon, FileTextIcon } from "lucide-react";
+import { ChevronRightIcon, EllipsisIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import type { DocEncoded, DocFolderEncoded } from "../../docsIpc.ts";
 import { docActionsOf, docTitleOf } from "../lib/docsSidebar.ts";
+import { docKindOf } from "../lib/spaces.ts";
 import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { cn } from "../lib/utils.ts";
 import type { DocDialogRequest } from "./doc-dialogs.tsx";
+import { KindIcon } from "./doc-kind-mark.tsx";
 import { Button } from "./ui/button.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import {
@@ -191,6 +193,7 @@ export function DocRow({
   onOpen: () => void;
   menu: ReactNode;
 }) {
+  const kind = docKindOf(doc);
   return (
     <li className="group/row relative">
       <button
@@ -199,7 +202,12 @@ export function DocRow({
         onClick={onOpen}
         className={cn(docRowClass, "pl-[26px]", menu !== null && "pr-8")}
       >
-        <FileTextIcon aria-hidden="true" className="size-[15px]" strokeWidth={1.9} />
+        <KindIcon
+          kind={kind}
+          strokeWidth={1.9}
+          // A prose doc's icon keeps the row's colour, as before kinds.
+          className={cn("size-[15px]", kind === "doc" && "stroke-current")}
+        />
         <span className="min-w-0 flex-1 truncate">{docTitleOf(doc.title)}</span>
         {unsent ? (
           <>

@@ -87,7 +87,7 @@ describe("Spaces lifecycle, editors, and creator delete rule", () => {
           const viewer = yield* team.add("Dina");
           const outsider = yield* team.add("Eli");
 
-          const created = yield* createSpace(yield* team.memberOf(creator), {
+          const { space: created } = yield* createSpace(yield* team.memberOf(creator), {
             name: "  Product Specs  ",
           });
           assert.strictEqual(created.name, "Product Specs");
@@ -218,16 +218,18 @@ describe("Spaces lifecycle, editors, and creator delete rule", () => {
           const dina = yield* team.add("Dina");
           const adaMember = yield* team.memberOf(ada);
 
-          const plain = yield* createSpace(adaMember, { name: "Plain" });
+          const { space: plain } = yield* createSpace(adaMember, { name: "Plain" });
           assert.isNull(plain.description);
           assert.isNull(
-            (yield* createSpace(adaMember, { name: "Blank", description: "   " })).description,
+            (yield* createSpace(adaMember, { name: "Blank", description: "   " })).space
+              .description,
           );
           assert.isNull(
-            (yield* createSpace(adaMember, { name: "Nulled", description: null })).description,
+            (yield* createSpace(adaMember, { name: "Nulled", description: null })).space
+              .description,
           );
 
-          const space = yield* createSpace(adaMember, {
+          const { space } = yield* createSpace(adaMember, {
             name: "Specs",
             description: "  Launch specs and plans  ",
           });
@@ -246,7 +248,7 @@ describe("Spaces lifecycle, editors, and creator delete rule", () => {
             );
           }
           assert.strictEqual(
-            (yield* createSpace(adaMember, { name: "Longest", description: "a".repeat(500) }))
+            (yield* createSpace(adaMember, { name: "Longest", description: "a".repeat(500) })).space
               .description,
             "a".repeat(500),
           );
@@ -309,7 +311,7 @@ describe("Spaces lifecycle, editors, and creator delete rule", () => {
         Effect.gen(function* () {
           const team = yield* makeSpaceTeam("Fernhill");
           const ada = yield* team.add("Ada");
-          const space = yield* createSpace(yield* team.memberOf(ada), { name: "Specs" });
+          const { space } = yield* createSpace(yield* team.memberOf(ada), { name: "Specs" });
           assert.instanceOf(
             yield* removeSpaceMember(yield* team.spaceOf(ada, space.id), {
               userId: "bad\u0000id",
@@ -331,7 +333,7 @@ describe("Spaces lifecycle, editors, and creator delete rule", () => {
           const creator = yield* team.add("Ada");
           const editor = yield* team.add("Bram");
 
-          const space = yield* createSpace(yield* team.memberOf(creator), { name: "Archive" });
+          const { space } = yield* createSpace(yield* team.memberOf(creator), { name: "Archive" });
           yield* setSpaceMember(yield* team.spaceOf(creator, space.id), {
             userId: editor,
             role: "edit",
@@ -380,7 +382,7 @@ describe("Spaces lifecycle, editors, and creator delete rule", () => {
           yield* addChannelMember(channelAccess, ada);
           yield* addChannelMember(channelAccess, guestEditor);
 
-          const space = yield* createSpace(yield* team.memberOf(ada), { name: "Core" });
+          const { space } = yield* createSpace(yield* team.memberOf(ada), { name: "Core" });
           const adaSpace = yield* team.spaceOf(ada, space.id);
           yield* setSpaceMember(adaSpace, { userId: cleo, role: "comment" });
 
@@ -477,6 +479,81 @@ describe("Spaces lifecycle, editors, and creator delete rule", () => {
   );
 
   it.live(
+    "creates a Space with its first members in one write, and makes nothing when one may not be added",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const team = yield* makeSpaceTeam("Fernhill");
+          const creator = yield* team.add("Ada");
+          const bram = yield* team.add("Bram");
+          const cleo = yield* team.add("Cleo");
+          const guestShared = yield* team.add("GuestShared", "guest");
+          const guestIsolated = yield* team.add("GuestIsolated", "guest");
+          const stranger = yield* insertUser("Stranger");
+          const privateChannel = yield* createChannel(yield* team.memberOf(team.owner), {
+            name: "launch",
+            visibility: "private",
+          });
+          const channelAccess = yield* findChannelAccess(
+            yield* team.memberOf(team.owner),
+            privateChannel.id,
+          );
+          yield* addChannelMember(channelAccess, creator);
+          yield* addChannelMember(channelAccess, guestShared);
+          const creatorMember = yield* team.memberOf(creator);
+
+          // The creator named among the first members and a repeated id count once.
+          const created = yield* createSpace(creatorMember, {
+            name: "Launch",
+            members: { userIds: [bram, creator, cleo, bram, guestShared], role: "comment" },
+          });
+          assert.deepStrictEqual(
+            created.space.members
+              .map((member) => ({ userId: member.userId, role: member.role }))
+              .toSorted((a, b) => a.userId.localeCompare(b.userId)),
+            [
+              { userId: creator, role: "edit" as const },
+              { userId: bram, role: "comment" as const },
+              { userId: cleo, role: "comment" as const },
+              { userId: guestShared, role: "comment" as const },
+            ].toSorted((a, b) => a.userId.localeCompare(b.userId)),
+          );
+          assert.strictEqual(created.space.role, "edit");
+          assert.strictEqual(created.space.memberCount, 4);
+          assert.deepStrictEqual(
+            created.affectedUserIds,
+            [creator, bram, cleo, guestShared].toSorted(),
+          );
+          assert.strictEqual(
+            (yield* getSpace(yield* team.spaceOf(cleo, created.space.id))).role,
+            "comment",
+          );
+
+          // A guest the creator shares no channel with, or someone outside the
+          // workspace, fails the whole write: no Space is made.
+          for (const refused of [guestIsolated, stranger, "bad\u0000id"]) {
+            assert.instanceOf(
+              yield* createSpace(creatorMember, {
+                name: "Refused",
+                members: { userIds: [bram, refused], role: "view" },
+              }).pipe(Effect.flip),
+              SpaceMemberTargetInvalid,
+            );
+          }
+          assert.deepStrictEqual(
+            (yield* listSpaces(creatorMember)).map((space) => space.name),
+            ["Launch"],
+          );
+          assert.deepStrictEqual(
+            (yield* listSpaces(yield* team.memberOf(bram))).map((space) => space.name),
+            ["Launch"],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "enforces findSpaceAccessForUser error precedence, guest sharing rules, and cross-workspace isolation",
     () =>
       atLocalDatabase(
@@ -504,8 +581,8 @@ describe("Spaces lifecycle, editors, and creator delete rule", () => {
           yield* addChannelMember(channelAccess, member);
           yield* addChannelMember(channelAccess, guestShared);
 
-          const space = yield* createSpace(yield* team.memberOf(member), { name: "Shared" });
-          const otherSpace = yield* createSpace(yield* otherTeam.memberOf(member), {
+          const { space } = yield* createSpace(yield* team.memberOf(member), { name: "Shared" });
+          const { space: otherSpace } = yield* createSpace(yield* otherTeam.memberOf(member), {
             name: "Other",
           });
           const spaceAccess = yield* team.spaceOf(member, space.id);
@@ -575,7 +652,7 @@ describe("Spaces lifecycle, editors, and creator delete rule", () => {
           const docOwner = yield* team.add("DocOwner");
           const viewer = yield* team.add("Viewer");
 
-          const space = yield* createSpace(yield* team.memberOf(creator), { name: "Ops" });
+          const { space } = yield* createSpace(yield* team.memberOf(creator), { name: "Ops" });
           const creatorSpace = yield* team.spaceOf(creator, space.id);
           yield* setSpaceMember(creatorSpace, { userId: docOwner, role: "edit" });
           yield* setSpaceMember(creatorSpace, { userId: viewer, role: "view" });

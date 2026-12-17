@@ -1,0 +1,563 @@
+import type { DocRole } from "@zeke/shared";
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  EyeIcon,
+  MessageSquareIcon,
+  PencilIcon,
+  SearchIcon,
+} from "lucide-react";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import type { DocEncoded } from "../../docsIpc.ts";
+import { docTitleOf } from "../lib/docsSidebar.ts";
+import {
+  accessLine,
+  docKindOf,
+  docsOfSpace,
+  editedWhen,
+  kindLabel,
+  memberCountLabel,
+  spaceHomeRows,
+  spaceHomeViewOf,
+  type SpaceSort,
+  spaceSorts,
+  type SpaceTab,
+  spaceTabs,
+  tabCounts,
+} from "../lib/spaces.ts";
+import type { DocsController } from "../lib/useDocs.ts";
+import { useNow } from "../lib/useNow.ts";
+import { cn } from "../lib/utils.ts";
+import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
+import { InitialAvatar } from "./person-avatar.tsx";
+import { Button } from "./ui/button.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "./ui/dropdown-menu.tsx";
+import { SearchInput } from "./ui/search-input.tsx";
+import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
+
+/**
+ * A Space's home (boards A2, A3, F31b, F32a): a flat list of everything in
+ * it, with a kind tile, name, kind, owner and when it was last edited.
+ * Tabs filter by kind with counts; Sort and the search box order and
+ * narrow the list within the Space. New makes a doc in it (Doc only at
+ * this stage; Slides and Sheet join the menu with the PRs that open them).
+ * A Space with nothing in it offers New doc as its next step (A3).
+ *
+ * Its details come from the Spaces the main process keeps, its documents
+ * from the docs list (the sidebar's and ⌘T's too), each from this
+ * computer's cache first, so it shows offline. Below 760 pixels of column (F31b) each row becomes
+ * two lines and the faces collapse to one with the count. The arrow keys
+ * move between the rows, Enter opens one.
+ */
+export function SpaceHome({
+  docs,
+  spaceId,
+  viewerId,
+  notices,
+}: {
+  docs: DocsController;
+  spaceId: string;
+  /** The person looking: their own rows say "You". */
+  viewerId: string;
+  notices: ReactNode;
+}) {
+  const spaces = docs.spaces.workspace;
+  const home = docs.spaces.homeOf(spaceId);
+  const space = home?.details ?? spaces?.spaces.find((each) => each.id === spaceId);
+  const name = space?.name ?? "";
+  const spaceDocs = docsOfSpace(docs.workspace?.docs ?? [], spaceId);
+  const [tab, setTab] = useState<SpaceTab>("all");
+  const [sort, setSort] = useState<SpaceSort>("edited");
+  const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const counts = tabCounts(spaceDocs);
+  const rows = spaceHomeRows(spaceDocs, { tab, sort, query });
+  const canCreate = space?.role === "edit";
+  const view = spaceHomeViewOf(home, {
+    loading:
+      docs.workspace === undefined ||
+      docs.workspace.status === "idle" ||
+      docs.workspace.status === "loading",
+    failed: docs.workspace?.status === "error",
+    count: spaceDocs.length,
+  });
+  const loadError =
+    view.kind === "loading"
+      ? null
+      : (home?.error ??
+        (view.kind === "failed"
+          ? (docs.workspace?.error ?? "Zeke could not load this Space.")
+          : null));
+  const tryAgain = () => {
+    docs.reload();
+    docs.spaces.reload();
+  };
+  // Main holds the homes of the workspace it has selected, and forgets
+  // them when another is: shown again (back to this workspace, or the app
+  // started on this page), this home is opened afresh.
+  const unopened = spaces !== undefined && home === undefined;
+  const { openHome } = docs.spaces;
+  useEffect(() => {
+    if (unopened) {
+      openHome(spaceId);
+    }
+  }, [unopened, spaceId, openHome]);
+
+  const newDoc = async () => {
+    setNotice(null);
+    setNotice(await docs.createSpaceDoc(spaceId));
+  };
+
+  if (view.kind === "gone") {
+    return (
+      <HomeFrame name={name} docs={docs}>
+        {notices}
+        <div className="flex flex-col items-start gap-3 py-10">
+          <p className="text-sm/5 text-muted-foreground">This Space is not available any more.</p>
+          <Button variant="outline" onClick={() => docs.showSpaces({ kind: "overview" })}>
+            Back to Spaces
+          </Button>
+        </div>
+      </HomeFrame>
+    );
+  }
+
+  return (
+    <HomeFrame
+      name={name}
+      docs={docs}
+      faces={
+        home?.details === null || home?.details === undefined ? null : (
+          <Faces members={home.details.members} count={home.details.memberCount} />
+        )
+      }
+    >
+      {notices}
+      <header className="flex flex-col gap-2.5 pb-6 @max-[760px]:gap-1.5 @max-[760px]:pb-[18px]">
+        <span className="flex size-[52px] items-center justify-center rounded-[12px] bg-muted text-foreground @max-[760px]:hidden">
+          <SpaceIcon className="size-[26px]" strokeWidth={1.7} />
+        </span>
+        <h1
+          tabIndex={-1}
+          className="font-display text-[36px]/[44px] font-bold tracking-[-0.02em] text-foreground outline-hidden @max-[760px]:text-[30px]/[38px]"
+        >
+          {name}
+        </h1>
+        {space?.description === null || space?.description === undefined ? null : (
+          <p className="text-[15px]/[22px] text-muted-foreground @max-[760px]:text-sm/[21px]">
+            {space.description}
+          </p>
+        )}
+        {space === undefined ? null : (
+          <p className="flex items-center gap-2 pt-0.5 text-[13px]/5 text-muted-foreground">
+            <RoleIcon role={space.role} />
+            {accessLine(space.role, space.createdBy === viewerId)}
+          </p>
+        )}
+      </header>
+      {notice === null ? null : (
+        <p role="alert" className="pb-3 text-[13px]/5 text-destructive">
+          {notice}
+        </p>
+      )}
+      {loadError === null ? null : (
+        <div className="flex flex-wrap items-center gap-x-2 pb-3 text-[13px]/5">
+          <p className="text-muted-foreground">{loadError}</p>
+          <Button variant="link" className="h-auto p-0 text-[13px]/5" onClick={tryAgain}>
+            Try again
+          </Button>
+        </div>
+      )}
+      {view.kind === "loading" ? (
+        <p role="status" className="border-t border-border py-6 text-sm/5 text-muted-foreground">
+          Loading this Space…
+        </p>
+      ) : view.kind === "failed" ? null : view.kind === "empty" ? (
+        <EmptySpace canCreate={canCreate} creating={docs.creating} onNewDoc={() => void newDoc()} />
+      ) : (
+        <>
+          <div className="flex items-end justify-between gap-3 border-b border-border">
+            <Tabs<SpaceTab>
+              value={tab}
+              onValueChange={(value) => {
+                if (value !== null) setTab(value);
+              }}
+            >
+              <TabsList aria-label="Kinds" className="-mb-px">
+                {spaceTabs.map(({ tab: each, label }) => (
+                  <TabsTrigger key={each} value={each} className="h-9">
+                    {label} {counts[each]}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+            <div className="flex items-center gap-3.5 pb-1.5">
+              {searching ? (
+                <SearchInput
+                  label="Search this Space"
+                  autoFocus
+                  value={query}
+                  onValueChange={setQuery}
+                  onClear={() => {
+                    setQuery("");
+                    setSearching(false);
+                  }}
+                  className="w-48"
+                />
+              ) : null}
+              <SortMenu sort={sort} onSort={setSort} />
+              {searching ? null : (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Search this Space"
+                  className="text-muted-foreground"
+                  onClick={() => setSearching(true)}
+                >
+                  <SearchIcon aria-hidden="true" className="size-4" />
+                </Button>
+              )}
+              {canCreate ? (
+                <NewMenu creating={docs.creating} onNewDoc={() => void newDoc()} />
+              ) : null}
+            </div>
+          </div>
+          <DocRows
+            rows={rows}
+            viewerId={viewerId}
+            onOpen={(docId) => docs.open(docId)}
+            emptyLine={
+              query.trim() === ""
+                ? "Nothing of this kind here yet."
+                : `No documents match “${query.trim()}”.`
+            }
+          />
+        </>
+      )}
+    </HomeFrame>
+  );
+}
+
+/** The page bar (Spaces › name, the faces and count) and the 960 column under it. */
+function HomeFrame({
+  name,
+  docs,
+  faces = null,
+  children,
+}: {
+  name: string;
+  docs: DocsController;
+  faces?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <main
+      aria-label={name === "" ? "Space" : name}
+      className="@container flex min-w-0 flex-1 flex-col overflow-y-auto bg-background"
+    >
+      <div className="flex h-11 shrink-0 items-center justify-between gap-3 px-4 @max-[760px]:px-3.5">
+        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-sm/5">
+          <button
+            type="button"
+            onClick={() => docs.showSpaces({ kind: "overview" })}
+            className="flex shrink-0 items-center gap-2 rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <SpaceIcon className="size-[15px] @max-[760px]:hidden" />
+            Spaces
+          </button>
+          <ChevronRightIcon
+            aria-hidden="true"
+            strokeWidth={2.4}
+            className="size-3 shrink-0 text-muted-foreground/70"
+          />
+          <span aria-current="page" className="truncate font-semibold text-foreground">
+            {name}
+          </span>
+        </nav>
+        {faces}
+      </div>
+      <div className="flex justify-center px-10 pt-7 pb-10 @max-[760px]:px-7 @max-[760px]:pt-[18px]">
+        <div className="flex w-full max-w-[960px] flex-col">{children}</div>
+      </div>
+    </main>
+  );
+}
+
+/** Up to four faces and "N members"; one face and the count in a narrow column (F31b). */
+function Faces({
+  members,
+  count,
+}: {
+  members: ReadonlyArray<{ readonly userId: string; readonly name: string }>;
+  count: number;
+}) {
+  const first = members[0];
+  return (
+    <div className="flex shrink-0 items-center gap-2">
+      <span aria-hidden="true" className="flex @max-[760px]:hidden">
+        {members.slice(0, 4).map((member, index) => (
+          <span
+            key={member.userId}
+            className={cn("rounded-full border-2 border-background", index > 0 && "-ml-1.5")}
+          >
+            <InitialAvatar userId={member.userId} name={member.name} size="quote" />
+          </span>
+        ))}
+      </span>
+      <span className="text-[13px]/5 text-muted-foreground @max-[760px]:hidden">
+        {memberCountLabel(count)}
+      </span>
+      <span className="hidden items-center gap-1 rounded-full bg-muted py-0.5 pr-2 pl-0.5 @max-[760px]:flex">
+        {first === undefined ? null : (
+          <span aria-hidden="true" className="contents">
+            <InitialAvatar userId={first.userId} name={first.name} size="xs" />
+          </span>
+        )}
+        <span className="text-xs/4 font-semibold text-muted-foreground">
+          {count}
+          <span className="sr-only"> {count === 1 ? "member" : "members"}</span>
+        </span>
+      </span>
+    </div>
+  );
+}
+
+function RoleIcon({ role }: { role: DocRole }) {
+  const Icon = role === "edit" ? PencilIcon : role === "comment" ? MessageSquareIcon : EyeIcon;
+  return <Icon aria-hidden="true" strokeWidth={2} className="size-3.5 shrink-0" />;
+}
+
+/** Sort: Last edited ▾, its menu the orders the list can take. */
+function SortMenu({ sort, onSort }: { sort: SpaceSort; onSort: (sort: SpaceSort) => void }) {
+  const label = spaceSorts.find((each) => each.sort === sort)?.label ?? "";
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            className="rounded-sm text-sm/5 whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          />
+        }
+      >
+        Sort: {label}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-40">
+        <DropdownMenuRadioGroup<SpaceSort>
+          value={sort}
+          onValueChange={(value) => {
+            onSort(value);
+          }}
+        >
+          {spaceSorts.map((each) => (
+            <DropdownMenuRadioItem key={each.sort} value={each.sort} closeOnSelect>
+              {each.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** New ▾ and its menu (board A2): Doc at this stage. */
+function NewMenu({ creating, onNewDoc }: { creating: boolean; onNewDoc: () => void }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            disabled={creating}
+            className="gap-1.5 rounded-md py-[5px] pr-2.5 pl-3 text-sm/5 font-semibold"
+          />
+        }
+      >
+        New
+        <ChevronDownIcon aria-hidden="true" strokeWidth={2.6} className="size-3!" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-[260px] p-1.5">
+        <DropdownMenuItem label="Doc" onSelect={onNewDoc} className="gap-2.5 p-2">
+          <KindTile kind="doc" />
+          <span className="flex flex-col">
+            <span className="text-sm/5 font-medium text-foreground">Doc</span>
+            <span className="text-xs/4 text-muted-foreground">Writing, notes, plans</span>
+          </span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** The empty Space's next step (board A3): New doc, for who may make one. */
+function EmptySpace({
+  canCreate,
+  creating,
+  onNewDoc,
+}: {
+  canCreate: boolean;
+  creating: boolean;
+  onNewDoc: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-4 border-t border-border pt-8">
+      <h2 className="text-[15px]/[22px] font-medium text-foreground">
+        {canCreate ? "Nothing here yet. Start with one of these." : "Nothing here yet."}
+      </h2>
+      {canCreate ? (
+        <div className="grid grid-cols-3 gap-3 @max-[760px]:grid-cols-1">
+          <button
+            type="button"
+            disabled={creating}
+            onClick={onNewDoc}
+            className="flex flex-col items-start gap-2.5 rounded-lg border border-border p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+          >
+            <KindTile kind="doc" size="card" />
+            <span className="text-sm/5 font-semibold text-foreground">New doc</span>
+            <span className="text-[13px]/[19px] text-muted-foreground">
+              Write notes or a plan together.
+            </span>
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The list: a header row of columns (wide only), then one row per
+ * document, each a button that opens it; the arrow keys move between
+ * them, Home and End to the first and last.
+ */
+function DocRows({
+  rows,
+  viewerId,
+  onOpen,
+  emptyLine,
+}: {
+  rows: ReadonlyArray<DocEncoded>;
+  viewerId: string;
+  onOpen: (docId: string) => void;
+  emptyLine: string;
+}) {
+  const list = useRef<HTMLUListElement>(null);
+  const now = useNow(60_000);
+  const onKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
+    const buttons = [...(list.current?.querySelectorAll<HTMLButtonElement>("[data-row]") ?? [])];
+    const focused = document.activeElement;
+    const at = focused instanceof HTMLButtonElement ? buttons.indexOf(focused) : -1;
+    const next = nextRowOf(event.key, at, buttons.length);
+    if (next !== null && buttons.length > 0) {
+      event.preventDefault();
+      buttons[next]?.focus();
+    }
+  };
+  return (
+    <div className="flex flex-col">
+      <div
+        aria-hidden="true"
+        className="flex h-9 items-center border-b border-border text-[13px]/[18px] text-muted-foreground @max-[760px]:hidden"
+      >
+        <span className="flex-1 pl-2">Name</span>
+        <span className="w-[110px] shrink-0">Kind</span>
+        <span className="w-[200px] shrink-0">Owner</span>
+        <span className="w-[110px] shrink-0">Edited</span>
+      </div>
+      {rows.length === 0 ? (
+        <p className="py-6 text-sm/5 text-muted-foreground">{emptyLine}</p>
+      ) : (
+        <ul ref={list} aria-label="Documents" onKeyDown={onKeyDown} className="flex flex-col">
+          {rows.map((doc) => (
+            <DocListRow
+              key={doc.id}
+              doc={doc}
+              viewerId={viewerId}
+              now={now}
+              onOpen={() => onOpen(doc.id)}
+            />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** The row the arrow, Home and End keys move to from row `at` of `count`, or `null`. */
+function nextRowOf(key: string, at: number, count: number): number | null {
+  switch (key) {
+    case "ArrowDown":
+      return Math.min(at + 1, count - 1);
+    case "ArrowUp":
+      return Math.max(at - 1, 0);
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    default:
+      return null;
+  }
+}
+
+function DocListRow({
+  doc,
+  viewerId,
+  now,
+  onOpen,
+}: {
+  doc: DocEncoded;
+  viewerId: string;
+  now: number;
+  onOpen: () => void;
+}) {
+  const kind = docKindOf(doc);
+  const owner = doc.ownerId === viewerId ? "You" : doc.ownerName;
+  const when = editedWhen(doc.editedAt, new Date(now));
+  return (
+    <li className="border-b border-border">
+      <button
+        type="button"
+        data-row=""
+        onClick={onOpen}
+        className="flex h-11 w-full items-center text-left hover:bg-accent/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @max-[760px]:h-14 @max-[760px]:gap-3"
+      >
+        <span className="flex min-w-0 flex-1 items-center gap-2.5 pl-2 @max-[760px]:hidden">
+          <KindTile kind={kind} />
+          <span className="truncate text-sm/5 font-medium text-foreground">
+            {docTitleOf(doc.title)}
+          </span>
+        </span>
+        <span className="w-[110px] shrink-0 text-sm/5 text-muted-foreground @max-[760px]:hidden">
+          {kindLabel(kind)}
+        </span>
+        <span className="flex w-[200px] shrink-0 items-center gap-2 @max-[760px]:hidden">
+          <span aria-hidden="true" className="contents">
+            <InitialAvatar userId={doc.ownerId} name={doc.ownerName} size="xs" />
+          </span>
+          <span className="truncate text-sm/5 text-foreground">{owner}</span>
+        </span>
+        <span className="w-[110px] shrink-0 text-sm/5 text-muted-foreground @max-[760px]:hidden">
+          {when}
+        </span>
+        {/* The narrow window's two lines (F31b): the kind tile keeps its icon at full size. */}
+        <span className="hidden @max-[760px]:contents">
+          <KindTile kind={kind} size="narrow" />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate text-sm/5 font-medium text-foreground">
+              {docTitleOf(doc.title)}
+            </span>
+            <span className="truncate text-xs/4 text-muted-foreground">
+              {kindLabel(kind)} · {owner} · {when}
+            </span>
+          </span>
+        </span>
+      </button>
+    </li>
+  );
+}

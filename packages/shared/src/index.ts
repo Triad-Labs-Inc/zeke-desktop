@@ -104,11 +104,13 @@ export {
   SpaceDetails,
   SpaceDocList,
   spaceDocsPath,
+  spaceFirstMembersMax,
   SpaceLastEditor,
   spaceLeavePath,
   SpaceLeft,
   SpaceList,
   SpaceMember,
+  SpaceMemberNotAddable,
   spaceMemberPath,
   spaceMembersPath,
   SpaceNotFound,
@@ -382,6 +384,7 @@ export {
   LiveNotificationSettingsChanged,
   LivePersonPresence,
   LiveSlackChanged,
+  LiveSpacesChanged,
   LiveCustomEmojiChanged,
   LiveDocCommentsChanged,
   LiveDocsChanged,
@@ -539,6 +542,12 @@ export {
   FollowedThreadsWorkspaceView,
 } from "./DesktopThreads.ts";
 export { DocsStatus, DocsView, type DocsViewEncoded, DocsWorkspaceView } from "./DesktopDocs.ts";
+export {
+  SpaceHomeView,
+  SpacesView,
+  type SpacesViewEncoded,
+  SpacesWorkspaceView,
+} from "./DesktopSpaces.ts";
 export {
   InboxItemTarget,
   type InboxItemTargetEncoded,

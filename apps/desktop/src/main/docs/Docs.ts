@@ -18,6 +18,7 @@ import {
   DocNotFound,
   PublicDocLinkNotFound,
   PublicDocLinksDisabled,
+  SpaceNotFound,
 } from "@zeke/shared";
 import {
   docCommentMaxMentions,
@@ -32,7 +33,7 @@ import type { DocsAnswer, DocShareSlackPerson } from "../../docsIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
-import { type DocsCallFailure, ServerApi } from "../ServerApi.ts";
+import { type DocsCallFailure, ServerApi, type SpacesCallFailure } from "../ServerApi.ts";
 import { makeSelectedWorkspaceCore } from "../workspaceLists/selectedWorkspaceList.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { docNotices, docsNoticeOf } from "./docNotices.ts";
@@ -267,7 +268,7 @@ const makeDocs = Effect.gen(function* () {
     accountId: string,
     workspaceId: string,
     what: string,
-    call: (token: string) => Effect.Effect<A, DocsCallFailure>,
+    call: (token: string) => Effect.Effect<A, DocsCallFailure | SpacesCallFailure>,
   ): Effect.Effect<DocsAnswer<A>> =>
     Effect.gen(function* () {
       const lookup = yield* findSession(accounts, accountId);
@@ -281,6 +282,7 @@ const makeDocs = Effect.gen(function* () {
         if (
           answer.failure instanceof DocNotFound ||
           answer.failure instanceof DocFolderNotFound ||
+          answer.failure instanceof SpaceNotFound ||
           answer.failure instanceof PublicDocLinkNotFound
         ) {
           // The list holds something gone (a doc, a folder, a public-link
@@ -304,7 +306,7 @@ const makeDocs = Effect.gen(function* () {
     accountId: string,
     workspaceId: string,
     what: string,
-    call: (token: string) => Effect.Effect<A, DocsCallFailure>,
+    call: (token: string) => Effect.Effect<A, DocsCallFailure | SpacesCallFailure>,
     apply: (latest: DocsState, answer: A) => DocsState,
   ): Effect.Effect<DocsAnswer<A>> =>
     Effect.gen(function* () {
@@ -377,6 +379,14 @@ const makeDocs = Effect.gen(function* () {
             }),
           withDoc,
         ),
+      ),
+    createSpaceDoc: (accountId, workspaceId, spaceId) =>
+      act(
+        accountId,
+        workspaceId,
+        "Creating a doc in a Space",
+        (token) => server.createSpaceDoc(token, workspaceId, spaceId, { title: "", kind: "doc" }),
+        withDoc,
       ),
     renameDoc: (accountId, workspaceId, docId, title) =>
       withTitle(title, (normalized) =>
@@ -626,6 +636,15 @@ export class Docs extends Context.Service<
         readonly title?: string | undefined;
         readonly folderId?: string | null | undefined;
       },
+    ): Effect.Effect<DocsAnswer<Doc>>;
+    /**
+     * A new, untitled prose doc in a Space (its editors only). It joins this
+     * list at once, which a Space's home, the sidebar and ⌘T all read.
+     */
+    createSpaceDoc(
+      accountId: string,
+      workspaceId: string,
+      spaceId: string,
     ): Effect.Effect<DocsAnswer<Doc>>;
     renameDoc(
       accountId: string,

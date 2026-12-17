@@ -17,6 +17,7 @@ import type {
   NotificationSettingsViewEncoded,
   ReleaseNotesViewEncoded,
   SlackViewEncoded,
+  SpacesViewEncoded,
   UnreadViewEncoded,
   UpdatesViewEncoded,
   WorkspacesViewEncoded,
@@ -594,6 +595,8 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.moveDoc, { accountId, workspaceId, docId, folderId }),
   deleteDoc: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.deleteDoc, { accountId, workspaceId, docId }),
+  createSpaceDoc: (accountId, workspaceId, spaceId) =>
+    ipcRenderer.invoke(IpcChannel.createSpaceDoc, { accountId, workspaceId, spaceId }),
   createDocFolder: (accountId, workspaceId, name) =>
     ipcRenderer.invoke(IpcChannel.createDocFolder, { accountId, workspaceId, name }),
   renameDocFolder: (accountId, workspaceId, folderId, name) =>
@@ -674,6 +677,20 @@ const api: ZekeApi = {
     ipcRenderer.on(IpcChannel.docsChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.docsChanged, handler);
+    };
+  },
+  spaces: () => ipcRenderer.invoke(IpcChannel.getSpaces),
+  refreshSpaces: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.refreshSpaces, { accountId, workspaceId }),
+  openSpaceHome: (accountId, workspaceId, spaceId) =>
+    ipcRenderer.invoke(IpcChannel.openSpaceHome, { accountId, workspaceId, spaceId }),
+  createSpace: (accountId, workspaceId, request) =>
+    ipcRenderer.invoke(IpcChannel.createSpace, { accountId, workspaceId, request }),
+  onSpacesChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: SpacesViewEncoded) => listener(view);
+    ipcRenderer.on(IpcChannel.spacesChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.spacesChanged, handler);
     };
   },
   onDocSessionEvent: (listener) => {

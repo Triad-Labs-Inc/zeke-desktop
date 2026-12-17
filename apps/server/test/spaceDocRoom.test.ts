@@ -290,6 +290,14 @@ const docsChangedFor = (team: Team) =>
         : [],
     );
 
+/** The people each `SpacesChanged` told the workspace's room named, without emptying. */
+const spacesChangedFor = (team: Team) =>
+  team.recordedRooms.told.flatMap((entry) =>
+    entry.workspaceId === team.workspaceId && entry.command.kind === "SpacesChanged"
+      ? [entry.command.userIds]
+      : [],
+  );
+
 describe("an open Space doc when its last editor leaves the workspace or expires", () => {
   it.live(
     "a viewer left alone when the last editor leaves becomes the editor of the open doc",
@@ -398,13 +406,17 @@ describe("an open Space doc when its last editor leaves the workspace or expires
             promoted.map((space) => [space.spaceId, space.promotedUserId]),
             [[spaceId, editor.user.id]],
           );
-          // As `Server.ts` wires it: one call for `DocsChanged`, one per room.
+          // As `Server.ts` wires it: one call each for `DocsChanged` and
+          // `SpacesChanged`, one per room.
           const budget = makeSweepBudget(10);
           yield* tellSweepSpacesPromoted(promoted, budget).pipe(
             Effect.provideService(Rooms, team.recordedRooms.rooms),
             Effect.provideService(DocRooms, team.recordedDocRooms.docRooms),
           );
-          assert.strictEqual(budget.left(), 8);
+          assert.strictEqual(budget.left(), 7);
+          // Only the Space's active members hear it: Ada, the workspace's
+          // owner, is not in the Space.
+          assert.deepStrictEqual(spacesChangedFor(team), [[editor.user.id]]);
           assert.deepStrictEqual(docsChangedFor(team), [[editor.user.id]]);
           room.deliverPushes(now + 1);
           assert.deepStrictEqual(roleOf(socket), { attached: "edit", told: "edit" });
@@ -414,6 +426,7 @@ describe("an open Space doc when its last editor leaves the workspace or expires
             Effect.provideService(Rooms, team.recordedRooms.rooms),
             Effect.provideService(DocRooms, team.recordedDocRooms.docRooms),
           );
+          assert.deepStrictEqual(spacesChangedFor(team), []);
           assert.deepStrictEqual(docsChangedFor(team), []);
           assert.deepStrictEqual(team.recordedDocRooms.accessChanges, []);
         }),

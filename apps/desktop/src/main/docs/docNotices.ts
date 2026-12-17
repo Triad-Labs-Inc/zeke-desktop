@@ -8,12 +8,68 @@ import {
   NotSignedIn,
   PublicDocLinkNotFound,
   PublicDocLinksDisabled,
+  SpaceActionNotAllowed,
+  SpaceLastEditor,
+  SpaceMemberNotAddable,
+  SpaceNotFound,
   WorkspaceActionNotAllowed,
   WorkspaceNotFound,
 } from "@zeke/shared";
 import { docSyncNotices } from "@zeke/doc-sync";
-import { type DocsCallFailure, ServerUnreachable } from "../ServerApi.ts";
+import { docTitleMaxLength } from "@zeke/shared/docRules";
+import { type DocsCallFailure, ServerUnreachable, type SpacesCallFailure } from "../ServerApi.ts";
 import { refusalSentence } from "../serverRefusals.ts";
+
+/**
+ * What people read when a docs or Spaces call fails for a reason both
+ * share. No ids, codes or jargon.
+ */
+export const callNotices = {
+  signedOut: "Sign in again to continue.",
+  unreachable: "Zeke could not reach the server. Try again in a moment.",
+  spaceGone: "This Space is not available any more.",
+  spaceNotAllowed: "Your role in this Space does not allow this.",
+  lastEditor: "A Space needs at least one person who can edit it.",
+  memberNotAddable: "This person cannot be added to this Space.",
+  workspaceNotAllowed: "You can't do that in this workspace.",
+  workspaceGone: "This workspace is not available any more.",
+  invalid: "That didn't work. Check what you entered and try again.",
+  failed: "That didn't work. Try again in a moment.",
+} as const;
+
+/**
+ * The sentence for a failure any docs or Spaces call may answer, or
+ * `undefined` for one each says its own way.
+ */
+export const callFailureSentence = (
+  failure: DocsCallFailure | SpacesCallFailure,
+): string | undefined => {
+  if (failure instanceof NotSignedIn) {
+    return callNotices.signedOut;
+  }
+  if (failure instanceof ServerUnreachable) {
+    return callNotices.unreachable;
+  }
+  if (failure instanceof SpaceNotFound) {
+    return callNotices.spaceGone;
+  }
+  if (failure instanceof SpaceActionNotAllowed) {
+    return callNotices.spaceNotAllowed;
+  }
+  if (failure instanceof SpaceLastEditor) {
+    return callNotices.lastEditor;
+  }
+  if (failure instanceof SpaceMemberNotAddable) {
+    return callNotices.memberNotAddable;
+  }
+  if (failure instanceof WorkspaceActionNotAllowed) {
+    return refusalSentence(failure) ?? callNotices.workspaceNotAllowed;
+  }
+  if (failure instanceof WorkspaceNotFound) {
+    return callNotices.workspaceGone;
+  }
+  return undefined;
+};
 
 /**
  * What people read when something about docs goes wrong. No ids, codes or
@@ -21,18 +77,13 @@ import { refusalSentence } from "../serverRefusals.ts";
  */
 export const docNotices = {
   ...docSyncNotices,
+  ...callNotices,
   notLoaded: "Zeke could not load your docs.",
-  signedOut: "Sign in again to continue.",
-  unreachable: "Zeke could not reach the server. Try again in a moment.",
   docGone: "This doc is not available any more.",
   folderGone: "This folder is not available any more.",
   notAllowed: "You can't do that with this doc.",
-  workspaceNotAllowed: "You can't do that in this workspace.",
-  workspaceGone: "This workspace is not available any more.",
-  invalid: "That didn't work. Check what you entered and try again.",
-  badTitle: "A title can be at most 200 characters.",
+  badTitle: `A title can be at most ${docTitleMaxLength} characters.`,
   badFolderName: "A folder name needs 1 to 100 characters.",
-  failed: "That didn't work. Try again in a moment.",
   noServer: "This app has no server to save docs to.",
   nothingToSave: "There are no unsaved edits to save.",
   stillEditable: "You can still edit this doc, so your edits are saved to it.",
@@ -50,15 +101,9 @@ export const docNotices = {
 
 /** The sentence for a failed docs call; `fallback` for one with no sentence of its own. */
 export const docsNoticeOf = (
-  failure: DocsCallFailure,
+  failure: DocsCallFailure | SpacesCallFailure,
   fallback: string = docNotices.failed,
 ): string => {
-  if (failure instanceof NotSignedIn) {
-    return docNotices.signedOut;
-  }
-  if (failure instanceof ServerUnreachable) {
-    return docNotices.unreachable;
-  }
   if (failure instanceof DocNotFound) {
     return docNotices.docGone;
   }
@@ -80,14 +125,8 @@ export const docsNoticeOf = (
   if (failure instanceof DocActionNotAllowed) {
     return docNotices.notAllowed;
   }
-  if (failure instanceof WorkspaceActionNotAllowed) {
-    return refusalSentence(failure) ?? docNotices.workspaceNotAllowed;
-  }
-  if (failure instanceof WorkspaceNotFound) {
-    return docNotices.workspaceGone;
-  }
   if (failure instanceof InvalidWorkspaceRequest) {
     return docNotices.invalid;
   }
-  return fallback;
+  return callFailureSentence(failure) ?? fallback;
 };

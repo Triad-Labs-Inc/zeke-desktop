@@ -69,9 +69,14 @@ export const isShareablePerson = (
     if (person === undefined || !person.isActive || person.userId === actor.userId) {
       return false;
     }
-    return canShareDocWithPerson({
-      actorRole: actor.role,
-      targetRole: person.role,
-      shareAChannel: yield* shareAChannel(tx, workspaceId, actor.userId, person.userId),
-    });
+    const roles = { actorRole: actor.role, targetRole: person.role };
+    // Query channels only when sharing one decides the answer: a write may
+    // check many people while it holds their member rows.
+    if (canShareDocWithPerson({ ...roles, shareAChannel: false })) {
+      return true;
+    }
+    if (!canShareDocWithPerson({ ...roles, shareAChannel: true })) {
+      return false;
+    }
+    return yield* shareAChannel(tx, workspaceId, actor.userId, person.userId);
   });

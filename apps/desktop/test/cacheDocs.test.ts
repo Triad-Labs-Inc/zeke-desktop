@@ -162,7 +162,7 @@ describe("the doc tables", () => {
       raw.prepare("PRAGMA user_version").get()?.["user_version"],
       cacheLayoutVersion,
     );
-    assert.strictEqual(docsLayoutVersion, cacheLayoutVersion);
+    assert.isAtMost(docsLayoutVersion, cacheLayoutVersion);
     raw.close();
   });
 

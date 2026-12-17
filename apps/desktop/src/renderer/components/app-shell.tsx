@@ -225,6 +225,7 @@ export function AppShell() {
             channels={channels}
             unread={unread}
             pages={pages}
+            docs={docs}
             onSearchWorkspace={pages.openSearch}
           />
           <div className="flex min-h-0 flex-1">
@@ -246,6 +247,7 @@ export function AppShell() {
                 pasteInvite();
               }}
               onWorkspaceChosen={freshSignIn.dismiss}
+              onDocsAgain={() => docs.showSpaces(null)}
             />
             <div
               className={directoryColumn ? directoryColumnClass : sidebarColumnClass}

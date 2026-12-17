@@ -14,7 +14,8 @@ import type { SweepBudget } from "./sweepBudget.ts";
  *
  * The notices are awaited and come from what the run's `budget`
  * (`sweepBudget.ts`) has left, spent before each call: one `DocsChanged`
- * per Space for its active members, then one call per document's room,
+ * and one `SpacesChanged` per Space for its active members (who alone are
+ * in it), then one call per document's room,
  * at most {@link docRoomsToldPerPerson} a Space. What the budget leaves
  * out, the rooms' check deadline and the next list read catch.
  *
@@ -39,6 +40,14 @@ export const tellSweepSpacesPromoted = (
       budget.spend(1);
       yield* rooms.tell(space.workspaceId, {
         kind: "DocsChanged",
+        userIds: space.affectedUserIds,
+      });
+      if (budget.left() < 1) {
+        return;
+      }
+      budget.spend(1);
+      yield* rooms.tell(space.workspaceId, {
+        kind: "SpacesChanged",
         userIds: space.affectedUserIds,
       });
       const docIds = space.docIds.slice(0, Math.min(docRoomsToldPerPerson, budget.left()));

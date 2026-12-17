@@ -14,6 +14,10 @@ import type {
   DocLinkPreviewNotFound,
   DocNotFound,
   DocVersionNotFound,
+  SpaceActionNotAllowed,
+  SpaceLastEditor,
+  SpaceMemberNotAddable,
+  SpaceNotFound,
   DownloadingTooFast,
   EmailInvitesDisabled,
   EmailInviteSendFailed,
@@ -389,6 +393,15 @@ export type DocsCallFailure =
   | DocVersionNotFound
   | PublicDocLinksDisabled
   | PublicDocLinkNotFound
+  | RequestNotEncoded;
+
+/** Every way a Space call can fail: a workspace call's ways, the Space refusals, and a request not encoded. */
+export type SpacesCallFailure =
+  | WorkspaceCallFailure
+  | SpaceNotFound
+  | SpaceActionNotAllowed
+  | SpaceLastEditor
+  | SpaceMemberNotAddable
   | RequestNotEncoded;
 
 /**

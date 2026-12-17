@@ -14,6 +14,7 @@ import {
   SpaceDocList,
   spaceDocsPath,
   SpaceLastEditor,
+  SpaceMemberNotAddable,
   spaceLeavePath,
   SpaceLeft,
   SpaceList,
@@ -146,6 +147,64 @@ describe("the Space routes", () => {
   );
 
   it.live(
+    "create a Space with its first members in one request, or refuse it all for one who may not be added",
+    () =>
+      withSpace((team, people) =>
+        Effect.gen(function* () {
+          const created = yield* expectJson(
+            yield* send(team, people.editor, "POST", workspaceSpacesPath(team.workspaceId), {
+              name: "Launch",
+              members: {
+                userIds: [people.viewer.user.id, people.editor.user.id, people.outsider.user.id],
+                role: "comment",
+              },
+            }),
+            200,
+            SpaceDetails,
+          );
+          assert.deepStrictEqual(
+            created.members.map((member) => [member.userId, member.role]).toSorted(byUserId),
+            [
+              [people.editor.user.id, "edit"],
+              [people.viewer.user.id, "comment"],
+              [people.outsider.user.id, "comment"],
+            ].toSorted(byUserId),
+          );
+          const listed = (session: TestSession) =>
+            Effect.flatMap(get(team, session, workspaceSpacesPath(team.workspaceId)), (answer) =>
+              expectJson(answer, 200, SpaceList),
+            );
+          assert.deepStrictEqual(
+            (yield* listed(people.outsider)).spaces.map((space) => [space.name, space.role]),
+            [["Launch", "comment"]],
+          );
+
+          // Mary is a guest who shares no channel with Edda; Eve is not in the team.
+          for (const refused of [team.mary.user.id, team.eve.user.id]) {
+            yield* expectJson(
+              yield* send(team, people.editor, "POST", workspaceSpacesPath(team.workspaceId), {
+                name: "Refused",
+                members: { userIds: [people.commenter.user.id, refused], role: "view" },
+              }),
+              400,
+              SpaceMemberNotAddable,
+            );
+          }
+          // Nothing was made, for Edda or for the members named beside the refused one.
+          assert.deepStrictEqual(
+            (yield* listed(people.editor)).spaces.map((space) => space.name),
+            ["Engineering", "Launch"],
+          );
+          assert.deepStrictEqual(
+            (yield* listed(people.commenter)).spaces.map((space) => space.name),
+            ["Engineering"],
+          );
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
     "rename and describe for editors only",
     () =>
       withSpace((team, people, spaceId) =>
@@ -247,7 +306,7 @@ describe("the Space routes", () => {
           yield* expectJson(
             yield* setMember(team, people.editor, spaceId, team.eve.user.id, "view"),
             400,
-            InvalidWorkspaceRequest,
+            SpaceMemberNotAddable,
           );
           // Removing oneself is leaving.
           yield* expectJson(

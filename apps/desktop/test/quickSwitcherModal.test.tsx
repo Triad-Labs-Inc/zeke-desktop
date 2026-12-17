@@ -757,6 +757,9 @@ function Harness({
           close();
           onSearch(query);
         }}
+        docs={[]}
+        currentDocId={null}
+        onOpenDoc={close}
       />
     </>
   );

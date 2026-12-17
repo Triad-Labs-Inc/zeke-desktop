@@ -396,3 +396,12 @@ export const publicDocPath = (token: string) => `/p/${token}`;
 
 /** The path of the public page's style sheet. */
 export const publicDocStylePath = "/p/style.css";
+
+/**
+ * The order of named lists (Spaces, doc folders): by name in any case,
+ * then by id, so two of the same name keep one order everywhere.
+ */
+export const byNameThenId = (
+  a: { readonly name: string; readonly id: string },
+  b: { readonly name: string; readonly id: string },
+) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id);

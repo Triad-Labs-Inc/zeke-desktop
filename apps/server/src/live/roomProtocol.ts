@@ -301,6 +301,11 @@ export interface RoomReaction {
  *   Worker names exactly who had or has the doc (for a folder or a
  *   Private doc, its owner), so no one learns of a doc they cannot open.
  *   A room from before it ignores it.
+ * - `SpacesChanged`: the Spaces of `userIds` changed (one created,
+ *   renamed, deleted, or its members changed): tell their connections,
+ *   and nobody else's, to read their Spaces again. The Worker names only
+ *   people who are or were in the Space, never a workspace owner or admin
+ *   who is not. A room from before it ignores it.
  * - `DocCommentsChanged`: the comments of doc `docId` changed: tell the
  *   connections of `userIds`, and nobody else's. The Worker names only
  *   the people with `comment` or `edit` on the doc, never a viewer. A
@@ -415,6 +420,7 @@ export type RoomCommand =
     }
   | { readonly kind: "CustomEmojiChanged" }
   | { readonly kind: "DocsChanged"; readonly userIds: ReadonlyArray<string> }
+  | { readonly kind: "SpacesChanged"; readonly userIds: ReadonlyArray<string> }
   | {
       readonly kind: "DocCommentsChanged";
       readonly docId: string;

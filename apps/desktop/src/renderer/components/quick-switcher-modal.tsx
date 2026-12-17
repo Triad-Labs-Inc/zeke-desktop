@@ -9,6 +9,7 @@ import {
   offersBrowseChannels,
   operatorHints,
   type SwitcherChannelItem,
+  type SwitcherDoc,
   type SwitcherItem,
   type SwitcherPerson,
   switcherNeedle,
@@ -21,8 +22,10 @@ import {
   recordRecentSearch,
   removeRecentSearch,
 } from "../lib/quickSwitcherRecents.ts";
+import { kindLabel } from "../lib/spaces.ts";
 import type { ChannelEntry } from "../lib/useChannels.ts";
 import { ChannelMark } from "./channels.tsx";
+import { KindIcon } from "./doc-kind-mark.tsx";
 import { Highlighted } from "./highlighted-text.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { Badge } from "./ui/badge.tsx";
@@ -63,6 +66,8 @@ export interface QuickSwitcherActions {
    * who may not browse (a guest), and the switcher then never offers it.
    */
   readonly onBrowseChannels?: (() => void) | undefined;
+  /** Opens a doc in Docs; the title bar closes the switcher. */
+  readonly onOpenDoc: (docId: string) => void;
 }
 
 /**
@@ -90,6 +95,8 @@ export function QuickSwitcherModal({
   people,
   currentChannelId,
   badgeOf,
+  docs,
+  currentDocId,
   ...actions
 }: QuickSwitcherActions & {
   open: boolean;
@@ -104,6 +111,9 @@ export function QuickSwitcherModal({
   people: ReadonlyArray<SwitcherPerson>;
   currentChannelId: string | null;
   badgeOf: (channel: ChannelEntry) => number;
+  /** The workspace's docs, a Space's among them, with their kind. */
+  docs: ReadonlyArray<SwitcherDoc>;
+  currentDocId: string | null;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -129,6 +139,8 @@ export function QuickSwitcherModal({
           people={people}
           currentChannelId={currentChannelId}
           badgeOf={badgeOf}
+          docs={docs}
+          currentDocId={currentDocId}
           onClose={() => onOpenChange(false)}
           {...actions}
         />
@@ -144,12 +156,15 @@ function QuickSwitcher({
   people,
   currentChannelId,
   badgeOf,
+  docs,
+  currentDocId,
   onClose,
   onOpenChannel,
   onMessagePerson,
   pending = false,
   onSearchWorkspace,
   onBrowseChannels,
+  onOpenDoc,
 }: QuickSwitcherActions & {
   accountId: string;
   workspaceId: string;
@@ -157,6 +172,8 @@ function QuickSwitcher({
   people: ReadonlyArray<SwitcherPerson>;
   currentChannelId: string | null;
   badgeOf: (channel: ChannelEntry) => number;
+  docs: ReadonlyArray<SwitcherDoc>;
+  currentDocId: string | null;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -177,6 +194,9 @@ function QuickSwitcher({
       recentSearches: recents.searches,
       currentChannelId,
       badgeOf,
+      docs,
+      recentDocIds: recents.docIds,
+      currentDocId,
     },
     query,
   );
@@ -216,6 +236,8 @@ function QuickSwitcher({
       onMessagePerson(item.userId);
     } else if (item?.kind === "recent-search") {
       searchWorkspace(item.query);
+    } else if (item?.kind === "doc") {
+      onOpenDoc(item.docId);
     }
   };
 
@@ -414,6 +436,22 @@ function SwitcherRow({
           className="flex size-5 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground opacity-0 group-hover/row:opacity-100 group-data-highlighted/row:opacity-100 hover:bg-background hover:text-foreground"
         >
           <XIcon className="size-3" />
+        </span>
+      </CommandItem>
+    );
+  }
+  if (item.kind === "doc") {
+    return (
+      <CommandItem value={item.key} label={item.name} className="gap-2">
+        <span className="flex w-[18px] shrink-0 justify-center">
+          <KindIcon kind={item.docKind} className="size-3.5" />
+        </span>
+        <span title={item.name} className="min-w-0 flex-1 truncate">
+          <Highlighted segments={matchSegments(item.name, needle)} />
+        </span>
+        <span className="shrink-0 text-xs/4 text-muted-foreground">
+          {kindLabel(item.docKind)}
+          {item.spaceName === null ? "" : ` · ${item.spaceName}`}
         </span>
       </CommandItem>
     );

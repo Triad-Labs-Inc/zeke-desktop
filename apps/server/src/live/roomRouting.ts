@@ -163,6 +163,8 @@ export type {
  *   the list through the ordinary route.
  * - `DocsChanged`: the connections of the people the Worker names, and
  *   nobody else's: a private doc or folder is its owner's to know of.
+ * - `SpacesChanged`: likewise only the people the Worker names (those in
+ *   the Space): nobody else learns a Space exists.
  * - `DocCommentsChanged`: likewise only the people the Worker names (those
  *   with `comment` or `edit`): a viewer never hears of comments.
  * - `Presence` and the presence in `Hello`: a non-guest hears about
@@ -1273,6 +1275,16 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
     return {
       state,
       deliveries: deliverTo(state, now, { _tag: "DocsChanged" }, (_connection, member) =>
+        userIds.has(member.userId),
+      ),
+      closings: [],
+    };
+  }
+  if (command.kind === "SpacesChanged") {
+    const userIds = new Set(command.userIds);
+    return {
+      state,
+      deliveries: deliverTo(state, now, { _tag: "SpacesChanged" }, (_connection, member) =>
         userIds.has(member.userId),
       ),
       closings: [],

@@ -57,6 +57,10 @@ import {
   SlackOtherTeam,
   SlackPersonNotFound,
   SlackSharedChannelFailed,
+  SpaceActionNotAllowed,
+  SpaceLastEditor,
+  SpaceMemberNotAddable,
+  SpaceNotFound,
   SlackSharedChannelInvalidEmail,
   SlackSharedChannelPlanRequired,
   SlackSharedChannelRestricted,
@@ -226,6 +230,18 @@ export const noSuchDocImage = new DocImageNotFound({ message: "No such image." }
  */
 export const noSuchDocLinkPreview = new DocLinkPreviewNotFound({
   message: "No such link preview.",
+});
+/** The Space routes' one answer for a Space the person is not in (`SpaceNotFound`). */
+export const noSuchSpace = new SpaceNotFound({ message: "No such Space." });
+/** The person is in the Space, but their role does not allow this (`SpaceActionNotAllowed`). */
+export const spaceNotAllowed = new SpaceActionNotAllowed({
+  message: "Not allowed in this Space.",
+});
+/** The change would leave the Space with nobody who can edit it (`SpaceLastEditor`). */
+export const spaceLastEditor = new SpaceLastEditor({ message: "A Space needs an editor." });
+/** The person cannot be added to the Space: not a member of its workspace, say (`SpaceMemberNotAddable`). */
+export const spaceMemberNotAddable = new SpaceMemberNotAddable({
+  message: "This person cannot be added to this Space.",
 });
 /** The person sees the doc, but their role does not allow this (`DocActionNotAllowed`). */
 export const docNotAllowed = new DocActionNotAllowed({ message: "Not allowed on this doc." });

@@ -130,11 +130,29 @@ export const migrateKeepingRuns = (filePath: string) => {
 };
 
 /**
+ * Takes the cache file at `filePath` back to layout 27, as an app before
+ * Spaces (`space_lists`, `space_homes`) left it.
+ */
+export const toLayout27 = (filePath: string) => {
+  const database = new DatabaseSync(filePath);
+  try {
+    database.exec(`
+      DROP TABLE space_lists;
+      DROP TABLE space_homes;
+      PRAGMA user_version = 27;
+    `);
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Takes the cache file at `filePath` back to layout 26, as an app before
  * docs (`doc_lists`, `doc_list_docs`, `doc_list_folders`, `doc_snapshots`,
  * `unsent_doc_updates`) left it.
  */
 export const toLayout26 = (filePath: string) => {
+  toLayout27(filePath);
   const database = new DatabaseSync(filePath);
   try {
     database.exec(`

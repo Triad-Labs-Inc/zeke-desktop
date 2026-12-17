@@ -18,6 +18,7 @@ import {
   moveDocToSpace,
   removeSpaceMember,
   type SpaceAccess,
+  type SpaceCreated,
   type SpaceDetails,
   type SpaceEditorPromoted,
   type SpaceMemberRemoved,
@@ -37,6 +38,7 @@ import {
   InvalidWorkspaceRequest,
   SpaceActionNotAllowed,
   SpaceLastEditor,
+  SpaceMemberNotAddable,
   SpaceNotFound,
   type WorkspaceNotFound,
   type WorkspacesUnavailable,
@@ -78,9 +80,12 @@ const invalidDescription = new InvalidWorkspaceRequest({
   message: `A Space description can be at most ${spaceDescriptionMaxLength} characters, with no NUL character.`,
 });
 
-const invalidMember = new InvalidWorkspaceRequest({
+const memberNotAddable = new SpaceMemberNotAddable({
   message: "This person cannot be added to this Space.",
 });
+
+// Only a user id no person can have (a NUL in it) reaches removal's refusal.
+const invalidMember = new InvalidWorkspaceRequest({ message: "Not a valid person." });
 
 const invalidTitle = new InvalidWorkspaceRequest({
   message: `A doc title can be at most ${docTitleMaxLength} characters, with no NUL character.`,
@@ -136,11 +141,18 @@ export class Spaces extends Context.Service<
       member: WorkspaceMember,
     ) => Effect.Effect<ReadonlyArray<SpaceSummary>, WorkspacesUnavailable>;
 
-    /** Creates a Space with the member as its one editor. */
+    /**
+     * Creates a Space with the member as its editor and, in the same write,
+     * its first members with one role; one who may not be added refuses it all.
+     */
     readonly create: (
       member: WorkspaceMember,
-      input: { readonly name: string; readonly description?: string | null },
-    ) => Effect.Effect<SpaceDetails, InvalidWorkspaceRequest | Unavailable>;
+      input: {
+        readonly name: string;
+        readonly description?: string | null;
+        readonly members?: { readonly userIds: ReadonlyArray<string>; readonly role: DocRole };
+      },
+    ) => Effect.Effect<SpaceCreated, InvalidWorkspaceRequest | SpaceMemberNotAddable | Unavailable>;
 
     /** The Space with its members. */
     readonly get: (access: SpaceAccess) => Effect.Effect<SpaceDetails, SpaceNotFound | Unavailable>;
@@ -183,6 +195,7 @@ export class Spaces extends Context.Service<
       | InvalidWorkspaceRequest
       | SpaceActionNotAllowed
       | SpaceLastEditor
+      | SpaceMemberNotAddable
       | SpaceNotFound
       | Unavailable
     >;
@@ -278,7 +291,11 @@ export class Spaces extends Context.Service<
 
       create: (member, input) =>
         run(createSpace(member, input)).pipe(
-          Effect.catchTags({ ...memberFailures, ...nameFailures }),
+          Effect.catchTags({
+            ...memberFailures,
+            ...nameFailures,
+            SpaceMemberTargetInvalid: () => Effect.fail(memberNotAddable),
+          }),
         ),
 
       get: (access) =>
@@ -321,7 +338,7 @@ export class Spaces extends Context.Service<
             ...noSpaceAccess,
             ...roleNotAllowed,
             ...lastEditor,
-            SpaceMemberTargetInvalid: () => Effect.fail(invalidMember),
+            SpaceMemberTargetInvalid: () => Effect.fail(memberNotAddable),
           }),
         ),
 

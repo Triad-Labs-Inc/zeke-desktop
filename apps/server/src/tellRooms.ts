@@ -1002,3 +1002,20 @@ export const tellDocsChanged = (workspaceId: string, userIds: ReadonlyArray<stri
     const rooms = yield* Rooms;
     yield* rooms.inBackground(rooms.tell(workspaceId, { kind: "DocsChanged", userIds }));
   });
+
+/**
+ * Spaces of `userIds` changed (one created, renamed, deleted, or its
+ * members changed): their connections hear `SpacesChanged` and read their
+ * Spaces again; nobody else's do. The caller names only people who are or
+ * were in the Space, from our rows, never a workspace owner or admin who
+ * is not. No one named: nothing is told.
+ * In the background, like every telling.
+ */
+export const tellSpacesChanged = (workspaceId: string, userIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    if (userIds.length === 0) {
+      return;
+    }
+    const rooms = yield* Rooms;
+    yield* rooms.inBackground(rooms.tell(workspaceId, { kind: "SpacesChanged", userIds }));
+  });

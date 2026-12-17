@@ -38,6 +38,7 @@ import type {
   ThreadStretch,
 } from "./messageRuns.ts";
 import { disabledDocCache, type DocCacheMethods, makeDocCache } from "./docCache.ts";
+import { disabledSpaceCache, makeSpaceCache, type SpaceCacheMethods } from "./spaceCache.ts";
 import { maxKeptFileTries, reduceToQueue } from "./queueFiles.ts";
 import { makePendingRemovals } from "./pendingRemovals.ts";
 import { makePreviewStore, previewCacheMaxBytes } from "./previewFiles.ts";
@@ -1272,6 +1273,12 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
         scheduleCheckpoint,
         isHidden: (accountId, workspaceId) => pending.isHidden(accountId, workspaceId),
       }),
+      // The Space list and Space homes (`spaceCache.ts`).
+      ...makeSpaceCache({
+        withFile,
+        write,
+        isHidden: (accountId, workspaceId) => pending.isHidden(accountId, workspaceId),
+      }),
       workspaces: (accountId) =>
         withFile(accountId, { ...read, fallback: [] }, (database) => database.workspaces()).pipe(
           Effect.map((workspaces) =>
@@ -1882,367 +1889,376 @@ const makeCache = ({ folder, maxPageCount, previewsMaxBytes }: CacheSettings) =>
 
 export class Cache extends Context.Service<
   Cache,
-  DocCacheMethods & {
-    /** The account's workspaces as last saved, in the server's order; empty for none. */
-    workspaces(accountId: string): Effect.Effect<ReadonlyArray<WorkspaceView>>;
-    /**
-     * Makes the account's workspaces a list the server just answered. A
-     * workspace no longer in it loses its channels and messages, and its
-     * unsent messages are marked gone. The one
-     * write that creates the account's file, except for an account whose
-     * file was deleted this run and not allowed again (`allowAccount`).
-     */
-    saveWorkspaces(
-      accountId: string,
-      workspaces: ReadonlyArray<WorkspaceView>,
-    ): Effect.Effect<void>;
-    /**
-     * The person's channels in the workspace as last saved, their
-     * conversations among them, in the server's order.
-     */
-    channels(accountId: string, workspaceId: string): Effect.Effect<ReadonlyArray<ChannelView>>;
-    /**
-     * The conversations the person hid in the workspace that the DMs list
-     * shows, as last saved with the channels, newest entry first.
-     */
-    hiddenConversations(
-      accountId: string,
-      workspaceId: string,
-    ): Effect.Effect<ReadonlyArray<ChannelView>>;
-    /**
-     * Makes the workspace's channels a list the server just answered; a
-     * channel no longer in it loses its messages, and its unsent messages
-     * are marked gone unless it is one of the conversations the person can
-     * still reach out of the list (`unlistedIds`), while those of a listed
-     * channel marked gone are the person's again (`withChannelList`).
-     * `hiddenConversations` replaces the hidden conversations the DMs
-     * list shows. Only for a workspace in the saved
-     * list, so nothing a clean-up removed comes back.
-     */
-    saveChannels(
-      accountId: string,
-      workspaceId: string,
-      channels: ReadonlyArray<ChannelView>,
-      unlistedIds: ReadonlyArray<string>,
-      hiddenConversations: ReadonlyArray<ChannelView>,
-    ): Effect.Effect<void>;
-    /**
-     * How many times the workspace's channel list was saved this run: read
-     * it before a request whose answer is passed to `keepOnlyChannels`.
-     */
-    channelSaves(accountId: string, workspaceId: string): Effect.Effect<number>;
-    /**
-     * The server answered that, in the workspace, the person is in exactly
-     * the channels `channelIds` names (the latest sequences): every other
-     * cached channel goes, with its messages, and so do the unsent
-     * messages of a channel in neither that nor `unlistedIds` (as for
-     * `saveChannels`), and a cached hidden conversation `unlistedIds`
-     * leaves out. Nothing happens when the workspace's channel list
-     * was saved since `savesBefore` was read (`channelSaves`), since that
-     * list may be newer than this answer.
-     */
-    keepOnlyChannels(
-      accountId: string,
-      workspaceId: string,
-      channelIds: ReadonlyArray<string>,
-      unlistedIds: ReadonlyArray<string>,
-      savesBefore: number,
-    ): Effect.Effect<void>;
-    /**
-     * The newest `limit` saved main-list messages of the channel, as a
-     * stretch read without replies (`messageRuns.ts`); `undefined` for none.
-     */
-    newestMessages(key: ChannelKey, limit: number): Effect.Effect<MessageStretch | undefined>;
-    /**
-     * The newest `limit` saved messages of the channel deleted in Zeke
-     * whose delete did not reach Slack, so "Not deleted in Slack" shows
-     * again when the channel opens, after a restart too; none for none.
-     */
-    slackNotDeleted(key: ChannelKey, limit: number): Effect.Effect<ReadonlyArray<Message>>;
-    /**
-     * The `limit` saved main-list messages just before position `before`,
-     * as a stretch ending at `before - 1`; `undefined` when the saved run
-     * does not reach `before - 1`, so they would not continue the list.
-     */
-    messagesBefore(
-      key: ChannelKey,
-      before: Position,
-      limit: number,
-    ): Effect.Effect<MessageStretch | undefined>;
-    /**
-     * The thread of `parent` as the saved run holds it: the parent and up
-     * to `limit` of the newest replies known, or those just before the
-     * reply `before` names, with the span they claim; the parent alone
-     * when nothing is known of its replies; `undefined` when the run does
-     * not hold it.
-     */
-    threadPage(
-      key: ChannelKey,
-      parent: { readonly id: string; readonly sequence: number },
-      before: ThreadCursor | undefined,
-      limit: number,
-    ): Effect.Effect<ThreadStretch | undefined>;
-    /**
-     * Adds a stretch the server answered for the channel, by the rule of
-     * `messageRuns.ts`. Only for a channel in the saved list: a channel the
-     * person only views is not kept. Whatever the channel, an unsent
-     * message of the account that one of them shows saved (same channel,
-     * same `clientMessageId`, written by the account) leaves the queue, so
-     * one whose send's answer was lost leaves it at the next load. A send's
-     * answer is saved here too (`sentStretch`), and leaves the queue the same way.
-     * The queued replies of the channel take their parents' excerpts as
-     * the run then holds them: every one when the run was replaced (none
-     * for a parent the stretch does not carry, since a delete in the part
-     * dropped is never read), else those whose parent the stretch carries.
-     */
-    saveMessages(key: ChannelKey, stretch: MessageStretch): Effect.Effect<void>;
-    /**
-     * Adds a page of a thread the server answered to the saved run, its
-     * parent with it, by the rule of `messageRuns.ts`
-     * (`knowledgeAfterThreadPage`); like `saveMessages`, the person's
-     * replies it shows saved leave the queue in the same write; the queued
-     * replies to its parent take its excerpt as the run then holds it.
-     */
-    saveThreadPage(key: ChannelKey, page: ThreadStretch): Effect.Effect<void>;
-    /**
-     * The person has seen the thread of `parentMessageId` in channel `key`
-     * up to `sequence` (the mark's answer, another computer's notice):
-     * moved forward on its parent in the channel's saved run, whether or
-     * not the channel is on screen, so a channel opened from the cache
-     * does not show the thread "New" again. Never back; nothing when the
-     * run does not hold the parent.
-     */
-    saveThreadSeen(key: ChannelKey, parentMessageId: string, sequence: number): Effect.Effect<void>;
-    /**
-     * The person followed or unfollowed the thread of `parentMessageId` in
-     * channel `key` (their own answer, another computer's notice): written
-     * on its parent in the channel's saved run as said, on screen or not,
-     * so an unfollow stays off when the channel opens from the cache; a
-     * follow moves the seen position forward to `lastSeenSequence`.
-     * Nothing when the run does not hold the parent.
-     */
-    saveThreadFollow(
-      key: ChannelKey,
-      parentMessageId: string,
-      following: boolean,
-      lastSeenSequence: number,
-    ): Effect.Effect<void>;
-    /**
-     * The image preview of `fileId` kept on this computer for `message` of
-     * channel `key`, with its kind as the server answered it; `undefined`
-     * when none is kept, or the channel's saved run does not hold the
-     * message sent with that file (a channel only viewed keeps none).
-     */
-    readPreview(
-      key: ChannelKey,
-      message: PreviewMessage,
-      fileId: string,
-    ): Effect.Effect<{ readonly kind: PreviewKind; readonly bytes: Uint8Array } | undefined>;
-    /**
-     * Keeps the preview of `fileId` the server answered, for `message` of
-     * channel `key`, only while the saved run holds the message, not
-     * deleted, sent with that file; least recently used previews go past
-     * the limit (`previewFiles.ts`).
-     */
-    savePreview(
-      key: ChannelKey,
-      message: PreviewMessage,
-      fileId: string,
-      kind: PreviewKind,
-      bytes: Uint8Array,
-    ): Effect.Effect<void>;
-    /**
-     * Moves forward, on the parents the channel's saved run holds, every
-     * thread summary `messages` tell of (and what the person has seen of
-     * each), by the forward-only rules of `cacheMessages.ts`. No message is
-     * added and the run is never replaced: for a page read only for what
-     * moves without a `change`.
-     */
-    saveSummaries(key: ChannelKey, messages: ReadonlyArray<Message>): Effect.Effect<void>;
-    /**
-     * Messages of channel `key` read again after a change (an edit's or a
-     * delete's answer, a page of the catch-up of changes): each row of the
-     * saved run takes the newer copy by `change` (a deleted one keeps no
-     * text, and the write-ahead log is truncated after it, so the text
-     * leaves the files), a changed parent's replies their new excerpt (its
-     * queued replies in the send queue too, `updateQueuedExcerpts`),
-     * and, with `covered` (every change after `from` up to `reached`), what
-     * the run knows of its changes moves forward by the rule of
-     * `messageRuns.ts`. Nothing is added, but a tombstone for a dropped
-     * message inside the run's span (`cacheMessages.ts`). `deletedBefore`
-     * are sequences of the channel read deleted earlier in the same
-     * catch-up: a page can end between a deleted reply and its parent's
-     * copy, and a reply outside the span leaves no tombstone to tell the
-     * parent's summary is out of date.
-     */
-    saveChanges(
-      key: ChannelKey,
-      messages: ReadonlyArray<Message>,
-      covered: { readonly from: number; readonly reached: number } | undefined,
-      deletedBefore?: ReadonlySet<number>,
-    ): Effect.Effect<void>;
-    /**
-     * How far the changes are known of each saved channel of the
-     * workspace whose run holds messages, by channel id (none when the file
-     * cannot be read): for the catch-up of changes of the channels not on
-     * screen, so a delete's text leaves the file there too.
-     */
-    changesKnownOfRuns(
-      accountId: string,
-      workspaceId: string,
-    ): Effect.Effect<ReadonlyMap<string, number>>;
-    /**
-     * The span of channel `key`'s saved run, `undefined` with none (or when
-     * the file cannot be read): the catch-up of changes of a channel not on
-     * screen tells the Slack history copy's rows below it (`pageBelowRun`).
-     */
-    runSpanOf(key: ChannelKey): Effect.Effect<PositionSpan | undefined>;
-    /**
-     * Drops the saved run of channel `key` for an empty one, its rows
-     * deleted in the background with the write-ahead log truncated after:
-     * its changes are too far behind to catch up, so the next open loads it
-     * from the server.
-     */
-    emptyRun(key: ChannelKey): Effect.Effect<void>;
-    /**
-     * Drops, as {@link emptyRun} does, the saved run of every channel of
-     * the workspace that still holds a message with its text older than
-     * what the channel keeps ("Keep messages", by the rules of
-     * `retentionRuns.ts`, seen from `nowMillis`), so its text leaves the
-     * disk although the catch-up has not reached it. Answers the channels
-     * whose runs it dropped (none when the file cannot be used).
-     */
-    dropRunsPastRetention(
-      accountId: string,
-      workspaceId: string,
-      nowMillis: number,
-    ): Effect.Effect<ReadonlyArray<string>>;
-    /**
-     * Message `parentMessageId` of `key` is gone (its thread answered
-     * `MessageNotFound`): the queued replies to it keep no excerpt of it,
-     * as for a deleted parent (`updateQueuedExcerpts`).
-     */
-    parentGone(key: ChannelKey, parentMessageId: string): Effect.Effect<void>;
-    /**
-     * The account's unsent messages, in the order written. The first call
-     * for an account reads them from its file; later calls answer from
-     * memory.
-     */
-    unsentMessages(accountId: string): Effect.Effect<ReadonlyArray<UnsentMessage>>;
-    /** Every account's unsent messages this run has read or queued, from memory. */
-    readonly allUnsent: Effect.Effect<ReadonlyArray<UnsentMessage>>;
-    /**
-     * Whether the account's file may hold unsent messages this run has
-     * not read yet (it was busy, the cache folder cannot be listed and
-     * searched, or its account is forgotten and not cleared): its queue
-     * in memory is not the whole queue. Sending waits meanwhile, so the
-     * older messages go first, and the window does not say there is
-     * nothing unsent.
-     *
-     * Only the account's own file counts. A kept file that is busy while
-     * its queue is carried over (`QueueKeeper.settle`) does not stop
-     * sending: it is read again later, so its older messages can go after
-     * newer ones of the same channel. Accepted: one stuck kept file would
-     * otherwise hold up every message of the account.
-     */
-    queueUnread(accountId: string): Effect.Effect<boolean>;
-    /**
-     * The accounts whose queue in memory is not all on the disk: a write
-     * failed (a full disk) and waits to be tried again, or the account has
-     * no usable file this run. Quitting now would lose what is not saved.
-     */
-    readonly unsentNotSaved: Effect.Effect<ReadonlySet<string>>;
-    /**
-     * Runs `follower` after every change to a queue, or to what
-     * `unsentNotSaved` says, whoever made it (a message queued, sent or
-     * deleted, a channel left, an account forgotten, a write that failed or
-     * came through), like `Workspaces.follow`: for `Messages`, which tells
-     * the window. It runs inside the change, so it must not wait for the
-     * server.
-     */
-    followUnsent(follower: Effect.Effect<void>): Effect.Effect<void>;
-    /**
-     * Records an upload of the account's just started on the server
-     * (`open_uploads`, layout 12), so a later start can remove it if
-     * nothing sends it: each holds one of the person's open-upload slots.
-     * A saved message's files are forgotten with it (`saveMessages`).
-     */
-    recordOpenUpload(accountId: string, upload: OpenUpload): Effect.Effect<void>;
-    /** Forgets recorded uploads the server removed or no longer holds. */
-    forgetOpenUploads(accountId: string, fileIds: ReadonlyArray<string>): Effect.Effect<void>;
-    /** The account's recorded open uploads, oldest first; none without a usable file. */
-    openUploads(accountId: string): Effect.Effect<ReadonlyArray<OpenUpload>>;
-    /**
-     * Adds a message to the end of its account's queue (or updates the one
-     * with its id), in memory at once and on the file. While the account
-     * has no usable file it lives in memory for the run.
-     */
-    queueUnsent(message: UnsentMessage): Effect.Effect<void>;
-    /** Changes a queued message's status: not sent (`not-sent`), or waiting again (Try again). */
-    setUnsentStatus(
-      accountId: string,
-      clientMessageId: string,
-      status: UnsentStatus,
-      problem: UnsentProblem | null,
-    ): Effect.Effect<void>;
-    /**
-     * Takes messages out of the account's queue: the person deleted them
-     * (a message the server saved leaves through `saveMessages`).
-     */
-    deleteUnsent(accountId: string, clientMessageIds: ReadonlyArray<string>): Effect.Effect<void>;
-    /**
-     * Takes a channel's unsent messages out of the queue, or a whole
-     * workspace's without `channelId`: the person left it, after the
-     * window warned them. Not for a channel or workspace found gone: those
-     * keep theirs, marked gone (`forgetChannel`, `forgetWorkspace`).
-     */
-    deleteUnsentOf(accountId: string, workspaceId: string, channelId?: string): Effect.Effect<void>;
-    /**
-     * Takes a channel and its messages away: the person left it, or it is
-     * gone for them. Its unsent messages stay, marked gone (`withGone`),
-     * and come back to the channel if a later list names it.
-     */
-    forgetChannel(key: ChannelKey): Effect.Effect<void>;
-    /** Takes a workspace, its channels and their messages away, likewise, marking its unsent messages gone. */
-    forgetWorkspace(accountId: string, workspaceId: string): Effect.Effect<void>;
-    /**
-     * Deletes the account's files (its file, and every file kept aside for
-     * it), and opens or creates none for it again until `allowAccount`,
-     * and until the old files are out of the way: the person signed out,
-     * or removed the account. With `keepUnsent`, for a token the app
-     * dropped without the person choosing it (see `Accounts`), only the
-     * server copies go: a non-empty queue stays on the disk, in a file
-     * that holds only it, and in memory, until the same account signs in
-     * again (`reduceToQueue`).
-     */
-    forgetAccount(
-      accountId: string,
-      options?: { readonly keepUnsent: boolean },
-    ): Effect.Effect<void>;
-    /** The account signed in again: its file may be created again. */
-    allowAccount(accountId: string): Effect.Effect<void>;
-    /**
-     * For start-up, before anything reads a file: deletes the server
-     * copies of every account but these (the accounts saved with a token),
-     * keeping each one's unsent messages in a file that holds only them,
-     * or no file when it has none (`reduceToQueue`). Also finishes what a
-     * run that stopped midway left behind, and deletes what was moved to
-     * deletion.
-     */
-    keepOnlyAccounts(accountIds: ReadonlyArray<string>): Effect.Effect<void>;
-    /**
-     * Finishes, in the background, deleting what an earlier run dropped
-     * and did not delete before it quit. For start-up.
-     */
-    startDeletingDropped(accountIds: ReadonlyArray<string>): Effect.Effect<void>;
-    /**
-     * For quitting, synchronous: truncates now each write-ahead log a
-     * truncation waits for (a text written over waits about half a
-     * second, longer while a reader holds the log up), so no earlier text
-     * is left in a `-wal` file.
-     */
-    readonly truncateDueLogs: Effect.Effect<void>;
-  }
+  DocCacheMethods &
+    SpaceCacheMethods & {
+      /** The account's workspaces as last saved, in the server's order; empty for none. */
+      workspaces(accountId: string): Effect.Effect<ReadonlyArray<WorkspaceView>>;
+      /**
+       * Makes the account's workspaces a list the server just answered. A
+       * workspace no longer in it loses its channels and messages, and its
+       * unsent messages are marked gone. The one
+       * write that creates the account's file, except for an account whose
+       * file was deleted this run and not allowed again (`allowAccount`).
+       */
+      saveWorkspaces(
+        accountId: string,
+        workspaces: ReadonlyArray<WorkspaceView>,
+      ): Effect.Effect<void>;
+      /**
+       * The person's channels in the workspace as last saved, their
+       * conversations among them, in the server's order.
+       */
+      channels(accountId: string, workspaceId: string): Effect.Effect<ReadonlyArray<ChannelView>>;
+      /**
+       * The conversations the person hid in the workspace that the DMs list
+       * shows, as last saved with the channels, newest entry first.
+       */
+      hiddenConversations(
+        accountId: string,
+        workspaceId: string,
+      ): Effect.Effect<ReadonlyArray<ChannelView>>;
+      /**
+       * Makes the workspace's channels a list the server just answered; a
+       * channel no longer in it loses its messages, and its unsent messages
+       * are marked gone unless it is one of the conversations the person can
+       * still reach out of the list (`unlistedIds`), while those of a listed
+       * channel marked gone are the person's again (`withChannelList`).
+       * `hiddenConversations` replaces the hidden conversations the DMs
+       * list shows. Only for a workspace in the saved
+       * list, so nothing a clean-up removed comes back.
+       */
+      saveChannels(
+        accountId: string,
+        workspaceId: string,
+        channels: ReadonlyArray<ChannelView>,
+        unlistedIds: ReadonlyArray<string>,
+        hiddenConversations: ReadonlyArray<ChannelView>,
+      ): Effect.Effect<void>;
+      /**
+       * How many times the workspace's channel list was saved this run: read
+       * it before a request whose answer is passed to `keepOnlyChannels`.
+       */
+      channelSaves(accountId: string, workspaceId: string): Effect.Effect<number>;
+      /**
+       * The server answered that, in the workspace, the person is in exactly
+       * the channels `channelIds` names (the latest sequences): every other
+       * cached channel goes, with its messages, and so do the unsent
+       * messages of a channel in neither that nor `unlistedIds` (as for
+       * `saveChannels`), and a cached hidden conversation `unlistedIds`
+       * leaves out. Nothing happens when the workspace's channel list
+       * was saved since `savesBefore` was read (`channelSaves`), since that
+       * list may be newer than this answer.
+       */
+      keepOnlyChannels(
+        accountId: string,
+        workspaceId: string,
+        channelIds: ReadonlyArray<string>,
+        unlistedIds: ReadonlyArray<string>,
+        savesBefore: number,
+      ): Effect.Effect<void>;
+      /**
+       * The newest `limit` saved main-list messages of the channel, as a
+       * stretch read without replies (`messageRuns.ts`); `undefined` for none.
+       */
+      newestMessages(key: ChannelKey, limit: number): Effect.Effect<MessageStretch | undefined>;
+      /**
+       * The newest `limit` saved messages of the channel deleted in Zeke
+       * whose delete did not reach Slack, so "Not deleted in Slack" shows
+       * again when the channel opens, after a restart too; none for none.
+       */
+      slackNotDeleted(key: ChannelKey, limit: number): Effect.Effect<ReadonlyArray<Message>>;
+      /**
+       * The `limit` saved main-list messages just before position `before`,
+       * as a stretch ending at `before - 1`; `undefined` when the saved run
+       * does not reach `before - 1`, so they would not continue the list.
+       */
+      messagesBefore(
+        key: ChannelKey,
+        before: Position,
+        limit: number,
+      ): Effect.Effect<MessageStretch | undefined>;
+      /**
+       * The thread of `parent` as the saved run holds it: the parent and up
+       * to `limit` of the newest replies known, or those just before the
+       * reply `before` names, with the span they claim; the parent alone
+       * when nothing is known of its replies; `undefined` when the run does
+       * not hold it.
+       */
+      threadPage(
+        key: ChannelKey,
+        parent: { readonly id: string; readonly sequence: number },
+        before: ThreadCursor | undefined,
+        limit: number,
+      ): Effect.Effect<ThreadStretch | undefined>;
+      /**
+       * Adds a stretch the server answered for the channel, by the rule of
+       * `messageRuns.ts`. Only for a channel in the saved list: a channel the
+       * person only views is not kept. Whatever the channel, an unsent
+       * message of the account that one of them shows saved (same channel,
+       * same `clientMessageId`, written by the account) leaves the queue, so
+       * one whose send's answer was lost leaves it at the next load. A send's
+       * answer is saved here too (`sentStretch`), and leaves the queue the same way.
+       * The queued replies of the channel take their parents' excerpts as
+       * the run then holds them: every one when the run was replaced (none
+       * for a parent the stretch does not carry, since a delete in the part
+       * dropped is never read), else those whose parent the stretch carries.
+       */
+      saveMessages(key: ChannelKey, stretch: MessageStretch): Effect.Effect<void>;
+      /**
+       * Adds a page of a thread the server answered to the saved run, its
+       * parent with it, by the rule of `messageRuns.ts`
+       * (`knowledgeAfterThreadPage`); like `saveMessages`, the person's
+       * replies it shows saved leave the queue in the same write; the queued
+       * replies to its parent take its excerpt as the run then holds it.
+       */
+      saveThreadPage(key: ChannelKey, page: ThreadStretch): Effect.Effect<void>;
+      /**
+       * The person has seen the thread of `parentMessageId` in channel `key`
+       * up to `sequence` (the mark's answer, another computer's notice):
+       * moved forward on its parent in the channel's saved run, whether or
+       * not the channel is on screen, so a channel opened from the cache
+       * does not show the thread "New" again. Never back; nothing when the
+       * run does not hold the parent.
+       */
+      saveThreadSeen(
+        key: ChannelKey,
+        parentMessageId: string,
+        sequence: number,
+      ): Effect.Effect<void>;
+      /**
+       * The person followed or unfollowed the thread of `parentMessageId` in
+       * channel `key` (their own answer, another computer's notice): written
+       * on its parent in the channel's saved run as said, on screen or not,
+       * so an unfollow stays off when the channel opens from the cache; a
+       * follow moves the seen position forward to `lastSeenSequence`.
+       * Nothing when the run does not hold the parent.
+       */
+      saveThreadFollow(
+        key: ChannelKey,
+        parentMessageId: string,
+        following: boolean,
+        lastSeenSequence: number,
+      ): Effect.Effect<void>;
+      /**
+       * The image preview of `fileId` kept on this computer for `message` of
+       * channel `key`, with its kind as the server answered it; `undefined`
+       * when none is kept, or the channel's saved run does not hold the
+       * message sent with that file (a channel only viewed keeps none).
+       */
+      readPreview(
+        key: ChannelKey,
+        message: PreviewMessage,
+        fileId: string,
+      ): Effect.Effect<{ readonly kind: PreviewKind; readonly bytes: Uint8Array } | undefined>;
+      /**
+       * Keeps the preview of `fileId` the server answered, for `message` of
+       * channel `key`, only while the saved run holds the message, not
+       * deleted, sent with that file; least recently used previews go past
+       * the limit (`previewFiles.ts`).
+       */
+      savePreview(
+        key: ChannelKey,
+        message: PreviewMessage,
+        fileId: string,
+        kind: PreviewKind,
+        bytes: Uint8Array,
+      ): Effect.Effect<void>;
+      /**
+       * Moves forward, on the parents the channel's saved run holds, every
+       * thread summary `messages` tell of (and what the person has seen of
+       * each), by the forward-only rules of `cacheMessages.ts`. No message is
+       * added and the run is never replaced: for a page read only for what
+       * moves without a `change`.
+       */
+      saveSummaries(key: ChannelKey, messages: ReadonlyArray<Message>): Effect.Effect<void>;
+      /**
+       * Messages of channel `key` read again after a change (an edit's or a
+       * delete's answer, a page of the catch-up of changes): each row of the
+       * saved run takes the newer copy by `change` (a deleted one keeps no
+       * text, and the write-ahead log is truncated after it, so the text
+       * leaves the files), a changed parent's replies their new excerpt (its
+       * queued replies in the send queue too, `updateQueuedExcerpts`),
+       * and, with `covered` (every change after `from` up to `reached`), what
+       * the run knows of its changes moves forward by the rule of
+       * `messageRuns.ts`. Nothing is added, but a tombstone for a dropped
+       * message inside the run's span (`cacheMessages.ts`). `deletedBefore`
+       * are sequences of the channel read deleted earlier in the same
+       * catch-up: a page can end between a deleted reply and its parent's
+       * copy, and a reply outside the span leaves no tombstone to tell the
+       * parent's summary is out of date.
+       */
+      saveChanges(
+        key: ChannelKey,
+        messages: ReadonlyArray<Message>,
+        covered: { readonly from: number; readonly reached: number } | undefined,
+        deletedBefore?: ReadonlySet<number>,
+      ): Effect.Effect<void>;
+      /**
+       * How far the changes are known of each saved channel of the
+       * workspace whose run holds messages, by channel id (none when the file
+       * cannot be read): for the catch-up of changes of the channels not on
+       * screen, so a delete's text leaves the file there too.
+       */
+      changesKnownOfRuns(
+        accountId: string,
+        workspaceId: string,
+      ): Effect.Effect<ReadonlyMap<string, number>>;
+      /**
+       * The span of channel `key`'s saved run, `undefined` with none (or when
+       * the file cannot be read): the catch-up of changes of a channel not on
+       * screen tells the Slack history copy's rows below it (`pageBelowRun`).
+       */
+      runSpanOf(key: ChannelKey): Effect.Effect<PositionSpan | undefined>;
+      /**
+       * Drops the saved run of channel `key` for an empty one, its rows
+       * deleted in the background with the write-ahead log truncated after:
+       * its changes are too far behind to catch up, so the next open loads it
+       * from the server.
+       */
+      emptyRun(key: ChannelKey): Effect.Effect<void>;
+      /**
+       * Drops, as {@link emptyRun} does, the saved run of every channel of
+       * the workspace that still holds a message with its text older than
+       * what the channel keeps ("Keep messages", by the rules of
+       * `retentionRuns.ts`, seen from `nowMillis`), so its text leaves the
+       * disk although the catch-up has not reached it. Answers the channels
+       * whose runs it dropped (none when the file cannot be used).
+       */
+      dropRunsPastRetention(
+        accountId: string,
+        workspaceId: string,
+        nowMillis: number,
+      ): Effect.Effect<ReadonlyArray<string>>;
+      /**
+       * Message `parentMessageId` of `key` is gone (its thread answered
+       * `MessageNotFound`): the queued replies to it keep no excerpt of it,
+       * as for a deleted parent (`updateQueuedExcerpts`).
+       */
+      parentGone(key: ChannelKey, parentMessageId: string): Effect.Effect<void>;
+      /**
+       * The account's unsent messages, in the order written. The first call
+       * for an account reads them from its file; later calls answer from
+       * memory.
+       */
+      unsentMessages(accountId: string): Effect.Effect<ReadonlyArray<UnsentMessage>>;
+      /** Every account's unsent messages this run has read or queued, from memory. */
+      readonly allUnsent: Effect.Effect<ReadonlyArray<UnsentMessage>>;
+      /**
+       * Whether the account's file may hold unsent messages this run has
+       * not read yet (it was busy, the cache folder cannot be listed and
+       * searched, or its account is forgotten and not cleared): its queue
+       * in memory is not the whole queue. Sending waits meanwhile, so the
+       * older messages go first, and the window does not say there is
+       * nothing unsent.
+       *
+       * Only the account's own file counts. A kept file that is busy while
+       * its queue is carried over (`QueueKeeper.settle`) does not stop
+       * sending: it is read again later, so its older messages can go after
+       * newer ones of the same channel. Accepted: one stuck kept file would
+       * otherwise hold up every message of the account.
+       */
+      queueUnread(accountId: string): Effect.Effect<boolean>;
+      /**
+       * The accounts whose queue in memory is not all on the disk: a write
+       * failed (a full disk) and waits to be tried again, or the account has
+       * no usable file this run. Quitting now would lose what is not saved.
+       */
+      readonly unsentNotSaved: Effect.Effect<ReadonlySet<string>>;
+      /**
+       * Runs `follower` after every change to a queue, or to what
+       * `unsentNotSaved` says, whoever made it (a message queued, sent or
+       * deleted, a channel left, an account forgotten, a write that failed or
+       * came through), like `Workspaces.follow`: for `Messages`, which tells
+       * the window. It runs inside the change, so it must not wait for the
+       * server.
+       */
+      followUnsent(follower: Effect.Effect<void>): Effect.Effect<void>;
+      /**
+       * Records an upload of the account's just started on the server
+       * (`open_uploads`, layout 12), so a later start can remove it if
+       * nothing sends it: each holds one of the person's open-upload slots.
+       * A saved message's files are forgotten with it (`saveMessages`).
+       */
+      recordOpenUpload(accountId: string, upload: OpenUpload): Effect.Effect<void>;
+      /** Forgets recorded uploads the server removed or no longer holds. */
+      forgetOpenUploads(accountId: string, fileIds: ReadonlyArray<string>): Effect.Effect<void>;
+      /** The account's recorded open uploads, oldest first; none without a usable file. */
+      openUploads(accountId: string): Effect.Effect<ReadonlyArray<OpenUpload>>;
+      /**
+       * Adds a message to the end of its account's queue (or updates the one
+       * with its id), in memory at once and on the file. While the account
+       * has no usable file it lives in memory for the run.
+       */
+      queueUnsent(message: UnsentMessage): Effect.Effect<void>;
+      /** Changes a queued message's status: not sent (`not-sent`), or waiting again (Try again). */
+      setUnsentStatus(
+        accountId: string,
+        clientMessageId: string,
+        status: UnsentStatus,
+        problem: UnsentProblem | null,
+      ): Effect.Effect<void>;
+      /**
+       * Takes messages out of the account's queue: the person deleted them
+       * (a message the server saved leaves through `saveMessages`).
+       */
+      deleteUnsent(accountId: string, clientMessageIds: ReadonlyArray<string>): Effect.Effect<void>;
+      /**
+       * Takes a channel's unsent messages out of the queue, or a whole
+       * workspace's without `channelId`: the person left it, after the
+       * window warned them. Not for a channel or workspace found gone: those
+       * keep theirs, marked gone (`forgetChannel`, `forgetWorkspace`).
+       */
+      deleteUnsentOf(
+        accountId: string,
+        workspaceId: string,
+        channelId?: string,
+      ): Effect.Effect<void>;
+      /**
+       * Takes a channel and its messages away: the person left it, or it is
+       * gone for them. Its unsent messages stay, marked gone (`withGone`),
+       * and come back to the channel if a later list names it.
+       */
+      forgetChannel(key: ChannelKey): Effect.Effect<void>;
+      /** Takes a workspace, its channels and their messages away, likewise, marking its unsent messages gone. */
+      forgetWorkspace(accountId: string, workspaceId: string): Effect.Effect<void>;
+      /**
+       * Deletes the account's files (its file, and every file kept aside for
+       * it), and opens or creates none for it again until `allowAccount`,
+       * and until the old files are out of the way: the person signed out,
+       * or removed the account. With `keepUnsent`, for a token the app
+       * dropped without the person choosing it (see `Accounts`), only the
+       * server copies go: a non-empty queue stays on the disk, in a file
+       * that holds only it, and in memory, until the same account signs in
+       * again (`reduceToQueue`).
+       */
+      forgetAccount(
+        accountId: string,
+        options?: { readonly keepUnsent: boolean },
+      ): Effect.Effect<void>;
+      /** The account signed in again: its file may be created again. */
+      allowAccount(accountId: string): Effect.Effect<void>;
+      /**
+       * For start-up, before anything reads a file: deletes the server
+       * copies of every account but these (the accounts saved with a token),
+       * keeping each one's unsent messages in a file that holds only them,
+       * or no file when it has none (`reduceToQueue`). Also finishes what a
+       * run that stopped midway left behind, and deletes what was moved to
+       * deletion.
+       */
+      keepOnlyAccounts(accountIds: ReadonlyArray<string>): Effect.Effect<void>;
+      /**
+       * Finishes, in the background, deleting what an earlier run dropped
+       * and did not delete before it quit. For start-up.
+       */
+      startDeletingDropped(accountIds: ReadonlyArray<string>): Effect.Effect<void>;
+      /**
+       * For quitting, synchronous: truncates now each write-ahead log a
+       * truncation waits for (a text written over waits about half a
+       * second, longer while a reader holds the log up), so no earlier text
+       * is left in a `-wal` file.
+       */
+      readonly truncateDueLogs: Effect.Effect<void>;
+    }
 >()("@zeke/desktop/Cache") {
   /** The cache in `settings.folder`. */
   static readonly layer = (settings: CacheSettings) => Layer.effect(Cache, makeCache(settings));
@@ -2270,6 +2286,7 @@ export class Cache extends Context.Service<
       };
       return Cache.of({
         ...disabledDocCache,
+        ...disabledSpaceCache,
         workspaces: () => Effect.succeed([]),
         saveWorkspaces: (accountId, workspaces) =>
           change(accountId, (queue) => withWorkspaceList(queue, idsOf(workspaces))),

@@ -3,11 +3,13 @@ import { describe, expect, it } from "vitest";
 import { Doc } from "../src/Docs.ts";
 import { SearchDocHit, workspaceSearchPath } from "../src/Search.ts";
 import {
+  CreateSpaceRequest,
   docSpacePlacePath,
   spaceDocsPath,
   spaceLeavePath,
   spaceMemberPath,
   spaceMembersPath,
+  spaceFirstMembersMax,
   spacePath,
   workspaceSpacesPath,
 } from "../src/Spaces.ts";
@@ -90,5 +92,28 @@ describe("doc kinds and Spaces on the wire", () => {
     expect(spaceMemberPath("w", "s", "u")).toBe("/api/workspaces/w/spaces/s/members/u");
     expect(spaceLeavePath("w", "s")).toBe("/api/workspaces/w/spaces/s/leave");
     expect(docSpacePlacePath("w", "d")).toBe("/api/workspaces/w/docs/d/space");
+  });
+});
+
+describe("CreateSpaceRequest", () => {
+  const decode = Schema.decodeUnknownOption(CreateSpaceRequest);
+
+  it("takes first members with one role, and stays valid without them", () => {
+    expect(Option.getOrThrow(decode({ name: "Launch" }))).toEqual({ name: "Launch" });
+    expect(
+      Option.getOrThrow(
+        decode({ name: "Launch", members: { userIds: ["bram", "cleo"], role: "comment" } }),
+      ),
+    ).toEqual({ name: "Launch", members: { userIds: ["bram", "cleo"], role: "comment" } });
+  });
+
+  it("refuses a role that is not a doc role, or too many first members", () => {
+    expect(Option.isNone(decode({ name: "Launch", members: { userIds: [], role: "owner" } }))).toBe(
+      true,
+    );
+    const tooMany = Array.from({ length: spaceFirstMembersMax + 1 }, (_, index) => `u${index}`);
+    expect(
+      Option.isNone(decode({ name: "Launch", members: { userIds: tooMany, role: "view" } })),
+    ).toBe(true);
   });
 });
