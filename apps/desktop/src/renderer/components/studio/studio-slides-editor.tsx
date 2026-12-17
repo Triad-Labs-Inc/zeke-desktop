@@ -460,7 +460,11 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       </header>
 
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-2.5">
-        <Toolbar aria-label="Edit" className="gap-0.5">
+        {/* Scrolls sideways rather than push the status past the pane's edge. */}
+        <Toolbar
+          aria-label="Edit"
+          className="min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]"
+        >
           <ToolbarButton
             render={
               <Button
@@ -471,7 +475,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                 aria-keyshortcuts="Meta+Z"
                 disabled={!canUndo}
                 onClick={session.undo}
-                className="size-[30px] p-0 text-foreground/75 [&_svg]:size-4"
+                className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
               />
             }
           >
@@ -487,7 +491,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                 aria-keyshortcuts="Shift+Meta+Z"
                 disabled={!canRedo}
                 onClick={session.redo}
-                className="size-[30px] p-0 text-foreground/75 [&_svg]:size-4"
+                className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
               />
             }
           >
@@ -496,6 +500,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           <ZoomMenu zoom={zoom} onZoomChange={setZoom} />
           {canEdit && currentSlide !== undefined ? (
             <ObjectMenus
+              compact={compact}
               slide={currentSlide}
               selected={selectedElements}
               alignToSlide={alignToSlide}
@@ -513,7 +518,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   aria-pressed={formatShown}
                   disabled={selectedElements.length === 0}
                   onClick={() => setFormatOpen((open) => !open)}
-                  className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+                  className="h-[30px] shrink-0 px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
                 />
               }
             >
@@ -521,7 +526,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             </ToolbarButton>
           ) : null}
         </Toolbar>
-        <div className="flex min-w-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
           {!canEdit ? <span>Read-only</span> : null}
           {problem?.kind === "conflict" && bannerProblem === null ? (
             <Button
@@ -537,7 +542,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             <span role="status">Saving…</span>
           ) : null}
           {overflow.length > 0 ? (
-            <OverflowBadge slideNumber={safeIndex + 1} issues={overflow} />
+            <OverflowBadge slideNumber={safeIndex + 1} issues={overflow} compact={compact} />
           ) : null}
         </div>
       </div>
@@ -689,19 +694,24 @@ const zoomChoices: ReadonlyArray<SlidesZoom> = ["fit", 0.5, 0.75, 1, 1.5, 2];
 
 const zoomLabel = (zoom: SlidesZoom) => (zoom === "fit" ? "Fit" : `${Math.round(zoom * 100)}%`);
 
-/** The toolbar's Align and Arrange menus, for the selected objects. */
+/**
+ * The toolbar's Align and Arrange menus, for the selected objects. In a narrow
+ * pane Align moves into Arrange, as in the design.
+ */
 function ObjectMenus({
   slide,
   selected,
   alignToSlide,
   onAlignToSlideChange,
   apply,
+  compact,
 }: {
   readonly slide: StudioSlide;
   readonly selected: ReadonlyArray<StudioSlideElement>;
   readonly alignToSlide: boolean;
   readonly onAlignToSlideChange: (toSlide: boolean) => void;
   readonly apply: (commands: ReadonlyArray<StudioSlidesCommand>) => boolean;
+  readonly compact: boolean;
 }) {
   const nothing = selected.length === 0;
   const trigger = (
@@ -710,49 +720,62 @@ function ObjectMenus({
       variant="ghost"
       size="md"
       disabled={nothing}
-      className="h-[30px] gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
+      className="h-[30px] shrink-0 gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
     />
+  );
+  const alignItems = (
+    <DropdownMenuGroup>
+      <DropdownMenuLabel>To the {alignTarget(selected, alignToSlide)}</DropdownMenuLabel>
+      {alignments.map(({ alignment, label }) => (
+        <DropdownMenuItem
+          key={alignment}
+          onClick={() => apply([alignCommand(slide, selected, alignment, alignToSlide)])}
+        >
+          {label}
+        </DropdownMenuItem>
+      ))}
+      {selected.length > 1 ? (
+        <DropdownMenuItem onClick={() => onAlignToSlideChange(!alignToSlide)}>
+          {alignToSlide ? "Align to the selection instead" : "Align to the slide instead"}
+        </DropdownMenuItem>
+      ) : null}
+      <DropdownMenuSeparator />
+      {distributions.map(({ axis, label }) => (
+        <DropdownMenuItem
+          key={axis}
+          disabled={!canDistribute(selected)}
+          onClick={() => apply([distributeCommand(slide, selected, axis)])}
+        >
+          {label}
+        </DropdownMenuItem>
+      ))}
+    </DropdownMenuGroup>
   );
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger render={trigger}>
-          Align
-          <ChevronDownIcon aria-hidden="true" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="min-w-48">
-          <DropdownMenuLabel>To the {alignTarget(selected, alignToSlide)}</DropdownMenuLabel>
-          {alignments.map(({ alignment, label }) => (
-            <DropdownMenuItem
-              key={alignment}
-              onClick={() => apply([alignCommand(slide, selected, alignment, alignToSlide)])}
-            >
-              {label}
-            </DropdownMenuItem>
-          ))}
-          {selected.length > 1 ? (
-            <DropdownMenuItem onClick={() => onAlignToSlideChange(!alignToSlide)}>
-              {alignToSlide ? "Align to the selection instead" : "Align to the slide instead"}
-            </DropdownMenuItem>
-          ) : null}
-          <DropdownMenuSeparator />
-          {distributions.map(({ axis, label }) => (
-            <DropdownMenuItem
-              key={axis}
-              disabled={!canDistribute(selected)}
-              onClick={() => apply([distributeCommand(slide, selected, axis)])}
-            >
-              {label}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {compact ? null : (
+        <DropdownMenu>
+          <DropdownMenuTrigger render={trigger}>
+            Align
+            <ChevronDownIcon aria-hidden="true" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="min-w-48">
+            {alignItems}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
       <DropdownMenu>
         <DropdownMenuTrigger render={trigger}>
           Arrange
           <ChevronDownIcon aria-hidden="true" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-52">
+          {compact ? (
+            <>
+              {alignItems}
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
           {arrangements.map(({ to, label, code, shiftKey }) => {
             const shortcut = arrangeShortcut(code, shiftKey);
             return (
@@ -805,7 +828,7 @@ function ZoomMenu({
             variant="ghost"
             size="md"
             aria-label={`Zoom, ${zoomLabel(zoom)}`}
-            className="h-[30px] gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
+            className="h-[30px] shrink-0 gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
           />
         }
       >
@@ -826,10 +849,14 @@ function ZoomMenu({
 function OverflowBadge({
   slideNumber,
   issues,
+  compact,
 }: {
   readonly slideNumber: number;
   readonly issues: ReturnType<typeof checkStudioSlideOverflow>;
+  /** In a narrow pane the badge shows only the count. */
+  readonly compact: boolean;
 }) {
+  const words = issues.length === 1 ? "1 overflow" : `${issues.length} overflows`;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -839,13 +866,13 @@ function OverflowBadge({
             variant="outline"
             size="md"
             data-testid="slides-overflow-badge"
-            aria-label="Layout overflow warnings"
+            aria-label={`Layout overflow warnings, ${words}`}
             className="h-6 gap-1 border-amber-500/40 px-2 text-[11px] text-amber-700 dark:text-amber-300 [&_svg]:size-3"
           />
         }
       >
         <AlertTriangleIcon aria-hidden="true" />
-        {issues.length === 1 ? "1 overflow" : `${issues.length} overflows`}
+        {compact ? issues.length : words}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72">
         <DropdownMenuLabel>Layout check on slide {slideNumber}</DropdownMenuLabel>

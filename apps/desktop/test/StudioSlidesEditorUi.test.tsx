@@ -182,6 +182,11 @@ const notesField = (): HTMLTextAreaElement => {
   return field;
 };
 
+/** The part of a ResizeObserver callback the editor reads. */
+type MeasuredWidth = (
+  entries: ReadonlyArray<{ readonly contentRect: { readonly width: number } }>,
+) => void;
+
 const openMoreMenu = () => {
   fireEvent.click(screen.getByRole("button", { name: "More" }));
 };
@@ -381,6 +386,44 @@ describe("<StudioSlidesEditor>", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it("folds the toolbar to fit a narrow pane: Align inside Arrange, the overflow count alone", () => {
+    // The editor is 380 px wide, as the preview pane can be in the smallest window.
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        readonly #cb: MeasuredWidth;
+        constructor(cb: MeasuredWidth) {
+          this.#cb = cb;
+        }
+        observe() {
+          this.#cb([{ contentRect: { width: 380 } }]);
+        }
+        disconnect() {}
+      },
+    );
+    try {
+      const { session } = makeSession();
+      renderEditor(session);
+      fireEvent.keyDown(railButtons()[0]!, { key: "End" });
+      const badge = screen.getByTestId("slides-overflow-badge");
+      expect(badge.textContent).toBe("1");
+      expect(badge.getAttribute("aria-label")).toBe("Layout overflow warnings, 1 overflow");
+      // The status never shrinks; the tools scroll if they must.
+      expect(badge.parentElement!.className).toContain("shrink-0");
+      expect(screen.getByRole("toolbar", { name: "Edit" }).className).toContain("overflow-x-auto");
+
+      expect(screen.queryByRole("button", { name: "Align" })).toBeNull();
+      const stage = screen.getByTestId("slides-stage");
+      stage.focus();
+      fireEvent.keyDown(stage, { key: "a", metaKey: true });
+      fireEvent.click(screen.getByRole("button", { name: "Arrange" }));
+      expect(screen.getByRole("menuitem", { name: "Align left" })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: /^Bring to front/ })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("keeps undo and redo working after a press on the grey around the slide or the page", () => {
