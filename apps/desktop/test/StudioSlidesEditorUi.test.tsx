@@ -371,6 +371,30 @@ describe("<StudioSlidesEditor>", () => {
     fireEvent.click(screen.getByRole("button", { name: /Reload latest/ }));
     expect(screen.queryByTestId("decks-conflict-banner")).toBeNull();
     expect(railButtons()).toHaveLength(2);
+
+    // Escape closes the editor, but not while typing in the notes.
+    fireEvent.keyDown(notesField(), { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks before Escape closes the editor while a change cannot be saved", async () => {
+    const save = vi.fn<StudioSlidesSave>(async () => ({
+      ok: false,
+      conflict: true,
+      message: "Document has moved to version v4; reload before patching.",
+      latestVersionNumber: 4,
+    }));
+    const { session } = makeSession({ save });
+    const onClose = vi.fn<() => void>();
+    renderEditor(session, { onClose });
+    fireEvent.change(notesField(), { target: { value: "Mine" } });
+    await screen.findByTestId("decks-conflict-banner");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(await screen.findByRole("alertdialog", { name: "Leave without saving?" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Leave without saving" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("waits for saves before exporting and refuses to edit a read-only deck", async () => {

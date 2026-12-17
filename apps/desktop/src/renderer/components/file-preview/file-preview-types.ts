@@ -44,14 +44,19 @@ export interface FilePreviewSource {
   readonly loaded: FilePreviewLoadedState;
 }
 
+/** The version the preview shows, or the latest when none was picked. */
+export const previewActiveVersionNumber = (source: FilePreviewSource): number | null =>
+  source.activeVersionNumber ??
+  (source.versions ?? []).find((v) => v.isLatest)?.versionNumber ??
+  null;
+
 /** Whether the preview shows an older version than the latest. */
 export const isHistoricalPreview = (source: FilePreviewSource): boolean => {
-  const versions = source.versions ?? [];
-  const active =
-    source.activeVersionNumber ?? versions.find((v) => v.isLatest)?.versionNumber ?? null;
+  const active = previewActiveVersionNumber(source);
   return (
     source.isHistorical === true ||
-    (active !== null && versions.some((v) => v.isLatest && v.versionNumber !== active))
+    (active !== null &&
+      (source.versions ?? []).some((v) => v.isLatest && v.versionNumber !== active))
   );
 };
 

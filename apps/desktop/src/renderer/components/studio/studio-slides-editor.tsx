@@ -19,6 +19,7 @@ import {
   memo,
   type ReactNode,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -117,7 +118,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   // The problem whose banner the person closed; a new problem shows again.
   const [closedProblem, setClosedProblem] = useState<SlidesSessionProblem | null>(null);
   const bannerProblem = problem !== null && problem !== closedProblem ? problem : null;
-  // Leaving while a change cannot be saved would drop it, so ask first.
+  // Leaving while a change cannot be saved may lose it, so ask first.
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
   const leave = (run: () => void) => {
     if (problem === null) {
@@ -151,6 +152,32 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+
+  // Escape closes the editor, as it closes other previews, unless it belongs
+  // to a text field, an open menu or dialog, or the presentation.
+  useEffect(() => {
+    if (onClose === undefined) {
+      return undefined;
+    }
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        isEditableTarget(event.target) ||
+        document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"]') !== null
+      ) {
+        return;
+      }
+      if (problem === null) {
+        onClose();
+      } else {
+        setPendingLeave(() => onClose);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, problem]);
 
   const apply = useCallback(
     (...args: Parameters<SlidesSession["apply"]>) => {
@@ -403,9 +430,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           documentNoun="deck"
           message={bannerProblem.message}
           latestVersionNumber={bannerProblem.latestVersionNumber}
-          canReapply={bannerProblem.reapply !== null}
           onReloadLatest={bannerProblem.reload}
-          onReapplyEdit={bannerProblem.reapply ?? bannerProblem.reload}
+          onReapplyEdit={bannerProblem.reapply}
           onDismiss={() => setClosedProblem(bannerProblem)}
         />
       ) : null}
@@ -493,7 +519,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           <AlertDialogHeader>
             <AlertDialogTitle>Leave without saving?</AlertDialogTitle>
             <AlertDialogDescription>
-              Your latest change to this deck has not been saved. Leaving drops it.
+              Your latest changes to this deck have not been saved. If you leave now, they may be
+              lost.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -212,6 +212,11 @@ export const createStudioSlidesSession = (
     if (arrived !== null) {
       session.receiveVersion(arrived);
     }
+    // Saved after the version that arrived mid-save was judged, so a newer
+    // writer's version raises a conflict instead of being saved over.
+    if (answer.ok && pending.length > 0) {
+      void saveNow();
+    }
   };
 
   const settleSave = (answer: StudioSlidesSaveAnswer) => {
@@ -223,9 +228,6 @@ export const createStudioSlidesSession = (
         problem = null;
       }
       changed();
-      if (pending.length > 0) {
-        void saveNow();
-      }
       return;
     }
     if (answer.conflict) {
@@ -286,9 +288,6 @@ export const createStudioSlidesSession = (
   }
 
   function reapplyEdits(): void {
-    if (problem?.kind !== "conflict" || problem.reapply === null) {
-      return;
-    }
     if (latest !== null) {
       reapplyOnto(latest);
       changed();

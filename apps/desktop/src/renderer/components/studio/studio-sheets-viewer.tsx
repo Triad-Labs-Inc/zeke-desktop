@@ -751,12 +751,11 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
           documentNoun="sheet"
           message={mutations.conflict.message}
           latestVersionNumber={mutations.conflict.latestVersion?.versionNumber}
-          canReapply={mutations.conflict.canReapply}
           onReloadLatest={() => {
             setEditingSync(null);
             mutations.handleReloadLatest();
           }}
-          onReapplyEdit={mutations.handleReapplyConflict}
+          onReapplyEdit={mutations.conflict.canReapply ? mutations.handleReapplyConflict : null}
           onDismiss={mutations.dismissConflict}
         />
       ) : null}

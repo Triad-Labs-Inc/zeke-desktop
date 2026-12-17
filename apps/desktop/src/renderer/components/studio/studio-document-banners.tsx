@@ -13,9 +13,9 @@ export interface StudioConflictBannerProps {
   readonly documentNoun: "sheet" | "deck";
   readonly message: string;
   readonly latestVersionNumber: number | undefined;
-  readonly canReapply: boolean;
   readonly onReloadLatest: () => void;
-  readonly onReapplyEdit: () => void;
+  /** Null when the edit cannot be put on top of the latest version. */
+  readonly onReapplyEdit: (() => void) | null;
   readonly onDismiss: () => void;
 }
 
@@ -23,7 +23,6 @@ export const StudioConflictBanner = memo(function StudioConflictBanner({
   documentNoun,
   message,
   latestVersionNumber,
-  canReapply,
   onReloadLatest,
   onReapplyEdit,
   onDismiss,
@@ -40,7 +39,7 @@ export const StudioConflictBanner = memo(function StudioConflictBanner({
           {message.includes("earlier undo/redo")
             ? message
             : latestVersionNumber !== undefined
-              ? canReapply
+              ? onReapplyEdit !== null
                 ? `This ${documentNoun} changed to v${latestVersionNumber} while you were editing. Reload to see the latest version, or reapply your edit on top.`
                 : `This ${documentNoun} changed to v${latestVersionNumber} while you were editing. Reload to see the latest version.`
               : message}
@@ -57,7 +56,7 @@ export const StudioConflictBanner = memo(function StudioConflictBanner({
           <RefreshCwIcon aria-hidden="true" />
           Reload latest
         </Button>
-        {latestVersionNumber !== undefined && canReapply ? (
+        {latestVersionNumber !== undefined && onReapplyEdit !== null ? (
           <Button
             type="button"
             variant="outline"

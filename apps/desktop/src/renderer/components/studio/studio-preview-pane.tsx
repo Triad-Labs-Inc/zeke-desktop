@@ -7,6 +7,7 @@ import {
   type FilePreviewSource,
   type FilePreviewVersionOption,
   isHistoricalPreview,
+  previewActiveVersionNumber,
 } from "../file-preview/file-preview-types.ts";
 import { StudioSheetsViewer } from "./studio-sheets-viewer.tsx";
 import { StudioSlidesDocument } from "./studio-slides-document.tsx";
@@ -218,12 +219,11 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
     }
     const versionItems: Array<SlidesEditorMenuItem> = [];
     const restore = previewActions.onRestoreVersion;
-    const viewing = source.activeVersionNumber ?? null;
+    const viewing = previewActiveVersionNumber(source);
     if (isHistoricalPreview(source) && viewing !== null && restore !== undefined) {
       versionItems.push({
         label: `Restore version ${viewing}`,
         disabled: busyAction,
-        leavesEditor: true,
         onSelect: () => void restore(viewing),
       });
     }
@@ -259,7 +259,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
         payload={readyPayload}
         title={source.displayName}
         historicalVersionNumber={
-          isHistoricalPreview(source) ? (source.activeVersionNumber ?? null) : null
+          isHistoricalPreview(source) ? previewActiveVersionNumber(source) : null
         }
         exporting={busyAction}
         menuGroups={slidesMenuGroups}

@@ -301,6 +301,37 @@ describe("Studio slides session", () => {
     }),
   );
 
+  it.effect("judges a version that arrived mid-save before saving the next edit", () =>
+    Effect.gen(function* () {
+      const deck = makeRichDeck();
+      const saves: Array<(answer: { ok: true; versionId: string; versionNumber: number }) => void> =
+        [];
+      const session = createStudioSlidesSession({
+        deck,
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: true,
+        saveDelayMs: 0,
+        save: () =>
+          new Promise((resolve) => {
+            saves.push(resolve);
+          }),
+        requestLatest: () => undefined,
+      });
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "First" }]);
+      yield* Effect.promise(settle);
+      assert.strictEqual(saves.length, 1);
+      session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Second" }]);
+      // An agent saves v3 while our v2 is on its way.
+      session.receiveVersion({ deck, versionId: "agent-v3", versionNumber: 3 });
+      saves[0]!({ ok: true, versionId: "v2", versionNumber: 2 });
+      yield* Effect.promise(settle);
+      // The second edit is not saved over the agent's version; the person chooses.
+      assert.strictEqual(saves.length, 1);
+      assert.strictEqual(session.getSnapshot().problem?.kind, "conflict");
+    }),
+  );
+
   it("keeps editor components on the slides session alone, never Studio IPC", () => {
     const editorFiles = [
       "components/studio/studio-slides-editor.tsx",

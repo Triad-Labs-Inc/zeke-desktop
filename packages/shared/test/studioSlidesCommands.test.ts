@@ -277,6 +277,37 @@ describe("element commands", () => {
         ),
       ),
     ).toBe("That chart id is already used in this deck.");
+    const twoCharts = applied(
+      run(
+        {
+          type: "add_element",
+          slideId: "s2",
+          element: {
+            id: "ch2",
+            kind: "chart",
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 300,
+            chart: { ...chart, id: "c2" },
+          },
+        },
+        withChart,
+      ),
+    );
+    const renameTo = (id: string) =>
+      run(
+        {
+          type: "update_element",
+          slideId: "s2",
+          elementId: "ch2",
+          kind: "chart",
+          changes: { chart: { ...chart, id } },
+        },
+        twoCharts,
+      );
+    expect(refusal(renameTo("c1"))).toBe("That chart id is already used in this deck.");
+    expect(applied(renameTo("c2")).slides[1]!.elements[0]).toMatchObject({ chart: { id: "c2" } });
   });
 });
 

@@ -178,36 +178,40 @@ const clampGeometry = <E extends StudioSlideElement>(element: E): E => {
   };
 };
 
-const inlineChartIds = (slides: ReadonlyArray<StudioSlide>): Set<string> => {
-  const ids = new Set<string>();
-  for (const slide of slides) {
-    for (const el of slide.elements) {
-      if (el.kind === "chart" && el.chart !== undefined) {
-        ids.add(el.chart.id);
-      }
-    }
-  }
-  return ids;
-};
-
-/** Every inline chart id in a deck must be unique, or the deck cannot be saved. */
-const reusesChartId = (otherSlides: ReadonlyArray<StudioSlide>, slide: StudioSlide): boolean => {
-  const taken = inlineChartIds(otherSlides);
-  return [...inlineChartIds([slide])].some((id) => taken.has(id));
-};
-
 const findSlide = (deck: StudioSlidesDeck, slideId: string): StudioSlide | undefined =>
   deck.slides.find((slide) => slide.id === slideId);
 
-const deckIds = (deck: StudioSlidesDeck): Set<string> => {
+const addInlineChartIds = (ids: Set<string>, elements: ReadonlyArray<StudioSlideElement>) => {
+  for (const el of elements) {
+    if (el.kind === "chart" && el.chart !== undefined) {
+      ids.add(el.chart.id);
+    }
+  }
+};
+
+/** The slide and object ids in a deck, and its inline chart ids; each must be unique. */
+const deckIds = (
+  deck: StudioSlidesDeck,
+): { readonly ids: Set<string>; readonly chartIds: Set<string> } => {
   const ids = new Set<string>();
+  const chartIds = new Set<string>();
   for (const slide of deck.slides) {
     ids.add(slide.id);
     for (const el of slide.elements) {
       ids.add(el.id);
     }
+    addInlineChartIds(chartIds, slide.elements);
   }
-  return ids;
+  return { ids, chartIds };
+};
+
+const reusesChartId = (
+  taken: ReadonlySet<string>,
+  elements: ReadonlyArray<StudioSlideElement>,
+): boolean => {
+  const own = new Set<string>();
+  addInlineChartIds(own, elements);
+  return [...own].some((id) => taken.has(id));
 };
 
 /** Replaces one slide after checking it, keeping every other slide by reference. */
@@ -226,14 +230,6 @@ const withSlide = (
   }
   if (updated === deck.slides[index]) {
     return { ok: true, deck };
-  }
-  if (
-    reusesChartId(
-      deck.slides.filter((_slide, i) => i !== index),
-      updated,
-    )
-  ) {
-    return refuse("That chart id is already used in this deck.");
   }
   const checked = validateSlideAlone(updated);
   if (!checked.ok) {
@@ -504,22 +500,22 @@ export const setStudioSlideBullets = (
   });
 };
 
-/** Applies changes of the element's own kind; `id` and `kind` never change. */
+/** Applies changes of the element's own kind, or null for another kind; `id` and `kind` never change. */
 const mergeElementChanges = (
   el: StudioSlideElement,
   update: StudioSlideElementUpdate,
-): StudioSlideElement => {
+): StudioSlideElement | null => {
   switch (update.kind) {
     case "text":
-      return el.kind === "text" ? { ...el, ...update.changes, id: el.id, kind: "text" } : el;
+      return el.kind === "text" ? { ...el, ...update.changes, id: el.id, kind: "text" } : null;
     case "shape":
-      return el.kind === "shape" ? { ...el, ...update.changes, id: el.id, kind: "shape" } : el;
+      return el.kind === "shape" ? { ...el, ...update.changes, id: el.id, kind: "shape" } : null;
     case "image":
-      return el.kind === "image" ? { ...el, ...update.changes, id: el.id, kind: "image" } : el;
+      return el.kind === "image" ? { ...el, ...update.changes, id: el.id, kind: "image" } : null;
     case "table":
-      return el.kind === "table" ? { ...el, ...update.changes, id: el.id, kind: "table" } : el;
+      return el.kind === "table" ? { ...el, ...update.changes, id: el.id, kind: "table" } : null;
     case "chart":
-      return el.kind === "chart" ? { ...el, ...update.changes, id: el.id, kind: "chart" } : el;
+      return el.kind === "chart" ? { ...el, ...update.changes, id: el.id, kind: "chart" } : null;
     default: {
       const exhaustive: never = update;
       return exhaustive;
@@ -538,10 +534,10 @@ const addSlide = (
     return refuse(`A deck holds at most ${studioMaxSlides} slides.`);
   }
   const taken = deckIds(deck);
-  if (taken.has(slide.id) || slide.elements.some((el) => taken.has(el.id))) {
+  if (taken.ids.has(slide.id) || slide.elements.some((el) => taken.ids.has(el.id))) {
     return refuse("That slide reuses an id already in the deck.");
   }
-  if (reusesChartId(deck.slides, slide)) {
+  if (reusesChartId(taken.chartIds, slide.elements)) {
     return refuse("That chart id is already used in this deck.");
   }
   const checked = validateSlideAlone(slide);
@@ -634,8 +630,12 @@ export const applyStudioSlidesCommand = (
         if (slide.elements.length >= studioMaxElementsPerSlide) {
           return `A slide holds at most ${studioMaxElementsPerSlide} objects.`;
         }
-        if (deckIds(deck).has(command.element.id)) {
+        const taken = deckIds(deck);
+        if (taken.ids.has(command.element.id)) {
           return "That object id is already in use.";
+        }
+        if (reusesChartId(taken.chartIds, [command.element])) {
+          return "That chart id is already used in this deck.";
         }
         const element = clampGeometry(command.element);
         const index = clampIndex(command.index ?? slide.elements.length, slide.elements.length);
@@ -656,14 +656,23 @@ export const applyStudioSlidesCommand = (
         if (el === undefined) {
           return "That object no longer exists.";
         }
-        if (el.kind !== command.kind) {
+        const merged = mergeElementChanges(el, command);
+        if (merged === null) {
           return "That change does not fit this object.";
         }
-        const merged = clampGeometry(mergeElementChanges(el, command));
+        const oldChartId = el.kind === "chart" ? el.chart?.id : undefined;
+        const newChartId = merged.kind === "chart" ? merged.chart?.id : undefined;
+        if (
+          newChartId !== undefined &&
+          newChartId !== oldChartId &&
+          deckIds(deck).chartIds.has(newChartId)
+        ) {
+          return "That chart id is already used in this deck.";
+        }
         return {
           ...slide,
           elements: slide.elements.map((candidate) =>
-            candidate.id === command.elementId ? merged : candidate,
+            candidate.id === command.elementId ? clampGeometry(merged) : candidate,
           ),
         };
       });
