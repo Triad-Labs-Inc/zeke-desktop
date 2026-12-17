@@ -454,6 +454,23 @@ describe("Create a Space (A4)", () => {
     expect(screen.queryByRole("dialog", { name: "Create a Space" })).toBeNull();
   });
 
+  it("leaves search results to show the dialog", async () => {
+    launchEngine();
+    const user = userEvent.setup();
+    await openDocsPlace(user);
+    await user.click(await screen.findByRole("button", { name: "Search Analytical Engine" }));
+    const search = await screen.findByRole("dialog", { name: "Search Analytical Engine" });
+    await user.type(
+      within(search).getByRole("combobox", { name: "Jump to a channel or person" }),
+      "kestrel",
+    );
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await screen.findByRole("main", { name: "Search results" });
+    await user.click(within(docsNav()).getByRole("button", { name: "Create a Space" }));
+    expect(await screen.findByRole("dialog", { name: "Create a Space" })).toBeTruthy();
+    expect(screen.queryByRole("main", { name: "Search results" })).toBeNull();
+  });
+
   it("opens nothing when the dialog closed while the Space was on its way", async () => {
     const slow = Promise.withResolvers<void>();
     const zeke = launchEngine({ createSpaceWaitsFor: slow.promise });

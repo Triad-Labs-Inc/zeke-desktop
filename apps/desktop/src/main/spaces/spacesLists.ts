@@ -88,6 +88,8 @@ export interface SpacesState extends Loadable {
   readonly spaces: ReadonlyArray<SpaceSummary>;
   /** The latest load started when the person last created a Space: its answer, and older ones', is stale. */
   readonly changedDuring: number;
+  /** The list load whose server answer `spaces` shows, or 0. */
+  readonly listedLoad: number;
   /** The homes opened this run in this workspace, in the order they were opened. */
   readonly homes: ReadonlyArray<SpaceHomeState>;
 }
@@ -105,6 +107,7 @@ export const spacesFor = (accountId: string, workspaceId: string): SpacesState =
   workspaceId,
   spaces: [],
   changedDuring: -1,
+  listedLoad: 0,
   homes: [],
 });
 
@@ -135,12 +138,15 @@ export const withSpacesLoaded = (
   return loaded(state, load, (latest) => ({
     ...latest,
     spaces,
+    listedLoad: load,
     homes: latest.homes.map((home) => {
       const listed = spaces.some((space) => space.id === home.spaceId);
       if (listed && home.gone) {
         return { ...home, ...notLoaded, load: home.load, gone: false };
       }
-      return !listed && home.status === "loaded" ? { ...home, gone: true } : home;
+      // A home load that started before this list's is answered too late
+      // (`withHomeAnswer` drops it), so the home is gone now, loaded or not.
+      return !listed && home.load < load ? { ...home, gone: true, reloading: false } : home;
     }),
   }));
 };
@@ -199,6 +205,31 @@ export const withHomeLoadStarted = loadStarted<SpaceHomeState>;
 
 export const withHomeLoaded = (home: SpaceHomeState, load: number, details: SpaceDetails) =>
   loaded(home, load, (latest) => ({ ...latest, details, gone: false }));
+
+/**
+ * The server's details for home load `load`, in the home and the list; or
+ * `undefined` when the answer is dropped: a newer load of the home started,
+ * or a list read that started after it no longer has the Space (the person
+ * left it, or it was deleted), so a slow answer never puts it back.
+ */
+export const withHomeAnswer = (
+  state: SpacesState,
+  spaceId: string,
+  load: number,
+  details: SpaceDetails,
+): SpacesState | undefined => {
+  const home = homeOf(state, spaceId);
+  if (home !== undefined && load < home.load) {
+    return undefined;
+  }
+  if (load < state.listedLoad && !state.spaces.some((space) => space.id === spaceId)) {
+    return undefined;
+  }
+  return withSpace(
+    withHome(state, spaceId, (latest) => withHomeLoaded(latest, load, details)),
+    summaryOf(details),
+  );
+};
 
 /** Load `load` of the home failed; when `gone`, the Space is not the person's any more. */
 export const withHomeLoadFailed = (

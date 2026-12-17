@@ -1,5 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import { type DocsView, type SpacesView, spaceDocsPath, workspaceSpacesPath } from "@zeke/shared";
+import {
+  type DocsView,
+  type SpacesView,
+  spaceDocsPath,
+  spacePath,
+  workspaceSpacesPath,
+} from "@zeke/shared";
 import { Effect, Fiber, Layer, Random } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach } from "vitest";
@@ -175,6 +181,33 @@ const listReads = (setup: Setup) =>
     (request) => request.method === "GET" && request.path === workspaceSpacesPath(setup.engine),
   ).length;
 
+/**
+ * The next `GET path` answers what the server had when it came, but only
+ * once `release` is called; later requests answer at once.
+ */
+const answerLate = (setup: Setup, path: string) => {
+  const late = Promise.withResolvers<void>();
+  const answering = setup.world.server.answer;
+  let holding = true;
+  let asked = false;
+  setup.world.server.answer = async (input, init) => {
+    const reading =
+      holding &&
+      (init?.method ?? "GET") === "GET" &&
+      new URL(String(input instanceof Request ? input.url : input)).pathname === path;
+    if (reading) {
+      holding = false;
+      asked = true;
+    }
+    const answer = await answering(input, init);
+    if (reading) {
+      await late.promise;
+    }
+    return answer;
+  };
+  return { release: () => late.resolve(), asked: () => asked };
+};
+
 describe("Spaces", () => {
   it.effect("lists the person's Spaces, then shows them from the cache, offline too", () =>
     Effect.gen(function* () {
@@ -280,6 +313,114 @@ describe("Spaces", () => {
           assert.isFalse(back?.gone);
           assert.isNull(back?.error);
           assert.strictEqual(back?.details?.role, "comment");
+        }),
+      );
+    }),
+  );
+
+  it.effect("never brings back a Space a newer list dropped when an older home read answers", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const spaces = yield* Spaces;
+          const cache = yield* Cache;
+          yield* spaces.openHome(ada.id, setup.engine, setup.research.id);
+          const late = answerLate(setup, spacePath(setup.engine, setup.research.id));
+          const opening = yield* Effect.forkChild(
+            spaces.openHome(ada.id, setup.engine, setup.research.id),
+          );
+          yield* waitForSpaces(() => late.asked());
+          // Ada leaves Research while that read is out; a newer list no longer has it.
+          setup.research.members.delete(ada.id);
+          yield* spaces.refresh(ada.id, setup.engine);
+          const dropped = yield* waitForSpaces(
+            (view) => homeOf(view, setup.research.id)?.gone === true,
+          );
+          assert.deepStrictEqual(names(dropped), []);
+          late.release();
+          yield* Fiber.join(opening);
+          const view = yield* spaces.view;
+          assert.deepStrictEqual(names(view), []);
+          assert.isTrue(homeOf(view, setup.research.id)?.gone);
+          assert.deepStrictEqual((yield* cache.spaceList(ada.id, setup.engine))?.spaces, []);
+          assert.isUndefined(yield* cache.spaceHome(ada.id, setup.engine, setup.research.id));
+        }),
+      );
+    }),
+  );
+
+  it.effect("shows a first-opened home gone when a newer list drops it before it answers", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const spaces = yield* Spaces;
+          const cache = yield* Cache;
+          const late = answerLate(setup, spacePath(setup.engine, setup.research.id));
+          const opening = yield* Effect.forkChild(
+            spaces.openHome(ada.id, setup.engine, setup.research.id),
+          );
+          yield* waitForSpaces(() => late.asked());
+          assert.strictEqual(homeOf(yield* spaces.view, setup.research.id)?.status, "loading");
+          setup.research.members.delete(ada.id);
+          yield* spaces.refresh(ada.id, setup.engine);
+          const dropped = yield* waitForSpaces(
+            (view) => homeOf(view, setup.research.id)?.gone === true,
+          );
+          assert.isFalse(homeOf(dropped, setup.research.id)?.reloading);
+          // The list alone says it is gone: the home is not read again.
+          assert.strictEqual(
+            setup.world.server.requests.filter(
+              (request) =>
+                request.method === "GET" &&
+                request.path === spacePath(setup.engine, setup.research.id),
+            ).length,
+            1,
+          );
+          late.release();
+          yield* Fiber.join(opening);
+          const view = yield* spaces.view;
+          assert.deepStrictEqual(names(view), []);
+          assert.isTrue(homeOf(view, setup.research.id)?.gone);
+          assert.isUndefined(yield* cache.spaceHome(ada.id, setup.engine, setup.research.id));
+        }),
+      );
+    }),
+  );
+
+  it.effect("keeps a newer home read's details when an older one answers after it", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const spaces = yield* Spaces;
+          const cache = yield* Cache;
+          setup.research.name = "Old Name";
+          const late = answerLate(setup, spacePath(setup.engine, setup.research.id));
+          const older = yield* Effect.forkChild(
+            spaces.openHome(ada.id, setup.engine, setup.research.id),
+          );
+          yield* waitForSpaces(() => late.asked());
+          setup.research.name = "New Name";
+          yield* spaces.openHome(ada.id, setup.engine, setup.research.id);
+          assert.strictEqual(
+            homeOf(yield* spaces.view, setup.research.id)?.details?.name,
+            "New Name",
+          );
+          late.release();
+          yield* Fiber.join(older);
+          const view = yield* spaces.view;
+          assert.strictEqual(homeOf(view, setup.research.id)?.details?.name, "New Name");
+          assert.deepStrictEqual(names(view), ["New Name"]);
+          assert.strictEqual(
+            (yield* cache.spaceHome(ada.id, setup.engine, setup.research.id))?.name,
+            "New Name",
+          );
+          assert.deepStrictEqual(
+            (yield* cache.spaceList(ada.id, setup.engine))?.spaces.map((space) => space.name),
+            ["New Name"],
+          );
         }),
       );
     }),

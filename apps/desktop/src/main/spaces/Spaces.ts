@@ -32,6 +32,7 @@ import {
   withCachedHome,
   withCachedSpaces,
   withHome,
+  withHomeAnswer,
   withHomeLoaded,
   withHomeLoadFailed,
   withHomeLoadStarted,
@@ -170,6 +171,16 @@ const makeSpaces = Effect.gen(function* () {
           // dropped: read it again for any other change it held.
           yield* list.reloadSoon(accountId, workspaceId);
         }
+        if (isSpacesOf(latest, accountId, workspaceId) && latest.listedLoad === number) {
+          // The person is not in these any more: their homes stay off this computer.
+          yield* Effect.forEach(
+            latest.homes.filter(
+              (home) => home.gone && !latest.spaces.some((space) => space.id === home.spaceId),
+            ),
+            (home) => cache.forgetSpaceHome(accountId, workspaceId, home.spaceId),
+            { discard: true },
+          );
+        }
       } else {
         yield* Effect.logWarning(`Loading the Spaces failed: ${describeFailure(answer.failure)}`);
         yield* list.noteRefusal(answer.failure, session);
@@ -211,19 +222,19 @@ const makeSpaces = Effect.gen(function* () {
         .pipe(Effect.result);
       if (Result.isSuccess(answer)) {
         const details = answer.success;
-        yield* updateFor(accountId, workspaceId, (latest) =>
-          withSpace(
-            withHome(latest, spaceId, (home) => withHomeLoaded(home, number, details)),
-            summaryOf(details),
-          ),
-        );
-        // A later load's answer may have been kept already: only the one the state took is saved.
-        const latest = yield* list.current;
-        const home = isSpacesOf(latest, accountId, workspaceId)
-          ? homeOf(latest, spaceId)
-          : undefined;
-        if (home !== undefined && home.load === number && !home.fromCache) {
+        // A newer load's answer, or a newer list without the Space, wins: a dropped answer is not saved.
+        const kept = yield* list.modify((latest) => {
+          if (!isSpacesOf(latest, accountId, workspaceId)) {
+            return [undefined, latest] as const;
+          }
+          const next = withHomeAnswer(latest, spaceId, number, details);
+          return next === undefined ? ([undefined, latest] as const) : ([next, next] as const);
+        });
+        if (kept !== undefined) {
           yield* cache.saveSpaceHome(accountId, workspaceId, spaceId, details);
+          if (kept.status === "loaded" && !kept.fromCache) {
+            yield* cache.saveSpaceList(accountId, workspaceId, { spaces: kept.spaces });
+          }
         }
         return;
       }

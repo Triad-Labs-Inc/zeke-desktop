@@ -301,7 +301,10 @@ export function DocsSidebar({
                 size="icon"
                 aria-label="Create a Space"
                 className="size-6 shrink-0 text-muted-foreground [&_svg]:size-3.5"
-                onClick={() => docs.setCreateSpaceOpen(true)}
+                onClick={() => {
+                  leaveSearch();
+                  docs.setCreateSpaceOpen(true);
+                }}
               >
                 <PlusIcon aria-hidden="true" strokeWidth={2.2} />
               </Button>
