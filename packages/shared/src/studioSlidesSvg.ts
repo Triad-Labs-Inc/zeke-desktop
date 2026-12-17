@@ -9,6 +9,8 @@ import {
 } from "./studioCharts.ts";
 import {
   layoutStudioSlideText,
+  studioSlideFontCss,
+  studioSlideFontWeightNumber,
   type StudioSlideTextSegment,
   studioSlideTextAnchor,
   wrapStudioSlideText,
@@ -18,8 +20,6 @@ import {
   resolveStudioTableColumnWidths,
   type StudioSlide,
   type StudioSlideChartElement,
-  type StudioSlideFontFamily,
-  type StudioSlideFontWeight,
   studioSlideHeight,
   type StudioSlideImageElement,
   type StudioSlidesDeck,
@@ -60,28 +60,12 @@ const isSafeStudioRasterHref = (href: string | undefined): href is string =>
   typeof href === "string" &&
   (safeStudioRasterDataUrlPattern.test(href) || safeStudioPrintAssetUrlPattern.test(href));
 
-const fontWeightNumber: Readonly<Record<StudioSlideFontWeight, number>> = {
-  normal: 400,
-  medium: 500,
-  semibold: 600,
-  bold: 700,
-};
-
 const round2 = (value: number): number => {
   if (!Number.isFinite(value)) {
     return 0;
   }
   const scaled = Math.round(value * 100) / 100;
   return Object.is(scaled, -0) ? 0 : scaled;
-};
-
-const resolveFontCss = (
-  family: StudioSlideFontFamily | undefined,
-  theme: StudioSlideTheme,
-): string => {
-  if (family === "serif") return theme.serifFont;
-  if (family === "mono") return theme.monoFont;
-  return theme.sansFont;
 };
 
 const safeSvgColor = (color: string | undefined, fallback: string): string => {
@@ -149,8 +133,8 @@ const renderTextElementSvg = (
 ): string => {
   const layout = layoutStudioSlideText(el);
   const fontSize = layout.fontSize;
-  const fontCss = escapeSvgText(resolveFontCss(el.fontFamily ?? "sans", theme));
-  const weight = fontWeightNumber[el.fontWeight ?? "normal"];
+  const fontCss = escapeSvgText(studioSlideFontCss(el.fontFamily ?? "sans", theme));
+  const weight = studioSlideFontWeightNumber[el.fontWeight ?? "normal"];
   const fill = safeSvgColor(el.color, theme.foreground);
   const radius = el.borderRadius ?? 0;
   const parts: Array<string> = [
@@ -234,7 +218,7 @@ const renderShapeElementSvg = (
 
   const fontCss = escapeSvgText(theme.sansFont);
   const labelFill = safeSvgColor(label.color, theme.foreground);
-  const weight = fontWeightNumber[label.fontWeight ?? "medium"];
+  const weight = studioSlideFontWeightNumber[label.fontWeight ?? "medium"];
   const anchor = studioSlideTextAnchor(align);
 
   const parts: Array<string> = [

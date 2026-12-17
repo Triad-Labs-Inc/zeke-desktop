@@ -31,6 +31,8 @@ import {
 export {
   estimateStudioSlideTextWidth,
   layoutStudioSlideText,
+  studioSlideFontCss,
+  studioSlideFontWeightNumber,
   studioSlideParagraphsFromPlainText,
   studioSlideTextAnchor,
   type StudioSlideTextLayout,

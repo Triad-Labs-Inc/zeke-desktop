@@ -1,4 +1,5 @@
 import {
+  studioSlideFontCss,
   studioSlideFontFamilies,
   type StudioSlideFontFamily,
   type StudioSlideTextAlign,
@@ -28,7 +29,6 @@ import {
   slideTextAligns,
   type SlideTextMark,
 } from "./studio-slides-text-actions.ts";
-import { slideFontCss } from "./studio-slides-text-editor.tsx";
 
 export interface StudioSlidesTextToolbarProps {
   /** The text box the tools act on; null dims them. */
@@ -45,7 +45,7 @@ export interface StudioSlidesTextToolbarProps {
 
 /** The family name a theme font is shown by, such as "Geist". */
 const fontName = (family: StudioSlideFontFamily, theme: StudioSlideTheme): string =>
-  slideFontCss(family, theme)
+  studioSlideFontCss(family, theme)
     .split(",")[0]!
     .trim()
     .replaceAll(/^["']|["']$/g, "");
@@ -99,7 +99,9 @@ export function StudioSlidesTextToolbar({
       <DropdownMenuLabel>Font</DropdownMenuLabel>
       {studioSlideFontFamilies.map((choice) => (
         <DropdownMenuRadioItem key={choice} value={choice} closeOnSelect>
-          <span style={{ fontFamily: slideFontCss(choice, theme) }}>{fontName(choice, theme)}</span>
+          <span style={{ fontFamily: studioSlideFontCss(choice, theme) }}>
+            {fontName(choice, theme)}
+          </span>
         </DropdownMenuRadioItem>
       ))}
     </DropdownMenuRadioGroup>

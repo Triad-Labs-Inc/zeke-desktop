@@ -12,8 +12,8 @@ import {
   type StudioSlide,
   type StudioSlideChartElement,
   type StudioSlideElement,
-  type StudioSlideFontFamily,
-  type StudioSlideFontWeight,
+  studioSlideFontCss,
+  studioSlideFontWeightNumber,
   studioSlideHeight,
   type StudioSlideImageElement,
   type StudioSlideResolvedAsset,
@@ -41,22 +41,6 @@ export interface StudioSlideCanvasProps {
   /** A text box being edited: its text is left out, as the editor draws it in place. */
   readonly editingTextId?: string | null;
 }
-
-const fontWeightNumber: Readonly<Record<StudioSlideFontWeight, number>> = {
-  normal: 400,
-  medium: 500,
-  semibold: 600,
-  bold: 700,
-};
-
-const resolveFontCss = (
-  family: StudioSlideFontFamily | undefined,
-  theme: StudioSlideTheme,
-): string => {
-  if (family === "serif") return theme.serifFont;
-  if (family === "mono") return theme.monoFont;
-  return theme.sansFont;
-};
 
 const safeRasterDataUrlPattern = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
 
@@ -101,8 +85,8 @@ function TextElementSvg({
   readonly hideText: boolean;
 }) {
   const layout = layoutStudioSlideText(el);
-  const fontCss = resolveFontCss(el.fontFamily ?? "sans", theme);
-  const weight = fontWeightNumber[el.fontWeight ?? "normal"];
+  const fontCss = studioSlideFontCss(el.fontFamily ?? "sans", theme);
+  const weight = studioSlideFontWeightNumber[el.fontWeight ?? "normal"];
   const fill = el.color ?? theme.foreground;
   const radius = el.borderRadius ?? 0;
 
@@ -263,7 +247,7 @@ function ShapeElementSvg({
             fill={label.color ?? theme.foreground}
             fontFamily={theme.sansFont}
             fontSize={fontSize}
-            fontWeight={fontWeightNumber[label.fontWeight ?? "medium"]}
+            fontWeight={studioSlideFontWeightNumber[label.fontWeight ?? "medium"]}
           >
             {line}
           </text>

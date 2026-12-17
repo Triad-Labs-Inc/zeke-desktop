@@ -6,7 +6,8 @@ import { Decoration, DecorationSet, EditorView } from "@tiptap/pm/view";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import {
   layoutStudioSlideText,
-  type StudioSlideFontWeight,
+  studioSlideFontCss,
+  studioSlideFontWeightNumber,
   type StudioSlideTextElement,
   studioSlideTextLineStarts,
   studioSlideTextMetrics,
@@ -60,19 +61,6 @@ export interface StudioSlidesTextEditorProps {
   /** ⇧⌘. and ⇧⌘, make the box's text one step larger or smaller. */
   readonly onStepFontSize: (direction: 1 | -1) => void;
 }
-
-const fontWeightNumber: Readonly<Record<StudioSlideFontWeight, number>> = {
-  normal: 400,
-  medium: 500,
-  semibold: 600,
-  bold: 700,
-};
-
-export const slideFontCss = (
-  family: StudioSlideTextElement["fontFamily"],
-  theme: StudioSlideTheme,
-): string =>
-  family === "serif" ? theme.serifFont : family === "mono" ? theme.monoFont : theme.sansFont;
 
 /** A font's ascent and descent as fractions of its size, which place its baseline in a line. */
 interface FontExtent {
@@ -141,9 +129,9 @@ export const slideTextEditorStyle = (
   return [
     `margin-top: ${top}px`,
     `padding: 0 ${padding}px`,
-    `font-family: ${slideFontCss(el.fontFamily, theme)}`,
+    `font-family: ${studioSlideFontCss(el.fontFamily, theme)}`,
     `font-size: ${fontSize}px`,
-    `font-weight: ${fontWeightNumber[el.fontWeight ?? "normal"]}`,
+    `font-weight: ${studioSlideFontWeightNumber[el.fontWeight ?? "normal"]}`,
     `line-height: ${lineStep}px`,
     `color: ${el.color ?? theme.foreground}`,
     `text-align: ${el.align ?? "left"}`,
@@ -353,8 +341,8 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
           { ...latest.current.element, paragraphs: slideTextParagraphs(state.doc) },
           latest.current.theme,
           fontExtent(
-            fontWeightNumber[latest.current.element.fontWeight ?? "normal"],
-            slideFontCss(latest.current.element.fontFamily, latest.current.theme),
+            studioSlideFontWeightNumber[latest.current.element.fontWeight ?? "normal"],
+            studioSlideFontCss(latest.current.element.fontFamily, latest.current.theme),
           ),
         ),
       }),

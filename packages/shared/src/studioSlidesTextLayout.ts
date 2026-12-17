@@ -1,9 +1,11 @@
 import type {
   StudioSlideFontFamily,
+  StudioSlideFontWeight,
   StudioSlideTextAlign,
   StudioSlideTextElement,
   StudioSlideTextParagraph,
   StudioSlideTextRun,
+  StudioSlideTheme,
 } from "./studioSlidesTypes.ts";
 
 /**
@@ -316,6 +318,21 @@ const wrapRichParagraph = (
   fontFamily: StudioSlideFontFamily,
 ): ReadonlyArray<ReadonlyArray<StudioSlideTextSegment>> =>
   wrapStyledParagraph(styledChars(paragraph), maxWidthPx, fontSize, fontFamily).map(segmentsOf);
+
+/** The CSS weight each of the deck's font weights draws with. */
+export const studioSlideFontWeightNumber: Readonly<Record<StudioSlideFontWeight, number>> = {
+  normal: 400,
+  medium: 500,
+  semibold: 600,
+  bold: 700,
+};
+
+/** The theme's CSS font for a text box's font family. */
+export const studioSlideFontCss = (
+  family: StudioSlideFontFamily | undefined,
+  theme: StudioSlideTheme,
+): string =>
+  family === "serif" ? theme.serifFont : family === "mono" ? theme.monoFont : theme.sansFont;
 
 /** The sizes a text box lays its lines out with, in slide units. */
 export interface StudioSlideTextMetrics {

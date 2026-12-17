@@ -4,6 +4,7 @@ import { AddMarkStep, AttrStep, RemoveMarkStep, type Step } from "@tiptap/pm/tra
 import {
   deleteStudioSlideText,
   insertStudioSlideText,
+  studioSlideParagraphLength,
   type StudioSlidesCommand,
   type StudioSlideTextFormatChange,
   type StudioSlideTextPosition,
@@ -227,7 +228,7 @@ const tokensOf = (paragraphs: ReadonlyArray<StudioSlideTextParagraph>) => {
     if (index > 0) {
       starts.push({
         paragraph: index - 1,
-        offset: paragraphs[index - 1]!.runs.reduce((n, run) => n + run.text.length, 0),
+        offset: studioSlideParagraphLength(paragraphs[index - 1]!),
       });
       tokens.push({ kind: "break" });
     }
@@ -246,7 +247,7 @@ const tokensOf = (paragraphs: ReadonlyArray<StudioSlideTextParagraph>) => {
       ? { paragraph: 0, offset: 0 }
       : {
           paragraph: paragraphs.length - 1,
-          offset: paragraphs.at(-1)!.runs.reduce((n, run) => n + run.text.length, 0),
+          offset: studioSlideParagraphLength(paragraphs.at(-1)!),
         };
   return { tokens, positionAt: (i: number) => starts[i] ?? end };
 };
@@ -455,7 +456,7 @@ export const wholeTextRange = (
   start: { paragraph: 0, offset: 0 },
   end: {
     paragraph: Math.max(0, paragraphs.length - 1),
-    offset: (paragraphs.at(-1)?.runs ?? []).reduce((n, run) => n + run.text.length, 0),
+    offset: studioSlideParagraphLength(paragraphs.at(-1) ?? { runs: [] }),
   },
 });
 
