@@ -3,9 +3,11 @@ import type {
   StudioDocumentVersionMeta,
 } from "@zeke/shared/studioDocumentContracts";
 import {
+  applyStudioSheetPatchOps,
   extractSheetsWorkbookFromEnvelope,
   formatA1Ref,
   type StudioSheetCellAlign,
+  type StudioSheetCellPatch,
   type StudioSheetChartBinding,
   type StudioSheetDefinition,
   type StudioSheetPatchOp,
@@ -80,6 +82,47 @@ const opReferencesSheetId = (op: StudioSheetPatchOp, sheetId: string): boolean =
 const entryReferencesSheetId = (entry: SheetUndoEntry, sheetId: string): boolean =>
   entry.undoOps.some((op) => opReferencesSheetId(op, sheetId)) ||
   entry.redoOps.some((op) => opReferencesSheetId(op, sheetId));
+
+const mergeCellPatchRecord = (
+  prevCells: Readonly<Record<string, StudioSheetCellPatch | null>>,
+  nextCells: Readonly<Record<string, StudioSheetCellPatch | null>>,
+): Record<string, StudioSheetCellPatch | null> => {
+  const merged: Record<string, StudioSheetCellPatch | null> = { ...prevCells };
+  for (const [addr, nextPatch] of Object.entries(nextCells)) {
+    const prevPatch = merged[addr];
+    if (nextPatch === null || prevPatch === undefined || prevPatch === null) {
+      merged[addr] = nextPatch;
+    } else {
+      merged[addr] = { ...prevPatch, ...nextPatch };
+    }
+  }
+  return merged;
+};
+
+const appendCoalescedOps = (
+  existing: ReadonlyArray<StudioSheetPatchOp>,
+  incoming: ReadonlyArray<StudioSheetPatchOp>,
+): ReadonlyArray<StudioSheetPatchOp> => {
+  const out = [...existing];
+  for (const op of incoming) {
+    const prev = out[out.length - 1];
+    if (
+      prev !== undefined &&
+      prev.op === "set_cells" &&
+      op.op === "set_cells" &&
+      prev.sheetId === op.sheetId
+    ) {
+      out[out.length - 1] = {
+        op: "set_cells",
+        sheetId: prev.sheetId,
+        cells: mergeCellPatchRecord(prev.cells, op.cells),
+      };
+    } else {
+      out.push(op);
+    }
+  }
+  return out;
+};
 
 /**
  * Serialized optimistic-concurrency mutation queue, synchronous ref-backed
@@ -347,17 +390,27 @@ export function useStudioSheetsMutations({
       return enqueueSerialized(async () => {
         const activeConflict = conflictRef.current;
         if (!options.allowDuringConflict && activeConflict !== null) {
-          // Preserve subsequent queued edits in conflict recovery instead of silently dropping them.
+          // Preserve subsequent queued edits in conflict recovery instead of silently dropping
+          // them. Evaluate deferred builders against the virtual workbook with prior pending
+          // ops already applied so reverting a cell back to its original value or chaining
+          // style toggles (e.g. Bold then Italic) preserves the user's final intent.
           const mode = options.historyMode ?? "record";
           if (activeConflict.canReapply && (mode === "record" || mode === "none")) {
+            let effectiveWb = workbookRef.current;
+            if (options.build !== undefined && activeConflict.pendingOps.length > 0) {
+              const simulated = applyStudioSheetPatchOps(effectiveWb, activeConflict.pendingOps);
+              if (simulated.ok) {
+                effectiveWb = simulated.workbook;
+              }
+            }
             const deferredOps =
               options.build !== undefined
-                ? (options.build(workbookRef.current)?.ops ?? [])
+                ? (options.build(effectiveWb)?.ops ?? [])
                 : (options.ops ?? []);
             if (deferredOps.length > 0) {
               setConflictBoth({
                 ...activeConflict,
-                pendingOps: [...activeConflict.pendingOps, ...deferredOps],
+                pendingOps: appendCoalescedOps(activeConflict.pendingOps, deferredOps),
               });
             }
           }

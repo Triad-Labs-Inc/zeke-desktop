@@ -863,12 +863,20 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
     fireEvent.change(ed2, { target: { value: "888" } });
     fireEvent.keyDown(ed2, { key: "Enter" });
 
+    // Edit B2 a second time back to its original value "100" while patch #1 is still gated:
+    // conflict recovery must evaluate against the virtual pending workbook and keep "100" (not "777").
+    fireEvent.pointerDown(getCell("B2"), { button: 0 });
+    fireEvent.keyDown(grid, { key: "1" });
+    const ed3 = screen.getByTestId("sheet-cell-editor");
+    fireEvent.change(ed3, { target: { value: "100" } });
+    fireEvent.keyDown(ed3, { key: "Enter" });
+
     releaseFirst();
     await screen.findByTestId("sheets-conflict-banner");
     fireEvent.click(screen.getByRole("button", { name: "Reapply edit" }));
     await waitFor(() => {
       expect(screen.queryByTestId("sheets-conflict-banner")).toBeNull();
-      expect(getWorkbook().sheets[0]!.cells.B2!.input).toBe("777");
+      expect(getWorkbook().sheets[0]!.cells.B2!.input).toBe("100");
       expect(getWorkbook().sheets[0]!.cells.B3!.input).toBe("888");
       expect(getWorkbook().sheets[0]!.cells.B5!.input).toBe("999");
     });
