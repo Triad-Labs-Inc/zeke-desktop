@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
-import { studioDocumentSchemaVersion } from "@zeke/shared";
+import { extractSlidesDeckFromEnvelope, studioDocumentSchemaVersion } from "@zeke/shared";
 import { applyStudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
 import {
   defaultStudioSlideTheme,
   type StudioSlideElement,
@@ -104,5 +105,71 @@ describe("layer order after arranging", () => {
         assert.deepStrictEqual(orderIn(slideXml), ["b", "c", "a"]);
       }).pipe(Effect.provide(harness.layer));
     }),
+  );
+
+  it.effect(
+    "keeps an old deck's zIndex stacking, and accepts an agent's patch that sets zIndex",
+    () =>
+      Effect.gen(function* () {
+        const printRequests: Array<StudioSlidesPdfPrintRequest> = [];
+        const harness = makeStudioHarness({
+          slidesPdfPrinter: async (request) => {
+            printRequests.push(request);
+            return new TextEncoder().encode("%PDF-1.7\n%%EOF\n");
+          },
+        });
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          // c comes first in the list but is drawn on top by its zIndex.
+          const created = yield* studio.createDocument({
+            kind: "slides",
+            title: "Old layers",
+            initialDocument: {
+              schemaVersion: studioDocumentSchemaVersion,
+              kind: "slides",
+              docId: "old-layers",
+              title: "Old layers",
+              elements: [],
+              assets: [],
+              charts: [],
+              metadata: {},
+              body: { deck: deckWith([labelled("c", 3), labelled("a"), labelled("b")]) },
+            },
+          });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+          const fileId = created.data.file.fileId;
+          const read = yield* studio.readDocument({ fileId });
+          assert.isTrue(read.ok);
+          if (!read.ok) return;
+          const deck = extractSlidesDeckFromEnvelope(read.data.document);
+          assert.deepStrictEqual(
+            elementsBottomUp(deck!.slides[0]!.elements).map((el) => el.id),
+            ["a", "b", "c"],
+          );
+          const pdf = yield* studio.exportDocument({ fileId, format: "pdf" });
+          assert.isTrue(pdf.ok);
+          assert.deepStrictEqual(orderIn(printRequests[0]!.html), ["a", "b", "c"]);
+
+          // An agent patch that sends b under everything with zIndex.
+          const patched = yield* studio.patchDocument({
+            fileId,
+            expectedBaseVersionId: read.data.version.versionId,
+            ops: [
+              {
+                op: "replace_body",
+                body: { deck: deckWith([labelled("c", 3), labelled("a"), labelled("b", -1)]) },
+              },
+            ],
+          });
+          assert.isTrue(patched.ok);
+          const pptx = yield* studio.exportDocument({ fileId, format: "pptx" });
+          assert.isTrue(pptx.ok);
+          if (!pptx.ok || pptx.data.contentBase64 === undefined) return;
+          const zip = openSafeZip(new Uint8Array(Buffer.from(pptx.data.contentBase64, "base64")));
+          const slideXml = yield* Effect.promise(() => zip.readEntryText("ppt/slides/slide1.xml"));
+          assert.deepStrictEqual(orderIn(slideXml), ["b", "a", "c"]);
+        }).pipe(Effect.provide(harness.layer));
+      }),
   );
 });

@@ -284,6 +284,18 @@ describe("undo from a Format field", () => {
 });
 
 describe("arranging layers", () => {
+  it("draws an old deck's zIndex stacking unchanged", () => {
+    const session = makeSession(
+      deckWith([
+        { ...shape("c", 140, 140), zIndex: 3 },
+        shape("a", 100, 100),
+        shape("b", 120, 120),
+      ]),
+    );
+    renderEditor(session);
+    expect(drawnOrder()).toEqual(["a", "b", "c"]);
+  });
+
   it("brings forward, sends backward and goes to the front and back, as drawn", () => {
     const session = makeSession(
       deckWith([shape("a", 100, 100), shape("b", 120, 120), shape("c", 140, 140)]),
