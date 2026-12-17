@@ -344,6 +344,20 @@ describe("editing objects on the slide", () => {
     expect(selectionStatus()?.textContent).toBe("Text box, Alpha selected");
   });
 
+  it("ignores editing keys during a drag, so the drag is still kept", () => {
+    const session = makeSession(twoBoxes);
+    renderEditor(session);
+    const stage = stageAt(1);
+    fireEvent.pointerDown(stage, { pointerId: 1, button: 0, ...at(1, 150, 150) });
+    fireEvent.pointerMove(stage, { pointerId: 1, ...at(1, 170, 160) });
+    fireEvent.keyDown(stage, { key: "ArrowRight" });
+    fireEvent.keyDown(stage, { key: "Delete" });
+    fireEvent.pointerUp(stage, { pointerId: 1, ...at(1, 170, 160) });
+    expect(elementOf(session, "a")).toMatchObject({ x: 120, y: 110 });
+    act(() => session.undo());
+    expect(elementOf(session, "a")).toMatchObject({ x: 100, y: 100 });
+  });
+
   it("selects in a read-only deck, for copying, but moves nothing", () => {
     const session = createStudioSlidesSession({
       deck: twoBoxes,
@@ -373,7 +387,7 @@ describe("editing objects on the slide", () => {
     fireEvent.pointerUp(stageAt(1), { pointerId: 1, ...at(1, 300, 300) });
     expect(elementOf(session, "a")).toMatchObject({ x: 700, y: 500 });
     expect(session.getSnapshot().canUndo).toBe(false);
-    expect(screen.getByText(/Someone else moved this object/)).toBeTruthy();
+    expect(screen.getByText(/This object changed while you were dragging/)).toBeTruthy();
   });
 
   it("keeps a drag when someone else changes only another slide", () => {

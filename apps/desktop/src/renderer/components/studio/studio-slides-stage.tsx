@@ -130,6 +130,8 @@ type DragGesture = {
   | {
       readonly kind: "resize";
       readonly handle: SlideResizeHandle;
+      /** One object resizing itself, rather than several scaling together. */
+      readonly single: boolean;
       /** The frame being dragged: the object itself, or the bounds of several. */
       readonly frame: SlideBox;
       /** The smallest width and height: 0 for a single line. */
@@ -203,7 +205,7 @@ const dragPreview = (
         minWidth: gesture.minSize,
         minHeight: gesture.minSize,
       });
-      return gesture.startBoxes.size === 1
+      return gesture.single
         ? place(() => frame)
         : place((box) => scaleBoxInto(box, gesture.frame, frame));
     }
@@ -374,15 +376,17 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     event.stopPropagation();
     const startBoxes = boxesOf(selectedIds);
     const boxes = [...startBoxes.values()];
-    const frame: SlideBox =
-      boxes.length === 1 ? boxes[0]! : { ...(boundsOfBoxes(boxes) ?? boxes[0]!), rotation: 0 };
+    // One object resizes itself; several scale inside their upright bounds.
+    const only = boxes.length === 1 ? elementsById.get([...startBoxes.keys()][0]!) : undefined;
     begin(event, {
       kind: "resize",
       pointerId: event.pointerId,
       start: point,
       handle,
-      frame,
-      minSize: selected.length === 1 ? minElementSize(selected[0]!) : 1,
+      single: only !== undefined,
+      frame:
+        only !== undefined ? boxes[0]! : { ...(boundsOfBoxes(boxes) ?? boxes[0]!), rotation: 0 },
+      minSize: only !== undefined ? minElementSize(only) : 1,
       startBoxes,
     });
   };
@@ -476,7 +480,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       commitBoxes(boxes);
     } else {
       onNotice(
-        "Someone else moved this object while you were dragging, so your change was not kept.",
+        gesture.startBoxes.size === 1
+          ? "This object changed while you were dragging, so your change was not kept."
+          : "These objects changed while you were dragging, so your change was not kept.",
       );
     }
   };
@@ -561,10 +567,13 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       stepThroughObjects(event);
       return;
     }
-    if (event.key === "Escape" && gestureRef.current !== null) {
-      // Escape during a drag puts everything back and saves nothing.
-      event.preventDefault();
-      cancelGesture();
+    if (gestureRef.current !== null) {
+      // Escape during a drag puts everything back and saves nothing; other
+      // keys wait, so they cannot change what is being dragged.
+      if (event.key === "Escape") {
+        event.preventDefault();
+        cancelGesture();
+      }
       return;
     }
     if (event.key === "Escape" && selectedIds.length > 0) {
