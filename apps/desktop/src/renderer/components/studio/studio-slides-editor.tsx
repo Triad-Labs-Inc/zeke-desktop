@@ -119,17 +119,20 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   // The problem whose banner the person closed; a new problem shows again.
   const [closedProblem, setClosedProblem] = useState<SlidesSessionProblem | null>(null);
   const bannerProblem = problem !== null && problem !== closedProblem ? problem : null;
-  // Leaving while a change cannot be saved may lose it, so ask first.
+  // Leaving saves what is pending first; if a change cannot be saved, the
+  // person is asked, since leaving would lose it with no editor to say so.
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
   const leave = useCallback(
     (run: () => void) => {
-      if (problem === null) {
-        run();
-      } else {
-        setPendingLeave(() => run);
-      }
+      void session.whenSaved().then((saved) => {
+        if (saved) {
+          run();
+        } else {
+          setPendingLeave(() => run);
+        }
+      });
     },
-    [problem],
+    [session],
   );
   const [currentIndex, setCurrentIndex] = useState(0);
   const [presentingFrom, setPresentingFrom] = useState<number | null>(null);

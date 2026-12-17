@@ -196,6 +196,28 @@ const chartIdTaken = (deck: StudioSlidesDeck, chartIds: ReadonlySet<string>): bo
   chartIds.size > 0 &&
   deck.slides.some((slide) => [...inlineChartIds(slide.elements)].some((id) => chartIds.has(id)));
 
+const deckInlineChartIds = (deck: StudioSlidesDeck): Set<string> =>
+  new Set(deck.slides.flatMap((slide) => [...inlineChartIds(slide.elements)]));
+
+/**
+ * Whether `after` lost an inline chart that a chart element still points to by
+ * `chartId` alone; such a deck could not be saved.
+ */
+const dropsReferencedChart = (before: StudioSlidesDeck, after: StudioSlidesDeck): boolean => {
+  const had = deckInlineChartIds(before);
+  const has = deckInlineChartIds(after);
+  return after.slides.some((slide) =>
+    slide.elements.some(
+      (el) =>
+        el.kind === "chart" &&
+        el.chart === undefined &&
+        el.chartId !== undefined &&
+        had.has(el.chartId) &&
+        !has.has(el.chartId),
+    ),
+  );
+};
+
 /** The slide and object ids in a deck; each must be unique. */
 const deckIds = (deck: StudioSlidesDeck): Set<string> => {
   const ids = new Set<string>();
@@ -582,7 +604,7 @@ const duplicateSlide = (
   return addSlide(deck, index + 1, { ...original, id: newSlideId, elements });
 };
 
-export const applyStudioSlidesCommand = (
+const applyCommand = (
   deck: StudioSlidesDeck,
   command: StudioSlidesCommand,
 ): StudioSlidesCommandResult => {
@@ -690,6 +712,27 @@ export const applyStudioSlidesCommand = (
       return exhaustive;
     }
   }
+};
+
+/** Applies one command, or says why it cannot apply. */
+export const applyStudioSlidesCommand = (
+  deck: StudioSlidesDeck,
+  command: StudioSlidesCommand,
+): StudioSlidesCommandResult => {
+  const result = applyCommand(deck, command);
+  const mayDropChart =
+    command.type === "remove_slide" ||
+    command.type === "remove_elements" ||
+    command.type === "update_element";
+  if (
+    result.ok &&
+    mayDropChart &&
+    result.deck !== deck &&
+    dropsReferencedChart(deck, result.deck)
+  ) {
+    return refuse("Another chart in this deck shows this chart's data. Remove that chart first.");
+  }
+  return result;
 };
 
 /** Applies commands in order, stopping at the first one that cannot apply. */

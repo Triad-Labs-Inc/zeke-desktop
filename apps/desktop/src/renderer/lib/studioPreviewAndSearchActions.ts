@@ -538,7 +538,15 @@ export const createStudioPreviewAndSearchActions = (
       },
 
       openFilePreview,
-      refreshLivePreview: (fileId) => openFilePreviewInternal(fileId, null, null, true),
+      refreshLivePreview: async (fileId) => {
+        // A closed editor may still ask, such as when its last save conflicts;
+        // only the live preview that is open now is refreshed.
+        const target = get().previewTarget;
+        if (target?.fileId !== fileId || target.versionNumber !== null) {
+          return;
+        }
+        await openFilePreviewInternal(fileId, null, null, true);
+      },
 
       closeFilePreview: () => {
         previewRequestSeq += 1;

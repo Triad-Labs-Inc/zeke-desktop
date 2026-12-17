@@ -376,7 +376,31 @@ describe("<StudioSlidesEditor>", () => {
     fireEvent.keyDown(notesField(), { key: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(document.body, { key: "Escape" });
-    expect(onClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it("saves a pending change before closing, and asks when it cannot be saved", async () => {
+    const answers: Array<(answer: Awaited<ReturnType<StudioSlidesSave>>) => void> = [];
+    const save = vi.fn<StudioSlidesSave>(
+      () =>
+        new Promise((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const { session } = makeSession({ save });
+    const onClose = vi.fn<() => void>();
+    renderEditor(session, { onClose });
+    fireEvent.change(notesField(), { target: { value: "Last words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(onClose).not.toHaveBeenCalled();
+
+    // The save fails, so closing would lose the change: the editor asks.
+    act(() => {
+      answers[0]!({ ok: false, conflict: false, message: "The disk is full." });
+    });
+    expect(await screen.findByRole("alertdialog", { name: "Leave without saving?" })).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("asks before Escape closes the editor while a change cannot be saved", async () => {
@@ -432,7 +456,20 @@ describe("the Slides editor in the Studio preview pane", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    expect(studioStore.getState().previewTarget).toBeNull();
+    await waitFor(() => expect(studioStore.getState().previewTarget).toBeNull());
+  });
+
+  it("refreshes only the live deck that is open now", async () => {
+    const zeke = stubZeke({});
+    const file = deckFile("file-deck-open", "ver-1");
+    const version = deckVersion(file.fileId, 1);
+    slideStore(deckPayload(file, version, true), [version], null);
+    const callsBefore = zeke.studioCalls.length;
+    // A closed deck's late refresh must not start a read or cancel the open one's.
+    await act(() => studioStore.getState().actions.refreshLivePreview("file-deck-closed"));
+    expect(zeke.studioCalls.length).toBe(callsBefore);
+    await act(() => studioStore.getState().actions.refreshLivePreview(file.fileId));
+    expect(zeke.studioCalls.length).toBeGreaterThan(callsBefore);
   });
 
   it("saves edits through the Studio store, also under React's strict double effects", async () => {

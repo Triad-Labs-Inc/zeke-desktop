@@ -311,6 +311,53 @@ describe("element commands", () => {
   });
 });
 
+describe("chart references", () => {
+  const chart = {
+    id: "c1",
+    kind: "column" as const,
+    categories: ["Q1"],
+    series: [{ id: "s", name: "Revenue", values: [1] }],
+  };
+  const shared = deckOf([
+    slide("s1", [{ id: "owner", kind: "chart", x: 0, y: 0, width: 400, height: 300, chart }]),
+    slide("s2", [
+      { id: "ref", kind: "chart", x: 0, y: 0, width: 400, height: 300, chartId: "c1" },
+      { id: "doc-ref", kind: "chart", x: 0, y: 0, width: 400, height: 300, chartId: "doc-chart" },
+    ]),
+  ]);
+  const message = "Another chart in this deck shows this chart's data. Remove that chart first.";
+
+  it("refuses to remove the inline chart another chart points to", () => {
+    expect(refusal(run({ type: "remove_slide", slideId: "s1" }, shared))).toBe(message);
+    expect(
+      refusal(run({ type: "remove_elements", slideId: "s1", elementIds: ["owner"] }, shared)),
+    ).toBe(message);
+    expect(
+      refusal(
+        run(
+          {
+            type: "update_element",
+            slideId: "s1",
+            elementId: "owner",
+            kind: "chart",
+            changes: { chart: { ...chart, id: "c9" } },
+          },
+          shared,
+        ),
+      ),
+    ).toBe(message);
+  });
+
+  it("removes the pointing chart, then the inline one, and leaves document charts alone", () => {
+    const withoutRef = applied(
+      run({ type: "remove_elements", slideId: "s2", elementIds: ["ref"] }, shared),
+    );
+    expect(applied(run({ type: "remove_slide", slideId: "s1" }, withoutRef)).slides).toHaveLength(
+      1,
+    );
+  });
+});
+
 describe("text commands", () => {
   const twoParagraphs = deckOf([
     slide("s1", [
