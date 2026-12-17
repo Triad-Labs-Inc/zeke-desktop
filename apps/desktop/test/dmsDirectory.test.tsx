@@ -2,7 +2,7 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { ChannelsViewEncoded, UnreadViewEncoded, WorkspacesViewEncoded } from "@zeke/shared";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import {
   adaAccount,
@@ -20,8 +20,18 @@ import {
 
 installDialogShims();
 
+// Midday today, so "an hour ago" is still today whenever the tests run.
+const testNow = new Date();
+testNow.setHours(12, 0, 0, 0);
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(testNow);
+});
+
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -45,7 +55,7 @@ type ChannelEncoded = WorkspaceChannels["channels"][number];
 type Details = NonNullable<ChannelEncoded["conversation"]>;
 type Preview = NonNullable<Details["lastEntryPreview"]>;
 
-const minutesAgo = (count: number) => new Date(Date.now() - count * 60_000).toISOString();
+const minutesAgo = (count: number) => new Date(testNow.getTime() - count * 60_000).toISOString();
 const daysAgo = (count: number) => minutesAgo(count * 24 * 60);
 
 const ada = { userId: adaAccount.id, name: "Ada Lovelace", isYou: true, isInWorkspace: true };
