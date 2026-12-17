@@ -1,0 +1,312 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  extractSlidesDeckFromEnvelope,
+  studioDocumentSchemaVersion,
+  type StudioSlidesDeck,
+} from "@zeke/shared";
+import { Effect } from "effect";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach } from "vitest";
+import { Studio, type StudioService } from "../src/main/studio/Studio.ts";
+import {
+  createStudioSlidesSession,
+  makeStudioSlidesSave,
+  type StudioSlidesSession,
+  studioSlidesUndoLimit,
+} from "../src/renderer/lib/studioSlidesSession.ts";
+import { cleanupTempDirs } from "./studioRunnerTestHelpers.ts";
+import { makeStudioHarness } from "./studioServiceTestHelpers.ts";
+import { makeRichDeck } from "./studioSlidesFixtures.ts";
+
+afterEach(() => {
+  cleanupTempDirs();
+});
+
+interface Opened {
+  readonly session: StudioSlidesSession;
+  readonly fileId: string;
+  /** Delivers the latest saved version to the session, as the Studio preview does. */
+  readonly deliverLatest: () => Promise<void>;
+  readonly latestDeck: () => Promise<StudioSlidesDeck>;
+  readonly agentEdit: (edit: (deck: StudioSlidesDeck) => StudioSlidesDeck) => Promise<void>;
+  readonly requestLatestCalls: () => number;
+}
+
+const openDeck = (studio: StudioService, saveDelayMs = 0) =>
+  Effect.gen(function* () {
+    const created = yield* studio.createDocument({
+      kind: "slides",
+      title: "Session deck",
+      initialDocument: {
+        schemaVersion: studioDocumentSchemaVersion,
+        kind: "slides",
+        docId: "session-deck",
+        title: "Session deck",
+        elements: [],
+        assets: [],
+        charts: [],
+        metadata: {},
+        body: { deck: makeRichDeck() },
+      },
+    });
+    if (!created.ok) {
+      return yield* Effect.die(new Error(created.message));
+    }
+    const fileId = created.data.file.fileId;
+    const readLatest = async () => {
+      const answer = await Effect.runPromise(studio.readDocument({ fileId }));
+      if (!answer.ok) {
+        throw new Error(answer.message);
+      }
+      const deck = extractSlidesDeckFromEnvelope(answer.data.document);
+      if (deck === null) {
+        throw new Error("No deck.");
+      }
+      return { deck, version: answer.data.version };
+    };
+    let requestLatestCalls = 0;
+    let session: StudioSlidesSession | null = null;
+    const deliverLatest = async () => {
+      const { deck, version } = await readLatest();
+      session?.receiveVersion({
+        deck,
+        versionId: version.versionId,
+        versionNumber: version.versionNumber,
+      });
+    };
+    session = createStudioSlidesSession({
+      deck: makeRichDeck(),
+      versionId: created.data.version.versionId,
+      versionNumber: created.data.version.versionNumber,
+      canEdit: true,
+      saveDelayMs,
+      save: makeStudioSlidesSave(fileId, (request) =>
+        Effect.runPromise(studio.patchDocument(request)),
+      ),
+      requestLatest: () => {
+        requestLatestCalls += 1;
+        void deliverLatest();
+      },
+    });
+    const opened: Opened = {
+      session,
+      fileId,
+      deliverLatest,
+      latestDeck: async () => (await readLatest()).deck,
+      agentEdit: async (edit) => {
+        const { deck, version } = await readLatest();
+        const answer = await Effect.runPromise(
+          studio.patchDocument({
+            fileId,
+            expectedBaseVersionId: version.versionId,
+            ops: [{ op: "replace_body", body: { deck: edit(deck) } }],
+          }),
+        );
+        if (!answer.ok) {
+          throw new Error(answer.message);
+        }
+      },
+      requestLatestCalls: () => requestLatestCalls,
+    };
+    return opened;
+  });
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+const withStudio = <A>(body: (studio: StudioService) => Effect.Effect<A>) =>
+  Effect.gen(function* () {
+    const harness = makeStudioHarness();
+    return yield* Effect.gen(function* () {
+      const studio = yield* Studio;
+      return yield* body(studio);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+const retitleSlide2 = (deck: StudioSlidesDeck, title: string): StudioSlidesDeck => ({
+  ...deck,
+  slides: deck.slides.map((slide) => (slide.id === "slide-2" ? { ...slide, title } : slide)),
+});
+
+describe("Studio slides session", () => {
+  it.effect("saves edits on its own, one at a time, each on the version it was made on", () =>
+    withStudio((studio) =>
+      Effect.gen(function* () {
+        const { session, latestDeck } = yield* openDeck(studio);
+        assert.isNull(session.apply([{ type: "set_notes", slideId: "slide-1", notes: "First" }]));
+        assert.isNull(session.apply([{ type: "remove_slide", slideId: "slide-2" }]));
+        assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+        const saved = yield* Effect.promise(() => latestDeck());
+        assert.strictEqual(saved.slides.length, 1);
+        assert.strictEqual(saved.slides[0]!.notes, "First");
+        assert.deepStrictEqual(session.getSnapshot().deck, saved);
+        assert.isFalse(session.getSnapshot().saving);
+        assert.isNull(session.getSnapshot().problem);
+      }),
+    ),
+  );
+
+  it.effect("takes an agent's version as it arrives when nothing is unsaved, and clears undo", () =>
+    withStudio((studio) =>
+      Effect.gen(function* () {
+        const { session, agentEdit, deliverLatest } = yield* openDeck(studio);
+        session.apply([{ type: "set_notes", slideId: "slide-1", notes: "Mine" }]);
+        yield* Effect.promise(() => session.whenSaved());
+        assert.isTrue(session.getSnapshot().canUndo);
+
+        yield* Effect.promise(() => agentEdit((deck) => retitleSlide2(deck, "From the agent")));
+        yield* Effect.promise(() => deliverLatest());
+        const snapshot = session.getSnapshot();
+        assert.strictEqual(snapshot.deck.slides[1]!.title, "From the agent");
+        assert.strictEqual(snapshot.deck.slides[0]!.notes, "Mine");
+        assert.isFalse(snapshot.canUndo, "undo never reaches back past the agent's edit");
+        assert.isNull(snapshot.problem);
+      }),
+    ),
+  );
+
+  it.effect("keeps an unsaved change when an agent saves first, then reapplies it on top", () =>
+    withStudio((studio) =>
+      Effect.gen(function* () {
+        const { session, agentEdit, latestDeck, requestLatestCalls } = yield* openDeck(studio);
+        yield* Effect.promise(() => agentEdit((deck) => retitleSlide2(deck, "Agent title")));
+        session.apply([{ type: "set_notes", slideId: "slide-1", notes: "Unsaved" }]);
+        assert.isFalse(yield* Effect.promise(() => session.whenSaved()));
+        yield* Effect.promise(settle);
+
+        const conflicted = session.getSnapshot();
+        assert.strictEqual(conflicted.problem?.kind, "conflict");
+        assert.isTrue(conflicted.problem?.canReapply);
+        assert.strictEqual(conflicted.deck.slides[0]!.notes, "Unsaved", "the change is kept");
+        assert.isFalse(conflicted.canUndo);
+        assert.isAtLeast(requestLatestCalls(), 1);
+
+        session.reapplyEdits();
+        assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
+        const saved = yield* Effect.promise(() => latestDeck());
+        assert.strictEqual(saved.slides[0]!.notes, "Unsaved");
+        assert.strictEqual(saved.slides[1]!.title, "Agent title");
+        assert.isNull(session.getSnapshot().problem);
+        assert.isFalse(session.getSnapshot().canUndo);
+      }),
+    ),
+  );
+
+  it.effect("reload drops the unsaved change and shows the agent's version", () =>
+    withStudio((studio) =>
+      Effect.gen(function* () {
+        // A long save delay keeps the change unsaved while the agent saves.
+        const { session, agentEdit, deliverLatest } = yield* openDeck(studio, 60_000);
+        session.apply([{ type: "set_notes", slideId: "slide-1", notes: "Typing" }]);
+        // The agent's version arrives while the change is still waiting to save.
+        yield* Effect.promise(() => agentEdit((deck) => retitleSlide2(deck, "Agent again")));
+        yield* Effect.promise(() => deliverLatest());
+        assert.strictEqual(session.getSnapshot().problem?.kind, "conflict");
+        assert.strictEqual(session.getSnapshot().deck.slides[0]!.notes, "Typing");
+
+        session.reloadLatest();
+        const snapshot = session.getSnapshot();
+        assert.isNull(snapshot.problem);
+        assert.strictEqual(snapshot.deck.slides[1]!.title, "Agent again");
+        assert.strictEqual(snapshot.deck.slides[0]!.notes, "Rich text notes.");
+      }),
+    ),
+  );
+
+  it.effect("cannot reapply an unsaved undo onto a newer version", () =>
+    withStudio((studio) =>
+      Effect.gen(function* () {
+        const { session, agentEdit, deliverLatest } = yield* openDeck(studio, 60_000);
+        session.apply([{ type: "set_notes", slideId: "slide-1", notes: "One" }]);
+        yield* Effect.promise(() => session.whenSaved());
+        session.undo();
+        yield* Effect.promise(() => agentEdit((deck) => retitleSlide2(deck, "Agent")));
+        yield* Effect.promise(() => deliverLatest());
+        assert.isFalse(session.getSnapshot().problem?.canReapply);
+      }),
+    ),
+  );
+
+  it.effect("undoes and redoes, merges quick edits with the same key, and caps history", () =>
+    withStudio((studio) =>
+      Effect.gen(function* () {
+        const { session, latestDeck } = yield* openDeck(studio);
+        session.apply([{ type: "set_notes", slideId: "slide-1", notes: "a" }], {
+          mergeKey: "notes",
+        });
+        session.apply([{ type: "set_notes", slideId: "slide-1", notes: "ab" }], {
+          mergeKey: "notes",
+        });
+        session.undo();
+        assert.strictEqual(
+          session.getSnapshot().deck.slides[0]!.notes,
+          "Rich text notes.",
+          "one step for the burst",
+        );
+        session.redo();
+        assert.strictEqual(session.getSnapshot().deck.slides[0]!.notes, "ab");
+        yield* Effect.promise(() => session.whenSaved());
+        assert.strictEqual((yield* Effect.promise(() => latestDeck())).slides[0]!.notes, "ab");
+
+        for (let i = 0; i < studioSlidesUndoLimit + 20; i += 1) {
+          session.apply([{ type: "set_notes", slideId: "slide-1", notes: `n${i}` }]);
+        }
+        let undone = 0;
+        while (session.getSnapshot().canUndo) {
+          session.undo();
+          undone += 1;
+        }
+        assert.strictEqual(undone, studioSlidesUndoLimit);
+        yield* Effect.promise(() => session.whenSaved());
+      }),
+    ),
+  );
+
+  it.effect("ignores its own saved versions when the host shows them", () =>
+    withStudio((studio) =>
+      Effect.gen(function* () {
+        const { session, deliverLatest } = yield* openDeck(studio);
+        session.apply([{ type: "set_notes", slideId: "slide-1", notes: "Mine" }]);
+        yield* Effect.promise(() => session.whenSaved());
+        yield* Effect.promise(() => deliverLatest());
+        assert.isTrue(session.getSnapshot().canUndo);
+        assert.isNull(session.getSnapshot().problem);
+      }),
+    ),
+  );
+
+  it.effect("refuses edits on a read-only deck", () =>
+    Effect.sync(() => {
+      const session = createStudioSlidesSession({
+        deck: makeRichDeck(),
+        versionId: "v1",
+        versionNumber: 1,
+        canEdit: false,
+        save: () => Promise.reject(new Error("never saves")),
+        requestLatest: () => undefined,
+      });
+      assert.strictEqual(
+        session.apply([{ type: "remove_slide", slideId: "slide-2" }]),
+        "This deck is read-only.",
+      );
+      assert.isFalse(session.getSnapshot().canEdit);
+    }),
+  );
+
+  it("keeps editor components on the slides session alone, never Studio IPC", () => {
+    const editorFiles = [
+      "components/studio/studio-slides-editor.tsx",
+      "components/studio/studio-slides-rail.tsx",
+      "components/studio/studio-slides-notes.tsx",
+      "components/studio/studio-slides-present.tsx",
+      "components/studio/studio-slide-canvas.tsx",
+      "components/studio/studio-document-banners.tsx",
+      "lib/slidesSession.ts",
+    ];
+    for (const file of editorFiles) {
+      const source = readFileSync(path.join(import.meta.dirname, "../src/renderer", file), "utf8");
+      assert.notMatch(source, /from "[^"]*(studioIpc|studioStore|studioSlidesSession)[^"]*"/, file);
+      assert.notInclude(source, "window.zeke", file);
+    }
+  });
+});

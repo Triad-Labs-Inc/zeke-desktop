@@ -2,6 +2,11 @@ import type { StudioLibraryFile, StudioLibraryFileFilter } from "@zeke/shared";
 import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import { extractSheetsWorkbookFromEnvelope } from "@zeke/shared/studioSheets";
+import {
+  checkStudioDeckOverflow,
+  collectEnvelopeAndDeckCharts,
+  extractSlidesDeckFromEnvelope,
+} from "@zeke/shared/studioSlides";
 import type { StoreApi } from "zustand/vanilla";
 import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
 import type {
@@ -95,6 +100,7 @@ export const createStudioPreviewAndSearchActions = (
     StudioStoreActions,
     | "setActiveView"
     | "openFilePreview"
+    | "refreshLivePreview"
     | "closeFilePreview"
     | "revealLibraryFile"
     | "saveLibraryFileCopy"
@@ -362,7 +368,8 @@ export const createStudioPreviewAndSearchActions = (
               refreshLivePreviewSilent =
                 readyAdvanced &&
                 prev.previewState.status === "ready" &&
-                prev.previewState.payload.kind === "sheets";
+                (prev.previewState.payload.kind === "sheets" ||
+                  prev.previewState.payload.kind === "slides");
             }
           }
         }
@@ -472,7 +479,8 @@ export const createStudioPreviewAndSearchActions = (
                 refreshLivePreviewSilent =
                   readyAdvanced &&
                   prev.previewState.status === "ready" &&
-                  prev.previewState.payload.kind === "sheets";
+                  (prev.previewState.payload.kind === "sheets" ||
+                    prev.previewState.payload.kind === "slides");
               }
             }
           }
@@ -537,6 +545,7 @@ export const createStudioPreviewAndSearchActions = (
       },
 
       openFilePreview,
+      refreshLivePreview: (fileId) => openFilePreviewInternal(fileId, null, null, true),
 
       closeFilePreview: () => {
         previewRequestSeq += 1;
@@ -827,9 +836,12 @@ export const createStudioPreviewAndSearchActions = (
           }
           const { file, version, document } = answer.data;
           const nextWorkbook = extractSheetsWorkbookFromEnvelope(document);
+          const nextDeck = extractSlidesDeckFromEnvelope(document);
           const encodedBytes =
-            nextWorkbook !== null ? new TextEncoder().encode(JSON.stringify(document)) : null;
-          // Update library metadata + live sheets preview monotonically without flashing
+            nextWorkbook !== null || nextDeck !== null
+              ? new TextEncoder().encode(JSON.stringify(document))
+              : null;
+          // Update library metadata + live sheets or slides preview monotonically without flashing
           // a loading state and without ever touching `draftsByChat` or attachments.
           let updatedLivePreview = false;
           set((prev) => {
@@ -877,46 +889,69 @@ export const createStudioPreviewAndSearchActions = (
                   }
                 : prev.fileVersionsById;
             const currentVersionNum = currentPayload?.versionNumber ?? 0;
-            const shouldUpdateSheetsPreview =
+            const isLivePreviewOfFile =
               !isStaleLibraryUpdate &&
               existingFile !== undefined &&
-              nextWorkbook !== null &&
               prev.previewTarget?.fileId === file.fileId &&
               prev.previewTarget.versionNumber === null &&
               currentPayload !== null &&
-              currentPayload.kind === "sheets" &&
               currentPayload.fileId === file.fileId &&
               version.versionNumber >= currentVersionNum;
-            if (!shouldUpdateSheetsPreview) {
-              return {
-                libraryFiles: nextLibraryFiles,
-                fileVersionsById: nextFileVersionsById,
-              };
-            }
-            updatedLivePreview = true;
-            return {
+            const unchangedPreview = {
               libraryFiles: nextLibraryFiles,
               fileVersionsById: nextFileVersionsById,
-              previewState: {
-                status: "ready",
-                payload: {
-                  kind: "sheets",
-                  fileId: file.fileId,
-                  versionId: version.versionId,
-                  versionNumber: version.versionNumber,
-                  isLatest: true,
-                  displayName: file.displayName,
-                  relativePath: file.relativePath,
-                  mimeType: file.mimeType,
-                  sizeBytes: file.sizeBytes,
-                  bytes: encodedBytes ?? currentPayload.bytes,
-                  file,
-                  version,
-                  workbook: nextWorkbook,
-                  charts: document.charts,
-                },
-              },
             };
+            if (!isLivePreviewOfFile || encodedBytes === null) {
+              return unchangedPreview;
+            }
+            const sharedFields = {
+              fileId: file.fileId,
+              versionId: version.versionId,
+              versionNumber: version.versionNumber,
+              isLatest: true,
+              displayName: file.displayName,
+              relativePath: file.relativePath,
+              mimeType: file.mimeType,
+              sizeBytes: file.sizeBytes,
+              bytes: encodedBytes,
+              file,
+              version,
+            };
+            if (currentPayload.kind === "sheets" && nextWorkbook !== null) {
+              updatedLivePreview = true;
+              return {
+                ...unchangedPreview,
+                previewState: {
+                  status: "ready",
+                  payload: {
+                    kind: "sheets",
+                    ...sharedFields,
+                    workbook: nextWorkbook,
+                    charts: document.charts,
+                  },
+                },
+              };
+            }
+            if (currentPayload.kind === "slides" && nextDeck !== null) {
+              updatedLivePreview = true;
+              // Our own save changes no images, so the resolved images carry over;
+              // a companion PDF belonged to the previous version and is dropped.
+              return {
+                ...unchangedPreview,
+                previewState: {
+                  status: "ready",
+                  payload: {
+                    kind: "slides",
+                    ...sharedFields,
+                    deck: nextDeck,
+                    charts: collectEnvelopeAndDeckCharts(document, nextDeck),
+                    overflowIssues: checkStudioDeckOverflow(nextDeck),
+                    resolvedAssets: currentPayload.resolvedAssets,
+                  },
+                },
+              };
+            }
+            return unchangedPreview;
           });
           if (updatedLivePreview) {
             // Invalidate any stale in-flight preview read triggered by `library_file_upserted`.

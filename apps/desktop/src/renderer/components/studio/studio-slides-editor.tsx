@@ -1,0 +1,509 @@
+import type { StudioChartSpec } from "@zeke/shared/studioCharts";
+import {
+  checkStudioSlideOverflow,
+  type StudioSlide,
+  type StudioSlideResolvedAsset,
+} from "@zeke/shared/studioSlides";
+import {
+  AlertTriangleIcon,
+  EllipsisIcon,
+  LockIcon,
+  PlayIcon,
+  PresentationIcon,
+  Redo2Icon,
+  Undo2Icon,
+  XIcon,
+} from "lucide-react";
+import {
+  type KeyboardEvent,
+  memo,
+  type ReactNode,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { type SlidesSession, useSlidesSession } from "../../lib/slidesSession.ts";
+import { Button } from "../ui/button.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "../ui/dropdown-menu.tsx";
+import { Toolbar, ToolbarButton } from "../ui/toolbar.tsx";
+import { StudioConflictBanner, StudioErrorBanner } from "./studio-document-banners.tsx";
+import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
+import { StudioSlidesNotes } from "./studio-slides-notes.tsx";
+import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
+import { StudioSlidesRail } from "./studio-slides-rail.tsx";
+
+/** One item of the editor's ⋯ menu; items in one group sit between separators. */
+export interface SlidesEditorMenuItem {
+  readonly label: string;
+  readonly onSelect: () => void;
+  readonly disabled?: boolean;
+}
+
+export interface SlidesEditorMenuGroup {
+  readonly label?: string;
+  readonly items: ReadonlyArray<SlidesEditorMenuItem>;
+}
+
+export interface StudioSlidesEditorProps {
+  readonly session: SlidesSession;
+  readonly title: string;
+  /** Under the title, such as "Studio · Only you". */
+  readonly subtitle: string;
+  readonly charts: ReadonlyArray<StudioChartSpec>;
+  readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
+  readonly exporting: boolean;
+  readonly onExportPdf: () => Promise<void>;
+  readonly onExportPptx: () => Promise<void>;
+  /** More of the host's own actions for the ⋯ menu, after Export. */
+  readonly menuGroups?: ReadonlyArray<SlidesEditorMenuGroup>;
+  /** Shown in place of the slides, such as a PDF copy of the deck. */
+  readonly alternateView?: ReactNode;
+  readonly onClose?: () => void;
+}
+
+/** Below this width the rail shows small tiles, as in a narrow Studio pane. */
+const compactEditorWidth = 1_100;
+
+const isTextField = (target: EventTarget | null): boolean =>
+  target instanceof Element &&
+  target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]') !==
+    null;
+
+const newSlideId = (): string => `slide-${crypto.randomUUID()}`;
+
+const blankSlide = (): StudioSlide => ({ id: newSlideId(), elements: [] });
+
+/**
+ * The Slides editor: a header, the toolbar, the slides down the left, the
+ * current slide in the middle and its speaker notes below. It works only
+ * through a `SlidesSession`, so the same editor serves Studio and a Space.
+ */
+export const StudioSlidesEditor = memo(function StudioSlidesEditor({
+  session,
+  title,
+  subtitle,
+  charts,
+  resolvedAssets,
+  exporting,
+  onExportPdf,
+  onExportPptx,
+  menuGroups = [],
+  alternateView,
+  onClose,
+}: StudioSlidesEditorProps) {
+  const { deck, canEdit, canUndo, canRedo, saving, problem } = useSlidesSession(session);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [presentingFrom, setPresentingFrom] = useState<number | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [compact, setCompact] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  const slideCount = deck.slides.length;
+  const safeIndex = Math.max(0, Math.min(slideCount - 1, currentIndex));
+  const currentSlide = deck.slides[safeIndex];
+
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (el === null || typeof ResizeObserver === "undefined") {
+      return undefined;
+    }
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry?.contentRect.width ?? 0;
+      // A hidden pane measures 0; keep the last layout until it is shown.
+      if (width > 0) {
+        setCompact(width < compactEditorWidth);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const apply = useCallback(
+    (...args: Parameters<SlidesSession["apply"]>) => {
+      const refused = session.apply(...args);
+      setNotice(refused);
+      return refused === null;
+    },
+    [session],
+  );
+
+  const addSlideAfter = useCallback(
+    (index: number) => {
+      if (apply([{ type: "add_slide", index: index + 1, slide: blankSlide() }])) {
+        setCurrentIndex(index + 1);
+      }
+    },
+    [apply],
+  );
+
+  const duplicateSlide = useCallback(
+    (slideId: string) => {
+      const index = deck.slides.findIndex((slide) => slide.id === slideId);
+      if (apply([{ type: "duplicate_slide", slideId, newSlideId: newSlideId() }])) {
+        setCurrentIndex(index + 1);
+      }
+    },
+    [apply, deck.slides],
+  );
+
+  const deleteSlide = useCallback(
+    (slideId: string) => {
+      apply([{ type: "remove_slide", slideId }]);
+    },
+    [apply],
+  );
+
+  const moveSlide = useCallback(
+    (slideId: string, toIndex: number) => {
+      apply([{ type: "move_slide", slideId, toIndex }]);
+    },
+    [apply],
+  );
+
+  const setNotes = useCallback(
+    (notes: string) => {
+      if (currentSlide !== undefined) {
+        apply([{ type: "set_notes", slideId: currentSlide.id, notes }], {
+          mergeKey: `notes:${currentSlide.id}`,
+        });
+      }
+    },
+    [apply, currentSlide],
+  );
+
+  const exportAfterSave = useCallback(
+    async (run: () => Promise<void>) => {
+      if (!(await session.whenSaved())) {
+        setNotice("Save your changes before exporting.");
+        return;
+      }
+      await run();
+    },
+    [session],
+  );
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const mod = event.metaKey || event.ctrlKey;
+    if (!mod || event.altKey) {
+      return;
+    }
+    const key = event.key.toLowerCase();
+    if (key === "z") {
+      event.preventDefault();
+      if (event.shiftKey) {
+        session.redo();
+      } else {
+        session.undo();
+      }
+    } else if (key === "y" && !event.shiftKey) {
+      event.preventDefault();
+      session.redo();
+    } else if (event.key === "Enter" && !isTextField(event.target)) {
+      event.preventDefault();
+      setPresentingFrom(safeIndex);
+    }
+  };
+
+  const overflow = useMemo(
+    () => (currentSlide !== undefined ? checkStudioSlideOverflow(currentSlide) : []),
+    [currentSlide],
+  );
+
+  return (
+    <div
+      ref={rootRef}
+      onKeyDown={handleKeyDown}
+      aria-label={`${title} slides editor`}
+      role="region"
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-[12px]"
+    >
+      <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-clay/15 text-clay">
+            <PresentationIcon aria-hidden="true" className="size-4" />
+          </span>
+          <div className="flex min-w-0 flex-col">
+            <h2 className="truncate text-[15px]/5 font-semibold text-foreground">{title}</h2>
+            <span className="flex items-center gap-[5px] truncate text-[12px]/4 text-muted-foreground">
+              <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
+              {subtitle}
+            </span>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            type="button"
+            size="md"
+            aria-keyshortcuts="Meta+Enter"
+            onClick={() => setPresentingFrom(safeIndex)}
+            className="h-[30px] gap-1.5 px-3 text-[14px] font-semibold [&_svg]:size-3.5 [&_svg]:fill-current"
+          >
+            <PlayIcon aria-hidden="true" />
+            Present
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="md"
+                  aria-label="More"
+                  className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+                />
+              }
+            >
+              <EllipsisIcon aria-hidden="true" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-52">
+              <DropdownMenuItem
+                disabled={exporting}
+                onClick={() => {
+                  void exportAfterSave(onExportPdf);
+                }}
+              >
+                Export as PDF
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={exporting}
+                onClick={() => {
+                  void exportAfterSave(onExportPptx);
+                }}
+              >
+                Export as PowerPoint
+              </DropdownMenuItem>
+              {menuGroups.map((group, groupIndex) => (
+                <DropdownMenuGroup key={group.label ?? groupIndex}>
+                  <DropdownMenuSeparator />
+                  {group.label !== undefined ? (
+                    <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
+                  ) : null}
+                  {group.items.map((item) => (
+                    <DropdownMenuItem
+                      key={item.label}
+                      disabled={item.disabled === true}
+                      onClick={item.onSelect}
+                    >
+                      {item.label}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          {onClose !== undefined ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-label="Close"
+              onClick={onClose}
+              className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+            >
+              <XIcon aria-hidden="true" />
+            </Button>
+          ) : null}
+        </div>
+      </header>
+
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-2.5">
+        <Toolbar aria-label="Edit" className="gap-0.5">
+          <ToolbarButton
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="md"
+                aria-label="Undo"
+                aria-keyshortcuts="Meta+Z"
+                disabled={!canUndo}
+                onClick={session.undo}
+                className="size-[30px] p-0 text-foreground/75 [&_svg]:size-4"
+              />
+            }
+          >
+            <Undo2Icon aria-hidden="true" />
+          </ToolbarButton>
+          <ToolbarButton
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="md"
+                aria-label="Redo"
+                aria-keyshortcuts="Shift+Meta+Z"
+                disabled={!canRedo}
+                onClick={session.redo}
+                className="size-[30px] p-0 text-foreground/75 [&_svg]:size-4"
+              />
+            }
+          >
+            <Redo2Icon aria-hidden="true" />
+          </ToolbarButton>
+        </Toolbar>
+        <div className="flex min-w-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
+          {!canEdit ? <span>Read-only</span> : null}
+          {problem?.kind === "conflict" && problem.dismissed ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              onClick={session.showProblem}
+              className="h-6 px-2 text-[11px]"
+            >
+              Not saved
+            </Button>
+          ) : saving ? (
+            <span role="status">Saving…</span>
+          ) : null}
+          {overflow.length > 0 ? (
+            <OverflowBadge slideNumber={safeIndex + 1} issues={overflow} />
+          ) : null}
+        </div>
+      </div>
+
+      {problem?.kind === "conflict" && !problem.dismissed ? (
+        <StudioConflictBanner
+          documentNoun="deck"
+          message={problem.message}
+          latestVersionNumber={problem.latestVersionNumber}
+          canReapply={problem.canReapply}
+          onReloadLatest={session.reloadLatest}
+          onReapplyEdit={session.reapplyEdits}
+          onDismiss={session.dismissProblem}
+        />
+      ) : null}
+      {problem?.kind === "error" ? (
+        <StudioErrorBanner
+          documentNoun="deck"
+          message={problem.message}
+          onDismiss={session.dismissProblem}
+        />
+      ) : null}
+      {notice !== null ? (
+        <div
+          role="status"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-1.5 text-[12px]/4 text-foreground"
+        >
+          <span>{notice}</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-label="Dismiss"
+            onClick={() => setNotice(null)}
+            className="size-6 p-0 [&_svg]:size-3.5"
+          >
+            <XIcon aria-hidden="true" />
+          </Button>
+        </div>
+      ) : null}
+
+      {alternateView ?? (
+        <div className="flex min-h-0 flex-1">
+          <StudioSlidesRail
+            deck={deck}
+            charts={charts}
+            resolvedAssets={resolvedAssets}
+            currentIndex={safeIndex}
+            canEdit={canEdit}
+            compact={compact}
+            onSelect={setCurrentIndex}
+            onAddAfter={addSlideAfter}
+            onDuplicate={duplicateSlide}
+            onDelete={deleteSlide}
+            onMove={moveSlide}
+          />
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-muted p-6 [container-type:size]">
+              {currentSlide !== undefined ? (
+                <div
+                  data-testid="slides-stage"
+                  className="aspect-video shadow-[0_1px_3px_#37352F1F]"
+                  style={{ width: "min(100cqw, calc(100cqh * 16 / 9))" }}
+                >
+                  <StudioSlideCanvas
+                    slide={currentSlide}
+                    theme={deck.theme}
+                    charts={charts}
+                    resolvedAssets={resolvedAssets}
+                    className="h-full w-full rounded-none border-0 shadow-none"
+                  />
+                </div>
+              ) : null}
+            </div>
+            {currentSlide !== undefined ? (
+              <StudioSlidesNotes
+                key={currentSlide.id}
+                slideNumber={safeIndex + 1}
+                notes={currentSlide.notes ?? ""}
+                canEdit={canEdit}
+                onChange={setNotes}
+              />
+            ) : null}
+          </div>
+        </div>
+      )}
+
+      {presentingFrom !== null ? (
+        <StudioSlidesPresentation
+          slides={deck.slides}
+          theme={deck.theme}
+          charts={charts}
+          resolvedAssets={resolvedAssets}
+          startIndex={presentingFrom}
+          onExit={(lastIndex) => {
+            setPresentingFrom(null);
+            setCurrentIndex(lastIndex);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+});
+
+function OverflowBadge({
+  slideNumber,
+  issues,
+}: {
+  readonly slideNumber: number;
+  readonly issues: ReturnType<typeof checkStudioSlideOverflow>;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            type="button"
+            variant="outline"
+            size="md"
+            data-testid="slides-overflow-badge"
+            aria-label="Layout overflow warnings"
+            className="h-6 gap-1 border-amber-500/40 px-2 text-[11px] text-amber-700 dark:text-amber-300 [&_svg]:size-3"
+          />
+        }
+      >
+        <AlertTriangleIcon aria-hidden="true" />
+        {issues.length === 1 ? "1 overflow" : `${issues.length} overflows`}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-72">
+        <DropdownMenuLabel>Layout check on slide {slideNumber}</DropdownMenuLabel>
+        {issues.map((issue, index) => (
+          <DropdownMenuItem key={`${issue.elementId}-${issue.kind}-${index}`} disabled>
+            {issue.message}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}

@@ -36,12 +36,7 @@ import {
   type SheetSelectionRange,
 } from "../../lib/studioSheetsGridModel.ts";
 import { useStudioSheetsMutations } from "../../lib/useStudioSheetsMutations.ts";
-import {
-  StudioSheetsConflictBanner,
-  StudioSheetsErrorBanner,
-  StudioSheetsFilterBar,
-  StudioSheetsFormulaBar,
-} from "./studio-sheets-bars.tsx";
+import { StudioSheetsFilterBar, StudioSheetsFormulaBar } from "./studio-sheets-bars.tsx";
 import { StudioSheetsChartsPanel } from "./studio-sheets-charts-panel.tsx";
 import {
   buildVisibleRowIndex,
@@ -52,6 +47,7 @@ import {
 } from "./studio-sheets-grid-table.tsx";
 import { StudioSheetsTabs } from "./studio-sheets-tabs.tsx";
 import { StudioSheetsToolbar } from "./studio-sheets-toolbar.tsx";
+import { StudioConflictBanner, StudioErrorBanner } from "./studio-document-banners.tsx";
 
 const overscanCols = 4;
 
@@ -751,9 +747,10 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
     >
       {mutations.conflict !== null ? (
-        <StudioSheetsConflictBanner
+        <StudioConflictBanner
+          documentNoun="sheet"
           message={mutations.conflict.message}
-          latestVersion={mutations.conflict.latestVersion}
+          latestVersionNumber={mutations.conflict.latestVersion?.versionNumber}
           canReapply={mutations.conflict.canReapply}
           onReloadLatest={() => {
             setEditingSync(null);
@@ -765,7 +762,8 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
       ) : null}
 
       {mutations.errorMessage !== null ? (
-        <StudioSheetsErrorBanner
+        <StudioErrorBanner
+          documentNoun="sheet"
           message={mutations.errorMessage}
           onDismiss={mutations.dismissError}
         />

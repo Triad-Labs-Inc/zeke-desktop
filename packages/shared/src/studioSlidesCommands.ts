@@ -1,0 +1,660 @@
+import { validateStudioSlidesDeck } from "./studioSlides.ts";
+import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
+import {
+  defaultStudioSlideTheme,
+  type StudioSlide,
+  type StudioSlideChartElement,
+  type StudioSlideElement,
+  type StudioSlideImageElement,
+  studioMaxElementsPerSlide,
+  studioMaxSlideNotesLength,
+  studioMaxSlides,
+  studioMaxSlideTextLength,
+  studioMaxSlideTextParagraphs,
+  studioSlideHeight,
+  type StudioSlidesDeck,
+  type StudioSlideShapeElement,
+  studioSlidesSchemaVersion,
+  type StudioSlideTableElement,
+  type StudioSlideTextElement,
+  type StudioSlideTextParagraph,
+  type StudioSlideTextRun,
+  studioSlideWidth,
+} from "./studioSlidesTypes.ts";
+
+/**
+ * Pure, Effect-free edit commands over a deck. Every editor change is one of
+ * these, so the Studio session can save and re-apply them and a collaborative
+ * session can map them onto a shared document. Each command validates its
+ * input and clamps it to the deck's limits; a command that cannot apply
+ * returns a message and leaves the deck unchanged.
+ */
+
+/** A place in a text box: paragraph index, then UTF-16 offset in its text. */
+export interface StudioSlideTextPosition {
+  readonly paragraph: number;
+  readonly offset: number;
+}
+
+export interface StudioSlideTextRange {
+  readonly start: StudioSlideTextPosition;
+  readonly end: StudioSlideTextPosition;
+}
+
+/** Run formats to set on a range; a `color` of `null` returns to the box's colour. */
+export interface StudioSlideTextFormatChange {
+  readonly bold?: boolean;
+  readonly italic?: boolean;
+  readonly underline?: boolean;
+  readonly color?: string | null;
+}
+
+type ElementChanges<E> = Partial<Omit<E, "id" | "kind">>;
+
+/** Properties to set on one element; the element's kind decides which apply. */
+export type StudioSlideElementChanges =
+  | ElementChanges<Omit<StudioSlideTextElement, "paragraphs">>
+  | ElementChanges<StudioSlideShapeElement>
+  | ElementChanges<StudioSlideImageElement>
+  | ElementChanges<StudioSlideTableElement>
+  | ElementChanges<StudioSlideChartElement>;
+
+export type StudioSlidesCommand =
+  | { readonly type: "add_slide"; readonly index: number; readonly slide: StudioSlide }
+  | {
+      readonly type: "duplicate_slide";
+      readonly slideId: string;
+      /** The copy's id; its elements get ids made from it. */
+      readonly newSlideId: string;
+    }
+  | { readonly type: "remove_slide"; readonly slideId: string }
+  | { readonly type: "move_slide"; readonly slideId: string; readonly toIndex: number }
+  | { readonly type: "set_notes"; readonly slideId: string; readonly notes: string }
+  | {
+      readonly type: "add_element";
+      readonly slideId: string;
+      readonly element: StudioSlideElement;
+      /** Layer position; the top of the stack when omitted. */
+      readonly index?: number;
+    }
+  | {
+      readonly type: "remove_elements";
+      readonly slideId: string;
+      readonly elementIds: ReadonlyArray<string>;
+    }
+  | {
+      readonly type: "update_element";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly changes: StudioSlideElementChanges;
+    }
+  | {
+      readonly type: "insert_text";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly at: StudioSlideTextPosition;
+      /** May hold "\n", which starts a new paragraph. */
+      readonly text: string;
+      /** Format of the new text; it takes the format before `at` when omitted. */
+      readonly format?: Omit<StudioSlideTextRun, "text">;
+    }
+  | {
+      readonly type: "delete_text";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly range: StudioSlideTextRange;
+    }
+  | {
+      readonly type: "format_text";
+      readonly slideId: string;
+      readonly elementId: string;
+      readonly range: StudioSlideTextRange;
+      readonly format: StudioSlideTextFormatChange;
+    }
+  | {
+      readonly type: "set_bullets";
+      readonly slideId: string;
+      readonly elementId: string;
+      /** Every paragraph from `fromParagraph` to `toParagraph`, inclusive. */
+      readonly fromParagraph: number;
+      readonly toParagraph: number;
+      readonly bullet: boolean;
+    };
+
+export type StudioSlidesCommandResult =
+  | { readonly ok: true; readonly deck: StudioSlidesDeck }
+  | { readonly ok: false; readonly message: string };
+
+const refuse = (message: string): StudioSlidesCommandResult => ({ ok: false, message });
+
+const clamp = (value: number, min: number, max: number): number =>
+  Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : min;
+
+const clampIndex = (value: number, length: number): number =>
+  Math.trunc(clamp(value, 0, Math.max(0, length)));
+
+/**
+ * Checks one slide with the deck validator and returns it rebuilt from the
+ * keys it knows. Asset and chart references are checked when the deck is saved.
+ */
+const validateSlideAlone = (
+  slide: unknown,
+):
+  | { readonly ok: true; readonly slide: StudioSlide }
+  | { readonly ok: false; readonly message: string } => {
+  const result = validateStudioSlidesDeck({
+    schemaVersion: studioSlidesSchemaVersion,
+    width: studioSlideWidth,
+    height: studioSlideHeight,
+    theme: defaultStudioSlideTheme,
+    slides: [slide],
+  });
+  if (!result.ok) {
+    return { ok: false, message: result.issues[0]?.message ?? "That change is not valid." };
+  }
+  return { ok: true, slide: result.value.slides[0]! };
+};
+
+const clampNumber = (
+  record: Readonly<Record<string, unknown>>,
+  key: string,
+  min: number,
+  max: number,
+): Record<string, unknown> => {
+  const value = record[key];
+  return typeof value === "number" ? { [key]: clamp(value, min, max) } : {};
+};
+
+/** Keeps position, size, rotation and opacity inside what validation accepts. */
+const clampGeometry = (element: Readonly<Record<string, unknown>>): Record<string, unknown> => {
+  const isLine = element.kind === "shape" && element.shape === "line";
+  return {
+    ...element,
+    ...clampNumber(element, "x", -studioSlideWidth, studioSlideWidth * 2),
+    ...clampNumber(element, "y", -studioSlideHeight, studioSlideHeight * 2),
+    ...clampNumber(element, "width", isLine ? 0 : 1, studioSlideWidth * 2),
+    ...clampNumber(element, "height", isLine ? 0 : 1, studioSlideHeight * 2),
+    ...clampNumber(element, "rotation", -360, 360),
+    ...clampNumber(element, "opacity", 0, 1),
+  };
+};
+
+const findSlide = (deck: StudioSlidesDeck, slideId: string): StudioSlide | undefined =>
+  deck.slides.find((slide) => slide.id === slideId);
+
+const deckIds = (deck: StudioSlidesDeck): Set<string> => {
+  const ids = new Set<string>();
+  for (const slide of deck.slides) {
+    ids.add(slide.id);
+    for (const el of slide.elements) {
+      ids.add(el.id);
+    }
+  }
+  return ids;
+};
+
+/** Replaces one slide after checking it, keeping every other slide by reference. */
+const withSlide = (
+  deck: StudioSlidesDeck,
+  slideId: string,
+  update: (slide: StudioSlide) => unknown,
+): StudioSlidesCommandResult => {
+  const index = deck.slides.findIndex((slide) => slide.id === slideId);
+  if (index < 0) {
+    return refuse("That slide no longer exists.");
+  }
+  const updated = update(deck.slides[index]!);
+  if (typeof updated === "string") {
+    return refuse(updated);
+  }
+  if (updated === deck.slides[index]) {
+    return { ok: true, deck };
+  }
+  const checked = validateSlideAlone(updated);
+  if (!checked.ok) {
+    return refuse(checked.message);
+  }
+  const slides = [...deck.slides];
+  slides[index] = checked.slide;
+  return { ok: true, deck: { ...deck, slides } };
+};
+
+const withTextElement = (
+  deck: StudioSlidesDeck,
+  slideId: string,
+  elementId: string,
+  update: (
+    paragraphs: ReadonlyArray<StudioSlideTextParagraph>,
+  ) => ReadonlyArray<StudioSlideTextParagraph> | string,
+): StudioSlidesCommandResult =>
+  withSlide(deck, slideId, (slide) => {
+    const el = slide.elements.find((candidate) => candidate.id === elementId);
+    if (el === undefined) {
+      return "That text box no longer exists.";
+    }
+    if (el.kind !== "text") {
+      return "Only a text box holds editable text.";
+    }
+    const paragraphs = update(el.paragraphs);
+    if (typeof paragraphs === "string") {
+      return paragraphs;
+    }
+    if (paragraphs === el.paragraphs) {
+      return slide;
+    }
+    return {
+      ...slide,
+      elements: slide.elements.map((candidate) =>
+        candidate.id === elementId ? { ...el, paragraphs } : candidate,
+      ),
+    };
+  });
+
+// ---- Text editing on paragraphs of runs -------------------------------------
+
+const paragraphLength = (paragraph: StudioSlideTextParagraph): number =>
+  paragraph.runs.reduce((total, run) => total + run.text.length, 0);
+
+const textLength = (paragraphs: ReadonlyArray<StudioSlideTextParagraph>): number =>
+  paragraphs.reduce((total, paragraph) => total + paragraphLength(paragraph), 0);
+
+/** Drops empty runs and merges neighbours with the same format. */
+const normalizeRuns = (
+  runs: ReadonlyArray<StudioSlideTextRun>,
+): ReadonlyArray<StudioSlideTextRun> => {
+  const out: Array<StudioSlideTextRun> = [];
+  for (const run of runs) {
+    if (run.text.length === 0) {
+      continue;
+    }
+    const last = out.at(-1);
+    if (last !== undefined && sameStudioSlideTextFormat(last, run)) {
+      out[out.length - 1] = { ...last, text: last.text + run.text };
+    } else {
+      out.push(run);
+    }
+  }
+  return out;
+};
+
+const splitRunsAt = (
+  runs: ReadonlyArray<StudioSlideTextRun>,
+  offset: number,
+): readonly [ReadonlyArray<StudioSlideTextRun>, ReadonlyArray<StudioSlideTextRun>] => {
+  const before: Array<StudioSlideTextRun> = [];
+  const after: Array<StudioSlideTextRun> = [];
+  let position = 0;
+  for (const run of runs) {
+    const end = position + run.text.length;
+    if (end <= offset) {
+      before.push(run);
+    } else if (position >= offset) {
+      after.push(run);
+    } else {
+      before.push({ ...run, text: run.text.slice(0, offset - position) });
+      after.push({ ...run, text: run.text.slice(offset - position) });
+    }
+    position = end;
+  }
+  return [before, after];
+};
+
+const clampPosition = (
+  paragraphs: ReadonlyArray<StudioSlideTextParagraph>,
+  position: StudioSlideTextPosition,
+): StudioSlideTextPosition => {
+  if (paragraphs.length === 0) {
+    return { paragraph: 0, offset: 0 };
+  }
+  const paragraph = clampIndex(position.paragraph, paragraphs.length - 1);
+  return {
+    paragraph,
+    offset: clampIndex(position.offset, paragraphLength(paragraphs[paragraph]!)),
+  };
+};
+
+const orderedRange = (
+  paragraphs: ReadonlyArray<StudioSlideTextParagraph>,
+  range: StudioSlideTextRange,
+): StudioSlideTextRange => {
+  const a = clampPosition(paragraphs, range.start);
+  const b = clampPosition(paragraphs, range.end);
+  const aFirst = a.paragraph < b.paragraph || (a.paragraph === b.paragraph && a.offset <= b.offset);
+  return aFirst ? { start: a, end: b } : { start: b, end: a };
+};
+
+const formatBefore = (
+  paragraph: StudioSlideTextParagraph | undefined,
+  offset: number,
+): Omit<StudioSlideTextRun, "text"> => {
+  if (paragraph === undefined || paragraph.runs.length === 0) {
+    return {};
+  }
+  const [before, after] = splitRunsAt(paragraph.runs, offset);
+  const source = before.at(-1) ?? after[0];
+  if (source === undefined) {
+    return {};
+  }
+  const { text: _text, ...format } = source;
+  return format;
+};
+
+const isAllowedCodeUnit = (code: number): boolean =>
+  code === 0x09 ||
+  code === 0x0a ||
+  code === 0x0d ||
+  (code >= 0x20 && code !== 0xfffe && code !== 0xffff);
+
+/** Drops the control characters a text box cannot hold, keeping tab and line breaks. */
+const stripDisallowed = (text: string): string => {
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    if (isAllowedCodeUnit(text.charCodeAt(i))) {
+      out += text[i];
+    }
+  }
+  return out.toWellFormed();
+};
+
+export const insertStudioSlideText = (
+  paragraphs: ReadonlyArray<StudioSlideTextParagraph>,
+  at: StudioSlideTextPosition,
+  rawText: string,
+  format?: Omit<StudioSlideTextRun, "text">,
+): ReadonlyArray<StudioSlideTextParagraph> | string => {
+  const room = studioMaxSlideTextLength - textLength(paragraphs);
+  const lines = stripDisallowed(rawText).replaceAll(/\r\n?/g, "\n").split("\n");
+  let remaining = room;
+  const fitted = lines.map((line) => {
+    const kept = line.slice(0, Math.max(0, remaining));
+    remaining -= kept.length;
+    return kept;
+  });
+  if (fitted.every((line) => line.length === 0) && lines.length === 1) {
+    return rawText.length === 0 ? paragraphs : "This text box is full.";
+  }
+  const base = paragraphs.length > 0 ? paragraphs : [{ runs: [] }];
+  if (base.length + fitted.length - 1 > studioMaxSlideTextParagraphs) {
+    return "This text box has too many paragraphs.";
+  }
+  const position = clampPosition(base, at);
+  const target = base[position.paragraph]!;
+  const runFormat = format ?? formatBefore(target, position.offset);
+  const [before, after] = splitRunsAt(target.runs, position.offset);
+  const bullet = target.bullet === true ? { bullet: true as const } : {};
+  const created: Array<StudioSlideTextParagraph> = fitted.map((line, index) => {
+    const runs: Array<StudioSlideTextRun> = [];
+    if (index === 0) {
+      runs.push(...before);
+    }
+    runs.push({ ...runFormat, text: line });
+    if (index === fitted.length - 1) {
+      runs.push(...after);
+    }
+    return { runs: normalizeRuns(runs), ...bullet };
+  });
+  return [...base.slice(0, position.paragraph), ...created, ...base.slice(position.paragraph + 1)];
+};
+
+export const deleteStudioSlideText = (
+  paragraphs: ReadonlyArray<StudioSlideTextParagraph>,
+  range: StudioSlideTextRange,
+): ReadonlyArray<StudioSlideTextParagraph> => {
+  if (paragraphs.length === 0) {
+    return paragraphs;
+  }
+  const { start, end } = orderedRange(paragraphs, range);
+  if (start.paragraph === end.paragraph && start.offset === end.offset) {
+    return paragraphs;
+  }
+  const first = paragraphs[start.paragraph]!;
+  const last = paragraphs[end.paragraph]!;
+  const [keptBefore] = splitRunsAt(first.runs, start.offset);
+  const [, keptAfter] = splitRunsAt(last.runs, end.offset);
+  const joined: StudioSlideTextParagraph = {
+    runs: normalizeRuns([...keptBefore, ...keptAfter]),
+    ...(first.bullet === true ? { bullet: true } : {}),
+  };
+  return [...paragraphs.slice(0, start.paragraph), joined, ...paragraphs.slice(end.paragraph + 1)];
+};
+
+const applyFormat = (
+  run: StudioSlideTextRun,
+  change: StudioSlideTextFormatChange,
+): StudioSlideTextRun => {
+  const { bold, italic, underline, color, ...rest } = run;
+  const nextBold = change.bold ?? bold === true;
+  const nextItalic = change.italic ?? italic === true;
+  const nextUnderline = change.underline ?? underline === true;
+  const nextColor = change.color === undefined ? color : (change.color ?? undefined);
+  return {
+    ...rest,
+    ...(nextBold ? { bold: true } : {}),
+    ...(nextItalic ? { italic: true } : {}),
+    ...(nextUnderline ? { underline: true } : {}),
+    ...(nextColor !== undefined ? { color: nextColor } : {}),
+  };
+};
+
+export const formatStudioSlideText = (
+  paragraphs: ReadonlyArray<StudioSlideTextParagraph>,
+  range: StudioSlideTextRange,
+  change: StudioSlideTextFormatChange,
+): ReadonlyArray<StudioSlideTextParagraph> => {
+  if (paragraphs.length === 0) {
+    return paragraphs;
+  }
+  const { start, end } = orderedRange(paragraphs, range);
+  return paragraphs.map((paragraph, index) => {
+    if (index < start.paragraph || index > end.paragraph) {
+      return paragraph;
+    }
+    const from = index === start.paragraph ? start.offset : 0;
+    const to = index === end.paragraph ? end.offset : paragraphLength(paragraph);
+    if (from >= to) {
+      return paragraph;
+    }
+    const [head, rest] = splitRunsAt(paragraph.runs, from);
+    const [middle, tail] = splitRunsAt(rest, to - from);
+    return {
+      ...paragraph,
+      runs: normalizeRuns([...head, ...middle.map((run) => applyFormat(run, change)), ...tail]),
+    };
+  });
+};
+
+export const setStudioSlideBullets = (
+  paragraphs: ReadonlyArray<StudioSlideTextParagraph>,
+  fromParagraph: number,
+  toParagraph: number,
+  bullet: boolean,
+): ReadonlyArray<StudioSlideTextParagraph> => {
+  const from = clampIndex(Math.min(fromParagraph, toParagraph), paragraphs.length - 1);
+  const to = clampIndex(Math.max(fromParagraph, toParagraph), paragraphs.length - 1);
+  return paragraphs.map((paragraph, index) => {
+    if (index < from || index > to || (paragraph.bullet === true) === bullet) {
+      return paragraph;
+    }
+    return bullet ? { ...paragraph, bullet: true } : { runs: paragraph.runs };
+  });
+};
+
+// ---- Commands ----------------------------------------------------------------
+
+const duplicateSlide = (
+  deck: StudioSlidesDeck,
+  slideId: string,
+  newSlideId: string,
+): StudioSlidesCommandResult => {
+  const index = deck.slides.findIndex((slide) => slide.id === slideId);
+  if (index < 0) {
+    return refuse("That slide no longer exists.");
+  }
+  if (deck.slides.length >= studioMaxSlides) {
+    return refuse(`A deck holds at most ${studioMaxSlides} slides.`);
+  }
+  const taken = deckIds(deck);
+  if (taken.has(newSlideId)) {
+    return refuse("That slide id is already in use.");
+  }
+  const original = deck.slides[index]!;
+  const elements = original.elements.map((el, elementIndex) => {
+    let id = `${newSlideId}-${elementIndex + 1}`;
+    while (taken.has(id)) {
+      id = `${id}-copy`;
+    }
+    taken.add(id);
+    return { ...el, id };
+  });
+  const copy: StudioSlide = { ...original, id: newSlideId, elements };
+  return addSlide(deck, index + 1, copy);
+};
+
+const addSlide = (
+  deck: StudioSlidesDeck,
+  at: number,
+  slide: StudioSlide,
+): StudioSlidesCommandResult => {
+  if (deck.slides.length >= studioMaxSlides) {
+    return refuse(`A deck holds at most ${studioMaxSlides} slides.`);
+  }
+  const taken = deckIds(deck);
+  if (taken.has(slide.id) || slide.elements.some((el) => taken.has(el.id))) {
+    return refuse("That slide reuses an id already in the deck.");
+  }
+  const checked = validateSlideAlone(slide);
+  if (!checked.ok) {
+    return refuse(checked.message);
+  }
+  const index = clampIndex(at, deck.slides.length);
+  return {
+    ok: true,
+    deck: {
+      ...deck,
+      slides: [...deck.slides.slice(0, index), checked.slide, ...deck.slides.slice(index)],
+    },
+  };
+};
+
+export const applyStudioSlidesCommand = (
+  deck: StudioSlidesDeck,
+  command: StudioSlidesCommand,
+): StudioSlidesCommandResult => {
+  switch (command.type) {
+    case "add_slide":
+      return addSlide(deck, command.index, command.slide);
+    case "duplicate_slide":
+      return duplicateSlide(deck, command.slideId, command.newSlideId);
+    case "remove_slide": {
+      if (findSlide(deck, command.slideId) === undefined) {
+        return refuse("That slide no longer exists.");
+      }
+      if (deck.slides.length <= 1) {
+        return refuse("A deck keeps at least one slide.");
+      }
+      return {
+        ok: true,
+        deck: { ...deck, slides: deck.slides.filter((s) => s.id !== command.slideId) },
+      };
+    }
+    case "move_slide": {
+      const from = deck.slides.findIndex((slide) => slide.id === command.slideId);
+      if (from < 0) {
+        return refuse("That slide no longer exists.");
+      }
+      const to = clampIndex(command.toIndex, deck.slides.length - 1);
+      if (from === to) {
+        return { ok: true, deck };
+      }
+      const slides = [...deck.slides];
+      const [moved] = slides.splice(from, 1);
+      slides.splice(to, 0, moved!);
+      return { ok: true, deck: { ...deck, slides } };
+    }
+    case "set_notes":
+      return withSlide(deck, command.slideId, (slide) => {
+        const notes = stripDisallowed(command.notes).slice(0, studioMaxSlideNotesLength);
+        if ((slide.notes ?? "") === notes) {
+          return slide;
+        }
+        const { notes: _old, ...rest } = slide;
+        return notes.length > 0 ? { ...rest, notes } : rest;
+      });
+    case "add_element":
+      return withSlide(deck, command.slideId, (slide) => {
+        if (slide.elements.length >= studioMaxElementsPerSlide) {
+          return `A slide holds at most ${studioMaxElementsPerSlide} objects.`;
+        }
+        if (deckIds(deck).has(command.element.id)) {
+          return "That object id is already in use.";
+        }
+        const element = clampGeometry({ ...command.element });
+        const index = clampIndex(command.index ?? slide.elements.length, slide.elements.length);
+        return {
+          ...slide,
+          elements: [...slide.elements.slice(0, index), element, ...slide.elements.slice(index)],
+        };
+      });
+    case "remove_elements":
+      return withSlide(deck, command.slideId, (slide) => {
+        const removing = new Set(command.elementIds);
+        const elements = slide.elements.filter((el) => !removing.has(el.id));
+        return elements.length === slide.elements.length ? slide : { ...slide, elements };
+      });
+    case "update_element":
+      return withSlide(deck, command.slideId, (slide) => {
+        const el = slide.elements.find((candidate) => candidate.id === command.elementId);
+        if (el === undefined) {
+          return "That object no longer exists.";
+        }
+        const merged = clampGeometry({ ...el, ...command.changes, id: el.id, kind: el.kind });
+        return {
+          ...slide,
+          elements: slide.elements.map((candidate) =>
+            candidate.id === command.elementId ? merged : candidate,
+          ),
+        };
+      });
+    case "insert_text":
+      return withTextElement(deck, command.slideId, command.elementId, (paragraphs) =>
+        insertStudioSlideText(paragraphs, command.at, command.text, command.format),
+      );
+    case "delete_text":
+      return withTextElement(deck, command.slideId, command.elementId, (paragraphs) =>
+        deleteStudioSlideText(paragraphs, command.range),
+      );
+    case "format_text":
+      return withTextElement(deck, command.slideId, command.elementId, (paragraphs) =>
+        formatStudioSlideText(paragraphs, command.range, command.format),
+      );
+    case "set_bullets":
+      return withTextElement(deck, command.slideId, command.elementId, (paragraphs) =>
+        setStudioSlideBullets(
+          paragraphs,
+          command.fromParagraph,
+          command.toParagraph,
+          command.bullet,
+        ),
+      );
+    default: {
+      const exhaustive: never = command;
+      return exhaustive;
+    }
+  }
+};
+
+/** Applies commands in order, stopping at the first one that cannot apply. */
+export const applyStudioSlidesCommands = (
+  deck: StudioSlidesDeck,
+  commands: ReadonlyArray<StudioSlidesCommand>,
+): StudioSlidesCommandResult => {
+  let current = deck;
+  for (const command of commands) {
+    const result = applyStudioSlidesCommand(current, command);
+    if (!result.ok) {
+      return result;
+    }
+    current = result.deck;
+  }
+  return { ok: true, deck: current };
+};
