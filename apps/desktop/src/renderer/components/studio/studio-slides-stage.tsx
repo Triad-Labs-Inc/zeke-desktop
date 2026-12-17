@@ -19,6 +19,7 @@ import {
   resizeBox,
   rotationTowards,
   roundBox,
+  sameBox,
   scaleBoxInto,
   screenToSlidePoint,
   slideCornerHandles,
@@ -115,8 +116,12 @@ const describeElement = (el: StudioSlideElement): string => {
   }
 };
 
-/** A drag that changes objects. A press becomes a move once it travels. */
-type DragGesture =
+/**
+ * A drag that changes objects. A press becomes a move once it travels.
+ * `startBoxes` holds where its objects were when it began: if someone else
+ * moves one meanwhile, the drag is dropped rather than saved over them.
+ */
+type DragGesture = { readonly startBoxes: ReadonlyMap<string, SlideBox> } & (
   | {
       readonly kind: "move";
       readonly start: SlidePoint;
@@ -130,7 +135,8 @@ type DragGesture =
       /** The frame being dragged: the object itself, or the bounds of several. */
       readonly frame: SlideBox;
     }
-  | { readonly kind: "rotate"; readonly id: string };
+  | { readonly kind: "rotate"; readonly id: string }
+);
 
 type Gesture = { readonly pointerId: number } & (
   | DragGesture
@@ -282,16 +288,12 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     [slide.elements],
   );
   // Objects another writer removed drop out of the selection.
-  const selected = useMemo(
-    () => selection.flatMap((id) => elementsById.get(id) ?? []),
-    [elementsById, selection],
-  );
-  const selectedIds = useMemo(() => selected.map((el) => el.id), [selected]);
-  // Copies keep the order objects are drawn in, so they overlap as the originals do.
-  const selectedBottomUp = useMemo(() => {
+  // In drawing order, so copies overlap as the originals do.
+  const selected = useMemo(() => {
     const ids = new Set(selection);
     return elementsBottomUp(slide.elements).filter((el) => ids.has(el.id));
   }, [selection, slide.elements]);
+  const selectedIds = useMemo(() => selected.map((el) => el.id), [selected]);
 
   const shownSlide = useMemo(() => {
     if (preview === null) {
@@ -319,6 +321,14 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       : screenToSlidePoint({ x: event.clientX, y: event.clientY }, rect);
   };
 
+  const boxesOf = (ids: ReadonlyArray<string>): ReadonlyMap<string, SlideBox> =>
+    new Map(
+      ids.flatMap((id) => {
+        const el = elementsById.get(id);
+        return el === undefined ? [] : [[id, elementBox(el)] as const];
+      }),
+    );
+
   const commitBoxes = (boxes: ReadonlyMap<string, SlideBox>, options?: SlidesApplyOptions) => {
     const changed = [...boxes].map(([elementId, box]) => ({ elementId, ...roundBox(box) }));
     if (changed.length > 0) {
@@ -328,16 +338,11 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
 
   // ---- Pointer gestures ------------------------------------------------------
 
-  // The slide a gesture began on. If someone else changes it meanwhile, the
-  // gesture is dropped rather than saved over their change.
-  const gestureSlideRef = useRef<StudioSlide | null>(null);
-
   const begin = (event: PointerEvent<HTMLElement>, gesture: Gesture) => {
     event.preventDefault();
     stageRef.current?.focus({ preventScroll: true });
     stageRef.current?.setPointerCapture?.(event.pointerId);
     gestureRef.current = gesture;
-    gestureSlideRef.current = slide;
   };
 
   const onStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -390,6 +395,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       handle,
       ids: selectedIds,
       frame,
+      startBoxes: boxesOf(selectedIds),
     });
   };
 
@@ -399,17 +405,18 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       return;
     }
     event.stopPropagation();
-    begin(event, { kind: "rotate", pointerId: event.pointerId, id: only.id });
+    begin(event, {
+      kind: "rotate",
+      pointerId: event.pointerId,
+      id: only.id,
+      startBoxes: boxesOf([only.id]),
+    });
   };
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     let gesture = gestureRef.current;
     const point = toSlide(event);
     if (gesture === null || gesture.pointerId !== event.pointerId || point === null) {
-      return;
-    }
-    if (gestureSlideRef.current !== slide) {
-      cancelGesture();
       return;
     }
     if (gesture.kind === "marquee") {
@@ -434,6 +441,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         pointerId: gesture.pointerId,
         start: gesture.start,
         ids: gesture.ids,
+        startBoxes: boxesOf(gesture.ids),
       };
       gestureRef.current = gesture;
     }
@@ -456,7 +464,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     if (gesture === null || gesture.pointerId !== event.pointerId) {
       return;
     }
-    if (cancelled || gestureSlideRef.current !== slide) {
+    if (cancelled) {
       cancelGesture();
       return;
     }
@@ -470,7 +478,14 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       }
       return;
     }
-    if (gesture.kind !== "marquee" && boxes !== null) {
+    if (
+      gesture.kind !== "marquee" &&
+      boxes !== null &&
+      [...gesture.startBoxes].every(([id, start]) => {
+        const el = elementsById.get(id);
+        return el === undefined || sameBox(elementBox(el), start);
+      })
+    ) {
       commitBoxes(boxes);
     }
   };
@@ -578,7 +593,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     const arrow = arrows[event.key];
     if (mod && !event.altKey && !event.shiftKey && key === "d") {
       event.preventDefault();
-      pasteElements(selectedBottomUp);
+      pasteElements(selected);
     } else if (!mod && (event.key === "Delete" || event.key === "Backspace")) {
       event.preventDefault();
       removeSelection();
@@ -595,11 +610,8 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       return;
     }
     event.preventDefault();
-    event.clipboardData.setData(
-      studioSlidesClipboardType,
-      serializeSlideClipboard(selectedBottomUp),
-    );
-    event.clipboardData.setData("text/plain", slideClipboardText(selectedBottomUp));
+    event.clipboardData.setData(studioSlidesClipboardType, serializeSlideClipboard(selected));
+    event.clipboardData.setData("text/plain", slideClipboardText(selected));
   };
 
   const onCut = (event: ClipboardEvent<HTMLDivElement>) => {

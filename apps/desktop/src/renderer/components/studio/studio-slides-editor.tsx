@@ -146,20 +146,23 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       ]),
     [charts, deck.slides],
   );
-  // Images the deck uses, or used when it opened, are its own, even ones too
-  // large to preview, so a cut image still pastes back.
-  const [openedDeck] = useState(deck);
-  const assetIds = useMemo(
+  // Every image the deck has used while open is its own, even ones too large
+  // to preview, so a cut image still pastes back. The set only grows.
+  const usedAssetIds = useMemo(
     () =>
       new Set([
         ...Object.keys(resolvedAssets),
-        ...[...openedDeck.slides, ...deck.slides].flatMap((slide) => [
+        ...deck.slides.flatMap((slide) => [
           ...(slide.background?.assetId !== undefined ? [slide.background.assetId] : []),
           ...slide.elements.flatMap((el) => (el.kind === "image" ? [el.assetId] : [])),
         ]),
       ]),
-    [deck.slides, openedDeck, resolvedAssets],
+    [deck.slides, resolvedAssets],
   );
+  const [assetIds, setAssetIds] = useState<ReadonlySet<string>>(usedAssetIds);
+  if ([...usedAssetIds].some((id) => !assetIds.has(id))) {
+    setAssetIds(new Set([...assetIds, ...usedAssetIds]));
+  }
 
   useLayoutEffect(() => {
     const el = rootRef.current;
