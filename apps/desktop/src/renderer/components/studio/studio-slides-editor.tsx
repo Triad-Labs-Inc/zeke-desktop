@@ -164,6 +164,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   if (currentSlide?.id !== selectionSlideId) {
     setSelectionSlideId(currentSlide?.id);
     setSelection([]);
+    setFormatOpen(false);
   }
   const selectedElements = useMemo(() => {
     const ids = new Set(selection);
