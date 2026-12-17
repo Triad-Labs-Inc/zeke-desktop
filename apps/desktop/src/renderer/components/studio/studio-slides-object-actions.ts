@@ -12,6 +12,7 @@ import {
   type SlideBox,
   studioSlideRect,
 } from "@zeke/shared/studioSlidesGeometry";
+import { isOneGroup } from "@zeke/shared/studioSlidesGroups";
 import type { StudioSlide, StudioSlideElement } from "@zeke/shared/studioSlides";
 
 /**
@@ -67,12 +68,6 @@ export const distributeCommand = (
   axis: "across" | "down",
 ): StudioSlidesCommand =>
   placeCommand(slide, selected, distributeBoxes(selected.map(elementBox), axis));
-
-/** Whether the selection is exactly one group, and so turns and reads as one. */
-export const isOneGroup = (selected: ReadonlyArray<StudioSlideElement>): boolean =>
-  selected.length > 1 &&
-  selected[0]!.groupId !== undefined &&
-  selected.every((el) => el.groupId === selected[0]!.groupId);
 
 /** Two or more objects that are not already one group can be grouped. */
 export const canGroup = (selected: ReadonlyArray<StudioSlideElement>): boolean =>

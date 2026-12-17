@@ -10,6 +10,7 @@ import {
   type SlideAlignment,
   type SlideBox,
 } from "@zeke/shared/studioSlidesGeometry";
+import { isOneGroup } from "@zeke/shared/studioSlidesGroups";
 import type { StudioSlide, StudioSlideElement } from "@zeke/shared/studioSlides";
 import { type KeyboardEvent, memo, type ReactNode, useState } from "react";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
@@ -23,7 +24,6 @@ import {
   canGroup,
   canUngroup,
   groupCommand,
-  isOneGroup,
   ungroupCommand,
   distributeCommand,
   distributions,
@@ -89,6 +89,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   const boxes = selected.map(elementBox);
   const only = boxes.length === 1 ? boxes[0] : undefined;
   const frame = selectionFrame(boxes);
+  const minSize = only !== undefined ? minElementSize(selected[0]!) : 1;
   if (frame === null) {
     // Kept in place with nothing selected, so the slide beside it never moves.
     return (
@@ -106,11 +107,10 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
 
   /** Moves or resizes the selection so its frame becomes `to`. */
   const reframe = (to: SlideBox) => {
-    const min = only !== undefined ? minElementSize(selected[0]!) : 1;
     const target = {
       ...to,
-      width: Math.max(min, to.width),
-      height: Math.max(min, to.height),
+      width: Math.max(minSize, to.width),
+      height: Math.max(minSize, to.height),
     };
     setBoxes(only !== undefined ? [target] : boxes.map((box) => scaleBoxInto(box, frame, target)));
   };
@@ -118,8 +118,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   const setSize = (field: "width" | "height", value: number) => {
     if (lockRatio) {
       // One factor for both sides, so the ratio holds at the smallest and largest sizes too.
-      const min = only !== undefined ? minElementSize(selected[0]!) : 1;
-      reframe({ ...frame, ...sizeKeepingRatio(frame, field, value, min) });
+      reframe({ ...frame, ...sizeKeepingRatio(frame, field, value, minSize) });
     } else {
       reframe({ ...frame, [field]: value });
     }
@@ -265,6 +264,12 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
             >
               Send backward
             </PanelButton>
+            <PanelButton
+              disabled={!canEdit || !canGroup(selected)}
+              onClick={() => apply([groupCommand(slide, selected)])}
+            >
+              Group
+            </PanelButton>
             {canUngroup(selected) ? (
               <PanelButton
                 disabled={!canEdit}
@@ -272,14 +277,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
               >
                 Ungroup
               </PanelButton>
-            ) : (
-              <PanelButton
-                disabled={!canEdit || !canGroup(selected)}
-                onClick={() => apply([groupCommand(slide, selected)])}
-              >
-                Group
-              </PanelButton>
-            )}
+            ) : null}
           </div>
         </section>
       </div>

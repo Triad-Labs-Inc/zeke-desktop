@@ -516,7 +516,7 @@ export const sizeKeepingRatio = (
   return { width: box.width * scale, height: box.height * scale };
 };
 
-// ---- Equal gaps -------------------------------------------------------------
+// ---- Equal gaps and moving -------------------------------------------------
 
 /** A gap drawn while dragging: a line between two objects, and its size. */
 export interface GapMark {
@@ -530,49 +530,71 @@ export interface GapMark {
   readonly size: number;
 }
 
+type Axis = "x" | "y";
+
 const overlap = (aStart: number, aEnd: number, bStart: number, bEnd: number) =>
   Math.min(aEnd, bEnd) - Math.max(aStart, bStart);
-
-type Axis = "x" | "y";
 
 const span = (r: SlideRect, axis: Axis) =>
   axis === "x" ? { start: r.x, end: r.x + r.width } : { start: r.y, end: r.y + r.height };
 
 const cross = (r: SlideRect, axis: Axis) => span(r, axis === "x" ? "y" : "x");
 
-/** The gaps between pairs of objects side by side along `axis` that face each other. */
-const gapsBetween = (others: ReadonlyArray<SlideRect>, axis: Axis): ReadonlyArray<number> =>
-  others.flatMap((a) =>
-    others.flatMap((b) => {
-      const gap = span(b, axis).start - span(a, axis).end;
-      const facing =
-        overlap(
-          cross(a, axis).start,
-          cross(a, axis).end,
-          cross(b, axis).start,
-          cross(b, axis).end,
-        ) > 0;
-      return a !== b && gap > 0 && facing ? [gap] : [];
-    }),
-  );
+const facing = (a: SlideRect, b: SlideRect, axis: Axis) =>
+  overlap(cross(a, axis).start, cross(a, axis).end, cross(b, axis).start, cross(b, axis).end) > 0;
 
-interface GapSnap {
-  readonly shift: number;
-  readonly mark: GapMark;
+/**
+ * The gaps between neighbours along `axis`: from each object to the nearest
+ * one after it that faces it. Objects with another between them are no pair.
+ */
+const neighbourGaps = (rects: ReadonlyArray<SlideRect>, axis: Axis): ReadonlyArray<number> => {
+  const gaps = new Set<number>();
+  for (const a of rects) {
+    let nearest = Infinity;
+    for (const b of rects) {
+      const gap = span(b, axis).start - span(a, axis).end;
+      if (a !== b && gap > 0 && gap < nearest && facing(a, b, axis)) {
+        nearest = gap;
+      }
+    }
+    if (nearest !== Infinity) {
+      gaps.add(nearest);
+    }
+  }
+  return [...gaps];
+};
+
+/** What a move can snap to, worked out once when it starts. */
+export interface MoveSnapTargets {
+  readonly lines: SnapLines;
+  readonly neighbours: ReadonlyArray<SlideRect>;
+  readonly gaps: { readonly x: ReadonlyArray<number>; readonly y: ReadonlyArray<number> };
 }
 
-/** The smallest shift along `axis` that makes the gap to a facing neighbour match `gaps`. */
-const nearestGapSnap = (
+/** The slide's lines and every still object's edges, centres and neighbour gaps. */
+export const moveSnapTargets = (
+  others: ReadonlyArray<SlideBox>,
+  slide: SlideRect,
+): MoveSnapTargets => {
+  const neighbours = others.map(boxBounds);
+  return {
+    lines: snapLinesFor(others, slide),
+    neighbours,
+    gaps: { x: neighbourGaps(neighbours, "x"), y: neighbourGaps(neighbours, "y") },
+  };
+};
+
+/** The smallest shift along `axis` that makes the gap to a facing neighbour one of `gaps`. */
+const gapSnapOnAxis = (
   moving: SlideRect,
-  others: ReadonlyArray<SlideRect>,
-  gaps: ReadonlyArray<number>,
+  targets: MoveSnapTargets,
   axis: Axis,
   threshold: number,
-): GapSnap | null => {
+): { readonly shift: number; readonly mark: GapMark } | null => {
   const self = span(moving, axis);
   const side = cross(moving, axis);
-  let best: GapSnap | null = null;
-  for (const other of others) {
+  let best: { shift: number; mark: GapMark } | null = null;
+  for (const other of targets.neighbours) {
     const o = span(other, axis);
     const c = cross(other, axis);
     const shared = overlap(side.start, side.end, c.start, c.end);
@@ -580,52 +602,66 @@ const nearestGapSnap = (
       continue;
     }
     const at = Math.max(side.start, c.start) + shared / 2;
-    for (const size of gaps) {
-      // The neighbour before the object, then the one after it.
-      const before = o.end + size - self.start;
-      const after = o.start - size - self.end;
-      for (const shift of [before, after]) {
+    for (const size of targets.gaps[axis]) {
+      const candidates = [
+        // The neighbour before the object, then the one after it.
+        {
+          shift: o.end + size - self.start,
+          mark: { axis, from: o.end, to: o.end + size, at, size },
+        },
+        {
+          shift: o.start - size - self.end,
+          mark: { axis, from: o.start - size, to: o.start, at, size },
+        },
+      ];
+      for (const candidate of candidates) {
         if (
-          Math.abs(shift) > threshold ||
-          (best !== null && Math.abs(shift) >= Math.abs(best.shift))
+          Math.abs(candidate.shift) <= threshold &&
+          (best === null || Math.abs(candidate.shift) < Math.abs(best.shift))
         ) {
-          continue;
+          best = candidate;
         }
-        const isBefore = shift === before;
-        best = {
-          shift,
-          mark: isBefore
-            ? { axis, from: o.end, to: o.end + size, at, size }
-            : { axis, from: o.start - size, to: o.start, at, size },
-        };
       }
     }
   }
   return best;
 };
 
-export interface EqualGapResult {
-  /** How far to move further on each axis, or 0 when no gap matched. */
+/** What a move snapped to: how far further to go, the lines met and the gaps matched. */
+export interface MoveSnap {
   readonly dx: number;
   readonly dy: number;
-  readonly marks: ReadonlyArray<GapMark>;
+  readonly guides: SnapLines;
+  readonly gaps: ReadonlyArray<GapMark>;
 }
 
 /**
- * Snaps a moving rectangle so its gap to a neighbour equals a gap between two
- * other objects, within `threshold` slide units, on each axis on its own.
+ * Snaps a moving rectangle, on each axis on its own, to whichever is nearer:
+ * an edge or centre line, or a gap that matches one between neighbours.
  */
-export const snapToEqualGap = (
+export const snapMove = (
   moving: SlideRect,
-  others: ReadonlyArray<SlideRect>,
+  targets: MoveSnapTargets,
   threshold: number,
-): EqualGapResult => {
-  const x = nearestGapSnap(moving, others, gapsBetween(others, "x"), "x", threshold);
-  const y = nearestGapSnap(moving, others, gapsBetween(others, "y"), "y", threshold);
+): MoveSnap => {
+  const edges = snapRect(moving, targets.lines, threshold);
+  const pick = (axis: Axis) => {
+    const edgeShift = axis === "x" ? edges.dx : edges.dy;
+    const edgeLines = edges.guides[axis];
+    const gap = gapSnapOnAxis(moving, targets, axis, threshold);
+    const gapNearer =
+      gap !== null && (edgeLines.length === 0 || Math.abs(gap.shift) < Math.abs(edgeShift));
+    return gapNearer
+      ? { shift: gap.shift, lines: [] as ReadonlyArray<number>, gap: gap.mark }
+      : { shift: edgeShift, lines: edgeLines, gap: null };
+  };
+  const x = pick("x");
+  const y = pick("y");
   return {
-    dx: x?.shift ?? 0,
-    dy: y?.shift ?? 0,
-    marks: [...(x !== null ? [x.mark] : []), ...(y !== null ? [y.mark] : [])],
+    dx: x.shift,
+    dy: y.shift,
+    guides: { x: x.lines, y: y.lines },
+    gaps: [x.gap, y.gap].flatMap((gap) => (gap === null ? [] : [gap])),
   };
 };
 

@@ -9,7 +9,8 @@ import {
   type SlideBox,
   snapLinesFor,
   snapRect,
-  snapToEqualGap,
+  moveSnapTargets,
+  snapMove,
 } from "../src/studioSlidesGeometry.ts";
 import { renderStudioSlideSvg } from "../src/studioSlidesSvg.ts";
 import {
@@ -57,37 +58,32 @@ describe("snapping", () => {
 });
 
 describe("equal gaps", () => {
+  const slide = { x: 0, y: 0, width: 1280, height: 720 };
   // Two boxes side by side with an 80-unit gap between them.
-  const left = { x: 100, y: 100, width: 100, height: 50 };
-  const middle = { x: 280, y: 100, width: 100, height: 50 };
+  const pair = [box(100, 100), box(280, 100)];
 
   it("snaps across so the gap to a neighbour matches a gap nearby, and marks it", () => {
-    // Moving box 77 units right of the middle one: within 4 of the 80 gap.
-    const result = snapToEqualGap({ x: 457, y: 110, width: 100, height: 50 }, [left, middle], 4);
+    // Moving box 77 units right of the second one: within 4 of the 80 gap.
+    const result = snapMove(box(457, 110), moveSnapTargets(pair, slide), 4);
     expect(result.dx).toBe(3);
-    expect(result.marks).toEqual([{ axis: "x", from: 380, to: 460, at: 130, size: 80 }]);
+    expect(result.gaps).toEqual([{ axis: "x", from: 380, to: 460, at: 130, size: 80 }]);
   });
 
   it("snaps down the same way, and leaves far or unfacing boxes alone", () => {
-    const top = { x: 100, y: 100, width: 100, height: 50 };
-    const below = { x: 100, y: 210, width: 100, height: 50 };
-    // 58 units below `below`; the gap above it is 60.
-    expect(
-      snapToEqualGap({ x: 120, y: 318, width: 80, height: 40 }, [top, below], 4),
-    ).toMatchObject({
-      dx: 0,
+    const column = [box(100, 100), box(100, 210)];
+    // 58 units below the second box; the gap above it is 60.
+    expect(snapMove(box(120, 318, 80, 40), moveSnapTargets(column, slide), 4)).toMatchObject({
       dy: 2,
     });
-    // Too far from any matching gap.
-    expect(snapToEqualGap({ x: 470, y: 110, width: 100, height: 50 }, [left, middle], 4)).toEqual({
-      dx: 0,
-      dy: 0,
-      marks: [],
-    });
-    // Not facing the neighbours: no gap to match.
-    expect(
-      snapToEqualGap({ x: 457, y: 400, width: 100, height: 50 }, [left, middle], 4).marks,
-    ).toEqual([]);
+    expect(snapMove(box(470, 110), moveSnapTargets(pair, slide), 4).gaps).toEqual([]);
+    expect(snapMove(box(457, 400), moveSnapTargets(pair, slide), 4).gaps).toEqual([]);
+  });
+
+  it("only matches gaps between neighbours, not across an object between them", () => {
+    // A, B and C in a row 50 apart; A to C across B is 200, which is no gap.
+    const row = [box(0, 300), box(150, 300), box(300, 300)];
+    const targets = moveSnapTargets(row, slide);
+    expect(targets.gaps.x).toEqual([50]);
   });
 });
 

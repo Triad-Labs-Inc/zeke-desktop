@@ -1,4 +1,5 @@
 import { validateStudioSlide } from "./studioSlides.ts";
+import { regroupPasted } from "./studioSlidesGroups.ts";
 import type { StudioSlide, StudioSlideElement } from "./studioSlidesTypes.ts";
 
 /**
@@ -139,38 +140,11 @@ export const planSlidePaste = (
     }
   }
   return {
-    elements: regroup(usable, context.newId).map((el) => ({
+    elements: regroupPasted(usable, context.newId).map((el) => ({
       ...el,
       x: el.x + offset,
       y: el.y + offset,
     })),
     skipped: copied.length - usable.length,
   };
-};
-
-/**
- * Gives each pasted group a new id, so it never joins a group already on the
- * slide. A group left with one object, after others were left out, is no group.
- */
-const regroup = (
-  elements: ReadonlyArray<StudioSlideElement>,
-  newId: () => string,
-): ReadonlyArray<StudioSlideElement> => {
-  const counts = new Map<string, number>();
-  for (const el of elements) {
-    if (el.groupId !== undefined) {
-      counts.set(el.groupId, (counts.get(el.groupId) ?? 0) + 1);
-    }
-  }
-  const renamed = new Map(
-    [...counts].flatMap(([id, count]) => (count >= 2 ? [[id, newId()] as const] : [])),
-  );
-  return elements.map((el) => {
-    if (el.groupId === undefined) {
-      return el;
-    }
-    const { groupId, ...rest } = el;
-    const next = renamed.get(groupId);
-    return next === undefined ? rest : { ...rest, groupId: next };
-  });
 };

@@ -1,4 +1,5 @@
 import { validateStudioSlide } from "./studioSlides.ts";
+import { withWholeGroups } from "./studioSlidesGroups.ts";
 import {
   elementBox,
   elementsBottomUp,
@@ -63,22 +64,6 @@ interface ElementChangesByKind {
   readonly table: Partial<Omit<StudioSlideTableElement, "id" | "kind">>;
   readonly chart: Partial<Omit<StudioSlideChartElement, "id" | "kind">>;
 }
-
-/** The ids, with every other member of any group among them. */
-export const withWholeGroups = (
-  elements: ReadonlyArray<StudioSlideElement>,
-  ids: Iterable<string>,
-): ReadonlySet<string> => {
-  const chosen = new Set(ids);
-  const groups = new Set(
-    elements.flatMap((el) => (chosen.has(el.id) && el.groupId !== undefined ? [el.groupId] : [])),
-  );
-  return new Set(
-    elements
-      .filter((el) => chosen.has(el.id) || (el.groupId !== undefined && groups.has(el.groupId)))
-      .map((el) => el.id),
-  );
-};
 
 /** Where objects go in the stack: one step, or all the way. */
 export type StudioSlideArrangement = "forward" | "backward" | "front" | "back";
@@ -753,12 +738,13 @@ export const applyStudioSlidesCommand = (
       });
     case "group_elements":
       return withSlide(deck, command.slideId, (slide) => {
-        const members = withWholeGroups(slide.elements, command.elementIds);
+        const members = new Set(withWholeGroups(slide.elements, command.elementIds));
         if (members.size < 2) {
           return "Select two or more objects to group them.";
         }
-        const inUse = deck.slides.some((s) =>
-          s.elements.some((el) => el.groupId === command.groupId && !members.has(el.id)),
+        // A group lives on one slide; the same id on another slide is another group.
+        const inUse = slide.elements.some(
+          (el) => el.groupId === command.groupId && !members.has(el.id),
         );
         if (inUse) {
           return "That group id is already in use.";
@@ -772,7 +758,7 @@ export const applyStudioSlidesCommand = (
       });
     case "ungroup_elements":
       return withSlide(deck, command.slideId, (slide) => {
-        const members = withWholeGroups(slide.elements, command.elementIds);
+        const members = new Set(withWholeGroups(slide.elements, command.elementIds));
         let changed = false;
         const elements = slide.elements.map((el) => {
           if (!members.has(el.id) || el.groupId === undefined) {

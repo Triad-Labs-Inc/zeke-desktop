@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { planSlidePaste } from "../src/studioSlidesClipboard.ts";
-import { applyStudioSlidesCommand, withWholeGroups } from "../src/studioSlidesCommands.ts";
+import { applyStudioSlidesCommand } from "../src/studioSlidesCommands.ts";
+import { selectionUnits, withWholeGroups } from "../src/studioSlidesGroups.ts";
 import { rotateBoxAbout } from "../src/studioSlidesGeometry.ts";
 import { validateStudioSlidesDeck } from "../src/studioSlides.ts";
 import {
@@ -56,7 +57,8 @@ describe("grouping", () => {
       groupId: "g2",
     });
     expect(groupsOf(grouped)).toEqual({ a: "g2", b: "g2", c: "g2", d: null });
-    expect(withWholeGroups(grouped, ["c"])).toEqual(new Set(["a", "b", "c"]));
+    expect(withWholeGroups(grouped, ["c"])).toEqual(["a", "b", "c"]);
+    expect(selectionUnits(grouped)).toEqual([["a", "b", "c"], ["d"]]);
   });
 
   it("refuses one object or a group id in use, and ungroups every group touched", () => {

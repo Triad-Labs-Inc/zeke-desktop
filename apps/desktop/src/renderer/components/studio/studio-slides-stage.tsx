@@ -6,37 +6,27 @@ import {
   slideClipboardText,
   studioSlidesClipboardType,
 } from "@zeke/shared/studioSlidesClipboard";
-import { type StudioSlidesCommand, withWholeGroups } from "@zeke/shared/studioSlidesCommands";
+import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import { isOneGroup, selectionUnits, withWholeGroups } from "@zeke/shared/studioSlidesGroups";
 import {
-  boundsOfBoxes,
   boxContainsPoint,
-  type SnapLines,
-  snapLinesFor,
-  snapRect,
-  snapToEqualGap,
-  rotateBoxAbout,
-  boxCentre,
-  type GapMark,
-  boxBounds,
+  boxesStillAt,
   elementBox,
   elementsBottomUp,
   minElementSize,
   moveBox,
+  moveSnapTargets,
   rectBetween,
   rectTouchesBox,
-  resizeBox,
-  rotationTowards,
-  boxesStillAt,
-  scaleBoxInto,
   screenToSlidePoint,
   selectionFrame,
-  studioSlideRect,
-  slideCornerHandles,
   type SlideBox,
+  slideCornerHandles,
   type SlidePoint,
   type SlideRect,
   type SlideResizeHandle,
   slideResizeHandles,
+  studioSlideRect,
   withElementBox,
 } from "@zeke/shared/studioSlidesGeometry";
 import {
@@ -65,11 +55,16 @@ import {
   arrangements,
   canGroup,
   groupCommand,
-  isOneGroup,
   setGeometryCommand,
   ungroupCommand,
 } from "./studio-slides-object-actions.ts";
-import { BoxOutline, SelectionFrame } from "./studio-slides-selection-frame.tsx";
+import {
+  dragPreview,
+  type Gesture,
+  pressSelection,
+  type ShownDrag,
+} from "./studio-slides-gestures.ts";
+import { BoxOutline, GapMarker, SelectionFrame } from "./studio-slides-selection-frame.tsx";
 
 /** "fit" sizes the slide to the space; a number is a zoom, where 1 is 1280 px wide. */
 export type SlidesZoom = "fit" | number;
@@ -142,192 +137,6 @@ const describeElement = (el: StudioSlideElement): string => {
 };
 
 /**
- * A drag that changes objects. A press becomes a move once it travels.
- * `startBoxes` is where its objects were at the press, the one snapshot the
- * preview works from. If someone else moves one meanwhile, the drag is
- * dropped rather than saved over them.
- */
-type DragGesture = {
-  readonly start: SlidePoint;
-  readonly startBoxes: ReadonlyMap<string, SlideBox>;
-} & (
-  | {
-      readonly kind: "move";
-      /** Edges and centres of the slide and of every object not moving. */
-      readonly snapLines: SnapLines;
-      /** The upright bounds of every object not moving, for equal gaps. */
-      readonly neighbours: ReadonlyArray<SlideRect>;
-    }
-  | {
-      readonly kind: "resize";
-      readonly handle: SlideResizeHandle;
-      /** The frame being dragged: the object itself, or the bounds of several. */
-      readonly frame: SlideBox;
-      /** The smallest width and height: 0 for a single line. */
-      readonly minSize: number;
-    }
-  | {
-      readonly kind: "rotate";
-      /** For a group, the frame its members turn about; null for one object. */
-      readonly groupFrame: SlideBox | null;
-    }
-);
-
-type Gesture = { readonly pointerId: number } & (
-  | DragGesture
-  | {
-      readonly kind: "press";
-      readonly startScreen: SlidePoint;
-      readonly start: SlidePoint;
-      /** Pressed on an already selected object without Shift; a click alone selects only it. */
-      readonly narrowTo: ReadonlyArray<string> | null;
-      /** Where the objects a drag would move were at the press. */
-      readonly startBoxes: ReadonlyMap<string, SlideBox>;
-      /** Whether dragging moves them: not in a read-only deck, nor after Shift took one out. */
-      readonly movable: boolean;
-    }
-  | {
-      readonly kind: "marquee";
-      readonly start: SlidePoint;
-      /** What the marquee adds to: the selection with Shift, nothing without. */
-      readonly base: ReadonlyArray<string>;
-      /** The selection before the press, for Escape to give back. */
-      readonly before: ReadonlyArray<string>;
-    }
-);
-
-/**
- * What a press selects. `unit` is the object pressed, or its whole group:
- * a group is selected, moved and Shift-clicked as one.
- */
-const pressSelection = (
-  selectedIds: ReadonlyArray<string>,
-  unit: ReadonlyArray<string>,
-  shiftKey: boolean,
-): {
-  readonly ids: ReadonlyArray<string>;
-  readonly narrowTo: ReadonlyArray<string> | null;
-  readonly removed: boolean;
-} => {
-  const isSelected = unit.every((id) => selectedIds.includes(id));
-  if (shiftKey) {
-    return isSelected
-      ? { ids: selectedIds.filter((id) => !unit.includes(id)), narrowTo: null, removed: true }
-      : {
-          ids: [...selectedIds, ...unit.filter((id) => !selectedIds.includes(id))],
-          narrowTo: null,
-          removed: false,
-        };
-  }
-  if (!isSelected) {
-    return { ids: unit, narrowTo: null, removed: false };
-  }
-  // A plain click on one of several selected units selects only it, unless it drags.
-  return {
-    ids: selectedIds,
-    narrowTo: selectedIds.length > unit.length ? unit : null,
-    removed: false,
-  };
-};
-
-/** Where a drag puts its objects, and the guides a move snapped to. */
-interface DragFrame {
-  readonly boxes: ReadonlyMap<string, SlideBox>;
-  readonly guides: SnapLines;
-  /** Gaps a move matched to a gap between other objects. */
-  readonly gaps: ReadonlyArray<GapMark>;
-}
-
-/** What a running drag shows over the slide. */
-interface ShownDrag extends DragFrame {
-  /** Where a move began, drawn dashed. */
-  readonly ghost: SlideBox | null;
-}
-
-const noGuides: SnapLines = { x: [], y: [] };
-
-/**
- * Where a drag puts its objects with the pointer at `point`. A move snaps its
- * bounds to the nearest edges and centres within `snapWithin` slide units,
- * unless `snapWithin` is null (⌘ held).
- */
-const dragPreview = (
-  gesture: DragGesture,
-  point: SlidePoint,
-  shiftKey: boolean,
-  snapWithin: number | null,
-): DragFrame => {
-  const place = (to: (box: SlideBox) => SlideBox) =>
-    new Map([...gesture.startBoxes].map(([id, box]) => [id, to(box)] as const));
-  const dx = point.x - gesture.start.x;
-  const dy = point.y - gesture.start.y;
-  switch (gesture.kind) {
-    case "move": {
-      const moved = place((box) => moveBox(box, dx, dy));
-      const bounds = boundsOfBoxes([...moved.values()]);
-      if (snapWithin === null || bounds === null) {
-        return { boxes: moved, guides: noGuides, gaps: [] };
-      }
-      // On each axis, whichever is nearer: an edge or centre line, or an equal gap.
-      const edges = snapRect(bounds, gesture.snapLines, snapWithin);
-      const gaps = snapToEqualGap(bounds, gesture.neighbours, snapWithin);
-      const gapWins = (axis: "x" | "y") => {
-        const mark = gaps.marks.some((m) => m.axis === axis);
-        const edge = axis === "x" ? edges.dx : edges.dy;
-        const gap = axis === "x" ? gaps.dx : gaps.dy;
-        const edgeMet = (axis === "x" ? edges.guides.x : edges.guides.y).length > 0;
-        return mark && (!edgeMet || Math.abs(gap) < Math.abs(edge));
-      };
-      const gapX = gapWins("x");
-      const gapY = gapWins("y");
-      return {
-        boxes: place((box) =>
-          moveBox(box, dx + (gapX ? gaps.dx : edges.dx), dy + (gapY ? gaps.dy : edges.dy)),
-        ),
-        guides: { x: gapX ? [] : edges.guides.x, y: gapY ? [] : edges.guides.y },
-        gaps: gaps.marks.filter((m) => (m.axis === "x" ? gapX : gapY)),
-      };
-    }
-    case "resize": {
-      const frame = resizeBox(gesture.frame, gesture.handle, dx, dy, {
-        keepRatio: shiftKey,
-        minWidth: gesture.minSize,
-        minHeight: gesture.minSize,
-      });
-      return {
-        boxes:
-          gesture.startBoxes.size === 1
-            ? place(() => frame)
-            : place((box) => scaleBoxInto(box, gesture.frame, frame)),
-        guides: noGuides,
-        gaps: [],
-      };
-    }
-    case "rotate": {
-      const { groupFrame } = gesture;
-      return {
-        boxes:
-          groupFrame === null
-            ? place((box) => ({ ...box, rotation: rotationTowards(box, point, shiftKey) }))
-            : place((box) =>
-                rotateBoxAbout(
-                  box,
-                  boxCentre(groupFrame),
-                  rotationTowards(groupFrame, point, shiftKey),
-                ),
-              ),
-        guides: noGuides,
-        gaps: [],
-      };
-    }
-    default: {
-      const exhaustive: never = gesture;
-      return exhaustive;
-    }
-  }
-};
-
-/**
  * The slide being edited: the slide itself with selection frames, handles and
  * a marquee drawn over it. Every gesture ends as one change, so one undo
  * takes it back; while it runs, only a preview of the moved objects changes.
@@ -351,8 +160,11 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
   // Compared with the latest selection, which two quick moves can outrun.
-  const select = (ids: ReadonlyArray<string>) =>
-    onSelectionChange((current) => (sameIds(current, ids) ? current : ids));
+  // A selection always holds whole groups.
+  const select = (ids: ReadonlyArray<string>) => {
+    const whole = withWholeGroups(slide.elements, ids);
+    onSelectionChange((current) => (sameIds(current, whole) ? current : whole));
+  };
   // What a running drag shows: where its objects are, the guides it snapped
   // to, and the outline of where it began. The ref holds the same, for the
   // drag's end, which may come before it renders.
@@ -479,7 +291,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     }
     const press = pressSelection(
       selectedIds,
-      [...withWholeGroups(slide.elements, [hit.id])],
+      withWholeGroups(slide.elements, [hit.id]),
       event.shiftKey,
     );
     select(press.ids);
@@ -525,12 +337,17 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     if (point === null) {
       return;
     }
+    const startBoxes = boxesOf(selectedIds);
+    const frame = selectionFrame([...startBoxes.values()]);
+    if (frame === null) {
+      return;
+    }
     begin(event, {
       kind: "rotate",
       pointerId: event.pointerId,
       start: point,
-      startBoxes: boxesOf(selectedIds),
-      groupFrame: oneGroup ? selectionFrame(selected.map(elementBox)) : null,
+      startBoxes,
+      frame,
     });
   };
 
@@ -546,7 +363,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       const touched = slide.elements
         .filter((el) => rectTouchesBox(rect, elementBox(el)))
         .map((el) => el.id);
-      select([...withWholeGroups(slide.elements, [...gesture.base, ...touched])]);
+      select([...gesture.base, ...touched]);
       return;
     }
     if (gesture.kind === "press") {
@@ -564,8 +381,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         pointerId: gesture.pointerId,
         start: gesture.start,
         startBoxes,
-        snapLines: snapLinesFor(still, studioSlideRect),
-        neighbours: still.map(boxBounds),
+        targets: moveSnapTargets(still, studioSlideRect),
       };
       gestureRef.current = gesture;
     }
@@ -685,12 +501,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
 
   const stepThroughObjects = (event: KeyboardEvent<HTMLDivElement>) => {
     // Each object on its own, or each group as one, in list order.
-    const units: Array<ReadonlyArray<string>> = [];
-    for (const el of slide.elements) {
-      if (!units.some((unit) => unit.includes(el.id))) {
-        units.push([...withWholeGroups(slide.elements, [el.id])]);
-      }
-    }
+    const units = selectionUnits(slide.elements);
     const current = units.findIndex(
       (unit) => unit.length === selectedIds.length && unit.every((id) => selectedIds.includes(id)),
     );
@@ -921,31 +732,3 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     </div>
   );
 });
-
-/** A gap a move matched: a clay line across it and a pill with its size. */
-function GapMarker({ gap, scale }: { readonly gap: GapMark; readonly scale: number }) {
-  const across = gap.axis === "x";
-  const length = (gap.to - gap.from) * scale;
-  const middle = ((gap.from + gap.to) / 2) * scale;
-  return (
-    <>
-      <div
-        data-testid="slides-gap"
-        className={across ? "absolute h-px bg-clay" : "absolute w-px bg-clay"}
-        style={
-          across
-            ? { left: gap.from * scale, top: gap.at * scale, width: length }
-            : { top: gap.from * scale, left: gap.at * scale, height: length }
-        }
-      />
-      <span
-        className="absolute -translate-x-1/2 -translate-y-1/2 rounded bg-clay px-[5px] py-px text-[10px]/[14px] font-semibold text-white"
-        style={
-          across ? { left: middle, top: gap.at * scale } : { left: gap.at * scale, top: middle }
-        }
-      >
-        {Math.round(gap.size)}
-      </span>
-    </>
-  );
-}
