@@ -72,6 +72,8 @@ const renderEditor = (session: StudioSlidesSession, title = "Q4 Review") =>
       title={title}
       subtitle="Studio · Only you"
       charts={[]}
+      // The document declares this photo, though it is too large to preview.
+      assetIds={["big-photo"]}
       resolvedAssets={{}}
       exporting={false}
       onExportPdf={async () => undefined}
@@ -125,7 +127,7 @@ describe("editing objects on the slide", () => {
 
       // Shift-drag its bottom-right handle: the ratio holds.
       const handle = stage.querySelector('[data-handle="se"]')!;
-      drag(handle, stage, at(zoom, 340, 230), at(zoom, 540, 230), { shiftKey: true });
+      drag(handle, stage, at(zoom, 340, 230), at(zoom, 540, 330), { shiftKey: true });
       expect(elementOf(session, "a")).toMatchObject({ x: 140, y: 130, width: 400, height: 200 });
 
       // Turn it a quarter by pulling the knob to the right of its centre.
@@ -152,6 +154,7 @@ describe("editing objects on the slide", () => {
         title="Q4 Review"
         subtitle="Studio · Only you"
         charts={[]}
+        assetIds={[]}
         resolvedAssets={{}}
         exporting={false}
         onExportPdf={async () => undefined}
@@ -245,6 +248,7 @@ describe("editing objects on the slide", () => {
           title="Deck A"
           subtitle="Studio · Only you"
           charts={[]}
+          assetIds={[]}
           resolvedAssets={{}}
           exporting={false}
           onExportPdf={async () => undefined}
@@ -255,6 +259,7 @@ describe("editing objects on the slide", () => {
           title="Deck B"
           subtitle="Studio · Only you"
           charts={[]}
+          assetIds={[]}
           resolvedAssets={{}}
           exporting={false}
           onExportPdf={async () => undefined}

@@ -568,6 +568,7 @@ const buildSlidesPreviewPayload = (args: {
         version,
         deck,
         charts,
+        assetIds: [...assetIds],
         resolvedAssets,
         ...(companionPdfBytes !== undefined ? { companionPdfBytes } : {}),
       },

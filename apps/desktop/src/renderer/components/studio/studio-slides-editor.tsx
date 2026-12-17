@@ -81,6 +81,8 @@ export interface StudioSlidesEditorProps {
   /** Under the title, such as "Studio · Only you". */
   readonly subtitle: string;
   readonly charts: ReadonlyArray<StudioChartSpec>;
+  /** Every image file the document declares, previewed or not. */
+  readonly assetIds: ReadonlyArray<string>;
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
   readonly exporting: boolean;
   readonly onExportPdf: () => Promise<void>;
@@ -109,6 +111,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   title,
   subtitle,
   charts,
+  assetIds,
   resolvedAssets,
   exporting,
   onExportPdf,
@@ -146,23 +149,12 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       ]),
     [charts, deck.slides],
   );
-  // Every image the deck has used while open is its own, even ones too large
-  // to preview, so a cut image still pastes back. The set only grows.
-  const usedAssetIds = useMemo(
-    () =>
-      new Set([
-        ...Object.keys(resolvedAssets),
-        ...deck.slides.flatMap((slide) => [
-          ...(slide.background?.assetId !== undefined ? [slide.background.assetId] : []),
-          ...slide.elements.flatMap((el) => (el.kind === "image" ? [el.assetId] : [])),
-        ]),
-      ]),
-    [deck.slides, resolvedAssets],
+  // The images this document has, including ones too large to preview, so a
+  // cut image still pastes back and one the document no longer has does not.
+  const assetIdSet = useMemo(
+    () => new Set([...assetIds, ...Object.keys(resolvedAssets)]),
+    [assetIds, resolvedAssets],
   );
-  const [assetIds, setAssetIds] = useState<ReadonlySet<string>>(usedAssetIds);
-  if ([...usedAssetIds].some((id) => !assetIds.has(id))) {
-    setAssetIds(new Set([...assetIds, ...usedAssetIds]));
-  }
 
   useLayoutEffect(() => {
     const el = rootRef.current;
@@ -506,7 +498,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   charts={charts}
                   resolvedAssets={resolvedAssets}
                   chartIds={chartIds}
-                  assetIds={assetIds}
+                  assetIds={assetIdSet}
                   canEdit={canEdit}
                   zoom={zoom}
                   apply={apply}

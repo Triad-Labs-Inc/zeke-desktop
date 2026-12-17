@@ -103,18 +103,19 @@ describe("resizing", () => {
   });
 
   it("keeps the ratio with Shift, from a corner or an edge", () => {
+    // A corner follows the drag along the diagonal.
     expect(settled(resizeBox(box, "se", 100, 0, ratio))).toEqual({
+      x: 100,
+      y: 100,
+      width: 280,
+      height: 140,
+      rotation: 0,
+    });
+    expect(settled(resizeBox(box, "se", 100, 50, ratio))).toEqual({
       x: 100,
       y: 100,
       width: 300,
       height: 150,
-      rotation: 0,
-    });
-    expect(settled(resizeBox(box, "se", 0, 100, ratio))).toEqual({
-      x: 100,
-      y: 100,
-      width: 400,
-      height: 200,
       rotation: 0,
     });
     // An edge grows the other side evenly about the middle.
@@ -131,17 +132,28 @@ describe("resizing", () => {
     expect(settled(resizeBox(box, "se", -100, 0, ratio))).toEqual({
       x: 100,
       y: 100,
-      width: 100,
-      height: 50,
+      width: 120,
+      height: 60,
       rotation: 0,
     });
     expect(settled(resizeBox(box, "nw", 0, 50, ratio))).toEqual({
-      x: 200,
-      y: 150,
-      width: 100,
-      height: 50,
+      x: 120,
+      y: 110,
+      width: 180,
+      height: 90,
       rotation: 0,
     });
+  });
+
+  it("changes size smoothly with Shift as the pointer crosses the diagonal", () => {
+    const sizes = [
+      [-99, 51],
+      [-100, 50],
+      [-101, 49],
+    ].map(([dx, dy]) => resizeBox(box, "se", dx!, dy!, ratio).width);
+    // A one-unit pointer step changes the size by about as much, never a jump.
+    expect(Math.abs(sizes[0]! - sizes[1]!)).toBeLessThan(2);
+    expect(Math.abs(sizes[1]! - sizes[2]!)).toBeLessThan(2);
   });
 
   it("never goes below the minimum size, and a line may be 0 tall", () => {

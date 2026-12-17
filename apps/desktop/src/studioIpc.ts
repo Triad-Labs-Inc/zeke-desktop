@@ -479,6 +479,8 @@ export interface StudioLibraryFileSlidesPreviewPayload {
   readonly version: StudioLibraryFileVersion | null;
   readonly deck: StudioSlidesDeck;
   readonly charts: ReadonlyArray<StudioChartSpec>;
+  /** Every image file the document declares, previewed or not. */
+  readonly assetIds: ReadonlyArray<string>;
   readonly resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>>;
   readonly companionPdfBytes?: Uint8Array;
 }

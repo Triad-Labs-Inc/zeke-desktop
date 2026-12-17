@@ -105,6 +105,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
           : "Studio · Only you"
       }
       charts={payload.charts}
+      assetIds={payload.assetIds}
       resolvedAssets={payload.resolvedAssets}
       exporting={exporting}
       onExportPdf={onExportPdf}

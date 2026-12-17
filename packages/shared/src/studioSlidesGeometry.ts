@@ -101,12 +101,12 @@ export const resizeBox = (
   if (options.keepRatio && box.width > 0 && box.height > 0) {
     const ratio = box.width / box.height;
     if (sx !== 0 && sy !== 0) {
-      // A corner follows whichever side changed more, growing or shrinking.
-      if (Math.abs(width / box.width - 1) >= Math.abs(height / box.height - 1)) {
-        height = width / ratio;
-      } else {
-        width = height * ratio;
-      }
+      // A corner follows the drag along the box's diagonal, so the size
+      // changes smoothly however the pointer crosses it.
+      const scale =
+        (width * box.width + height * box.height) / (box.width ** 2 + box.height ** 2);
+      width = box.width * scale;
+      height = box.height * scale;
     } else if (sx !== 0) {
       height = width / ratio;
     } else {

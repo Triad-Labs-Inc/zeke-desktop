@@ -88,6 +88,7 @@ const renderEditor = (
       title="Q4 Review"
       subtitle="Studio · Only you"
       charts={[revenueChart]}
+      assetIds={Object.keys(resolvedAssets)}
       resolvedAssets={resolvedAssets}
       exporting={false}
       onExportPdf={overrides.onExportPdf ?? (async () => undefined)}
@@ -169,6 +170,7 @@ const deckPayload = (
   version,
   deck: fiveSlideDeck,
   charts: [revenueChart],
+  assetIds: Object.keys(resolvedAssets),
   resolvedAssets,
 });
 
