@@ -146,17 +146,19 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       ]),
     [charts, deck.slides],
   );
-  // Images the deck already uses are its own, even ones too large to preview.
+  // Images the deck uses, or used when it opened, are its own, even ones too
+  // large to preview, so a cut image still pastes back.
+  const [openedDeck] = useState(deck);
   const assetIds = useMemo(
     () =>
       new Set([
         ...Object.keys(resolvedAssets),
-        ...deck.slides.flatMap((slide) => [
+        ...[...openedDeck.slides, ...deck.slides].flatMap((slide) => [
           ...(slide.background?.assetId !== undefined ? [slide.background.assetId] : []),
           ...slide.elements.flatMap((el) => (el.kind === "image" ? [el.assetId] : [])),
         ]),
       ]),
-    [deck.slides, resolvedAssets],
+    [deck.slides, openedDeck, resolvedAssets],
   );
 
   useLayoutEffect(() => {

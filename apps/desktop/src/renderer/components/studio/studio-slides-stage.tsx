@@ -287,6 +287,11 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     [elementsById, selection],
   );
   const selectedIds = useMemo(() => selected.map((el) => el.id), [selected]);
+  // Copies keep the order objects are drawn in, so they overlap as the originals do.
+  const selectedBottomUp = useMemo(() => {
+    const ids = new Set(selection);
+    return elementsBottomUp(slide.elements).filter((el) => ids.has(el.id));
+  }, [selection, slide.elements]);
 
   const shownSlide = useMemo(() => {
     if (preview === null) {
@@ -323,11 +328,16 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
 
   // ---- Pointer gestures ------------------------------------------------------
 
+  // The slide a gesture began on. If someone else changes it meanwhile, the
+  // gesture is dropped rather than saved over their change.
+  const gestureSlideRef = useRef<StudioSlide | null>(null);
+
   const begin = (event: PointerEvent<HTMLElement>, gesture: Gesture) => {
     event.preventDefault();
     stageRef.current?.focus({ preventScroll: true });
     stageRef.current?.setPointerCapture?.(event.pointerId);
     gestureRef.current = gesture;
+    gestureSlideRef.current = slide;
   };
 
   const onStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -398,6 +408,10 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     if (gesture === null || gesture.pointerId !== event.pointerId || point === null) {
       return;
     }
+    if (gestureSlideRef.current !== slide) {
+      cancelGesture();
+      return;
+    }
     if (gesture.kind === "marquee") {
       const rect = rectBetween(gesture.start, point);
       setMarquee(rect);
@@ -442,7 +456,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     if (gesture === null || gesture.pointerId !== event.pointerId) {
       return;
     }
-    if (cancelled) {
+    if (cancelled || gestureSlideRef.current !== slide) {
       cancelGesture();
       return;
     }
@@ -564,7 +578,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     const arrow = arrows[event.key];
     if (mod && !event.altKey && !event.shiftKey && key === "d") {
       event.preventDefault();
-      pasteElements(selected);
+      pasteElements(selectedBottomUp);
     } else if (!mod && (event.key === "Delete" || event.key === "Backspace")) {
       event.preventDefault();
       removeSelection();
@@ -581,8 +595,11 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       return;
     }
     event.preventDefault();
-    event.clipboardData.setData(studioSlidesClipboardType, serializeSlideClipboard(selected));
-    event.clipboardData.setData("text/plain", slideClipboardText(selected));
+    event.clipboardData.setData(
+      studioSlidesClipboardType,
+      serializeSlideClipboard(selectedBottomUp),
+    );
+    event.clipboardData.setData("text/plain", slideClipboardText(selectedBottomUp));
   };
 
   const onCut = (event: ClipboardEvent<HTMLDivElement>) => {

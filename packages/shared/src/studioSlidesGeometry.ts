@@ -101,8 +101,8 @@ export const resizeBox = (
   if (options.keepRatio && box.width > 0 && box.height > 0) {
     const ratio = box.width / box.height;
     if (sx !== 0 && sy !== 0) {
-      // A corner follows whichever side the pointer moved further.
-      if (Math.abs(width / box.width) >= Math.abs(height / box.height)) {
+      // A corner follows whichever side changed more, growing or shrinking.
+      if (Math.abs(width / box.width - 1) >= Math.abs(height / box.height - 1)) {
         height = width / ratio;
       } else {
         width = height * ratio;
@@ -236,8 +236,13 @@ export const scaleBoxInto = (box: SlideBox, from: SlideRect, to: SlideRect): Sli
   const scaleX = from.width > 0 ? to.width / from.width : 1;
   const scaleY = from.height > 0 ? to.height / from.height : 1;
   const centre = boxCentre(box);
-  const width = box.width * scaleX;
-  const height = box.height * scaleY;
+  // A turned box stretches along its own sides: a quarter-turned box's width
+  // runs up the screen, so it takes the group's vertical stretch.
+  const r = radians(box.rotation);
+  const cos = Math.abs(Math.cos(r));
+  const sin = Math.abs(Math.sin(r));
+  const width = box.width * Math.hypot(scaleX * cos, scaleY * sin);
+  const height = box.height * Math.hypot(scaleX * sin, scaleY * cos);
   const cx = to.x + (centre.x - from.x) * scaleX;
   const cy = to.y + (centre.y - from.y) * scaleY;
   return { x: cx - width / 2, y: cy - height / 2, width, height, rotation: box.rotation };

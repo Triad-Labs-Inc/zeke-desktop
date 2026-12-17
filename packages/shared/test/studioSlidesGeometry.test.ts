@@ -127,6 +127,23 @@ describe("resizing", () => {
     });
   });
 
+  it("shrinks with Shift when a corner is pulled in along one side", () => {
+    expect(settled(resizeBox(box, "se", -100, 0, ratio))).toEqual({
+      x: 100,
+      y: 100,
+      width: 100,
+      height: 50,
+      rotation: 0,
+    });
+    expect(settled(resizeBox(box, "nw", 0, 50, ratio))).toEqual({
+      x: 200,
+      y: 150,
+      width: 100,
+      height: 50,
+      rotation: 0,
+    });
+  });
+
   it("never goes below the minimum size, and a line may be 0 tall", () => {
     expect(settled(resizeBox(box, "se", -500, -500, free))).toEqual({
       x: 100,
@@ -191,6 +208,20 @@ describe("hit tests, bounds and group scaling", () => {
     expect(rectTouchesBox({ x: 0, y: 0, width: 50, height: 50 }, box)).toBe(false);
     expect(rectTouchesBox({ x: 0, y: 0, width: 101, height: 101 }, box)).toBe(true);
     expect(boundsOfBoxes([])).toBeNull();
+  });
+
+  it("stretches a quarter-turned box along its own sides in a group", () => {
+    const from = { x: 0, y: 0, width: 400, height: 400 };
+    const to = { x: 0, y: 0, width: 800, height: 400 };
+    // Its width runs up the screen, so doubling the group's width doubles its height.
+    const turned: SlideBox = { x: 150, y: 50, width: 100, height: 300, rotation: 90 };
+    expect(settled(scaleBoxInto(turned, from, to))).toEqual({
+      x: 350,
+      y: -100,
+      width: 100,
+      height: 600,
+      rotation: 90,
+    });
   });
 
   it("scales boxes inside a group frame", () => {

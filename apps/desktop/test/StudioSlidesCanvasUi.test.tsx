@@ -356,6 +356,66 @@ describe("editing objects on the slide", () => {
     expect(stage.querySelectorAll("[data-handle]")).toHaveLength(0);
   });
 
+  it("drops a drag when someone else changes the slide during it", () => {
+    const session = makeSession(twoBoxes);
+    renderEditor(session);
+    const stage = stageAt(1);
+    fireEvent.pointerDown(stage, { pointerId: 1, button: 0, ...at(1, 150, 150) });
+    fireEvent.pointerMove(stage, { pointerId: 1, ...at(1, 300, 300) });
+    // An agent moves the box first.
+    const agentDeck = deckWith([text("a", "Alpha", 700, 500), text("b", "Beta", 400, 300)]);
+    act(() => session.receiveVersion({ deck: agentDeck, versionId: "agent-2", versionNumber: 2 }));
+    fireEvent.pointerUp(stageAt(1), { pointerId: 1, ...at(1, 300, 300) });
+    expect(elementOf(session, "a")).toMatchObject({ x: 700, y: 500 });
+    expect(session.getSnapshot().canUndo).toBe(false);
+  });
+
+  it("copies and duplicates in drawing order, so copies overlap as the originals do", () => {
+    const overlapping = deckWith([
+      text("back", "Back", 100, 100),
+      text("front", "Front", 150, 150),
+    ]);
+    const session = makeSession(overlapping);
+    renderEditor(session);
+    const stage = stageAt(1);
+    // Select the front one first, then the back one.
+    fireEvent.pointerDown(stage, { pointerId: 1, button: 0, ...at(1, 320, 220) });
+    fireEvent.pointerUp(stage, { pointerId: 1, ...at(1, 320, 220) });
+    fireEvent.pointerDown(stage, { pointerId: 1, button: 0, ...at(1, 120, 120), shiftKey: true });
+    fireEvent.pointerUp(stage, { pointerId: 1, ...at(1, 120, 120), shiftKey: true });
+    fireEvent.keyDown(stage, { key: "d", metaKey: true });
+    const words = session
+      .getSnapshot()
+      .deck.slides[0]!.elements.map((el) =>
+        el.kind === "text" ? el.paragraphs[0]!.runs[0]!.text : "",
+      );
+    expect(words).toEqual(["Back", "Front", "Back", "Front"]);
+  });
+
+  it("pastes back a cut image the preview never loaded", () => {
+    const withPhoto = deckWith([
+      { id: "photo", kind: "image", x: 100, y: 100, width: 300, height: 200, assetId: "big-photo" },
+    ]);
+    const session = makeSession(withPhoto);
+    // The photo was too large to preview, so it has no resolved asset.
+    renderEditor(session);
+    const stage = stageAt(1);
+    const store = new Map<string, string>();
+    const clipboardData = {
+      setData: (type: string, value: string) => store.set(type, value),
+      getData: (type: string) => store.get(type) ?? "",
+    };
+    fireEvent.pointerDown(stage, { pointerId: 1, button: 0, ...at(1, 200, 200) });
+    fireEvent.pointerUp(stage, { pointerId: 1, ...at(1, 200, 200) });
+    fireEvent.cut(stage, { clipboardData });
+    expect(session.getSnapshot().deck.slides[0]!.elements).toHaveLength(0);
+    fireEvent.paste(stage, { clipboardData });
+    expect(session.getSnapshot().deck.slides[0]!.elements[0]).toMatchObject({
+      kind: "image",
+      assetId: "big-photo",
+    });
+  });
+
   it("changes the zoom from the toolbar", () => {
     const session = makeSession(twoBoxes);
     renderEditor(session);
