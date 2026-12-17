@@ -587,6 +587,10 @@ export const setStudioSlideBullets = (
   toParagraph: number,
   bullet: boolean,
 ): ReadonlyArray<StudioSlideTextParagraph> => {
+  // An empty box shows one empty paragraph, as insertStudioSlideText treats it.
+  if (paragraphs.length === 0) {
+    return bullet ? [{ runs: [], bullet: true }] : paragraphs;
+  }
   const from = clampIndex(Math.min(fromParagraph, toParagraph), paragraphs.length - 1);
   const to = clampIndex(Math.max(fromParagraph, toParagraph), paragraphs.length - 1);
   return paragraphs.map((paragraph, index) => {

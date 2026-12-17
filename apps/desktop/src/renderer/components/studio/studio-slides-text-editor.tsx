@@ -22,7 +22,6 @@ import {
   docPositionOf,
   droppedSpaces,
   formatOfMarks,
-  firstParagraphCommands,
   isSlideTextCopy,
   pastedTextDoc,
   rebasedChangeCommands,
@@ -465,7 +464,7 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
       const applied =
         commands.length === 0 ||
         latest.current.apply(
-          [...firstParagraphCommands(latest.current.element.paragraphs, target()), ...commands],
+          commands,
           typing ? { mergeKey: `text:${latest.current.element.id}` } : undefined,
         );
       if (!applied) {
