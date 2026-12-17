@@ -314,7 +314,9 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
     onShortcut,
   };
   const latest = useRef(props);
-  latest.current = props;
+  useLayoutEffect(() => {
+    latest.current = props;
+  });
 
   useLayoutEffect(() => {
     const mount = mountRef.current;
