@@ -1,14 +1,20 @@
 import type { StudioScope } from "@zeke/shared";
 import { Effect } from "effect";
 import { cleanupStaleTempFiles } from "../../studio/fsHelpers.ts";
-import type { StudioStoreService } from "./store/StudioStore.ts";
+import { StudioStoreIOError, type StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
-import { captureChatWorkFiles } from "./studioFileCapture.ts";
+import {
+  type CaptureChatOptions,
+  captureChatWorkFiles,
+  StudioCaptureError,
+} from "./studioFileCapture.ts";
 import type { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
 import {
+  promoteFileVersionToLibrary,
   repairCurrentFromCommittedSnapshot,
   safeLstatEffect,
   type StudioLibraryFileLock,
+  studioMaxLibraryVersions,
 } from "./studioLibraryPromotion.ts";
 
 /**
@@ -57,7 +63,30 @@ const repairCommittedCurrentCopies = (
           scope,
           file,
           latestVersion,
+          committedVersions: versions,
         }).pipe(Effect.orElseSucceed(() => null));
+        if (res?.hasUnsavedExternalEdit === true && res.liveHash !== undefined) {
+          // Preserve unsaved external edits made while Zeke was closed without overwriting `current/`.
+          const preserved = yield* promoteFileVersionToLibrary({
+            store,
+            directories,
+            scope,
+            fileId: file.fileId,
+            sourceAbsPath: res.currentAbs,
+            expectedSha256: res.liveHash.sha256,
+            expectedSizeBytes: res.liveHash.sizeBytes,
+            displayName: file.displayName,
+            relativePath: file.relativePath,
+            origin: file.origin,
+            mimeType: file.mimeType,
+            sourceChatId: file.sourceChatId,
+            runId: null,
+            skipIfLatestMatches: false,
+            publishCurrent: false,
+            pruneMaxVersions: studioMaxLibraryVersions,
+          }).pipe(Effect.orElseSucceed(() => null));
+          return preserved !== null && !preserved.skipped;
+        }
         return res?.repaired === true;
       });
       const repaired = yield* fileLock !== undefined
@@ -78,6 +107,9 @@ export const recoverInterruptedScopeStorage = (
   options?: {
     readonly stagedTracker?: StudioStagedAttachmentTracker;
     readonly fileLock?: StudioLibraryFileLock;
+    readonly maxScanRetries?: number;
+    readonly retryDelayMs?: number;
+    readonly onBeforeFile?: CaptureChatOptions["onBeforeFile"];
   },
 ): Effect.Effect<ScopeRecoveryReport> =>
   Effect.gen(function* () {
@@ -99,6 +131,8 @@ export const recoverInterruptedScopeStorage = (
       options?.fileLock,
     );
 
+    const maxScanRetries = Math.max(0, options?.maxScanRetries ?? 2);
+    const retryDelayMs = Math.max(1, options?.retryDelayMs ?? 50);
     const recoveredOutputFileIds: Array<string> = [];
     const chats = yield* store.listChats(scope).pipe(Effect.orElseSucceed(() => []));
     for (const chat of chats) {
@@ -106,25 +140,51 @@ export const recoverInterruptedScopeStorage = (
         continue;
       }
       const scannedInSweep = new Set<string>();
+      let retryAttempts = 0;
       for (let pass = 0; pass < 50; pass += 1) {
-        const summary = yield* captureChatWorkFiles(store, directories, scope, chat.chatId, {
+        const passResult = yield* captureChatWorkFiles(store, directories, scope, chat.chatId, {
           runId: null,
           excludeRelativePaths: scannedInSweep,
           ...(options?.stagedTracker !== undefined ? { stagedTracker: options.stagedTracker } : {}),
           ...(options?.fileLock !== undefined ? { fileLock: options.fileLock } : {}),
-        }).pipe(Effect.orElseSucceed(() => null));
-        if (summary === null) {
+          ...(options?.onBeforeFile !== undefined ? { onBeforeFile: options.onBeforeFile } : {}),
+        }).pipe(
+          Effect.map((summary) => ({ ok: true as const, summary })),
+          Effect.catch((error) =>
+            Effect.succeed({
+              ok: false as const,
+              retryable:
+                error instanceof StudioCaptureError
+                  ? error.code === "io_error"
+                  : error instanceof StudioStoreIOError,
+            }),
+          ),
+        );
+        if (!passResult.ok) {
+          if (passResult.retryable && retryAttempts < maxScanRetries) {
+            retryAttempts += 1;
+            yield* Effect.sleep(`${retryDelayMs * retryAttempts} millis`);
+            continue;
+          }
           break;
         }
+        const { summary } = passResult;
         for (const rel of summary.scannedRelativePaths) {
           scannedInSweep.add(rel);
         }
         for (const entry of summary.captured) {
           recoveredOutputFileIds.push(entry.file.fileId);
         }
-        if (!summary.hasDeferredFiles || summary.scannedCount === 0) {
-          break;
+        if (summary.hasDeferredFiles && summary.scannedCount > 0) {
+          retryAttempts = 0;
+          continue;
         }
+        if (summary.retryableErrorCount > 0 && retryAttempts < maxScanRetries) {
+          retryAttempts += 1;
+          yield* Effect.sleep(`${retryDelayMs * retryAttempts} millis`);
+          continue;
+        }
+        break;
       }
     }
 

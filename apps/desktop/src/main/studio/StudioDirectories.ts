@@ -143,6 +143,11 @@ export interface StudioDirectoriesService {
     scope: StudioScope,
     relativePath: string,
   ) => Effect.Effect<string, StudioDirectoryError>;
+  readonly openLibraryCurrentFile: (
+    scope: StudioScope,
+    fileId: string,
+    storagePath: string,
+  ) => Effect.Effect<string, StudioDirectoryError>;
   readonly trashChatWorkDir: (
     scope: StudioScope,
     chatId: string,
@@ -593,6 +598,43 @@ const makeStudioDirectories = Effect.gen(function* () {
       catch: (error) => toDirectoryError(error, "Attachment path is outside this workspace."),
     });
 
+  const openLibraryCurrentFile = (
+    scope: StudioScope,
+    fileId: string,
+    storagePath: string,
+  ): Effect.Effect<string, StudioDirectoryError> =>
+    Effect.gen(function* () {
+      const requiredPrefix = `library/${fileId}/current/`;
+      if (!storagePath.startsWith(requiredPrefix) || storagePath.length <= requiredPrefix.length) {
+        return yield* Effect.fail(
+          new StudioDirectoryError({
+            code: "containment",
+            message: "Studio library file path failed safety verification.",
+          }),
+        );
+      }
+      const verified = yield* validateAttachmentRelativePath(scope, storagePath);
+      const { currentDir } = yield* Effect.try({
+        try: () => buildLibraryFilePaths(buildRoot, scope, fileId),
+        catch: (error) => toDirectoryError(error, "Invalid Studio file identifier."),
+      });
+      yield* Effect.try({
+        try: () => assertContainedPath(currentDir, verified, { rejectSymlinks: true }),
+        catch: (error) =>
+          toDirectoryError(error, "Studio library file path failed containment verification."),
+      });
+      const openError = yield* fileShell.openPath(verified);
+      if (openError.length > 0) {
+        return yield* Effect.fail(
+          new StudioDirectoryError({
+            code: "io_error",
+            message: "Could not open this file in its external app.",
+          }),
+        );
+      }
+      return verified;
+    });
+
   const service: StudioDirectoriesService = {
     buildServerHash,
     accountDir: (accountId) => buildAccountDir(buildRoot, accountId),
@@ -609,6 +651,7 @@ const makeStudioDirectories = Effect.gen(function* () {
     ensureLibraryFileDirectories,
     copyAttachmentToImports,
     validateAttachmentRelativePath,
+    openLibraryCurrentFile,
     trashChatWorkDir,
     hasAccountDirectories,
     trashAccountDirectories,

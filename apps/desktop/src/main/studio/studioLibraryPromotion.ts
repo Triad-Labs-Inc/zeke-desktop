@@ -5,17 +5,8 @@ import {
   type StudioScope,
 } from "@zeke/shared";
 import { Data, Effect, Semaphore } from "effect";
-import {
-  chmodSync,
-  lstatSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  type Stats,
-  writeFileSync,
-} from "node:fs";
-import { chmod, rename, rm } from "node:fs/promises";
+import { chmodSync, lstatSync, readdirSync, rmSync, type Stats } from "node:fs";
+import { chmod, constants as fsConstants, copyFile, link, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
@@ -34,7 +25,22 @@ import {
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import { scopeKeyOf } from "./studioProjection.ts";
+import {
+  readStagedManifest,
+  recordStagedManifestEntries,
+  recordStagedManifestEntry,
+  serializeBoundedStagedManifest,
+  type StagedAttachmentEntry,
+} from "./studioStagedManifest.ts";
 import { extractIndexableTextAsync } from "./studioTextExtract.ts";
+
+export {
+  readStagedManifest,
+  recordStagedManifestEntries,
+  recordStagedManifestEntry,
+  serializeBoundedStagedManifest,
+  type StagedAttachmentEntry,
+};
 
 /**
  * Shared atomic library promotion, per-key Effect locks, safe containment/stat
@@ -46,20 +52,11 @@ import { extractIndexableTextAsync } from "./studioTextExtract.ts";
  */
 
 export const studioMaxLibraryVersions = 20;
-const stagedManifestFileName = "staged-manifest.json";
-const maxStagedManifestBytes = 256 * 1024;
-const maxStagedManifestEntries = 256;
 
 export class StudioPromotionError extends Data.TaggedError("StudioPromotionError")<{
-  readonly code: "containment" | "io_error";
+  readonly code: "containment" | "io_error" | "concurrent_change";
   readonly message: string;
 }> {}
-
-export interface StagedAttachmentEntry {
-  readonly fileId: string;
-  readonly stagedWorkRelPath: string;
-  readonly stagedSha256: string;
-}
 
 export const safeVersionExtensionFor = (filePath: string): string => {
   const ext = path.extname(filePath).toLowerCase();
@@ -196,97 +193,6 @@ export const extractIndexableTextEffect = (
     catch: () => undefined,
   }).pipe(Effect.orElseSucceed(() => ""));
 
-const isValidStagedEntry = (value: unknown): value is StagedAttachmentEntry =>
-  typeof value === "object" &&
-  value !== null &&
-  "fileId" in value &&
-  typeof value.fileId === "string" &&
-  value.fileId.length > 0 &&
-  "stagedWorkRelPath" in value &&
-  typeof value.stagedWorkRelPath === "string" &&
-  value.stagedWorkRelPath.length > 0 &&
-  "stagedSha256" in value &&
-  typeof value.stagedSha256 === "string" &&
-  value.stagedSha256.length > 0;
-
-/**
- * Reads durable staged-attachment provenance from `chats/<chatId>/staged-manifest.json`
- * (stored in `chatDir`, strictly outside agent-writable `chats/<chatId>/work/`).
- */
-export const readStagedManifest = (
-  chatDir: string,
-): Effect.Effect<ReadonlyArray<StagedAttachmentEntry>> =>
-  Effect.sync(() => {
-    try {
-      const chatStat = lstatIfExists(chatDir);
-      if (chatStat === undefined || chatStat.isSymbolicLink() || !chatStat.isDirectory()) {
-        return [];
-      }
-      const manifestPath = assertContainedPath(chatDir, stagedManifestFileName, {
-        allowNonExistent: true,
-        rejectSymlinks: true,
-      });
-      const stat = lstatIfExists(manifestPath);
-      if (
-        stat === undefined ||
-        stat.isSymbolicLink() ||
-        !stat.isFile() ||
-        stat.size > maxStagedManifestBytes
-      ) {
-        return [];
-      }
-      const parsed: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
-      if (!Array.isArray(parsed)) {
-        return [];
-      }
-      return parsed.filter(isValidStagedEntry).slice(0, maxStagedManifestEntries);
-    } catch {
-      return [];
-    }
-  });
-
-/**
- * Atomically records a staged working-copy entry in `chats/<chatId>/staged-manifest.json`
- * so app restarts and pre-delete drains never misclassify untouched or collision-renamed
- * staged attachments as new generated outputs.
- */
-export const recordStagedManifestEntry = (
-  chatDir: string,
-  entry: StagedAttachmentEntry,
-): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    const existing = yield* readStagedManifest(chatDir);
-    yield* Effect.sync(() => {
-      try {
-        const chatStat = lstatIfExists(chatDir);
-        if (chatStat === undefined || chatStat.isSymbolicLink() || !chatStat.isDirectory()) {
-          return;
-        }
-        const manifestPath = assertContainedPath(chatDir, stagedManifestFileName, {
-          allowNonExistent: true,
-          rejectSymlinks: true,
-        });
-        const filtered = existing.filter(
-          (item) => item.stagedWorkRelPath !== entry.stagedWorkRelPath,
-        );
-        filtered.push(entry);
-        const bounded = filtered.slice(-maxStagedManifestEntries);
-        const tmpPath = assertContainedPath(chatDir, `.tmp-staged-${randomUUID()}`, {
-          allowNonExistent: true,
-          rejectSymlinks: true,
-        });
-        writeFileSync(tmpPath, JSON.stringify(bounded), { encoding: "utf8", mode: 0o600 });
-        try {
-          renameSync(tmpPath, manifestPath);
-        } catch {
-          rmSync(tmpPath, { force: true });
-        }
-      } catch {
-        // Best-effort durable provenance write; in-memory tracker remains active.
-      }
-    });
-  });
-
 /**
  * Selects version IDs to prune when total versions exceed `maxVersions`.
  * `versionsDesc` is sorted newest-first (`version_number DESC`).
@@ -353,7 +259,12 @@ const ensureImmutableSnapshotAsync = async (
   srcAbsPath: string,
   dstAbsPath: string,
   expectedSha256: string,
-): Promise<{ readonly createdNew: boolean }> => {
+  preferCoW = true,
+): Promise<{
+  readonly createdNew: boolean;
+  readonly sizeBytes: number;
+  readonly sha256: string;
+}> => {
   const existing = lstatIfExists(dstAbsPath);
   if (existing !== undefined) {
     if (existing.isSymbolicLink() || !existing.isFile()) {
@@ -364,17 +275,22 @@ const ensureImmutableSnapshotAsync = async (
     }
     const existingHash = await sha256FileNoFollowAsync(dstAbsPath, studioMaxFileBytes);
     if (existingHash.sha256 === expectedSha256) {
-      return { createdNew: false };
+      return {
+        createdNew: false,
+        sizeBytes: existingHash.sizeBytes,
+        sha256: existingHash.sha256,
+      };
     }
     throw new Error("Library version snapshot already exists with different content.");
   }
-  await copyFileExclusiveAsync(srcAbsPath, dstAbsPath, {
+  const copied = await copyFileExclusiveAsync(srcAbsPath, dstAbsPath, {
     mode: 0o400,
     maxBytes: studioMaxFileBytes,
     expectedSha256,
     verifyReadBack: true,
+    preferCoW,
   });
-  return { createdNew: true };
+  return { createdNew: true, sizeBytes: copied.sizeBytes, sha256: copied.sha256 };
 };
 
 const unlinkFileBestEffortAsync = async (filePath: string): Promise<void> => {
@@ -385,6 +301,13 @@ const unlinkFileBestEffortAsync = async (filePath: string): Promise<void> => {
     // Best-effort rollback of uncommitted staged artifact.
   }
 };
+
+const errnoCodeOf = (error: unknown): string | undefined =>
+  typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+    ? error.code
+    : undefined;
+
+const hardLinkUnsupportedCodes = new Set(["EPERM", "EOPNOTSUPP", "ENOTSUP", "ENOSYS"]);
 
 export interface PromoteFileVersionArgs {
   readonly store: StudioStoreService;
@@ -404,10 +327,45 @@ export interface PromoteFileVersionArgs {
   readonly writeLibraryOriginal?: boolean;
   readonly runId?: string | null;
   readonly skipIfLatestMatches?: boolean;
+  /**
+   * When `false`, commits the immutable `versions/` snapshot and SQLite version row
+   * without staging or renaming over `current/` (used when `sourceAbsPath` is already
+   * live `current/` so concurrent external saves and open editor handles are never clobbered).
+   */
+  readonly publishCurrent?: boolean;
+  /**
+   * When `false`, streams from the `O_NOFOLLOW | O_NONBLOCK` source descriptor into
+   * `versions/` instead of invoking `copyFile(COPYFILE_FICLONE_FORCE)` on an untrusted
+   * source path (prevents FIFO blocking while still CoW-cloning from protected snapshots).
+   */
+  readonly preferCoWFromSource?: boolean;
   readonly pruneMaxVersions?: number;
   readonly fileLock?: StudioLibraryFileLock;
+  /** Invoked after staging verified files and immediately before SQLite commits. */
+  readonly beforeCommit?: () => Effect.Effect<void, StudioPromotionError>;
   /** Invoked immediately after SQLite commits, before publishing `current/`. */
   readonly onCommitted?: () => void;
+  /** Optional Effect hook executed immediately after SQLite commits and before publishing `current/` (for crash-recovery testing). */
+  readonly beforePublishCurrent?: () => Effect.Effect<void, StudioPromotionError>;
+  /**
+   * When set, publishes `current/` via a non-clobbering two-step swap:
+   * 1. Atomically moves any existing regular `current/` file aside to a backup
+   *    path via `rename(currentAbs, backupPath)` (capturing both in-place writes
+   *    and any atomic `rename()` completed by an external editor right before).
+   * 2. Publishes the staged file via `link(tmpToPublish, currentAbs)`, which
+   *    fails with `EEXIST` if an external editor atomically created/renamed a
+   *    new file at `currentAbs` between steps 1 and 2 — never overwriting it.
+   *
+   * Invokes this callback with `publishedCurrent: true` after a successful swap
+   * (or `publishedCurrent: false` if `EEXIST` aborted publish after moving an
+   * existing file aside). Calling `recoverBackup` restores `current/` when
+   * `publishedCurrent` is true, or retains the backup out of `.tmp-*` otherwise.
+   */
+  readonly preserveReplacedCurrent?: (
+    replacedBackupAbs: string,
+    recoverBackup: Effect.Effect<void>,
+    publishedCurrent: boolean,
+  ) => Effect.Effect<void, StudioPromotionError>;
 }
 
 export interface PromoteFileVersionResult {
@@ -420,11 +378,21 @@ export interface PromoteFileVersionResult {
   readonly prunedVersionCount: number;
 }
 
+export interface RepairCurrentResult {
+  readonly currentAbs: string;
+  readonly snapshotAbs: string;
+  readonly repaired: boolean;
+  readonly hasUnsavedExternalEdit: boolean;
+  readonly liveHash?: { readonly sha256: string; readonly sizeBytes: number };
+}
+
 /**
  * Verifies a library file's live `current/` bytes against its committed latest
  * version SHA-256 and atomically restores `current/` from the committed snapshot
- * (or verified fallback source) if a prior crash occurred between SQLite commit
- * and `current/` rename.
+ * (or verified fallback source) ONLY when `current/` is missing/unreadable or
+ * still holds bytes from an older committed version (a crash between SQLite
+ * commit and `current/` publish). Unknown bytes are preserved as an unsaved
+ * external edit and never overwritten.
  */
 export const repairCurrentFromCommittedSnapshot = (args: {
   readonly store: StudioStoreService;
@@ -432,11 +400,9 @@ export const repairCurrentFromCommittedSnapshot = (args: {
   readonly scope: StudioScope;
   readonly file: StudioLibraryFile;
   readonly latestVersion: StudioLibraryFileVersion;
+  readonly committedVersions?: ReadonlyArray<StudioLibraryFileVersion>;
   readonly fallbackSourceAbsPath?: string;
-}): Effect.Effect<
-  { readonly currentAbs: string; readonly snapshotAbs: string; readonly repaired: boolean },
-  StudioPromotionError
-> =>
+}): Effect.Effect<RepairCurrentResult, StudioPromotionError> =>
   Effect.gen(function* () {
     const { store, directories, scope, file, latestVersion } = args;
     const liveAbs = yield* directories
@@ -452,8 +418,31 @@ export const repairCurrentFromCommittedSnapshot = (args: {
         try: () => sha256FileNoFollowAsync(liveAbs, studioMaxFileBytes),
         catch: () => undefined,
       }).pipe(Effect.orElseSucceed(() => null));
-      if (liveHash !== null && liveHash.sha256 === latestVersion.sha256) {
-        return { currentAbs: liveAbs, snapshotAbs: snapAbs ?? liveAbs, repaired: false };
+      if (liveHash !== null) {
+        if (liveHash.sha256 === latestVersion.sha256) {
+          return {
+            currentAbs: liveAbs,
+            snapshotAbs: snapAbs ?? liveAbs,
+            repaired: false,
+            hasUnsavedExternalEdit: false,
+            liveHash: { sha256: liveHash.sha256, sizeBytes: liveHash.sizeBytes },
+          };
+        }
+        const versions =
+          args.committedVersions ??
+          (yield* store
+            .listLibraryFileVersions(scope, file.fileId)
+            .pipe(Effect.orElseSucceed(() => [latestVersion])));
+        const matchesHistoricalCommitted = versions.some((v) => v.sha256 === liveHash.sha256);
+        if (!matchesHistoricalCommitted) {
+          return {
+            currentAbs: liveAbs,
+            snapshotAbs: snapAbs ?? liveAbs,
+            repaired: false,
+            hasUnsavedExternalEdit: true,
+            liveHash: { sha256: liveHash.sha256, sizeBytes: liveHash.sizeBytes },
+          };
+        }
       }
     }
 
@@ -489,6 +478,7 @@ export const repairCurrentFromCommittedSnapshot = (args: {
           maxBytes: studioMaxFileBytes,
           expectedSha256: latestVersion.sha256,
           verifyReadBack: true,
+          preferCoW: true,
         }),
       catch: () =>
         new StudioPromotionError({
@@ -516,6 +506,7 @@ export const repairCurrentFromCommittedSnapshot = (args: {
       currentAbs: targetCurrentAbs,
       snapshotAbs: snapAbs ?? targetCurrentAbs,
       repaired: true,
+      hasUnsavedExternalEdit: false,
     };
   });
 
@@ -532,8 +523,9 @@ export const promoteFileVersionToLibrary = (
 ): Effect.Effect<PromoteFileVersionResult, StudioStoreError | StudioPromotionError> => {
   const work = Effect.gen(function* () {
     const { store, directories, scope, fileId } = args;
-    const existingFile = yield* store.getLibraryFile(scope, fileId);
-    const existingVersions = yield* store.listLibraryFileVersions(scope, fileId);
+    const existingFile = yield* store.getLibraryFile(scope, fileId, { includeDeleted: true });
+    const existingVersions =
+      existingFile !== undefined ? yield* store.listLibraryFileVersions(scope, fileId) : [];
     const latestVersion = existingVersions[0];
 
     const isNewFile = existingFile === undefined;
@@ -552,6 +544,7 @@ export const promoteFileVersionToLibrary = (
         scope,
         file: existingFile,
         latestVersion,
+        committedVersions: existingVersions,
         fallbackSourceAbsPath: args.sourceAbsPath,
       });
       return {
@@ -604,35 +597,49 @@ export const promoteFileVersionToLibrary = (
       : null;
 
     let stagedCurrentTmp: string | null = null;
+    let replacedBackupTmp: string | null = null;
+    let retainReplacedBackup = false;
     let createdSnapshot = false;
     let createdOriginal = false;
     let committed = false;
 
+    const shouldPublishCurrent = args.publishCurrent !== false;
+    const preferCoWFromSource = args.preferCoWFromSource ?? true;
+
     return yield* Effect.gen(function* () {
       const staged = yield* Effect.tryPromise({
         try: async () => {
-          if (originalAbs !== null) {
-            const origRes = await ensureImmutableSnapshotAsync(
-              args.sourceAbsPath,
-              originalAbs,
-              args.expectedSha256,
-            );
-            createdOriginal = origRes.createdNew;
-          }
+          // Stage the immutable `versions/` snapshot first (optionally streaming from the
+          // `O_NOFOLLOW | O_NONBLOCK` handle for untrusted sources), then CoW-clone from
+          // the protected snapshot into `original/` and `current/`.
           const snapRes = await ensureImmutableSnapshotAsync(
             args.sourceAbsPath,
             snapshotAbs,
             args.expectedSha256,
+            preferCoWFromSource,
           );
           createdSnapshot = snapRes.createdNew;
-          const tmpCur = await stageVerifiedCopyToDirAsync(args.sourceAbsPath, libDirs.currentDir, {
+          if (originalAbs !== null) {
+            const origRes = await ensureImmutableSnapshotAsync(
+              snapshotAbs,
+              originalAbs,
+              args.expectedSha256,
+              true,
+            );
+            createdOriginal = origRes.createdNew;
+          }
+          if (!shouldPublishCurrent) {
+            return { sizeBytes: snapRes.sizeBytes, sha256: snapRes.sha256 };
+          }
+          const tmpCur = await stageVerifiedCopyToDirAsync(snapshotAbs, libDirs.currentDir, {
             mode: 0o600,
             maxBytes: studioMaxFileBytes,
             expectedSha256: args.expectedSha256,
             verifyReadBack: true,
+            preferCoW: true,
           });
           stagedCurrentTmp = tmpCur.tmpPath;
-          return tmpCur;
+          return { sizeBytes: tmpCur.sizeBytes, sha256: tmpCur.sha256 };
         },
         catch: (error) =>
           new StudioPromotionError({
@@ -640,6 +647,10 @@ export const promoteFileVersionToLibrary = (
             message: "Could not stage verified Studio library copy.",
           }),
       });
+
+      if (args.beforeCommit !== undefined) {
+        yield* args.beforeCommit();
+      }
 
       const dbCommitted = yield* store.commitLibraryFileWithVersion(scope, {
         file: {
@@ -667,25 +678,200 @@ export const promoteFileVersionToLibrary = (
       });
       committed = true;
       args.onCommitted?.();
+      if (args.beforePublishCurrent !== undefined) {
+        yield* args.beforePublishCurrent();
+      }
 
       // Publish staged `current/` atomically only after SQLite transaction succeeded.
       const tmpToPublish = stagedCurrentTmp;
       if (tmpToPublish !== null) {
-        yield* Effect.tryPromise({
-          try: async () => {
-            await rename(tmpToPublish, currentAbs);
-            stagedCurrentTmp = null;
-          },
-          catch: () =>
-            new StudioPromotionError({
-              code: "io_error",
-              message: "Could not publish Studio library file.",
-            }),
-        });
+        if (args.preserveReplacedCurrent !== undefined) {
+          const retainBackupOutOfTmp = async (backupAbs: string): Promise<void> => {
+            if (replacedBackupTmp === backupAbs) {
+              retainReplacedBackup = true;
+            }
+            try {
+              const durableRecovery = assertContainedPath(
+                libDirs.currentDir,
+                `recovered-${randomUUID()}${safeVersionExtensionFor(safeName)}`,
+                { allowNonExistent: true, rejectSymlinks: true },
+              );
+              await rename(backupAbs, durableRecovery);
+              if (replacedBackupTmp === backupAbs) {
+                replacedBackupTmp = null;
+              }
+            } catch {
+              // Retained at `backupAbs` because `retainReplacedBackup` stays true.
+            }
+          };
+
+          const publishExclusiveNoOverwrite = async (
+            srcPath: string,
+            dstPath: string,
+          ): Promise<"ok" | "exists"> => {
+            try {
+              await link(srcPath, dstPath);
+              return "ok";
+            } catch (err) {
+              const code = errnoCodeOf(err);
+              if (code === "EEXIST") {
+                return "exists";
+              }
+              if (code !== undefined && hardLinkUnsupportedCodes.has(code)) {
+                try {
+                  await copyFile(srcPath, dstPath, fsConstants.COPYFILE_EXCL);
+                  return "ok";
+                } catch (copyErr) {
+                  if (errnoCodeOf(copyErr) === "EEXIST") {
+                    return "exists";
+                  }
+                  throw copyErr;
+                }
+              }
+              throw err;
+            }
+          };
+
+          const restoreMovedBackupNonClobbering = async (
+            backupToRestore: string,
+          ): Promise<void> => {
+            try {
+              const res = await publishExclusiveNoOverwrite(backupToRestore, currentAbs);
+              if (res === "ok") {
+                await unlinkFileBestEffortAsync(backupToRestore);
+                if (replacedBackupTmp === backupToRestore) {
+                  replacedBackupTmp = null;
+                }
+                return;
+              }
+            } catch {
+              // Fall through to durable non-`.tmp-*` retention.
+            }
+            // Never clobber an intervening file at `currentAbs`; retain moved backup durably.
+            await retainBackupOutOfTmp(backupToRestore);
+          };
+
+          const publishOutcome = yield* Effect.tryPromise({
+            try: async (): Promise<"published" | "concurrent_create"> => {
+              // Step 1: Atomically move any existing regular `current/` aside so both
+              // in-place saves and any prior external atomic `rename()` are captured.
+              const prevStat = lstatIfExists(currentAbs);
+              if (prevStat !== undefined) {
+                if (prevStat.isSymbolicLink() || !prevStat.isFile()) {
+                  throw new StudioPathContainmentError({
+                    reason: "symlink_rejected",
+                    message: "Live library file is not a regular file.",
+                  });
+                }
+                const backupPath = assertContainedPath(
+                  libDirs.currentDir,
+                  `.tmp-prev-${randomUUID()}`,
+                  { allowNonExistent: true, rejectSymlinks: true },
+                );
+                try {
+                  await rename(currentAbs, backupPath);
+                  replacedBackupTmp = backupPath;
+                } catch (moveErr) {
+                  if (errnoCodeOf(moveErr) === "ENOENT") {
+                    return "concurrent_create";
+                  }
+                  throw moveErr;
+                }
+              }
+
+              // Step 2: Non-clobbering publish via `link()` (or `COPYFILE_EXCL` fallback)
+              // so an external editor's concurrent atomic save (`EEXIST`) is NEVER overwritten.
+              try {
+                const res = await publishExclusiveNoOverwrite(tmpToPublish, currentAbs);
+                if (res === "exists") {
+                  return "concurrent_create";
+                }
+                await unlinkFileBestEffortAsync(tmpToPublish);
+                stagedCurrentTmp = null;
+                return "published";
+              } catch (publishErr) {
+                if (replacedBackupTmp !== null) {
+                  await restoreMovedBackupNonClobbering(replacedBackupTmp);
+                }
+                throw publishErr;
+              }
+            },
+            catch: (error) =>
+              new StudioPromotionError({
+                code: error instanceof StudioPathContainmentError ? "containment" : "io_error",
+                message: "Could not publish Studio library file.",
+              }),
+          });
+
+          if (publishOutcome === "concurrent_create") {
+            if (replacedBackupTmp !== null) {
+              const backupAbs = replacedBackupTmp;
+              const retainBackup: Effect.Effect<void> = Effect.promise(() =>
+                retainBackupOutOfTmp(backupAbs),
+              );
+              yield* args.preserveReplacedCurrent(backupAbs, retainBackup, false);
+            }
+            return yield* Effect.fail(
+              new StudioPromotionError({
+                code: "concurrent_change",
+                message: "External atomic save detected while publishing Studio file.",
+              }),
+            );
+          }
+
+          if (replacedBackupTmp !== null) {
+            const backupAbs = replacedBackupTmp;
+            const restoreBackupToCurrent: Effect.Effect<void> = Effect.promise(async () => {
+              // Never clobber `currentAbs` if an external editor wrote/replaced it after publish:
+              // verify `currentAbs` still matches `staged.sha256`, move it aside, re-verify before
+              // unlinking, then restore `backupAbs` via non-clobbering `link()` / `COPYFILE_EXCL`.
+              try {
+                const liveNow = await sha256FileNoFollowAsync(currentAbs, studioMaxFileBytes);
+                if (liveNow.sha256 !== staged.sha256) {
+                  await retainBackupOutOfTmp(backupAbs);
+                  return;
+                }
+                const discardPath = assertContainedPath(
+                  libDirs.currentDir,
+                  `.tmp-discard-${randomUUID()}`,
+                  { allowNonExistent: true, rejectSymlinks: true },
+                );
+                await rename(currentAbs, discardPath);
+                try {
+                  const movedHash = await sha256FileNoFollowAsync(discardPath, studioMaxFileBytes);
+                  if (movedHash.sha256 === staged.sha256) {
+                    await unlinkFileBestEffortAsync(discardPath);
+                  } else {
+                    await retainBackupOutOfTmp(discardPath);
+                  }
+                } catch {
+                  await retainBackupOutOfTmp(discardPath);
+                }
+                await restoreMovedBackupNonClobbering(backupAbs);
+              } catch {
+                await retainBackupOutOfTmp(backupAbs);
+              }
+            });
+            yield* args.preserveReplacedCurrent(backupAbs, restoreBackupToCurrent, true);
+          }
+        } else {
+          yield* Effect.tryPromise({
+            try: async () => {
+              await rename(tmpToPublish, currentAbs);
+              stagedCurrentTmp = null;
+            },
+            catch: () =>
+              new StudioPromotionError({
+                code: "io_error",
+                message: "Could not publish Studio library file.",
+              }),
+          });
+        }
       }
 
+      const indexSourceAbs = shouldPublishCurrent ? currentAbs : snapshotAbs;
       const indexText = yield* extractIndexableTextEffect(
-        currentAbs,
+        indexSourceAbs,
         dbCommitted.file.relativePath,
         dbCommitted.file.mimeType,
       );
@@ -700,7 +886,9 @@ export const promoteFileVersionToLibrary = (
         .pipe(Effect.orElseSucceed(() => undefined));
 
       const prunedVersionCount =
-        args.pruneMaxVersions !== undefined
+        args.pruneMaxVersions !== undefined &&
+        (existingVersions.length + 1 > args.pruneMaxVersions ||
+          args.preserveReplacedCurrent !== undefined)
           ? yield* pruneExcessVersions(store, directories, scope, fileId, args.pruneMaxVersions)
           : 0;
 
@@ -718,6 +906,9 @@ export const promoteFileVersionToLibrary = (
         Effect.promise(async () => {
           if (stagedCurrentTmp !== null) {
             await unlinkFileBestEffortAsync(stagedCurrentTmp);
+          }
+          if (replacedBackupTmp !== null && !retainReplacedBackup) {
+            await unlinkFileBestEffortAsync(replacedBackupTmp);
           }
           if (!committed) {
             if (isNewFile) {

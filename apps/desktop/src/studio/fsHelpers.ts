@@ -11,7 +11,7 @@ import {
   rmSync,
   type Stats,
 } from "node:fs";
-import { chmod, type FileHandle, link, mkdir, open, rename, rm } from "node:fs/promises";
+import { copyFile, type FileHandle, link, mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { assertContainedPath, StudioPathContainmentError } from "./pathContainment.ts";
 
@@ -247,6 +247,15 @@ export interface CopyFileSafeAsyncOptions {
   readonly expectedSha256?: string;
   /** When `true`, re-reads and hashes the staged temp file on disk before atomic publish. */
   readonly verifyReadBack?: boolean;
+  /**
+   * When `true` and `expectedSha256` is supplied, attempts APFS/reflink CoW cloning
+   * (`COPYFILE_FICLONE_FORCE | COPYFILE_EXCL`) first with mandatory `(dev, ino)`,
+   * `maxBytes`, and SHA-256 read-back verification before falling back to the
+   * handle-bound `O_NOFOLLOW | O_NONBLOCK` streaming copy.
+   */
+  readonly preferCoW?: boolean;
+  /** Optional clone override used by tests to exercise CoW fallback deterministically. */
+  readonly cowCloneFn?: (src: string, dst: string, flags: number) => Promise<void>;
 }
 
 export interface CopyFileUniqueOptions extends CopyFileSafeAsyncOptions {
@@ -277,17 +286,108 @@ const writeAllBytes = async (
   }
 };
 
+const chmodFileNoFollowAsync = async (filePath: string, mode: number): Promise<void> => {
+  if (process.platform === "win32") {
+    return;
+  }
+  const opened = await openFileNoFollowAsync(filePath);
+  try {
+    await opened.handle.chmod(mode);
+  } finally {
+    await opened.handle.close().catch(() => undefined);
+  }
+};
+
+const matchesIdentity = (stat: Stats | undefined, expected: ExpectedFileIdentity): boolean =>
+  stat !== undefined &&
+  !stat.isSymbolicLink() &&
+  stat.isFile() &&
+  stat.dev === expected.dev &&
+  stat.ino === expected.ino;
+
+/**
+ * Attempts a copy-on-write reflink clone (`COPYFILE_FICLONE_FORCE | COPYFILE_EXCL`)
+ * while the caller holds `srcStat`'s open `O_NOFOLLOW | O_NONBLOCK` handle.
+ *
+ * Always performs mandatory `O_NOFOLLOW` SHA-256 read-back verification against
+ * `expectedSha256`, enforces `maxBytes`, and re-verifies source `(dev, ino)`
+ * before returning. Returns `null` on unsupported filesystems or races so the
+ * caller cleanly falls back to handle-bound streaming from the open descriptor.
+ */
+const tryStageCoWCloneAsync = async (args: {
+  readonly srcPath: string;
+  readonly srcStat: Stats;
+  readonly dstDir: string;
+  readonly mode: number;
+  readonly maxBytes: number;
+  readonly expectedSha256: string;
+  readonly cowCloneFn?: (src: string, dst: string, flags: number) => Promise<void>;
+}): Promise<{
+  readonly tmpPath: string;
+  readonly sizeBytes: number;
+  readonly sha256: string;
+  readonly usedCoW: true;
+} | null> => {
+  const { srcPath, srcStat, dstDir, mode, maxBytes, expectedSha256 } = args;
+  // Strictly require COPYFILE_FICLONE_FORCE so copyFile never falls back to a path-based full copy.
+  const cloneFlag = constants.COPYFILE_FICLONE_FORCE ?? 0;
+  if (cloneFlag === 0 && args.cowCloneFn === undefined) {
+    return null;
+  }
+  const srcIdentity: ExpectedFileIdentity = { dev: srcStat.dev, ino: srcStat.ino };
+  const tmpPath = path.join(dstDir, `.tmp-${randomUUID()}`);
+  const flags = cloneFlag | (constants.COPYFILE_EXCL ?? 0);
+  const cloneFn = args.cowCloneFn ?? copyFile;
+  try {
+    if (!matchesIdentity(lstatIfExists(srcPath), srcIdentity)) {
+      return null;
+    }
+    await cloneFn(srcPath, tmpPath, flags);
+    const clonedStat = lstatIfExists(tmpPath);
+    let currentMode = clonedStat !== undefined ? clonedStat.mode & 0o7777 : -1;
+    // Ensure owner-read before hashing only if the cloned file lacks owner-read permission.
+    if (process.platform !== "win32" && (currentMode < 0 || (currentMode & 0o400) === 0)) {
+      const readableMode = mode | 0o400;
+      await chmodFileNoFollowAsync(tmpPath, readableMode);
+      currentMode = readableMode & 0o7777;
+    }
+    const readBack = await sha256FileNoFollowAsync(tmpPath, maxBytes);
+    if (
+      readBack.sha256 !== expectedSha256 ||
+      readBack.sizeBytes > maxBytes ||
+      !matchesIdentity(lstatIfExists(srcPath), srcIdentity)
+    ) {
+      await rm(tmpPath, { force: true }).catch(() => undefined);
+      return null;
+    }
+    if (process.platform !== "win32" && currentMode !== (mode & 0o7777)) {
+      await chmodFileNoFollowAsync(tmpPath, mode);
+    }
+    return { tmpPath, sizeBytes: readBack.sizeBytes, sha256: readBack.sha256, usedCoW: true };
+  } catch {
+    // Any clone failure falls back cleanly to verified handle-bound streaming from the open descriptor.
+    await rm(tmpPath, { force: true }).catch(() => undefined);
+    return null;
+  }
+};
+
 /**
  * Stages a copy into a private `.tmp-*` file inside `dstDir` while keeping the
- * `O_NOFOLLOW | O_NONBLOCK` source handle open throughout the copy. Never
- * reopens `srcPath` by pathname, closing the symlink-replacement TOCTOU window,
- * and enforces `maxBytes` continuously as bytes are streamed.
+ * `O_NOFOLLOW | O_NONBLOCK` source handle open throughout the copy. When
+ * `preferCoW` + `expectedSha256` are provided, attempts a verified CoW reflink
+ * first and falls back transparently to handle-bound streaming on unsupported
+ * filesystems without ever following symlinks or bypassing `maxBytes`.
  */
 const stageVerifiedCopyAsync = async (
   srcPath: string,
   dstDir: string,
   options?: CopyFileSafeAsyncOptions,
-): Promise<{ readonly tmpPath: string; readonly sizeBytes: number; readonly sha256: string }> => {
+): Promise<{
+  readonly tmpPath: string;
+  readonly sizeBytes: number;
+  readonly sha256: string;
+  readonly usedCoW: boolean;
+}> => {
   const mode = options?.mode ?? 0o600;
   const maxBytes = options?.maxBytes ?? studioMaxFileBytes;
 
@@ -310,6 +410,22 @@ const stageVerifiedCopyAsync = async (
     }
 
     await mkdir(dstDir, { recursive: true, mode: 0o700 });
+
+    if (options?.preferCoW === true && options.expectedSha256 !== undefined) {
+      const cloned = await tryStageCoWCloneAsync({
+        srcPath,
+        srcStat: src.stat,
+        dstDir,
+        mode,
+        maxBytes,
+        expectedSha256: options.expectedSha256,
+        ...(options.cowCloneFn !== undefined ? { cowCloneFn: options.cowCloneFn } : {}),
+      });
+      if (cloned !== null) {
+        return cloned;
+      }
+    }
+
     tmpPath = path.join(dstDir, `.tmp-${randomUUID()}`);
     const dstFlags =
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
@@ -350,11 +466,11 @@ const stageVerifiedCopyAsync = async (
         throw new Error("Copied Studio file failed read-back integrity verification.");
       }
       if (process.platform !== "win32" && mode !== stageMode) {
-        await chmod(tmpPath, mode);
+        await chmodFileNoFollowAsync(tmpPath, mode);
       }
     }
 
-    return { tmpPath, sizeBytes: totalBytes, sha256 };
+    return { tmpPath, sizeBytes: totalBytes, sha256, usedCoW: false };
   } catch (error) {
     if (dstHandle !== undefined) {
       await dstHandle.close().catch(() => undefined);
@@ -377,15 +493,15 @@ export const copyFileSafeAsync = async (
   srcPath: string,
   dstPath: string,
   options?: CopyFileSafeAsyncOptions,
-): Promise<{ readonly sizeBytes: number; readonly sha256: string }> => {
-  const { tmpPath, sizeBytes, sha256 } = await stageVerifiedCopyAsync(
+): Promise<{ readonly sizeBytes: number; readonly sha256: string; readonly usedCoW: boolean }> => {
+  const { tmpPath, sizeBytes, sha256, usedCoW } = await stageVerifiedCopyAsync(
     srcPath,
     path.dirname(dstPath),
     options,
   );
   try {
     await rename(tmpPath, dstPath);
-    return { sizeBytes, sha256 };
+    return { sizeBytes, sha256, usedCoW };
   } catch (error) {
     await rm(tmpPath, { force: true }).catch(() => undefined);
     throw error;
@@ -401,8 +517,12 @@ export const stageVerifiedCopyToDirAsync = (
   srcPath: string,
   dstDir: string,
   options?: CopyFileSafeAsyncOptions,
-): Promise<{ readonly tmpPath: string; readonly sizeBytes: number; readonly sha256: string }> =>
-  stageVerifiedCopyAsync(srcPath, dstDir, options);
+): Promise<{
+  readonly tmpPath: string;
+  readonly sizeBytes: number;
+  readonly sha256: string;
+  readonly usedCoW: boolean;
+}> => stageVerifiedCopyAsync(srcPath, dstDir, options);
 
 /**
  * Atomically publishes a handle-bound verified copy to the exact path `dstPath`
@@ -412,15 +532,15 @@ export const copyFileExclusiveAsync = async (
   srcPath: string,
   dstPath: string,
   options?: CopyFileSafeAsyncOptions,
-): Promise<{ readonly sizeBytes: number; readonly sha256: string }> => {
-  const { tmpPath, sizeBytes, sha256 } = await stageVerifiedCopyAsync(
+): Promise<{ readonly sizeBytes: number; readonly sha256: string; readonly usedCoW: boolean }> => {
+  const { tmpPath, sizeBytes, sha256, usedCoW } = await stageVerifiedCopyAsync(
     srcPath,
     path.dirname(dstPath),
     options,
   );
   try {
     await link(tmpPath, dstPath);
-    return { sizeBytes, sha256 };
+    return { sizeBytes, sha256, usedCoW };
   } finally {
     await rm(tmpPath, { force: true }).catch(() => undefined);
   }

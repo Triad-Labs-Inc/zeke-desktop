@@ -7,6 +7,7 @@ import type {
   StudioChat,
   StudioHandoffPreview,
   StudioLibraryFile,
+  StudioLibraryFileVersion,
   StudioPermissionMode,
   StudioProvider,
   StudioReasoningEffort,
@@ -23,6 +24,7 @@ import type {
   StudioProviderActionKind,
   StudioProviderActionResult,
   StudioRecoverMode,
+  StudioRestoreLibraryFileVersionResult,
   StudioZekeApi,
 } from "../../studioIpc.ts";
 
@@ -51,6 +53,13 @@ export interface StudioPendingHandoff {
   readonly preview: StudioHandoffPreview;
 }
 
+export interface StudioRenameAmbiguityNotice {
+  readonly fileId: string;
+  readonly expectedName: string;
+  readonly candidateNames: ReadonlyArray<string>;
+  readonly message: string;
+}
+
 export interface StudioStoreState {
   readonly scope: StudioScope | null;
   readonly scopeGeneration: number;
@@ -75,6 +84,8 @@ export interface StudioStoreState {
   readonly draftsByChat: Readonly<Record<string, string>>;
   readonly pendingAttachmentsByChat: Readonly<Record<string, ReadonlyArray<StudioAttachmentRef>>>;
   readonly libraryFiles: ReadonlyArray<StudioLibraryFile>;
+  readonly fileVersionsById: Readonly<Record<string, ReadonlyArray<StudioLibraryFileVersion>>>;
+  readonly renameAmbiguitiesByFileId: Readonly<Record<string, StudioRenameAmbiguityNotice>>;
   readonly selectedProvider: StudioProvider;
   readonly selectedModel: string;
   readonly selectedReasoningEffort: StudioReasoningEffort | undefined;
@@ -129,6 +140,12 @@ export interface StudioStoreActions {
   readonly removePendingAttachment: (chatId: string | null, relativePath: string) => void;
   readonly refreshLibraryFiles: () => Promise<void>;
   readonly startNewChatWithFile: (fileId: string) => Promise<StudioChat | null>;
+  readonly listFileVersions: (fileId: string) => Promise<ReadonlyArray<StudioLibraryFileVersion>>;
+  readonly restoreFileVersion: (
+    fileId: string,
+    versionNumber: number,
+  ) => Promise<StudioRestoreLibraryFileVersionResult | null>;
+  readonly openLibraryFile: (fileId: string) => Promise<boolean>;
   readonly refreshCapabilities: (force?: boolean) => Promise<void>;
   readonly dismissError: () => void;
   readonly applyChangedEvent: (event: StudioChangedEvent) => void;
@@ -161,6 +178,8 @@ export const initialScopedFields = (): Omit<
   draftsByChat: {},
   pendingAttachmentsByChat: {},
   libraryFiles: [],
+  fileVersionsById: {},
+  renameAmbiguitiesByFileId: {},
   selectedProvider: "claude-code",
   selectedModel: "claude-sonnet-4-6",
   selectedReasoningEffort: "medium",

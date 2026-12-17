@@ -5,6 +5,7 @@ import type {
   StudioChat,
   StudioHandoffPreview,
   StudioLibraryFile,
+  StudioLibraryFileVersion,
   StudioLibrarySearchMatch,
   StudioRun,
   StudioScope,
@@ -14,6 +15,8 @@ import type {
   StudioChangedEvent,
   StudioChatPage,
   StudioInvalidatedEvent,
+  StudioOpenLibraryFileResult,
+  StudioRestoreLibraryFileVersionResult,
   StudioSnapshot,
   StudioStartNewChatWithFileResult,
   StudioZekeApi,
@@ -340,6 +343,37 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       return Promise.resolve<StudioAnswer<StudioStartNewChatWithFileResult>>({
         ok: true,
         data: { chat, attachment },
+      });
+    },
+    listStudioLibraryFileVersions: (request) => {
+      record("listStudioLibraryFileVersions", request);
+      if (options.studioHandlers?.listStudioLibraryFileVersions !== undefined) {
+        return options.studioHandlers.listStudioLibraryFileVersions(request);
+      }
+      return Promise.resolve<StudioAnswer<ReadonlyArray<StudioLibraryFileVersion>>>({
+        ok: true,
+        data: [],
+      });
+    },
+    restoreStudioLibraryFileVersion: (request) => {
+      record("restoreStudioLibraryFileVersion", request);
+      if (options.studioHandlers?.restoreStudioLibraryFileVersion !== undefined) {
+        return options.studioHandlers.restoreStudioLibraryFileVersion(request);
+      }
+      return Promise.resolve<StudioAnswer<StudioRestoreLibraryFileVersionResult>>({
+        ok: false,
+        error: "not_found",
+        message: "That file version was not found.",
+      });
+    },
+    openStudioLibraryFile: (request) => {
+      record("openStudioLibraryFile", request);
+      if (options.studioHandlers?.openStudioLibraryFile !== undefined) {
+        return options.studioHandlers.openStudioLibraryFile(request);
+      }
+      return Promise.resolve<StudioAnswer<StudioOpenLibraryFileResult>>({
+        ok: true,
+        data: { watched: true },
       });
     },
     onStudioChanged: (listener) => {
