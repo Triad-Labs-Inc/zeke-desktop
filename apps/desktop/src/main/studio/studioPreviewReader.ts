@@ -1,6 +1,8 @@
 import {
   checkStudioDeckOverflow,
   collectEnvelopeAndDeckCharts,
+  resolveStudioSheetChartSpec,
+  type StudioChartSpec,
   studioCompanionPdfProvenanceVersion,
   StudioDocumentEnvelopeSchema,
   type StudioLibraryFile,
@@ -11,6 +13,7 @@ import {
   studioMaxDocumentElements,
   type StudioScope,
   type StudioSlideResolvedAsset,
+  validateStudioSheetsWorkbook,
   validateStudioSlidesDeck,
 } from "@zeke/shared";
 import { studioFileKindForPath, studioSafeServeMimeType } from "@zeke/shared/studioFileUrls";
@@ -120,7 +123,7 @@ const isInlinePreviewableFile = (
   file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
   safeMimeType: string,
 ): boolean => {
-  if (isSlidesLibraryFile(file)) {
+  if (isSlidesLibraryFile(file) || isSheetsLibraryFile(file)) {
     return true;
   }
   const kind = studioFileKindForPath(file.relativePath);
@@ -143,11 +146,8 @@ const isInlinePreviewableFile = (
 const previewByteLimitForFile = (
   file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
 ): number => {
-  if (isSlidesLibraryFile(file)) {
+  if (isSlidesLibraryFile(file) || isSheetsLibraryFile(file)) {
     return studioMaxDocumentBytes;
-  }
-  if (isSheetsLibraryFile(file)) {
-    return studioMaxTextPreviewBytes;
   }
   const kind = studioFileKindForPath(file.relativePath);
   const ext = path.extname(file.relativePath).toLowerCase();
@@ -393,6 +393,16 @@ export const readStudioLibraryFilePreview = (args: {
       });
     }
 
+    if (isSheetsLibraryFile(file)) {
+      return buildSheetsPreviewPayload({
+        file,
+        version,
+        isLatest,
+        safeMimeType,
+        bytes: read.bytes,
+      });
+    }
+
     const companionPdfBytes = isPptxLibraryFile(file, safeMimeType)
       ? yield* loadVerifiedCompanionPdfForPreview({
           directories: args.directories,
@@ -564,6 +574,96 @@ const buildSlidesPreviewPayload = (args: {
       },
     };
   });
+
+const buildSheetsPreviewPayload = (args: {
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion | null;
+  readonly isLatest: boolean;
+  readonly safeMimeType: string;
+  readonly bytes: Uint8Array;
+}): StudioAnswer<StudioLibraryFilePreviewPayload> => {
+  const { file, version, isLatest, safeMimeType, bytes } = args;
+  const textFallback = (notice: string): StudioAnswer<StudioLibraryFilePreviewPayload> => ({
+    ok: true,
+    data: {
+      kind: "text",
+      fileId: file.fileId,
+      versionId: version?.versionId ?? file.latestVersionId,
+      versionNumber: version?.versionNumber ?? null,
+      isLatest,
+      displayName: file.displayName,
+      relativePath: file.relativePath,
+      mimeType: safeMimeType,
+      sizeBytes: bytes.byteLength,
+      bytes,
+      notice,
+    },
+  });
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return textFallback("This sheets document is not valid JSON. Showing raw source text instead.");
+  }
+
+  const decoded = decodeStudioDocumentEnvelope(parsedJson);
+  if (Option.isNone(decoded) || decoded.value.kind !== "sheets") {
+    return textFallback(
+      "This file is not a valid Studio sheets document. Showing raw source text instead.",
+    );
+  }
+
+  const envelope = decoded.value;
+  if (
+    envelope.assets.length > studioMaxDocumentAssets ||
+    envelope.elements.length > studioMaxDocumentElements ||
+    envelope.charts.length > studioMaxDocumentCharts
+  ) {
+    return textFallback(
+      "This sheets document exceeds supported size limits. Showing raw source text instead.",
+    );
+  }
+  const validatedWorkbook = validateStudioSheetsWorkbook(envelope.body?.workbook);
+  if (!validatedWorkbook.ok) {
+    return textFallback(
+      "This sheets workbook failed structure validation. Showing raw source text instead.",
+    );
+  }
+
+  const workbook = validatedWorkbook.value;
+  const chartMap = new Map<string, StudioChartSpec>();
+  for (const chart of envelope.charts) {
+    chartMap.set(chart.id, chart);
+  }
+  for (const binding of workbook.charts) {
+    const resolved = binding.spec ?? resolveStudioSheetChartSpec(workbook, binding);
+    if (resolved !== null) {
+      chartMap.set(binding.id, resolved);
+    }
+  }
+  const charts = Array.from(chartMap.values()).slice(0, studioMaxDocumentCharts);
+
+  return {
+    ok: true as const,
+    data: {
+      kind: "sheets" as const,
+      fileId: file.fileId,
+      versionId: version?.versionId ?? file.latestVersionId,
+      versionNumber: version?.versionNumber ?? null,
+      isLatest,
+      displayName: file.displayName,
+      relativePath: file.relativePath,
+      mimeType: safeMimeType,
+      sizeBytes: bytes.byteLength,
+      bytes,
+      file,
+      version,
+      workbook,
+      charts,
+    },
+  };
+};
 
 export const stageReadOnlyHistoricalPreviewCopy = (args: {
   readonly directories: StudioDirectoriesService;

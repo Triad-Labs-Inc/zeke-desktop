@@ -1,4 +1,4 @@
-import { memo, useMemo } from "react";
+import { memo, useCallback, useMemo } from "react";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { FilePreviewShell } from "../file-preview/file-preview-shell.tsx";
 import type {
@@ -7,6 +7,7 @@ import type {
   FilePreviewSource,
   FilePreviewVersionOption,
 } from "../file-preview/file-preview-types.ts";
+import { StudioSheetsViewer } from "./studio-sheets-viewer.tsx";
 import { StudioSlidesViewer } from "./studio-slides-viewer.tsx";
 
 /**
@@ -78,11 +79,16 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
       previewTarget.versionNumber ?? readyPayload?.versionNumber ?? latestVersionNumber;
 
     const isHistorical =
-      readyPayload !== null
-        ? !readyPayload.isLatest
-        : previewTarget.versionNumber !== null &&
-          latestVersionNumber !== null &&
-          previewTarget.versionNumber !== latestVersionNumber;
+      (readyPayload !== null && !readyPayload.isLatest) ||
+      (activeVersionNumber !== null &&
+        latestVersionNumber !== null &&
+        activeVersionNumber < latestVersionNumber) ||
+      (previewTarget.versionNumber !== null &&
+        readyPayload !== null &&
+        file !== undefined &&
+        file.latestVersionId !== null &&
+        readyPayload.versionId !== null &&
+        readyPayload.versionId !== file.latestVersionId);
 
     const sourceChat: FilePreviewSource["sourceChat"] =
       file === undefined
@@ -149,6 +155,14 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
       ? previewState.payload
       : null;
 
+  const previewFileId = previewTarget?.fileId ?? null;
+  const handleReloadLatest = useCallback(() => {
+    if (previewFileId === null) {
+      return Promise.resolve();
+    }
+    return actions.openFilePreview(previewFileId, null);
+  }, [actions, previewFileId]);
+
   if (source === null || previewActions === null) {
     return null;
   }
@@ -180,10 +194,25 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
           );
         }}
       />
+    ) : readyPayload?.kind === "sheets" ? (
+      <StudioSheetsViewer
+        key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
+        fileId={readyPayload.fileId}
+        versionId={readyPayload.versionId}
+        versionNumber={readyPayload.versionNumber}
+        workbook={readyPayload.workbook}
+        charts={readyPayload.charts}
+        title={source.displayName}
+        readOnly={source.isHistorical === true || !readyPayload.isLatest}
+        onPatchDocument={actions.patchDocument}
+        onReloadLatest={handleReloadLatest}
+      />
     ) : undefined;
 
   const notice =
-    readyPayload !== null && readyPayload.kind !== "slides" ? readyPayload.notice : undefined;
+    readyPayload !== null && readyPayload.kind !== "slides" && readyPayload.kind !== "sheets"
+      ? readyPayload.notice
+      : undefined;
 
   return (
     <FilePreviewShell

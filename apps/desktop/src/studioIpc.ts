@@ -28,12 +28,13 @@ import type {
   StudioProvider,
   StudioRun,
   StudioScope,
+  StudioSheetsWorkbook,
   StudioSlideOverflowIssue,
   StudioSlidesDeck,
 } from "@zeke/shared";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
 
-export type { RunnerSupervisorPhase };
+export type { RunnerSupervisorPhase, StudioDocumentPatchResult };
 
 /**
  * Effect-free IPC contracts for Agentic Studio's private-chat loop, separated
@@ -482,8 +483,29 @@ export interface StudioLibraryFileSlidesPreviewPayload {
   readonly companionPdfBytes?: Uint8Array;
 }
 
+export interface StudioLibraryFileSheetsPreviewPayload {
+  readonly kind: "sheets";
+  readonly fileId: string;
+  readonly versionId: string | null;
+  readonly versionNumber: number | null;
+  readonly isLatest: boolean;
+  readonly displayName: string;
+  readonly relativePath: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly bytes: Uint8Array;
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion | null;
+  readonly workbook: StudioSheetsWorkbook;
+  readonly charts: ReadonlyArray<StudioChartSpec>;
+  readonly companionPdfBytes?: Uint8Array;
+  readonly notice?: string;
+}
+
 export type StudioLibraryFilePreviewPayload =
-  StudioLibraryFileBinaryPreviewPayload | StudioLibraryFileSlidesPreviewPayload;
+  | StudioLibraryFileBinaryPreviewPayload
+  | StudioLibraryFileSlidesPreviewPayload
+  | StudioLibraryFileSheetsPreviewPayload;
 
 export interface StudioRevealLibraryFileRequest extends StudioExpectedScopeGuard {
   readonly fileId: string;

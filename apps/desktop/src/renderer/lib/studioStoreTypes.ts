@@ -16,12 +16,15 @@ import type {
   StudioRun,
   StudioScope,
 } from "@zeke/shared";
+import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import { sameStudioScope } from "@zeke/shared/studioState";
 import type {
   RunnerSupervisorPhase,
   StudioChangedEvent,
   StudioChatPage,
   StudioChatSummary,
+  StudioDocumentIpcAnswer,
+  StudioDocumentPatchResult,
   StudioErrorCode,
   StudioInvalidatedEvent,
   StudioLibraryFilePreviewPayload,
@@ -195,6 +198,9 @@ export interface StudioStoreActions {
     format: StudioDocumentExportFormat,
     versionNumber?: number,
   ) => Promise<boolean>;
+  readonly patchDocument: (
+    request: StudioDocumentPatchRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
   readonly setActiveView: (view: StudioActiveView) => void;
   readonly openFilePreview: (fileId: string, versionNumber?: number | null) => Promise<void>;
   readonly closeFilePreview: () => void;
