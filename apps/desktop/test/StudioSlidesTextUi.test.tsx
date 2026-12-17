@@ -855,6 +855,18 @@ describe("inline text editing on a slide", () => {
     expect(el.kind === "text" ? el.color : null).toBe("#aabbcc");
   });
 
+  it("shows the colour chosen for a whole box as the box's text colour", async () => {
+    renderBox(plain("Revenue"));
+    stage().focus();
+    key(stage(), { key: "Tab" });
+    const accent = `Accent, ${defaultStudioSlideTheme.accent}`;
+    fireEvent.click(screen.getByRole("button", { name: "Text colour" }));
+    fireEvent.click(await screen.findByRole("button", { name: accent }));
+    fireEvent.click(screen.getByRole("button", { name: "Text colour" }));
+    const swatch = await screen.findByRole("button", { name: accent });
+    expect(swatch.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("formats a whole selected box from the keyboard and the toolbar", () => {
     const { paragraphsNow, session } = renderBox(plain("One", "Two"));
     stage().focus();
