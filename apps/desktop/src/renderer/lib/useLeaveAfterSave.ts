@@ -17,6 +17,8 @@ type LeaveState =
   | { readonly kind: "saving" }
   | { readonly kind: "asking"; readonly run: () => void };
 
+const idle: LeaveState = { kind: "idle" };
+
 /**
  * Leaving an editor saves what is pending first. If a change cannot be saved,
  * the person is asked, since leaving would lose it with no editor left to say
@@ -25,45 +27,48 @@ type LeaveState =
  */
 export const useLeaveAfterSave = (whenSaved: () => Promise<boolean>): LeaveAfterSave => {
   const mounted = useMounted();
-  // Blocks a second leave at once, before React has re-rendered with "saving".
-  const busy = useRef(false);
-  const [state, setState] = useState<LeaveState>({ kind: "idle" });
+  // The ref is the source of truth, so a second click before React re-renders
+  // already sees "saving"; the state only drives what is shown.
+  const current = useRef<LeaveState>(idle);
+  const [state, setState] = useState<LeaveState>(idle);
+  const moveTo = useCallback((next: LeaveState) => {
+    current.current = next;
+    setState(next);
+  }, []);
 
   const leave = useCallback(
     (run: () => void) => {
-      if (busy.current) {
+      if (current.current.kind !== "idle") {
         return;
       }
-      busy.current = true;
-      setState({ kind: "saving" });
-      void whenSaved().then((saved) => {
-        if (!mounted.current) {
-          return;
-        }
-        if (saved) {
-          busy.current = false;
-          setState({ kind: "idle" });
-          run();
-        } else {
-          setState({ kind: "asking", run });
-        }
-      });
+      moveTo({ kind: "saving" });
+      // A failed wait counts as not saved, so the person is asked.
+      void whenSaved()
+        .catch(() => false)
+        .then((saved) => {
+          if (!mounted.current) {
+            return;
+          }
+          if (saved) {
+            moveTo(idle);
+            run();
+          } else {
+            moveTo({ kind: "asking", run });
+          }
+        });
     },
-    [mounted, whenSaved],
+    [mounted, moveTo, whenSaved],
   );
 
   const confirmLeave = useCallback(() => {
-    if (state.kind === "asking") {
-      busy.current = false;
-      setState({ kind: "idle" });
-      state.run();
+    const leaving = current.current;
+    if (leaving.kind === "asking") {
+      moveTo(idle);
+      leaving.run();
     }
-  }, [state]);
+  }, [moveTo]);
 
-  const cancelLeave = useCallback(() => {
-    busy.current = false;
-    setState({ kind: "idle" });
-  }, []);
+  const cancelLeave = useCallback(() => moveTo(idle), [moveTo]);
 
   return {
     leave,
