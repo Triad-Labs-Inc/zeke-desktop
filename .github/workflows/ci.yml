@@ -101,11 +101,12 @@ jobs:
           libgtk-3-0t64 libgbm1 libasound2t64 libxss1 libxshmfence1 libxkbcommon0
           libxcomposite1 libxdamage1 libxrandr2 libpango-1.0-0 libcairo2
 
-      # Downloads the Electron binary, runs the cache's tests in it as
-      # Node, then the checks in it as Node and as the main process.
-      - run: xvfb-run -a pnpm --filter @zeke/desktop electron-check
-
-      # The bundler must leave node:sqlite as an import, with its prefix:
-      # there is no `sqlite` module without it.
+      # Build first so electron-check verifies the real emitted out/main bundles
+      # (runner, studioSheetsWorker + ironcalc_wasm_bg.wasm, studioIndexWorker),
+      # and confirm the bundler preserves the `node:sqlite` prefix.
       - run: pnpm --filter @zeke/desktop build
       - run: grep -rq 'from "node:sqlite"' apps/desktop/out/main/
+
+      # Downloads the Electron binary, runs the cache and StudioStore tests in it
+      # as Node, then runs the main-process and built-worker checks.
+      - run: xvfb-run -a pnpm --filter @zeke/desktop electron-check -- --require-built

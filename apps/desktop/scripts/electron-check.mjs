@@ -46,6 +46,9 @@ import { fileURLToPath } from "node:url";
 const scriptPath = fileURLToPath(import.meta.url);
 const desktopFolder = path.dirname(path.dirname(scriptPath));
 const insideFlag = "--inside-electron";
+/** Requires built `out/main/*` bundles instead of falling back to source TS. */
+const requireBuiltFlag = "--require-built";
+const requireBuilt = process.argv.includes(requireBuiltFlag);
 /** Starts Electron as the app's main process for one quit check: `--quit-check=<case>`. */
 const quitCheckFlag = "--quit-check=";
 /** What the main process prints once it is ready to be sent SIGTERM. */
@@ -53,13 +56,14 @@ const quitCheckReady = "quit check ready";
 /** The file the quit check's save writes, in its user-data folder. */
 const quitCheckSavedFile = "saved";
 
-/** The tests of the local cache, run with vitest inside Electron. */
+/** Local cache and StudioStore SQLite tests run with vitest inside Electron. */
 const cacheTestFiles = [
   "test/Cache.test.ts",
   "test/cacheDocs.test.ts",
   "test/localCache.test.ts",
   "test/messageRuns.test.ts",
   "test/unsentMessages.test.ts",
+  "test/StudioStore.test.ts",
 ];
 
 /**
@@ -119,6 +123,7 @@ const launch = () => {
     "--no-sandbox",
     scriptPath,
     insideFlag,
+    ...(requireBuilt ? [requireBuiltFlag] : []),
   ]);
   return checkQuits(electronBinary);
 };
@@ -593,14 +598,15 @@ const checkSheetsUtilityProcess = async () => {
   const builtRunner = path.join(desktopFolder, "out/main/runner.js");
   const builtWorker = path.join(desktopFolder, "out/main/studioSheetsWorker.js");
   const builtWasm = path.join(desktopFolder, "out/main/ironcalc_wasm_bg.wasm");
-  if (existsSync(builtIndex)) {
+  if (requireBuilt || existsSync(builtIndex)) {
+    check(existsSync(builtIndex), "out/main/index.js exists");
     check(existsSync(builtRunner), "out/main/runner.js exists alongside out/main/index.js");
     check(
       existsSync(builtWorker),
       "out/main/studioSheetsWorker.js exists alongside out/main/index.js",
     );
   }
-  const useBuilt = existsSync(builtWorker);
+  const useBuilt = requireBuilt || existsSync(builtWorker);
   const workerPath = useBuilt
     ? builtWorker
     : path.join(desktopFolder, "src/main/studio/studioSheetsWorker.ts");
@@ -701,13 +707,13 @@ const checkIndexUtilityProcess = async (folder) => {
   await app.whenReady();
   const builtIndex = path.join(desktopFolder, "out/main/index.js");
   const builtWorker = path.join(desktopFolder, "out/main/studioIndexWorker.js");
-  if (existsSync(builtIndex)) {
+  if (requireBuilt || existsSync(builtIndex)) {
     check(
       existsSync(builtWorker),
       "out/main/studioIndexWorker.js exists alongside out/main/index.js",
     );
   }
-  const useBuilt = existsSync(builtWorker);
+  const useBuilt = requireBuilt || existsSync(builtWorker);
   const workerPath = useBuilt
     ? builtWorker
     : path.join(desktopFolder, "src/main/studio/studioIndexWorker.ts");
@@ -781,35 +787,162 @@ const checkIndexUtilityProcess = async (folder) => {
 };
 
 /**
- * Verifies clean-install Studio SQLite WAL + FTS5 + schema v1 semantics inside
- * Electron's main process without touching any developer database.
+ * Forks `out/main/runner.js` via Electron's `utilityProcess.fork` and verifies
+ * the real `Hello` -> `Initialize` -> `Ready` -> `Shutdown` wire handshake.
+ */
+const checkRunnerUtilityProcess = async () => {
+  const { app, utilityProcess } = await import("electron");
+  await app.whenReady();
+  const builtRunner = path.join(desktopFolder, "out/main/runner.js");
+  if (!requireBuilt && !existsSync(builtRunner)) {
+    return;
+  }
+  check(existsSync(builtRunner), "out/main/runner.js exists for utilityProcess handshake");
+  const child = utilityProcess.fork(builtRunner, [], {
+    serviceName: "Zeke Studio runner check",
+    env: { ...process.env, ZEKE_MAIN_PID: String(process.pid), ZEKE_APP_IS_PACKAGED: "0" },
+  });
+  child.on("error", () => undefined);
+  let workerExited = false;
+  child.once("exit", () => {
+    workerExited = true;
+  });
+  let tryFailed = false;
+  try {
+    /** @type {{ sawHello: boolean, sawReady: boolean, sawShutdown: boolean, epoch: unknown }} */
+    const handshake = await new Promise((resolve, reject) => {
+      let settled = false;
+      let sawHello = false;
+      let sawReady = false;
+      let readyEpoch = null;
+      const timer = setTimeout(() => {
+        settled = true;
+        reject(
+          new Error("Runner utilityProcess Hello/Initialize/Ready/Shutdown handshake timed out."),
+        );
+      }, 15_000);
+      child.once("exit", (code) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`Runner utilityProcess exited early (code ${code}).`));
+        }
+      });
+      child.on("message", (/** @type {unknown} */ msg) => {
+        if (settled || msg === null || typeof msg !== "object" || !("payload" in msg)) return;
+        const payload = msg.payload;
+        if (payload === null || typeof payload !== "object" || !("_tag" in payload)) return;
+        const tag = payload["_tag"];
+        if (tag === "Hello" && !sawHello) {
+          sawHello = true;
+          const initMsg = {
+            protocolVersion: 1,
+            epoch: 1,
+            seq: 1,
+            payload: {
+              _tag: "Initialize",
+              limits: {
+                maxInFlightBytesPerRun: 1024 * 1024,
+                maxInFlightBytesGlobal: 8 * 1024 * 1024,
+                controlReserveBytes: 256 * 1024,
+              },
+            },
+          };
+          // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Electron UtilityProcess.postMessage takes no targetOrigin
+          child.postMessage(initMsg);
+        } else if (tag === "Ready" && !sawReady) {
+          sawReady = true;
+          readyEpoch = "epoch" in msg ? msg.epoch : null;
+          const shutdownMsg = {
+            protocolVersion: 1,
+            epoch: 1,
+            seq: 2,
+            payload: { _tag: "Shutdown", reason: "app_shutdown", graceMillis: 1_000 },
+          };
+          // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Electron UtilityProcess.postMessage takes no targetOrigin
+          child.postMessage(shutdownMsg);
+        } else if (tag === "ShutdownComplete") {
+          settled = true;
+          clearTimeout(timer);
+          resolve({ sawHello, sawReady, sawShutdown: true, epoch: readyEpoch });
+        }
+      });
+    });
+    check(
+      handshake.sawHello && handshake.sawReady && handshake.sawShutdown && handshake.epoch === 1,
+      "utilityProcess runner.js completes Hello -> Initialize -> Ready -> ShutdownComplete handshake",
+    );
+  } catch (error) {
+    tryFailed = true;
+    throw error;
+  } finally {
+    if (!workerExited) {
+      await terminateUtilityProcess(child, "runner", !tryFailed);
+    }
+  }
+};
+
+/**
+ * Verifies clean-install Studio SQLite WAL + real `studioMigrations` schema v1 +
+ * production `library_file_search_fts` inside Electron's main process without
+ * touching any developer database.
  *
  * @param {string} folder
  */
 const checkStudioCleanSqliteWal = async (folder) => {
   const { DatabaseSync } = await import("node:sqlite");
+  const { studioMigrations, studioSchemaVersion, studioExpectedTables } =
+    await import("../src/main/studio/store/studioMigrations.ts");
   const dbPath = path.join(folder, "studio-clean-v1.sqlite");
   closeSync(openSync(dbPath, "wx", 0o600));
   const db = new DatabaseSync(dbPath);
   try {
     const journal = db.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode;
     check(journal === "wal", "clean-install Studio SQLite opens in WAL mode");
-    db.exec("PRAGMA foreign_keys = ON; PRAGMA user_version = 1;");
+    db.exec("PRAGMA foreign_keys = ON;");
+    for (let i = 0; i < studioMigrations.length; i += 1) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        studioMigrations[i](db, dbPath);
+        db.exec(`PRAGMA user_version = ${i + 1}`);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    }
     const userVersion = db.prepare("PRAGMA user_version").get()?.user_version;
-    check(userVersion === 1, "clean-install Studio SQLite records studioSchemaVersion = 1");
-    db.exec(
-      "CREATE VIRTUAL TABLE studio_fts_check USING fts5(display_name, extracted_text, tokenize='unicode61');",
+    check(
+      userVersion === studioSchemaVersion,
+      `clean-install Studio SQLite migrates cleanly to studioSchemaVersion = ${studioSchemaVersion}`,
     );
-    db.prepare("INSERT INTO studio_fts_check (display_name, extracted_text) VALUES (?, ?)").run(
+    const tables = new Set(
+      db
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+        .all()
+        .map((row) => String(row.name)),
+    );
+    const missingTables = studioExpectedTables.filter((t) => !tables.has(t));
+    check(
+      missingTables.length === 0,
+      `clean-install Studio SQLite creates all expected production tables${missingTables.length === 0 ? "" : ` (missing: ${missingTables.join(", ")})`}`,
+    );
+    db.prepare(
+      "INSERT INTO library_file_search_fts (file_id, display_name, relative_path, content) VALUES (?, ?, ?, ?)",
+    ).run(
+      "file-check-1",
+      "Quarterly-Review.slides.json",
       "Quarterly-Review.slides.json",
       "Board Operating Plan",
     );
     const match = db
-      .prepare("SELECT display_name FROM studio_fts_check WHERE studio_fts_check MATCH 'Operating'")
-      .get()?.display_name;
+      .prepare(
+        "SELECT file_id FROM library_file_search_fts WHERE library_file_search_fts MATCH 'Operating'",
+      )
+      .get()?.file_id;
     check(
-      match === "Quarterly-Review.slides.json",
-      "clean-install Studio SQLite FTS5 indexes and matches library text",
+      match === "file-check-1",
+      "clean-install Studio SQLite production library_file_search_fts indexes and matches library text",
     );
     check(existsSync(`${dbPath}-wal`), "clean-install Studio SQLite creates its -wal sidecar");
   } finally {
@@ -832,6 +965,7 @@ const runChecks = async () => {
     if (process.type === "browser") {
       await checkNetWebSocket();
       await checkStudioCleanSqliteWal(folder);
+      await checkRunnerUtilityProcess();
       await checkSheetsUtilityProcess();
       await checkIndexUtilityProcess(folder);
       await checkCopyImageAt();

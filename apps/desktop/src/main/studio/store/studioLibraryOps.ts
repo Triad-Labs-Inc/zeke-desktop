@@ -633,6 +633,38 @@ export const makeLibraryOps = (args: {
         return rows.map((row) => decodeLibraryFileRow(dbPath, row));
       }),
 
+    listActiveLibraryFilesTouchedByRuns: (
+      runIds: ReadonlyArray<string>,
+      limit = 64,
+    ): ReadonlyArray<{ readonly runId: string; readonly file: StudioLibraryFile }> =>
+      runOp("list_active_library_files_touched_by_runs", () => {
+        const uniqueRunIds = Array.from(
+          new Set(runIds.filter((id) => typeof id === "string" && id.trim().length > 0)),
+        ).slice(-64);
+        const safeLimit = clampSqlLimit(limit, 64, 128);
+        if (uniqueRunIds.length === 0 || safeLimit === 0) {
+          return [];
+        }
+        for (const runId of uniqueRunIds) {
+          assertNonEmptyId("library_file_version", "runId", runId);
+        }
+        const placeholders = uniqueRunIds.map(() => "?").join(", ");
+        const stmt = db.prepare(
+          `SELECT DISTINCT v.run_id AS touched_run_id, f.*
+             FROM library_file_versions AS v
+             INNER JOIN library_files AS f ON f.file_id = v.file_id
+            WHERE v.run_id IN (${placeholders})
+              AND f.deleted_at IS NULL
+            ORDER BY v.created_at DESC, f.file_id ASC
+            LIMIT ?`,
+        );
+        const rows = stmt.all(...uniqueRunIds, safeLimit);
+        return rows.map((row) => ({
+          runId: readTextColumn(dbPath, row.touched_run_id, "corrupt_version_run_id"),
+          file: decodeLibraryFileRow(dbPath, row),
+        }));
+      }),
+
     listLibraryFiles: (options?: ListLibraryFilesOptions): ReadonlyArray<StudioLibraryFile> =>
       runOp("list_library_files", () => {
         const safeLimit = clampSqlLimit(options?.limit ?? 500, 500, 1_000);

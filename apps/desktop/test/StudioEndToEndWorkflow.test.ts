@@ -191,6 +191,11 @@ describe("Studio M1 combined end-to-end workflow regression suite", () => {
       Effect.gen(function* () {
         const agyInputs: Array<HarnessRunInput> = [];
         const codexInputs: Array<HarnessRunInput> = [];
+        let claudeFixture: ReturnType<typeof makeSlidesFixture> | null = null;
+        let claudeCreatedFileId: string | null = null;
+        let claudeCreatedVersionId: string | null = null;
+        let agyPatchedFileId: string | null = null;
+        let agyPatchedVersionNumber: number | null = null;
 
         const baseClaude = makeFakeAdapter({
           provider: "claude-code",
@@ -200,11 +205,51 @@ describe("Studio M1 combined end-to-end workflow regression suite", () => {
         const baseCodex = makeFakeAdapter({ provider: "codex", models: ["gpt-5.4"] });
 
         const adapters: ReadonlyArray<HarnessAdapter> = [
-          baseClaude,
+          {
+            ...baseClaude,
+            startRun: async (input) => {
+              if (claudeFixture !== null && input.documentOps !== undefined) {
+                const res = await input.documentOps.create({
+                  kind: "slides",
+                  title: "Quarterly Review",
+                  initialDocument: claudeFixture.initialDocument,
+                });
+                assert.isTrue(res.ok, "Claude documentOps.create should succeed inside Turn 1");
+                if (res.ok && "file" in res.data && "version" in res.data) {
+                  claudeCreatedFileId = res.data.file.fileId;
+                  claudeCreatedVersionId = res.data.version.versionId;
+                }
+              }
+              return baseClaude.startRun(input);
+            },
+          },
           {
             ...baseAgy,
-            startRun: (input) => {
+            startRun: async (input) => {
               agyInputs.push(input);
+              if (
+                claudeFixture !== null &&
+                claudeCreatedVersionId !== null &&
+                input.documentOps !== undefined
+              ) {
+                const v2Deck = replaceSlideInDeck(claudeFixture.deck, "slide-1", (s) => ({
+                  ...s,
+                  title: "Quarterly Review v2 (Patched by Antigravity)",
+                }));
+                const res = await input.documentOps.patch({
+                  fileId: "Quarterly-Review.slides.json",
+                  expectedBaseVersionId: claudeCreatedVersionId,
+                  ops: [{ op: "replace_body", body: { deck: v2Deck } }],
+                });
+                assert.isTrue(
+                  res.ok,
+                  "Antigravity documentOps.patch via scoped relativePath should succeed inside Turn 2",
+                );
+                if (res.ok && "file" in res.data && "version" in res.data) {
+                  agyPatchedFileId = res.data.file.fileId;
+                  agyPatchedVersionNumber = res.data.version.versionNumber;
+                }
+              }
               return baseAgy.startRun(input);
             },
           },
@@ -249,7 +294,8 @@ describe("Studio M1 combined end-to-end workflow regression suite", () => {
           );
           const pngFileId = importedImg[0]!.fileId!;
 
-          // Turn 1: Claude (`allow_edits`) creates Quarterly-Review.slides.json with chart + image asset.
+          // Turn 1: Claude (`allow_edits`) creates Quarterly-Review.slides.json via runner `documentOps` bridge.
+          claudeFixture = makeSlidesFixture(pngFileId, "Quarterly Review", "J1Token");
           const turn1 = requireOk(
             yield* studio.startRun({
               chatId: chatA.data.chatId,
@@ -259,22 +305,11 @@ describe("Studio M1 combined end-to-end workflow regression suite", () => {
             }),
           );
           yield* waitForRunCompleted(studio, chatA.data.chatId, turn1.run.runId);
+          assert.isNotNull(claudeCreatedFileId);
+          const slideFileId = claudeCreatedFileId;
 
-          const fixture = makeSlidesFixture(pngFileId, "Quarterly Review", "J1Token");
-          const createdSlides = requireOk(
-            yield* studio.createDocument({
-              kind: "slides",
-              title: "Quarterly Review",
-              chatId: chatA.data.chatId,
-              initialDocument: fixture.initialDocument,
-              expectedScope: scopeA,
-            }),
-          );
-          const slideFileId = createdSlides.file.fileId;
-          assert.strictEqual(createdSlides.file.relativePath, "Quarterly-Review.slides.json");
-          assert.strictEqual(createdSlides.version.versionNumber, 1);
-
-          // Turn 2: Antigravity (`supervised`) receives Chat A's exact fileId and NOT Chat B's secret doc.
+          // Turn 2: Antigravity (`supervised`) receives Chat A's exact fileId (not Chat B's secret doc)
+          // and patches `Quarterly-Review.slides.json` via scoped relativePath INSIDE the run's `documentOps` bridge.
           const turn2 = requireOk(
             yield* studio.startRun({
               chatId: chatA.data.chatId,
@@ -296,22 +331,21 @@ describe("Studio M1 combined end-to-end workflow regression suite", () => {
           assert.include(agyPrompt, `Quarterly-Review.slides.json (fileId: ${slideFileId})`);
           assert.isFalse(agyPrompt.includes("Secret-Chat-B.slides.json"));
           assert.isFalse(agyPrompt.includes(secretDoc.file.fileId));
+          assert.strictEqual(agyPatchedFileId, slideFileId);
+          assert.strictEqual(agyPatchedVersionNumber, 2);
 
-          // Patch via unique scoped relativePath -> produces v2; restore v1 -> produces v3 keeping v2.
-          const v2Deck = replaceSlideInDeck(fixture.deck, "slide-1", (s) => ({
-            ...s,
-            title: "Quarterly Review v2 (Patched by Antigravity)",
-          }));
-          const patched = requireOk(
-            yield* studio.patchDocument({
-              fileId: "Quarterly-Review.slides.json",
-              expectedBaseVersionId: createdSlides.version.versionId,
-              ops: [{ op: "replace_body", body: { deck: v2Deck } }],
-              expectedScope: scopeA,
-            }),
+          // Verify runner-attributed version history (v1 -> turn1, v2 -> turn2), then restore v1 -> v3 keeping v2.
+          const preRestoreVersions = requireOk(
+            yield* studio.listLibraryFileVersions({ fileId: slideFileId, expectedScope: scopeA }),
           );
-          assert.strictEqual(patched.file.fileId, slideFileId);
-          assert.strictEqual(patched.version.versionNumber, 2);
+          assert.strictEqual(
+            preRestoreVersions.find((v) => v.versionNumber === 1)?.runId,
+            turn1.run.runId,
+          );
+          assert.strictEqual(
+            preRestoreVersions.find((v) => v.versionNumber === 2)?.runId,
+            turn2.run.runId,
+          );
 
           const restored = requireOk(
             yield* studio.restoreLibraryFileVersion({
