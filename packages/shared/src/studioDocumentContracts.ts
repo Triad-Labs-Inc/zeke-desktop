@@ -48,9 +48,17 @@ export const studioMaxDocumentIdLength = 128;
 const safeDocumentIdPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
 const safeLibraryFileIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const disallowedUriSchemePattern = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const prototypePollutingKeys: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
 
 export const isSafeDocumentId = (value: unknown): boolean =>
-  typeof value === "string" && safeDocumentIdPattern.test(value) && value.isWellFormed();
+  typeof value === "string" &&
+  !prototypePollutingKeys.has(value) &&
+  safeDocumentIdPattern.test(value) &&
+  value.isWellFormed();
 
 /**
  * Rejects any string that looks like a host filesystem path, relative traversal,
@@ -58,7 +66,7 @@ export const isSafeDocumentId = (value: unknown): boolean =>
  * document assets can ONLY reference a scoped Studio `libraryFileId`.
  */
 export const isSafeLibraryAssetFileId = (value: unknown): value is string => {
-  if (typeof value !== "string" || !value.isWellFormed()) {
+  if (typeof value !== "string" || !value.isWellFormed() || prototypePollutingKeys.has(value)) {
     return false;
   }
   if (

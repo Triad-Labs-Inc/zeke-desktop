@@ -69,6 +69,7 @@
     "./studioCharts": "./src/studioCharts.ts",
     "./studioDocumentContracts": "./src/studioDocumentContracts.ts",
     "./studioFileUrls": "./src/studioFileUrls.ts",
+    "./studioSlides": "./src/studioSlides.ts",
     "./studioState": "./src/studioState.ts",
     "./threadSummaries": "./src/threadSummaries.ts",
     "./unreadCounts": "./src/unreadCounts.ts",

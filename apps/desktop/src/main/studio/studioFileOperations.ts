@@ -41,6 +41,7 @@ import type {
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { makeStudioDocumentOps, type StudioDocumentHandlerRegistry } from "./studioDocumentOps.ts";
+import { makeStudioSlidesHandler } from "./studioSlidesHandler.ts";
 import { makeStudioExternalWatchController } from "./studioExternalWatch.ts";
 import {
   importAttachmentsToLibrary,
@@ -190,6 +191,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
       indexer.enqueue(scope, file, version);
     },
   });
+  docOps.registry.register(makeStudioSlidesHandler());
 
   const runScopedDocumentOp = <T>(
     expectedScope: StudioScope | undefined,

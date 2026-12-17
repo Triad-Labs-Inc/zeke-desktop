@@ -13,7 +13,14 @@ import {
   RotateCcwIcon,
   XIcon,
 } from "lucide-react";
-import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "../ui/button.tsx";
 import {
   DropdownMenu,
@@ -191,10 +198,14 @@ export function FilePreviewShell({
   source,
   actions,
   busy = false,
+  customViewer,
+  notice,
 }: {
   readonly source: FilePreviewSource;
   readonly actions: FilePreviewActions;
   readonly busy?: boolean;
+  readonly customViewer?: ReactNode | undefined;
+  readonly notice?: string | undefined;
 }) {
   const asideRef = useRef<HTMLElement | null>(null);
   const [paneWidth, setPaneWidth] = useState(defaultPaneWidthPx);
@@ -288,7 +299,7 @@ export function FilePreviewShell({
     source.mimeType,
     source.subtitlePath ?? source.displayName,
   );
-  const supportsZoom = viewerSupportsZoom(viewer);
+  const supportsZoom = customViewer === undefined && viewerSupportsZoom(viewer);
   const versions = source.versions ?? [];
   const activeVersionNumber =
     source.activeVersionNumber ?? versions.find((v) => v.isLatest)?.versionNumber ?? null;
@@ -546,15 +557,17 @@ export function FilePreviewShell({
         </div>
       </header>
 
+      {notice !== undefined ? (
+        <div
+          role="status"
+          className="shrink-0 border-b border-border bg-muted/40 px-3.5 py-2 text-[12px]/4 text-muted-foreground"
+        >
+          {notice}
+        </div>
+      ) : null}
+
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {viewer === "unsupported" ? (
-          <PreviewFallbackCard
-            title="Preview not available"
-            description={`Inline preview is not available for ${source.displayName}. Open it in another app, show it in Finder, or save a copy.`}
-            actions={actions}
-            busy={busy}
-          />
-        ) : source.loaded.status === "loading" || source.loaded.status === "idle" ? (
+        {source.loaded.status === "loading" || source.loaded.status === "idle" ? (
           <div className="flex flex-1 items-center justify-center p-8 text-[13px]/5 text-muted-foreground">
             <LoaderCircleIcon aria-hidden="true" className="mr-2 size-4 animate-spin" />
             Loading preview…
@@ -563,6 +576,15 @@ export function FilePreviewShell({
           <PreviewFallbackCard
             title="Preview not available"
             description={source.loaded.message}
+            actions={actions}
+            busy={busy}
+          />
+        ) : customViewer !== undefined ? (
+          customViewer
+        ) : viewer === "unsupported" ? (
+          <PreviewFallbackCard
+            title="Preview not available"
+            description={`Inline preview is not available for ${source.displayName}. Open it in another app, show it in Finder, or save a copy.`}
             actions={actions}
             busy={busy}
           />
