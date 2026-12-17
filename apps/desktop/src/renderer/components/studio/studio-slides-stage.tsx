@@ -37,8 +37,6 @@ import {
 } from "@zeke/shared/studioSlides";
 import {
   type ClipboardEvent,
-  type Dispatch,
-  type SetStateAction,
   type KeyboardEvent,
   memo,
   type PointerEvent,
@@ -84,8 +82,8 @@ export interface StudioSlidesStageProps {
   readonly zoom: SlidesZoom;
   /** The selected objects' ids, whole groups only; the editor keeps them, for its Format panel. */
   readonly selection: ReadonlyArray<string>;
-  /** Sets the chosen objects; the editor widens them to whole groups. */
-  readonly onSelectionChange: Dispatch<SetStateAction<ReadonlyArray<string>>>;
+  /** Sets the chosen objects, given as whole groups on this slide. */
+  readonly onChosenChange: (ids: ReadonlyArray<string>) => void;
   /** Applies one gesture's commands as one undo step; false if refused. */
   readonly apply: (
     commands: ReadonlyArray<StudioSlidesCommand>,
@@ -102,9 +100,6 @@ const snapThresholdPx = 4;
 const hitSlopPx = 4;
 
 const newElementId = (): string => `el-${crypto.randomUUID()}`;
-
-const sameIds = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
-  a.length === b.length && a.every((id, i) => id === b[i]);
 
 const arrows: Readonly<Record<string, readonly [number, number]>> = {
   ArrowLeft: [-1, 0],
@@ -155,16 +150,21 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   canEdit,
   zoom,
   selection,
-  onSelectionChange,
+  onChosenChange,
   apply,
   onNotice,
 }: StudioSlidesStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
-  // Compared with the latest selection, which two quick moves can outrun.
-  // The editor widens what is chosen here to whole groups.
+  // Whatever picks objects, it picks every member of their groups. Objects
+  // just added, as copies are, are not on this render's slide yet; they come
+  // as whole groups already and stay chosen as given.
   const select = (ids: ReadonlyArray<string>) => {
-    onSelectionChange((current) => (sameIds(current, ids) ? current : ids));
+    const onSlide = new Set(slide.elements.map((el) => el.id));
+    onChosenChange([
+      ...withWholeGroups(slide.elements, ids),
+      ...ids.filter((id) => !onSlide.has(id)),
+    ]);
   };
   // What a running drag shows: where its objects are, the guides it snapped
   // to, and the outline of where it began. The ref holds the same, for the

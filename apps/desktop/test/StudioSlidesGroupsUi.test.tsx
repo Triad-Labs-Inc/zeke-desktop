@@ -226,6 +226,26 @@ describe("groups", () => {
     expect(box(session, "b").x).toBe(301);
   });
 
+  it("keeps the whole group selected after ungrouping one a box selection touched", () => {
+    const session = makeSession(
+      deckWith([
+        { ...shape("a", 100, 100), groupId: "g1" },
+        { ...shape("b", 300, 100), groupId: "g1" },
+      ]),
+    );
+    render(editor(session, "Deck"));
+    const stage = stageAt();
+    // The box touches only a.
+    drag(stage, stage, [50, 50], [150, 150]);
+    expect(status()).toBe("Group of 2 objects selected");
+
+    fireEvent.keyDown(stage, { key: "g", metaKey: true, shiftKey: true });
+    expect(elementsOf(session).every((el) => el.groupId === undefined)).toBe(true);
+    fireEvent.keyDown(stage, { key: "ArrowRight" });
+    expect(box(session, "a").x).toBe(101);
+    expect(box(session, "b").x).toBe(301);
+  });
+
   it("keeps the copies selected after ⌘D and ⌘V, so → moves the copies", () => {
     const deckA = makeSession(
       deckWith([
