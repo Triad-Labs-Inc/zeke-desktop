@@ -80,11 +80,15 @@ interface FontExtent {
   readonly descent: number;
 }
 
-/** Geist's own extent, used until the font can be measured. */
-const fallbackExtent: FontExtent = { ascent: 1.005, descent: 0.295 };
+/** A common sans extent, for where there is no canvas to measure the font with. */
+const fallbackExtent: FontExtent = { ascent: 0.97, descent: 0.21 };
 const measuredExtents = new Map<string, FontExtent>();
 
-const fontExtent = (font: string): FontExtent => {
+/** Measured large, as a canvas reports the extent in whole pixels. */
+const measureSize = 1_000;
+
+const fontExtent = (weight: number, family: string): FontExtent => {
+  const font = `${weight} ${measureSize}px ${family}`;
   const known = measuredExtents.get(font);
   if (known !== undefined) {
     return known;
@@ -99,8 +103,8 @@ const fontExtent = (font: string): FontExtent => {
   context.font = font;
   const measured = context.measureText("Hg");
   const extent = {
-    ascent: measured.fontBoundingBoxAscent / 100,
-    descent: measured.fontBoundingBoxDescent / 100,
+    ascent: measured.fontBoundingBoxAscent / measureSize,
+    descent: measured.fontBoundingBoxDescent / measureSize,
   };
   // A font still loading measures as its fallback; keep only the real one.
   if (document.fonts.check(font)) {
@@ -125,8 +129,13 @@ export const slideTextEditorStyle = (
   const room = Math.max(0, layout.availableHeight - layout.contentHeight);
   const alignOffset =
     el.verticalAlign === "middle" ? room / 2 : el.verticalAlign === "bottom" ? room : 0;
-  const baselineIn = (size: number) =>
-    (lineStep - (extent.ascent + extent.descent) * size) / 2 + extent.ascent * size;
+  // Where a line puts the baseline, from its top: the browser rounds the
+  // font's ascent and descent to whole pixels and the space above down.
+  const baselineIn = (size: number) => {
+    const ascent = Math.round(extent.ascent * size);
+    const descent = Math.round(extent.descent * size);
+    return Math.floor((lineStep - (ascent + descent)) / 2) + ascent;
+  };
   const top = padding + alignOffset + metrics.firstBaseline - baselineIn(fontSize);
   const bulletTop = baselineIn(fontSize) - metrics.bulletRaise - baselineIn(metrics.bulletSize);
   return [
@@ -344,7 +353,8 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
           { ...latest.current.element, paragraphs: slideTextParagraphs(state.doc) },
           latest.current.theme,
           fontExtent(
-            `${fontWeightNumber[latest.current.element.fontWeight ?? "normal"]} 100px ${slideFontCss(latest.current.element.fontFamily, latest.current.theme)}`,
+            fontWeightNumber[latest.current.element.fontWeight ?? "normal"],
+            slideFontCss(latest.current.element.fontFamily, latest.current.theme),
           ),
         ),
       }),
