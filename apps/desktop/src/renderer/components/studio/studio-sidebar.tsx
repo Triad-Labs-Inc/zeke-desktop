@@ -1,5 +1,12 @@
 import { unreadCountWords } from "@zeke/shared/unreadCounts";
-import { ArchiveIcon, Loader2Icon, PlusIcon, Trash2Icon } from "lucide-react";
+import {
+  ArchiveIcon,
+  FolderIcon,
+  Loader2Icon,
+  MessageSquareIcon,
+  PlusIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { useState } from "react";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import type { WorkspacePageController } from "../../lib/useWorkspacePage.ts";
@@ -29,6 +36,16 @@ export function StudioSidebar({
 }) {
   const chats = useStudioStore((s) => s.chats);
   const selectedChatId = useStudioStore((s) => s.selectedChatId);
+  const activeView = useStudioStore((s) => s.activeView);
+  const fileCount = useStudioStore((s) => {
+    let count = 0;
+    for (const file of s.libraryFiles) {
+      if (file.deletedAt === null) {
+        count += 1;
+      }
+    }
+    return count;
+  });
   const busyAction = useStudioStore((s) => s.busyAction);
   const loadingSnapshot = useStudioStore((s) => s.loadingSnapshot);
   const snapshotLoaded = useStudioStore((s) => s.snapshotLoaded);
@@ -62,6 +79,38 @@ export function StudioSidebar({
           <PlusIcon aria-hidden="true" className="size-4" />
           New conversation
         </Button>
+
+        <nav aria-label="Studio views" className="flex flex-col gap-0.5 pt-0.5">
+          <button
+            type="button"
+            aria-current={studioOnScreen && activeView === "chats" ? "page" : undefined}
+            onClick={() => {
+              pages?.closeSearch();
+              actions.setActiveView("chats");
+            }}
+            className={pageButtonClass}
+          >
+            <MessageSquareIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            <span className="min-w-0 flex-1 truncate">Chats</span>
+          </button>
+          <button
+            type="button"
+            aria-current={studioOnScreen && activeView === "files" ? "page" : undefined}
+            onClick={() => {
+              pages?.closeSearch();
+              actions.setActiveView("files");
+            }}
+            className={pageButtonClass}
+          >
+            <FolderIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            <span className="min-w-0 flex-1 truncate">Files</span>
+            {fileCount > 0 ? (
+              <Badge variant="muted" className="shrink-0 text-[10.5px]/4">
+                {fileCount}
+              </Badge>
+            ) : null}
+          </button>
+        </nav>
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col">
@@ -81,7 +130,8 @@ export function StudioSidebar({
           >
             {chats.map((summary) => {
               const title = summary.chat.title || "New conversation";
-              const selected = studioOnScreen && selectedChatId === summary.chat.chatId;
+              const selected =
+                studioOnScreen && activeView === "chats" && selectedChatId === summary.chat.chatId;
               const isWorking = summary.activeRunStatus !== null;
               return (
                 <li key={summary.chat.chatId} className="group/studio-row relative">

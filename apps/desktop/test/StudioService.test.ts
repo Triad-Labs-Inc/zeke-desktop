@@ -536,13 +536,14 @@ describe("StudioService full private-chat desktop loop", () => {
             assert.strictEqual(unknownDelete.error, "not_found");
           }
 
-          // While signed in, both hasAccountData (signed-out-only cleanup probe) and deleteAccountData refuse.
+          // While signed in, hasAccountData reports true (so the Sign Out confirmation dialog can
+          // offer the opt-in Trash checkbox), while deleteAccountData refuses until signed out.
           const refusedDelete = yield* studio.deleteAccountData("acct-a");
           assert.isFalse(refusedDelete.ok);
           if (!refusedDelete.ok) {
             assert.strictEqual(refusedDelete.error, "invalid_state");
           }
-          assert.isFalse(yield* studio.hasAccountData("acct-a"));
+          assert.isTrue(yield* studio.hasAccountData("acct-a"));
 
           // Sign out acct-a -> active runs forgotten, scope closed, invalidation emitted, files retained until explicit delete.
           yield* harness.signOutAccount("acct-a");

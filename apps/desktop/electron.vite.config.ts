@@ -50,6 +50,7 @@ export default defineConfig({
         input: {
           index: resolve(import.meta.dirname, "src/main/index.ts"),
           runner: resolve(import.meta.dirname, "src/runner/index.ts"),
+          studioIndexWorker: resolve(import.meta.dirname, "src/main/studio/studioIndexWorker.ts"),
         },
       },
     },

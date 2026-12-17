@@ -8,6 +8,7 @@ import type {
   StudioHandoffPreview,
   StudioLibraryFile,
   StudioLibraryFileVersion,
+  StudioLibrarySearchMatch,
   StudioPermissionMode,
   StudioProvider,
   StudioReasoningEffort,
@@ -20,7 +21,9 @@ import type {
   StudioChangedEvent,
   StudioChatPage,
   StudioChatSummary,
+  StudioErrorCode,
   StudioInvalidatedEvent,
+  StudioLibraryFilePreviewPayload,
   StudioProviderActionKind,
   StudioProviderActionResult,
   StudioRecoverMode,
@@ -60,6 +63,36 @@ export interface StudioRenameAmbiguityNotice {
   readonly message: string;
 }
 
+export type StudioActiveView = "chats" | "files";
+
+export type StudioFilesUiFilter =
+  "all" | "docs" | "slides" | "sheets" | "images" | "code" | "pdf" | "recent";
+
+export interface StudioPreviewTarget {
+  readonly fileId: string;
+  /** `null` tracks live `current/`; positive integer previews that historical version snapshot. */
+  readonly versionNumber: number | null;
+}
+
+export type StudioPreviewLoadState =
+  | { readonly status: "idle" }
+  | {
+      readonly status: "loading";
+      readonly fileId: string;
+      readonly versionNumber: number | null;
+    }
+  | {
+      readonly status: "ready";
+      readonly payload: StudioLibraryFilePreviewPayload;
+    }
+  | {
+      readonly status: "error";
+      readonly fileId: string;
+      readonly versionNumber: number | null;
+      readonly code: StudioErrorCode;
+      readonly message: string;
+    };
+
 export interface StudioStoreState {
   readonly scope: StudioScope | null;
   readonly scopeGeneration: number;
@@ -86,6 +119,14 @@ export interface StudioStoreState {
   readonly libraryFiles: ReadonlyArray<StudioLibraryFile>;
   readonly fileVersionsById: Readonly<Record<string, ReadonlyArray<StudioLibraryFileVersion>>>;
   readonly renameAmbiguitiesByFileId: Readonly<Record<string, StudioRenameAmbiguityNotice>>;
+  readonly activeView: StudioActiveView;
+  readonly previewTarget: StudioPreviewTarget | null;
+  readonly previewState: StudioPreviewLoadState;
+  readonly fileSearchQuery: string;
+  readonly fileSearchFilter: StudioFilesUiFilter;
+  readonly fileSearchResults: ReadonlyArray<StudioLibrarySearchMatch> | null;
+  readonly fileSearchLoading: boolean;
+  readonly fileSearchError: string | null;
   readonly selectedProvider: StudioProvider;
   readonly selectedModel: string;
   readonly selectedReasoningEffort: StudioReasoningEffort | undefined;
@@ -145,7 +186,22 @@ export interface StudioStoreActions {
     fileId: string,
     versionNumber: number,
   ) => Promise<StudioRestoreLibraryFileVersionResult | null>;
-  readonly openLibraryFile: (fileId: string) => Promise<boolean>;
+  readonly openLibraryFile: (fileId: string, versionNumber?: number) => Promise<boolean>;
+  readonly revealLibraryFile: (fileId: string, versionNumber?: number) => Promise<boolean>;
+  readonly saveLibraryFileCopy: (fileId: string, versionNumber?: number) => Promise<boolean>;
+  readonly setActiveView: (view: StudioActiveView) => void;
+  readonly openFilePreview: (fileId: string, versionNumber?: number | null) => Promise<void>;
+  readonly closeFilePreview: () => void;
+  readonly openSourceChat: (
+    chatId: string,
+    options?: { readonly previewFileId?: string; readonly versionNumber?: number | null },
+  ) => Promise<void>;
+  readonly setFileSearchQuery: (query: string) => void;
+  readonly setFileSearchFilter: (filter: StudioFilesUiFilter) => void;
+  readonly searchLibraryFiles: (
+    queryOverride?: string,
+    filterOverride?: StudioFilesUiFilter,
+  ) => Promise<void>;
   readonly refreshCapabilities: (force?: boolean) => Promise<void>;
   readonly dismissError: () => void;
   readonly applyChangedEvent: (event: StudioChangedEvent) => void;
@@ -180,6 +236,14 @@ export const initialScopedFields = (): Omit<
   libraryFiles: [],
   fileVersionsById: {},
   renameAmbiguitiesByFileId: {},
+  activeView: "chats",
+  previewTarget: null,
+  previewState: { status: "idle" },
+  fileSearchQuery: "",
+  fileSearchFilter: "all",
+  fileSearchResults: null,
+  fileSearchLoading: false,
+  fileSearchError: null,
   selectedProvider: "claude-code",
   selectedModel: "claude-sonnet-4-6",
   selectedReasoningEffort: "medium",

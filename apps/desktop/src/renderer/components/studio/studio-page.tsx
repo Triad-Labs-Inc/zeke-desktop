@@ -12,7 +12,7 @@ import type {
 } from "@zeke/shared";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { ArrowDownIcon, Loader2Icon, SparklesIcon } from "lucide-react";
-import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   RunnerSupervisorPhase,
   StudioChatPage,
@@ -28,7 +28,9 @@ import { StudioActivityAndPlan } from "./studio-activity-and-plan.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
 import { StudioChatFilesBar, StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
+import { StudioFilesView } from "./studio-files-view.tsx";
 import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-dialog.tsx";
+import { StudioPreviewPane } from "./studio-preview-pane.tsx";
 import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
 
 const autoScrollThresholdPx = 80;
@@ -110,6 +112,7 @@ function StudioMessageTimeline({
   onDecideApproval,
   onRecoverRun,
   onStartNewChatWithFile,
+  onPreviewFile,
 }: {
   readonly messages: ReadonlyArray<StudioMessage>;
   readonly runs: ReadonlyArray<StudioRun>;
@@ -127,6 +130,7 @@ function StudioMessageTimeline({
   ) => Promise<void>;
   readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
+  readonly onPreviewFile: (fileId: string) => void;
 }) {
   const runsById = useMemo(() => new Map(runs.map((run) => [run.runId, run])), [runs]);
   const hasActiveRun = useMemo(() => runs.some((run) => !isTerminalRunStatus(run.status)), [runs]);
@@ -207,6 +211,7 @@ function StudioMessageTimeline({
                     attachments={message.attachments}
                     disabled={busyAction}
                     onStartNewChatWithFile={onStartNewChatWithFile}
+                    onPreviewFile={onPreviewFile}
                   />
                 </div>
               </div>
@@ -277,6 +282,7 @@ function StudioMessageTimeline({
         files={libraryFiles}
         disabled={busyAction}
         onStartNewChatWithFile={onStartNewChatWithFile}
+        onPreviewFile={onPreviewFile}
       />
     </div>
   );
@@ -299,6 +305,7 @@ function StudioChatViewportInner({
   onDecideApproval,
   onRecoverRun,
   onStartNewChatWithFile,
+  onPreviewFile,
 }: {
   readonly selectedChatId: string | null;
   readonly page: StudioChatPage | undefined;
@@ -315,6 +322,7 @@ function StudioChatViewportInner({
   ) => Promise<void>;
   readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
+  readonly onPreviewFile: (fileId: string) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -438,6 +446,7 @@ function StudioChatViewportInner({
               onDecideApproval={onDecideApproval}
               onRecoverRun={onRecoverRun}
               onStartNewChatWithFile={onStartNewChatWithFile}
+              onPreviewFile={onPreviewFile}
             />
           </div>
         )}
@@ -500,6 +509,13 @@ function StudioChatViewport() {
     [selectedProvider, selectedModel, selectedReasoningEffort, selectedPermissionMode],
   );
 
+  const handlePreviewFile = useCallback(
+    (fileId: string) => {
+      void actions.openFilePreview(fileId, null);
+    },
+    [actions],
+  );
+
   return (
     <StudioChatViewportInner
       key={selectedChatId ?? "__new__"}
@@ -514,6 +530,7 @@ function StudioChatViewport() {
       onDecideApproval={actions.decideApproval}
       onRecoverRun={actions.recoverRun}
       onStartNewChatWithFile={actions.startNewChatWithFile}
+      onPreviewFile={handlePreviewFile}
     />
   );
 }
@@ -544,8 +561,12 @@ const StudioProviderSetupSlot = memo(function StudioProviderSetupSlot() {
  * re-render `StudioPage`, `PageHeader`, or `StudioComposer`.
  */
 export function StudioPage({ notices }: { readonly notices?: ReactNode }) {
+  const activeView = useStudioStore((s) => s.activeView);
   const selectedChatId = useStudioStore((s) => s.selectedChatId);
   const title = useStudioStore((s) => {
+    if (s.activeView === "files") {
+      return "Private files";
+    }
     if (s.selectedChatId === null) {
       return "Studio";
     }
@@ -557,7 +578,7 @@ export function StudioPage({ notices }: { readonly notices?: ReactNode }) {
     return summaryTitle || "Studio";
   });
   const activeRunStatus = useStudioStore((s) => {
-    if (s.selectedChatId === null) {
+    if (s.activeView !== "chats" || s.selectedChatId === null) {
       return null;
     }
     const page = s.chatPages[s.selectedChatId];
@@ -616,11 +637,21 @@ export function StudioPage({ notices }: { readonly notices?: ReactNode }) {
         </div>
       ) : null}
 
-      <StudioChatViewport />
+      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        {activeView === "files" ? (
+          <StudioFilesView />
+        ) : (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <StudioChatViewport />
 
-      <StudioProviderSetupSlot />
+            <StudioProviderSetupSlot />
 
-      <StudioComposer />
+            <StudioComposer />
+          </div>
+        )}
+
+        <StudioPreviewPane />
+      </div>
 
       <StudioHandoffDialog />
     </main>

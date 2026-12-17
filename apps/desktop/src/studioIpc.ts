@@ -53,6 +53,9 @@ export const StudioIpcChannel = {
   listStudioLibraryFileVersions: "studio:list-library-file-versions",
   restoreStudioLibraryFileVersion: "studio:restore-library-file-version",
   openStudioLibraryFile: "studio:open-library-file",
+  readStudioLibraryFilePreview: "studio:read-library-file-preview",
+  revealStudioLibraryFile: "studio:reveal-library-file",
+  saveStudioLibraryFileCopy: "studio:save-library-file-copy",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
   studioChanged: "studio:changed",
   /** Main -> window: coarse invalidation for hidden chats, scope switches, or crashes. */
@@ -84,6 +87,9 @@ export const studioChannels = [
   StudioIpcChannel.listStudioLibraryFileVersions,
   StudioIpcChannel.restoreStudioLibraryFileVersion,
   StudioIpcChannel.openStudioLibraryFile,
+  StudioIpcChannel.readStudioLibraryFilePreview,
+  StudioIpcChannel.revealStudioLibraryFile,
+  StudioIpcChannel.saveStudioLibraryFileCopy,
 ] as const;
 
 export type StudioChannel = (typeof studioChannels)[number];
@@ -390,10 +396,47 @@ export interface StudioRestoreLibraryFileVersionResult {
 
 export interface StudioOpenLibraryFileRequest extends StudioExpectedScopeGuard {
   readonly fileId: string;
+  readonly versionNumber?: number;
 }
 
 export interface StudioOpenLibraryFileResult {
   readonly watched: boolean;
+}
+
+export interface StudioReadLibraryFilePreviewRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  readonly versionNumber?: number;
+}
+
+export interface StudioLibraryFilePreviewPayload {
+  readonly fileId: string;
+  readonly versionId: string | null;
+  readonly versionNumber: number | null;
+  readonly isLatest: boolean;
+  readonly displayName: string;
+  readonly relativePath: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly bytes: Uint8Array;
+}
+
+export interface StudioRevealLibraryFileRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  readonly versionNumber?: number;
+}
+
+export interface StudioRevealLibraryFileResult {
+  readonly revealed: boolean;
+}
+
+export interface StudioSaveLibraryFileCopyRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  readonly versionNumber?: number;
+}
+
+export interface StudioSaveLibraryFileCopyResult {
+  readonly saved: boolean;
+  readonly fileName: string | null;
 }
 
 export interface StudioZekeApi {
@@ -469,6 +512,15 @@ export interface StudioZekeApi {
   readonly openStudioLibraryFile: (
     request: StudioOpenLibraryFileRequest,
   ) => Promise<StudioAnswer<StudioOpenLibraryFileResult>>;
+  readonly readStudioLibraryFilePreview: (
+    request: StudioReadLibraryFilePreviewRequest,
+  ) => Promise<StudioAnswer<StudioLibraryFilePreviewPayload>>;
+  readonly revealStudioLibraryFile: (
+    request: StudioRevealLibraryFileRequest,
+  ) => Promise<StudioAnswer<StudioRevealLibraryFileResult>>;
+  readonly saveStudioLibraryFileCopy: (
+    request: StudioSaveLibraryFileCopyRequest,
+  ) => Promise<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
   readonly onStudioChanged: (listener: (event: StudioChangedEvent) => void) => () => void;
   readonly onStudioInvalidated: (listener: (event: StudioInvalidatedEvent) => void) => () => void;
 }

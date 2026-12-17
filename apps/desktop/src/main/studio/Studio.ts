@@ -32,6 +32,11 @@ import { RunnerSupervisor, type SupervisedStudioEvent } from "./RunnerSupervisor
 import { finalizeTracksAsInterrupted } from "./runnerEventCommitter.ts";
 import { StudioStore, type StudioStoreError } from "./store/StudioStore.ts";
 import { StudioDirectories } from "./StudioDirectories.ts";
+import {
+  clearStaleSignOutFencesOp,
+  deleteStudioAccountDataOp,
+  hasStudioAccountDataOp,
+} from "./studioAccountCleanup.ts";
 import { makeStudioCapabilities } from "./studioCapabilities.ts";
 import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
@@ -41,6 +46,7 @@ import {
   makeStudioFileOperations,
   type StudioFileOperationsService,
 } from "./studioFileOperations.ts";
+import type { ExtractionWorkerFactory } from "./studioLibraryIndexer.ts";
 import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
 import { runScopedStudioProviderAction } from "./studioProviderActions.ts";
 import {
@@ -91,6 +97,7 @@ export class StudioConfig extends Context.Service<
   {
     readonly enabled: boolean;
     readonly modelCache?: StudioModelCacheStore;
+    readonly indexWorkerFactory?: ExtractionWorkerFactory;
   }
 >()("@zeke/desktop/StudioConfig") {}
 
@@ -164,6 +171,7 @@ const makeStudio = Effect.gen(function* () {
   const mainContext = yield* Effect.context();
   const runPromise = Effect.runPromiseWith(mainContext);
   const runSync = Effect.runSyncWith(mainContext);
+  const runFork = Effect.runForkWith(mainContext);
 
   const scopeSyncMutex = Semaphore.makeUnsafe(1);
   const scheduler = new StudioRunScheduler(studioMaxGlobalConcurrentRuns);
@@ -171,8 +179,19 @@ const makeStudio = Effect.gen(function* () {
   const knownOpenScopes = new Map<string, StudioScope>();
   const scopeNotices = new Map<string, string>();
   const deletingChatKeys = new Set<string>();
+  const deletingAccountIds = new Set<string>();
+  const knownWorkspaceIdsByAccount = new Map<string, Set<string>>();
   const signingOutAccountIds = new Set<string>();
   const signingOutTokens = new Map<string, string>();
+
+  const rememberWorkspaceId = (accountId: string, workspaceId: string) => {
+    let set = knownWorkspaceIdsByAccount.get(accountId);
+    if (set === undefined) {
+      set = new Set();
+      knownWorkspaceIdsByAccount.set(accountId, set);
+    }
+    set.add(workspaceId);
+  };
 
   let currentScope: StudioScope | null = null;
   let visibleChatId: string | null = null;
@@ -227,6 +246,9 @@ const makeStudio = Effect.gen(function* () {
     hasActiveRunForChat: (sKey, chatId) =>
       scheduler.activeMatching((entry) => entry.scopeKey === sKey && entry.chatId === chatId)
         .length > 0,
+    onVersionCommitted: (scope, file, version) => {
+      fileOps.enqueueIndex(scope, file, version);
+    },
   });
 
   const dispatcher = makeStudioDispatcher({
@@ -246,14 +268,30 @@ const makeStudio = Effect.gen(function* () {
     isProviderDisconnected: (provider, scope) => capabilities.isDisconnected(provider, scope),
   });
 
+  const clearStaleSignOutFences = (initialAccountsView: {
+    readonly accounts: ReadonlyArray<{ readonly id: string; readonly status: string }>;
+  }) =>
+    clearStaleSignOutFencesOp({
+      accounts,
+      signingOutAccountIds,
+      signingOutTokens,
+      initialAccountsView,
+    });
+
   /**
    * Always derives the authoritative active `(accountId, workspaceId)` directly
    * from Main's `Accounts` and `Workspaces` services — never from renderer input.
    */
   const resolveActiveScope: Effect.Effect<StudioScope | null> = Effect.gen(function* () {
-    const [accountsView, workspacesView] = yield* Effect.all([accounts.view, workspaces.view]);
+    const initialAccountsView = yield* accounts.view;
+    const accountsView = yield* clearStaleSignOutFences(initialAccountsView);
+    const workspacesView = yield* workspaces.view;
     const selected = workspacesView.selected;
-    if (selected === null || signingOutAccountIds.has(selected.accountId)) {
+    if (
+      selected === null ||
+      signingOutAccountIds.has(selected.accountId) ||
+      deletingAccountIds.has(selected.accountId)
+    ) {
       return null;
     }
     const account = accountsView.accounts.find((a) => a.id === selected.accountId);
@@ -275,9 +313,10 @@ const makeStudio = Effect.gen(function* () {
   /** Must be called while holding `scopeSyncMutex` so open/close never races teardown. */
   const ensureScopeOpenLocked = (scope: StudioScope): Effect.Effect<boolean> =>
     Effect.gen(function* () {
-      if (signingOutAccountIds.has(scope.accountId)) {
+      if (signingOutAccountIds.has(scope.accountId) || deletingAccountIds.has(scope.accountId)) {
         return false;
       }
+      rememberWorkspaceId(scope.accountId, scope.workspaceId);
       const sKey = scopeKeyOf(scope);
       if (knownOpenScopes.has(sKey)) {
         return true;
@@ -306,6 +345,7 @@ const makeStudio = Effect.gen(function* () {
       ) {
         yield* projection.emitScopeInvalidated(scope, "reconciled");
       }
+      yield* fileOps.enqueueIndexBackfill(scope);
       return true;
     });
 
@@ -315,6 +355,7 @@ const makeStudio = Effect.gen(function* () {
       yield* dispatcher.cancelMatchingRuns((entry) => entry.scopeKey === sKey, reason, false);
       yield* fileOps.closeScopeWatchersAndAwait(sKey);
       yield* fileCapture.cancelScopeAndAwait(sKey);
+      yield* fileOps.cancelScopeIndexAndAwait(sKey);
       stagedTracker.clearScope(sKey);
       knownOpenScopes.delete(sKey);
       scopeNotices.delete(sKey);
@@ -339,23 +380,12 @@ const makeStudio = Effect.gen(function* () {
 
   const syncActiveScope: Effect.Effect<void> = scopeSyncMutex.withPermits(1)(
     Effect.gen(function* () {
-      const [accountsView, workspacesView] = yield* Effect.all([accounts.view, workspaces.view]);
+      const initialAccountsView = yield* accounts.view;
 
-      // Clear sign-out fence once the account is signed out or re-authenticated with a new token.
-      for (const accountId of Array.from(signingOutAccountIds)) {
-        const account = accountsView.accounts.find((a) => a.id === accountId);
-        const signedIn = account !== undefined && account.status !== "signed-out";
-        if (!signedIn) {
-          signingOutAccountIds.delete(accountId);
-          signingOutTokens.delete(accountId);
-          continue;
-        }
-        const token = signingOutTokens.get(accountId);
-        if (token !== undefined && !(yield* accounts.holdsToken({ accountId, token }))) {
-          signingOutAccountIds.delete(accountId);
-          signingOutTokens.delete(accountId);
-        }
-      }
+      // Clear sign-out fence once the account is signed out or re-authenticated with a new token,
+      // and inspect open scopes against the post-check `accountsView`.
+      const accountsView = yield* clearStaleSignOutFences(initialAccountsView);
+      const workspacesView = yield* workspaces.view;
 
       // Tear down any open scopes whose account signed out or whose workspace membership ended.
       for (const openScope of Array.from(knownOpenScopes.values())) {
@@ -439,9 +469,16 @@ const makeStudio = Effect.gen(function* () {
     directories,
     projection,
     stagedTracker,
+    serviceScope,
     fileLock: fileCapture.fileLock,
+    ...(config.indexWorkerFactory !== undefined
+      ? { indexWorkerFactory: config.indexWorkerFactory }
+      : {}),
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
     runPromise,
+    runFork: (effect) => {
+      runFork(effect);
+    },
     resolveActiveScope,
     withActiveScope,
     recordScopeError,
@@ -629,6 +666,7 @@ const makeStudio = Effect.gen(function* () {
     Effect.gen(function* () {
       serviceClosed = true;
       unsubscribeSupervisor();
+      fileOps.disposeIndexer();
       yield* fileOps.closeAllWatchersAndAwait();
       yield* Effect.promise(() => supervisorEventChain);
       for (const sKey of Array.from(knownOpenScopes.keys())) {
@@ -905,55 +943,35 @@ const makeStudio = Effect.gen(function* () {
       }),
 
     hasAccountData: (accountId) =>
-      Effect.gen(function* () {
-        if (!config.enabled) {
-          return false;
-        }
-        const accountsView = yield* accounts.view;
-        const account = accountsView.accounts.find((a) => a.id === accountId);
-        if (account === undefined || account.status !== "signed-out") {
-          return false;
-        }
-        return yield* directories.hasAccountDirectories(accountId);
+      hasStudioAccountDataOp({
+        enabled: config.enabled,
+        accounts,
+        workspaces,
+        directories,
+        store,
+        rememberedWorkspaceIds: knownWorkspaceIdsByAccount.get(accountId),
+        isDeletingAccount: (id) => deletingAccountIds.has(id),
+        accountId,
       }),
 
     deleteAccountData: (accountId) =>
       scopeSyncMutex.withPermits(1)(
-        Effect.gen(function* () {
-          if (!config.enabled) {
-            return studioDisabledAnswer();
-          }
-          const accountsView = yield* accounts.view;
-          const account = accountsView.accounts.find((a) => a.id === accountId);
-          if (account === undefined) {
-            return {
-              ok: false as const,
-              error: "not_found" as const,
-              message: "Account was not found.",
-            };
-          }
-          if (account.status !== "signed-out") {
-            return {
-              ok: false as const,
-              error: "invalid_state" as const,
-              message: "Sign out of this account before deleting its local Studio files.",
-            };
-          }
-          yield* teardownAccountScopes(accountId, "account_data_deleted");
-          yield* capabilities.clearAccountState(accountId);
-          return yield* directories.trashAccountDirectories(accountId).pipe(
-            Effect.map((trashedAccount) => ({
-              ok: true as const,
-              data: { trashedAccount },
-            })),
-            Effect.catch((error) =>
-              Effect.succeed({
-                ok: false as const,
-                error: "storage_error" as const,
-                message: error.message,
-              }),
-            ),
-          );
+        deleteStudioAccountDataOp({
+          enabled: config.enabled,
+          accounts,
+          workspaces,
+          directories,
+          store,
+          rememberedWorkspaceIds: knownWorkspaceIdsByAccount.get(accountId),
+          beginAccountDeletion: (id) => {
+            deletingAccountIds.add(id);
+          },
+          endAccountDeletion: (id) => {
+            deletingAccountIds.delete(id);
+          },
+          teardownAccountScopes,
+          clearAccountCapabilities: capabilities.clearAccountState,
+          accountId,
         }),
       ),
 

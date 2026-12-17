@@ -8,6 +8,7 @@ import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore, type StudioStoreService } from "../src/main/studio/store/StudioStore.ts";
 import { Studio, StudioConfig, StudioListener } from "../src/main/studio/Studio.ts";
 import type { StudioModelCacheStore } from "../src/main/studio/studioCapabilityCache.ts";
+import type { ExtractionWorkerFactory } from "../src/main/studio/studioLibraryIndexer.ts";
 import {
   StudioDirectories,
   StudioDirectoriesConfig,
@@ -34,6 +35,8 @@ export interface StudioServiceHarness {
   readonly changed: Array<StudioChangedEvent>;
   readonly invalidated: Array<StudioInvalidatedEvent>;
   readonly trashedPaths: Array<string>;
+  readonly revealedPaths: Array<string>;
+  readonly openedPaths: Array<string>;
   readonly openedUrls: Array<string>;
   readonly copiedTexts: Array<string>;
   readonly storeReadCounts: {
@@ -46,8 +49,15 @@ export interface StudioServiceHarness {
   readonly crashRunner: () => void;
   readonly selectWorkspace: (accountId: string, workspaceId: string) => Effect.Effect<void>;
   readonly beginSignOutAccount: (accountId: string) => Effect.Effect<void>;
-  readonly finishSignOutAccount: (accountId: string) => Effect.Effect<void>;
-  readonly signOutAccount: (accountId: string) => Effect.Effect<void>;
+  readonly finishSignOutAccount: (
+    accountId: string,
+    options?: { readonly removeEntry?: boolean },
+  ) => Effect.Effect<void>;
+  readonly signOutAccount: (
+    accountId: string,
+    options?: { readonly removeEntry?: boolean },
+  ) => Effect.Effect<void>;
+  readonly signInAccount: (accountId: string, workspaceId?: string) => Effect.Effect<void>;
   readonly layer: Layer.Layer<
     Studio | StudioStore | StudioDirectories | RunnerSupervisor | Accounts | Workspaces
   >;
@@ -59,8 +69,12 @@ export const makeStudioHarness = (options?: {
   }) => ReadonlyArray<HarnessAdapter>;
   readonly enabled?: boolean;
   readonly modelCache?: StudioModelCacheStore;
+  readonly indexWorkerFactory?: ExtractionWorkerFactory;
   readonly wrapStore?: (real: StudioStoreService) => Partial<StudioStoreService>;
   readonly pickFiles?: () => Effect.Effect<ReadonlyArray<string>, StudioDirectoryError>;
+  readonly pickSavePath?: (
+    defaultName: string,
+  ) => Effect.Effect<string | null, StudioDirectoryError>;
   readonly storageRoot?: string;
   readonly studioRoot?: string;
 }): StudioServiceHarness => {
@@ -69,6 +83,8 @@ export const makeStudioHarness = (options?: {
   const changed: Array<StudioChangedEvent> = [];
   const invalidated: Array<StudioInvalidatedEvent> = [];
   const trashedPaths: Array<string> = [];
+  const revealedPaths: Array<string> = [];
+  const openedPaths: Array<string> = [];
   const openedUrls: Array<string> = [];
   const copiedTexts: Array<string> = [];
   const storeReadCounts = {
@@ -90,6 +106,11 @@ export const makeStudioHarness = (options?: {
     signIn: "idle",
     notice: null,
   };
+  let nextTokenSeq = 1;
+  const accountTokens = new Map<string, string>([
+    ["acct-a", "tok-a-0"],
+    ["acct-b", "tok-b-0"],
+  ]);
 
   let workspacesView: WorkspacesView = {
     _tag: "WorkspacesView",
@@ -145,7 +166,10 @@ export const makeStudioHarness = (options?: {
       holdsToken: (session) =>
         Effect.sync(() =>
           accountsView.accounts.some(
-            (a) => a.id === session.accountId && a.status !== "signed-out",
+            (a) =>
+              a.id === session.accountId &&
+              a.status !== "signed-out" &&
+              accountTokens.get(session.accountId) === session.token,
           ),
         ),
       follow: (follower) =>
@@ -203,10 +227,18 @@ export const makeStudioHarness = (options?: {
           trashedPaths.push(filePath);
           rmSync(filePath, { recursive: true, force: true });
         }),
-      showItemInFolder: () => Effect.void,
-      openPath: () => Effect.succeed(""),
+      showItemInFolder: (filePath) =>
+        Effect.sync(() => {
+          revealedPaths.push(filePath);
+        }),
+      openPath: (filePath) =>
+        Effect.sync(() => {
+          openedPaths.push(filePath);
+          return "";
+        }),
       pickFiles: Effect.suspend(() => options?.pickFiles?.() ?? Effect.succeed([])),
-      pickSavePath: () => Effect.succeed(null),
+      pickSavePath: (defaultName) =>
+        Effect.suspend(() => options?.pickSavePath?.(defaultName) ?? Effect.succeed(null)),
     }),
   );
 
@@ -316,6 +348,9 @@ export const makeStudioHarness = (options?: {
           StudioConfig.of({
             enabled: options?.enabled ?? true,
             ...(options?.modelCache !== undefined ? { modelCache: options.modelCache } : {}),
+            ...(options?.indexWorkerFactory !== undefined
+              ? { indexWorkerFactory: options.indexWorkerFactory }
+              : {}),
           }),
         ),
       ),
@@ -326,25 +361,48 @@ export const makeStudioHarness = (options?: {
     Effect.gen(function* () {
       const session: SignedInSession = {
         accountId,
-        token: "tok",
+        token: accountTokens.get(accountId) ?? "tok",
       };
       for (const hook of signOutHooks) {
         yield* hook(session);
       }
     });
 
-  const finishSignOutAccount = (accountId: string) =>
+  const finishSignOutAccount = (accountId: string, opts?: { readonly removeEntry?: boolean }) =>
     Effect.gen(function* () {
       accountsView = {
         ...accountsView,
-        accounts: accountsView.accounts.map((a) =>
-          a.id === accountId ? { ...a, status: "signed-out" } : a,
-        ),
+        accounts:
+          opts?.removeEntry === true
+            ? accountsView.accounts.filter((a) => a.id !== accountId)
+            : accountsView.accounts.map((a) =>
+                a.id === accountId ? { ...a, status: "signed-out" } : a,
+              ),
       };
       if (workspacesView.selected?.accountId === accountId) {
         workspacesView = {
           ...workspacesView,
           selected: null,
+        };
+      }
+      yield* notifyAccounts;
+      yield* notifyWorkspaces;
+    });
+
+  const signInAccount = (accountId: string, workspaceId?: string) =>
+    Effect.gen(function* () {
+      accountTokens.set(accountId, `tok-${accountId}-${nextTokenSeq++}`);
+      accountsView = {
+        ...accountsView,
+        accounts: accountsView.accounts.map((a) =>
+          a.id === accountId ? { ...a, status: "signed-in" } : a,
+        ),
+      };
+      if (workspaceId !== undefined) {
+        workspacesView = {
+          ...workspacesView,
+          activeAccountId: accountId,
+          selected: { accountId, workspaceId },
         };
       }
       yield* notifyAccounts;
@@ -357,6 +415,8 @@ export const makeStudioHarness = (options?: {
     changed,
     invalidated,
     trashedPaths,
+    revealedPaths,
+    openedPaths,
     openedUrls,
     copiedTexts,
     storeReadCounts,
@@ -372,8 +432,9 @@ export const makeStudioHarness = (options?: {
       }),
     beginSignOutAccount,
     finishSignOutAccount,
-    signOutAccount: (accountId) =>
-      beginSignOutAccount(accountId).pipe(Effect.andThen(finishSignOutAccount(accountId))),
+    signOutAccount: (accountId, opts) =>
+      beginSignOutAccount(accountId).pipe(Effect.andThen(finishSignOutAccount(accountId, opts))),
+    signInAccount,
     layer: studioLayer,
   };
 };

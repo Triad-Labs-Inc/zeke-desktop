@@ -18,6 +18,7 @@ import {
   studioMaxLibraryVersions,
   StudioPromotionError,
 } from "./studioLibraryPromotion.ts";
+import { hasVerifiedCommittedCopyOnDiskAsync } from "./studioLibraryPublish.ts";
 import {
   formatStudioStoreError,
   runStoreAnswer,
@@ -56,6 +57,11 @@ export interface StudioVersionHistoryDeps {
   readonly projection?: StudioProjection;
   readonly onStoreError?: (scope: StudioScope, error: StudioStoreError) => void;
   readonly onRestored?: (scope: StudioScope, fileId: string) => void;
+  readonly onVersionCommitted?: (
+    scope: StudioScope,
+    file: StudioLibraryFile,
+    version: StudioLibraryFileVersion,
+  ) => void;
 }
 
 export interface RestoreLibraryFileVersionOptions {
@@ -231,7 +237,10 @@ export const restoreLibraryFileVersion = (
     }
 
     const snapHashed = yield* Effect.tryPromise({
-      try: () => sha256FileNoFollowAsync(snapshotAbs, studioMaxFileBytes),
+      try: () =>
+        sha256FileNoFollowAsync(snapshotAbs, studioMaxFileBytes, {
+          containmentRoot: directories.studioRoot,
+        }),
       catch: () => new RestoreFailure({ error: "storage_error", message: corruptSnapshotMessage }),
     });
     if (snapHashed.sha256 !== targetVersion.sha256) {
@@ -254,7 +263,12 @@ export const restoreLibraryFileVersion = (
     const inspectLiveCurrent = (): Effect.Effect<
       {
         readonly liveCurrentAbs: string | null;
-        readonly liveHash: { readonly sha256: string; readonly sizeBytes: number } | null;
+        readonly liveHash: {
+          readonly sha256: string;
+          readonly sizeBytes: number;
+          readonly dev: number;
+          readonly ino: number;
+        } | null;
       },
       RestoreFailure | StudioPromotionError
     > =>
@@ -304,7 +318,10 @@ export const restoreLibraryFileVersion = (
           );
         }
         const hashed = yield* Effect.tryPromise({
-          try: () => sha256FileNoFollowAsync(liveCurrentAbs, studioMaxFileBytes),
+          try: () =>
+            sha256FileNoFollowAsync(liveCurrentAbs, studioMaxFileBytes, {
+              containmentRoot: directories.studioRoot,
+            }),
           catch: () =>
             new RestoreFailure({
               error: "storage_error",
@@ -313,7 +330,12 @@ export const restoreLibraryFileVersion = (
         });
         return {
           liveCurrentAbs,
-          liveHash: { sha256: hashed.sha256, sizeBytes: hashed.sizeBytes },
+          liveHash: {
+            sha256: hashed.sha256,
+            sizeBytes: hashed.sizeBytes,
+            dev: hashed.dev,
+            ino: hashed.ino,
+          },
         };
       });
 
@@ -370,7 +392,10 @@ export const restoreLibraryFileVersion = (
           );
         }
         const hashedNow = yield* Effect.tryPromise({
-          try: () => sha256FileNoFollowAsync(currentAbs, studioMaxFileBytes),
+          try: () =>
+            sha256FileNoFollowAsync(currentAbs, studioMaxFileBytes, {
+              containmentRoot: directories.studioRoot,
+            }),
           catch: () =>
             new StudioPromotionError({
               code: "concurrent_change",
@@ -410,7 +435,18 @@ export const restoreLibraryFileVersion = (
         const liveMatchesTarget = observedLiveSha256 === targetVersion.sha256;
 
         if (liveCurrentAbs !== null && liveHash !== null) {
-          if (latestVersion === undefined || liveHash.sha256 !== latestVersion.sha256) {
+          const liveMatchesLatestOnDisk =
+            latestVersion !== undefined &&
+            liveHash.sha256 === latestVersion.sha256 &&
+            (yield* Effect.promise(() =>
+              hasVerifiedCommittedCopyOnDiskAsync({
+                studioRoot: directories.studioRoot,
+                scopeDir,
+                versions: existingVersions,
+                expectedSha256: liveHash.sha256,
+              }),
+            ));
+          if (!liveMatchesLatestOnDisk) {
             // Defer pruning until after the restored version commits so `targetVersion` can never be pruned first.
             // Skip publishing `current/` here because Step 4 atomically replaces it with the restored target.
             const preserved = yield* promoteFileVersionToLibrary({
@@ -419,6 +455,8 @@ export const restoreLibraryFileVersion = (
               scope,
               fileId,
               sourceAbsPath: liveCurrentAbs,
+              sourceContainmentRoot: directories.studioRoot,
+              sourceExpectedIdentity: { dev: liveHash.dev, ino: liveHash.ino },
               expectedSha256: liveHash.sha256,
               expectedSizeBytes: liveHash.sizeBytes,
               displayName: currentFile.displayName,
@@ -432,6 +470,7 @@ export const restoreLibraryFileVersion = (
             });
             preservedExternalEditVersion = preserved.version;
             currentFile = preserved.file;
+            deps.onVersionCommitted?.(scope, preserved.file, preserved.version);
           }
         }
 
@@ -462,18 +501,14 @@ export const restoreLibraryFileVersion = (
         // 4. Record the restore as a new version, checking for concurrent external saves right before
         //    committing, right before publishing `current/`, AND via a non-clobbering rename-aside +
         //    `link()` swap so neither in-place nor atomic external saves can be overwritten.
-        const postPublishRestored: {
-          current: {
-            readonly file: StudioLibraryFile;
-            readonly version: StudioLibraryFileVersion;
-          } | null;
-        } = { current: null };
         const restoreAttempt = yield* promoteFileVersionToLibrary({
           store,
           directories,
           scope,
           fileId,
           sourceAbsPath: snapshotAbs,
+          sourceContainmentRoot: directories.studioRoot,
+          sourceExpectedIdentity: { dev: snapHashed.dev, ino: snapHashed.ino },
           expectedSha256: targetVersion.sha256,
           expectedSizeBytes: snapHashed.sizeBytes,
           displayName: currentFile.displayName,
@@ -508,7 +543,10 @@ export const restoreLibraryFileVersion = (
               );
             return Effect.gen(function* () {
               const backupHash = yield* Effect.tryPromise({
-                try: () => sha256FileNoFollowAsync(replacedBackupAbs, studioMaxFileBytes),
+                try: () =>
+                  sha256FileNoFollowAsync(replacedBackupAbs, studioMaxFileBytes, {
+                    containmentRoot: directories.studioRoot,
+                  }),
                 catch: () =>
                   new StudioPromotionError({
                     code: "io_error",
@@ -519,19 +557,36 @@ export const restoreLibraryFileVersion = (
                 backupHash.sha256 === observedLiveSha256 ||
                 backupHash.sha256 === targetVersion.sha256
               ) {
-                return undefined;
+                const currentVersions = yield* store
+                  .listLibraryFileVersions(scope, fileId)
+                  .pipe(Effect.orElseSucceed(() => existingVersions));
+                const verifiedCopyExists = yield* Effect.promise(() =>
+                  hasVerifiedCommittedCopyOnDiskAsync({
+                    studioRoot: directories.studioRoot,
+                    scopeDir,
+                    versions: currentVersions,
+                    expectedSha256: backupHash.sha256,
+                    ...(backupHash.sha256 === targetVersion.sha256
+                      ? { extraCandidateAbs: snapshotAbs }
+                      : {}),
+                  }),
+                );
+                if (verifiedCopyExists) {
+                  return undefined;
+                }
               }
               // An external editor saved (in-place or atomic rename) between the final check and
-              // swap: preserve the moved-aside file as a version first. If `publishedCurrent` is
-              // true, also re-record targetVersion as latest so SQLite stays consistent with live
-              // `current/`; if `publishedCurrent` is false (an external atomic save raced at `link`),
-              // leave the brand-new `current/` untouched for the retry loop to preserve next.
+              // swap: preserve the moved-aside file into version history atomically
+              // (`preserveExistingLatest: true` when `publishedCurrent` is true so `targetVersion`
+              // stays `latest_version_id` in SQLite without any two-step commit window).
               const captured = yield* promoteFileVersionToLibrary({
                 store,
                 directories,
                 scope,
                 fileId,
                 sourceAbsPath: replacedBackupAbs,
+                sourceContainmentRoot: directories.studioRoot,
+                sourceExpectedIdentity: { dev: backupHash.dev, ino: backupHash.ino },
                 expectedSha256: backupHash.sha256,
                 expectedSizeBytes: backupHash.sizeBytes,
                 displayName: currentFile.displayName,
@@ -542,6 +597,7 @@ export const restoreLibraryFileVersion = (
                 runId: null,
                 skipIfLatestMatches: false,
                 publishCurrent: false,
+                preserveExistingLatest: publishedCurrent,
               }).pipe(
                 Effect.catch(() =>
                   failAndRecover("Could not preserve concurrent external save during restore."),
@@ -549,35 +605,8 @@ export const restoreLibraryFileVersion = (
               );
               preservedExternalEditVersion = captured.version;
               if (!publishedCurrent) {
-                return undefined;
+                deps.onVersionCommitted?.(scope, captured.file, captured.version);
               }
-              const reRecorded = yield* promoteFileVersionToLibrary({
-                store,
-                directories,
-                scope,
-                fileId,
-                sourceAbsPath: snapshotAbs,
-                expectedSha256: targetVersion.sha256,
-                expectedSizeBytes: snapHashed.sizeBytes,
-                displayName: captured.file.displayName,
-                relativePath: captured.file.relativePath,
-                origin: captured.file.origin,
-                mimeType: captured.file.mimeType,
-                sourceChatId: captured.file.sourceChatId,
-                runId: null,
-                skipIfLatestMatches: false,
-                publishCurrent: false,
-              }).pipe(
-                Effect.catch(() =>
-                  failAndRecover(
-                    "Could not finalize restored version after preserving concurrent external save.",
-                  ),
-                ),
-              );
-              postPublishRestored.current = {
-                file: reRecorded.file,
-                version: reRecorded.version,
-              };
               return undefined;
             });
           },
@@ -599,12 +628,17 @@ export const restoreLibraryFileVersion = (
           if (latestLive?.liveCurrentAbs !== null && latestLive?.liveHash != null) {
             const latestAfter = (yield* store.listLibraryFileVersions(scope, fileId))[0];
             if (latestAfter === undefined || latestLive.liveHash.sha256 !== latestAfter.sha256) {
-              yield* promoteFileVersionToLibrary({
+              const preservedFallback = yield* promoteFileVersionToLibrary({
                 store,
                 directories,
                 scope,
                 fileId,
                 sourceAbsPath: latestLive.liveCurrentAbs,
+                sourceContainmentRoot: directories.studioRoot,
+                sourceExpectedIdentity: {
+                  dev: latestLive.liveHash.dev,
+                  ino: latestLive.liveHash.ino,
+                },
                 expectedSha256: latestLive.liveHash.sha256,
                 expectedSizeBytes: latestLive.liveHash.sizeBytes,
                 displayName: currentFile.displayName,
@@ -617,6 +651,9 @@ export const restoreLibraryFileVersion = (
                 publishCurrent: false,
                 pruneMaxVersions: maxVersions,
               }).pipe(Effect.orElseSucceed(() => null));
+              if (preservedFallback !== null) {
+                deps.onVersionCommitted?.(scope, preservedFallback.file, preservedFallback.version);
+              }
             }
           }
           return yield* Effect.fail(
@@ -629,8 +666,9 @@ export const restoreLibraryFileVersion = (
         }
 
         const restored = restoreAttempt.result;
-        const finalRestoredFile = postPublishRestored.current?.file ?? restored.file;
-        const finalRestoredVersion = postPublishRestored.current?.version ?? restored.version;
+        const finalRestoredFile = restored.file;
+        const finalRestoredVersion = restored.version;
+        deps.onVersionCommitted?.(scope, finalRestoredFile, finalRestoredVersion);
 
         // Post-publish consistency check: if an external editor wrote or atomically replaced
         // `current/` right after `link()` succeeded, preserve those newer bytes without touching
@@ -646,12 +684,14 @@ export const restoreLibraryFileVersion = (
           );
         }
         if (postLive.liveHash.sha256 !== targetVersion.sha256) {
-          yield* promoteFileVersionToLibrary({
+          const preservedPost = yield* promoteFileVersionToLibrary({
             store,
             directories,
             scope,
             fileId,
             sourceAbsPath: postLive.liveCurrentAbs,
+            sourceContainmentRoot: directories.studioRoot,
+            sourceExpectedIdentity: { dev: postLive.liveHash.dev, ino: postLive.liveHash.ino },
             expectedSha256: postLive.liveHash.sha256,
             expectedSizeBytes: postLive.liveHash.sizeBytes,
             displayName: finalRestoredFile.displayName,
@@ -664,6 +704,7 @@ export const restoreLibraryFileVersion = (
             publishCurrent: false,
             pruneMaxVersions: maxVersions,
           });
+          deps.onVersionCommitted?.(scope, preservedPost.file, preservedPost.version);
           return yield* Effect.fail(
             new RestoreFailure({
               error: "invalid_state",

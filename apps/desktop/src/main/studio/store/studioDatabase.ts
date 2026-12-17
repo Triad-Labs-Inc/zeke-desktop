@@ -23,6 +23,8 @@ import {
   makeLibraryOps,
   type RecordLibraryFileVersionInput,
   type SearchLibraryFilesOptions,
+  type UnindexedLibraryFileCursor,
+  type UnindexedLibraryFileEntry,
   type UpsertLibraryFileInput,
 } from "./studioLibraryOps.ts";
 import {
@@ -80,6 +82,8 @@ export type {
   StartRunResult,
   StartupReconciliationReport,
   TransitionRunInput,
+  UnindexedLibraryFileCursor,
+  UnindexedLibraryFileEntry,
   UpdateChatInput,
   UpsertLibraryFileInput,
   UpsertProviderSessionInput,

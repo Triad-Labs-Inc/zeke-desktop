@@ -15,8 +15,11 @@ import type {
   StudioChangedEvent,
   StudioChatPage,
   StudioInvalidatedEvent,
+  StudioLibraryFilePreviewPayload,
   StudioOpenLibraryFileResult,
   StudioRestoreLibraryFileVersionResult,
+  StudioRevealLibraryFileResult,
+  StudioSaveLibraryFileCopyResult,
   StudioSnapshot,
   StudioStartNewChatWithFileResult,
   StudioZekeApi,
@@ -374,6 +377,37 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       return Promise.resolve<StudioAnswer<StudioOpenLibraryFileResult>>({
         ok: true,
         data: { watched: true },
+      });
+    },
+    readStudioLibraryFilePreview: (request) => {
+      record("readStudioLibraryFilePreview", request);
+      if (options.studioHandlers?.readStudioLibraryFilePreview !== undefined) {
+        return options.studioHandlers.readStudioLibraryFilePreview(request);
+      }
+      return Promise.resolve<StudioAnswer<StudioLibraryFilePreviewPayload>>({
+        ok: false,
+        error: "not_found",
+        message: "Preview unavailable.",
+      });
+    },
+    revealStudioLibraryFile: (request) => {
+      record("revealStudioLibraryFile", request);
+      if (options.studioHandlers?.revealStudioLibraryFile !== undefined) {
+        return options.studioHandlers.revealStudioLibraryFile(request);
+      }
+      return Promise.resolve<StudioAnswer<StudioRevealLibraryFileResult>>({
+        ok: true,
+        data: { revealed: true },
+      });
+    },
+    saveStudioLibraryFileCopy: (request) => {
+      record("saveStudioLibraryFileCopy", request);
+      if (options.studioHandlers?.saveStudioLibraryFileCopy !== undefined) {
+        return options.studioHandlers.saveStudioLibraryFileCopy(request);
+      }
+      return Promise.resolve<StudioAnswer<StudioSaveLibraryFileCopyResult>>({
+        ok: true,
+        data: { saved: true, fileName: "copy.txt" },
       });
     },
     onStudioChanged: (listener) => {

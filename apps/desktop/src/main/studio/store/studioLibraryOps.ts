@@ -66,6 +66,7 @@ export interface ListLibraryFilesOptions {
   readonly filter?: StudioLibraryFileFilter;
   readonly includeDeleted?: boolean;
   readonly limit?: number;
+  readonly after?: { readonly updatedAt: string; readonly fileId: string };
 }
 
 export interface RecordLibraryFileVersionInput {
@@ -78,6 +79,13 @@ export interface RecordLibraryFileVersionInput {
   readonly sizeBytes: number;
   readonly pinned?: boolean;
   readonly createdAt?: string;
+  /**
+   * When `true` and the file already has a committed `latest_version_id`, inserts
+   * the version row into history ONLY without changing `library_files.latest_version_id`,
+   * `size_bytes`, `updated_at`, or invalidating FTS5. Makes historical backup and stale-draft
+   * archival 100% crash-atomic in one SQLite transaction.
+   */
+  readonly preserveExistingLatest?: boolean;
 }
 
 export interface CommitLibraryFileWithVersionInput {
@@ -92,6 +100,8 @@ export interface CommitLibraryFileWithVersionInput {
     readonly pinned?: boolean;
     readonly createdAt?: string;
   };
+  /** See `RecordLibraryFileVersionInput.preserveExistingLatest`. */
+  readonly preserveExistingLatest?: boolean;
 }
 
 export interface CommitLibraryFileWithVersionResult {
@@ -106,6 +116,16 @@ export interface IndexLibraryFileContentInput {
   readonly content: string;
   /** When provided, refuses to write if a newer version has already superseded this one. */
   readonly expectedVersionId?: string;
+}
+
+export interface UnindexedLibraryFileCursor {
+  readonly updatedAt: string;
+  readonly fileId: string;
+}
+
+export interface UnindexedLibraryFileEntry {
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion;
 }
 
 export interface SearchLibraryFilesOptions {
@@ -166,8 +186,40 @@ const filterExtensionsByCategory: Readonly<
   pdf: ["pdf"],
   spreadsheet: ["xlsx", "xls", "csv", "tsv"],
   presentation: ["pptx", "ppt"],
-  markdown: ["md", "markdown"],
-  image: ["png", "jpg", "jpeg", "gif", "webp"],
+  markdown: ["md", "markdown", "txt", "docx", "doc", "rtf"],
+  image: ["png", "jpg", "jpeg", "gif", "webp", "svg"],
+  code: [
+    "ts",
+    "tsx",
+    "js",
+    "mjs",
+    "cjs",
+    "jsx",
+    "py",
+    "rs",
+    "go",
+    "rb",
+    "java",
+    "c",
+    "cc",
+    "cpp",
+    "h",
+    "hpp",
+    "cs",
+    "swift",
+    "kt",
+    "sql",
+    "sh",
+    "bash",
+    "zsh",
+    "json",
+    "yaml",
+    "yml",
+    "toml",
+    "css",
+    "html",
+    "xml",
+  ],
 };
 
 const knownNonOtherExts: ReadonlyArray<string> = Object.values(filterExtensionsByCategory).flat();
@@ -255,7 +307,12 @@ export const makeLibraryOps = (args: {
     "SELECT * FROM library_file_versions WHERE file_id = ? AND version_number = ?",
   );
   const listVersionsStmt = db.prepare(
-    "SELECT * FROM library_file_versions WHERE file_id = ? ORDER BY version_number DESC",
+    `SELECT v.*
+       FROM library_file_versions AS v
+       INNER JOIN library_files AS f ON f.file_id = v.file_id
+      WHERE v.file_id = ?
+      ORDER BY CASE WHEN v.version_id = f.latest_version_id THEN 0 ELSE 1 END ASC,
+               v.version_number DESC`,
   );
   const deleteVersionStmt = db.prepare(
     `DELETE FROM library_file_versions
@@ -284,6 +341,47 @@ export const makeLibraryOps = (args: {
     `UPDATE library_file_search_fts
         SET display_name = ?, relative_path = ?
       WHERE file_id = ?`,
+  );
+  const selectUnindexedFirstStmt = db.prepare(
+    `SELECT f.*,
+            v.version_id AS v_version_id,
+            v.version_number AS v_version_number,
+            v.run_id AS v_run_id,
+            v.snapshot_path AS v_snapshot_path,
+            v.sha256 AS v_sha256,
+            v.size_bytes AS v_size_bytes,
+            v.pinned AS v_pinned,
+            v.created_at AS v_created_at
+       FROM library_files AS f
+       INNER JOIN library_file_versions AS v
+         ON v.file_id = f.file_id AND v.version_id = f.latest_version_id
+       LEFT JOIN library_file_search_fts AS fts
+         ON fts.file_id = f.file_id
+      WHERE f.deleted_at IS NULL
+        AND fts.file_id IS NULL
+      ORDER BY f.updated_at DESC, f.file_id ASC
+      LIMIT ?`,
+  );
+  const selectUnindexedAfterStmt = db.prepare(
+    `SELECT f.*,
+            v.version_id AS v_version_id,
+            v.version_number AS v_version_number,
+            v.run_id AS v_run_id,
+            v.snapshot_path AS v_snapshot_path,
+            v.sha256 AS v_sha256,
+            v.size_bytes AS v_size_bytes,
+            v.pinned AS v_pinned,
+            v.created_at AS v_created_at
+       FROM library_files AS f
+       INNER JOIN library_file_versions AS v
+         ON v.file_id = f.file_id AND v.version_id = f.latest_version_id
+       LEFT JOIN library_file_search_fts AS fts
+         ON fts.file_id = f.file_id
+      WHERE f.deleted_at IS NULL
+        AND fts.file_id IS NULL
+        AND (f.updated_at < ? OR (f.updated_at = ? AND f.file_id > ?))
+      ORDER BY f.updated_at DESC, f.file_id ASC
+      LIMIT ?`,
   );
 
   const lookupChatTitle = (chatId: string): string => {
@@ -400,7 +498,16 @@ export const makeLibraryOps = (args: {
       createdAt,
     );
 
-    if (input.versionNumber > currentMaxVersion) {
+    const existingLatestRow =
+      input.preserveExistingLatest === true
+        ? selectFileLatestVersionStmt.get(input.fileId)
+        : undefined;
+    const keepCurrentLatest =
+      input.preserveExistingLatest === true &&
+      existingLatestRow !== undefined &&
+      typeof existingLatestRow.latest_version_id === "string";
+
+    if (!keepCurrentLatest && input.versionNumber > currentMaxVersion) {
       updateFileLatestVersionStmt.run(versionId, input.sizeBytes, createdAt, input.fileId);
       // Invalidate any stale FTS5 row from an older version atomically.
       deleteFtsStmt.run(input.fileId);
@@ -438,7 +545,15 @@ export const makeLibraryOps = (args: {
         assertNonNegativeInt("library_file_version", "sizeBytes", input.version.sizeBytes);
         assertOptionalIsoTimestamp("library_file_version", "createdAt", input.version.createdAt);
         return inStudioTransaction(db, () => {
-          const upserted = upsertLibraryFileInTx(input.file);
+          const existingBefore =
+            input.preserveExistingLatest === true && input.file.fileId !== undefined
+              ? selectActiveFileByIdStmt.get(input.file.fileId)
+              : undefined;
+          const keepExistingHead =
+            existingBefore !== undefined && typeof existingBefore.latest_version_id === "string";
+          const upserted = keepExistingHead
+            ? decodeLibraryFileRow(dbPath, existingBefore)
+            : upsertLibraryFileInTx(input.file);
           const version = recordVersionInTx({
             fileId: upserted.fileId,
             versionNumber: input.version.versionNumber,
@@ -453,6 +568,7 @@ export const makeLibraryOps = (args: {
             ...(input.version.createdAt !== undefined
               ? { createdAt: input.version.createdAt }
               : {}),
+            ...(keepExistingHead ? { preserveExistingLatest: true } : {}),
           });
           const latestRow = selectFileByIdStmt.get(upserted.fileId);
           const file = latestRow !== undefined ? decodeLibraryFileRow(dbPath, latestRow) : upserted;
@@ -507,6 +623,10 @@ export const makeLibraryOps = (args: {
         const filter = options?.filter ?? "all";
         if (filter !== "all") {
           conditions.push(sqlFilterClause(filter));
+        }
+        if (options?.after !== undefined) {
+          conditions.push("(f.updated_at < ? OR (f.updated_at = ? AND f.file_id > ?))");
+          params.push(options.after.updatedAt, options.after.updatedAt, options.after.fileId);
         }
 
         const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
@@ -633,6 +753,40 @@ export const makeLibraryOps = (args: {
             stripSearchSentinels(input.content),
           );
         });
+      }),
+
+    listUnindexedLibraryFiles: (options?: {
+      readonly limit?: number;
+      readonly after?: UnindexedLibraryFileCursor;
+    }): ReadonlyArray<UnindexedLibraryFileEntry> =>
+      runOp("list_unindexed_library_files", () => {
+        const safeLimit = clampSqlLimit(options?.limit ?? 200, 200, 1_000);
+        if (safeLimit === 0) {
+          return [];
+        }
+        const rows =
+          options?.after !== undefined
+            ? selectUnindexedAfterStmt.all(
+                options.after.updatedAt,
+                options.after.updatedAt,
+                options.after.fileId,
+                safeLimit,
+              )
+            : selectUnindexedFirstStmt.all(safeLimit);
+        return rows.map((row) => ({
+          file: decodeLibraryFileRow(dbPath, row),
+          version: decodeLibraryFileVersionRow(dbPath, {
+            version_id: row.v_version_id ?? null,
+            file_id: row.file_id ?? null,
+            version_number: row.v_version_number ?? null,
+            run_id: row.v_run_id ?? null,
+            snapshot_path: row.v_snapshot_path ?? null,
+            sha256: row.v_sha256 ?? null,
+            size_bytes: row.v_size_bytes ?? null,
+            pinned: row.v_pinned ?? null,
+            created_at: row.v_created_at ?? null,
+          }),
+        }));
       }),
 
     searchLibraryFiles: (

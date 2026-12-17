@@ -8,22 +8,39 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
+  renameSync,
   type Stats,
+  unlinkSync,
 } from "node:fs";
 import path from "node:path";
 import { StudioStoreIOError } from "./studioStoreErrors.ts";
 
 /**
  * File-system layout and permission guards for authoritative local Studio
- * databases: `<userData>/<serverFolder>/studio/<scopeHash>.sqlite`.
+ * databases: `<userData>/<serverFolder>/studio/<accountHash>-<scopeHash>.sqlite`.
  *
  * Strictly isolated from `<userData>/<serverFolder>/cache/` so disposable
  * cache sweeps and `Cache.forgetAccount` can never touch Studio history.
+ * Prefixing each file with `<accountHash>-` lets explicit account removal
+ * delete every SQLite database and `-wal`/`-shm`/`-journal` sidecar for one
+ * account (even for workspaces never opened in the current session) without
+ * touching other accounts.
  */
 
 export const studioFolderName = "studio";
 
 const sideFileSuffixes = ["", "-wal", "-shm", "-journal"] as const;
+
+/**
+ * Deterministic 16-hex-char account prefix used to partition Studio SQLite
+ * database files by account so explicit account removal leaves zero residuals.
+ */
+export const studioAccountHash = (accountId: string): string =>
+  createHash("sha256").update(`account\0${accountId}`).digest("hex").slice(0, 16);
+
+export const studioAccountDbPrefix = (accountId: string): string =>
+  `${studioAccountHash(accountId)}-`;
 
 /**
  * Deterministic 32-hex-char scope hash per `(accountId, workspaceId)`.
@@ -35,8 +52,11 @@ export const studioScopeHash = (accountId: string, workspaceId: string): string 
     .digest("hex")
     .slice(0, 32);
 
-export const studioDbFileName = (scope: StudioScope): string =>
+export const legacyStudioDbFileName = (scope: StudioScope): string =>
   `${studioScopeHash(scope.accountId, scope.workspaceId)}.sqlite`;
+
+export const studioDbFileName = (scope: StudioScope): string =>
+  `${studioAccountDbPrefix(scope.accountId)}${studioScopeHash(scope.accountId, scope.workspaceId)}.sqlite`;
 
 export const studioDbPath = (storageRoot: string, scope: StudioScope): string =>
   path.join(storageRoot, studioFolderName, studioDbFileName(scope));
@@ -157,6 +177,54 @@ export const prepareStudioDbFile = (
     }
     chmodNoFollow(folder, 0o700, "directory", dbPath, "prepare_folder");
 
+    // Migrate legacy `<scopeHash>.sqlite*` files created before account-prefixed filenames
+    // so existing Studio history remains reachable and cleanly owned by `accountId`.
+    // Move sidecars (`-wal`, `-journal`, `-shm`) BEFORE the main `.sqlite` file with rollback
+    // so a crash or mid-migration error never orphans uncheckpointed WAL/journal frames.
+    const legacyDbPath = path.join(folder, legacyStudioDbFileName(scope));
+    const legacyMainStat = assertRegularFileOrMissing(legacyDbPath, dbPath, "migrate_legacy_db");
+    const targetMainStat = assertRegularFileOrMissing(dbPath, dbPath, "prepare_side_file");
+    if (legacyMainStat !== undefined && targetMainStat === undefined) {
+      const sidecarOrder = ["-wal", "-journal", "-shm"] as const;
+      const sidecarsToMove: Array<string> = [];
+      for (const suffix of sidecarOrder) {
+        const legacySide = assertRegularFileOrMissing(
+          legacyDbPath + suffix,
+          dbPath,
+          "migrate_legacy_side_file",
+        );
+        const targetSide = assertRegularFileOrMissing(dbPath + suffix, dbPath, "prepare_side_file");
+        if (legacySide !== undefined) {
+          if (targetSide !== undefined) {
+            throw new StudioStoreIOError({
+              dbPath,
+              operation: "migrate_legacy_side_file",
+              code: "EEXIST",
+            });
+          }
+          sidecarsToMove.push(suffix);
+        }
+      }
+      const movedSuffixes: Array<string> = [];
+      try {
+        for (const suffix of sidecarsToMove) {
+          renameSync(legacyDbPath + suffix, dbPath + suffix);
+          movedSuffixes.push(suffix);
+        }
+        renameSync(legacyDbPath, dbPath);
+      } catch (error) {
+        for (let i = movedSuffixes.length - 1; i >= 0; i -= 1) {
+          const suffix = movedSuffixes[i]!;
+          try {
+            renameSync(dbPath + suffix, legacyDbPath + suffix);
+          } catch {
+            // Best-effort rollback of moved sidecars.
+          }
+        }
+        throw error;
+      }
+    }
+
     // Validate all side-file paths BEFORE creating `dbPath` so a dangling
     // symlink at `-wal`/`-shm`/`-journal` leaves no 0-byte `.sqlite` behind.
     let dbStat: Stats | undefined;
@@ -214,3 +282,126 @@ export const tightenStudioSideFiles = (dbPath: string): void =>
       }
     }
   });
+
+const listAccountStudioDbEntries = (
+  storageRoot: string,
+  accountId: string,
+  knownWorkspaceIds?: ReadonlyArray<string>,
+  knownScopeHashes?: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  if (accountId.trim().length === 0 || accountId.includes("\0")) {
+    return [];
+  }
+  const folder = path.join(storageRoot, studioFolderName);
+  const folderStat = lstatIfExists(folder);
+  if (folderStat === undefined || folderStat.isSymbolicLink() || !folderStat.isDirectory()) {
+    return [];
+  }
+  const prefix = studioAccountDbPrefix(accountId);
+  const legacyExactNames = new Set<string>();
+  if (knownWorkspaceIds !== undefined) {
+    for (const workspaceId of knownWorkspaceIds) {
+      const legacyBase = legacyStudioDbFileName({ accountId, workspaceId });
+      for (const suffix of sideFileSuffixes) {
+        legacyExactNames.add(`${legacyBase}${suffix}`);
+      }
+    }
+  }
+  if (knownScopeHashes !== undefined) {
+    for (const scopeHash of knownScopeHashes) {
+      if (!/^[0-9a-f]{32}$/.test(scopeHash)) {
+        continue;
+      }
+      for (const suffix of sideFileSuffixes) {
+        legacyExactNames.add(`${scopeHash}.sqlite${suffix}`);
+      }
+    }
+  }
+  const matches: Array<string> = [];
+  for (const name of readdirSync(folder)) {
+    if (!name.startsWith(prefix) && !legacyExactNames.has(name)) {
+      continue;
+    }
+    matches.push(path.join(folder, name));
+  }
+  return matches;
+};
+
+/**
+ * Returns `true` when any Studio SQLite database or sidecar file exists on disk
+ * for `accountId` under `<storageRoot>/studio/` (including legacy unprefixed
+ * scope DBs matched via `knownWorkspaceIds` or durable `knownScopeHashes`).
+ */
+export const hasStudioAccountDbFiles = (
+  storageRoot: string,
+  accountId: string,
+  knownWorkspaceIds?: ReadonlyArray<string>,
+  knownScopeHashes?: ReadonlyArray<string>,
+): boolean => {
+  try {
+    return (
+      listAccountStudioDbEntries(storageRoot, accountId, knownWorkspaceIds, knownScopeHashes)
+        .length > 0
+    );
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Removes every Studio SQLite database and `-wal`/`-shm`/`-journal` sidecar
+ * belonging to `accountId` under `<storageRoot>/studio/`, leaving all other
+ * accounts untouched. Caller MUST close open databases for `accountId` first.
+ */
+export const deleteStudioAccountDbFiles = (
+  storageRoot: string,
+  accountId: string,
+  knownWorkspaceIds?: ReadonlyArray<string>,
+  knownScopeHashes?: ReadonlyArray<string>,
+): number => {
+  const folder = path.join(storageRoot, studioFolderName);
+  return withStoreIO(folder, "delete_account_dbs", () => {
+    const folderStat = lstatIfExists(folder);
+    if (folderStat === undefined) {
+      return 0;
+    }
+    if (folderStat.isSymbolicLink()) {
+      throw new StudioStoreIOError({
+        dbPath: folder,
+        operation: "delete_account_dbs",
+        code: "ELOOP",
+      });
+    }
+    if (!folderStat.isDirectory()) {
+      throw new StudioStoreIOError({
+        dbPath: folder,
+        operation: "delete_account_dbs",
+        code: "ENOTDIR",
+      });
+    }
+    const entries = listAccountStudioDbEntries(
+      storageRoot,
+      accountId,
+      knownWorkspaceIds,
+      knownScopeHashes,
+    );
+    let deleted = 0;
+    for (const candidate of entries) {
+      const stat = lstatIfExists(candidate);
+      if (stat === undefined) {
+        continue;
+      }
+      if (stat.isSymbolicLink() || stat.isFile()) {
+        try {
+          unlinkSync(candidate);
+          deleted += 1;
+        } catch (error) {
+          if (errorCodeOf(error) !== "ENOENT") {
+            throw error;
+          }
+        }
+      }
+    }
+    return deleted;
+  });
+};

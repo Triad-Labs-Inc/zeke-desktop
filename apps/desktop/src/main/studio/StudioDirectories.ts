@@ -1,6 +1,6 @@
 import { type StudioAttachmentRef, studioMimeTypeForPath, type StudioScope } from "@zeke/shared";
 import { Context, Data, Effect, Layer } from "effect";
-import { lstatSync, mkdirSync, realpathSync, type Stats } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, realpathSync, type Stats } from "node:fs";
 import path from "node:path";
 import {
   assertSafeIdSegment,
@@ -110,12 +110,14 @@ export class StudioDirectoriesConfig extends Context.Service<
 >()("@zeke/desktop/StudioDirectoriesConfig") {}
 
 export interface StudioDirectoriesService {
+  readonly studioRoot: string;
   readonly buildServerHash: string;
   readonly accountDir: (accountId: string) => string;
   readonly scopeDir: (scope: StudioScope) => string;
   readonly chatsRootDir: (scope: StudioScope) => string;
   readonly importsRootDir: (scope: StudioScope) => string;
   readonly libraryRootDir: (scope: StudioScope) => string;
+  readonly previewsRootDir: (scope: StudioScope) => string;
   readonly chatPaths: (scope: StudioScope, chatId: string) => StudioChatPaths;
   readonly importPaths: (scope: StudioScope, importId: string) => StudioImportPaths;
   readonly libraryFilePaths: (scope: StudioScope, fileId: string) => StudioLibraryFilePaths;
@@ -123,9 +125,11 @@ export interface StudioDirectoriesService {
     scope: StudioScope,
     extraProtectedRoots?: ReadonlyArray<string>,
   ) => ReadonlyArray<string>;
+  readonly isInsideManagedOrDeniedRoot: (candidatePath: string) => boolean;
   readonly ensureScopeRoots: (
     scope: StudioScope,
   ) => Effect.Effect<StudioScopeRoots, StudioDirectoryError>;
+  readonly ensurePreviewsDir: (scope: StudioScope) => Effect.Effect<string, StudioDirectoryError>;
   readonly ensureChatWorkDir: (
     scope: StudioScope,
     chatId: string,
@@ -148,11 +152,17 @@ export interface StudioDirectoriesService {
     fileId: string,
     storagePath: string,
   ) => Effect.Effect<string, StudioDirectoryError>;
+  readonly revealPath: (filePath: string) => Effect.Effect<void>;
+  readonly openExternalPath: (filePath: string) => Effect.Effect<string, StudioDirectoryError>;
+  readonly pickSavePath: (
+    defaultName: string,
+  ) => Effect.Effect<string | null, StudioDirectoryError>;
   readonly trashChatWorkDir: (
     scope: StudioScope,
     chatId: string,
   ) => Effect.Effect<boolean, StudioDirectoryError>;
   readonly hasAccountDirectories: (accountId: string) => Effect.Effect<boolean>;
+  readonly listAccountScopeHashes: (accountId: string) => Effect.Effect<ReadonlyArray<string>>;
   readonly trashAccountDirectories: (
     accountId: string,
   ) => Effect.Effect<boolean, StudioDirectoryError>;
@@ -317,6 +327,34 @@ const makeStudioDirectories = Effect.gen(function* () {
     ensurePrivateDir(scopeDir);
     return { scopeDir };
   };
+
+  const isInsideManagedOrDeniedRoot = (candidatePath: string): boolean => {
+    const canonical = canonicalizePathWithMissingTail(candidatePath);
+    if (canonical === null) {
+      return true;
+    }
+    if (isInsideManagedRoot(config.studioRoot, canonical)) {
+      return true;
+    }
+    for (const deniedRoot of deniedSourceRoots) {
+      if (isInsideManagedRoot(deniedRoot, canonical)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const ensurePreviewsDir = (scope: StudioScope): Effect.Effect<string, StudioDirectoryError> =>
+    Effect.try({
+      try: () => {
+        const { scopeDir } = ensureScopeBaseChain(scope);
+        return assertContainedPath(
+          config.studioRoot,
+          ensurePrivateDir(path.join(scopeDir, "previews")),
+        );
+      },
+      catch: (error) => toDirectoryError(error, "Failed to prepare Studio preview cache folder."),
+    });
 
   const ensureScopeRoots = (
     scope: StudioScope,
@@ -533,6 +571,32 @@ const makeStudioDirectories = Effect.gen(function* () {
       }
     });
 
+  const listAccountScopeHashes = (accountId: string): Effect.Effect<ReadonlyArray<string>> =>
+    Effect.sync(() => {
+      try {
+        const accountDir = buildAccountDir(buildRoot, accountId);
+        if (
+          !isRealDirectory(lstatIfExists(config.studioRoot)) ||
+          !isRealDirectory(lstatIfExists(buildRoot)) ||
+          !isRealDirectory(lstatIfExists(accountDir))
+        ) {
+          return [];
+        }
+        const hashes: Array<string> = [];
+        for (const entry of readdirSync(accountDir)) {
+          if (!/^[0-9a-f]{32}$/.test(entry)) {
+            continue;
+          }
+          if (isRealDirectory(lstatIfExists(path.join(accountDir, entry)))) {
+            hashes.push(entry);
+          }
+        }
+        return hashes;
+      } catch {
+        return [];
+      }
+    });
+
   const trashAccountDirectories = (
     accountId: string,
   ): Effect.Effect<boolean, StudioDirectoryError> =>
@@ -636,24 +700,32 @@ const makeStudioDirectories = Effect.gen(function* () {
     });
 
   const service: StudioDirectoriesService = {
+    studioRoot: config.studioRoot,
     buildServerHash,
     accountDir: (accountId) => buildAccountDir(buildRoot, accountId),
     scopeDir: (scope) => buildScopeBase(buildRoot, scope).scopeDir,
     chatsRootDir: (scope) => buildScopeRoots(buildRoot, scope).chatsRootDir,
     importsRootDir: (scope) => buildScopeRoots(buildRoot, scope).importsRootDir,
     libraryRootDir: (scope) => buildScopeRoots(buildRoot, scope).libraryRootDir,
+    previewsRootDir: (scope) => path.join(buildScopeBase(buildRoot, scope).scopeDir, "previews"),
     chatPaths: (scope, chatId) => buildChatPaths(buildRoot, scope, chatId),
     importPaths: (scope, importId) => buildImportPaths(buildRoot, scope, importId),
     libraryFilePaths: (scope, fileId) => buildLibraryFilePaths(buildRoot, scope, fileId),
     protectedRootsForScope,
+    isInsideManagedOrDeniedRoot,
     ensureScopeRoots,
+    ensurePreviewsDir,
     ensureChatWorkDir,
     ensureLibraryFileDirectories,
     copyAttachmentToImports,
     validateAttachmentRelativePath,
     openLibraryCurrentFile,
+    revealPath: fileShell.showItemInFolder,
+    openExternalPath: fileShell.openPath,
+    pickSavePath: fileShell.pickSavePath,
     trashChatWorkDir,
     hasAccountDirectories,
+    listAccountScopeHashes,
     trashAccountDirectories,
     pickFiles: fileShell.pickFiles,
   };

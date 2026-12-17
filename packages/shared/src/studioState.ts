@@ -147,6 +147,7 @@ export const studioLibraryFileFilters = [
   "presentation",
   "markdown",
   "image",
+  "code",
   "other",
 ] as const;
 export type StudioLibraryFileFilter = (typeof studioLibraryFileFilters)[number];
