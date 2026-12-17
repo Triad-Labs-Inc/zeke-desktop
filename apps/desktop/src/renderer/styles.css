@@ -530,3 +530,51 @@
   background-color: color-mix(in oklab, var(--clay) 16%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--clay) 45%, transparent);
 }
+
+/*
+ * A slide text box edited in place (studio-slides-text-editor.tsx). Lines
+ * break only where the slide's layout breaks them: the editor adds a <br> at
+ * each, so the text never wraps on its own, and hides the spaces the slide
+ * does not draw (at a wrap, around the text, and repeated ones).
+ * The bullet glyph sits where the slide draws it, in the theme's accent.
+ * Selected text shows the design's clay tint.
+ */
+.slide-text-editor {
+  white-space: pre;
+  outline: none;
+  caret-color: currentColor;
+
+  p {
+    margin: 0;
+  }
+
+  p[data-bullet] {
+    position: relative;
+    padding-left: var(--bullet-indent);
+    text-align: left;
+  }
+
+  p[data-bullet]::before {
+    content: "●";
+    position: absolute;
+    left: var(--bullet-left);
+    top: var(--bullet-top);
+    font-size: var(--bullet-size);
+    font-weight: 400;
+    font-style: normal;
+    color: var(--bullet-color);
+  }
+
+  strong {
+    font-weight: 700;
+  }
+
+  .slide-text-dropped-space {
+    font-size: 0;
+    line-height: 0;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--clay) 16%, transparent);
+  }
+}

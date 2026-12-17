@@ -1,0 +1,424 @@
+// @vitest-environment jsdom
+import {
+  defaultStudioSlideTheme,
+  studioSlideHeight,
+  type StudioSlidesDeck,
+  studioSlidesSchemaVersion,
+  type StudioSlideTextElement,
+  type StudioSlideTextParagraph,
+  studioSlideWidth,
+} from "@zeke/shared/studioSlides";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
+import {
+  createStudioSlidesSession,
+  type StudioSlidesSave,
+  type StudioSlidesSession,
+} from "../src/renderer/lib/studioSlidesSession.ts";
+import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import { installDialogShims } from "./fakeZeke.tsx";
+
+installDialogShims();
+
+// jsdom has no font loading; Electron's window always does.
+Object.defineProperty(document, "fonts", {
+  configurable: true,
+  value: Object.assign(new EventTarget(), { ready: Promise.resolve(), check: () => true }),
+});
+// jsdom has no layout: no point on the page finds a text position.
+document.elementFromPoint = () => null;
+Range.prototype.getClientRects = () => Object.assign([], { item: () => null });
+Range.prototype.getBoundingClientRect = () => new DOMRect();
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const box = (paragraphs: ReadonlyArray<StudioSlideTextParagraph>): StudioSlideTextElement => ({
+  id: "box",
+  kind: "text",
+  x: 100,
+  y: 100,
+  width: 400,
+  height: 300,
+  fontSize: 24,
+  paragraphs,
+});
+
+const deckWith = (paragraphs: ReadonlyArray<StudioSlideTextParagraph>): StudioSlidesDeck => ({
+  schemaVersion: studioSlidesSchemaVersion,
+  width: studioSlideWidth,
+  height: studioSlideHeight,
+  theme: { ...defaultStudioSlideTheme },
+  slides: [{ id: "slide-1", elements: [box(paragraphs)] }],
+});
+
+const plain = (...lines: ReadonlyArray<string>): ReadonlyArray<StudioSlideTextParagraph> =>
+  lines.map((text) => ({ runs: [{ text }] }));
+
+/** Renders the editor on a deck with one text box, with every command it applies recorded. */
+const renderBox = (paragraphs: ReadonlyArray<StudioSlideTextParagraph>) => {
+  const session = createStudioSlidesSession({
+    deck: deckWith(paragraphs),
+    versionId: "ver-1",
+    versionNumber: 1,
+    canEdit: true,
+    save: vi.fn<StudioSlidesSave>(async () => ({ ok: true, versionId: "ver-2", versionNumber: 2 })),
+    requestLatest: () => undefined,
+    saveDelayMs: 60_000,
+  });
+  const applied: Array<ReadonlyArray<StudioSlidesCommand>> = [];
+  const apply = session.apply;
+  const recording: StudioSlidesSession = {
+    ...session,
+    apply: (commands, options) => {
+      applied.push(commands);
+      return apply(commands, options);
+    },
+  };
+  render(
+    <StudioSlidesEditor
+      session={recording}
+      title="Deck"
+      subtitle="Studio · Only you"
+      charts={[]}
+      assetIds={[]}
+      resolvedAssets={{}}
+      exporting={false}
+      onExportPdf={async () => undefined}
+      onExportPptx={async () => undefined}
+    />,
+  );
+  const paragraphsNow = () => {
+    const el = session.getSnapshot().deck.slides[0]!.elements[0]!;
+    return el.kind === "text" ? el.paragraphs : [];
+  };
+  return { session, applied, paragraphsNow };
+};
+
+const stage = () => screen.getByTestId("slides-stage");
+const textEditor = () => screen.getByRole("textbox", { name: "Text box" });
+const key = (target: Element, init: Parameters<typeof fireEvent.keyDown>[1]) =>
+  fireEvent.keyDown(target, init);
+
+/** Selects the box with Tab and starts editing it with Enter, the caret at the end. */
+const startEditing = () => {
+  stage().focus();
+  key(stage(), { key: "Tab" });
+  key(stage(), { key: "Enter" });
+  return textEditor();
+};
+
+/** Lets ProseMirror read what changed in its DOM, as after a key press in a browser. */
+const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+/** A text node of a paragraph in the editor. */
+const textIn = (paragraph: number): Text => {
+  const walker = document.createTreeWalker(
+    textEditor().querySelectorAll("p")[paragraph]!,
+    NodeFilter.SHOW_TEXT,
+  );
+  const node = walker.nextNode();
+  if (!(node instanceof Text)) {
+    throw new Error(`Paragraph ${paragraph} has no text.`);
+  }
+  return node;
+};
+
+/** Selects text in the editor the way a drag would, then lets the editor read it. */
+const selectText = async (
+  from: readonly [paragraph: number, offset: number],
+  to: readonly [paragraph: number, offset: number],
+) => {
+  const range = document.createRange();
+  range.setStart(textIn(from[0]), from[1]);
+  range.setEnd(textIn(to[0]), to[1]);
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  document.dispatchEvent(new Event("selectionchange"));
+  await settle();
+};
+
+/** Types where the text node is, as the browser does before the editor reads it. */
+const typeInto = async (paragraph: number, offset: number, text: string) => {
+  const node = textIn(paragraph);
+  node.insertData(offset, text);
+  const selection = document.getSelection()!;
+  selection.collapse(node, offset + text.length);
+  await settle();
+};
+
+const undo = () => key(textEditor(), { key: "z", ctrlKey: true });
+const redo = () => key(textEditor(), { key: "z", ctrlKey: true, shiftKey: true });
+
+// The editor's text without the spaces it hides, as the slide drops them.
+const shownText = (p: Element) => {
+  let text = "";
+  const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (node.parentElement?.closest(".slide-text-dropped-space") === null) {
+      text += node.textContent ?? "";
+    }
+  }
+  return text;
+};
+
+/**
+ * The edited box and the slide's own drawing of it say the same: per
+ * paragraph its text, bullet and bold, italic and underlined stretches, and
+ * where each line wraps. While editing, the slide keeps drawing the box,
+ * hidden, so both can be read.
+ */
+const expectEditorMatchesCanvas = () => {
+  const drawn = stage().querySelector('g[data-element-id="box"]')!;
+  const lines = [...drawn.querySelectorAll("text")];
+  const glyphs = lines.filter((line) => line.textContent === "●");
+  const textLines = lines.filter((line) => line.textContent !== "●");
+  const paragraphs = [...textEditor().querySelectorAll("p")];
+  expect(glyphs.length).toBe(paragraphs.filter((p) => p.hasAttribute("data-bullet")).length);
+  // Each wrap in the editor is a line on the slide; empty paragraphs draw an empty line.
+  expect(textLines.length).toBe(
+    paragraphs.reduce((n, p) => n + 1 + p.querySelectorAll("br.ProseMirror-widget").length, 0),
+  );
+  expect(textLines.map((line) => line.textContent).join("")).toBe(
+    paragraphs.map(shownText).join(""),
+  );
+  const drawnBold = [...drawn.querySelectorAll('tspan[font-weight="700"]')].map(
+    (t) => t.textContent,
+  );
+  const editedBold = [...textEditor().querySelectorAll("strong")].map((t) => t.textContent);
+  expect(drawnBold.join("")).toBe(editedBold.join(""));
+  const drawnItalic = [...drawn.querySelectorAll('tspan[font-style="italic"]')].map(
+    (t) => t.textContent,
+  );
+  expect(drawnItalic.join("")).toBe(
+    [...textEditor().querySelectorAll("em")].map((t) => t.textContent).join(""),
+  );
+};
+
+describe("inline text editing on a slide", () => {
+  it("starts with Enter or a double-click, ends with Escape or a press outside, and hides the box's own text", async () => {
+    renderBox(plain("Revenue grew"));
+    const editor = startEditing();
+    expect(document.activeElement).toBe(editor);
+    expect(screen.getByTestId("slides-edit-frame")).toBeTruthy();
+    expect(stage().querySelector('g[data-element-id="box"] g[display="none"]')).not.toBeNull();
+    expectEditorMatchesCanvas();
+
+    // Escape ends editing and selects the box again; the deck stays open.
+    key(editor, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Text box" })).toBeNull();
+    expect(document.activeElement).toBe(stage());
+    expect(screen.getByText("Text box, Revenue grew selected")).toBeTruthy();
+
+    // A double-click starts again; a press on the slide outside the box ends it.
+    vi.spyOn(stage(), "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, studioSlideWidth, studioSlideHeight),
+    );
+    stage().setPointerCapture = () => undefined;
+    fireEvent.doubleClick(stage(), { clientX: 150, clientY: 150 });
+    expect(textEditor()).toBeTruthy();
+    fireEvent.pointerDown(stage(), { button: 0, clientX: 900, clientY: 600, pointerId: 1 });
+    expect(screen.queryByRole("textbox", { name: "Text box" })).toBeNull();
+  });
+
+  it("sends typing as inserts and deletes of ranges, one undo step per burst", async () => {
+    const { applied, paragraphsNow } = renderBox(plain("Revenue grew"));
+    startEditing();
+    await typeInto(0, 12, " 18%");
+    expect(paragraphsNow()).toEqual(plain("Revenue grew 18%"));
+    for (const commands of applied) {
+      for (const command of commands) {
+        expect(["insert_text", "delete_text"]).toContain(command.type);
+      }
+    }
+    expect(applied.flat()).toContainEqual(
+      expect.objectContaining({
+        type: "insert_text",
+        at: { paragraph: 0, offset: 12 },
+        text: " 18%",
+      }),
+    );
+
+    // Deleting is a range, never the whole text again.
+    textIn(0).deleteData(0, 8);
+    document.getSelection()!.collapse(textIn(0), 0);
+    await settle();
+    expect(paragraphsNow()).toEqual(plain("grew 18%"));
+    expect(applied.at(-1)).toEqual([
+      expect.objectContaining({
+        type: "delete_text",
+        range: { start: { paragraph: 0, offset: 0 }, end: { paragraph: 0, offset: 8 } },
+      }),
+    ]);
+
+    // Both edits came in one burst: one undo takes them back.
+    undo();
+    expect(paragraphsNow()).toEqual(plain("Revenue grew"));
+    expect(textEditor().textContent).toBe("Revenue grew");
+    redo();
+    expect(paragraphsNow()).toEqual(plain("grew 18%"));
+    expect(textEditor().textContent).toBe("grew 18%");
+    expectEditorMatchesCanvas();
+  });
+
+  it("formats a range, with undo and redo, and the toolbar shows it", async () => {
+    const { applied, paragraphsNow } = renderBox(plain("Revenue grew 18% in Q4"));
+    startEditing();
+    await selectText([0, 13], [0, 16]);
+    key(textEditor(), { key: "b", ctrlKey: true });
+    const bold = [
+      { runs: [{ text: "Revenue grew " }, { text: "18%", bold: true }, { text: " in Q4" }] },
+    ];
+    expect(paragraphsNow()).toEqual(bold);
+    expect(applied.at(-1)).toEqual([
+      expect.objectContaining({
+        type: "format_text",
+        range: { start: { paragraph: 0, offset: 13 }, end: { paragraph: 0, offset: 16 } },
+        format: { bold: true },
+      }),
+    ]);
+    expect(screen.getByRole("button", { name: "Bold" }).getAttribute("aria-pressed")).toBe("true");
+    expectEditorMatchesCanvas();
+
+    // The toolbar acts on the same selection.
+    fireEvent.click(screen.getByRole("button", { name: "Italic" }));
+    expect(paragraphsNow()[0]!.runs[1]).toEqual({ text: "18%", bold: true, italic: true });
+    expectEditorMatchesCanvas();
+
+    undo();
+    expect(paragraphsNow()).toEqual(bold);
+    undo();
+    expect(paragraphsNow()).toEqual(plain("Revenue grew 18% in Q4"));
+    expect(textEditor().querySelector("strong")).toBeNull();
+    redo();
+    expect(paragraphsNow()).toEqual(bold);
+    expect(textEditor().querySelector("strong")?.textContent).toBe("18%");
+    expectEditorMatchesCanvas();
+  });
+
+  it("splits and joins paragraphs, with undo and redo", async () => {
+    const { applied, paragraphsNow } = renderBox(plain("Revenue grew 18%"));
+    startEditing();
+    await selectText([0, 12], [0, 12]);
+    key(textEditor(), { key: "Enter" });
+    expect(paragraphsNow()).toEqual(plain("Revenue grew", " 18%"));
+    expect(applied.at(-1)).toEqual([
+      expect.objectContaining({
+        type: "insert_text",
+        at: { paragraph: 0, offset: 12 },
+        text: "\n",
+      }),
+    ]);
+    expectEditorMatchesCanvas();
+
+    undo();
+    expect(paragraphsNow()).toEqual(plain("Revenue grew 18%"));
+    expect(textEditor().querySelectorAll("p")).toHaveLength(1);
+    redo();
+    expect(paragraphsNow()).toEqual(plain("Revenue grew", " 18%"));
+    expect(textEditor().querySelectorAll("p")).toHaveLength(2);
+
+    // Backspace at the start of the second paragraph joins them again.
+    await selectText([1, 0], [1, 0]);
+    key(textEditor(), { key: "Backspace" });
+    expect(paragraphsNow()).toEqual(plain("Revenue grew 18%"));
+    expect(applied.at(-1)).toEqual([
+      expect.objectContaining({
+        type: "delete_text",
+        range: { start: { paragraph: 0, offset: 12 }, end: { paragraph: 1, offset: 0 } },
+      }),
+    ]);
+    expectEditorMatchesCanvas();
+    undo();
+    expect(paragraphsNow()).toEqual(plain("Revenue grew", " 18%"));
+    redo();
+    expect(paragraphsNow()).toEqual(plain("Revenue grew 18%"));
+    expectEditorMatchesCanvas();
+  });
+
+  it("toggles bullets on alternating lines, with undo and redo", async () => {
+    const { applied, paragraphsNow } = renderBox(plain("One", "Two", "Three", "Four"));
+    startEditing();
+    const bulletOn = async (paragraph: number) => {
+      await selectText([paragraph, 1], [paragraph, 1]);
+      key(textEditor(), { key: "L", ctrlKey: true, shiftKey: true });
+    };
+    await bulletOn(0);
+    await bulletOn(2);
+    const alternating = [
+      { runs: [{ text: "One" }], bullet: true },
+      { runs: [{ text: "Two" }] },
+      { runs: [{ text: "Three" }], bullet: true },
+      { runs: [{ text: "Four" }] },
+    ];
+    expect(paragraphsNow()).toEqual(alternating);
+    expect(applied.at(-1)).toEqual([
+      expect.objectContaining({
+        type: "set_bullets",
+        fromParagraph: 2,
+        toParagraph: 2,
+        bullet: true,
+      }),
+    ]);
+    expectEditorMatchesCanvas();
+
+    // The toolbar's Bullets takes a selection over two lines: one has a bullet, so both get one.
+    await selectText([1, 0], [2, 2]);
+    fireEvent.click(screen.getByRole("button", { name: "Bullets" }));
+    expect(paragraphsNow().map((p) => p.bullet === true)).toEqual([true, true, true, false]);
+    expectEditorMatchesCanvas();
+
+    undo();
+    expect(paragraphsNow()).toEqual(alternating);
+    undo();
+    undo();
+    expect(paragraphsNow()).toEqual(plain("One", "Two", "Three", "Four"));
+    expect(textEditor().querySelectorAll("p[data-bullet]")).toHaveLength(0);
+    redo();
+    redo();
+    expect(paragraphsNow()).toEqual(alternating);
+    expect(textEditor().querySelectorAll("p[data-bullet]")).toHaveLength(2);
+    expectEditorMatchesCanvas();
+  });
+
+  it("keeps paragraphs, bold, italic and underline from a paste and drops outside formatting", async () => {
+    const { paragraphsNow } = renderBox(plain("Start"));
+    const editor = startEditing();
+    const clipboardData = {
+      types: ["text/html", "text/plain"],
+      getData: (type: string) =>
+        type === "text/html"
+          ? '<p style="color: red; font-family: Papyrus"><b>Bold</b> and <span style="color: red">red</span><br>next</p><ul><li><u>item</u></li></ul>'
+          : "",
+    };
+    fireEvent.paste(editor, { clipboardData });
+    await settle();
+    expect(paragraphsNow()).toEqual([
+      { runs: [{ text: "Start" }, { text: "Bold", bold: true }, { text: " and red" }] },
+      { runs: [{ text: "next" }] },
+      { runs: [{ text: "item", underline: true }] },
+    ]);
+    expectEditorMatchesCanvas();
+  });
+
+  it("formats a whole selected box from the keyboard and the toolbar", () => {
+    const { paragraphsNow, session } = renderBox(plain("One", "Two"));
+    stage().focus();
+    key(stage(), { key: "Tab" });
+    key(stage(), { key: "b", metaKey: true });
+    expect(paragraphsNow()).toEqual([
+      { runs: [{ text: "One", bold: true }] },
+      { runs: [{ text: "Two", bold: true }] },
+    ]);
+    key(stage(), { key: "L", metaKey: true, shiftKey: true });
+    expect(paragraphsNow().every((p) => p.bullet === true)).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Size, 24" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "48" }));
+    const el = session.getSnapshot().deck.slides[0]!.elements[0]!;
+    expect(el.kind === "text" ? el.fontSize : null).toBe(48);
+  });
+});

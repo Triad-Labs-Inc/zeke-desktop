@@ -35,6 +35,9 @@ export {
   studioSlideTextAnchor,
   type StudioSlideTextLayout,
   type StudioSlideTextLayoutLine,
+  studioSlideTextLineStarts,
+  type StudioSlideTextMetrics,
+  studioSlideTextMetrics,
   type StudioSlideTextSegment,
   wrapStudioSlideText,
 } from "./studioSlidesTextLayout.ts";

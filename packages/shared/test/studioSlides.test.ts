@@ -24,8 +24,10 @@ import {
   studioMaxSlides,
   studioMaxTableCols,
   studioMaxTableRows,
+  layoutStudioSlideText,
   studioSlideParagraphsFromPlainText,
   type StudioSlidesDeck,
+  studioSlideTextLineStarts,
   validateStudioSlidesDeck,
   verifyCompanionPdfProvenance,
   wrapStudioSlideText,
@@ -702,5 +704,42 @@ describe("studioSlides IR, validation, hashing, and overflow detection", () => {
     expect(
       verifyCompanionPdfProvenance({ ...expected, pdfSha256: "0".repeat(64) }, expected),
     ).toEqual({ ok: false, reason: "pdf_sha256_mismatch" });
+  });
+});
+
+describe("text box line starts", () => {
+  it("names where each wrapped line begins, matching the drawn lines", () => {
+    const box = {
+      id: "box",
+      kind: "text" as const,
+      x: 0,
+      y: 0,
+      width: 220,
+      height: 300,
+      fontSize: 20,
+      paragraphs: [
+        {
+          runs: [
+            { text: "Revenue " },
+            { text: "grew", bold: true as const },
+            { text: " in every region we sell" },
+          ],
+        },
+        { runs: [{ text: "Short" }], bullet: true as const },
+        { runs: [{ text: "😀 Emoji first, then many words to wrap" }] },
+      ],
+    };
+    const starts = studioSlideTextLineStarts(box);
+    const lines = layoutStudioSlideText(box).lines;
+    expect(starts.reduce((n, p) => n + p.length + 1, 0)).toBe(lines.length);
+    expect(starts[1]).toEqual([]);
+    box.paragraphs.forEach((paragraph, index) => {
+      const text = paragraph.runs.map((run) => run.text).join("");
+      for (const at of starts[index]!) {
+        // Each line starts at a word, just after the space it wrapped at.
+        expect(text[at - 1]).toBe(" ");
+        expect(text[at]).not.toBe(" ");
+      }
+    });
   });
 });

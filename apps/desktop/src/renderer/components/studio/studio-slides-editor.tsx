@@ -79,7 +79,23 @@ import {
   ungroupCommand,
   distributions,
 } from "./studio-slides-object-actions.ts";
-import { type SlidesZoom, StudioSlidesStage } from "./studio-slides-stage.tsx";
+import {
+  type SlideTextEditing,
+  type SlidesZoom,
+  StudioSlidesStage,
+} from "./studio-slides-stage.tsx";
+import {
+  selectedTextBox,
+  setBoxColor,
+  setBoxText,
+  type SlideBoxTextChanges,
+  type SlideTextMark,
+  toggleBoxBullets,
+  toggleBoxMark,
+} from "./studio-slides-text-actions.ts";
+import type { SlideTextControls } from "./studio-slides-text-editor.tsx";
+import { StudioSlidesTextToolbar } from "./studio-slides-text-toolbar.tsx";
+import { boxFormatState, type SlideTextFormatState } from "../../lib/slideText.ts";
 
 /** One item of the editor's ⋯ menu; items in one group sit between separators. */
 export interface SlidesEditorMenuItem {
@@ -196,10 +212,16 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     setChosen((current) => (sameIds(current, ids) ? current : ids));
   }, []);
   const [selectionSlideId, setSelectionSlideId] = useState(currentSlide?.id);
+  // The text box being edited in place, the format of its selected text,
+  // and what the toolbar does to that text.
+  const [editing, setEditing] = useState<SlideTextEditing | null>(null);
+  const [editedFormat, setEditedFormat] = useState<SlideTextFormatState | null>(null);
+  const [textControls, setTextControls] = useState<SlideTextControls | null>(null);
   if (currentSlide?.id !== selectionSlideId) {
     setSelectionSlideId(currentSlide?.id);
     setChosen([]);
     setFormatOpen(false);
+    setEditing(null);
   }
   // What is selected: the chosen objects with every member of their groups,
   // read against the slide as it is now, so an undo, a reload or another
@@ -216,6 +238,11 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       : elementsBottomUp(currentSlide.elements).filter((el) => ids.has(el.id));
   }, [currentSlide, selection]);
   const formatShown = formatOpen && selectedElements.length > 0;
+  const editedBox =
+    editing === null ? undefined : currentSlide?.elements.find((el) => el.id === editing.elementId);
+  // The text tools act on the box being edited, else on one selected text box.
+  const textBox = editedBox?.kind === "text" ? editedBox : selectedTextBox(selectedElements);
+  const textEditing = editedBox?.kind === "text" && textControls !== null ? textControls : null;
   const chartIds = useMemo(
     () =>
       new Set([
@@ -334,6 +361,37 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [session]);
 
+  const toggleTextMark = (mark: SlideTextMark) => {
+    if (textEditing !== null) {
+      textEditing.toggleMark(mark);
+    } else if (textBox !== null && currentSlide !== undefined) {
+      apply([toggleBoxMark(currentSlide.id, textBox, mark)]);
+    }
+  };
+
+  const setTextColor = (color: string) => {
+    if (textEditing !== null) {
+      textEditing.setColor(color);
+    } else if (textBox !== null && currentSlide !== undefined) {
+      apply(setBoxColor(currentSlide.id, textBox, color));
+    }
+  };
+
+  const toggleTextBullets = () => {
+    if (textEditing !== null) {
+      textEditing.toggleBullets();
+    } else if (textBox !== null && currentSlide !== undefined) {
+      apply([toggleBoxBullets(currentSlide.id, textBox)]);
+    }
+  };
+
+  const setTextBox = (changes: SlideBoxTextChanges) => {
+    if (textBox !== null && currentSlide !== undefined) {
+      apply([setBoxText(currentSlide.id, textBox, changes)]);
+    }
+    textEditing?.focus();
+  };
+
   /** A press on the grey around the slide is a press on nothing: it clears the selection and keeps the keys on the slide. */
   const onSurroundPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     const area = event.currentTarget;
@@ -346,6 +404,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       return;
     }
     event.preventDefault();
+    setEditing(null);
     choose([]);
     area
       .querySelector<HTMLElement>('[aria-roledescription="slide canvas"]')
@@ -499,6 +558,22 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           </ToolbarButton>
           <ZoomMenu zoom={zoom} onZoomChange={setZoom} />
           {canEdit && currentSlide !== undefined ? (
+            <StudioSlidesTextToolbar
+              box={textBox}
+              theme={deck.theme}
+              format={
+                textEditing !== null && editedFormat !== null
+                  ? editedFormat
+                  : boxFormatState(textBox?.paragraphs ?? [])
+              }
+              compact={compact}
+              onToggleMark={toggleTextMark}
+              onColor={setTextColor}
+              onToggleBullets={toggleTextBullets}
+              onBoxText={setTextBox}
+            />
+          ) : null}
+          {canEdit && currentSlide !== undefined ? (
             <ObjectMenus
               compact={compact}
               slide={currentSlide}
@@ -619,6 +694,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   onChosenChange={choose}
                   apply={apply}
                   onNotice={setNotice}
+                  editing={editing}
+                  onEditingChange={setEditing}
+                  onTextFormatChange={setEditedFormat}
+                  onTextControls={setTextControls}
                 />
               ) : null}
             </div>

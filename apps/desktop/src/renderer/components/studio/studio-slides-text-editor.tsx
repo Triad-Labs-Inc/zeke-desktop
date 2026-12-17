@@ -1,0 +1,498 @@
+import { baseKeymap, toggleMark } from "@tiptap/pm/commands";
+import { keymap } from "@tiptap/pm/keymap";
+import { type Node, Slice } from "@tiptap/pm/model";
+import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
+import { Decoration, DecorationSet, EditorView } from "@tiptap/pm/view";
+import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import {
+  layoutStudioSlideText,
+  type StudioSlideFontWeight,
+  type StudioSlideTextElement,
+  studioSlideTextLineStarts,
+  studioSlideTextMetrics,
+  type StudioSlideTheme,
+} from "@zeke/shared/studioSlides";
+import { memo, type PointerEvent, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  docPositionOf,
+  droppedSpaces,
+  formatOfMarks,
+  pastedTextDoc,
+  runsFormatState,
+  sameSlideText,
+  type SlideTextFormatState,
+  slideTextDoc,
+  slideTextParagraphs,
+  slideTextSchema,
+  slideTextTransactionCommands,
+  textPositionAt,
+} from "../../lib/slideText.ts";
+import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
+
+/** What the toolbar does to the selected text while a box is edited. */
+export interface SlideTextControls {
+  readonly toggleMark: (mark: "bold" | "italic" | "underline") => void;
+  /** `null` returns the text to the box's colour. */
+  readonly setColor: (color: string | null) => void;
+  readonly toggleBullets: () => void;
+  /** Puts the caret back in the text, as after a toolbar menu. */
+  readonly focus: () => void;
+}
+
+/** Where editing starts: at a point on screen, or at the end of the text. */
+export type SlideTextEditStart =
+  | { readonly kind: "point"; readonly clientX: number; readonly clientY: number }
+  | { readonly kind: "end" };
+
+export interface StudioSlidesTextEditorProps {
+  readonly element: StudioSlideTextElement;
+  readonly slideId: string;
+  readonly theme: StudioSlideTheme;
+  readonly start: SlideTextEditStart;
+  readonly apply: (
+    commands: ReadonlyArray<StudioSlidesCommand>,
+    options?: SlidesApplyOptions,
+  ) => boolean;
+  readonly onFormatChange: (state: SlideTextFormatState) => void;
+  readonly onControls: (controls: SlideTextControls | null) => void;
+  /** Escape: stop editing and select the box. */
+  readonly onEnd: () => void;
+  /** ⇧⌘. and ⇧⌘, make the box's text one step larger or smaller. */
+  readonly onStepFontSize: (direction: 1 | -1) => void;
+}
+
+const fontWeightNumber: Readonly<Record<StudioSlideFontWeight, number>> = {
+  normal: 400,
+  medium: 500,
+  semibold: 600,
+  bold: 700,
+};
+
+export const slideFontCss = (
+  family: StudioSlideTextElement["fontFamily"],
+  theme: StudioSlideTheme,
+): string =>
+  family === "serif" ? theme.serifFont : family === "mono" ? theme.monoFont : theme.sansFont;
+
+/** A font's ascent and descent as fractions of its size, which place its baseline in a line. */
+interface FontExtent {
+  readonly ascent: number;
+  readonly descent: number;
+}
+
+/** Geist's own extent, used until the font can be measured. */
+const fallbackExtent: FontExtent = { ascent: 1.005, descent: 0.295 };
+const measuredExtents = new Map<string, FontExtent>();
+
+const fontExtent = (font: string): FontExtent => {
+  const known = measuredExtents.get(font);
+  if (known !== undefined) {
+    return known;
+  }
+  if (typeof OffscreenCanvas === "undefined") {
+    return fallbackExtent;
+  }
+  const context = new OffscreenCanvas(1, 1).getContext("2d");
+  if (context === null) {
+    return fallbackExtent;
+  }
+  context.font = font;
+  const measured = context.measureText("Hg");
+  const extent = {
+    ascent: measured.fontBoundingBoxAscent / 100,
+    descent: measured.fontBoundingBoxDescent / 100,
+  };
+  // A font still loading measures as its fallback; keep only the real one.
+  if (document.fonts.check(font)) {
+    measuredExtents.set(font, extent);
+  }
+  return extent;
+};
+
+/**
+ * Where the editor's text sits so its lines match the slide's: the slide
+ * puts each baseline a fixed distance down its line, while a browser line
+ * centres the font's height in it, so the text moves by the difference.
+ */
+export const slideTextEditorStyle = (
+  el: StudioSlideTextElement,
+  theme: StudioSlideTheme,
+  extent: FontExtent,
+): string => {
+  const metrics = studioSlideTextMetrics(el);
+  const { fontSize, lineStep, padding } = metrics;
+  const layout = layoutStudioSlideText(el);
+  const room = Math.max(0, layout.availableHeight - layout.contentHeight);
+  const alignOffset =
+    el.verticalAlign === "middle" ? room / 2 : el.verticalAlign === "bottom" ? room : 0;
+  const baselineIn = (size: number) =>
+    (lineStep - (extent.ascent + extent.descent) * size) / 2 + extent.ascent * size;
+  const top = padding + alignOffset + metrics.firstBaseline - baselineIn(fontSize);
+  const bulletTop = baselineIn(fontSize) - metrics.bulletRaise - baselineIn(metrics.bulletSize);
+  return [
+    `margin-top: ${top}px`,
+    `padding: 0 ${padding}px`,
+    `font-family: ${slideFontCss(el.fontFamily, theme)}`,
+    `font-size: ${fontSize}px`,
+    `font-weight: ${fontWeightNumber[el.fontWeight ?? "normal"]}`,
+    `line-height: ${lineStep}px`,
+    `color: ${el.color ?? theme.foreground}`,
+    `text-align: ${el.align ?? "left"}`,
+    `--bullet-indent: ${metrics.bulletIndent}px`,
+    `--bullet-left: ${metrics.bulletLeft}px`,
+    `--bullet-top: ${bulletTop}px`,
+    `--bullet-size: ${metrics.bulletSize}px`,
+    `--bullet-color: ${theme.accent}`,
+  ].join("; ");
+};
+
+const lineBreak = () => document.createElement("br");
+
+/**
+ * The slide's own line breaks and paragraph gaps, so the text wraps where
+ * the slide wraps it, not where the browser would.
+ */
+const layoutDecorations = (doc: Node, box: StudioSlideTextElement): DecorationSet => {
+  const shown = { ...box, paragraphs: slideTextParagraphs(doc) };
+  const starts = studioSlideTextLineStarts(shown);
+  const { gapPx } = studioSlideTextMetrics(shown);
+  const decorations: Array<Decoration> = [];
+  doc.forEach((paragraph, offset, index) => {
+    // Spaces the slide does not draw take no room here either.
+    for (const [from, to] of droppedSpaces(paragraph.textContent, starts[index] ?? [])) {
+      decorations.push(
+        Decoration.inline(offset + 1 + from, offset + 1 + to, {
+          class: "slide-text-dropped-space",
+        }),
+      );
+    }
+    for (const at of starts[index] ?? []) {
+      decorations.push(Decoration.widget(offset + 1 + at, lineBreak, { side: -1, key: "line" }));
+    }
+    const bulletNextDoor =
+      paragraph.attrs["bullet"] === true || doc.maybeChild(index - 1)?.attrs["bullet"] === true;
+    if (index > 0 && bulletNextDoor) {
+      decorations.push(
+        Decoration.node(offset, offset + paragraph.nodeSize, { style: `margin-top: ${gapPx}px` }),
+      );
+    }
+  });
+  return DecorationSet.create(doc, decorations);
+};
+
+/** The paragraphs a selection touches, by their positions in the document. */
+const selectedParagraphs = (state: EditorState): ReadonlyArray<{ pos: number; node: Node }> => {
+  const { from, to } = state.selection;
+  const found: Array<{ pos: number; node: Node }> = [];
+  state.doc.forEach((node, pos) => {
+    if (pos + node.nodeSize > from && pos <= to) {
+      found.push({ pos, node });
+    }
+  });
+  return found;
+};
+
+/** The format the toolbar shows: the selected text's, or what typing at the caret makes. */
+const selectionFormat = (state: EditorState): SlideTextFormatState => {
+  const { from, to, empty, $from } = state.selection;
+  const bullets = selectedParagraphs(state).every(({ node }) => node.attrs["bullet"] === true);
+  if (empty) {
+    return runsFormatState([formatOfMarks(state.storedMarks ?? $from.marks())], bullets);
+  }
+  const runs: Array<ReturnType<typeof formatOfMarks>> = [];
+  state.doc.nodesBetween(from, to, (node) => {
+    if (node.isText) {
+      runs.push(formatOfMarks(node.marks));
+    }
+  });
+  return runsFormatState(runs, bullets);
+};
+
+/** Enter starts a new paragraph that keeps the bullet; on an empty bullet it ends the list. */
+const splitParagraph = (state: EditorState, dispatch?: (tr: Transaction) => void): boolean => {
+  const { $from, empty } = state.selection;
+  const paragraph = $from.parent;
+  if (empty && paragraph.content.size === 0 && paragraph.attrs["bullet"] === true) {
+    dispatch?.(state.tr.setNodeAttribute($from.before(), "bullet", false));
+    return true;
+  }
+  if (dispatch !== undefined) {
+    const marks = state.storedMarks ?? $from.marks();
+    const tr = state.tr.deleteSelection();
+    const at = tr.selection.$from;
+    tr.split(at.pos, 1, [
+      {
+        type: slideTextSchema.nodes.paragraph,
+        attrs: { bullet: at.parent.attrs["bullet"] === true },
+      },
+    ]);
+    dispatch(tr.ensureMarks(marks).scrollIntoView());
+  }
+  return true;
+};
+
+/** Every selected paragraph a bullet, or none if they all are. */
+const toggleBulletsCommand = (state: EditorState, dispatch?: (tr: Transaction) => void) => {
+  const paragraphs = selectedParagraphs(state);
+  const bullet = !paragraphs.every(({ node }) => node.attrs["bullet"] === true);
+  if (dispatch !== undefined) {
+    const tr = state.tr;
+    for (const { pos } of paragraphs) {
+      tr.setNodeAttribute(pos, "bullet", bullet);
+    }
+    dispatch(tr);
+  }
+  return true;
+};
+
+const setColorCommand =
+  (color: string | null) => (state: EditorState, dispatch?: (tr: Transaction) => void) => {
+    const type = slideTextSchema.marks.color;
+    const { from, to, empty } = state.selection;
+    if (dispatch === undefined) {
+      return true;
+    }
+    if (empty) {
+      const marks = (state.storedMarks ?? state.selection.$from.marks()).filter(
+        (mark) => mark.type !== type,
+      );
+      dispatch(
+        state.tr.setStoredMarks(color === null ? marks : [...marks, type.create({ color })]),
+      );
+      return true;
+    }
+    const tr = state.tr.removeMark(from, to, type);
+    dispatch(color === null ? tr : tr.addMark(from, to, type.create({ color })));
+    return true;
+  };
+
+const fromDeck = "slideTextFromDeck";
+
+/**
+ * A text box edited in place: a small ProseMirror editor drawn over the box,
+ * in slide units, with the slide's font, line breaks and spacing. Each change
+ * is applied to the deck at once as its range commands; whenever the deck's
+ * text differs from the editor's (an undo, a refused change, a new version),
+ * the editor takes the deck's.
+ */
+export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
+  element,
+  slideId,
+  theme,
+  start,
+  apply,
+  onFormatChange,
+  onControls,
+  onEnd,
+  onStepFontSize,
+}: StudioSlidesTextEditorProps) {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  // The view's callbacks read the latest props through this.
+  const props = {
+    element,
+    slideId,
+    theme,
+    start,
+    apply,
+    onFormatChange,
+    onControls,
+    onEnd,
+    onStepFontSize,
+  };
+  const latest = useRef(props);
+  latest.current = props;
+
+  useLayoutEffect(() => {
+    const mount = mountRef.current;
+    if (mount === null) {
+      return undefined;
+    }
+    // The editor is made once per box; later props reach it through `latest`.
+    const first = latest.current;
+    const run =
+      (command: (state: EditorState, dispatch?: (tr: Transaction) => void) => boolean) => () => {
+        const view = viewRef.current;
+        if (view !== null) {
+          command(view.state, view.dispatch);
+          view.focus();
+        }
+      };
+    const textKeymap = keymap({
+      Enter: splitParagraph,
+      "Mod-b": toggleMark(slideTextSchema.marks.bold),
+      "Mod-i": toggleMark(slideTextSchema.marks.italic),
+      "Mod-u": toggleMark(slideTextSchema.marks.underline),
+      "Shift-Mod-l": toggleBulletsCommand,
+      "Shift-Mod-L": toggleBulletsCommand,
+      Escape: () => {
+        latest.current.onEnd();
+        return true;
+      },
+    });
+    const view: EditorView = new EditorView(mount, {
+      state: EditorState.create({
+        doc: slideTextDoc(first.element.paragraphs),
+        plugins: [textKeymap, keymap(baseKeymap)],
+      }),
+      attributes: (state) => ({
+        class: "slide-text-editor",
+        role: "textbox",
+        "aria-multiline": "true",
+        "aria-label": "Text box",
+        style: slideTextEditorStyle(
+          { ...latest.current.element, paragraphs: slideTextParagraphs(state.doc) },
+          latest.current.theme,
+          fontExtent(
+            `${fontWeightNumber[latest.current.element.fontWeight ?? "normal"]} 100px ${slideFontCss(latest.current.element.fontFamily, latest.current.theme)}`,
+          ),
+        ),
+      }),
+      decorations: (state) => layoutDecorations(state.doc, latest.current.element),
+      handleKeyDown: (_view, event) => {
+        const mod = event.metaKey || event.ctrlKey;
+        if (
+          mod &&
+          event.shiftKey &&
+          !event.altKey &&
+          (event.code === "Period" || event.code === "Comma")
+        ) {
+          event.preventDefault();
+          latest.current.onStepFontSize(event.code === "Period" ? 1 : -1);
+          return true;
+        }
+        return false;
+      },
+      // Each line of plain text is a paragraph; blank lines stay.
+      clipboardTextParser: (text) => new Slice(pastedTextDoc(text), 1, 1),
+      // A line break inside pasted HTML ends a paragraph, as typing Enter would.
+      transformPastedHTML: (html) => html.replaceAll(/<br\b[^>]*>/gi, "</p><p>"),
+      dispatchTransaction: (tr) => {
+        const before = view.state;
+        const next = before.apply(tr);
+        // The view shows the change first, so a deck update it causes finds them equal.
+        view.updateState(next);
+        const { element: box, slideId: slide, apply: applyCommands } = latest.current;
+        if (tr.docChanged && tr.getMeta(fromDeck) !== true) {
+          const { commands, typing } = slideTextTransactionCommands(tr, {
+            slideId: slide,
+            elementId: box.id,
+          });
+          // A paste, cut or drop is its own undo step, as formatting is.
+          const pasted = ["paste", "drop", "cut"].includes(String(tr.getMeta("uiEvent")));
+          const applied =
+            commands.length === 0 ||
+            applyCommands(commands, typing && !pasted ? { mergeKey: `text:${box.id}` } : undefined);
+          if (!applied) {
+            takeDeckText(view, latest.current.element.paragraphs);
+          }
+        }
+        latest.current.onFormatChange(selectionFormat(view.state));
+      },
+    });
+    viewRef.current = view;
+
+    if (first.start.kind === "point") {
+      const hit = view.posAtCoords({ left: first.start.clientX, top: first.start.clientY });
+      if (hit !== null) {
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, hit.pos)));
+      }
+    } else {
+      view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+    }
+    view.focus();
+    first.onControls({
+      toggleMark: (mark) => run(toggleMark(slideTextSchema.marks[mark]))(),
+      setColor: (color) => run(setColorCommand(color))(),
+      toggleBullets: run(toggleBulletsCommand),
+      focus: () => view.focus(),
+    });
+    // Picks up the measured font once it has loaded.
+    void document.fonts.ready.then(() => {
+      if (!view.isDestroyed) {
+        view.setProps({});
+      }
+    });
+    return () => {
+      first.onControls(null);
+      viewRef.current = null;
+      view.destroy();
+    };
+  }, []);
+
+  // The deck changed without the editor: an undo, a redo, a refused change,
+  // the toolbar formatting the whole box, or someone else's version.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (view === null) {
+      return;
+    }
+    if (
+      !sameSlideText(slideTextParagraphs(view.state.doc), element.paragraphs) &&
+      !view.composing
+    ) {
+      takeDeckText(view, element.paragraphs);
+    } else {
+      // The box's size or font may have changed: lay the lines out again.
+      view.setProps({});
+    }
+  }, [element]);
+
+  // Ends a composition's wait: the deck may have changed while it ran.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (view === null) {
+      return undefined;
+    }
+    const onCompositionEnd = () => {
+      queueMicrotask(() => {
+        const box = latest.current.element;
+        if (
+          !view.isDestroyed &&
+          !sameSlideText(slideTextParagraphs(view.state.doc), box.paragraphs)
+        ) {
+          takeDeckText(view, box.paragraphs);
+        }
+      });
+    };
+    view.dom.addEventListener("compositionend", onCompositionEnd);
+    return () => view.dom.removeEventListener("compositionend", onCompositionEnd);
+  }, []);
+
+  const rotation = element.rotation ?? 0;
+  return (
+    <div
+      data-testid="slides-text-editor"
+      // Presses inside the text place the caret; they are not slide gestures.
+      onPointerDown={(event: PointerEvent<HTMLDivElement>) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      className="pointer-events-auto absolute cursor-text"
+      style={{
+        left: element.x,
+        top: element.y,
+        width: element.width,
+        height: element.height,
+        opacity: element.opacity,
+        transform: rotation !== 0 ? `rotate(${rotation}deg)` : undefined,
+      }}
+    >
+      <div ref={mountRef} className="h-full w-full" />
+    </div>
+  );
+});
+
+/** Shows the deck's text, keeping the caret and selection at the same text positions. */
+const takeDeckText = (view: EditorView, paragraphs: StudioSlideTextElement["paragraphs"]) => {
+  const { doc, selection } = view.state;
+  const anchor = textPositionAt(doc, selection.anchor);
+  const head = textPositionAt(doc, selection.head);
+  const next = slideTextDoc(paragraphs);
+  const tr = view.state.tr
+    .replaceWith(0, doc.content.size, next.content)
+    .setMeta(fromDeck, true)
+    .setMeta("addToHistory", false);
+  tr.setSelection(
+    TextSelection.create(tr.doc, docPositionOf(tr.doc, anchor), docPositionOf(tr.doc, head)),
+  );
+  view.dispatch(tr);
+};

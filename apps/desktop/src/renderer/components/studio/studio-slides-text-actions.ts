@@ -1,0 +1,109 @@
+import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import type {
+  StudioSlideElement,
+  StudioSlideTextAlign,
+  StudioSlideTextElement,
+} from "@zeke/shared/studioSlides";
+import { boxFormatState, wholeTextRange } from "../../lib/slideText.ts";
+
+/**
+ * Text formatting for a whole text box, from the toolbar or the keyboard
+ * while the box is selected but not being edited. Font, size, alignment and
+ * line spacing always belong to the whole box, as the deck format holds them.
+ */
+
+export type SlideTextMark = "bold" | "italic" | "underline";
+
+/** The one text box the text tools act on, if the selection is one. */
+export const selectedTextBox = (
+  selected: ReadonlyArray<StudioSlideElement>,
+): StudioSlideTextElement | null => {
+  const only = selected.length === 1 ? selected[0] : undefined;
+  return only?.kind === "text" ? only : null;
+};
+
+/** Turns a mark on for all of the box's text, or off if all of it has it. */
+export const toggleBoxMark = (
+  slideId: string,
+  box: StudioSlideTextElement,
+  mark: SlideTextMark,
+): StudioSlidesCommand => ({
+  type: "format_text",
+  slideId,
+  elementId: box.id,
+  range: wholeTextRange(box.paragraphs),
+  format: { [mark]: !boxFormatState(box.paragraphs)[mark] },
+});
+
+/** Makes every paragraph a bullet, or none if they all are. */
+export const toggleBoxBullets = (
+  slideId: string,
+  box: StudioSlideTextElement,
+): StudioSlidesCommand => ({
+  type: "set_bullets",
+  slideId,
+  elementId: box.id,
+  fromParagraph: 0,
+  toParagraph: Math.max(0, box.paragraphs.length - 1),
+  bullet: !boxFormatState(box.paragraphs).bullets,
+});
+
+/** The box's own colour for all its text: runs drop their colours. */
+export const setBoxColor = (
+  slideId: string,
+  box: StudioSlideTextElement,
+  color: string,
+): ReadonlyArray<StudioSlidesCommand> => [
+  {
+    type: "format_text",
+    slideId,
+    elementId: box.id,
+    range: wholeTextRange(box.paragraphs),
+    format: { color: null },
+  },
+  {
+    type: "update_element",
+    slideId,
+    elementId: box.id,
+    kind: "text",
+    changes: { color },
+  },
+];
+
+export type SlideBoxTextChanges = Partial<
+  Pick<StudioSlideTextElement, "fontFamily" | "fontSize" | "align" | "lineHeight">
+>;
+
+export const setBoxText = (
+  slideId: string,
+  box: StudioSlideTextElement,
+  changes: SlideBoxTextChanges,
+): StudioSlidesCommand => ({
+  type: "update_element",
+  slideId,
+  elementId: box.id,
+  kind: "text",
+  changes,
+});
+
+/** The sizes the size menu offers; the deck takes 8 to 160. */
+export const slideFontSizes: ReadonlyArray<number> = [
+  8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 72, 96, 120, 160,
+];
+
+/** The next size up or down the menu's list from `size`. */
+export const steppedFontSize = (size: number, direction: 1 | -1): number =>
+  direction === 1
+    ? (slideFontSizes.find((s) => s > size) ?? size)
+    : (slideFontSizes.toReversed().find((s) => s < size) ?? size);
+
+export const slideLineSpacings: ReadonlyArray<number> = [1, 1.15, 1.35, 1.5, 2];
+
+export const slideTextAligns: ReadonlyArray<{
+  readonly align: StudioSlideTextAlign;
+  readonly label: string;
+}> = [
+  { align: "left", label: "Left" },
+  { align: "center", label: "Centre" },
+  { align: "right", label: "Right" },
+];
