@@ -82,8 +82,9 @@ export interface StudioSlidesStageProps {
   readonly assetIds: ReadonlySet<string>;
   readonly canEdit: boolean;
   readonly zoom: SlidesZoom;
-  /** The selected objects' ids; the editor keeps them, for its Format panel. */
+  /** The selected objects' ids, whole groups only; the editor keeps them, for its Format panel. */
   readonly selection: ReadonlyArray<string>;
+  /** Sets the chosen objects; the editor widens them to whole groups. */
   readonly onSelectionChange: Dispatch<SetStateAction<ReadonlyArray<string>>>;
   /** Applies one gesture's commands as one undo step; false if refused. */
   readonly apply: (
@@ -161,10 +162,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
   // Compared with the latest selection, which two quick moves can outrun.
-  // A selection always holds whole groups.
+  // The editor widens what is chosen here to whole groups.
   const select = (ids: ReadonlyArray<string>) => {
-    const whole = withWholeGroups(slide.elements, ids);
-    onSelectionChange((current) => (sameIds(current, whole) ? current : whole));
+    onSelectionChange((current) => (sameIds(current, ids) ? current : ids));
   };
   // What a running drag shows: where its objects are, the guides it snapped
   // to, and the outline of where it began. The ref holds the same, for the
@@ -202,7 +202,6 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     () => new Map(slide.elements.map((el) => [el.id, el])),
     [slide.elements],
   );
-  // Objects another writer removed drop out of the selection.
   // In drawing order, so copies overlap as the originals do.
   const selected = useMemo(() => {
     const ids = new Set(selection);
@@ -456,9 +455,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       plan.elements.length > 0 &&
       apply(plan.elements.map((element) => ({ type: "add_element", slideId: slide.id, element })))
     ) {
-      // Not through `select`: the copies are not on `slide` yet, and a paste
-      // always holds whole groups.
-      onSelectionChange(plan.elements.map((el) => el.id));
+      select(plan.elements.map((el) => el.id));
     }
     if (plan.skipped > 0) {
       onNotice(

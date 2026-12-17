@@ -1,6 +1,7 @@
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
+import { withWholeGroups } from "@zeke/shared/studioSlidesGroups";
 import {
   checkStudioSlideOverflow,
   type StudioSlide,
@@ -161,15 +162,21 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const [formatOpen, setFormatOpen] = useState(false);
   // Several objects align to their own bounds unless switched to the slide.
   const [alignToSlide, setAlignToSlide] = useState(false);
-  // The selected objects on the current slide. A new slide starts with none;
-  // objects another writer removed drop out.
-  const [selection, setSelection] = useState<ReadonlyArray<string>>([]);
+  // The objects chosen on the current slide. A new slide starts with none.
+  const [chosen, setChosen] = useState<ReadonlyArray<string>>([]);
   const [selectionSlideId, setSelectionSlideId] = useState(currentSlide?.id);
   if (currentSlide?.id !== selectionSlideId) {
     setSelectionSlideId(currentSlide?.id);
-    setSelection([]);
+    setChosen([]);
     setFormatOpen(false);
   }
+  // What is selected: the chosen objects with every member of their groups,
+  // read against the slide as it is now, so an undo, a reload or another
+  // writer that groups them selects the whole group. Removed objects drop out.
+  const selection = useMemo(
+    () => (currentSlide === undefined ? [] : withWholeGroups(currentSlide.elements, chosen)),
+    [currentSlide, chosen],
+  );
   const selectedElements = useMemo(() => {
     const ids = new Set(selection);
     return currentSlide === undefined
@@ -564,7 +571,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   canEdit={canEdit}
                   zoom={zoom}
                   selection={selection}
-                  onSelectionChange={setSelection}
+                  onSelectionChange={setChosen}
                   apply={apply}
                   onNotice={setNotice}
                 />

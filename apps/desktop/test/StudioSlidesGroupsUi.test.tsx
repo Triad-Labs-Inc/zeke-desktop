@@ -208,6 +208,24 @@ describe("groups", () => {
     expect(elementsOf(deckB)).toHaveLength(0);
   });
 
+  it("selects the whole group again when undo brings it back under a selected member", () => {
+    const session = makeSession(deckWith([shape("a", 100, 100), shape("b", 300, 100)]));
+    render(editor(session, "Deck"));
+    const stage = stageAt();
+    click(stage, 150, 150);
+    click(stage, 350, 150, true);
+    fireEvent.keyDown(stage, { key: "g", metaKey: true });
+    fireEvent.keyDown(stage, { key: "g", metaKey: true, shiftKey: true });
+    click(stage, 150, 150);
+    expect(status()).toBe("Shape selected");
+
+    act(() => session.undo());
+    expect(status()).toBe("Group of 2 objects selected");
+    fireEvent.keyDown(stage, { key: "ArrowRight" });
+    expect(box(session, "a").x).toBe(101);
+    expect(box(session, "b").x).toBe(301);
+  });
+
   it("keeps the copies selected after ⌘D and ⌘V, so → moves the copies", () => {
     const deckA = makeSession(
       deckWith([
