@@ -176,14 +176,15 @@ describe("Studio slides session", () => {
   it.effect("keeps an unsaved change when an agent saves first, then reapplies it on top", () =>
     withStudio((studio) =>
       Effect.gen(function* () {
-        const { session, agentEdit, latestDeck, requestLatestCalls } = yield* openDeck(studio);
+        const { session, agentEdit, deliverLatest, latestDeck, requestLatestCalls } =
+          yield* openDeck(studio);
         yield* Effect.promise(() => agentEdit((deck) => retitleSlide2(deck, "Agent title")));
         session.apply([{ type: "set_notes", slideId: "slide-1", notes: "Unsaved" }]);
         assert.isFalse(yield* Effect.promise(() => session.whenSaved()));
-        yield* Effect.promise(settle);
+        // The conflict asked for the latest version; have it arrive before choosing.
+        yield* Effect.promise(() => deliverLatest());
 
         const conflicted = session.getSnapshot();
-        assert.strictEqual(conflicted.problem?.kind, "conflict");
         const problem = expectConflict(conflicted.problem);
         const reapply = problem.reapply;
         assert.isNotNull(reapply);
@@ -191,7 +192,7 @@ describe("Studio slides session", () => {
         assert.isFalse(conflicted.canUndo);
         assert.isAtLeast(requestLatestCalls(), 1);
 
-        reapply?.();
+        reapply();
         assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
         const saved = yield* Effect.promise(() => latestDeck());
         assert.strictEqual(saved.slides[0]!.notes, "Unsaved");
@@ -368,7 +369,7 @@ describe("Studio slides session", () => {
 
       // With no conflict, late clicks on the old banner do nothing.
       const requestsBefore = requests;
-      staleReapply?.();
+      staleReapply();
       stale.reload();
       assert.strictEqual(requests, requestsBefore);
 
@@ -381,7 +382,7 @@ describe("Studio slides session", () => {
       const newer = expectConflict(session.getSnapshot().problem);
       assert.isNull(newer.reapply);
       const savesBefore = saves;
-      staleReapply?.();
+      staleReapply();
       stale.reload();
       yield* Effect.promise(settle);
       assert.strictEqual(session.getSnapshot().problem, newer);

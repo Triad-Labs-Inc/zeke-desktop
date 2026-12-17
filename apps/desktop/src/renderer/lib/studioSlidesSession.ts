@@ -185,23 +185,18 @@ export const createStudioSlidesSession = (
   const conflictProblem = (latestVersionNumber: number | undefined, message: string) => {
     const canReapply = pending.every((edit) => edit.kind === "commands");
     // Each conflict's actions act only while it is the current problem, so a
-    // late click on a closed or older banner does nothing.
+    // late click on a cleared or superseded conflict's banner does nothing.
+    const whileCurrent = (action: () => void) => () => {
+      if (problem === conflict) {
+        action();
+      }
+    };
     const conflict: SlidesSessionProblem = {
       kind: "conflict",
       message,
       latestVersionNumber,
-      reload: () => {
-        if (problem === conflict) {
-          reloadLatest();
-        }
-      },
-      reapply: canReapply
-        ? () => {
-            if (problem === conflict) {
-              reapplyEdits();
-            }
-          }
-        : null,
+      reload: whileCurrent(reloadLatest),
+      reapply: canReapply ? whileCurrent(reapplyEdits) : null,
     };
     problem = conflict;
   };

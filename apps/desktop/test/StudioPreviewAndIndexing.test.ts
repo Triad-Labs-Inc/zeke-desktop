@@ -973,11 +973,7 @@ describe("Studio M1 PR 12 · Sandboxed preview, off-thread FTS5 indexing & compl
             searchCaptured.pipe(Effect.map((answer) => answer.ok && answer.data.length > 0)),
           );
 
-          const hits = yield* studio.searchLibraryFiles({
-            query: "AgentCapturedQuantumToken",
-            filter: "pdf",
-            expectedScope: scopeA,
-          });
+          const hits = yield* searchCaptured;
           assert.isTrue(hits.ok);
           if (hits.ok) {
             assert.strictEqual(hits.data.length, 1);
