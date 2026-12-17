@@ -59,13 +59,16 @@ const encodeVersionList = Schema.encodeSync(DocVersionList);
 const encodeVersionDetail = Schema.encodeSync(DocVersionDetail);
 const encodePublicLinks = Schema.encodeSync(WorkspacePublicDocLinks);
 
-const Uuid = Schema.String.check(Schema.isUUID());
+export const Uuid = Schema.String.check(Schema.isUUID());
 /** The fields of every call about one workspace; `spaces/spacesIpc.ts` shares them. */
 export const Workspace = { accountId: AccountId, workspaceId: WorkspaceId };
 export const decodeWorkspace = Schema.decodeUnknownOption(Schema.Struct(Workspace));
 const decodeDocCall = Schema.decodeUnknownOption(Schema.Struct({ ...Workspace, docId: Uuid }));
 export const decodeSpaceCall = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, spaceId: Uuid }),
+);
+const decodeMoveToSpace = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Workspace, docId: Uuid, spaceId: Uuid }),
 );
 const decodeShareSlackSearch = Schema.decodeUnknownOption(
   Schema.Struct({ ...Workspace, query: Schema.String.check(Schema.isMaxLength(100)) }),
@@ -173,6 +176,7 @@ interface DocsIpcAnswers {
   readonly [IpcChannel.shareDoc]: DocsAnswer<DocDetailsEncoded>;
   readonly [IpcChannel.unshareDoc]: DocsAnswer<DocDetailsEncoded>;
   readonly [IpcChannel.makeDocPrivate]: DocsAnswer<DocDetailsEncoded>;
+  readonly [IpcChannel.moveDocToSpace]: DocsAnswer<DocDetailsEncoded>;
   readonly [IpcChannel.setDocPublicLink]: DocsAnswer<DocDetailsEncoded>;
   readonly [IpcChannel.searchDocShareSlackPeople]: ReadonlyArray<DocShareSlackPerson>;
   readonly [IpcChannel.openDoc]: DocOpenAnswer;
@@ -316,6 +320,15 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
         ({ accountId, workspaceId, docId }) =>
           docs
             .makeDocPrivate(accountId, workspaceId, docId)
+            .pipe(Effect.map(encoded(encodeDetails))),
+      ),
+    [IpcChannel.moveDocToSpace]: (input) =>
+      onValid(
+        decodeMoveToSpace(input),
+        "a doc to move to a Space",
+        ({ accountId, workspaceId, docId, spaceId }) =>
+          docs
+            .moveDocToSpace(accountId, workspaceId, docId, spaceId)
             .pipe(Effect.map(encoded(encodeDetails))),
       ),
     [IpcChannel.setDocPublicLink]: (input) =>

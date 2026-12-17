@@ -154,7 +154,7 @@ export const withSpacesLoaded = (
 export const withSpacesLoadFailed = (state: SpacesState, load: number, error: string) =>
   loadFailed(state, load, error);
 
-/** The person created a Space: list loads started before now answer stale lists. */
+/** The person changed the Spaces: list loads started before now answer stale lists. */
 export const withActionApplied = (state: SpacesState): SpacesState => ({
   ...state,
   changedDuring: state.load,
@@ -230,6 +230,43 @@ export const withHomeAnswer = (
     summaryOf(details),
   );
 };
+
+/**
+ * An action's answer (rename, describe, a member added, changed or
+ * removed), for the action numbered `started` as a load taken when it was
+ * sent: the Space's details, in its home and the list. A home load that
+ * started before the action answers too late (`withHomeAnswer` drops it),
+ * so it never puts back what the action changed. `undefined` when the
+ * answer is dropped by the same rule as a home load's: a read of the home
+ * started after the action was sent, or a list read that did no longer has
+ * the Space (deleted, or the person removed, meanwhile), so the answer may
+ * be older than what was read; the caller reads the Spaces again instead.
+ */
+export const withSpaceChanged = (
+  state: SpacesState,
+  started: number,
+  details: SpaceDetails,
+): SpacesState | undefined => {
+  const answered = withHomeAnswer(state, details.id, started, details);
+  return answered === undefined
+    ? undefined
+    : withActionApplied(withHome(answered, details.id, (home) => ({ ...home, load: started })));
+};
+
+/**
+ * The person is not in the Space any more (they left it, deleted it, or
+ * the server says it is gone), numbered `load`, a load taken once the
+ * server answered: out of the list, its home gone, and a home load that
+ * started before it never brings it back.
+ */
+export const withoutSpace = (state: SpacesState, load: number, spaceId: string): SpacesState =>
+  withActionApplied({
+    ...state,
+    spaces: state.spaces.filter((space) => space.id !== spaceId),
+    homes: state.homes.map((home) =>
+      home.spaceId === spaceId ? { ...home, load, gone: true, reloading: false } : home,
+    ),
+  });
 
 /** Load `load` of the home failed; when `gone`, the Space is not the person's any more. */
 export const withHomeLoadFailed = (

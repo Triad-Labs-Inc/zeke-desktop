@@ -21,6 +21,7 @@ import { OpenDocContext } from "./doc-message-card.tsx";
 import { CreateSpaceDialog } from "./create-space-dialog.tsx";
 import { DocPage, DocsHome } from "./doc-page.tsx";
 import { SpaceHome } from "./space-home.tsx";
+import { SpaceMembersDialog } from "./space-members-dialog.tsx";
 import { SpacesOverview } from "./spaces-overview.tsx";
 import type { DocsController } from "../lib/useDocs.ts";
 import { InvitePage } from "./invite-hub.tsx";
@@ -283,6 +284,12 @@ export function MainArea({
             <CreateSpaceDialog
               docs={docs}
               people={people}
+              workspaceName={selected.workspace.name}
+            />
+            <SpaceMembersDialog
+              docs={docs}
+              people={people}
+              viewerId={accountId}
               workspaceName={selected.workspace.name}
             />
           </>

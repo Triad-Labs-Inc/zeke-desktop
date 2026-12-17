@@ -485,6 +485,14 @@ const makeDocs = Effect.gen(function* () {
         (token) => server.makeDocPrivate(token, workspaceId, docId),
         withDetails,
       ),
+    moveDocToSpace: (accountId, workspaceId, docId, spaceId) =>
+      act(
+        accountId,
+        workspaceId,
+        "Moving a doc to a Space",
+        (token) => server.moveDocToSpace(token, workspaceId, docId, spaceId),
+        withDetails,
+      ),
     setDocPublicLink: (accountId, workspaceId, docId, enabled) =>
       act(
         accountId,
@@ -697,11 +705,18 @@ export class Docs extends Context.Service<
       docId: string,
       target: DocShareTarget,
     ): Effect.Effect<DocsAnswer<DocDetails>>;
-    /** Removes every entry from the doc's access list; it is Private again. */
+    /** Removes every entry from the doc's access list, or takes it out of its Space; it is Private again. */
     makeDocPrivate(
       accountId: string,
       workspaceId: string,
       docId: string,
+    ): Effect.Effect<DocsAnswer<DocDetails>>;
+    /** Moves a doc of the person's own into a Space where they can edit, or between Spaces. */
+    moveDocToSpace(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      spaceId: string,
     ): Effect.Effect<DocsAnswer<DocDetails>>;
     /** Turns the doc's public link on (a new address each time) or off; its owner and editors only. */
     setDocPublicLink(

@@ -48,6 +48,7 @@ export const DocsIpcChannel = {
   shareDoc: "docs:share",
   unshareDoc: "docs:unshare",
   makeDocPrivate: "docs:make-private",
+  moveDocToSpace: "docs:move-to-space",
   setDocPublicLink: "docs:public-link",
   searchDocShareSlackPeople: "docs:share-slack-people",
   openDoc: "docs:open",
@@ -97,6 +98,7 @@ export const docsChannels = [
   DocsIpcChannel.shareDoc,
   DocsIpcChannel.unshareDoc,
   DocsIpcChannel.makeDocPrivate,
+  DocsIpcChannel.moveDocToSpace,
   DocsIpcChannel.setDocPublicLink,
   DocsIpcChannel.searchDocShareSlackPeople,
   DocsIpcChannel.openDoc,
@@ -306,11 +308,21 @@ export interface DocsZekeApi {
     docId: string,
     target: DocShareTarget,
   ): Promise<DocsAnswer<DocDetailsEncoded>>;
-  /** Removes every entry from the doc's access list; it is Private again. */
+  /** Removes every entry from the doc's access list, or takes it out of its Space; it is Private again. */
   makeDocPrivate(
     accountId: string,
     workspaceId: string,
     docId: string,
+  ): Promise<DocsAnswer<DocDetailsEncoded>>;
+  /**
+   * Moves a doc of the person's own into a Space where they can edit, or
+   * from one Space to another; its access list and public link end.
+   */
+  moveDocToSpace(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    spaceId: string,
   ): Promise<DocsAnswer<DocDetailsEncoded>>;
   /**
    * Turns the doc's public link on or off; its owner and editors only.

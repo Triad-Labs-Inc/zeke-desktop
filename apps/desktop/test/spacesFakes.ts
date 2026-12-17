@@ -1,5 +1,6 @@
 import { DocRole } from "@zeke/shared";
 import { Schema } from "effect";
+import type { installDocRoutes } from "./docsFakes.ts";
 import {
   type FakeServer,
   isActiveMember,
@@ -17,7 +18,11 @@ import {
  * its first members in the same request; `refuseMembers` makes naming
  * any of those people refuse the whole request with
  * `SpaceMemberNotAddable`, as the server does for someone not in the
- * workspace.
+ * workspace. Managing a Space follows the real rules too: its editors
+ * rename it and manage members, it always keeps one editor
+ * (`SpaceLastEditor`), and its creator deletes it while a member, else any
+ * editor. With the doc routes given, `PUT docs/<id>/space` moves its
+ * owner's doc into a Space where they can edit.
  */
 
 export interface FakeSpace {
@@ -43,7 +48,21 @@ const decodeFirstMembers = Schema.decodeUnknownSync(
 
 const spaceUuid = (n: number) => `70000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-export const installSpaceRoutes = (server: FakeServer) => {
+const lastEditor = () =>
+  json(409, { _tag: "SpaceLastEditor", message: "A Space needs an editor." });
+
+const editorsOf = (space: FakeSpace) =>
+  [...space.members.values()].filter((role) => role === "edit").length;
+
+/** Whether `userId` may delete the Space: its creator while a member, else any editor. */
+const mayDelete = (space: FakeSpace, userId: string) =>
+  space.createdBy === userId ||
+  (!space.members.has(space.createdBy) && space.members.get(userId) === "edit");
+
+export const installSpaceRoutes = (
+  server: FakeServer,
+  docRoutes?: ReturnType<typeof installDocRoutes>,
+) => {
   const routes = {
     spaces: [] as Array<FakeSpace>,
     refuseMembers: new Set<string>(),
@@ -80,7 +99,7 @@ export const installSpaceRoutes = (server: FakeServer) => {
     description: space.description,
     createdBy: space.createdBy,
     role: space.members.get(userId),
-    canDelete: space.createdBy === userId,
+    canDelete: mayDelete(space, userId),
     memberCount: space.members.size,
     createdAt: at,
     updatedAt: at,
@@ -119,16 +138,38 @@ export const installSpaceRoutes = (server: FakeServer) => {
     editedAt: at,
   });
 
+  if (docRoutes !== undefined) {
+    docRoutes.moveToSpace = (doc, user, body) => {
+      const spaceId = body === undefined ? undefined : decodeBody(JSON.parse(body))["spaceId"];
+      const space = routes.spaces.find(
+        (candidate) =>
+          candidate.id === spaceId &&
+          candidate.workspaceId === doc.workspaceId &&
+          candidate.members.has(user.id),
+      );
+      if (doc.ownerId !== user.id) {
+        return json(403, { _tag: "DocActionNotAllowed", message: "Not the owner." });
+      }
+      if (space === undefined) return notFound("SpaceNotFound");
+      if (space.members.get(user.id) !== "edit") return notAllowed();
+      doc.access.clear();
+      doc.publicLinkUrl = null;
+      doc.spaceId = space.id;
+      return json(200, docRoutes.detailsOf(doc, user.id));
+    };
+  }
+
   const answering = server.answer;
   server.answer = async (input, init) => {
     const url = requestUrl(input);
-    const matched = /^\/api\/workspaces\/([^/]+)\/spaces(?:\/([^/]+)(?:\/(docs|members))?)?$/.exec(
-      url.pathname,
-    );
+    const matched =
+      /^\/api\/workspaces\/([^/]+)\/spaces(?:\/([^/]+)(?:\/(docs|members|leave)(?:\/([^/]+))?)?)?$/.exec(
+        url.pathname,
+      );
     if (matched === null) {
       return answering(input, init);
     }
-    const [, workspaceId, spaceId, action] = matched;
+    const [, workspaceId, spaceId, action, item] = matched;
     const method = init?.method ?? "GET";
     const headers = Object.fromEntries(new Headers(init?.headers).entries());
     const body = typeof init?.body === "string" ? init.body : undefined;
@@ -202,6 +243,32 @@ export const installSpaceRoutes = (server: FakeServer) => {
       space.docs.unshift(doc);
       return json(200, docOf(space, doc, user.id));
     }
+    if (action === undefined && method === "PATCH") {
+      if (!canEdit) return notAllowed();
+      if (typeof parsed["name"] === "string") space.name = parsed["name"];
+      if (parsed["description"] !== undefined) {
+        space.description =
+          typeof parsed["description"] === "string" ? parsed["description"] : null;
+      }
+      return json(200, detailsOf(space, user.id));
+    }
+    if (action === undefined && method === "DELETE") {
+      if (!mayDelete(space, user.id)) return notAllowed();
+      routes.spaces.splice(routes.spaces.indexOf(space), 1);
+      return json(200, { _tag: "SpaceDeleted", id: space.id });
+    }
+    if (action === "leave" && method === "POST") {
+      if (space.members.get(user.id) === "edit" && editorsOf(space) === 1) return lastEditor();
+      space.members.delete(user.id);
+      return json(200, { _tag: "SpaceLeft", id: space.id });
+    }
+    if (action === "members" && item !== undefined && method === "DELETE") {
+      if (!canEdit) return notAllowed();
+      if (item === user.id) return notAllowed();
+      if (space.members.get(item) === "edit" && editorsOf(space) === 1) return lastEditor();
+      space.members.delete(item);
+      return json(200, detailsOf(space, user.id));
+    }
     if (action === "members" && method === "POST") {
       if (!canEdit) return notAllowed();
       const userId = String(parsed["userId"]);
@@ -214,6 +281,9 @@ export const installSpaceRoutes = (server: FakeServer) => {
       const role = parsed["role"];
       if (!isRole(role)) {
         return json(400, { _tag: "InvalidWorkspaceRequest", message: "Send a role." });
+      }
+      if (role !== "edit" && space.members.get(userId) === "edit" && editorsOf(space) === 1) {
+        return lastEditor();
       }
       space.members.set(userId, role);
       return json(200, detailsOf(space, user.id));

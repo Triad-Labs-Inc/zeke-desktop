@@ -611,6 +611,8 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.unshareDoc, { accountId, workspaceId, docId, target }),
   makeDocPrivate: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.makeDocPrivate, { accountId, workspaceId, docId }),
+  moveDocToSpace: (accountId, workspaceId, docId, spaceId) =>
+    ipcRenderer.invoke(IpcChannel.moveDocToSpace, { accountId, workspaceId, docId, spaceId }),
   setDocPublicLink: (accountId, workspaceId, docId, enabled) =>
     ipcRenderer.invoke(IpcChannel.setDocPublicLink, { accountId, workspaceId, docId, enabled }),
   searchDocShareSlackPeople: (accountId, workspaceId, query) =>
@@ -686,6 +688,22 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.openSpaceHome, { accountId, workspaceId, spaceId }),
   createSpace: (accountId, workspaceId, request) =>
     ipcRenderer.invoke(IpcChannel.createSpace, { accountId, workspaceId, request }),
+  updateSpace: (accountId, workspaceId, spaceId, edit) =>
+    ipcRenderer.invoke(IpcChannel.updateSpace, { accountId, workspaceId, spaceId, edit }),
+  deleteSpace: (accountId, workspaceId, spaceId) =>
+    ipcRenderer.invoke(IpcChannel.deleteSpace, { accountId, workspaceId, spaceId }),
+  setSpaceMember: (accountId, workspaceId, spaceId, userId, role) =>
+    ipcRenderer.invoke(IpcChannel.setSpaceMember, {
+      accountId,
+      workspaceId,
+      spaceId,
+      userId,
+      role,
+    }),
+  removeSpaceMember: (accountId, workspaceId, spaceId, userId) =>
+    ipcRenderer.invoke(IpcChannel.removeSpaceMember, { accountId, workspaceId, spaceId, userId }),
+  leaveSpace: (accountId, workspaceId, spaceId) =>
+    ipcRenderer.invoke(IpcChannel.leaveSpace, { accountId, workspaceId, spaceId }),
   onSpacesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: SpacesViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.spacesChanged, handler);

@@ -47,6 +47,8 @@ export interface FakeDoc {
   publicLinkUrl: string | null;
   /** Who turned the public link on, while it is on. */
   publicLinkBy?: TestUser;
+  /** The Space it was moved into (`spacesFakes.ts`); none by default. */
+  spaceId?: string | null;
 }
 
 export interface FakeFolder {
@@ -196,6 +198,15 @@ export const installDocRoutes = (server: FakeServer) => {
       routes.docs.push(doc);
       return doc;
     },
+    /**
+     * `PUT docs/<id>/space` past the doc check: the Space routes
+     * (`spacesFakes.ts`) answer it; with none installed, `undefined`.
+     */
+    moveToSpace: (
+      _doc: FakeDoc,
+      _user: TestUser,
+      _body: string | undefined,
+    ): Response | undefined => undefined,
     /** The person's role on `doc`, or `undefined` when they do not have it. */
     roleOf(doc: FakeDoc, userId: string): DocRole | undefined {
       if (doc.deleted) return undefined;
@@ -206,11 +217,12 @@ export const installDocRoutes = (server: FakeServer) => {
   const docOf = (doc: FakeDoc, userId: string) => ({
     _tag: "Doc",
     id: doc.id,
+    spaceId: doc.spaceId ?? null,
     title: doc.title,
     ownerId: doc.ownerId,
     ownerName: "Owner",
     isOwner: doc.ownerId === userId,
-    isShared: doc.access.size > 0,
+    isShared: doc.access.size > 0 || (doc.spaceId ?? null) !== null,
     hasPublicLink: doc.publicLinkUrl !== null,
     role: routes.roleOf(doc, userId),
     folderId: doc.ownerId === userId ? doc.folderId : null,
@@ -612,6 +624,18 @@ export const installDocRoutes = (server: FakeServer) => {
       doc.publicLinkBy = user;
       return json(200, detailsOf(doc, user.id));
     }
+    if (action === "make-private" && method === "POST") {
+      if (!isOwner) return json(403, { _tag: "DocActionNotAllowed", message: "No." });
+      doc.access.clear();
+      doc.spaceId = null;
+      doc.publicLinkUrl = null;
+      return json(200, detailsOf(doc, user.id));
+    }
+    if (action === "space" && method === "PUT") {
+      // The Space routes (`spacesFakes.ts`) check the Space and move it.
+      const moved = routes.moveToSpace(doc, user, body);
+      return moved === undefined ? notFound("SpaceNotFound") : moved;
+    }
     if ((action === "share" || action === "unshare") && method === "POST") {
       if (!isOwner) return json(403, { _tag: "DocActionNotAllowed", message: "No." });
       const userId = parsed.target?.userId;
@@ -623,7 +647,7 @@ export const installDocRoutes = (server: FakeServer) => {
     }
     return new Response("Not found", { status: 404 });
   };
-  return routes;
+  return Object.assign(routes, { detailsOf });
 };
 
 export type DocRoutes = ReturnType<typeof installDocRoutes>;

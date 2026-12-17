@@ -2,28 +2,52 @@ import {
   CreateSpaceDocRequest,
   CreateSpaceRequest,
   Doc,
+  DocDetails,
+  docSpacePlacePath,
+  MoveDocToSpaceRequest,
+  SetSpaceMemberRequest,
+  SpaceDeleted,
   SpaceDetails,
   spaceDocsPath,
+  spaceLeavePath,
+  SpaceLeft,
   SpaceList,
+  spaceMemberPath,
+  spaceMembersPath,
   spacePath,
+  UpdateSpaceRequest,
   workspaceSpacesPath,
 } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import {
+  docNotAllowed,
+  noSuchDoc,
   noSuchSpace,
   noSuchWorkspace,
   spaceLastEditor,
   spaceMemberNotAddable,
   spaceNotAllowed,
 } from "../serverRefusals.ts";
-import { bearer, encodeBody, jsonRequest, type ServerApiTransport } from "./transport.ts";
-import type { SpacesCallFailure } from "./types.ts";
+import {
+  bearer,
+  bodylessJsonRequest,
+  encodeBody,
+  jsonRequest,
+  type ServerApiTransport,
+} from "./transport.ts";
+import type { DocsCallFailure, SpacesCallFailure } from "./types.ts";
 
 const decodeSpaceList = Schema.decodeUnknownEffect(SpaceList);
 const decodeSpaceDetails = Schema.decodeUnknownEffect(SpaceDetails);
 const decodeDoc = Schema.decodeUnknownEffect(Doc);
+const decodeDocDetails = Schema.decodeUnknownEffect(DocDetails);
+const decodeSpaceDeleted = Schema.decodeUnknownEffect(SpaceDeleted);
+const decodeSpaceLeft = Schema.decodeUnknownEffect(SpaceLeft);
 const encodeCreateSpace = Schema.encodeEffect(CreateSpaceRequest);
 const encodeCreateSpaceDoc = Schema.encodeEffect(CreateSpaceDocRequest);
+const encodeUpdateSpace = Schema.encodeEffect(UpdateSpaceRequest);
+const encodeSetSpaceMember = Schema.encodeEffect(SetSpaceMemberRequest);
+const encodeMoveDocToSpace = Schema.encodeEffect(MoveDocToSpaceRequest);
 
 /** What a route of one Space can refuse with, besides a role on the workspace and a bad request. */
 const spaceRefusals = [
@@ -33,6 +57,9 @@ const spaceRefusals = [
   spaceLastEditor,
   spaceMemberNotAddable,
 ];
+
+/** What moving a doc to a Space can refuse with: the doc's refusals, then the Space's. */
+const moveRefusals = [noSuchWorkspace, noSuchDoc, docNotAllowed, noSuchSpace, spaceNotAllowed];
 
 /**
  * The Space routes (`packages/shared/src/Spaces.ts`) the desktop uses to
@@ -63,6 +90,46 @@ export interface SpacesApi {
     spaceId: string,
     request: typeof CreateSpaceDocRequest.Type,
   ): Effect.Effect<Doc, SpacesCallFailure>;
+  /** Renames or describes the Space (editors): a field left out stays. */
+  updateSpace(
+    token: string,
+    workspaceId: string,
+    spaceId: string,
+    request: typeof UpdateSpaceRequest.Type,
+  ): Effect.Effect<SpaceDetails, SpacesCallFailure>;
+  /** Deletes the Space; its documents go back to their owners' Private docs. */
+  deleteSpace(
+    token: string,
+    workspaceId: string,
+    spaceId: string,
+  ): Effect.Effect<SpaceDeleted, SpacesCallFailure>;
+  /** Adds a member with a role, or changes a member's role (editors). */
+  setSpaceMember(
+    token: string,
+    workspaceId: string,
+    spaceId: string,
+    request: typeof SetSpaceMemberRequest.Type,
+  ): Effect.Effect<SpaceDetails, SpacesCallFailure>;
+  /** Removes another member (editors). */
+  removeSpaceMember(
+    token: string,
+    workspaceId: string,
+    spaceId: string,
+    userId: string,
+  ): Effect.Effect<SpaceDetails, SpacesCallFailure>;
+  /** Leaves the Space; refused for its last editor. */
+  leaveSpace(
+    token: string,
+    workspaceId: string,
+    spaceId: string,
+  ): Effect.Effect<SpaceLeft, SpacesCallFailure>;
+  /** Moves a doc of the person's own into a Space where they can edit, or between Spaces. */
+  moveDocToSpace(
+    token: string,
+    workspaceId: string,
+    docId: string,
+    spaceId: string,
+  ): Effect.Effect<DocDetails, DocsCallFailure | SpacesCallFailure>;
 }
 
 export const makeSpacesApi = ({ sendReadingRefusals }: ServerApiTransport): SpacesApi => ({
@@ -101,6 +168,63 @@ export const makeSpacesApi = ({ sendReadingRefusals }: ServerApiTransport): Spac
         jsonRequest("POST", body, bearer(token)),
         spaceRefusals,
         decodeDoc,
+      );
+    }),
+
+  updateSpace: (token, workspaceId, spaceId, request) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeUpdateSpace(request));
+      return yield* sendReadingRefusals(
+        spacePath(workspaceId, spaceId),
+        jsonRequest("PATCH", body, bearer(token)),
+        spaceRefusals,
+        decodeSpaceDetails,
+      );
+    }),
+
+  deleteSpace: (token, workspaceId, spaceId) =>
+    sendReadingRefusals(
+      spacePath(workspaceId, spaceId),
+      bodylessJsonRequest("DELETE", bearer(token)),
+      spaceRefusals,
+      decodeSpaceDeleted,
+    ),
+
+  setSpaceMember: (token, workspaceId, spaceId, request) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeSetSpaceMember(request));
+      return yield* sendReadingRefusals(
+        spaceMembersPath(workspaceId, spaceId),
+        jsonRequest("POST", body, bearer(token)),
+        spaceRefusals,
+        decodeSpaceDetails,
+      );
+    }),
+
+  removeSpaceMember: (token, workspaceId, spaceId, userId) =>
+    sendReadingRefusals(
+      spaceMemberPath(workspaceId, spaceId, userId),
+      bodylessJsonRequest("DELETE", bearer(token)),
+      spaceRefusals,
+      decodeSpaceDetails,
+    ),
+
+  leaveSpace: (token, workspaceId, spaceId) =>
+    sendReadingRefusals(
+      spaceLeavePath(workspaceId, spaceId),
+      bodylessJsonRequest("POST", bearer(token)),
+      spaceRefusals,
+      decodeSpaceLeft,
+    ),
+
+  moveDocToSpace: (token, workspaceId, docId, spaceId) =>
+    Effect.gen(function* () {
+      const body = yield* encodeBody(encodeMoveDocToSpace({ spaceId }));
+      return yield* sendReadingRefusals(
+        docSpacePlacePath(workspaceId, docId),
+        jsonRequest("PUT", body, bearer(token)),
+        moveRefusals,
+        decodeDocDetails,
       );
     }),
 });
