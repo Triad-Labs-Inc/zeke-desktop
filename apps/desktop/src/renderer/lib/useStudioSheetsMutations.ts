@@ -345,7 +345,22 @@ export function useStudioSheetsMutations({
         return Promise.resolve(false);
       }
       return enqueueSerialized(async () => {
-        if (!options.allowDuringConflict && conflictRef.current !== null) {
+        const activeConflict = conflictRef.current;
+        if (!options.allowDuringConflict && activeConflict !== null) {
+          // Preserve subsequent queued edits in conflict recovery instead of silently dropping them.
+          const mode = options.historyMode ?? "record";
+          if (activeConflict.canReapply && (mode === "record" || mode === "none")) {
+            const deferredOps =
+              options.build !== undefined
+                ? (options.build(workbookRef.current)?.ops ?? [])
+                : (options.ops ?? []);
+            if (deferredOps.length > 0) {
+              setConflictBoth({
+                ...activeConflict,
+                pendingOps: [...activeConflict.pendingOps, ...deferredOps],
+              });
+            }
+          }
           return false;
         }
         let ops = options.ops;
@@ -375,7 +390,7 @@ export function useStudioSheetsMutations({
         });
       });
     },
-    [commitBuiltOps, enqueueSerialized, readOnly],
+    [commitBuiltOps, enqueueSerialized, readOnly, setConflictBoth],
   );
 
   const findSheetInCurrent = useCallback(

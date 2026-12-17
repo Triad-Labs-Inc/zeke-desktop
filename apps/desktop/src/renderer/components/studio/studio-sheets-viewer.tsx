@@ -6,7 +6,6 @@ import {
   studioMaxSheetRows,
   type StudioSheetsWorkbook,
 } from "@zeke/shared/studioSheets";
-import { XIcon } from "lucide-react";
 import {
   type ClipboardEvent,
   type KeyboardEvent,
@@ -38,14 +37,14 @@ import {
   type SheetSelectionRange,
 } from "../../lib/studioSheetsGridModel.ts";
 import { useStudioSheetsMutations } from "../../lib/useStudioSheetsMutations.ts";
-import { Button } from "../ui/button.tsx";
 import {
   StudioSheetsConflictBanner,
+  StudioSheetsErrorBanner,
   StudioSheetsFilterBar,
   StudioSheetsFormulaBar,
 } from "./studio-sheets-bars.tsx";
 import { StudioSheetsChartsPanel } from "./studio-sheets-charts-panel.tsx";
-import { StudioSheetsGridTable } from "./studio-sheets-grid-table.tsx";
+import { computeScrollOffsetsForCell, StudioSheetsGridTable } from "./studio-sheets-grid-table.tsx";
 import { StudioSheetsTabs } from "./studio-sheets-tabs.tsx";
 import { StudioSheetsToolbar } from "./studio-sheets-toolbar.tsx";
 
@@ -299,45 +298,65 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
     [activeSheet, selection, visibleRowSet],
   );
 
-  const scrollRowIntoView = useCallback(
-    (targetRow: number) => {
+  const scrollCellIntoView = useCallback(
+    (targetRow: number, targetCol: number) => {
       const el = scrollerRef.current;
-      if (el === null || targetRow <= frozenRows) return;
-      const dataIdx = visibleDataRows.filtered
-        ? (visibleDataRows.matchedRows?.indexOf(targetRow) ?? -1)
-        : targetRow - frozenRows - 1;
-      if (dataIdx < 0) return;
-      const rowTop = dataIdx * 28;
-      const rowBottom = rowTop + 28;
-      const visibleHeight = Math.max(28, viewportHeight - (frozenRows + 1) * 28);
-      if (rowTop < el.scrollTop) {
-        el.scrollTop = rowTop;
-        setScrollTop(rowTop);
-      } else if (rowBottom > el.scrollTop + visibleHeight) {
-        const nextTop = Math.max(0, rowBottom - visibleHeight);
-        el.scrollTop = nextTop;
-        setScrollTop(nextTop);
+      if (el === null || activeSheet === undefined) return;
+      const { nextScrollTop, nextScrollLeft } = computeScrollOffsetsForCell({
+        sheet: activeSheet,
+        targetRow,
+        targetCol,
+        frozenRows,
+        frozenCols,
+        visibleDataRows,
+        colWidthOverrides,
+        scrollTop: el.scrollTop,
+        scrollLeft: el.scrollLeft,
+        viewportHeight,
+        viewportWidth,
+      });
+      if (nextScrollTop !== null) {
+        el.scrollTop = nextScrollTop;
+        setScrollTop(nextScrollTop);
+      }
+      if (nextScrollLeft !== null) {
+        el.scrollLeft = nextScrollLeft;
+        setScrollLeft(nextScrollLeft);
       }
     },
-    [frozenRows, viewportHeight, visibleDataRows],
+    [
+      activeSheet,
+      colWidthOverrides,
+      frozenCols,
+      frozenRows,
+      viewportHeight,
+      viewportWidth,
+      visibleDataRows,
+    ],
   );
+
+  // When a column filter hides the currently selected row, move selection onto
+  // the first visible row so keyboard/typing edits never target an unmounted cell.
+  useEffect(() => {
+    if (visibleRowSet === undefined || visibleRowSet.has(selection.anchor.row)) return;
+    const fallbackRow = visibleDataRows.matchedRows?.[0] ?? visibleRowOrder?.[0];
+    if (fallbackRow !== undefined) {
+      setSelection((prev) => singleCellSelection(fallbackRow, prev.anchor.col));
+    }
+  }, [selection.anchor.row, visibleDataRows.matchedRows, visibleRowOrder, visibleRowSet]);
 
   const stepVerticalRow = useCallback(
     (currentRow: number, delta: number): number => {
-      if (!visibleDataRows.filtered) {
+      if (visibleRowOrder === undefined) {
         return clampCoord(currentRow + delta, 1, dimensions.rowCount, dimensions.colCount).row;
       }
-      const ordered: Array<number> = [];
-      for (let r = 1; r <= frozenRows; r += 1) ordered.push(r);
-      if (visibleDataRows.matchedRows !== null) {
-        for (const r of visibleDataRows.matchedRows) ordered.push(r);
-      }
-      if (ordered.length === 0) return currentRow;
-      const idx = ordered.indexOf(currentRow);
-      if (idx < 0) return delta > 0 ? ordered[0]! : ordered[ordered.length - 1]!;
-      return ordered[Math.max(0, Math.min(ordered.length - 1, idx + delta))]!;
+      if (visibleRowOrder.length === 0) return currentRow;
+      const idx = visibleRowOrder.indexOf(currentRow);
+      if (idx < 0)
+        return delta > 0 ? visibleRowOrder[0]! : visibleRowOrder[visibleRowOrder.length - 1]!;
+      return visibleRowOrder[Math.max(0, Math.min(visibleRowOrder.length - 1, idx + delta))]!;
     },
-    [dimensions.colCount, dimensions.rowCount, frozenRows, visibleDataRows],
+    [dimensions.colCount, dimensions.rowCount, visibleRowOrder],
   );
 
   const commitActiveEdit = useCallback(
@@ -388,7 +407,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
             studioMaxSheetRows,
             studioMaxSheetCols,
           ).col;
-          scrollRowIntoView(nextRow);
+          scrollCellIntoView(nextRow, nextCol);
           return singleCellSelection(nextRow, nextCol);
         });
       }
@@ -399,7 +418,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         cancelOnBlurRef.current = false;
       });
     },
-    [activeSheet, mutations, readOnly, scrollRowIntoView, setEditingSync, stepVerticalRow],
+    [activeSheet, mutations, readOnly, scrollCellIntoView, setEditingSync, stepVerticalRow],
   );
 
   const cancelActiveEdit = useCallback(() => {
@@ -415,6 +434,8 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   const beginEdit = useCallback(
     (row: number, col: number, source: "cell" | "formula-bar", initialDraft?: string) => {
       if (readOnly || activeSheet === undefined) return;
+      if (source === "cell" && visibleRowSet !== undefined && !visibleRowSet.has(row)) return;
+      scrollCellIntoView(row, col);
       const ref = formatA1Ref(row, col);
       const existingInput = activeSheet.cells[ref]?.input ?? "";
       const snap = mutations.getVersionSnapshot();
@@ -428,7 +449,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         baseVersionNumber: snap.versionNumber,
       });
     },
-    [activeSheet, mutations, readOnly, setEditingSync],
+    [activeSheet, mutations, readOnly, scrollCellIntoView, setEditingSync, visibleRowSet],
   );
 
   const handleGridCopy = useCallback(
@@ -476,13 +497,13 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
           dimensions.rowCount,
           dimensions.colCount,
         ).col;
-        scrollRowIntoView(nextRow);
+        scrollCellIntoView(nextRow, nextCol);
         return extend
           ? { anchor: prev.anchor, focus: { row: nextRow, col: nextCol } }
           : singleCellSelection(nextRow, nextCol);
       });
     },
-    [dimensions.colCount, dimensions.rowCount, scrollRowIntoView, stepVerticalRow],
+    [dimensions.colCount, dimensions.rowCount, scrollCellIntoView, stepVerticalRow],
   );
 
   const handleGridKeyDown = useCallback(
@@ -528,8 +549,9 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         }
         if (event.key === "Home") {
           event.preventDefault();
-          scrollRowIntoView(1);
-          setSelection(singleCellSelection(1, 1));
+          const topRow = visibleRowOrder?.[0] ?? 1;
+          scrollCellIntoView(topRow, 1);
+          setSelection(singleCellSelection(topRow, 1));
         }
         return;
       }
@@ -554,16 +576,18 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
           return moveSelection(0, event.shiftKey ? -1 : 1, false);
         case "Home":
           event.preventDefault();
-          setSelection((prev) =>
-            event.shiftKey
+          setSelection((prev) => {
+            scrollCellIntoView(event.shiftKey ? prev.focus.row : prev.anchor.row, 1);
+            return event.shiftKey
               ? { anchor: prev.anchor, focus: { row: prev.focus.row, col: 1 } }
-              : singleCellSelection(prev.anchor.row, 1),
-          );
+              : singleCellSelection(prev.anchor.row, 1);
+          });
           return;
         case "End":
           event.preventDefault();
           setSelection((prev) => {
             const endCol = Math.max(1, dimensions.maxPopulatedCol);
+            scrollCellIntoView(event.shiftKey ? prev.focus.row : prev.anchor.row, endCol);
             return event.shiftKey
               ? { anchor: prev.anchor, focus: { row: prev.focus.row, col: endCol } }
               : singleCellSelection(prev.anchor.row, endCol);
@@ -618,8 +642,9 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
       moveSelection,
       mutations,
       readOnly,
-      scrollRowIntoView,
+      scrollCellIntoView,
       selection,
+      visibleRowOrder,
       visibleRowSet,
     ],
   );
@@ -678,46 +703,35 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
       const startWidth = colWidthOverrides[col] ?? getColumnWidthPx(activeSheet, col);
       let latestWidth = startWidth;
       let active = true;
-
-      const clearOverride = () => {
+      const clearOverride = () =>
         setColWidthOverrides((prev) => {
           if (prev[col] !== latestWidth) return prev;
           const next = { ...prev };
           delete next[col];
           return next;
         });
-      };
-
       const onMove = (moveEvent: globalThis.PointerEvent) => {
         if (!active) return;
         latestWidth = clampColumnWidthPx(startWidth + (moveEvent.clientX - startX));
         setColWidthOverrides((prev) => ({ ...prev, [col]: latestWidth }));
       };
-
       const detach = () => {
         active = false;
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onCancel);
-        if (resizeCleanupRef.current === detach) {
-          resizeCleanupRef.current = null;
-        }
+        if (resizeCleanupRef.current === detach) resizeCleanupRef.current = null;
       };
-
       const onCancel = () => {
         detach();
         clearOverride();
       };
-
       const onUp = () => {
         detach();
         if (latestWidth !== startWidth) {
           void mutations.handleCommitColumnWidth(col, latestWidth).finally(clearOverride);
-        } else {
-          clearOverride();
-        }
+        } else clearOverride();
       };
-
       resizeCleanupRef.current = detach;
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
@@ -760,23 +774,10 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
       ) : null}
 
       {mutations.errorMessage !== null ? (
-        <div
-          role="alert"
-          data-testid="sheets-error-banner"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-destructive/10 px-3 py-1.5 text-[12px]/4 text-destructive"
-        >
-          <span>{mutations.errorMessage}</span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="md"
-            aria-label="Dismiss error"
-            onClick={mutations.dismissError}
-            className="size-6 p-0 [&_svg]:size-3.5"
-          >
-            <XIcon aria-hidden="true" />
-          </Button>
-        </div>
+        <StudioSheetsErrorBanner
+          message={mutations.errorMessage}
+          onDismiss={mutations.dismissError}
+        />
       ) : null}
 
       <StudioSheetsToolbar
@@ -914,31 +915,29 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         onGridCut={handleGridCut}
         onGridPaste={handleGridPaste}
         onSelectAll={() => {
+          const startRow = visibleRowOrder?.[0] ?? 1;
+          const endRow = visibleRowOrder?.at(-1) ?? Math.max(1, dimensions.maxPopulatedRow);
           setSelection({
-            anchor: { row: 1, col: 1 },
-            focus: {
-              row: Math.max(1, dimensions.maxPopulatedRow),
-              col: Math.max(1, dimensions.maxPopulatedCol),
-            },
+            anchor: { row: startRow, col: 1 },
+            focus: { row: endRow, col: Math.max(1, dimensions.maxPopulatedCol) },
           });
           scrollerRef.current?.focus();
         }}
         onSelectColumn={(col, shiftKey) => {
-          const endRow = Math.max(1, dimensions.maxPopulatedRow);
-          setSelection((prev) =>
-            shiftKey
-              ? { anchor: { row: 1, col: prev.anchor.col }, focus: { row: endRow, col } }
-              : { anchor: { row: 1, col }, focus: { row: endRow, col } },
-          );
+          const startRow = visibleRowOrder?.[0] ?? 1;
+          const endRow = visibleRowOrder?.at(-1) ?? Math.max(1, dimensions.maxPopulatedRow);
+          setSelection((prev) => ({
+            anchor: { row: startRow, col: shiftKey ? prev.anchor.col : col },
+            focus: { row: endRow, col },
+          }));
           scrollerRef.current?.focus();
         }}
         onSelectRow={(sheetRow, shiftKey) => {
           const endCol = Math.max(1, dimensions.maxPopulatedCol);
-          setSelection((prev) =>
-            shiftKey
-              ? { anchor: { row: prev.anchor.row, col: 1 }, focus: { row: sheetRow, col: endCol } }
-              : { anchor: { row: sheetRow, col: 1 }, focus: { row: sheetRow, col: endCol } },
-          );
+          setSelection((prev) => ({
+            anchor: { row: shiftKey ? prev.anchor.row : sheetRow, col: 1 },
+            focus: { row: sheetRow, col: endCol },
+          }));
           scrollerRef.current?.focus();
         }}
         onStartColumnResize={startColumnResize}

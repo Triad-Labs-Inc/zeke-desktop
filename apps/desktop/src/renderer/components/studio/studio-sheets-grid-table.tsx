@@ -28,6 +28,77 @@ import { cn } from "../../lib/utils.ts";
 
 const overscanRows = 10;
 
+export const computeScrollOffsetsForCell = (args: {
+  readonly sheet: StudioSheetDefinition;
+  readonly targetRow: number;
+  readonly targetCol: number;
+  readonly frozenRows: number;
+  readonly frozenCols: number;
+  readonly visibleDataRows: VisibleDataRowsModel;
+  readonly colWidthOverrides: Readonly<Record<number, number>>;
+  readonly scrollTop: number;
+  readonly scrollLeft: number;
+  readonly viewportHeight: number;
+  readonly viewportWidth: number;
+}): { readonly nextScrollTop: number | null; readonly nextScrollLeft: number | null } => {
+  const {
+    sheet,
+    targetRow,
+    targetCol,
+    frozenRows,
+    frozenCols,
+    visibleDataRows,
+    colWidthOverrides,
+    scrollTop,
+    scrollLeft,
+    viewportHeight,
+    viewportWidth,
+  } = args;
+
+  let nextScrollTop: number | null = null;
+  if (targetRow > frozenRows) {
+    const dataIdx = visibleDataRows.filtered
+      ? (visibleDataRows.matchedRows?.indexOf(targetRow) ?? -1)
+      : targetRow - frozenRows - 1;
+    if (dataIdx >= 0) {
+      const rowTop = dataIdx * sheetRowHeightPx;
+      const rowBottom = rowTop + sheetRowHeightPx;
+      const visibleHeight = Math.max(
+        sheetRowHeightPx,
+        viewportHeight - (frozenRows + 1) * sheetRowHeightPx,
+      );
+      if (rowTop < scrollTop) {
+        nextScrollTop = rowTop;
+      } else if (rowBottom > scrollTop + visibleHeight) {
+        nextScrollTop = Math.max(0, rowBottom - visibleHeight);
+      }
+    }
+  }
+
+  let nextScrollLeft: number | null = null;
+  if (targetCol > frozenCols) {
+    const widthOf = (col: number) => colWidthOverrides[col] ?? getColumnWidthPx(sheet, col);
+    let frozenWidth = sheetRowHeaderWidthPx;
+    for (let c = 1; c <= frozenCols; c += 1) {
+      frozenWidth += widthOf(c);
+    }
+    let colLeft = 0;
+    for (let c = frozenCols + 1; c < targetCol; c += 1) {
+      colLeft += widthOf(c);
+    }
+    const colWidth = widthOf(targetCol);
+    const colRight = colLeft + colWidth;
+    const visibleWidth = Math.max(colWidth, viewportWidth - frozenWidth);
+    if (colLeft < scrollLeft) {
+      nextScrollLeft = colLeft;
+    } else if (colRight > scrollLeft + visibleWidth) {
+      nextScrollLeft = Math.max(0, colRight - visibleWidth);
+    }
+  }
+
+  return { nextScrollTop, nextScrollLeft };
+};
+
 export interface ActiveCellEditView {
   readonly sheetId: string;
   readonly row: number;

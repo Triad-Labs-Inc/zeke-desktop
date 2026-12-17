@@ -826,4 +826,76 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
     });
     expect(screen.queryByTestId("sheets-error-banner")).toBeNull();
   }, 15_000);
+
+  it("preserves queued edits across conflict recovery, scrolls horizontally on Tab/ArrowRight, and moves selection off hidden filtered rows", async () => {
+    const { applyPatch, fileId, initialVersion, gateNextPatch, getWorkbook } =
+      await setupRealSheetsPreview();
+    render(<StudioPreviewPane />);
+
+    const grid = screen.getByRole("grid", { name: "Spreadsheet Budget" });
+
+    // 1. Agent advances sheet to v2 behind the user's back; user queues two cell edits (B2 & B3)
+    //    while the first patch is gated. Clicking "Reapply edit" MUST preserve BOTH B2 and B3!
+    await applyPatch({
+      fileId,
+      expectedBaseVersionId: initialVersion.versionId,
+      expectedBaseVersionNumber: 1,
+      ops: [
+        {
+          op: "replace_body",
+          body: {
+            sheetOps: [
+              { op: "set_cells", sheetId: "sheet-budget", cells: { B5: { input: "999" } } },
+            ],
+          },
+        },
+      ],
+    });
+    const releaseFirst = gateNextPatch();
+    fireEvent.pointerDown(getCell("B2"), { button: 0 });
+    fireEvent.keyDown(grid, { key: "7" });
+    const ed1 = screen.getByTestId("sheet-cell-editor");
+    fireEvent.change(ed1, { target: { value: "777" } });
+    fireEvent.keyDown(ed1, { key: "Enter" });
+
+    fireEvent.keyDown(grid, { key: "8" });
+    const ed2 = screen.getByTestId("sheet-cell-editor");
+    fireEvent.change(ed2, { target: { value: "888" } });
+    fireEvent.keyDown(ed2, { key: "Enter" });
+
+    releaseFirst();
+    await screen.findByTestId("sheets-conflict-banner");
+    fireEvent.click(screen.getByRole("button", { name: "Reapply edit" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("sheets-conflict-banner")).toBeNull();
+      expect(getWorkbook().sheets[0]!.cells.B2!.input).toBe("777");
+      expect(getWorkbook().sheets[0]!.cells.B3!.input).toBe("888");
+      expect(getWorkbook().sheets[0]!.cells.B5!.input).toBe("999");
+    });
+
+    // 2. Repeated Tab presses past viewport width scroll horizontally and mount the editor on target col.
+    fireEvent.pointerDown(getCell("A2"), { button: 0 });
+    for (let i = 0; i < 12; i += 1) {
+      fireEvent.keyDown(grid, { key: "Tab" });
+    }
+    expect(grid.scrollLeft).toBeGreaterThan(0);
+    fireEvent.keyDown(grid, { key: "F2" });
+    expect(screen.getByTestId("sheet-cell-editor")).toBeTruthy();
+    fireEvent.keyDown(screen.getByTestId("sheet-cell-editor"), { key: "Escape" });
+
+    // 3. Pressing Home scrolls back to column A; filtering out the selected row moves selection
+    //    to a visible row so pressing F2 still mounts an editor cleanly.
+    fireEvent.keyDown(grid, { key: "Home" });
+    expect(grid.scrollLeft).toBe(0);
+    fireEvent.pointerDown(getCell("A2"), { button: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "Filter column" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter column values" }), {
+      target: { value: "Q4" },
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("sheets-selection-ref").textContent).toBe("A5");
+    });
+    fireEvent.keyDown(grid, { key: "F2" });
+    expect(screen.getByTestId("sheet-cell-editor")).toBeTruthy();
+  }, 15_000);
 });

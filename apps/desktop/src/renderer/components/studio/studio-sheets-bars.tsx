@@ -87,6 +87,34 @@ export const StudioSheetsConflictBanner = memo(function StudioSheetsConflictBann
   );
 });
 
+export const StudioSheetsErrorBanner = memo(function StudioSheetsErrorBanner({
+  message,
+  onDismiss,
+}: {
+  readonly message: string;
+  readonly onDismiss: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      data-testid="sheets-error-banner"
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-destructive/10 px-3 py-1.5 text-[12px]/4 text-destructive"
+    >
+      <span>{message}</span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="md"
+        aria-label="Dismiss error"
+        onClick={onDismiss}
+        className="size-6 p-0 [&_svg]:size-3.5"
+      >
+        <XIcon aria-hidden="true" />
+      </Button>
+    </div>
+  );
+});
+
 export interface StudioSheetsFormulaBarProps {
   readonly inputRef: RefObject<HTMLInputElement | null>;
   readonly selectionLabel: string;
