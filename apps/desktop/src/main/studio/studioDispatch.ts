@@ -1,0 +1,787 @@
+import {
+  isTerminalRunStatus,
+  sameStudioScope,
+  type StudioApproval,
+  type StudioProviderSession,
+  type StudioRun,
+  type StudioRunOrigin,
+  type StudioScope,
+} from "@zeke/shared";
+import { Effect, type Scope } from "effect";
+import type {
+  StudioAnswer,
+  StudioCancelRunRequest,
+  StudioDecideApprovalRequest,
+  StudioPatch,
+  StudioRecoverRunRequest,
+  StudioStartRunRequest,
+} from "../../studioIpc.ts";
+import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
+import {
+  type CommitOutcome,
+  type CommitResult,
+  finalizeRunInStore,
+} from "./runnerEventCommitter.ts";
+import {
+  StudioInvalidTransitionError,
+  StudioNotFoundError,
+  type StudioStoreError,
+  type StudioStoreService,
+} from "./store/StudioStore.ts";
+import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import {
+  buildSingleChatSummary,
+  deriveChatTitle,
+  runStoreAnswer,
+  scopeKeyOf,
+  type StudioProjection,
+} from "./studioProjection.ts";
+import type { ActiveRunEntry, QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
+
+/**
+ * Run admission, managed working-dir provisioning, session lookup, scheduler
+ * pumping, cancellation, approval decision, and interrupted-run recovery for
+ * Agentic Studio.
+ */
+
+export interface StudioDispatchDeps {
+  readonly store: StudioStoreService;
+  readonly directories: StudioDirectoriesService;
+  readonly supervisor: Pick<
+    RunnerSupervisorService,
+    | "start"
+    | "state"
+    | "waitUntilReady"
+    | "dispatchRun"
+    | "cancelRun"
+    | "forgetRun"
+    | "decideApproval"
+  >;
+  readonly scheduler: StudioRunScheduler;
+  readonly projection: StudioProjection;
+  readonly serviceScope: Scope.Scope;
+  readonly knownOpenScopes: ReadonlyMap<string, StudioScope>;
+  readonly isChatDeleting: (scopeKey: string, chatId: string) => boolean;
+  readonly onStoreError: (scope: StudioScope, error: StudioStoreError) => void;
+}
+
+export interface StartRunExtraOptions {
+  readonly origin?: StudioRunOrigin;
+  readonly recoveryOfRunId?: string | null;
+  readonly resumeGeneration?: number;
+  readonly clearDraft?: boolean;
+}
+
+const nowIso = () => new Date().toISOString();
+
+const cancelStorageError = () => ({
+  ok: false as const,
+  error: "storage_error" as const,
+  message: "Could not stop this task right now. Try again.",
+});
+
+const findReusableSession = (
+  sessions: ReadonlyArray<StudioProviderSession>,
+  provider: StudioStartRunRequest["target"]["provider"],
+  providerInstanceId: string,
+): StudioProviderSession | undefined =>
+  sessions.find(
+    (session) =>
+      session.provider === provider &&
+      session.providerInstanceId === providerInstanceId &&
+      session.status !== "retired" &&
+      session.nativeSessionRef !== null,
+  );
+
+export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
+  const {
+    store,
+    directories,
+    supervisor,
+    scheduler,
+    projection,
+    serviceScope,
+    knownOpenScopes,
+    isChatDeleting,
+    onStoreError,
+  } = deps;
+
+  const finalizeAndEmit = (
+    scope: StudioScope,
+    chatId: string,
+    input: {
+      readonly runId: string;
+      readonly status: "cancelled" | "failed" | "interrupted";
+      readonly errorCode: string | null;
+      readonly errorMessage: string | null;
+    },
+  ): Effect.Effect<CommitResult> =>
+    Effect.gen(function* () {
+      const result = yield* finalizeRunInStore(store, scope, {
+        runId: input.runId,
+        status: input.status,
+        errorCode: input.errorCode,
+        errorMessage: input.errorMessage,
+        finishedAt: nowIso(),
+      });
+      if (result.detail !== undefined && knownOpenScopes.has(scopeKeyOf(scope))) {
+        yield* projection.emitCommittedDetail(scope, chatId, input.runId, result.detail);
+      }
+      return result;
+    });
+
+  const pendingBackgroundFinalizations = new Set<string>();
+
+  const scheduleBackgroundFinalizeRetry = (
+    scope: StudioScope,
+    chatId: string,
+    input: {
+      readonly runId: string;
+      readonly status: "cancelled" | "failed" | "interrupted";
+      readonly errorCode: string | null;
+      readonly errorMessage: string | null;
+    },
+  ): Effect.Effect<void> => {
+    const sKey = scopeKeyOf(scope);
+    if (
+      pendingBackgroundFinalizations.has(input.runId) ||
+      !knownOpenScopes.has(sKey) ||
+      isChatDeleting(sKey, chatId)
+    ) {
+      return Effect.void;
+    }
+    pendingBackgroundFinalizations.add(input.runId);
+    const retryLoop = Effect.gen(function* () {
+      let delayMillis = 500;
+      while (knownOpenScopes.has(sKey) && !isChatDeleting(sKey, chatId)) {
+        yield* Effect.sleep(delayMillis);
+        if (!knownOpenScopes.has(sKey) || isChatDeleting(sKey, chatId)) {
+          break;
+        }
+        const outcome = (yield* finalizeAndEmit(scope, chatId, input)).outcome;
+        if (outcome !== "retryable_error") {
+          break;
+        }
+        delayMillis = Math.min(2_000, delayMillis * 2);
+      }
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          pendingBackgroundFinalizations.delete(input.runId);
+        }),
+      ),
+    );
+    return Effect.forkIn(retryLoop, serviceScope).pipe(Effect.asVoid);
+  };
+
+  const finalizeWithRetry = (
+    scope: StudioScope,
+    chatId: string,
+    input: {
+      readonly runId: string;
+      readonly status: "cancelled" | "failed" | "interrupted";
+      readonly errorCode: string | null;
+      readonly errorMessage: string | null;
+    },
+    persistInBackground = true,
+  ): Effect.Effect<CommitOutcome> =>
+    Effect.gen(function* () {
+      const sKey = scopeKeyOf(scope);
+      if (!knownOpenScopes.has(sKey) || isChatDeleting(sKey, chatId)) {
+        return "permanent_error";
+      }
+      const retryDelaysMillis = [25, 50, 100, 200, 400] as const;
+      let outcome = (yield* finalizeAndEmit(scope, chatId, input)).outcome;
+      for (const delay of retryDelaysMillis) {
+        if (
+          outcome !== "retryable_error" ||
+          !knownOpenScopes.has(sKey) ||
+          isChatDeleting(sKey, chatId)
+        ) {
+          break;
+        }
+        yield* Effect.sleep(delay);
+        if (!knownOpenScopes.has(sKey) || isChatDeleting(sKey, chatId)) {
+          break;
+        }
+        outcome = (yield* finalizeAndEmit(scope, chatId, input)).outcome;
+      }
+      if (
+        outcome === "retryable_error" &&
+        persistInBackground &&
+        knownOpenScopes.has(sKey) &&
+        !isChatDeleting(sKey, chatId)
+      ) {
+        yield* scheduleBackgroundFinalizeRetry(scope, chatId, input);
+      }
+      return outcome;
+    });
+
+  const isShuttingDown = (): boolean => supervisor.state().phase === "shutting_down";
+
+  const canFinalizeChat = (entry: QueuedRunEntry): boolean =>
+    knownOpenScopes.has(entry.scopeKey) && !isChatDeleting(entry.scopeKey, entry.chatId);
+
+  const shouldAbortStartup = (entry: QueuedRunEntry): boolean =>
+    !scheduler.isStillStarting(entry.runId) || isShuttingDown() || !canFinalizeChat(entry);
+
+  const finalizeAbortedStartup = (entry: QueuedRunEntry): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const cancelReason = scheduler.startupCancelReason(entry.runId);
+      if (cancelReason === "caller" || !canFinalizeChat(entry)) {
+        return;
+      }
+      if (cancelReason === "shutdown" || isShuttingDown()) {
+        yield* finalizeWithRetry(entry.scope, entry.chatId, {
+          runId: entry.runId,
+          status: "interrupted",
+          errorCode: "app_shutdown",
+          errorMessage: "Zeke shut down.",
+        });
+        return;
+      }
+      yield* finalizeWithRetry(entry.scope, entry.chatId, {
+        runId: entry.runId,
+        status: "cancelled",
+        errorCode: "cancelled_during_startup",
+        errorMessage: null,
+      });
+    });
+
+  const dispatchSingleQueued = (entry: QueuedRunEntry): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (shouldAbortStartup(entry)) {
+        yield* finalizeAbortedStartup(entry);
+        return;
+      }
+
+      yield* supervisor.start;
+      const ready = yield* supervisor.waitUntilReady(5_000);
+      if (shouldAbortStartup(entry)) {
+        yield* finalizeAbortedStartup(entry);
+        return;
+      }
+
+      if (!ready) {
+        if (canFinalizeChat(entry)) {
+          yield* finalizeWithRetry(entry.scope, entry.chatId, {
+            runId: entry.runId,
+            status: "failed",
+            errorCode: "runner_unavailable",
+            errorMessage: "Studio could not start this task in time. Try again.",
+          });
+        }
+        return;
+      }
+
+      const sessions = yield* store
+        .listProviderSessionsForChat(entry.scope, entry.chatId)
+        .pipe(Effect.orElseSucceed(() => [] as const));
+      const reusable = findReusableSession(
+        sessions,
+        entry.target.provider,
+        entry.target.providerInstanceId,
+      );
+
+      if (shouldAbortStartup(entry)) {
+        yield* finalizeAbortedStartup(entry);
+        return;
+      }
+
+      const transitionResult = yield* store
+        .transitionRun(entry.scope, { runId: entry.runId, to: "starting" })
+        .pipe(
+          Effect.map((run) => ({ kind: "ok" as const, run })),
+          Effect.catch((error) =>
+            Effect.succeed(
+              error instanceof StudioInvalidTransitionError || error instanceof StudioNotFoundError
+                ? ({ kind: "aborted" as const } as const)
+                : ({ kind: "storage_error" as const } as const),
+            ),
+          ),
+        );
+      if (transitionResult.kind === "aborted") {
+        // Run already reached a terminal status (e.g. cancelled) or was deleted; never dispatch.
+        return;
+      }
+      if (transitionResult.kind === "storage_error") {
+        // Never authorize execution when durable `starting` admission fails.
+        if (canFinalizeChat(entry)) {
+          yield* finalizeWithRetry(entry.scope, entry.chatId, {
+            runId: entry.runId,
+            status: "interrupted",
+            errorCode: "storage_error",
+            errorMessage: "Could not start this task right now. Retry when ready.",
+          });
+        }
+        return;
+      }
+      if (canFinalizeChat(entry)) {
+        yield* projection.emitCommittedDetail(entry.scope, entry.chatId, entry.runId, {
+          kind: "run_updated",
+          run: transitionResult.run,
+        });
+      }
+
+      if (shouldAbortStartup(entry)) {
+        yield* finalizeAbortedStartup(entry);
+        return;
+      }
+
+      const didDispatch = yield* supervisor.dispatchRun(entry.scope, {
+        runId: entry.runId,
+        chatId: entry.chatId,
+        prompt: entry.prompt,
+        fallbackPrompt: null,
+        workDir: entry.workDir,
+        protectedRoots: directories.protectedRootsForScope(entry.scope),
+        inputsDir: null,
+        attachments: entry.attachments,
+        target: entry.target,
+        providerSessionId: reusable?.providerSessionId ?? null,
+        nativeSessionRef: reusable?.nativeSessionRef ?? null,
+        resumeGeneration: entry.resumeGeneration,
+      });
+
+      if (shouldAbortStartup(entry)) {
+        if (didDispatch) {
+          yield* supervisor.forgetRun(
+            entry.runId,
+            isShuttingDown() || scheduler.startupCancelReason(entry.runId) === "shutdown"
+              ? "app_shutdown"
+              : "cancelled_during_startup",
+          );
+        }
+        yield* finalizeAbortedStartup(entry);
+        return;
+      }
+
+      if (!didDispatch) {
+        if (canFinalizeChat(entry)) {
+          yield* finalizeWithRetry(entry.scope, entry.chatId, {
+            runId: entry.runId,
+            status: "interrupted",
+            errorCode: "runner_suspended_or_busy",
+            errorMessage: "Task could not start right now. Retry when ready.",
+          });
+        }
+        return;
+      }
+
+      // Single happy path: clear starting state and unblock any startup-gate waiters.
+      scheduler.markDispatched(entry.runId);
+    }).pipe(
+      Effect.ensuring(
+        Effect.gen(function* () {
+          // Any non-happy-path exit (abort, failure, or defect) still holds `starting`:
+          // release the active slot (resolving the startup gate) and pump remaining work.
+          if (scheduler.isStarting(entry.runId)) {
+            scheduler.releaseActive(entry.runId);
+            yield* pumpScheduler;
+          }
+        }),
+      ),
+    );
+
+  /**
+   * Claims open scheduler slots synchronously (<= 1 per chat, <= 3 globally)
+   * and forks each dispatch into `serviceScope` so IPC mutations never block
+   * on runner readiness. Never starts new work while the runner is shutting down.
+   */
+  const pumpScheduler: Effect.Effect<void> = Effect.gen(function* () {
+    if (isShuttingDown()) {
+      return;
+    }
+    while (true) {
+      const next = scheduler.popNextDispatchable();
+      if (next === undefined) {
+        break;
+      }
+      scheduler.markStarting(next);
+      yield* Effect.forkIn(dispatchSingleQueued(next), serviceScope);
+    }
+  });
+
+  const startRun = (
+    scope: StudioScope,
+    request: StudioStartRunRequest,
+    extra?: StartRunExtraOptions,
+  ): Effect.Effect<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>> =>
+    Effect.gen(function* () {
+      const sKey = scopeKeyOf(scope);
+      if (isChatDeleting(sKey, request.chatId)) {
+        return {
+          ok: false as const,
+          error: "not_found" as const,
+          message: "Studio conversation is being deleted.",
+        };
+      }
+
+      const chatAnswer = yield* runStoreAnswer(store.getChat(scope, request.chatId), (err) =>
+        onStoreError(scope, err),
+      );
+      if (!chatAnswer.ok) {
+        return chatAnswer;
+      }
+      const chat = chatAnswer.data;
+      if (chat === undefined || chat.deletedAt !== null || chat.status !== "active") {
+        return {
+          ok: false as const,
+          error: "not_found" as const,
+          message: "Studio conversation was not found.",
+        };
+      }
+
+      if (request.attachments !== undefined && request.attachments.length > 0) {
+        for (const attachment of request.attachments) {
+          const validPath = yield* directories
+            .validateAttachmentRelativePath(scope, attachment.relativePath)
+            .pipe(
+              Effect.as({ ok: true as const }),
+              Effect.catch((error) =>
+                Effect.succeed({ ok: false as const, message: error.message }),
+              ),
+            );
+          if (!validPath.ok) {
+            return {
+              ok: false as const,
+              error: "invalid_request" as const,
+              message: validPath.message,
+            };
+          }
+        }
+      }
+
+      // Provision private managed working directory automatically — zero folder prompt.
+      const dirResult = yield* directories.ensureChatWorkDir(scope, request.chatId).pipe(
+        Effect.map((paths) => ({ ok: true as const, paths })),
+        Effect.catch((error) =>
+          Effect.succeed({
+            ok: false as const,
+            message: error.message,
+          }),
+        ),
+      );
+      if (!dirResult.ok) {
+        return {
+          ok: false as const,
+          error: "storage_error" as const,
+          message: dirResult.message,
+        };
+      }
+
+      const workDir = dirResult.paths.workDir;
+      const shouldSetTitle =
+        chat.title.trim().length === 0 || chat.title.trim() === "New conversation";
+      if (chat.workDir !== workDir || shouldSetTitle) {
+        yield* store
+          .updateChat(scope, {
+            chatId: request.chatId,
+            workDir,
+            ...(shouldSetTitle ? { title: deriveChatTitle(request.prompt) } : {}),
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+      }
+
+      const startedAnswer = yield* runStoreAnswer(
+        store.startRun(scope, {
+          chatId: request.chatId,
+          clientRequestId: request.clientRequestId,
+          prompt: request.prompt,
+          ...(request.attachments !== undefined ? { attachments: request.attachments } : {}),
+          target: request.target,
+          origin: extra?.origin ?? "studio",
+          ...(extra?.recoveryOfRunId !== undefined
+            ? { recoveryOfRunId: extra.recoveryOfRunId }
+            : {}),
+          clearDraft: extra?.clearDraft ?? true,
+        }),
+        (err) => onStoreError(scope, err),
+      );
+      if (!startedAnswer.ok) {
+        return startedAnswer;
+      }
+
+      const { run, userMessage, replayed } = startedAnswer.data;
+      if (replayed) {
+        return { ok: true as const, data: { run, replayed: true } };
+      }
+
+      // Compute the real summary once and emit it to both `chat:<chatId>` and `"scope"`
+      // so `lastTarget`, `draftText`, derived title, and real approval/run state stay in sync.
+      const summary = yield* buildSingleChatSummary(store, scope, request.chatId).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const summaryPatch: ReadonlyArray<StudioPatch> =
+        summary !== null ? [{ kind: "chat_upserted", summary }] : [];
+      const chatPatches: Array<StudioPatch> = [
+        { kind: "message_upserted", message: userMessage },
+        { kind: "run_upserted", run },
+        ...summaryPatch,
+      ];
+      const scopePatches: Array<StudioPatch> = [{ kind: "run_upserted", run }, ...summaryPatch];
+      yield* projection.emitChatPatchesOrInvalidate(scope, request.chatId, chatPatches);
+      yield* projection.emitScopePatches(scope, scopePatches);
+
+      scheduler.enqueue({
+        scope,
+        scopeKey: sKey,
+        chatId: request.chatId,
+        runId: run.runId,
+        prompt: request.prompt,
+        target: request.target,
+        attachments: request.attachments ?? [],
+        workDir,
+        resumeGeneration: extra?.resumeGeneration ?? 0,
+      });
+      yield* pumpScheduler;
+
+      return { ok: true as const, data: { run, replayed: false } };
+    });
+
+  const cancelRun = (
+    scope: StudioScope,
+    request: StudioCancelRunRequest,
+  ): Effect.Effect<StudioAnswer<{ readonly cancelled: boolean }>> =>
+    Effect.gen(function* () {
+      const removedQueue = scheduler.removeQueuedMatching(request.runId, (entry) =>
+        sameStudioScope(entry.scope, scope),
+      );
+      if (removedQueue !== undefined) {
+        const cancelInput = {
+          runId: request.runId,
+          status: "cancelled" as const,
+          errorCode: "user_stop",
+          errorMessage: null,
+        };
+        const result = yield* finalizeAndEmit(scope, removedQueue.entry.chatId, cancelInput);
+        if (result.outcome !== "committed") {
+          if (result.runPersistedTerminal === true) {
+            // Cancellation is already durably saved in SQLite; retry transient post-finish
+            // cleanup in the background without ever re-queuing a cancelled task.
+            if (result.outcome === "retryable_error") {
+              yield* Effect.forkIn(
+                finalizeWithRetry(scope, removedQueue.entry.chatId, cancelInput),
+                serviceScope,
+              );
+            }
+            return { ok: true as const, data: { cancelled: true } };
+          }
+          if (result.outcome === "retryable_error") {
+            scheduler.requeueAt(removedQueue.entry, removedQueue.index);
+            yield* pumpScheduler;
+          }
+          return cancelStorageError();
+        }
+        return { ok: true as const, data: { cancelled: true } };
+      }
+
+      const active = scheduler.getActive(request.runId);
+      if (active !== undefined && sameStudioScope(active.scope, scope)) {
+        if (scheduler.isStarting(request.runId)) {
+          scheduler.cancelStarting(request.runId);
+          yield* scheduler.waitForDispatchingToFinish(request.runId);
+          const outcome = yield* finalizeWithRetry(scope, active.chatId, {
+            runId: request.runId,
+            status: "cancelled",
+            errorCode: "user_stop",
+            errorMessage: null,
+          });
+          yield* pumpScheduler;
+          if (outcome !== "committed") {
+            return cancelStorageError();
+          }
+          return { ok: true as const, data: { cancelled: true } };
+        }
+        yield* supervisor.cancelRun(request.runId, "user_stop");
+        return { ok: true as const, data: { cancelled: true } };
+      }
+
+      // Handle runs that might be non-terminal in SQLite without an active scheduler slot.
+      const storedRun = yield* store
+        .getRun(scope, request.runId)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (storedRun !== undefined && !isTerminalRunStatus(storedRun.status)) {
+        const cancelInput = {
+          runId: storedRun.runId,
+          status: "cancelled" as const,
+          errorCode: "user_stop",
+          errorMessage: null,
+        };
+        const result = yield* finalizeAndEmit(scope, storedRun.chatId, cancelInput);
+        if (result.outcome !== "committed") {
+          if (result.runPersistedTerminal === true) {
+            if (result.outcome === "retryable_error") {
+              yield* Effect.forkIn(
+                finalizeWithRetry(scope, storedRun.chatId, cancelInput),
+                serviceScope,
+              );
+            }
+            return { ok: true as const, data: { cancelled: true } };
+          }
+          return cancelStorageError();
+        }
+        return { ok: true as const, data: { cancelled: true } };
+      }
+
+      return { ok: true as const, data: { cancelled: false } };
+    });
+
+  const decideApproval = (
+    scope: StudioScope,
+    request: StudioDecideApprovalRequest,
+  ): Effect.Effect<StudioAnswer<StudioApproval>> =>
+    runStoreAnswer(
+      supervisor.decideApproval(scope, {
+        runId: request.runId,
+        approvalId: request.approvalId,
+        decision: request.decision,
+        ...(request.decisionNote !== undefined ? { decisionNote: request.decisionNote } : {}),
+      }),
+      (err) => onStoreError(scope, err),
+    );
+
+  const recoverRun = (
+    scope: StudioScope,
+    request: StudioRecoverRunRequest,
+  ): Effect.Effect<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>> =>
+    Effect.gen(function* () {
+      const runAnswer = yield* runStoreAnswer(store.getRun(scope, request.runId), (err) =>
+        onStoreError(scope, err),
+      );
+      if (!runAnswer.ok) {
+        return runAnswer;
+      }
+      const run = runAnswer.data;
+      if (run === undefined || run.chatId !== request.chatId) {
+        return {
+          ok: false as const,
+          error: "not_found" as const,
+          message: "Interrupted task was not found.",
+        };
+      }
+      if (run.status !== "interrupted") {
+        return {
+          ok: false as const,
+          error: "invalid_state" as const,
+          message: "Only an interrupted task can be recovered.",
+        };
+      }
+      const originalUserMsg = yield* store
+        .getMessage(scope, run.userMessageId)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      const prompt =
+        request.mode === "retry"
+          ? (originalUserMsg?.content ?? "Retry the previous request.")
+          : "Continue from where the previous interrupted task left off.";
+
+      // Always default recovery to Supervised so elevated permissions from an
+      // interrupted task are never silently restored without fresh user consent.
+      const recoveredTarget = {
+        ...run.target,
+        options: {
+          ...run.target.options,
+          permissionMode: "supervised" as const,
+        },
+      };
+
+      return yield* startRun(
+        scope,
+        {
+          chatId: run.chatId,
+          clientRequestId: request.clientRequestId,
+          prompt,
+          target: recoveredTarget,
+          ...(request.mode === "retry" && originalUserMsg !== undefined
+            ? { attachments: originalUserMsg.attachments }
+            : {}),
+        },
+        {
+          origin: "studio",
+          recoveryOfRunId: run.runId,
+          resumeGeneration: request.mode === "continue" ? 1 : 0,
+          clearDraft: false,
+        },
+      );
+    });
+
+  /**
+   * Cancels and forgets all queued, starting, and dispatched runs matching
+   * `match`. Uses `supervisor.forgetRun` and waits for any in-flight
+   * `dispatchRun` gate concurrently before returning so callers can safely
+   * close the scope SQLite DB or trash `workDir` immediately afterward.
+   */
+  const cancelMatchingRuns = (
+    match: (entry: ActiveRunEntry) => boolean,
+    reason: string,
+    finalizeInStore = true,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const toFinalize: Array<ActiveRunEntry> = [];
+      const seenFinalizeIds = new Set<string>();
+      const queueFinalize = (entry: ActiveRunEntry) => {
+        if (finalizeInStore && !seenFinalizeIds.has(entry.runId)) {
+          seenFinalizeIds.add(entry.runId);
+          toFinalize.push(entry);
+        }
+      };
+
+      for (const item of scheduler.queuedMatching(match)) {
+        scheduler.removeQueued(item.runId);
+        queueFinalize(item);
+      }
+
+      const dispatchedToForget: Array<ActiveRunEntry> = [];
+      const dispatchingToAwait = new Set<string>();
+      for (const item of scheduler.activeMatching(match)) {
+        if (scheduler.isStarting(item.runId)) {
+          scheduler.cancelStarting(item.runId);
+          dispatchingToAwait.add(item.runId);
+        } else {
+          dispatchedToForget.push(item);
+        }
+        queueFinalize(item);
+      }
+
+      // Stop dispatched runs and await in-flight startup/dispatch fibers concurrently
+      // BEFORE finalizing in SQLite or returning to callers that close the DB or trash `workDir`.
+      yield* Effect.all(
+        [
+          Effect.forEach(
+            dispatchedToForget,
+            (item) =>
+              supervisor
+                .forgetRun(item.runId, reason)
+                .pipe(Effect.tap(() => Effect.sync(() => scheduler.releaseActive(item.runId)))),
+            { concurrency: "unbounded", discard: true },
+          ),
+          Effect.forEach(
+            Array.from(dispatchingToAwait),
+            (runId) => scheduler.waitForDispatchingToFinish(runId),
+            { concurrency: "unbounded", discard: true },
+          ),
+        ],
+        { concurrency: "unbounded", discard: true },
+      );
+
+      for (const item of toFinalize) {
+        yield* finalizeWithRetry(item.scope, item.chatId, {
+          runId: item.runId,
+          status: "cancelled",
+          errorCode: reason,
+          errorMessage: null,
+        });
+      }
+
+      yield* pumpScheduler;
+    });
+
+  return {
+    startRun,
+    cancelRun,
+    decideApproval,
+    recoverRun,
+    pumpScheduler,
+    cancelMatchingRuns,
+  };
+};

@@ -26,6 +26,21 @@ describe("Closing the window", () => {
     ).toBe("close");
   });
 
+  it("hides it on macOS when Studio has active runs even with keep running off", () => {
+    expect(closeActionFor({ onMac: true, keepRunning: false, hasActiveRuns: true, ...calm })).toBe(
+      "hide",
+    );
+    expect(
+      closeActionFor({
+        onMac: true,
+        keepRunning: false,
+        hasActiveRuns: true,
+        quitting: true,
+        installingUpdate: false,
+      }),
+    ).toBe("close");
+  });
+
   it("closes it while an update's install closes the windows", () => {
     expect(
       closeActionFor({ onMac: true, keepRunning: true, quitting: false, installingUpdate: true }),
@@ -46,6 +61,17 @@ describe("The last window closing", () => {
     ).toBe(true);
     expect(
       quitsWhenLastWindowCloses({ onMac: true, keepRunning: true, installingUpdate: false }),
+    ).toBe(false);
+  });
+
+  it("keeps the app alive on macOS while Studio has active runs", () => {
+    expect(
+      quitsWhenLastWindowCloses({
+        onMac: true,
+        keepRunning: false,
+        hasActiveRuns: true,
+        installingUpdate: false,
+      }),
     ).toBe(false);
   });
 

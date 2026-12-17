@@ -1,0 +1,165 @@
+import type { DesktopBuild } from "@zeke/shared";
+import { app, powerMonitor } from "electron";
+import { Context, Effect, Layer } from "effect";
+import { homedir } from "node:os";
+import path from "node:path";
+import {
+  confirmActiveStudioRuns,
+  electronStudioListener,
+  makeElectronRunnerFactory,
+} from "./electronRunner.ts";
+import { electronStudioFileShell } from "./electronStudioFileShell.ts";
+import { RunnerSupervisor, type RunnerSupervisorService } from "./RunnerSupervisor.ts";
+import { makeShutdownCoordinator } from "./ShutdownCoordinator.ts";
+import { studioFolderName, StudioStore, type StudioStoreService } from "./store/StudioStore.ts";
+import { isStudioEnabled, Studio, StudioConfig } from "./Studio.ts";
+import {
+  StudioDirectories,
+  StudioDirectoriesConfig,
+  studioRootForBuild,
+} from "./StudioDirectories.ts";
+
+/**
+ * Electron main-process bootstrap for Agentic Studio:
+ * - Starts `StudioStore` + `RunnerSupervisor` in the app's root scope.
+ * - Wires `powerMonitor` suspend/resume to `RunnerSupervisor`.
+ * - Owns the unified `ShutdownCoordinator` shared by `before-quit` and
+ *   `Updates.install` (including resetting `installingUpdate` on failed update).
+ * - Builds the scoped `Studio` + `StudioDirectories` service layer.
+ */
+
+export interface StudioDocSyncHooks {
+  readonly needsSave: () => boolean;
+  readonly saveNow: () => Promise<void>;
+}
+
+export interface StudioBootstrap {
+  readonly store: StudioStoreService;
+  readonly supervisor: RunnerSupervisorService;
+  readonly enabled: boolean;
+  readonly hasActiveRuns: () => boolean;
+  readonly setActiveRunCountSource: (getCount: () => number) => void;
+  readonly setDocSyncHooks: (hooks: StudioDocSyncHooks) => void;
+  readonly updateInstallHooks: {
+    readonly beforeInstall: Effect.Effect<"proceed" | "cancelled">;
+    readonly onInstallFailed: Effect.Effect<void>;
+  };
+}
+
+export const startStudioBootstrap = (options: {
+  readonly storageRoot: string;
+  readonly runnerScriptPath: string;
+  readonly onQuittingChanged: (quitting: boolean) => void;
+  readonly onResetInstallingUpdate: () => void;
+  readonly env?: NodeJS.ProcessEnv;
+}) =>
+  Effect.gen(function* () {
+    const enabled = isStudioEnabled(options.env ?? process.env);
+    const storeLayer = StudioStore.layer({ storageRoot: options.storageRoot });
+    const supervisorLayer = RunnerSupervisor.layer({
+      spawnRunner: makeElectronRunnerFactory(options.runnerScriptPath),
+    }).pipe(Layer.provideMerge(storeLayer));
+    const serviceContext = yield* Layer.build(supervisorLayer);
+    const store = Context.get(serviceContext, StudioStore);
+    const supervisor = Context.get(serviceContext, RunnerSupervisor);
+    const context = yield* Effect.context();
+    const runFork = Effect.runForkWith(context);
+    const runPromise = Effect.runPromiseWith(context);
+
+    if (enabled) {
+      yield* supervisor.start;
+    }
+
+    const onSuspend = () => {
+      runFork(supervisor.onSuspend);
+    };
+    const onResume = () => {
+      runFork(supervisor.onResume);
+    };
+    powerMonitor.on("suspend", onSuspend);
+    powerMonitor.on("resume", onResume);
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        powerMonitor.off("suspend", onSuspend);
+        powerMonitor.off("resume", onResume);
+      }),
+    );
+
+    let docSyncHooks: StudioDocSyncHooks | null = null;
+    let studioActiveRunCount: (() => number) | null = null;
+    const getActiveRunCount = () =>
+      Math.max(supervisor.activeRunCount(), studioActiveRunCount?.() ?? 0);
+    const shutdownCoordinator = makeShutdownCoordinator({
+      getActiveRunCount,
+      needsDocSave: () => docSyncHooks?.needsSave() ?? false,
+      confirmActiveRuns: confirmActiveStudioRuns,
+      saveDocSync: () => docSyncHooks?.saveNow() ?? Promise.resolve(),
+      shutdownRunner: () => runPromise(supervisor.shutdown(2_000)),
+      checkpointStudio: () => runPromise(store.checkpointAll),
+      quit: () => app.quit(),
+      onQuittingChanged: options.onQuittingChanged,
+      withinMillis: 4_000,
+    });
+
+    const onBeforeQuit = (event: Electron.Event) => {
+      shutdownCoordinator.onBeforeQuit(event);
+    };
+    app.on("before-quit", onBeforeQuit);
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        app.off("before-quit", onBeforeQuit);
+      }),
+    );
+
+    const bootstrap: StudioBootstrap = {
+      store,
+      supervisor,
+      enabled,
+      hasActiveRuns: () => getActiveRunCount() > 0,
+      setActiveRunCountSource: (getCount) => {
+        studioActiveRunCount = getCount;
+      },
+      setDocSyncHooks: (hooks) => {
+        docSyncHooks = hooks;
+      },
+      updateInstallHooks: {
+        beforeInstall: Effect.promise(() => shutdownCoordinator.prepareForUpdateInstall()),
+        onInstallFailed: Effect.sync(() => {
+          options.onResetInstallingUpdate();
+          shutdownCoordinator.resetAfterFailedUpdate();
+        }),
+      },
+    };
+    return bootstrap;
+  });
+
+export const studioServiceLayer = (options: {
+  readonly build: DesktopBuild;
+  readonly storageFolder: string;
+  readonly storageRoot: string;
+  readonly appPageUrl: string;
+  readonly bootstrap: Pick<StudioBootstrap, "store" | "supervisor" | "enabled">;
+}) => {
+  const studioDirectories = StudioDirectories.layer.pipe(
+    Layer.provide([
+      Layer.succeed(
+        StudioDirectoriesConfig,
+        StudioDirectoriesConfig.of({
+          studioRoot: studioRootForBuild(homedir(), options.build),
+          buildServerKey: `${options.build}:${options.storageFolder}`,
+          storeDir: path.join(options.storageRoot, studioFolderName),
+        }),
+      ),
+      electronStudioFileShell,
+    ]),
+  );
+  return Studio.layer.pipe(
+    Layer.provide([
+      Layer.succeed(StudioStore, options.bootstrap.store),
+      Layer.succeed(RunnerSupervisor, options.bootstrap.supervisor),
+      Layer.succeed(StudioConfig, StudioConfig.of({ enabled: options.bootstrap.enabled })),
+      electronStudioListener(options.appPageUrl),
+      studioDirectories,
+    ]),
+  );
+};

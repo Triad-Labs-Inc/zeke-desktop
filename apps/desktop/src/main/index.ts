@@ -7,7 +7,6 @@ import {
   type IpcMainEvent,
   type IpcMainInvokeEvent,
   Menu,
-  utilityProcess,
 } from "electron";
 import { Effect, Layer } from "effect";
 import path from "node:path";
@@ -32,6 +31,7 @@ import {
   notificationSettingsChannels,
   releaseNotesChannels,
   slackChannels,
+  studioChannels,
   customEmojiChannels,
   docMediaChannels,
   docsChannels,
@@ -169,8 +169,14 @@ import {
 } from "./notificationSettings/notificationSettingsIpc.ts";
 import { electronNotifier } from "./notifications/electronServices.ts";
 import { Notifications } from "./notifications/Notifications.ts";
-import { makeQuitAfterSaving } from "./quitAfterSaving.ts";
 import { ServerApi } from "./ServerApi.ts";
+import {
+  startStudioBootstrap,
+  type StudioBootstrap,
+  studioServiceLayer,
+} from "./studio/electronServices.ts";
+import { Studio } from "./studio/Studio.ts";
+import { makeStudioIpcHandlers, type StudioIpcHandlers } from "./studio/studioIpcHandlers.ts";
 import { electronSlackListener } from "./slack/electronServices.ts";
 import { Slack } from "./slack/Slack.ts";
 import { makeSlackIpcHandlers, type SlackIpcHandlers } from "./slack/slackIpc.ts";
@@ -202,10 +208,9 @@ const appPageUrl = () => {
 const onMac = process.platform === "darwin";
 
 /**
- * Whether the app is quitting: set by `before-quit`, which ⌘Q, the
- * Dock's Quit, the menu's Quit, `app.quit()` and a logout or shutdown
- * all emit before Electron closes the windows. Never set back: a quit is
- * only put off here, while the open doc saves, never cancelled.
+ * Whether a quit has been confirmed and is tearing down the app.
+ * Set ONLY after `ShutdownCoordinator` confirmation passes (never stuck `true`
+ * if the user cancels a quit while Studio runs are active).
  */
 let quitting = false;
 
@@ -230,6 +235,7 @@ let installingUpdate = false;
  */
 const createWindow = (
   isKeepRunningOn: () => boolean,
+  hasActiveStudioRuns: () => boolean,
   windowLayout: Pick<WindowLayoutStarted, "windowOptions" | "follow">,
 ) =>
   Effect.sync(() => {
@@ -284,6 +290,7 @@ const createWindow = (
       const action = closeActionFor({
         onMac,
         keepRunning: isKeepRunningOn(),
+        hasActiveRuns: hasActiveStudioRuns(),
         quitting,
         installingUpdate,
       });
@@ -317,33 +324,10 @@ const checkForUpdatesFromMenu = (checkNow: () => void) => () => {
   checkNow();
 };
 
-/** Starts the runner, the utility process that will run agent tasks. */
-const startRunner = Effect.sync(() =>
-  utilityProcess.fork(path.join(import.meta.dirname, "runner.js"), [], {
-    serviceName: "Zeke runner",
-  }),
-);
-
-/**
- * Sign-in, accounts, workspaces, members, channels, messages, invites and
- * the live connections, over Electron, the file system, the local cache
- * and the server. The local cache sits under them all, beside the
- * accounts, which delete an account's cache with its sign-in. The
- * workspaces follow the accounts (`Accounts.follow`), the members and
- * channels follow the selected workspace (`Workspaces.follow`), the
- * unread marks follow the workspaces and the channel on screen, the
- * messages follow the channel on screen (`Channels.follow`) and what the
- * unread marks say the person looks at (`Unread.followWatched`), the
- * notification settings follow the accounts, the notifications follow the
- * unread marks (the Dock's badge) and the channel list (a click's
- * channel) and read the settings, the reads from Slack follow the unread
- * marks (`SlackReads`), and the live connections follow the
- * workspaces and the channel on screen and call the rest, so each is built
- * on top of the ones it follows.
- */
 const servicesLayer = (
   build: DesktopBuild,
   { address: serverAddress, problem, storageFolder }: ServerChoice,
+  studioBootstrap: StudioBootstrap,
 ) => {
   // Each server's sign-ins and selection are kept apart; see `serverAddress.ts`.
   const storage = path.join(app.getPath("userData"), storageFolder);
@@ -452,7 +436,14 @@ const servicesLayer = (
     Layer.provideMerge(docSync),
   );
   const docMedia = DocMedia.layer.pipe(Layer.provide([server, electronDocMediaShell]));
-  return Layer.mergeAll(followedThreads, inbox, search, docs, docMedia).pipe(
+  const studio = studioServiceLayer({
+    build,
+    storageFolder,
+    storageRoot: storage,
+    appPageUrl: appPageUrl(),
+    bootstrap: studioBootstrap,
+  });
+  return Layer.mergeAll(followedThreads, inbox, search, docs, docMedia, studio).pipe(
     Layer.provideMerge(Layer.mergeAll(live, slackReads, messageLinks)),
     Layer.provideMerge(
       notifications.pipe(
@@ -557,6 +548,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     const searchHandlers = Promise.withResolvers<SearchIpcHandlers>();
     const docsHandlers = Promise.withResolvers<DocsIpcHandlers>();
     const docMediaHandlers = Promise.withResolvers<DocMediaIpcHandlers>();
+    const studioHandlers = Promise.withResolvers<StudioIpcHandlers>();
     // The window's doc edits come by `send`, not `invoke` (typing never
     // waits on main). Until the services are ready no doc is open, so
     // nothing is lost.
@@ -606,20 +598,38 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     answerWindowCalls(searchChannels, searchHandlers.promise);
     answerWindowCalls(docsChannels, docsHandlers.promise);
     answerWindowCalls(docMediaChannels, docMediaHandlers.promise);
+    answerWindowCalls(studioChannels, studioHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
     // Its settings, like the theme below, belong to the computer. The
     // accounts and the theme are files only an earlier run writes, read
     // before anything here can write them.
     const userData = app.getPath("userData");
-    const updates = yield* startUpdates(build, appPageUrl(), {
-      settingsFile: path.join(userData, "updates.json"),
-      earlierRunFiles: [
-        path.join(userData, serverChoice.storageFolder, "accounts.json"),
-        path.join(userData, "appearance.json"),
-        path.join(userData, "mac-options.json"),
-      ],
+    const studioBootstrap = yield* startStudioBootstrap({
+      storageRoot: path.join(userData, serverChoice.storageFolder),
+      runnerScriptPath: path.join(import.meta.dirname, "runner.js"),
+      onQuittingChanged: (next) => {
+        quitting = next;
+      },
+      onResetInstallingUpdate: () => {
+        installingUpdate = false;
+      },
     });
+    const hasActiveStudioRuns = studioBootstrap.hasActiveRuns;
+
+    const updates = yield* startUpdates(
+      build,
+      appPageUrl(),
+      {
+        settingsFile: path.join(userData, "updates.json"),
+        earlierRunFiles: [
+          path.join(userData, serverChoice.storageFolder, "accounts.json"),
+          path.join(userData, "appearance.json"),
+          path.join(userData, "mac-options.json"),
+        ],
+      },
+      studioBootstrap.updateInstallHooks,
+    );
     // Ready at once, unlike the handlers above, which wait for the accounts.
     answerWindowCalls(updatesChannels, Promise.resolve(updates.handlers));
     answerWindowCalls(releaseNotesChannels, Promise.resolve(updates.releaseNotesHandlers));
@@ -665,9 +675,11 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     // Electron would quit on its own.
     app.on("window-all-closed", () => {
       if (
+        !quitting &&
         quitsWhenLastWindowCloses({
           onMac,
           keepRunning: macOptions.isKeepRunningOn(),
+          hasActiveRuns: hasActiveStudioRuns(),
           installingUpdate,
         })
       ) {
@@ -687,8 +699,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       );
     }
 
-    yield* startRunner;
-    yield* createWindow(macOptions.isKeepRunningOn, windowLayout);
+    yield* createWindow(macOptions.isKeepRunningOn, hasActiveStudioRuns, windowLayout);
 
     // The Dock icon clicked, or the app opened again: the window hidden by
     // a close shows again as it was. A new one is built only when there is
@@ -696,7 +707,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) {
         installingUpdate = false;
-        Effect.runSync(createWindow(macOptions.isKeepRunningOn, windowLayout));
+        Effect.runSync(createWindow(macOptions.isKeepRunningOn, hasActiveStudioRuns, windowLayout));
       } else {
         Effect.runSync(showAppWindows(appPageUrl()));
       }
@@ -747,6 +758,9 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       searchHandlers.resolve(yield* makeSearchIpcHandlers);
       docsHandlers.resolve(yield* makeDocsIpcHandlers);
       docMediaHandlers.resolve(yield* makeDocMediaIpcHandlers);
+      const studioService = yield* Studio;
+      studioBootstrap.setActiveRunCountSource(() => studioService.activeRunCount());
+      studioHandlers.resolve(yield* makeStudioIpcHandlers);
       // Electron calls these outside this Effect; they run with its services.
       const services = yield* Effect.context<
         Accounts | Join | Unread | SlackReads | Attachments | Slack | DocSync
@@ -769,24 +783,19 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
       // once: the doc's save below can make the quit emit `before-quit` twice.
       const attachments = yield* Attachments;
       let removingUnsentUploads = false;
-      app.on("before-quit", () => {
-        if (!removingUnsentUploads) {
+      app.on("before-quit", (event) => {
+        if (!event.defaultPrevented && !removingUnsentUploads) {
           removingUnsentUploads = true;
           runFork(attachments.removeUnsentUploads);
         }
       });
       // The open doc's edits still queued in memory, and its merged copy,
-      // are written before the app exits.
+      // are written inside the unified `ShutdownCoordinator` before exit.
       const docSync = yield* DocSync;
-      app.on(
-        "before-quit",
-        makeQuitAfterSaving({
-          needsSave: () => Effect.runSync(docSync.needsSaveAtQuit),
-          save: () => runPromise(docSync.saveNow),
-          quit: () => app.quit(),
-          withinMillis: 3000,
-        }),
-      );
+      studioBootstrap.setDocSyncHooks({
+        needsSave: () => Effect.runSync(docSync.needsSaveAtQuit),
+        saveNow: () => runPromise(docSync.saveNow),
+      });
       // The window's real focus, from Electron: the channel on screen is
       // marked read only while the person can see it.
       // Focus also asks Slack whether the person read anything there (`SlackReads`).
@@ -804,7 +813,7 @@ const runApp = (build: DesktopBuild, serverChoice: ServerChoice, appLinks: AppLi
 
       // Keep the services, and the fibers they started, alive until the app quits.
       return yield* Effect.never;
-    }).pipe(Effect.provide(servicesLayer(build, serverChoice)));
+    }).pipe(Effect.provide(servicesLayer(build, serverChoice, studioBootstrap)));
   });
 
 const main = Effect.gen(function* () {
@@ -831,9 +840,6 @@ const main = Effect.gen(function* () {
     return yield* Effect.sync(() => app.quit());
   }
 
-  app.on("before-quit", () => {
-    quitting = true;
-  });
   // Electron's own updater on macOS, which electron-updater's install ends
   // in (see `installingUpdate`). Only an installed release ever installs.
   if (build === "installed" && onMac) {

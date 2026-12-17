@@ -1,0 +1,361 @@
+import type {
+  RunnerProviderCapability,
+  StudioActivityItem,
+  StudioApproval,
+  StudioMessage,
+  StudioPermissionMode,
+  StudioRun,
+} from "@zeke/shared";
+import { isTerminalRunStatus, upsertStudioActivity } from "@zeke/shared/studioState";
+import type {
+  RunnerSupervisorPhase,
+  StudioChatPage,
+  StudioChatSummary,
+  StudioPatch,
+} from "../../studioIpc.ts";
+
+/**
+ * Pure immutable patch reducers for Studio's scoped Zustand store.
+ * Kept separate from `studioStore.ts` so every delta rule is easy to test and
+ * keeps referential identity intact for untouched slices (narrow selectors).
+ */
+
+export interface ScopePatchTarget {
+  readonly chats: ReadonlyArray<StudioChatSummary>;
+  readonly activeRuns: ReadonlyArray<StudioRun>;
+  readonly pendingApprovals: ReadonlyArray<StudioApproval>;
+  readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
+  readonly runnerPhase: RunnerSupervisorPhase;
+  readonly notice: string | null;
+}
+
+const upsertChatSummary = (
+  chats: ReadonlyArray<StudioChatSummary>,
+  summary: StudioChatSummary,
+): ReadonlyArray<StudioChatSummary> => {
+  const without = chats.filter((entry) => entry.chat.chatId !== summary.chat.chatId);
+  const next = [summary, ...without];
+  next.sort((a, b) => {
+    const cmp = b.chat.updatedAt.localeCompare(a.chat.updatedAt);
+    return cmp !== 0 ? cmp : a.chat.chatId.localeCompare(b.chat.chatId);
+  });
+  return next;
+};
+
+const upsertActiveRun = (
+  activeRuns: ReadonlyArray<StudioRun>,
+  run: StudioRun,
+): ReadonlyArray<StudioRun> => {
+  const idx = activeRuns.findIndex((item) => item.runId === run.runId);
+  if (isTerminalRunStatus(run.status)) {
+    if (idx === -1) {
+      return activeRuns;
+    }
+    return [...activeRuns.slice(0, idx), ...activeRuns.slice(idx + 1)];
+  }
+  if (idx === -1) {
+    return [...activeRuns, run];
+  }
+  const next = activeRuns.slice();
+  next[idx] = run;
+  return next;
+};
+
+const upsertPendingApproval = (
+  pendingApprovals: ReadonlyArray<StudioApproval>,
+  approval: StudioApproval,
+): ReadonlyArray<StudioApproval> => {
+  const isNonTerminal = approval.status === "pending" || approval.status === "decided";
+  const idx = pendingApprovals.findIndex((item) => item.approvalId === approval.approvalId);
+  if (!isNonTerminal) {
+    if (idx === -1) {
+      return pendingApprovals;
+    }
+    return [...pendingApprovals.slice(0, idx), ...pendingApprovals.slice(idx + 1)];
+  }
+  if (idx === -1) {
+    return [...pendingApprovals, approval];
+  }
+  const next = pendingApprovals.slice();
+  next[idx] = approval;
+  return next;
+};
+
+export const applyScopePatches = (
+  current: ScopePatchTarget,
+  patches: ReadonlyArray<StudioPatch>,
+): {
+  readonly next: ScopePatchTarget;
+  readonly deletedChatIds: ReadonlyArray<string>;
+  readonly capabilitiesChanged: boolean;
+} => {
+  let chats = current.chats;
+  let activeRuns = current.activeRuns;
+  let pendingApprovals = current.pendingApprovals;
+  let capabilities = current.capabilities;
+  let runnerPhase = current.runnerPhase;
+  let notice = current.notice;
+  let capabilitiesChanged = false;
+  const deletedChatIds: Array<string> = [];
+
+  for (const patch of patches) {
+    switch (patch.kind) {
+      case "chat_upserted":
+        chats = upsertChatSummary(chats, patch.summary);
+        break;
+      case "chat_deleted":
+        chats = chats.filter((entry) => entry.chat.chatId !== patch.chatId);
+        activeRuns = activeRuns.filter((run) => run.chatId !== patch.chatId);
+        pendingApprovals = pendingApprovals.filter((a) => a.chatId !== patch.chatId);
+        deletedChatIds.push(patch.chatId);
+        break;
+      case "run_upserted":
+        activeRuns = upsertActiveRun(activeRuns, patch.run);
+        break;
+      case "approval_upserted":
+        pendingApprovals = upsertPendingApproval(pendingApprovals, patch.approval);
+        break;
+      case "runner_state_changed":
+        runnerPhase = patch.runnerPhase;
+        notice = patch.notice;
+        break;
+      case "capabilities_updated":
+        capabilities = patch.capabilities;
+        capabilitiesChanged = true;
+        break;
+      case "runner_error":
+        notice = patch.message;
+        break;
+      case "text_delta":
+      case "message_upserted":
+      case "activity_appended":
+        break;
+    }
+  }
+
+  return {
+    next: {
+      chats,
+      activeRuns,
+      pendingApprovals,
+      capabilities,
+      runnerPhase,
+      notice,
+    },
+    deletedChatIds,
+    capabilitiesChanged,
+  };
+};
+
+const upsertMessage = (
+  messages: ReadonlyArray<StudioMessage>,
+  message: StudioMessage,
+): ReadonlyArray<StudioMessage> => {
+  const idx = messages.findIndex((item) => item.messageId === message.messageId);
+  if (idx === -1) {
+    return [...messages, message];
+  }
+  const next = messages.slice();
+  next[idx] = message;
+  return next;
+};
+
+const applyTextDeltaToMessages = (
+  messages: ReadonlyArray<StudioMessage>,
+  patch: Extract<StudioPatch, { readonly kind: "text_delta" }>,
+): ReadonlyArray<StudioMessage> => {
+  const idx = messages.findIndex((item) => item.messageId === patch.messageId);
+  if (idx === -1) {
+    const created: StudioMessage = {
+      messageId: patch.messageId,
+      chatId: patch.chatId,
+      runId: patch.runId,
+      role: "assistant",
+      content: patch.delta,
+      attachments: [],
+      finalized: false,
+      createdAt: patch.createdAt,
+      updatedAt: patch.createdAt,
+    };
+    return [...messages, created];
+  }
+  const existing = messages[idx]!;
+  if (existing.finalized) {
+    return messages;
+  }
+  const next = messages.slice();
+  next[idx] = {
+    ...existing,
+    content: `${existing.content}${patch.delta}`,
+    updatedAt: patch.createdAt,
+  };
+  return next;
+};
+
+const upsertRun = (runs: ReadonlyArray<StudioRun>, run: StudioRun): ReadonlyArray<StudioRun> => {
+  const idx = runs.findIndex((item) => item.runId === run.runId);
+  if (idx === -1) {
+    return [...runs, run];
+  }
+  const next = runs.slice();
+  next[idx] = run;
+  return next;
+};
+
+const upsertApproval = (
+  approvals: ReadonlyArray<StudioApproval>,
+  approval: StudioApproval,
+): ReadonlyArray<StudioApproval> => {
+  const idx = approvals.findIndex((item) => item.approvalId === approval.approvalId);
+  if (idx === -1) {
+    return [...approvals, approval];
+  }
+  const next = approvals.slice();
+  next[idx] = approval;
+  return next;
+};
+
+export interface RemovableChatSlice {
+  readonly chats: ReadonlyArray<StudioChatSummary>;
+  readonly activeRuns: ReadonlyArray<StudioRun>;
+  readonly pendingApprovals: ReadonlyArray<StudioApproval>;
+  readonly selectedChatId: string | null;
+  readonly selectedPermissionMode: StudioPermissionMode;
+  readonly chatPages: Readonly<Record<string, StudioChatPage>>;
+  readonly chatRevisions: Readonly<Record<string, number>>;
+  readonly chatLoading: Readonly<Record<string, boolean>>;
+  readonly chatErrors: Readonly<Record<string, string | null>>;
+  readonly dirtyChats: Readonly<Record<string, boolean>>;
+  readonly draftsByChat: Readonly<Record<string, string>>;
+}
+
+/**
+ * Pure helper shared by `deleteChat`, `archiveChat`, `applyChangedEvent("chat_deleted")`,
+ * and `loadSnapshot` whenever chats disappear. Always resets `selectedPermissionMode`
+ * back to `"supervised"` if `selectedChatId` transitions from non-null to `null` so a
+ * subsequent new chat can never inherit an escalated permission mode.
+ */
+export const removeChatsFromState = (
+  prev: RemovableChatSlice,
+  chatIds: ReadonlyArray<string>,
+): {
+  readonly patch: Partial<RemovableChatSlice>;
+  readonly selectionCleared: boolean;
+} => {
+  if (chatIds.length === 0) {
+    return { patch: {}, selectionCleared: false };
+  }
+  const idSet = new Set(chatIds);
+  const nextPages = { ...prev.chatPages };
+  const nextRevs = { ...prev.chatRevisions };
+  const nextLoading = { ...prev.chatLoading };
+  const nextErrors = { ...prev.chatErrors };
+  const nextDirty = { ...prev.dirtyChats };
+  const nextDrafts = { ...prev.draftsByChat };
+
+  for (const id of idSet) {
+    delete nextPages[id];
+    delete nextRevs[id];
+    delete nextLoading[id];
+    delete nextErrors[id];
+    delete nextDirty[id];
+    delete nextDrafts[id];
+  }
+
+  const selectionCleared = prev.selectedChatId !== null && idSet.has(prev.selectedChatId);
+  return {
+    selectionCleared,
+    patch: {
+      chats: prev.chats.filter((entry) => !idSet.has(entry.chat.chatId)),
+      activeRuns: prev.activeRuns.filter((run) => !idSet.has(run.chatId)),
+      pendingApprovals: prev.pendingApprovals.filter((a) => !idSet.has(a.chatId)),
+      chatPages: nextPages,
+      chatRevisions: nextRevs,
+      chatLoading: nextLoading,
+      chatErrors: nextErrors,
+      dirtyChats: nextDirty,
+      draftsByChat: nextDrafts,
+      selectedChatId: selectionCleared ? null : prev.selectedChatId,
+      ...(selectionCleared ? { selectedPermissionMode: "supervised" as const } : {}),
+    },
+  };
+};
+
+const upsertActivity = (
+  activitiesByRun: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>,
+  runId: string,
+  incoming: StudioActivityItem,
+  realParentIds?: Set<string>,
+): Readonly<Record<string, ReadonlyArray<StudioActivityItem>>> => {
+  const existingList = activitiesByRun[runId] ?? [];
+  const nextList = upsertStudioActivity(existingList, incoming, realParentIds);
+  if (nextList === existingList) {
+    return activitiesByRun;
+  }
+  return {
+    ...activitiesByRun,
+    [runId]: nextList,
+  };
+};
+
+export const applyChatPatches = (
+  page: StudioChatPage,
+  patches: ReadonlyArray<StudioPatch>,
+  nextRevision: number,
+  realParentIdsByRun?: Map<string, Set<string>>,
+): StudioChatPage => {
+  let chat = page.chat;
+  let messages = page.messages;
+  let runs = page.runs;
+  let approvals = page.approvals;
+  let activities = page.activities;
+
+  for (const patch of patches) {
+    switch (patch.kind) {
+      case "text_delta":
+        messages = applyTextDeltaToMessages(messages, patch);
+        break;
+      case "message_upserted":
+        messages = upsertMessage(messages, patch.message);
+        break;
+      case "run_upserted":
+        runs = upsertRun(runs, patch.run);
+        break;
+      case "approval_upserted":
+        approvals = upsertApproval(approvals, patch.approval);
+        break;
+      case "activity_appended": {
+        let parentIds: Set<string> | undefined;
+        if (realParentIdsByRun !== undefined) {
+          parentIds = realParentIdsByRun.get(patch.runId);
+          if (parentIds === undefined) {
+            parentIds = new Set<string>();
+            realParentIdsByRun.set(patch.runId, parentIds);
+          }
+        }
+        activities = upsertActivity(activities, patch.runId, patch.item, parentIds);
+        break;
+      }
+      case "chat_upserted":
+        if (patch.summary.chat.chatId === page.chatId) {
+          chat = patch.summary.chat;
+        }
+        break;
+      case "chat_deleted":
+      case "runner_state_changed":
+      case "capabilities_updated":
+      case "runner_error":
+        break;
+    }
+  }
+
+  return {
+    ...page,
+    chatRevision: nextRevision,
+    chat,
+    messages,
+    runs,
+    approvals,
+    activities,
+  };
+};

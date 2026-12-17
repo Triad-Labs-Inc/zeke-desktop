@@ -1,9 +1,5 @@
 import { Effect } from "effect";
-import type {
-  CommitOutcome,
-  CommitTarget,
-  RunScopedRunnerPayload,
-} from "./runnerEventCommitter.ts";
+import type { CommitResult, CommitTarget, RunScopedRunnerPayload } from "./runnerEventCommitter.ts";
 import { safeErrorTag } from "./runnerSupervisorControls.ts";
 
 /**
@@ -30,11 +26,18 @@ export interface PendingRetryCommit<TTrack extends CommitTarget> {
   attempts: number;
 }
 
-export interface DurableAckTrackerOptions<TTrack extends CommitTarget> {
+export interface DurableAckTrackerOptions<TTrack extends CommitTarget, TDetail = unknown> {
   readonly getCurrentEpoch: () => number;
   readonly isStopped: () => boolean;
-  readonly commit: (track: TTrack, payload: RunScopedRunnerPayload) => Promise<CommitOutcome>;
-  readonly onCommitted: (track: TTrack, payload: RunScopedRunnerPayload) => void;
+  readonly commit: (
+    track: TTrack,
+    payload: RunScopedRunnerPayload,
+  ) => Promise<CommitResult<TDetail>>;
+  readonly onCommitted: (
+    track: TTrack,
+    payload: RunScopedRunnerPayload,
+    detail: TDetail | undefined,
+  ) => void;
   readonly onPermanentError?: (track: TTrack, payload: RunScopedRunnerPayload) => void;
   readonly sendAck: (epoch: number, ackedSeq: number) => void;
   readonly enqueueFlush: (flush: () => Promise<void>) => void;
@@ -71,8 +74,8 @@ export interface DurableAckTracker<TTrack extends CommitTarget> {
 const defaultBaseRetryMillis = 50;
 const defaultMaxRetryMillis = 2_000;
 
-export const makeDurableAckTracker = <TTrack extends CommitTarget>(
-  options: DurableAckTrackerOptions<TTrack>,
+export const makeDurableAckTracker = <TTrack extends CommitTarget, TDetail = unknown>(
+  options: DurableAckTrackerOptions<TTrack, TDetail>,
 ): DurableAckTracker<TTrack> => {
   const baseRetryDelayMillis = options.baseRetryDelayMillis ?? defaultBaseRetryMillis;
   const maxRetryDelayMillis = options.maxRetryDelayMillis ?? defaultMaxRetryMillis;
@@ -188,20 +191,20 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(
         if (targetEpoch !== undefined && item.epoch !== targetEpoch) {
           break;
         }
-        const outcome = await options.commit(item.track, item.payload);
+        const result = await options.commit(item.track, item.payload);
 
         // Re-fetch after await so concurrent `dropRun`/`clearAll` cannot be clobbered.
         const currentList = failedByRun.get(runId);
         if (currentList === undefined || currentList[0] !== item) {
           break;
         }
-        if (outcome === "committed") {
+        if (result.outcome === "committed") {
           currentList.shift();
           if (currentList.length === 0) {
             failedByRun.delete(runId);
           }
-          options.onCommitted(item.track, item.payload);
-        } else if (outcome === "retryable_error") {
+          options.onCommitted(item.track, item.payload, result.detail);
+        } else if (result.outcome === "retryable_error") {
           item.attempts += 1;
           break;
         } else {
@@ -269,12 +272,12 @@ export const makeDurableAckTracker = <TTrack extends CommitTarget>(
         scheduleRetry();
         return;
       }
-      const outcome = await options.commit(track, payload);
+      const result = await options.commit(track, payload);
       recordSeq(messageEpoch, seq);
-      if (outcome === "committed") {
-        options.onCommitted(track, payload);
+      if (result.outcome === "committed") {
+        options.onCommitted(track, payload, result.detail);
         emitContiguousAck(messageEpoch);
-      } else if (outcome === "retryable_error") {
+      } else if (result.outcome === "retryable_error") {
         // Keep the run active (even for RunTerminal) and retain for retry so
         // failed writes are never acknowledged past or silently abandoned.
         pushFailed({ epoch: messageEpoch, seq, track, payload, attempts: 1 });

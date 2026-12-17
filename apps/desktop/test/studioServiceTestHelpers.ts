@@ -1,0 +1,347 @@
+import type { AccountsView, WorkspacesView } from "@zeke/shared";
+import { Effect, Layer } from "effect";
+import { rmSync } from "node:fs";
+import path from "node:path";
+import { Accounts, type SignedInSession } from "../src/main/accounts/Accounts.ts";
+import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
+import { StudioStore, type StudioStoreService } from "../src/main/studio/store/StudioStore.ts";
+import { Studio, StudioConfig, StudioListener } from "../src/main/studio/Studio.ts";
+import {
+  StudioDirectories,
+  StudioDirectoriesConfig,
+  StudioFileShell,
+} from "../src/main/studio/StudioDirectories.ts";
+import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
+import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
+import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
+import type { StudioChangedEvent, StudioInvalidatedEvent } from "../src/studioIpc.ts";
+import { makePairedRunnerFactory, makeTempDir } from "./studioRunnerTestHelpers.ts";
+
+export const wsAId = "00000000-0000-4000-8000-000000000001";
+export const wsBId = "00000000-0000-4000-8000-000000000002";
+export const wsOtherId = "00000000-0000-4000-8000-000000000003";
+
+export const scopeA = { accountId: "acct-a", workspaceId: wsAId } as const;
+export const scopeB = { accountId: "acct-a", workspaceId: wsBId } as const;
+export const scopeOtherAccount = { accountId: "acct-b", workspaceId: wsOtherId } as const;
+
+export interface StudioServiceHarness {
+  readonly changed: Array<StudioChangedEvent>;
+  readonly invalidated: Array<StudioInvalidatedEvent>;
+  readonly trashedPaths: Array<string>;
+  readonly storeReadCounts: {
+    openScope: number;
+    listChats: number;
+    listMessages: number;
+    listRunEvents: number;
+    getChat: number;
+  };
+  readonly crashRunner: () => void;
+  readonly selectWorkspace: (accountId: string, workspaceId: string) => Effect.Effect<void>;
+  readonly beginSignOutAccount: (accountId: string) => Effect.Effect<void>;
+  readonly finishSignOutAccount: (accountId: string) => Effect.Effect<void>;
+  readonly signOutAccount: (accountId: string) => Effect.Effect<void>;
+  readonly layer: Layer.Layer<
+    Studio | StudioStore | StudioDirectories | RunnerSupervisor | Accounts | Workspaces
+  >;
+}
+
+export const makeStudioHarness = (options?: {
+  readonly adapters?: (controls: {
+    readonly crashCurrent: () => void;
+  }) => ReadonlyArray<HarnessAdapter>;
+  readonly enabled?: boolean;
+  readonly wrapStore?: (real: StudioStoreService) => Partial<StudioStoreService>;
+}): StudioServiceHarness => {
+  const storageRoot = makeTempDir("zeke-studio-svc-db-");
+  const studioRoot = makeTempDir("zeke-studio-svc-root-");
+  const changed: Array<StudioChangedEvent> = [];
+  const invalidated: Array<StudioInvalidatedEvent> = [];
+  const trashedPaths: Array<string> = [];
+  const storeReadCounts = {
+    openScope: 0,
+    listChats: 0,
+    listMessages: 0,
+    listRunEvents: 0,
+    getChat: 0,
+  };
+
+  let accountsView: AccountsView = {
+    _tag: "AccountsView",
+    server: "configured",
+    remembersAccounts: true,
+    accounts: [
+      { id: "acct-a", name: "Ada", email: "ada@test.invalid", status: "signed-in" },
+      { id: "acct-b", name: "Grace", email: "grace@test.invalid", status: "signed-in" },
+    ],
+    signIn: "idle",
+    notice: null,
+  };
+
+  let workspacesView: WorkspacesView = {
+    _tag: "WorkspacesView",
+    activeAccountId: "acct-a",
+    accounts: [
+      {
+        accountId: "acct-a",
+        status: "loaded",
+        workspaces: [
+          { id: wsAId, name: "Workspace A", role: "owner" },
+          { id: wsBId, name: "Workspace B", role: "member" },
+        ],
+      },
+      {
+        accountId: "acct-b",
+        status: "loaded",
+        workspaces: [{ id: wsOtherId, name: "Other WS", role: "owner" }],
+      },
+    ],
+    selected: { accountId: "acct-a", workspaceId: wsAId },
+    notice: null,
+  };
+
+  const accountFollowers: Array<Effect.Effect<void>> = [];
+  const signOutHooks: Array<(session: SignedInSession) => Effect.Effect<void>> = [];
+  const workspaceFollowers: Array<Effect.Effect<void>> = [];
+
+  const notifyAccounts = Effect.gen(function* () {
+    for (const follower of accountFollowers) {
+      yield* follower;
+    }
+  });
+  const notifyWorkspaces = Effect.gen(function* () {
+    for (const follower of workspaceFollowers) {
+      yield* follower;
+    }
+  });
+
+  const fakeAccountsLayer = Layer.succeed(
+    Accounts,
+    Accounts.of({
+      view: Effect.sync(() => accountsView),
+      startSignIn: Effect.sync(() => accountsView),
+      cancelSignIn: Effect.sync(() => accountsView),
+      completeSignIn: () => Effect.sync(() => accountsView),
+      checkAccounts: Effect.sync(() => accountsView),
+      checkUnreachableAccounts: Effect.void,
+      signOut: () => Effect.sync(() => accountsView),
+      showNotice: () => Effect.void,
+      noServerNotice: "",
+      signedInSessions: Effect.succeed([]),
+      liveSessions: Effect.succeed([]),
+      holdsToken: (session) =>
+        Effect.sync(() =>
+          accountsView.accounts.some(
+            (a) => a.id === session.accountId && a.status !== "signed-out",
+          ),
+        ),
+      follow: (follower) =>
+        Effect.sync(() => {
+          accountFollowers.push(follower);
+        }),
+      beforeSignOut: (hook) =>
+        Effect.sync(() => {
+          signOutHooks.push(hook);
+        }),
+    }),
+  );
+
+  const fakeWorkspacesLayer = Layer.succeed(
+    Workspaces,
+    Workspaces.of({
+      view: Effect.sync(() => workspacesView),
+      refresh: Effect.sync(() => workspacesView),
+      reload: () => Effect.void,
+      create: () => Effect.sync(() => workspacesView),
+      rename: () => Effect.sync(() => workspacesView),
+      delete: () => Effect.sync(() => workspacesView),
+      setLinkPreviews: () => Effect.sync(() => workspacesView),
+      setIcon: () => Effect.sync(() => workspacesView),
+      removeIcon: () => Effect.sync(() => workspacesView),
+      setMessageRetention: () =>
+        Effect.die(new Error("setMessageRetention unused in StudioService test")),
+      estimateMessageRetention: () => Effect.undefined,
+      select: (accountId, workspaceId) =>
+        Effect.gen(function* () {
+          workspacesView = {
+            ...workspacesView,
+            activeAccountId: accountId,
+            selected: { accountId, workspaceId },
+          };
+          yield* notifyWorkspaces;
+        }),
+      selectAccount: () => Effect.void,
+      showNotice: () => Effect.void,
+      joined: () => Effect.void,
+      workspaceGone: () => Effect.void,
+      left: () => Effect.void,
+      follow: (follower) =>
+        Effect.sync(() => {
+          workspaceFollowers.push(follower);
+        }),
+    }),
+  );
+
+  const fakeShellLayer = Layer.succeed(
+    StudioFileShell,
+    StudioFileShell.of({
+      trashItem: (filePath) =>
+        Effect.sync(() => {
+          trashedPaths.push(filePath);
+          rmSync(filePath, { recursive: true, force: true });
+        }),
+      showItemInFolder: () => Effect.void,
+      openPath: () => Effect.succeed(""),
+      pickFiles: Effect.succeed([]),
+      pickSavePath: () => Effect.succeed(null),
+    }),
+  );
+
+  const paired = makePairedRunnerFactory({
+    coalesceMillis: 2,
+    ...(options?.adapters !== undefined ? { adapters: options.adapters } : {}),
+  });
+
+  const baseStoreLayer = StudioStore.layer({ storageRoot });
+  const instrumentedStoreLayer = Layer.effect(
+    StudioStore,
+    Effect.gen(function* () {
+      const real = yield* StudioStore;
+      const base: StudioStoreService = {
+        ...real,
+        openScope: (scope) =>
+          Effect.sync(() => {
+            storeReadCounts.openScope += 1;
+          }).pipe(Effect.andThen(real.openScope(scope))),
+        listChats: (scope, listOpts) =>
+          Effect.sync(() => {
+            storeReadCounts.listChats += 1;
+          }).pipe(Effect.andThen(real.listChats(scope, listOpts))),
+        getChat: (scope, chatId) =>
+          Effect.sync(() => {
+            storeReadCounts.getChat += 1;
+          }).pipe(Effect.andThen(real.getChat(scope, chatId))),
+        listMessages: (scope, chatId) =>
+          Effect.sync(() => {
+            storeReadCounts.listMessages += 1;
+          }).pipe(Effect.andThen(real.listMessages(scope, chatId))),
+        listRunEvents: (scope, runId, afterSeq) =>
+          Effect.sync(() => {
+            storeReadCounts.listRunEvents += 1;
+          }).pipe(Effect.andThen(real.listRunEvents(scope, runId, afterSeq))),
+      };
+      return options?.wrapStore !== undefined ? { ...base, ...options.wrapStore(base) } : base;
+    }),
+  ).pipe(Layer.provide(baseStoreLayer));
+
+  const directoriesLayer = StudioDirectories.layer.pipe(
+    Layer.provide([
+      Layer.succeed(
+        StudioDirectoriesConfig,
+        StudioDirectoriesConfig.of({
+          studioRoot,
+          buildServerKey: "test:studio-svc",
+          storeDir: path.join(storageRoot, "studio"),
+        }),
+      ),
+      fakeShellLayer,
+    ]),
+  );
+
+  const supervisorLayer = RunnerSupervisor.layer({
+    spawnRunner: paired.factory,
+    baseBackoffMillis: 25,
+    maxBackoffMillis: 100,
+  }).pipe(Layer.provideMerge(instrumentedStoreLayer));
+
+  const listenerLayer = Layer.succeed(
+    StudioListener,
+    StudioListener.of({
+      changed: (event) =>
+        Effect.sync(() => {
+          changed.push(event);
+        }),
+      invalidated: (event) =>
+        Effect.sync(() => {
+          invalidated.push(event);
+        }),
+    }),
+  );
+
+  const studioLayer = Studio.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        fakeAccountsLayer,
+        fakeWorkspacesLayer,
+        supervisorLayer,
+        directoriesLayer,
+        listenerLayer,
+        Layer.succeed(StudioConfig, StudioConfig.of({ enabled: options?.enabled ?? true })),
+      ),
+    ),
+  );
+
+  const beginSignOutAccount = (accountId: string) =>
+    Effect.gen(function* () {
+      const session: SignedInSession = {
+        accountId,
+        token: "tok",
+      };
+      for (const hook of signOutHooks) {
+        yield* hook(session);
+      }
+    });
+
+  const finishSignOutAccount = (accountId: string) =>
+    Effect.gen(function* () {
+      accountsView = {
+        ...accountsView,
+        accounts: accountsView.accounts.map((a) =>
+          a.id === accountId ? { ...a, status: "signed-out" } : a,
+        ),
+      };
+      if (workspacesView.selected?.accountId === accountId) {
+        workspacesView = {
+          ...workspacesView,
+          selected: null,
+        };
+      }
+      yield* notifyAccounts;
+      yield* notifyWorkspaces;
+    });
+
+  return {
+    changed,
+    invalidated,
+    trashedPaths,
+    storeReadCounts,
+    crashRunner: () => paired.crashCurrent(),
+    selectWorkspace: (accountId, workspaceId) =>
+      Effect.gen(function* () {
+        workspacesView = {
+          ...workspacesView,
+          activeAccountId: accountId,
+          selected: { accountId, workspaceId },
+        };
+        yield* notifyWorkspaces;
+      }),
+    beginSignOutAccount,
+    finishSignOutAccount,
+    signOutAccount: (accountId) =>
+      beginSignOutAccount(accountId).pipe(Effect.andThen(finishSignOutAccount(accountId))),
+    layer: studioLayer,
+  };
+};
+
+export const manyTokensAdapter = (): HarnessAdapter => ({
+  ...makeFakeAdapter({ provider: "claude-code" }),
+  startRun: async (input) => {
+    input.emitter.emitStarted();
+    for (let i = 0; i < 15; i += 1) {
+      input.emitter.emitTextDelta(`chunk-${i} `);
+      await new Promise((r) => setTimeout(r, 4));
+    }
+    input.emitter.emitTerminal({ status: "completed" });
+    return { cancel: async () => {}, done: Promise.resolve() };
+  },
+});

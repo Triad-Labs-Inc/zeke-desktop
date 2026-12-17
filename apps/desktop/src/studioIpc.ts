@@ -1,0 +1,297 @@
+import type {
+  RunnerProviderCapability,
+  RunTarget,
+  StudioActivityItem,
+  StudioApproval,
+  StudioApprovalDecision,
+  StudioAttachmentRef,
+  StudioChat,
+  StudioMessage,
+  StudioRun,
+  StudioScope,
+} from "@zeke/shared";
+import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
+
+export type { RunnerSupervisorPhase };
+
+/**
+ * Effect-free IPC contracts for Agentic Studio's private-chat loop, separated
+ * from `ipc.ts` (which spreads `StudioIpcChannel` into `IpcChannel` and extends
+ * `ZekeApi` with `StudioZekeApi`), following `docsIpc.ts` conventions.
+ */
+
+export const StudioIpcChannel = {
+  getStudioSnapshot: "studio:get-snapshot",
+  getStudioChatPage: "studio:get-chat-page",
+  createStudioChat: "studio:create-chat",
+  updateStudioDraft: "studio:update-draft",
+  archiveStudioChat: "studio:archive-chat",
+  deleteStudioChat: "studio:delete-chat",
+  setStudioVisibleChat: "studio:set-visible-chat",
+  startStudioRun: "studio:start-run",
+  cancelStudioRun: "studio:cancel-run",
+  decideStudioApproval: "studio:decide-approval",
+  recoverStudioRun: "studio:recover-run",
+  getStudioCapabilities: "studio:get-capabilities",
+  hasStudioAccountData: "studio:has-account-data",
+  deleteStudioAccountData: "studio:delete-account-data",
+  /** Main -> window: revisioned incremental patch for active scope or visible chat. */
+  studioChanged: "studio:changed",
+  /** Main -> window: coarse invalidation for hidden chats, scope switches, or crashes. */
+  studioInvalidated: "studio:invalidated",
+} as const;
+
+export const studioChannels = [
+  StudioIpcChannel.getStudioSnapshot,
+  StudioIpcChannel.getStudioChatPage,
+  StudioIpcChannel.createStudioChat,
+  StudioIpcChannel.updateStudioDraft,
+  StudioIpcChannel.archiveStudioChat,
+  StudioIpcChannel.deleteStudioChat,
+  StudioIpcChannel.setStudioVisibleChat,
+  StudioIpcChannel.startStudioRun,
+  StudioIpcChannel.cancelStudioRun,
+  StudioIpcChannel.decideStudioApproval,
+  StudioIpcChannel.recoverStudioRun,
+  StudioIpcChannel.getStudioCapabilities,
+  StudioIpcChannel.hasStudioAccountData,
+  StudioIpcChannel.deleteStudioAccountData,
+] as const;
+
+export type StudioChannel = (typeof studioChannels)[number];
+
+export type StudioStream = "scope" | `chat:${string}`;
+
+export const studioChatStream = (chatId: string): `chat:${string}` => `chat:${chatId}`;
+
+export const parseStudioChatStream = (stream: StudioStream): string | null => {
+  if (!stream.startsWith("chat:")) {
+    return null;
+  }
+  const chatId = stream.slice("chat:".length);
+  return chatId.length > 0 ? chatId : null;
+};
+
+export type StudioRecoverMode = "retry" | "continue";
+
+export type StudioErrorCode =
+  | "disabled"
+  | "invalid_request"
+  | "not_signed_in"
+  | "scope_mismatch"
+  | "not_found"
+  | "idempotency_conflict"
+  | "invalid_state"
+  | "storage_recovery_required"
+  | "storage_error"
+  | "internal_error";
+
+export type StudioAnswer<T> =
+  | { readonly ok: true; readonly data: T }
+  | {
+      readonly ok: false;
+      readonly error: StudioErrorCode;
+      readonly message: string;
+    };
+
+export interface StudioChatSummary {
+  readonly chat: StudioChat;
+  readonly activeRunStatus: StudioRun["status"] | null;
+  readonly pendingApprovalCount: number;
+  readonly hasInterruptedRun: boolean;
+}
+
+export interface StudioSnapshot {
+  readonly enabled: boolean;
+  readonly scope: StudioScope | null;
+  readonly scopeRevision: number;
+  readonly chats: ReadonlyArray<StudioChatSummary>;
+  readonly activeRuns: ReadonlyArray<StudioRun>;
+  readonly pendingApprovals: ReadonlyArray<StudioApproval>;
+  readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
+  readonly runnerPhase: RunnerSupervisorPhase;
+  readonly notice: string | null;
+}
+
+export interface StudioChatPage {
+  readonly scope: StudioScope;
+  readonly chatId: string;
+  readonly chatRevision: number;
+  readonly chat: StudioChat;
+  readonly messages: ReadonlyArray<StudioMessage>;
+  readonly runs: ReadonlyArray<StudioRun>;
+  readonly approvals: ReadonlyArray<StudioApproval>;
+  readonly activities: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>;
+}
+
+export type StudioPatch =
+  | {
+      readonly kind: "text_delta";
+      readonly chatId: string;
+      readonly runId: string;
+      readonly messageId: string;
+      readonly delta: string;
+      readonly createdAt: string;
+    }
+  | {
+      readonly kind: "chat_upserted";
+      readonly summary: StudioChatSummary;
+    }
+  | {
+      readonly kind: "chat_deleted";
+      readonly chatId: string;
+    }
+  | {
+      readonly kind: "message_upserted";
+      readonly message: StudioMessage;
+    }
+  | {
+      readonly kind: "run_upserted";
+      readonly run: StudioRun;
+    }
+  | {
+      readonly kind: "approval_upserted";
+      readonly approval: StudioApproval;
+    }
+  | {
+      readonly kind: "activity_appended";
+      readonly chatId: string;
+      readonly runId: string;
+      readonly item: StudioActivityItem;
+    }
+  | {
+      readonly kind: "runner_state_changed";
+      readonly runnerPhase: RunnerSupervisorPhase;
+      readonly notice: string | null;
+    }
+  | {
+      readonly kind: "capabilities_updated";
+      readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
+    }
+  | {
+      readonly kind: "runner_error";
+      readonly chatId: string | null;
+      readonly runId: string | null;
+      readonly code: string;
+      readonly message: string;
+    };
+
+export interface StudioChangedEvent {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly stream: StudioStream;
+  readonly baseRevision: number;
+  readonly nextRevision: number;
+  readonly patches: ReadonlyArray<StudioPatch>;
+}
+
+export type StudioInvalidationReason =
+  | "scope_changed"
+  | "background_chat_changed"
+  | "runner_crashed"
+  | "runner_stopped"
+  | "reconciled"
+  | "resync_required";
+
+export interface StudioInvalidatedEvent {
+  readonly accountId: string | null;
+  readonly workspaceId: string | null;
+  readonly stream: StudioStream;
+  readonly baseRevision: number;
+  readonly nextRevision: number;
+  readonly reason: StudioInvalidationReason;
+  readonly chatId?: string | null;
+}
+
+/**
+ * Optional renderer-supplied scope guard: Main NEVER trusts this to choose a
+ * database or scope — Main always derives the active scope from `Accounts` +
+ * `Workspaces` and rejects mismatches with `scope_mismatch`.
+ */
+export interface StudioExpectedScopeGuard {
+  readonly expectedScope?: StudioScope;
+}
+
+export interface StudioCreateChatRequest extends StudioExpectedScopeGuard {
+  readonly title?: string;
+  readonly lastTarget?: RunTarget | null;
+}
+
+export interface StudioUpdateDraftRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  readonly draftText: string;
+  readonly lastTarget?: RunTarget | null;
+}
+
+export interface StudioStartRunRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  readonly clientRequestId: string;
+  readonly prompt: string;
+  readonly target: RunTarget;
+  readonly attachments?: ReadonlyArray<StudioAttachmentRef>;
+}
+
+export interface StudioCancelRunRequest extends StudioExpectedScopeGuard {
+  readonly runId: string;
+}
+
+export interface StudioDecideApprovalRequest extends StudioExpectedScopeGuard {
+  readonly runId: string;
+  readonly approvalId: string;
+  readonly decision: StudioApprovalDecision;
+  readonly decisionNote?: string | null;
+}
+
+export interface StudioRecoverRunRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  readonly runId: string;
+  readonly mode: StudioRecoverMode;
+  readonly clientRequestId: string;
+}
+
+export interface StudioZekeApi {
+  readonly getStudioSnapshot: () => Promise<StudioSnapshot>;
+  readonly getStudioChatPage: (
+    chatId: string,
+    expectedScope?: StudioScope,
+  ) => Promise<StudioAnswer<StudioChatPage>>;
+  readonly createStudioChat: (
+    request?: StudioCreateChatRequest,
+  ) => Promise<StudioAnswer<StudioChat>>;
+  readonly updateStudioDraft: (
+    request: StudioUpdateDraftRequest,
+  ) => Promise<StudioAnswer<StudioChat>>;
+  readonly archiveStudioChat: (
+    chatId: string,
+    expectedScope?: StudioScope,
+  ) => Promise<StudioAnswer<StudioChat>>;
+  readonly deleteStudioChat: (
+    chatId: string,
+    expectedScope?: StudioScope,
+  ) => Promise<StudioAnswer<{ readonly deleted: boolean; readonly trashedFolder: boolean }>>;
+  readonly setStudioVisibleChat: (
+    chatId: string | null,
+    expectedScope?: StudioScope,
+  ) => Promise<void>;
+  readonly startStudioRun: (
+    request: StudioStartRunRequest,
+  ) => Promise<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;
+  readonly cancelStudioRun: (
+    request: StudioCancelRunRequest,
+  ) => Promise<StudioAnswer<{ readonly cancelled: boolean }>>;
+  readonly decideStudioApproval: (
+    request: StudioDecideApprovalRequest,
+  ) => Promise<StudioAnswer<StudioApproval>>;
+  readonly recoverStudioRun: (
+    request: StudioRecoverRunRequest,
+  ) => Promise<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;
+  readonly getStudioCapabilities: (
+    refresh?: boolean,
+  ) => Promise<ReadonlyArray<RunnerProviderCapability>>;
+  readonly hasStudioAccountData: (accountId: string) => Promise<boolean>;
+  readonly deleteStudioAccountData: (
+    accountId: string,
+  ) => Promise<StudioAnswer<{ readonly trashedAccount: boolean }>>;
+  readonly onStudioChanged: (listener: (event: StudioChangedEvent) => void) => () => void;
+  readonly onStudioInvalidated: (listener: (event: StudioInvalidatedEvent) => void) => () => void;
+}

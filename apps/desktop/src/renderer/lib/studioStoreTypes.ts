@@ -1,0 +1,140 @@
+import type {
+  RunnerProviderCapability,
+  StudioApproval,
+  StudioApprovalDecision,
+  StudioPermissionMode,
+  StudioProvider,
+  StudioReasoningEffort,
+  StudioRun,
+  StudioScope,
+} from "@zeke/shared";
+import { sameStudioScope } from "@zeke/shared/studioState";
+import type {
+  RunnerSupervisorPhase,
+  StudioChangedEvent,
+  StudioChatPage,
+  StudioChatSummary,
+  StudioInvalidatedEvent,
+  StudioRecoverMode,
+  StudioZekeApi,
+} from "../../studioIpc.ts";
+
+/**
+ * State, action, and initial-slice definitions for Studio's scoped Zustand store.
+ */
+
+export { sameStudioScope };
+
+export const newChatDraftKey = "__new__";
+
+export const draftKeyOf = (chatId: string | null): string => chatId ?? newChatDraftKey;
+
+export const makeClientRequestId = (): string => {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+};
+
+export interface StudioStoreState {
+  readonly scope: StudioScope | null;
+  readonly scopeGeneration: number;
+  readonly visible: boolean;
+  readonly enabled: boolean;
+  readonly loadingSnapshot: boolean;
+  readonly snapshotLoaded: boolean;
+  readonly snapshotError: string | null;
+  readonly scopeRevision: number;
+  readonly chats: ReadonlyArray<StudioChatSummary>;
+  readonly activeRuns: ReadonlyArray<StudioRun>;
+  readonly pendingApprovals: ReadonlyArray<StudioApproval>;
+  readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
+  readonly runnerPhase: RunnerSupervisorPhase;
+  readonly notice: string | null;
+  readonly selectedChatId: string | null;
+  readonly chatPages: Readonly<Record<string, StudioChatPage>>;
+  readonly chatRevisions: Readonly<Record<string, number>>;
+  readonly chatLoading: Readonly<Record<string, boolean>>;
+  readonly chatErrors: Readonly<Record<string, string | null>>;
+  readonly dirtyChats: Readonly<Record<string, boolean>>;
+  readonly draftsByChat: Readonly<Record<string, string>>;
+  readonly selectedProvider: StudioProvider;
+  readonly selectedModel: string;
+  readonly selectedReasoningEffort: StudioReasoningEffort | undefined;
+  readonly selectedPermissionMode: StudioPermissionMode;
+  readonly userPickedModel: boolean;
+  readonly busyAction: boolean;
+  readonly sending: boolean;
+  readonly actionError: string | null;
+}
+
+export interface StudioStoreActions {
+  readonly setScope: (nextScope: StudioScope | null) => void;
+  readonly setVisible: (visible: boolean) => void;
+  readonly loadSnapshot: () => Promise<void>;
+  readonly loadChatPage: (chatId: string) => Promise<void>;
+  readonly selectChat: (chatId: string | null) => Promise<void>;
+  readonly startNewChat: () => void;
+  readonly setDraft: (chatId: string | null, text: string) => void;
+  readonly flushDraft: (chatId: string) => Promise<void>;
+  readonly setModelSelection: (provider: StudioProvider, model: string) => void;
+  readonly setPermissionMode: (mode: StudioPermissionMode) => void;
+  readonly sendPrompt: (prompt: string) => Promise<boolean>;
+  readonly cancelRun: (runId: string) => Promise<void>;
+  readonly decideApproval: (
+    runId: string,
+    approvalId: string,
+    decision: StudioApprovalDecision,
+  ) => Promise<void>;
+  readonly recoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
+  readonly archiveChat: (chatId: string) => Promise<void>;
+  readonly deleteChat: (chatId: string) => Promise<void>;
+  readonly refreshCapabilities: (force?: boolean) => Promise<void>;
+  readonly dismissError: () => void;
+  readonly applyChangedEvent: (event: StudioChangedEvent) => void;
+  readonly applyInvalidatedEvent: (event: StudioInvalidatedEvent) => void;
+  readonly resetForTests: () => void;
+}
+
+export type StudioStoreSlice = StudioStoreState & { readonly actions: StudioStoreActions };
+
+export type StudioApiProvider = () => StudioZekeApi | undefined;
+
+export const initialScopedFields = (): Omit<
+  StudioStoreState,
+  "scope" | "scopeGeneration" | "visible" | "enabled" | "capabilities" | "runnerPhase"
+> => ({
+  loadingSnapshot: false,
+  snapshotLoaded: false,
+  snapshotError: null,
+  scopeRevision: 0,
+  chats: [],
+  activeRuns: [],
+  pendingApprovals: [],
+  notice: null,
+  selectedChatId: null,
+  chatPages: {},
+  chatRevisions: {},
+  chatLoading: {},
+  chatErrors: {},
+  dirtyChats: {},
+  draftsByChat: {},
+  selectedProvider: "claude-code",
+  selectedModel: "claude-sonnet-4-6",
+  selectedReasoningEffort: "medium",
+  selectedPermissionMode: "supervised",
+  userPickedModel: false,
+  busyAction: false,
+  sending: false,
+  actionError: null,
+});
+
+export const initialStudioStoreState = (): StudioStoreState => ({
+  scope: null,
+  scopeGeneration: 0,
+  visible: false,
+  enabled: false,
+  capabilities: [],
+  runnerPhase: "idle",
+  ...initialScopedFields(),
+});

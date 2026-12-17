@@ -41,9 +41,11 @@ import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
 import type { TitleBar } from "../src/titleBar.ts";
+import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import { type FakeDocsOptions, fakeDocsApi } from "./fakeDocs.ts";
 import { type FakeInboxOptions, fakeInboxApi } from "./fakeInbox.ts";
 import { type FakeSearchOptions, fakeSearchApi } from "./fakeSearch.ts";
+import { type FakeStudioOptions, fakeStudioApi } from "./fakeStudio.ts";
 import { type FakeThreadsOptions, fakeThreadsApi } from "./fakeThreads.ts";
 
 /**
@@ -514,7 +516,8 @@ export function stubZeke(
   options: FakeThreadsOptions &
     FakeInboxOptions &
     FakeSearchOptions &
-    FakeDocsOptions & {
+    FakeDocsOptions &
+    FakeStudioOptions & {
       view?: AccountsViewEncoded;
       /** Answers the first ask for the accounts; defaults to the current view. */
       getAccounts?: ZekeApi["getAccounts"];
@@ -760,6 +763,8 @@ export function stubZeke(
   const inbox = fakeInboxApi(options);
   const search = fakeSearchApi(options);
   const docs = fakeDocsApi(options);
+  const studio = fakeStudioApi(options);
+  studioStore.getState().actions.resetForTests();
   /** Every `setChannelNotify` call, as the window passed it. */
   const channelNotifyCalls: Array<{
     accountId: string;
@@ -868,6 +873,7 @@ export function stubZeke(
     ...inbox.api,
     ...search.api,
     ...docs.api,
+    ...studio.api,
     getAccounts: options.getAccounts ?? (() => Promise.resolve(current)),
     startSignIn: () => respond("startSignIn"),
     cancelSignIn: () => respond("cancelSignIn"),
@@ -1691,6 +1697,10 @@ export function stubZeke(
     pushOpenSettings(section: unknown) {
       for (const listener of openSettingsListeners) listener(section);
     },
+    studioCalls: studio.studioCalls,
+    setStudioSnapshot: studio.setStudioSnapshot,
+    pushStudioChanged: studio.pushStudioChanged,
+    pushStudioInvalidated: studio.pushStudioInvalidated,
   };
 }
 

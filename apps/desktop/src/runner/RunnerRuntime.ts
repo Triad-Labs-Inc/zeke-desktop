@@ -1,5 +1,5 @@
-import { MainToRunnerEnvelope } from "@zeke/shared";
-import { Effect, Schema } from "effect";
+import { ApprovalRequestedEvent, MainToRunnerEnvelope } from "@zeke/shared";
+import { Effect, Option, Schema } from "effect";
 import type {
   AdapterApprovalOutcome,
   AdapterRunEmitter,
@@ -92,6 +92,7 @@ interface ActiveRunEntry {
   readonly settledPromise: Promise<void>;
   boundSessionId: string | undefined;
   abortedByShutdown: boolean;
+  terminalReserved: boolean;
   terminalEmitted: boolean;
 }
 
@@ -130,10 +131,14 @@ const startAdapterRun = (args: {
     resolveSettled = resolve;
   });
 
-  const emitTerminalOnce: AdapterRunEmitter["emitTerminal"] = (info) => {
-    if (runEntry.terminalEmitted) {
+  const emitTerminalInternal = (
+    info: Parameters<AdapterRunEmitter["emitTerminal"]>[0],
+    allowReserved = false,
+  ) => {
+    if (runEntry.terminalEmitted || (!allowReserved && runEntry.terminalReserved)) {
       return;
     }
+    runEntry.terminalReserved = false;
     runEntry.terminalEmitted = true;
     coalescer.flush(command.runId);
     rejectPendingApprovals(runEntry, `run_${info.status}`);
@@ -159,6 +164,10 @@ const startAdapterRun = (args: {
     });
   };
 
+  const emitTerminalOnce: AdapterRunEmitter["emitTerminal"] = (info) => {
+    emitTerminalInternal(info, false);
+  };
+
   const runEntry: ActiveRunEntry = {
     runId: command.runId,
     abortController,
@@ -168,6 +177,7 @@ const startAdapterRun = (args: {
     settledPromise,
     boundSessionId: command.providerSessionId ?? undefined,
     abortedByShutdown: false,
+    terminalReserved: false,
     terminalEmitted: false,
   };
   activeRuns.set(command.runId, runEntry);
@@ -213,11 +223,26 @@ const startAdapterRun = (args: {
           reject(new Error("duplicate_approval_id"));
           return;
         }
-        runEntry.emittedApprovalIds.add(request.approvalId);
-        coalescer.flush(command.runId);
-        runEntry.pendingApprovals.set(request.approvalId, { resolve, reject });
-        const accepted = queue.emit({
-          _tag: "ApprovalRequested",
+        const failApprovalDelivery = (errorCode: string, errorMessage: string) => {
+          // Reserve terminal ownership BEFORE invoking abort listeners or native interrupts
+          // so synchronous callbacks cannot race ahead and emit `cancelled`.
+          runEntry.terminalReserved = true;
+          reject(new Error(errorCode));
+          abortController.abort(errorCode);
+          void Effect.runPromise(
+            processHost.terminateRun(command.runId, cancelTerminateGraceMillis, errorCode),
+          ).catch(() => undefined);
+          emitTerminalInternal(
+            {
+              status: "failed",
+              errorCode,
+              errorMessage,
+            },
+            true,
+          );
+        };
+        const candidatePayload = {
+          _tag: "ApprovalRequested" as const,
           runId: command.runId,
           approvalId: request.approvalId,
           kind: request.kind,
@@ -226,27 +251,30 @@ const startAdapterRun = (args: {
           technicalDetails: request.technicalDetails ?? null,
           targetPath: request.targetPath ?? null,
           requestedAt: nowIso(),
-        });
+        };
+        const validated = Schema.decodeUnknownOption(ApprovalRequestedEvent)(candidatePayload);
+        if (Option.isNone(validated)) {
+          // Reject malformed approval requests before registering a waiter so Main
+          // never silently drops the envelope and leaves the task hanging forever.
+          failApprovalDelivery(
+            "invalid_approval_request",
+            "This task requested an invalid approval and was stopped.",
+          );
+          return;
+        }
+        runEntry.emittedApprovalIds.add(request.approvalId);
+        coalescer.flush(command.runId);
+        runEntry.pendingApprovals.set(request.approvalId, { resolve, reject });
+        const accepted = queue.emit(validated.value);
         if (!accepted) {
-          // Never leave the adapter awaiting an approval that Main will never receive:
+          // Never leave the task awaiting an approval that Main will never receive:
           // reject immediately, terminate children, and fail the run with overflow.
           runEntry.pendingApprovals.delete(request.approvalId);
           runEntry.emittedApprovalIds.delete(request.approvalId);
-          reject(new Error("runner_queue_overflow"));
-          abortController.abort("runner_queue_overflow");
-          void Effect.runPromise(
-            processHost.terminateRun(
-              command.runId,
-              cancelTerminateGraceMillis,
-              "runner_queue_overflow",
-            ),
-          ).catch(() => undefined);
-          emitTerminalOnce({
-            status: "failed",
-            errorCode: "runner_queue_overflow",
-            errorMessage:
-              "Outbound runner queue limit exceeded; approval request could not be delivered.",
-          });
+          failApprovalDelivery(
+            "runner_queue_overflow",
+            "Task output exceeded limits; approval request could not be delivered.",
+          );
         }
       }),
     emitApprovalSettled: (approvalId) => {
@@ -297,6 +325,7 @@ const startAdapterRun = (args: {
         prompt: command.prompt,
         fallbackPrompt: command.fallbackPrompt ?? null,
         workDir: command.workDir,
+        protectedRoots: command.protectedRoots,
         inputsDir: command.inputsDir ?? null,
         attachments: command.attachments,
         target: command.target,
@@ -329,7 +358,7 @@ const startAdapterRun = (args: {
         emitTerminalOnce({
           status: abortController.signal.aborted ? "cancelled" : "failed",
           errorCode: "adapter_error",
-          errorMessage: error instanceof Error ? error.message : "Adapter execution failed.",
+          errorMessage: error instanceof Error ? error.message : "This task stopped unexpectedly.",
         });
       }
     })
@@ -474,7 +503,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
         runId: command.runId,
         status: "failed",
         errorCode: "adapter_not_registered",
-        errorMessage: `No adapter registered for ${command.target.provider}.`,
+        errorMessage: "This AI tool is not available yet.",
         finishedAt: nowIso(),
       });
       return;

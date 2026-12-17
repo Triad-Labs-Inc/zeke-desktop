@@ -137,6 +137,10 @@ export interface StudioDirectoriesService {
     importId: string,
     sourcePath: string,
   ) => Effect.Effect<StudioAttachmentRef, StudioDirectoryError>;
+  readonly validateAttachmentRelativePath: (
+    scope: StudioScope,
+    relativePath: string,
+  ) => Effect.Effect<string, StudioDirectoryError>;
   readonly trashChatWorkDir: (
     scope: StudioScope,
     chatId: string,
@@ -521,6 +525,55 @@ const makeStudioDirectories = Effect.gen(function* () {
       "account",
     );
 
+  const validateAttachmentRelativePath = (
+    scope: StudioScope,
+    relativePath: string,
+  ): Effect.Effect<string, StudioDirectoryError> =>
+    Effect.try({
+      try: () => {
+        if (
+          relativePath.length === 0 ||
+          relativePath.includes("\0") ||
+          relativePath.includes("\\") ||
+          relativePath.startsWith("/") ||
+          /^[A-Za-z]:/.test(relativePath)
+        ) {
+          throw new StudioPathContainmentError({
+            reason: "outside_root",
+            message: "Attachment path must stay inside this workspace's Studio folder.",
+          });
+        }
+        const segments = relativePath.split("/");
+        if (
+          segments.length < 2 ||
+          segments.some((s) => s.length === 0 || s === "." || s === "..")
+        ) {
+          throw new StudioPathContainmentError({
+            reason: "outside_root",
+            message: "Attachment path must stay inside this workspace's Studio folder.",
+          });
+        }
+        const { scopeDir } = buildScopeBase(buildRoot, scope);
+        const { importsRootDir, libraryRootDir } = buildScopeRoots(buildRoot, scope);
+        const allowedRoot =
+          segments[0] === "imports"
+            ? importsRootDir
+            : segments[0] === "library"
+              ? libraryRootDir
+              : null;
+        if (allowedRoot === null) {
+          throw new StudioPathContainmentError({
+            reason: "outside_root",
+            message: "Attachment path must stay inside Studio imports or library.",
+          });
+        }
+        const candidatePath = path.join(scopeDir, ...segments);
+        assertContainedPath(config.studioRoot, candidatePath);
+        return assertContainedPath(allowedRoot, candidatePath);
+      },
+      catch: (error) => toDirectoryError(error, "Attachment path is outside this workspace."),
+    });
+
   const service: StudioDirectoriesService = {
     buildServerHash,
     accountDir: (accountId) => buildAccountDir(buildRoot, accountId),
@@ -536,6 +589,7 @@ const makeStudioDirectories = Effect.gen(function* () {
     ensureChatWorkDir,
     ensureLibraryFileDirectories,
     copyAttachmentToImports,
+    validateAttachmentRelativePath,
     trashChatWorkDir,
     hasAccountDirectories,
     trashAccountDirectories,

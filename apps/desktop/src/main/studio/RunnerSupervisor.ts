@@ -10,7 +10,11 @@ import {
 import { Context, Effect, Layer, Schema } from "effect";
 import { makeEpochPgidRegistry } from "./pgidRegistry.ts";
 import { makeDurableAckTracker } from "./runnerAckTracker.ts";
-import { commitRunPayload, finalizeTracksAsInterrupted } from "./runnerEventCommitter.ts";
+import {
+  type CommittedRunEventDetail,
+  commitRunPayload,
+  finalizeTracksAsInterrupted,
+} from "./runnerEventCommitter.ts";
 import { makeRunnerPowerLifecycle } from "./runnerPowerLifecycle.ts";
 import {
   type LivenessAnswer,
@@ -69,6 +73,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     const runSync = Effect.runSyncWith(effectContext);
     const limits = options.limits ?? defaultRunnerLimits;
     const livenessTimeoutMillis = options.livenessTimeoutMillis ?? 3_000;
+    const forgetStopTimeoutMillis = options.forgetStopTimeoutMillis ?? 1_500;
     const ackRetryBaseMillis = options.ackRetryBaseMillis ?? 50;
     const ackRetryMaxMillis = options.ackRetryMaxMillis ?? 2_000;
     const pgids = makeEpochPgidRegistry(options.pgidKillGraceMillis ?? 500);
@@ -93,8 +98,16 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
 
     const activeRuns = new Map<string, ActiveRunTrack>();
     const overflowedRuns = new Map<string, { readonly code: string; readonly message: string }>();
+    const forgetStopWaiters = new Map<string, () => void>();
     const listeners = new Set<(event: SupervisedStudioEvent) => void>();
     const readyWaiters = new Set<(ready: boolean) => void>();
+
+    const resolveAllForgetStopWaiters = () => {
+      for (const resolve of Array.from(forgetStopWaiters.values())) {
+        resolve();
+      }
+      forgetStopWaiters.clear();
+    };
 
     const isShuttingDownOrStopped = () => phase === "shutting_down" || phase === "stopped";
 
@@ -188,19 +201,60 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     const capabilityProbes =
       makeProbeChannel<ReadonlyArray<RunnerProviderCapability>>(postToRunner);
 
-    const ackTracker = makeDurableAckTracker<ActiveRunTrack>({
+    const ackTracker = makeDurableAckTracker<ActiveRunTrack, CommittedRunEventDetail>({
       getCurrentEpoch: () => epoch,
       isStopped: isShuttingDownOrStopped,
       commit: (track, payload) => runPromise(commitRunPayload(store, track, payload)),
-      onCommitted: (track, payload) => {
+      onCommitted: (track, payload, detail) => {
         if (payload["_tag"] === "RunTerminal") {
           completeRun(payload.runId);
         }
-        notify({ kind: "committed", scope: track.scope, runId: payload.runId });
+        notify({
+          kind: "committed",
+          scope: track.scope,
+          chatId: track.chatId,
+          runId: payload.runId,
+          ...(detail !== undefined ? { detail } : {}),
+        });
       },
-      onPermanentError: (_track, payload) => {
+      onPermanentError: (track, payload) => {
+        if (payload["_tag"] === "ApprovalRequested") {
+          // Never leave an adapter awaiting an approval that permanently failed to persist.
+          postToRunner(
+            {
+              _tag: "DecideApproval",
+              runId: payload.runId,
+              approvalId: payload.approvalId,
+              decision: "denied",
+              decisionNote: "Approval request could not be saved.",
+            },
+            track.epoch,
+          );
+          return;
+        }
         if (payload["_tag"] === "RunTerminal") {
+          if (payload.status === "completed") {
+            // A non-terminal run (e.g. still `waiting_approval` or `queued`) rejected
+            // `completed`: route it into explicit `interrupted` recovery instead of
+            // releasing ownership while leaving SQLite stuck non-terminal.
+            ackTracker.enqueueSyntheticTerminal(track.epoch, track, {
+              _tag: "RunTerminal",
+              runId: payload.runId,
+              status: "interrupted",
+              errorCode: "invalid_terminal_transition",
+              errorMessage: "This task ended unexpectedly. Continue or retry when ready.",
+              finishedAt: new Date().toISOString(),
+            });
+            void enqueueCommit(() => ackTracker.flush(track.epoch));
+            return;
+          }
           completeRun(payload.runId);
+          notify({
+            kind: "run_dropped",
+            scope: track.scope,
+            chatId: track.chatId,
+            runId: payload.runId,
+          });
         }
       },
       sendAck: (targetEpoch, ackedSeq) => {
@@ -302,6 +356,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           notify({
             kind: "runner_error",
             scope: track?.scope ?? null,
+            chatId: track?.chatId ?? null,
             runId: payload.runId,
             code: payload.code,
             message: payload.message,
@@ -382,7 +437,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
             runId: track.runId,
             status: "interrupted",
             errorCode: "runner_crashed",
-            errorMessage: "The Studio runner exited unexpectedly.",
+            errorMessage: "Studio stopped unexpectedly.",
             finishedAt,
           });
           if (enqueued) {
@@ -453,6 +508,9 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         if (envelope.epoch !== myEpoch) {
           return;
         }
+        if (envelope.payload["_tag"] === "RunTerminal") {
+          forgetStopWaiters.get(envelope.payload.runId)?.();
+        }
         if (envelope.payload["_tag"] === "ChildRegistered") {
           const recorded =
             currentRunnerPid !== undefined &&
@@ -490,6 +548,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           deadRunIds: getActiveTracksForEpoch(deadEpoch).map((t) => t.runId),
         });
         capabilityProbes.drain([]);
+        resolveAllForgetStopWaiters();
         shutdownResolver?.();
         shutdownResolver = undefined;
 
@@ -585,6 +644,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         detachCurrentProcess();
         livenessProbes.drain({ aliveRunIds: [], deadRunIds: [] });
         capabilityProbes.drain([]);
+        resolveAllForgetStopWaiters();
         proc?.kill();
 
         await recoveryInFlight;
@@ -669,13 +729,18 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           const track = activeRuns.get(runId);
           if (track !== undefined) {
             const transitioned = await runPromise(
-              store.transitionRun(track.scope, { runId, to: "cancelling" }).pipe(
-                Effect.as(true),
-                Effect.orElseSucceed(() => false),
-              ),
+              store
+                .transitionRun(track.scope, { runId, to: "cancelling" })
+                .pipe(Effect.orElseSucceed(() => undefined)),
             );
-            if (transitioned) {
-              notify({ kind: "committed", scope: track.scope, runId });
+            if (transitioned !== undefined) {
+              notify({
+                kind: "committed",
+                scope: track.scope,
+                chatId: track.chatId,
+                runId,
+                detail: { kind: "run_updated", run: transitioned },
+              });
             }
           }
           postToRunner({ _tag: "CancelRun", runId, reason });
@@ -683,11 +748,42 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
 
       forgetRun: (runId, reason) =>
         Effect.promise(async () => {
+          const track = activeRuns.get(runId);
+          const targetEpoch = track?.epoch ?? epoch;
+          const wasActiveInCurrentEpoch =
+            track !== undefined && track.epoch === epoch && currentProcess !== undefined;
           completeRun(runId);
           ackTracker.dropRun(runId);
-          postToRunner({ _tag: "CancelRun", runId, reason });
+
+          let stopWaiter: Promise<void> | undefined;
+          if (wasActiveInCurrentEpoch) {
+            stopWaiter = new Promise<void>((resolve) => {
+              const finish = () => {
+                clearTimeout(timer);
+                if (forgetStopWaiters.get(runId) === finish) {
+                  forgetStopWaiters.delete(runId);
+                }
+                resolve();
+              };
+              const timer = setTimeout(finish, forgetStopTimeoutMillis);
+              forgetStopWaiters.get(runId)?.();
+              forgetStopWaiters.set(runId, finish);
+            });
+          }
+
+          if (!postToRunner({ _tag: "CancelRun", runId, reason }, targetEpoch)) {
+            forgetStopWaiters.get(runId)?.();
+          }
+          // Wait boundedly for runner stop confirmation (RunTerminal) AND reap any
+          // tracked OS child PGIDs before returning so callers never trash workDir
+          // or release a slot while child processes can still write.
+          if (stopWaiter !== undefined) {
+            await stopWaiter;
+          }
+          await pgids.killForRun(targetEpoch, runId);
           await drainCommitChain();
           ackTracker.dropRun(runId);
+          await pgids.killForRun(targetEpoch, runId);
         }),
 
       decideApproval: (scope, input) =>
@@ -711,7 +807,13 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
               decisionNote: input.decisionNote ?? null,
             });
           }
-          notify({ kind: "committed", scope, runId: updated.runId });
+          notify({
+            kind: "committed",
+            scope,
+            chatId: updated.chatId,
+            runId: updated.runId,
+            detail: { kind: "approval_updated", approval: updated },
+          });
           return updated;
         }),
 

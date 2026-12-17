@@ -1,0 +1,567 @@
+import {
+  isTerminalRunStatus,
+  type RunnerProviderCapability,
+  sameStudioScope,
+  StudioActivityItem,
+  type StudioApproval,
+  type StudioChat,
+  type StudioRun,
+  type StudioRunEvent,
+  type StudioScope,
+  upsertStudioActivity,
+} from "@zeke/shared";
+import { Effect, Option, Schema, Semaphore } from "effect";
+import {
+  type RunnerSupervisorPhase,
+  type StudioAnswer,
+  type StudioChangedEvent,
+  type StudioChatPage,
+  studioChatStream,
+  type StudioChatSummary,
+  type StudioErrorCode,
+  type StudioInvalidatedEvent,
+  type StudioInvalidationReason,
+  type StudioPatch,
+  type StudioSnapshot,
+  type StudioStream,
+} from "../../studioIpc.ts";
+import type { CommittedRunEventDetail } from "./runnerEventCommitter.ts";
+import {
+  StudioIdempotencyConflictError,
+  StudioInvalidInputError,
+  StudioInvalidTransitionError,
+  StudioNotFoundError,
+  StudioStoreCorruptError,
+  type StudioStoreError,
+  StudioStoreIOError,
+  type StudioStoreService,
+  StudioStoreVersionError,
+  studioScopeHash,
+} from "./store/StudioStore.ts";
+
+/**
+ * Projection builders, per-`(accountId, workspaceId, stream)` monotonic
+ * revision tracking, and incremental patch emitters for Agentic Studio.
+ *
+ * Guarantees:
+ * - Every `studioChanged` and `studioInvalidated` event carries a strictly
+ *   contiguous `(baseRevision, nextRevision)` pair per `(scope, stream)`.
+ * - Streaming `text_delta` and `activity_appended` commits emit bounded
+ *   incremental patches directly for the active visible chat with ZERO SQLite
+ *   re-reads.
+ * - Background/hidden chats never trigger repeated SQLite reads; they coalesce
+ *   to a single `studioInvalidated` (`background_chat_changed`) so hidden chats
+ *   refresh once when selected.
+ */
+
+export const scopeKeyOf = (scope: StudioScope): string =>
+  studioScopeHash(scope.accountId, scope.workspaceId);
+
+export const deriveChatTitle = (prompt: string): string => {
+  const firstLine = prompt
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (firstLine === undefined) {
+    return "New conversation";
+  }
+  return firstLine.length > 72 ? `${firstLine.slice(0, 71).trimEnd()}…` : firstLine;
+};
+
+export const isRecoveryStoreError = (error: StudioStoreError): boolean =>
+  error instanceof StudioStoreCorruptError || error instanceof StudioStoreVersionError;
+
+export const formatStudioStoreError = (
+  error: StudioStoreError,
+): { readonly error: StudioErrorCode; readonly message: string } => {
+  if (error instanceof StudioNotFoundError) {
+    return { error: "not_found", message: `Studio ${error.entity} was not found.` };
+  }
+  if (error instanceof StudioIdempotencyConflictError) {
+    return {
+      error: "idempotency_conflict",
+      message: "A different request with the same identifier was already submitted.",
+    };
+  }
+  if (error instanceof StudioInvalidTransitionError) {
+    return {
+      error: "invalid_state",
+      message: `Cannot change ${error.entity} from ${error.from} to ${error.to}.`,
+    };
+  }
+  if (error instanceof StudioInvalidInputError) {
+    return { error: "invalid_request", message: error.message };
+  }
+  if (error instanceof StudioStoreCorruptError) {
+    return {
+      error: "storage_recovery_required",
+      message: `Studio storage needs attention before opening (${error.dbPath}).`,
+    };
+  }
+  if (error instanceof StudioStoreVersionError) {
+    return {
+      error: "storage_recovery_required",
+      message: `Studio storage was created by a newer version of Zeke (${error.dbPath}).`,
+    };
+  }
+  if (error instanceof StudioStoreIOError) {
+    return {
+      error: "storage_error",
+      message: "Studio could not save to local storage. Try again.",
+    };
+  }
+  return { error: "internal_error", message: "Studio encountered an unexpected error." };
+};
+
+export const runStoreAnswer = <A>(
+  effect: Effect.Effect<A, StudioStoreError>,
+  onStoreError?: (error: StudioStoreError) => void,
+): Effect.Effect<StudioAnswer<A>> =>
+  effect.pipe(
+    Effect.map((data): StudioAnswer<A> => ({ ok: true, data })),
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        onStoreError?.(error);
+        const formatted = formatStudioStoreError(error);
+        return { ok: false as const, error: formatted.error, message: formatted.message };
+      }),
+    ),
+  );
+
+const decodeActivityOption = Schema.decodeUnknownOption(StudioActivityItem);
+
+export const extractActivitiesForRun = (
+  events: ReadonlyArray<StudioRunEvent>,
+): ReadonlyArray<StudioActivityItem> => {
+  let items: ReadonlyArray<StudioActivityItem> = [];
+  const parentIds = new Set<string>();
+
+  for (const event of events) {
+    if (event.kind !== "activity") {
+      continue;
+    }
+    const decoded = decodeActivityOption(event.payload);
+    if (Option.isNone(decoded)) {
+      continue;
+    }
+    items = upsertStudioActivity(items, decoded.value, parentIds);
+  }
+
+  return items;
+};
+
+export const summarizeChatFromRows = (
+  chat: StudioChat,
+  runs: ReadonlyArray<StudioRun>,
+  pendingApprovals: ReadonlyArray<StudioApproval>,
+): StudioChatSummary => {
+  const activeRun = runs.find((run) => !isTerminalRunStatus(run.status));
+  const latestRun = runs.at(-1);
+  return {
+    chat,
+    activeRunStatus: activeRun?.status ?? null,
+    pendingApprovalCount: pendingApprovals.length,
+    hasInterruptedRun: latestRun?.status === "interrupted",
+  };
+};
+
+export const buildSingleChatSummary = (
+  store: StudioStoreService,
+  scope: StudioScope,
+  chatId: string,
+): Effect.Effect<StudioChatSummary | null, StudioStoreError> =>
+  Effect.gen(function* () {
+    const chat = yield* store.getChat(scope, chatId);
+    if (chat === undefined || chat.deletedAt !== null || chat.status !== "active") {
+      return null;
+    }
+    const [runs, pendingApprovals] = yield* Effect.all([
+      store.listRuns(scope, chatId),
+      store.listApprovals(scope, { chatId, pendingOnly: true }),
+    ]);
+    return summarizeChatFromRows(chat, runs, pendingApprovals);
+  });
+
+export const buildStudioScopeData = (
+  store: StudioStoreService,
+  scope: StudioScope,
+): Effect.Effect<
+  {
+    readonly chats: ReadonlyArray<StudioChatSummary>;
+    readonly activeRuns: ReadonlyArray<StudioRun>;
+    readonly pendingApprovals: ReadonlyArray<StudioApproval>;
+  },
+  StudioStoreError
+> =>
+  Effect.gen(function* () {
+    const [allChats, activeRuns, pendingApprovals, latestStatusByChat] = yield* Effect.all([
+      store.listChats(scope),
+      store.listActiveRuns(scope),
+      store.listApprovals(scope, { pendingOnly: true }),
+      store.listLatestRunStatusByChat(scope),
+    ]);
+    const activeChats = allChats.filter((chat) => chat.status === "active");
+    const activeRunByChat = new Map<string, StudioRun>();
+    for (const run of activeRuns) {
+      if (!activeRunByChat.has(run.chatId)) {
+        activeRunByChat.set(run.chatId, run);
+      }
+    }
+    const pendingByChat = new Map<string, number>();
+    for (const approval of pendingApprovals) {
+      pendingByChat.set(approval.chatId, (pendingByChat.get(approval.chatId) ?? 0) + 1);
+    }
+
+    const chats: ReadonlyArray<StudioChatSummary> = activeChats.map((chat) => ({
+      chat,
+      activeRunStatus: activeRunByChat.get(chat.chatId)?.status ?? null,
+      pendingApprovalCount: pendingByChat.get(chat.chatId) ?? 0,
+      hasInterruptedRun: latestStatusByChat.get(chat.chatId) === "interrupted",
+    }));
+
+    return { chats, activeRuns, pendingApprovals };
+  });
+
+export const buildStudioChatPage = (
+  store: StudioStoreService,
+  scope: StudioScope,
+  chatId: string,
+  chatRevision: number,
+): Effect.Effect<StudioChatPage | null, StudioStoreError> =>
+  Effect.gen(function* () {
+    const chat = yield* store.getChat(scope, chatId);
+    if (chat === undefined || chat.deletedAt !== null) {
+      return null;
+    }
+    const [messages, runs, approvals] = yield* Effect.all([
+      store.listMessages(scope, chatId),
+      store.listRuns(scope, chatId),
+      store.listApprovals(scope, { chatId }),
+    ]);
+    const activities: Record<string, ReadonlyArray<StudioActivityItem>> = {};
+    for (const run of runs) {
+      const events = yield* store.listRunEvents(scope, run.runId);
+      activities[run.runId] = extractActivitiesForRun(events);
+    }
+    return {
+      scope,
+      chatId,
+      chatRevision,
+      chat,
+      messages,
+      runs,
+      approvals,
+      activities,
+    };
+  });
+
+export interface StudioProjectionDeps {
+  readonly store: StudioStoreService;
+  readonly listener: {
+    readonly changed: (event: StudioChangedEvent) => Effect.Effect<void>;
+    readonly invalidated: (event: StudioInvalidatedEvent) => Effect.Effect<void>;
+  };
+  readonly getCurrentScope: () => StudioScope | null;
+  readonly getVisibleChatId: () => string | null;
+  readonly isScopeOpen: (scopeKey: string) => boolean;
+}
+
+const streamKey = (scope: StudioScope, stream: StudioStream): string =>
+  `${scopeKeyOf(scope)}::${stream}`;
+
+const hiddenChatKey = (scope: StudioScope, chatId: string): string =>
+  `${scopeKeyOf(scope)}::${chatId}`;
+
+export const makeStudioProjection = (deps: StudioProjectionDeps) => {
+  const emitMutex = Semaphore.makeUnsafe(1);
+  // Keyed by `<scopeKey>::<stream>` -> monotonic non-negative revision number.
+  const revisions = new Map<string, number>();
+  // Tracks hidden chats that already received a coarse `background_chat_changed`
+  // invalidation so streaming tokens in hidden chats emit at most ONCE.
+  const dirtyHiddenChats = new Set<string>();
+
+  const currentRevision = (scope: StudioScope, stream: StudioStream): number =>
+    revisions.get(streamKey(scope, stream)) ?? 0;
+
+  const advanceRevision = (
+    scope: StudioScope,
+    stream: StudioStream,
+  ): { readonly baseRevision: number; readonly nextRevision: number } => {
+    const key = streamKey(scope, stream);
+    const baseRevision = revisions.get(key) ?? 0;
+    const nextRevision = baseRevision + 1;
+    revisions.set(key, nextRevision);
+    return { baseRevision, nextRevision };
+  };
+
+  const resetScope = (scope: StudioScope): void => {
+    const prefix = `${scopeKeyOf(scope)}::`;
+    for (const key of Array.from(revisions.keys())) {
+      if (key.startsWith(prefix)) {
+        revisions.delete(key);
+      }
+    }
+    for (const key of Array.from(dirtyHiddenChats.values())) {
+      if (key.startsWith(prefix)) {
+        dirtyHiddenChats.delete(key);
+      }
+    }
+  };
+
+  const clearHiddenDirty = (scope: StudioScope, chatId: string): void => {
+    dirtyHiddenChats.delete(hiddenChatKey(scope, chatId));
+  };
+
+  const isActiveAndOpen = (scope: StudioScope): boolean =>
+    sameStudioScope(deps.getCurrentScope(), scope) && deps.isScopeOpen(scopeKeyOf(scope));
+
+  const emitScopePatches = (
+    scope: StudioScope,
+    patches: ReadonlyArray<StudioPatch>,
+  ): Effect.Effect<void> => {
+    if (patches.length === 0) {
+      return Effect.void;
+    }
+    return emitMutex.withPermits(1)(
+      Effect.gen(function* () {
+        if (!isActiveAndOpen(scope)) {
+          return;
+        }
+        const { baseRevision, nextRevision } = advanceRevision(scope, "scope");
+        yield* deps.listener.changed({
+          accountId: scope.accountId,
+          workspaceId: scope.workspaceId,
+          stream: "scope",
+          baseRevision,
+          nextRevision,
+          patches,
+        });
+      }),
+    );
+  };
+
+  const emitChatPatchesOrInvalidate = (
+    scope: StudioScope,
+    chatId: string,
+    patches: ReadonlyArray<StudioPatch>,
+  ): Effect.Effect<void> => {
+    if (patches.length === 0) {
+      return Effect.void;
+    }
+    return emitMutex.withPermits(1)(
+      Effect.gen(function* () {
+        if (!isActiveAndOpen(scope)) {
+          return;
+        }
+        const stream = studioChatStream(chatId);
+        if (deps.getVisibleChatId() === chatId) {
+          dirtyHiddenChats.delete(hiddenChatKey(scope, chatId));
+          const { baseRevision, nextRevision } = advanceRevision(scope, stream);
+          yield* deps.listener.changed({
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            stream,
+            baseRevision,
+            nextRevision,
+            patches,
+          });
+          return;
+        }
+        // Hidden chat: coalesce to ONE coarse invalidation until the user opens it.
+        const key = hiddenChatKey(scope, chatId);
+        if (dirtyHiddenChats.has(key)) {
+          return;
+        }
+        dirtyHiddenChats.add(key);
+        const { baseRevision, nextRevision } = advanceRevision(scope, stream);
+        yield* deps.listener.invalidated({
+          accountId: scope.accountId,
+          workspaceId: scope.workspaceId,
+          stream,
+          baseRevision,
+          nextRevision,
+          reason: "background_chat_changed",
+          chatId,
+        });
+      }),
+    );
+  };
+
+  const emitScopeInvalidated = (
+    scope: StudioScope | null,
+    reason: StudioInvalidationReason,
+    chatId: string | null = null,
+  ): Effect.Effect<void> =>
+    emitMutex.withPermits(1)(
+      Effect.gen(function* () {
+        if (scope === null) {
+          yield* deps.listener.invalidated({
+            accountId: null,
+            workspaceId: null,
+            stream: "scope",
+            baseRevision: 0,
+            nextRevision: 0,
+            reason,
+            chatId,
+          });
+          return;
+        }
+        const stream: StudioStream = chatId !== null ? studioChatStream(chatId) : "scope";
+        const { baseRevision, nextRevision } = advanceRevision(scope, stream);
+        yield* deps.listener.invalidated({
+          accountId: scope.accountId,
+          workspaceId: scope.workspaceId,
+          stream,
+          baseRevision,
+          nextRevision,
+          reason,
+          chatId,
+        });
+      }),
+    );
+
+  const emitSummaryAndScopePatches = (
+    scope: StudioScope,
+    chatId: string,
+    extraPatches: ReadonlyArray<StudioPatch>,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (!isActiveAndOpen(scope)) {
+        return;
+      }
+      const summary = yield* buildSingleChatSummary(deps.store, scope, chatId).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const patches: Array<StudioPatch> = [...extraPatches];
+      if (summary !== null) {
+        patches.push({ kind: "chat_upserted", summary });
+      }
+      yield* emitScopePatches(scope, patches);
+    });
+
+  const emitCommittedDetail = (
+    scope: StudioScope,
+    chatId: string,
+    runId: string,
+    detail: CommittedRunEventDetail | undefined,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (!isActiveAndOpen(scope) || detail === undefined) {
+        return;
+      }
+      switch (detail.kind) {
+        case "text_delta":
+          // Hot path: ZERO SQLite reads; visible chat receives bounded delta, hidden chat coalesces invalidation.
+          yield* emitChatPatchesOrInvalidate(scope, chatId, [
+            {
+              kind: "text_delta",
+              chatId,
+              runId,
+              messageId: detail.messageId,
+              delta: detail.delta,
+              createdAt: detail.createdAt,
+            },
+          ]);
+          return;
+        case "activity_appended":
+          yield* emitChatPatchesOrInvalidate(scope, chatId, [
+            {
+              kind: "activity_appended",
+              chatId,
+              runId,
+              item: detail.item,
+            },
+          ]);
+          return;
+        case "run_updated": {
+          const runPatch: StudioPatch = { kind: "run_upserted", run: detail.run };
+          yield* emitChatPatchesOrInvalidate(scope, chatId, [runPatch]);
+          yield* emitSummaryAndScopePatches(scope, chatId, [runPatch]);
+          return;
+        }
+        case "approval_updated": {
+          const patches: Array<StudioPatch> = [
+            { kind: "approval_upserted", approval: detail.approval },
+          ];
+          if (detail.run !== undefined) {
+            patches.push({ kind: "run_upserted", run: detail.run });
+          }
+          yield* emitChatPatchesOrInvalidate(scope, chatId, patches);
+          yield* emitSummaryAndScopePatches(scope, chatId, patches);
+          return;
+        }
+        case "run_finished": {
+          const chatPatches: Array<StudioPatch> = [{ kind: "run_upserted", run: detail.run }];
+          if (detail.assistantMessage !== null) {
+            chatPatches.push({ kind: "message_upserted", message: detail.assistantMessage });
+          }
+          const scopePatches: Array<StudioPatch> = [{ kind: "run_upserted", run: detail.run }];
+          for (const approval of detail.settledApprovals) {
+            const patch: StudioPatch = { kind: "approval_upserted", approval };
+            chatPatches.push(patch);
+            scopePatches.push(patch);
+          }
+          yield* emitChatPatchesOrInvalidate(scope, chatId, chatPatches);
+          yield* emitSummaryAndScopePatches(scope, chatId, scopePatches);
+          return;
+        }
+        default: {
+          const exhaustive: never = detail;
+          void exhaustive;
+        }
+      }
+    });
+
+  const buildSnapshot = (args: {
+    readonly scope: StudioScope;
+    readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
+    readonly runnerPhase: RunnerSupervisorPhase;
+    readonly notice: string | null;
+  }): Effect.Effect<StudioSnapshot, StudioStoreError> =>
+    emitMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const data = yield* buildStudioScopeData(deps.store, args.scope);
+        return {
+          enabled: true,
+          scope: args.scope,
+          scopeRevision: currentRevision(args.scope, "scope"),
+          chats: data.chats,
+          activeRuns: data.activeRuns,
+          pendingApprovals: data.pendingApprovals,
+          capabilities: args.capabilities,
+          runnerPhase: args.runnerPhase,
+          notice: args.notice,
+        };
+      }),
+    );
+
+  const loadChatPage = (
+    scope: StudioScope,
+    chatId: string,
+  ): Effect.Effect<StudioChatPage | null, StudioStoreError> =>
+    emitMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const rev = currentRevision(scope, studioChatStream(chatId));
+        const page = yield* buildStudioChatPage(deps.store, scope, chatId, rev);
+        if (page !== null) {
+          clearHiddenDirty(scope, chatId);
+        }
+        return page;
+      }),
+    );
+
+  return {
+    currentRevision,
+    resetScope,
+    clearHiddenDirty,
+    emitScopePatches,
+    emitChatPatchesOrInvalidate,
+    emitScopeInvalidated,
+    emitSummaryAndScopePatches,
+    emitCommittedDetail,
+    buildSnapshot,
+    loadChatPage,
+  };
+};
+
+export type StudioProjection = ReturnType<typeof makeStudioProjection>;

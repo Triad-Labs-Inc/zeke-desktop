@@ -60,6 +60,7 @@ const placeTitles: Readonly<Record<Place, string | undefined>> = {
   dms: "Direct messages",
   inbox: "Inbox",
   docs: "Docs",
+  studio: "Studio",
   members: "Members",
   invite: "Invite people",
   "browse-channels": "Browse channels",

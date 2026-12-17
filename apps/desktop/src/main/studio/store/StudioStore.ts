@@ -178,6 +178,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       getRun: lift((db) => db.getRun),
       listRuns: lift((db) => db.listRuns),
       listActiveRuns: lift((db) => db.listActiveRuns),
+      listLatestRunStatusByChat: lift((db) => db.listLatestRunStatusByChat),
       transitionRun: lift((db) => db.transitionRun),
       finishRun: lift((db) => db.finishRun),
       updateRunPlan: lift((db) => db.updateRunPlan),

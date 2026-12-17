@@ -1,0 +1,572 @@
+import type {
+  RunnerProviderCapability,
+  RunTarget,
+  StudioProvider,
+  StudioReasoningEffort,
+} from "@zeke/shared";
+import type { StoreApi } from "zustand/vanilla";
+import {
+  parseStudioChatStream,
+  type StudioChangedEvent,
+  studioChatStream,
+  type StudioInvalidatedEvent,
+  type StudioStream,
+} from "../../studioIpc.ts";
+import { applyChatPatches, applyScopePatches, removeChatsFromState } from "./studioPatches.ts";
+import {
+  sameStudioScope,
+  type StudioApiProvider,
+  type StudioStoreSlice,
+  type StudioStoreState,
+} from "./studioStoreTypes.ts";
+
+/**
+ * Stream fetching, coalesced gap-resync, and revisioned incremental patch /
+ * invalidation application for Studio's Zustand store.
+ * Plain TypeScript — ZERO Effect imports.
+ */
+
+interface ResyncEntry {
+  readonly gen: number;
+  highestSeenRev: number;
+  highestArrivedDuringFetch: number;
+  rerunPending: boolean;
+  allowRevisionResetPending: boolean;
+}
+
+interface ResyncStreamOptions {
+  readonly rerunIfInFlight?: boolean;
+  readonly allowRevisionReset?: boolean;
+}
+
+export interface StudioStoreSyncDeps {
+  readonly getApi: StudioApiProvider;
+  readonly get: () => StudioStoreSlice;
+  readonly set: StoreApi<StudioStoreSlice>["setState"];
+  readonly syncMainVisibility: () => void;
+  readonly reconcileCapabilitiesIntoState: (
+    capabilities: ReadonlyArray<RunnerProviderCapability>,
+  ) => {
+    readonly selectedProvider: StudioProvider;
+    readonly selectedModel: string;
+    readonly selectedReasoningEffort: StudioReasoningEffort | undefined;
+  };
+  readonly applyTargetFromChat: (target: RunTarget | null) => Partial<StudioStoreState>;
+  readonly onRequestCapabilities: () => void;
+}
+
+export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
+  const {
+    getApi,
+    get,
+    set,
+    syncMainVisibility,
+    reconcileCapabilitiesIntoState,
+    applyTargetFromChat,
+    onRequestCapabilities,
+  } = deps;
+
+  // Tracks coalesced gap resyncs per stream so bursts of gapped events issue ONE resync.
+  const resyncInFlight = new Map<StudioStream, ResyncEntry>();
+  // Records revisions observed while initial `loadSnapshot`/`loadChatPage` is still in flight.
+  let pendingScopeHighestRev = 0;
+  const pendingChatHighestRev = new Map<string, number>();
+  // Tracks real (non-heartbeat) activity IDs per run so heartbeats never overwrite parents.
+  const realActivityParentIdsByRun = new Map<string, Set<string>>();
+  let capabilitiesRequestedForScope = false;
+  let snapshotFetchSeq = 0;
+  let nextChatFetchSeq = 0;
+  const chatFetchSeq = new Map<string, number>();
+  const initialSnapshotRetryDelaysMs = [500, 1_500, 3_000, 6_000] as const;
+  let initialSnapshotRetryCount = 0;
+  let initialSnapshotRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearInitialSnapshotRetry = () => {
+    if (initialSnapshotRetryTimer !== null) {
+      clearTimeout(initialSnapshotRetryTimer);
+      initialSnapshotRetryTimer = null;
+    }
+  };
+
+  const clearChatCaches = (chatIds: ReadonlyArray<string>) => {
+    for (const chatId of chatIds) {
+      pendingChatHighestRev.delete(chatId);
+      chatFetchSeq.set(chatId, ++nextChatFetchSeq);
+    }
+  };
+
+  const resetSyncTrackers = () => {
+    clearInitialSnapshotRetry();
+    initialSnapshotRetryCount = 0;
+    snapshotFetchSeq += 1;
+    resyncInFlight.clear();
+    pendingScopeHighestRev = 0;
+    pendingChatHighestRev.clear();
+    realActivityParentIdsByRun.clear();
+    chatFetchSeq.clear();
+    capabilitiesRequestedForScope = false;
+  };
+
+  const fetchSnapshot = async (forceReset = false): Promise<boolean> => {
+    const api = getApi();
+    const state = get();
+    if (api === undefined || state.scope === null) {
+      return false;
+    }
+    clearInitialSnapshotRetry();
+    const gen = state.scopeGeneration;
+    const expectedScope = state.scope;
+    const reqSeq = ++snapshotFetchSeq;
+    set({ loadingSnapshot: true, snapshotError: null });
+    try {
+      const snapshot = await api.getStudioSnapshot();
+      const latest = get();
+      if (latest.scopeGeneration !== gen || snapshotFetchSeq !== reqSeq) {
+        return false;
+      }
+      if (snapshot.scope !== null && !sameStudioScope(snapshot.scope, expectedScope)) {
+        set({ loadingSnapshot: false });
+        return false;
+      }
+      if (latest.snapshotLoaded && !forceReset && snapshot.scopeRevision < latest.scopeRevision) {
+        set({ loadingSnapshot: false });
+        return false;
+      }
+
+      const modelUpdate = reconcileCapabilitiesIntoState(snapshot.capabilities);
+      const snapshotChatIds = new Set(snapshot.chats.map((entry) => entry.chat.chatId));
+      const disappearedIds: Array<string> = [];
+      if (latest.selectedChatId !== null && !snapshotChatIds.has(latest.selectedChatId)) {
+        disappearedIds.push(latest.selectedChatId);
+      }
+
+      set((prev) => {
+        const removed = removeChatsFromState(prev, disappearedIds);
+        return {
+          ...removed.patch,
+          enabled: snapshot.enabled,
+          loadingSnapshot: false,
+          snapshotLoaded: true,
+          snapshotError: null,
+          scopeRevision: snapshot.scopeRevision,
+          chats: snapshot.chats,
+          activeRuns: snapshot.activeRuns,
+          pendingApprovals: snapshot.pendingApprovals,
+          capabilities: snapshot.capabilities,
+          runnerPhase: snapshot.runnerPhase,
+          notice: snapshot.notice,
+          ...modelUpdate,
+        };
+      });
+      if (disappearedIds.length > 0) {
+        clearChatCaches(disappearedIds);
+      }
+      syncMainVisibility();
+      if (snapshot.enabled) {
+        if (snapshot.capabilities.length > 0) {
+          capabilitiesRequestedForScope = true;
+        } else if (!capabilitiesRequestedForScope) {
+          capabilitiesRequestedForScope = true;
+          onRequestCapabilities();
+        }
+      }
+      initialSnapshotRetryCount = 0;
+      const pendingScopeRev = pendingScopeHighestRev;
+      pendingScopeHighestRev = 0;
+      if (pendingScopeRev > snapshot.scopeRevision) {
+        resyncStream("scope", pendingScopeRev);
+      }
+      return true;
+    } catch {
+      if (get().scopeGeneration === gen && snapshotFetchSeq === reqSeq) {
+        pendingScopeHighestRev = 0;
+        set({
+          loadingSnapshot: false,
+          snapshotError: "Could not load Studio right now. Try again.",
+        });
+        // While `enabled` has never been confirmed (`!snapshotLoaded`), automatically
+        // retry initial discovery so a transient startup IPC error does not hide Studio.
+        if (
+          !get().snapshotLoaded &&
+          initialSnapshotRetryCount < initialSnapshotRetryDelaysMs.length
+        ) {
+          const delay = initialSnapshotRetryDelaysMs[initialSnapshotRetryCount];
+          initialSnapshotRetryCount += 1;
+          if (delay !== undefined) {
+            clearInitialSnapshotRetry();
+            initialSnapshotRetryTimer = setTimeout(() => {
+              initialSnapshotRetryTimer = null;
+              const current = get();
+              if (
+                current.scopeGeneration === gen &&
+                !current.snapshotLoaded &&
+                current.scope !== null
+              ) {
+                void fetchSnapshot(true);
+              }
+            }, delay);
+          }
+        }
+      }
+      return false;
+    }
+  };
+
+  const fetchChatPage = async (chatId: string, forceReset = false): Promise<boolean> => {
+    const api = getApi();
+    const state = get();
+    if (api === undefined || state.scope === null) {
+      return false;
+    }
+    const gen = state.scopeGeneration;
+    const expectedScope = state.scope;
+    const reqSeq = ++nextChatFetchSeq;
+    chatFetchSeq.set(chatId, reqSeq);
+    set((prev) => ({
+      chatLoading: { ...prev.chatLoading, [chatId]: true },
+      chatErrors: { ...prev.chatErrors, [chatId]: null },
+    }));
+    try {
+      const answer = await api.getStudioChatPage(chatId, expectedScope);
+      const latest = get();
+      if (latest.scopeGeneration !== gen || chatFetchSeq.get(chatId) !== reqSeq) {
+        return false;
+      }
+      if (!answer.ok) {
+        pendingChatHighestRev.delete(chatId);
+        set((prev) => ({
+          chatLoading: { ...prev.chatLoading, [chatId]: false },
+          chatErrors: { ...prev.chatErrors, [chatId]: answer.message },
+        }));
+        return false;
+      }
+      const page = answer.data;
+      if (!sameStudioScope(page.scope, expectedScope)) {
+        set((prev) => ({
+          chatLoading: { ...prev.chatLoading, [chatId]: false },
+        }));
+        return false;
+      }
+      if (
+        chatId in latest.chatPages &&
+        !forceReset &&
+        page.chatRevision < (latest.chatRevisions[chatId] ?? -1)
+      ) {
+        set((prev) => ({
+          chatLoading: { ...prev.chatLoading, [chatId]: false },
+        }));
+        return false;
+      }
+
+      set((prev) => {
+        const nextDirty = { ...prev.dirtyChats };
+        delete nextDirty[chatId];
+        const nextDrafts =
+          chatId in prev.draftsByChat
+            ? prev.draftsByChat
+            : { ...prev.draftsByChat, [chatId]: page.chat.draftText };
+        const targetUpdate =
+          prev.selectedChatId === chatId && !(chatId in prev.chatPages)
+            ? applyTargetFromChat(page.chat.lastTarget)
+            : {};
+        return {
+          chatPages: { ...prev.chatPages, [chatId]: page },
+          chatRevisions: { ...prev.chatRevisions, [chatId]: page.chatRevision },
+          chatLoading: { ...prev.chatLoading, [chatId]: false },
+          chatErrors: { ...prev.chatErrors, [chatId]: null },
+          dirtyChats: nextDirty,
+          draftsByChat: nextDrafts,
+          ...targetUpdate,
+        };
+      });
+
+      const pendingRev = pendingChatHighestRev.get(chatId);
+      pendingChatHighestRev.delete(chatId);
+      if (pendingRev !== undefined && pendingRev > page.chatRevision) {
+        resyncStream(studioChatStream(chatId), pendingRev);
+      }
+      return true;
+    } catch {
+      if (get().scopeGeneration === gen && chatFetchSeq.get(chatId) === reqSeq) {
+        pendingChatHighestRev.delete(chatId);
+        set((prev) => ({
+          chatLoading: { ...prev.chatLoading, [chatId]: false },
+          chatErrors: {
+            ...prev.chatErrors,
+            [chatId]: "Could not load this conversation. Try again.",
+          },
+        }));
+      }
+      return false;
+    }
+  };
+
+  const resyncStream = (
+    stream: StudioStream,
+    observedRev: number,
+    options?: ResyncStreamOptions,
+  ): void => {
+    const state = get();
+    if (state.scope === null) {
+      return;
+    }
+    const rerunIfInFlight = options?.rerunIfInFlight === true;
+    const allowRevisionReset = options?.allowRevisionReset === true;
+    const gen = state.scopeGeneration;
+    const existing = resyncInFlight.get(stream);
+    if (existing !== undefined && existing.gen === gen) {
+      existing.highestSeenRev = Math.max(existing.highestSeenRev, observedRev);
+      existing.highestArrivedDuringFetch = Math.max(
+        existing.highestArrivedDuringFetch,
+        observedRev,
+      );
+      if (rerunIfInFlight || allowRevisionReset) {
+        existing.rerunPending = true;
+      }
+      if (allowRevisionReset) {
+        existing.allowRevisionResetPending = true;
+      }
+      return;
+    }
+    const chatId = parseStudioChatStream(stream);
+    const revBeforeFetch =
+      chatId === null
+        ? state.snapshotLoaded
+          ? state.scopeRevision
+          : -1
+        : (state.chatRevisions[chatId] ?? -1);
+    const entry: ResyncEntry = {
+      gen,
+      highestSeenRev: observedRev,
+      highestArrivedDuringFetch: -1,
+      rerunPending: false,
+      allowRevisionResetPending: false,
+    };
+    resyncInFlight.set(stream, entry);
+    const work =
+      chatId === null
+        ? fetchSnapshot(allowRevisionReset)
+        : fetchChatPage(chatId, allowRevisionReset);
+
+    void work.then(
+      (succeeded) => {
+        if (resyncInFlight.get(stream) !== entry) {
+          return;
+        }
+        resyncInFlight.delete(stream);
+        const after = get();
+        if (after.scopeGeneration !== gen) {
+          return;
+        }
+        if (entry.rerunPending) {
+          resyncStream(
+            stream,
+            entry.allowRevisionResetPending ? 0 : Math.max(0, entry.highestSeenRev),
+            {
+              rerunIfInFlight: true,
+              allowRevisionReset: entry.allowRevisionResetPending,
+            },
+          );
+          return;
+        }
+        if (!succeeded) {
+          return;
+        }
+        const settledRev =
+          chatId === null ? after.scopeRevision : (after.chatRevisions[chatId] ?? -1);
+        const madeProgress = settledRev > revBeforeFetch;
+        const higherArrivedDuringFetch = entry.highestArrivedDuringFetch > settledRev;
+        if (entry.highestSeenRev > settledRev && (madeProgress || higherArrivedDuringFetch)) {
+          resyncStream(stream, entry.highestSeenRev);
+        }
+      },
+      () => {
+        if (resyncInFlight.get(stream) === entry) {
+          resyncInFlight.delete(stream);
+        }
+      },
+    );
+  };
+
+  const applyChangedEvent = (event: StudioChangedEvent): void => {
+    const state = get();
+    if (
+      state.scope === null ||
+      !sameStudioScope(state.scope, {
+        accountId: event.accountId,
+        workspaceId: event.workspaceId,
+      })
+    ) {
+      return;
+    }
+    if (event.stream === "scope") {
+      if (!state.snapshotLoaded) {
+        pendingScopeHighestRev = Math.max(pendingScopeHighestRev, event.nextRevision);
+        return;
+      }
+      if (event.nextRevision <= state.scopeRevision) {
+        return;
+      }
+      if (event.baseRevision !== state.scopeRevision) {
+        resyncStream("scope", event.nextRevision);
+        return;
+      }
+      const applied = applyScopePatches(
+        {
+          chats: state.chats,
+          activeRuns: state.activeRuns,
+          pendingApprovals: state.pendingApprovals,
+          capabilities: state.capabilities,
+          runnerPhase: state.runnerPhase,
+          notice: state.notice,
+        },
+        event.patches,
+      );
+      const modelUpdate = applied.capabilitiesChanged
+        ? reconcileCapabilitiesIntoState(applied.next.capabilities)
+        : {};
+      let selectionCleared = false;
+      set((prev) => {
+        const removed = removeChatsFromState(prev, applied.deletedChatIds);
+        selectionCleared = removed.selectionCleared;
+        return {
+          scopeRevision: event.nextRevision,
+          ...removed.patch,
+          ...applied.next,
+          ...modelUpdate,
+        };
+      });
+      if (applied.deletedChatIds.length > 0) {
+        clearChatCaches(applied.deletedChatIds);
+      }
+      if (selectionCleared) {
+        syncMainVisibility();
+      }
+      return;
+    }
+
+    const chatId = parseStudioChatStream(event.stream);
+    if (chatId !== null) {
+      const page = state.chatPages[chatId];
+      if (page === undefined) {
+        if (state.chatLoading[chatId] === true) {
+          pendingChatHighestRev.set(
+            chatId,
+            Math.max(pendingChatHighestRev.get(chatId) ?? 0, event.nextRevision),
+          );
+        }
+        return;
+      }
+      const currentRev = state.chatRevisions[chatId] ?? page.chatRevision;
+      if (event.nextRevision <= currentRev) {
+        return;
+      }
+      if (event.baseRevision !== currentRev) {
+        resyncStream(event.stream, event.nextRevision);
+        return;
+      }
+      const updatedPage = applyChatPatches(
+        page,
+        event.patches,
+        event.nextRevision,
+        realActivityParentIdsByRun,
+      );
+      set((prev) => ({
+        chatPages: { ...prev.chatPages, [chatId]: updatedPage },
+        chatRevisions: { ...prev.chatRevisions, [chatId]: event.nextRevision },
+      }));
+    }
+  };
+
+  const applyInvalidatedEvent = (event: StudioInvalidatedEvent): void => {
+    const state = get();
+    const eventScope =
+      event.accountId !== null && event.workspaceId !== null
+        ? { accountId: event.accountId, workspaceId: event.workspaceId }
+        : null;
+    if (event.reason === "scope_changed") {
+      if (eventScope !== null && sameStudioScope(state.scope, eventScope)) {
+        snapshotFetchSeq += 1;
+        pendingScopeHighestRev = 0;
+        const trackedChatIds = new Set<string>([
+          ...Object.keys(state.chatPages),
+          ...Object.keys(state.chatLoading),
+          ...pendingChatHighestRev.keys(),
+          ...chatFetchSeq.keys(),
+        ]);
+        if (trackedChatIds.size > 0) {
+          clearChatCaches(Array.from(trackedChatIds));
+        }
+        pendingChatHighestRev.clear();
+        realActivityParentIdsByRun.clear();
+        set({
+          snapshotLoaded: false,
+          scopeRevision: 0,
+          chatPages: {},
+          chatRevisions: {},
+          dirtyChats: {},
+          chatLoading: {},
+          chatErrors: {},
+        });
+        resyncStream("scope", 0, { rerunIfInFlight: true, allowRevisionReset: true });
+        if (state.visible && state.selectedChatId !== null) {
+          resyncStream(studioChatStream(state.selectedChatId), 0, {
+            rerunIfInFlight: true,
+            allowRevisionReset: true,
+          });
+        }
+      }
+      return;
+    }
+    if (state.scope === null || !sameStudioScope(state.scope, eventScope)) {
+      return;
+    }
+    const chatId = event.chatId ?? parseStudioChatStream(event.stream);
+    if (chatId !== null) {
+      if (state.visible && state.selectedChatId === chatId) {
+        resyncStream(studioChatStream(chatId), event.nextRevision);
+      } else {
+        set((prev) =>
+          prev.dirtyChats[chatId] === true
+            ? prev
+            : { dirtyChats: { ...prev.dirtyChats, [chatId]: true } },
+        );
+      }
+      return;
+    }
+    if (event.stream === "scope") {
+      const resyncingSelectedId = state.visible ? state.selectedChatId : null;
+      set((prev) => {
+        const cachedIds = Object.keys(prev.chatPages).filter((id) => id !== resyncingSelectedId);
+        if (cachedIds.length === 0) {
+          return prev;
+        }
+        const nextDirty = { ...prev.dirtyChats };
+        let changed = false;
+        for (const id of cachedIds) {
+          if (nextDirty[id] !== true) {
+            nextDirty[id] = true;
+            changed = true;
+          }
+        }
+        return changed ? { dirtyChats: nextDirty } : prev;
+      });
+      resyncStream("scope", event.nextRevision);
+      if (resyncingSelectedId !== null) {
+        // Queue a follow-up refetch if a chat resync is in flight, without disabling the
+        // stale-revision guard (Main only resets revisions on `scope_changed`).
+        resyncStream(studioChatStream(resyncingSelectedId), 0, { rerunIfInFlight: true });
+      }
+    }
+  };
+
+  return {
+    clearChatCaches,
+    resetSyncTrackers,
+    fetchSnapshot,
+    fetchChatPage,
+    resyncStream,
+    applyChangedEvent,
+    applyInvalidatedEvent,
+  };
+};

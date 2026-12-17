@@ -34,7 +34,14 @@ import {
  * `studioState.ts` so the desktop renderer can import them without Effect.
  */
 
-export const StudioNonEmptyId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128));
+// Reject unpaired UTF-16 surrogates so IDs round-trip losslessly through UTF-8 SQLite.
+const isWellFormedUnicode = (value: string): boolean => value.isWellFormed();
+
+export const StudioNonEmptyId = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(128),
+  Schema.makeFilter(isWellFormedUnicode, { title: "WellFormedUnicode" }),
+);
 export const StudioNonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 export const StudioTitle = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500));
 export const StudioIsoTimestamp = Schema.String.check(

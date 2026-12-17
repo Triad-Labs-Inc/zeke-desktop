@@ -12,7 +12,8 @@
  * Browse channels, a page of its own that the sidebar, the menus and the
  * quick switcher open.
  */
-export type Place = "home" | "dms" | "inbox" | "docs" | "members" | "invite" | "browse-channels";
+export type Place =
+  "home" | "dms" | "inbox" | "docs" | "studio" | "members" | "invite" | "browse-channels";
 
 /**
  * One stop in the history: a place, and the channel or conversation shown
@@ -164,6 +165,7 @@ export interface Screen {
 const placesWithoutChannel: ReadonlySet<Place> = new Set([
   "inbox",
   "docs",
+  "studio",
   "members",
   "invite",
   "browse-channels",

@@ -76,6 +76,7 @@ export interface AdapterRunInput {
    */
   readonly fallbackPrompt?: string | null;
   readonly workDir: string;
+  readonly protectedRoots: ReadonlyArray<string>;
   readonly inputsDir: string | null;
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;
   readonly target: RunTarget;

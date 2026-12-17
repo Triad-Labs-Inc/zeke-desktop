@@ -365,6 +365,29 @@ export const canonicalJsonStringify = (value: unknown): string => {
 
 const activityHeartbeatSuffixPattern = /^(.+)-heartbeat-\d+$/;
 
+/** Lifecycle phase of the supervised local Studio runner utility process. */
+export type RunnerSupervisorPhase =
+  "idle" | "starting" | "ready" | "restarting" | "circuit_open" | "shutting_down" | "stopped";
+
+export interface StudioScopeRef {
+  readonly accountId: string;
+  readonly workspaceId: string;
+}
+
+export const sameStudioScope = (a: StudioScopeRef | null, b: StudioScopeRef | null): boolean =>
+  a === b ||
+  (a !== null && b !== null && a.accountId === b.accountId && a.workspaceId === b.workspaceId);
+
+export interface StudioActivityEntry {
+  readonly id: string;
+  readonly kind: StudioActivityKind;
+  readonly title: string;
+  readonly detail: string | null;
+  readonly status: StudioActivityStatus;
+  readonly startedAt: string;
+  readonly finishedAt: string | null;
+}
+
 /**
  * Maps periodic CLI heartbeat activity IDs (e.g. `toolu_abc-heartbeat-0`) back
  * to their parent tool-call ID (`toolu_abc`) so long-running commands do not
@@ -374,4 +397,55 @@ export const canonicalStudioActivityId = (id: string): string => {
   const match = activityHeartbeatSuffixPattern.exec(id);
   const parent = match?.[1]?.trim();
   return parent !== undefined && parent.length > 0 ? parent : id;
+};
+
+/**
+ * Pure immutable activity upsert shared by Main (`studioProjection.ts`) and
+ * Renderer (`studioPatches.ts`) so periodic CLI heartbeats coalesce identically
+ * and real parent events always take precedence over heartbeats.
+ */
+export const upsertStudioActivity = <T extends StudioActivityEntry>(
+  list: ReadonlyArray<T>,
+  incoming: T,
+  realParentIds?: Set<string>,
+): ReadonlyArray<T> => {
+  const canonicalId = canonicalStudioActivityId(incoming.id);
+  const isHeartbeat = canonicalId !== incoming.id;
+  const idx = list.findIndex((item) => item.id === canonicalId);
+  const existing = idx === -1 ? undefined : list[idx];
+
+  if (
+    isHeartbeat &&
+    existing !== undefined &&
+    ((realParentIds?.has(canonicalId) ?? false) ||
+      incoming.status === "running" ||
+      existing.status !== "running")
+  ) {
+    return list;
+  }
+
+  if (!isHeartbeat) {
+    realParentIds?.add(canonicalId);
+  }
+
+  if (existing === undefined) {
+    const item = isHeartbeat ? ({ ...incoming, id: canonicalId } as T) : incoming;
+    return [...list, item];
+  }
+
+  const mergedDetail =
+    incoming.detail !== null && incoming.detail.trim().length > 0
+      ? incoming.detail
+      : existing.detail;
+  const mergedFinishedAt =
+    incoming.status === "running" ? null : (incoming.finishedAt ?? existing.finishedAt);
+  const nextList = list.slice();
+  nextList[idx] = {
+    ...incoming,
+    id: canonicalId,
+    startedAt: existing.startedAt,
+    detail: mergedDetail,
+    finishedAt: mergedFinishedAt,
+  };
+  return nextList;
 };
