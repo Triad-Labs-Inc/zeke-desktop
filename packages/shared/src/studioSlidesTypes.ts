@@ -18,7 +18,7 @@ import { canonicalJsonStringify } from "./studioState.ts";
 /**
  * Version 2 holds rich text: a text box is a list of paragraphs, each a list of
  * formatted runs. Version 1 decks (one string plus a bullet list) are migrated
- * on read by `migrateStudioSlidesDeck`.
+ * on read by `migrateStudioSlideTextV1`.
  */
 export const studioSlidesSchemaVersion = 2 as const;
 export const studioSlideWidth = 1280 as const;
@@ -32,7 +32,7 @@ export const studioMaxSlideNotesLength = 10_000;
 export const studioMaxSlideTextLength = 20_000;
 export const studioMaxSlideTitleLength = 200;
 export const studioMaxSlideIdLength = 128;
-/** Version 1's bullet cap, kept so every version 1 text box still migrates. */
+/** Version 1's bullet cap: version 1 text over it is refused, not migrated. */
 export const studioMaxSlideBulletsV1 = 100;
 // Version 1 limited only characters, so a box could hold one line per
 // character plus its bullets. Version 2 keeps that ceiling for everyone.

@@ -4,11 +4,11 @@ import {
   validateStudioChartSpec,
 } from "./studioCharts.ts";
 import { isSafeDocumentId } from "./studioDocumentContracts.ts";
+import { migrateStudioSlideTextV1 } from "./studioSlidesMigration.ts";
 import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
 import {
   studioMaxSlideAltLength,
   studioMaxSlideCellLength,
-  studioMaxSlideBulletsV1,
   studioMaxSlideTextLength,
   studioMaxSlideTextParagraphs,
   studioMaxSlideTextRuns,
@@ -54,41 +54,6 @@ export const isPlainObject = (value: unknown): value is Record<string, unknown> 
 
 export const isFiniteInRange = (value: unknown, min: number, max: number): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
-
-const isStringArray = (value: unknown): value is ReadonlyArray<string> =>
-  Array.isArray(value) && value.every((item) => typeof item === "string");
-
-/** A version 1 text box that migration can turn into paragraphs. */
-export const isVersion1Text = (
-  el: Record<string, unknown>,
-): el is Record<string, unknown> & {
-  readonly text: string;
-  readonly bullets?: ReadonlyArray<string>;
-} =>
-  el.kind === "text" &&
-  el.paragraphs === undefined &&
-  typeof el.text === "string" &&
-  (el.bullets === undefined || isStringArray(el.bullets));
-
-/**
- * Whether version 1 text is within version 1's limits. Migration checks this
- * before splitting text into paragraphs, so oversized text is refused without
- * building them.
- */
-export const version1TextFitsLimits = (el: {
-  readonly text: string;
-  readonly bullets?: ReadonlyArray<string>;
-}): boolean => {
-  const bullets = el.bullets ?? [];
-  if (bullets.length > studioMaxSlideBulletsV1) {
-    return false;
-  }
-  let chars = el.text.length;
-  for (const bullet of bullets) {
-    chars += bullet.length;
-  }
-  return chars <= studioMaxSlideTextLength;
-};
 
 export const isSafeIdString = (value: unknown): value is string =>
   typeof value === "string" && isSafeDocumentId(value);
@@ -249,7 +214,7 @@ const validateElementBase = (
 const lineBreakPattern = /[\r\n]/;
 
 /**
- * Validates version 2 rich text. Drops empty runs and merges neighbouring runs
+ * Validates rich text, migrating version 1 text first. Drops empty runs and merges neighbouring runs
  * with the same format, so equal text always has one stored form.
  */
 const validateTextParagraphs = (
@@ -257,38 +222,12 @@ const validateTextParagraphs = (
   elPath: string,
   push: ElementValidationContext["push"],
 ): ReadonlyArray<StudioSlideTextParagraph> => {
-  if (rawEl.text !== undefined || rawEl.bullets !== undefined) {
-    // Well-formed version 1 text is here only when it was too large to migrate,
-    // or when migration skipped a deck with the wrong schemaVersion, which the
-    // deck-level issue reports.
-    if (isVersion1Text(rawEl)) {
-      if (!version1TextFitsLimits(rawEl)) {
-        push(
-          `${elPath}.text`,
-          "limit_exceeded",
-          `Text and bullets exceed ${studioMaxSlideTextLength} characters or ${studioMaxSlideBulletsV1} bullets.`,
-        );
-      }
-      return [];
-    }
-    if (rawEl.paragraphs !== undefined) {
-      push(
-        `${elPath}.paragraphs`,
-        "invalid_payload",
-        "Use paragraphs, or text and bullets, not both.",
-      );
-    } else if (typeof rawEl.text !== "string") {
-      push(`${elPath}.text`, "invalid_payload", "Text element text must be a string.");
-    } else if (!isStringArray(rawEl.bullets)) {
-      push(
-        `${elPath}.bullets`,
-        "invalid_payload",
-        "Text element bullets must be an array of strings.",
-      );
-    }
+  const version1 = migrateStudioSlideTextV1(rawEl);
+  if (version1.kind === "refused") {
+    push(`${elPath}.${version1.field}`, version1.code, version1.message);
     return [];
   }
-  const rawParagraphs = rawEl.paragraphs;
+  const rawParagraphs = version1.kind === "migrated" ? version1.paragraphs : rawEl.paragraphs;
   if (!Array.isArray(rawParagraphs)) {
     push(
       `${elPath}.paragraphs`,

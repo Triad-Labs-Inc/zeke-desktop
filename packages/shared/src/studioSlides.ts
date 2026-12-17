@@ -7,7 +7,6 @@ import {
   isXmlSafeString,
   validateSlideElement,
 } from "./studioSlidesElementValidation.ts";
-import { migrateStudioSlidesDeck } from "./studioSlidesMigration.ts";
 import {
   defaultStudioSlideTheme,
   studioMaxElementsPerSlide,
@@ -40,9 +39,10 @@ export {
   wrapStudioSlideText,
 } from "./studioSlidesTextLayout.ts";
 export {
-  migrateStudioSlidesDeck,
+  migrateStudioSlideTextV1,
   type StudioSlidesDeckV1,
   type StudioSlideTextElementV1,
+  type StudioSlideTextV1Migration,
 } from "./studioSlidesMigration.ts";
 export {
   canonicalSlideJson,
@@ -56,6 +56,7 @@ export {
   resolveStudioTableColumnWidths,
   studioMaxElementsPerSlide,
   studioMaxSlideAltLength,
+  studioMaxSlideBulletsV1,
   studioMaxSlideCellLength,
   studioMaxSlideFontFamilyLength,
   studioMaxSlideIdLength,
@@ -136,10 +137,9 @@ export {
  * `#RRGGBB` colors, scoped `assetId` / `chartId` references, and inline charts.
  */
 export const validateStudioSlidesDeck = (
-  untrustedInput: unknown,
+  input: unknown,
   options?: ValidateStudioSlidesOptions,
 ): StudioSlidesValidationResult => {
-  const input = migrateStudioSlidesDeck(untrustedInput);
   const issues: Array<StudioSlidesValidationIssue> = [];
   const push = (path: string, code: StudioSlidesValidationIssueCode, message: string) => {
     issues.push({ path, code, message });
@@ -152,7 +152,8 @@ export const validateStudioSlidesDeck = (
     };
   }
 
-  if (input.schemaVersion !== studioSlidesSchemaVersion) {
+  // Version 1 decks are accepted; their text boxes are migrated one by one.
+  if (input.schemaVersion !== 1 && input.schemaVersion !== studioSlidesSchemaVersion) {
     push(
       "schemaVersion",
       "invalid_payload",

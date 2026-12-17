@@ -5,10 +5,11 @@ import {
   checkStudioSlideOverflow,
   defaultStudioSlideTheme,
   layoutStudioSlideText,
-  migrateStudioSlidesDeck,
+  migrateStudioSlideTextV1,
   renderStudioSlidesPrintHtml,
   renderStudioSlideSvg,
   type StudioSlide,
+  studioMaxSlideBulletsV1,
   studioMaxSlideTextLength,
   studioMaxSlideTextParagraphs,
   studioMaxSlideTextRuns,
@@ -145,17 +146,26 @@ describe("deck format 2 migration", () => {
     });
   });
 
-  it("is a pure function that leaves unknown input for validation to report", () => {
-    const raw = makeFiveSlideFixtureV1();
-    const snapshot = JSON.stringify(raw);
-    migrateStudioSlidesDeck(raw);
-    expect(JSON.stringify(raw)).toBe(snapshot);
-    expect(migrateStudioSlidesDeck("not a deck")).toBe("not a deck");
-    const future = { ...raw, schemaVersion: 3 };
-    expect(migrateStudioSlidesDeck(future)).toBe(future);
-    expect(issuesOf(validateStudioSlidesDeck(future))[0]!.message).toBe(
-      "Slides deck schemaVersion must be 2 (version 1 decks are migrated).",
-    );
+  it("migrates text with a pure function and refuses unknown deck versions", () => {
+    const box = version1Box("t1", "Lead", ["One"]);
+    const snapshot = JSON.stringify(box);
+    expect(migrateStudioSlideTextV1(box)).toEqual({
+      kind: "migrated",
+      paragraphs: [{ runs: [{ text: "Lead" }] }, { bullet: true, runs: [{ text: "One" }] }],
+    });
+    expect(JSON.stringify(box)).toBe(snapshot);
+    expect(migrateStudioSlideTextV1({ kind: "text", paragraphs: [] })).toEqual({
+      kind: "not_version1",
+    });
+    expect(
+      issuesOf(validateStudioSlidesDeck({ ...makeFiveSlideFixtureV1(), schemaVersion: 3 })),
+    ).toEqual([
+      {
+        path: "schemaVersion",
+        code: "invalid_payload",
+        message: "Slides deck schemaVersion must be 2 (version 1 decks are migrated).",
+      },
+    ]);
   });
 
   it("describes version 2 to agents in the create and patch tools", () => {
@@ -236,49 +246,38 @@ describe("deck format 2 migration", () => {
   });
 
   it("refuses oversized version 1 text without splitting it", () => {
-    const oversized = {
-      ...deckOf([]),
-      schemaVersion: 1,
-      slides: [
-        {
-          id: "s1",
-          elements: [version1Box("t1", "\n".repeat(studioMaxSlideTextLength + 1))],
-        },
-        {
-          id: "s2",
-          elements: [
-            version1Box(
-              "t2",
-              "a",
-              Array.from({ length: 101 }, () => "b"),
-            ),
+    const tooLong = version1Box("t1", "\n".repeat(studioMaxSlideTextLength + 1));
+    expect(migrateStudioSlideTextV1(tooLong)).toEqual({
+      kind: "refused",
+      field: "text",
+      code: "limit_exceeded",
+      message: `Combined text and bullets exceed ${studioMaxSlideTextLength} characters.`,
+    });
+    const tooManyBullets = version1Box(
+      "t2",
+      "a",
+      Array.from({ length: studioMaxSlideBulletsV1 + 1 }, () => "b"),
+    );
+    expect(migrateStudioSlideTextV1(tooManyBullets)).toMatchObject({
+      kind: "refused",
+      field: "bullets",
+      code: "limit_exceeded",
+    });
+    expect(
+      issuesOf(
+        validateStudioSlidesDeck({
+          ...deckOf([]),
+          schemaVersion: 1,
+          slides: [
+            { id: "s1", elements: [tooLong] },
+            { id: "s2", elements: [tooManyBullets] },
           ],
-        },
-      ],
-    };
-    // Left as sent: still version 1 text, never split into paragraphs.
-    expect(migrateStudioSlidesDeck(oversized)).toMatchObject({
-      slides: [
-        { elements: [oversized.slides[0]!.elements[0]] },
-        { elements: [oversized.slides[1]!.elements[0]] },
-      ],
-    });
-    const message = `Text and bullets exceed ${studioMaxSlideTextLength} characters or 100 bullets.`;
-    expect(issuesOf(validateStudioSlidesDeck(oversized))).toEqual([
-      { path: "slides[0].elements[0].text", code: "limit_exceeded", message },
-      { path: "slides[1].elements[0].text", code: "limit_exceeded", message },
+        }),
+      ).map((issue) => [issue.path, issue.code]),
+    ).toEqual([
+      ["slides[0].elements[0].text", "limit_exceeded"],
+      ["slides[1].elements[0].bullets", "limit_exceeded"],
     ]);
-
-    const tooManySlides = {
-      ...oversized,
-      slides: Array.from({ length: 101 }, (_slide, s) => ({
-        id: `s${s}`,
-        elements: [version1Box(`t${s}`, "x")],
-      })),
-    };
-    expect(migrateStudioSlidesDeck(tooManySlides)).toMatchObject({
-      slides: { 0: { elements: [{ text: "x" }] } },
-    });
   });
 
   it("splits a version 1 bullet with line breaks into one bullet per line", () => {
