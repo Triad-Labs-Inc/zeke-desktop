@@ -283,7 +283,7 @@ export const sameBox = (a: SlideBox, b: SlideBox): boolean =>
   a.height === b.height &&
   a.rotation === b.rotation;
 
-export const isLineElement = (el: StudioSlideElement): boolean =>
+const isLineElement = (el: StudioSlideElement): boolean =>
   el.kind === "shape" && el.shape === "line";
 
 /** The smallest width or height an object may have; a line may be 0 tall. */

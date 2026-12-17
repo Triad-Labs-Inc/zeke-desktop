@@ -395,6 +395,28 @@ export const validateStudioSlidesDeck = (
 };
 
 /**
+ * Checks one slide, which may come from outside, as a deck would, without the
+ * rest of the deck. Asset and chart references are checked when the deck is saved.
+ */
+export const validateStudioSlide = (
+  slide: unknown,
+):
+  | { readonly ok: true; readonly slide: StudioSlide }
+  | { readonly ok: false; readonly message: string } => {
+  const result = validateStudioSlidesDeck({
+    schemaVersion: studioSlidesSchemaVersion,
+    width: studioSlideWidth,
+    height: studioSlideHeight,
+    theme: defaultStudioSlideTheme,
+    slides: [slide],
+  });
+  if (!result.ok) {
+    return { ok: false, message: result.issues[0]?.message ?? "That change is not valid." };
+  }
+  return { ok: true, slide: result.value.slides[0]! };
+};
+
+/**
  * Extracts and validates the `StudioSlidesDeck` stored in `envelope.body?.deck`,
  * verifying `assetId` and `chartId` references against the envelope's declared
  * `assets` and `charts`. Returns `null` if missing or invalid.

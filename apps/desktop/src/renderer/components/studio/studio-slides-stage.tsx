@@ -141,6 +141,8 @@ type Gesture = { readonly pointerId: number } & (
       /** Pressed on an already selected object without Shift; a click alone selects only it. */
       readonly narrowTo: string | null;
       readonly ids: ReadonlyArray<string>;
+      /** Whether dragging moves `ids`: not in a read-only deck, nor after Shift took one out. */
+      readonly movable: boolean;
     }
   | {
       readonly kind: "marquee";
@@ -149,8 +151,31 @@ type Gesture = { readonly pointerId: number } & (
     }
 );
 
+/** What a press on `hitId` selects. */
+const pressSelection = (
+  selectedIds: ReadonlyArray<string>,
+  hitId: string,
+  shiftKey: boolean,
+): {
+  readonly ids: ReadonlyArray<string>;
+  readonly narrowTo: string | null;
+  readonly removed: boolean;
+} => {
+  const isSelected = selectedIds.includes(hitId);
+  if (shiftKey) {
+    return isSelected
+      ? { ids: selectedIds.filter((id) => id !== hitId), narrowTo: null, removed: true }
+      : { ids: [...selectedIds, hitId], narrowTo: null, removed: false };
+  }
+  if (!isSelected) {
+    return { ids: [hitId], narrowTo: null, removed: false };
+  }
+  // A plain click on one of several selected objects selects only it, unless it drags.
+  return { ids: selectedIds, narrowTo: selectedIds.length > 1 ? hitId : null, removed: false };
+};
+
 /** Where a drag puts its objects with the pointer at `point`. */
-export const dragPreview = (
+const dragPreview = (
   gesture: DragGesture,
   point: SlidePoint,
   elementsById: ReadonlyMap<string, StudioSlideElement>,
@@ -258,7 +283,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     () => selection.flatMap((id) => elementsById.get(id) ?? []),
     [elementsById, selection],
   );
-  const selectedIds = selected.map((el) => el.id);
+  const selectedIds = useMemo(() => selected.map((el) => el.id), [selected]);
 
   const shownSlide = useMemo(() => {
     if (preview === null) {
@@ -317,23 +342,16 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       begin(event, { kind: "marquee", pointerId: event.pointerId, start: point, base });
       return;
     }
-    const isSelected = selectedIds.includes(hit.id);
-    const ids = event.shiftKey
-      ? isSelected
-        ? selectedIds.filter((id) => id !== hit.id)
-        : [...selectedIds, hit.id]
-      : isSelected
-        ? selectedIds
-        : [hit.id];
-    select(ids);
+    const press = pressSelection(selectedIds, hit.id, event.shiftKey);
+    select(press.ids);
     begin(event, {
       kind: "press",
       pointerId: event.pointerId,
       startScreen: { x: event.clientX, y: event.clientY },
       start: point,
-      narrowTo: !event.shiftKey && isSelected && selectedIds.length > 1 ? hit.id : null,
-      // Shift-clicking a selected object only takes it out; nothing moves.
-      ids: !canEdit || (event.shiftKey && isSelected) ? [] : ids,
+      narrowTo: press.narrowTo,
+      ids: press.ids,
+      movable: canEdit && !press.removed,
     });
   };
 
@@ -385,7 +403,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         event.clientX - gesture.startScreen.x,
         event.clientY - gesture.startScreen.y,
       );
-      if (travelled < dragThresholdPx || gesture.ids.length === 0) {
+      if (travelled < dragThresholdPx || !gesture.movable) {
         return;
       }
       gesture = {
@@ -399,18 +417,30 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     setPreview(dragPreview(gesture, point, elementsById, event.shiftKey));
   };
 
+  /** Stops the gesture and puts back what it showed; a marquee restores the selection it began with. */
+  const cancelGesture = () => {
+    const gesture = gestureRef.current;
+    gestureRef.current = null;
+    setPreview(null);
+    setMarquee(null);
+    if (gesture?.kind === "marquee") {
+      select(gesture.base);
+    }
+  };
+
   const endGesture = (event: PointerEvent<HTMLDivElement>, cancelled: boolean) => {
     const gesture = gestureRef.current;
     if (gesture === null || gesture.pointerId !== event.pointerId) {
+      return;
+    }
+    if (cancelled) {
+      cancelGesture();
       return;
     }
     gestureRef.current = null;
     const boxes = previewRef.current;
     setPreview(null);
     setMarquee(null);
-    if (cancelled) {
-      return;
-    }
     if (gesture.kind === "press") {
       if (gesture.narrowTo !== null) {
         select([gesture.narrowTo]);
@@ -453,28 +483,31 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     }
   };
 
-  /** Moves (or, with ⌥, resizes) the selection; a run of presses is one undo step. */
-  const nudge = (dx: number, dy: number, resize: boolean) => {
-    const boxes = new Map(
-      selected.map((el) => {
-        const box = elementBox(el);
-        const min = minElementSize(el);
-        return [
-          el.id,
-          resize
-            ? {
-                ...box,
-                width: Math.max(min, box.width + dx),
-                height: Math.max(min, box.height + dy),
-              }
-            : moveBox(box, dx, dy),
-        ];
-      }),
-    );
-    commitBoxes(boxes, {
-      mergeKey: `${resize ? "size" : "nudge"}:${slide.id}:${selectedIds.join(",")}`,
+  /** Moves the selection; a run of presses is one undo step. */
+  const nudge = (dx: number, dy: number) =>
+    commitBoxes(new Map(selected.map((el) => [el.id, moveBox(elementBox(el), dx, dy)])), {
+      mergeKey: `nudge:${slide.id}:${selectedIds.join(",")}`,
     });
-  };
+
+  /** Grows or shrinks the selection; a run of presses is one undo step. */
+  const growBy = (dw: number, dh: number) =>
+    commitBoxes(
+      new Map(
+        selected.map((el) => {
+          const box = elementBox(el);
+          const min = minElementSize(el);
+          return [
+            el.id,
+            {
+              ...box,
+              width: Math.max(min, box.width + dw),
+              height: Math.max(min, box.height + dh),
+            },
+          ];
+        }),
+      ),
+      { mergeKey: `size:${slide.id}:${selectedIds.join(",")}` },
+    );
 
   const stepThroughObjects = (event: KeyboardEvent<HTMLDivElement>) => {
     const order = slide.elements.map((el) => el.id);
@@ -502,9 +535,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     if (event.key === "Escape" && gestureRef.current !== null) {
       // Escape during a drag puts everything back and saves nothing.
       event.preventDefault();
-      gestureRef.current = null;
-      setPreview(null);
-      setMarquee(null);
+      cancelGesture();
       return;
     }
     if (event.key === "Escape" && selectedIds.length > 0) {
@@ -531,7 +562,8 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     } else if (!mod && arrow !== undefined) {
       event.preventDefault();
       const step = event.shiftKey ? 10 : 1;
-      nudge(arrow[0] * step, arrow[1] * step, event.altKey);
+      // ⌥ with an arrow resizes: right and down grow, left and up shrink.
+      (event.altKey ? growBy : nudge)(arrow[0] * step, arrow[1] * step);
     }
   };
 
@@ -552,9 +584,10 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   };
 
   const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    const copied = canEdit
-      ? parseSlideClipboard(event.clipboardData.getData(studioSlidesClipboardType))
-      : null;
+    if (!canEdit) {
+      return;
+    }
+    const copied = parseSlideClipboard(event.clipboardData.getData(studioSlidesClipboardType));
     if (copied !== null) {
       event.preventDefault();
       pasteElements(copied);

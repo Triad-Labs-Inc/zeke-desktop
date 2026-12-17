@@ -1,8 +1,7 @@
-import { validateStudioSlidesDeck } from "./studioSlides.ts";
+import { validateStudioSlide } from "./studioSlides.ts";
 import { elementBox, minElementSize, sameBox, withElementBox } from "./studioSlidesGeometry.ts";
 import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
 import {
-  defaultStudioSlideTheme,
   type StudioSlide,
   type StudioSlideChartElement,
   type StudioSlideElement,
@@ -15,7 +14,6 @@ import {
   studioSlideHeight,
   type StudioSlidesDeck,
   type StudioSlideShapeElement,
-  studioSlidesSchemaVersion,
   type StudioSlideTableElement,
   type StudioSlideTextElement,
   type StudioSlideTextParagraph,
@@ -155,29 +153,6 @@ const clamp = (value: number, min: number, max: number): number =>
 
 const clampIndex = (value: number, length: number): number =>
   Math.trunc(clamp(value, 0, Math.max(0, length)));
-
-/**
- * Checks one slide with the deck validator and returns it rebuilt from the
- * keys it knows. Asset and chart references are checked when the deck is saved.
- */
-/** Checks one slide, which may come from outside, as a deck would, without the rest of the deck. */
-export const validateStudioSlide = (
-  slide: unknown,
-):
-  | { readonly ok: true; readonly slide: StudioSlide }
-  | { readonly ok: false; readonly message: string } => {
-  const result = validateStudioSlidesDeck({
-    schemaVersion: studioSlidesSchemaVersion,
-    width: studioSlideWidth,
-    height: studioSlideHeight,
-    theme: defaultStudioSlideTheme,
-    slides: [slide],
-  });
-  if (!result.ok) {
-    return { ok: false, message: result.issues[0]?.message ?? "That change is not valid." };
-  }
-  return { ok: true, slide: result.value.slides[0]! };
-};
 
 /** Keeps position, size, rotation and opacity inside what validation accepts. */
 const clampGeometry = <E extends StudioSlideElement>(element: E): E => {

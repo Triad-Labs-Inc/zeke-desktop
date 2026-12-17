@@ -321,6 +321,14 @@ describe("editing objects on the slide", () => {
     expect(session.getSnapshot().canUndo).toBe(false);
     // The selection stays, so a second Escape clears it.
     expect(selectionStatus()?.textContent).toBe("Text box, Alpha selected");
+
+    // Escape during a marquee gives back the selection it began with.
+    fireEvent.pointerDown(stage, { pointerId: 2, button: 0, ...at(1, 900, 600), shiftKey: true });
+    fireEvent.pointerMove(stage, { pointerId: 2, ...at(1, 350, 250), shiftKey: true });
+    expect(selectionStatus()?.textContent).toBe("2 objects selected");
+    fireEvent.keyDown(stage, { key: "Escape" });
+    expect(selectionStatus()?.textContent).toBe("Text box, Alpha selected");
+    expect(screen.queryByTestId("slides-marquee")).toBeNull();
   });
 
   it("selects in a read-only deck, for copying, but moves nothing", () => {

@@ -1,4 +1,4 @@
-import { validateStudioSlide } from "./studioSlidesCommands.ts";
+import { validateStudioSlide } from "./studioSlides.ts";
 import type { StudioSlide, StudioSlideElement } from "./studioSlidesTypes.ts";
 
 /**
@@ -101,21 +101,18 @@ export const planSlidePaste = (
   context: SlidePasteContext,
 ): SlidePastePlan => {
   // Inline charts get new ids; objects that point at one of them follow it.
-  const newIds = new Map(copied.map((el) => [el.id, context.newId()]));
+  const fresh = copied.map((el) => ({ el, id: context.newId() }));
   const newChartIds = new Map(
-    copied.flatMap((el) =>
-      el.kind === "chart" && el.chart !== undefined
-        ? [[el.chart.id, `${newIds.get(el.id)!}-chart`] as const]
-        : [],
+    fresh.flatMap(({ el, id }) =>
+      el.kind === "chart" && el.chart !== undefined ? [[el.chart.id, `${id}-chart`] as const] : [],
     ),
   );
-  const withNewIds = copied.map((el): StudioSlideElement => {
-    const id = newIds.get(el.id)!;
+  const withNewIds = fresh.map(({ el, id }): StudioSlideElement => {
     if (el.kind !== "chart") {
       return { ...el, id };
     }
     if (el.chart !== undefined) {
-      const chartId = newChartIds.get(el.chart.id)!;
+      const chartId = `${id}-chart`;
       return {
         ...el,
         id,
@@ -126,14 +123,11 @@ export const planSlidePaste = (
     const followed = el.chartId !== undefined ? newChartIds.get(el.chartId) : undefined;
     return { ...el, id, ...(followed !== undefined ? { chartId: followed } : {}) };
   });
-  const pastedChartIds = new Set(newChartIds.values());
-  const usable = withNewIds.filter(
-    (el) =>
-      !needsWhatDeckLacks(el, {
-        ...context,
-        chartIds: new Set([...context.chartIds, ...pastedChartIds]),
-      }),
-  );
+  const target = {
+    ...context,
+    chartIds: new Set([...context.chartIds, ...newChartIds.values()]),
+  };
+  const usable = withNewIds.filter((el) => !needsWhatDeckLacks(el, target));
   const taken = new Set(context.slide.elements.map((el) => `${el.x},${el.y}`));
   let offset = 0;
   // Ten steps is far enough; after that, pasting on top is fine.
