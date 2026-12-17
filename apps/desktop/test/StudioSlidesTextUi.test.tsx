@@ -271,6 +271,83 @@ describe("inline text editing on a slide", () => {
     expectEditorMatchesCanvas();
   });
 
+  it("sends an input method's composed text once, when the composition ends", async () => {
+    const { applied, paragraphsNow } = renderBox(plain("Hello", "World"));
+    const editor = startEditing();
+    await selectText([0, 5], [0, 5]);
+    const before = applied.length;
+    const lineBreaks = () => editor.querySelectorAll("br.ProseMirror-widget").length;
+    const breaksBefore = lineBreaks();
+
+    fireEvent.compositionStart(editor, { data: "" });
+    // Each step of the composition replaces the text being composed, as a Japanese IME does.
+    const composing = textIn(0);
+    // Long enough to wrap: the slide's line breaks wait for the composition to end.
+    for (const step of [
+      " n",
+      " に",
+      " にほ",
+      " にほんご",
+      " にほんごのぶんしょうをにゅうりょくするれんしゅう",
+    ]) {
+      composing.data = `Hello${step}`;
+      document.getSelection()!.collapse(composing, composing.data.length);
+      await settle();
+    }
+    expect(applied).toHaveLength(before);
+    expect(paragraphsNow()).toEqual(plain("Hello", "World"));
+    expect(lineBreaks()).toBe(breaksBefore);
+
+    const composed = " 日本語の文章を入力する練習をしています";
+    composing.data = `Hello${composed}`;
+    document.getSelection()!.collapse(composing, composing.data.length);
+    fireEvent.compositionEnd(editor, { data: composed.trim() });
+    await settle();
+    await settle();
+    expect(paragraphsNow()).toEqual(plain(`Hello${composed}`, "World"));
+    expect(applied.slice(before)).toEqual([
+      [
+        expect.objectContaining({
+          type: "insert_text",
+          at: { paragraph: 0, offset: 5 },
+          text: composed,
+        }),
+      ],
+    ]);
+    expect(lineBreaks()).toBeGreaterThan(breaksBefore);
+    expectEditorMatchesCanvas();
+
+    // The composition is one undo step.
+    undo();
+    expect(paragraphsNow()).toEqual(plain("Hello", "World"));
+  });
+
+  it("leaves a composition alone when the deck changes while it runs, then adds the composed text to the deck's", async () => {
+    const { session, paragraphsNow } = renderBox(plain("Draft"));
+    const editor = startEditing();
+    fireEvent.compositionStart(editor, { data: "" });
+    const composing = textIn(0);
+    composing.data = "Draft か";
+    document.getSelection()!.collapse(composing, composing.data.length);
+    await settle();
+    act(() => {
+      session.receiveVersion({
+        deck: deckWith(plain("Draft, v2")),
+        versionId: "ver-2",
+        versionNumber: 2,
+      });
+    });
+    expect(textIn(0)).toBe(composing);
+    expect(textEditor().textContent).toBe("Draft か");
+
+    composing.data = "Draft 画";
+    fireEvent.compositionEnd(editor, { data: "画" });
+    await settle();
+    await settle();
+    expect(paragraphsNow()).toEqual(plain("Draft 画, v2"));
+    expect(textEditor().textContent).toBe("Draft 画, v2");
+  });
+
   it("formats a range, with undo and redo, and the toolbar shows it", async () => {
     const { applied, paragraphsNow } = renderBox(plain("Revenue grew 18% in Q4"));
     startEditing();
