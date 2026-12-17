@@ -17,14 +17,14 @@ import {
   type StudioSlideImageElement,
   type StudioSlideShapeElement,
   type StudioSlideTableElement,
-  type StudioSlideTextAlign,
   type StudioSlideTextElement,
   type StudioSlideTextSegment,
   type StudioSlideTheme,
+  studioSlideTextAnchor,
   studioSlideWidth,
   wrapStudioSlideText,
 } from "@zeke/shared/studioSlides";
-import { memo, useId, useMemo } from "react";
+import { Fragment, memo, useId, useMemo } from "react";
 import type { StudioResolvedPreviewAsset } from "../../../studioIpc.ts";
 import { cn } from "../../lib/utils.ts";
 import { StudioChartSvgPrimitives } from "./studio-chart-svg.tsx";
@@ -43,12 +43,6 @@ const fontWeightNumber: Readonly<Record<StudioSlideFontWeight, number>> = {
   medium: 500,
   semibold: 600,
   bold: 700,
-};
-
-const textAnchorFor = (align: StudioSlideTextAlign | undefined): "start" | "middle" | "end" => {
-  if (align === "center") return "middle";
-  if (align === "right") return "end";
-  return "start";
 };
 
 const resolveFontCss = (
@@ -129,7 +123,6 @@ function TextElementSvg({
         {layout.lines.map((line, idx) => {
           const textNode = (
             <text
-              key={line.inBullet ? undefined : idx}
               x={line.x}
               y={line.y}
               textAnchor={line.anchor}
@@ -142,7 +135,7 @@ function TextElementSvg({
             </text>
           );
           if (!line.inBullet) {
-            return textNode;
+            return <Fragment key={idx}>{textNode}</Fragment>;
           }
           return (
             <g key={idx}>
@@ -259,7 +252,7 @@ function ShapeElementSvg({
             key={idx}
             x={textX}
             y={startY + idx * lineStep}
-            textAnchor={textAnchorFor(align)}
+            textAnchor={studioSlideTextAnchor(align)}
             fill={label.color ?? theme.foreground}
             fontFamily={theme.sansFont}
             fontSize={fontSize}

@@ -30,6 +30,17 @@ import {
 } from "./studioSlidesTypes.ts";
 
 export {
+  estimateStudioSlideTextWidth,
+  layoutStudioSlideText,
+  sameStudioSlideTextFormat,
+  studioSlideParagraphsFromPlainText,
+  studioSlideTextAnchor,
+  type StudioSlideTextLayout,
+  type StudioSlideTextLayoutLine,
+  type StudioSlideTextSegment,
+  wrapStudioSlideText,
+} from "./studioSlidesTextLayout.ts";
+export {
   migrateStudioSlidesDeck,
   type StudioSlidesDeckV1,
   type StudioSlideTextElementV1,
@@ -41,9 +52,7 @@ export {
   computeStudioTableRowHeights,
   createDefaultStudioSlidesDeck,
   defaultStudioSlideTheme,
-  estimateStudioSlideTextWidth,
   hashStudioSlide,
-  layoutStudioSlideText,
   replaceSlideInDeck,
   resolveStudioTableColumnWidths,
   studioMaxElementsPerSlide,
@@ -55,6 +64,7 @@ export {
   studioMaxSlides,
   studioMaxSlideTextLength,
   studioMaxSlideTextParagraphs,
+  studioMaxSlideTextRuns,
   studioMaxSlideTitleLength,
   studioMaxTableCols,
   studioMaxTableRows,
@@ -89,18 +99,13 @@ export {
   type StudioSlideTextAlign,
   studioSlideTextAligns,
   type StudioSlideTextElement,
-  type StudioSlideTextLayout,
-  type StudioSlideTextLayoutLine,
   type StudioSlideTextParagraph,
   type StudioSlideTextRun,
-  type StudioSlideTextSegment,
   type StudioSlideTheme,
   type StudioSlideVerticalAlign,
   studioSlideVerticalAligns,
-  studioSlideParagraphsFromPlainText,
   studioSlideWidth,
   type ValidateStudioSlidesOptions,
-  wrapStudioSlideText,
 } from "./studioSlidesTypes.ts";
 
 export {

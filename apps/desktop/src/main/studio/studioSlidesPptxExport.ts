@@ -99,7 +99,9 @@ const addTextElement = (
           align: isBullet ? "left" : (el.align ?? "left"),
           ...(transparency !== undefined ? { transparency } : {}),
           // PptxGenJS starts a new paragraph at every run that has `bullet`,
-          // so only a bullet paragraph's first run carries it.
+          // so only a bullet paragraph's first run carries it. The later runs
+          // still get their own <a:pPr>, which `keepFirstParagraphPropertiesXml`
+          // in studioPptxPostProcess.ts removes.
           ...(isBullet && r === 0
             ? { bullet: true, paraSpaceAfter: Math.max(2, Math.round(fontSize * 0.25)) }
             : {}),

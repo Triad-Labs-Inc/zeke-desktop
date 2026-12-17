@@ -11,6 +11,7 @@ import {
   type StudioSlide,
   studioMaxSlideTextLength,
   studioMaxSlideTextParagraphs,
+  studioMaxSlideTextRuns,
   studioSlideHeight,
   type StudioSlidesDeck,
   studioSlidesSchemaVersion,
@@ -186,9 +187,89 @@ describe("deck format 2 migration", () => {
         },
       ],
     });
-    expect(issuesOf(both)[0]!.message).toBe(
-      "Text element must use paragraphs, not text or bullets, in a version 2 deck.",
-    );
+    const refusedMessage =
+      "Text element must use paragraphs. Version 1 text is accepted only as a string text with an optional array of string bullets, and never beside paragraphs.";
+    expect(issuesOf(both)[0]!.message).toBe(refusedMessage);
+
+    // Malformed version 1 text is left as sent, so the error names what was sent.
+    const malformed = validateStudioSlidesDeck({
+      ...deckOf([]),
+      slides: [
+        {
+          id: "s1",
+          elements: [
+            { id: "t1", kind: "text", x: 0, y: 0, width: 400, height: 200, text: 42 },
+            { id: "t2", kind: "text", x: 0, y: 0, width: 400, height: 200, text: "", bullets: [1] },
+          ],
+        },
+      ],
+    });
+    expect(issuesOf(malformed).map((issue) => [issue.path, issue.message])).toEqual([
+      ["slides[0].elements[0].paragraphs", refusedMessage],
+      ["slides[0].elements[1].paragraphs", refusedMessage],
+    ]);
+  });
+
+  it("splits a version 1 bullet with line breaks into one bullet per line", () => {
+    const deck = migrate({
+      ...deckOf([]),
+      schemaVersion: 1,
+      slides: [
+        {
+          id: "s1",
+          elements: [
+            {
+              id: "t1",
+              kind: "text",
+              x: 0,
+              y: 0,
+              width: 400,
+              height: 200,
+              text: "Lead",
+              bullets: ["A\nB", "C"],
+            },
+          ],
+        },
+      ],
+    });
+    expect(deck.slides[0]!.elements[0]).toMatchObject({
+      paragraphs: [
+        { runs: [{ text: "Lead" }] },
+        { bullet: true, runs: [{ text: "A" }] },
+        { bullet: true, runs: [{ text: "B" }] },
+        { bullet: true, runs: [{ text: "C" }] },
+      ],
+    });
+  });
+
+  it("migrates a version 1 box with as many lines as version 1 allowed", () => {
+    const lines = "x\n".repeat(studioMaxSlideTextLength / 2);
+    const deck = migrate({
+      ...deckOf([]),
+      schemaVersion: 1,
+      slides: [
+        {
+          id: "s1",
+          elements: [
+            // 20,000 lines and 100 empty bullets: the most version 1 allowed.
+            {
+              id: "t1",
+              kind: "text",
+              x: 0,
+              y: 0,
+              width: 400,
+              height: 200,
+              text: `x${"\n".repeat(studioMaxSlideTextLength - 1)}`,
+              bullets: Array.from({ length: 100 }, () => ""),
+            },
+            { id: "t2", kind: "text", x: 0, y: 0, width: 400, height: 200, text: lines },
+          ],
+        },
+      ],
+    });
+    expect(deck.slides[0]!.elements[0]).toMatchObject({
+      paragraphs: { length: studioMaxSlideTextParagraphs },
+    });
   });
 });
 
@@ -240,6 +321,13 @@ describe("deck format 2 rich text validation", () => {
       Array.from({ length: studioMaxSlideTextParagraphs + 1 }, () => ({ runs: [] })),
     );
     expect(issuesOf(tooManyParagraphs)[0]!.code).toBe("limit_exceeded");
+    const tooManyRuns = validateBox([
+      { runs: Array.from({ length: studioMaxSlideTextRuns + 1 }, () => ({ text: "" })) },
+    ]);
+    expect(issuesOf(tooManyRuns)[0]).toMatchObject({
+      code: "limit_exceeded",
+      message: `Text element exceeds maximum of ${studioMaxSlideTextRuns} runs.`,
+    });
     const tooLong = validateBox([
       { runs: [{ text: "a".repeat(studioMaxSlideTextLength) }] },
       { runs: [{ text: "b" }] },

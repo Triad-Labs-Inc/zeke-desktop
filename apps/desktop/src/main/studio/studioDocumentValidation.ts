@@ -237,11 +237,11 @@ export const stageCanonicalDocumentAsync = async (args: {
 };
 
 const studioMaxJsonDepth = 16;
+const studioMaxJsonNodes = 20_000;
 const strictlyValidatedBodyKeys: Readonly<Record<StudioDocumentKind, string>> = {
   sheets: "workbook",
   slides: "deck",
 };
-const studioMaxJsonNodes = 20_000;
 const forbiddenUriSchemeRegex = /^\s*(?:file|https?|data|javascript|vbscript|blob|ftp):/i;
 const forbiddenHostOrTraversalPathRegex =
   /(?:^\s*(?:\/[^\s]|~\/|\\\\|[A-Za-z]:[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)|\0)/;

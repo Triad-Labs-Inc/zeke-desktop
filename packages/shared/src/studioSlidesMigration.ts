@@ -1,8 +1,8 @@
 import { isPlainObject } from "./studioSlidesElementValidation.ts";
+import { studioSlideParagraphsFromPlainText } from "./studioSlidesTextLayout.ts";
 import {
   type StudioSlide,
   type StudioSlideElement,
-  studioSlideParagraphsFromPlainText,
   type StudioSlidesDeck,
   studioSlidesSchemaVersion,
   type StudioSlideTextElement,
@@ -17,8 +17,8 @@ import {
  * runs. Version 1 text is also accepted inside a version 2 deck, so an agent
  * that still writes `text` has it migrated rather than refused.
  *
- * Anything this cannot read is passed through unchanged for validation to
- * report.
+ * Anything that is not well-formed version 1 text is passed through unchanged,
+ * so validation reports it as it was sent.
  */
 
 /** A version 1 text box: one string, then an optional bullet list. */
@@ -38,38 +38,36 @@ export interface StudioSlidesDeckV1 extends Omit<StudioSlidesDeck, "schemaVersio
   >;
 }
 
+const isVersion1Text = (
+  el: Record<string, unknown>,
+): el is Record<string, unknown> & {
+  readonly text: string;
+  readonly bullets?: ReadonlyArray<string>;
+} =>
+  el.kind === "text" &&
+  el.paragraphs === undefined &&
+  typeof el.text === "string" &&
+  (el.bullets === undefined ||
+    (Array.isArray(el.bullets) && el.bullets.every((bullet) => typeof bullet === "string")));
+
 const migrateTextElement = (el: Record<string, unknown>): Record<string, unknown> => {
-  if (
-    el.kind !== "text" ||
-    el.paragraphs !== undefined ||
-    (el.text === undefined && el.bullets === undefined)
-  ) {
+  if (!isVersion1Text(el)) {
     return el;
   }
   const { text, bullets, ...rest } = el;
-  const paragraphs: Array<unknown> =
-    typeof text === "string"
-      ? [...studioSlideParagraphsFromPlainText(text)]
-      : text === undefined
-        ? []
-        : [{ runs: [{ text }] }];
-  if (Array.isArray(bullets)) {
-    const bulletList: ReadonlyArray<unknown> = bullets;
-    for (const bullet of bulletList) {
-      if (typeof bullet !== "string") {
-        paragraphs.push({ bullet: true, runs: [{ text: bullet }] });
-        continue;
-      }
-      // A version 1 bullet never broke its own line, so line breaks become spaces.
-      const line = bullet.replaceAll(/\r\n|\r|\n/g, " ");
-      paragraphs.push(
+  // A line break inside a version 1 bullet drew a continuation line; version 2
+  // has no line break inside a paragraph, so each line becomes its own bullet.
+  const bulletParagraphs = (bullets ?? []).flatMap((bullet) =>
+    bullet
+      .split(/\r\n|\r|\n/)
+      .map((line) =>
         line.length > 0 ? { bullet: true, runs: [{ text: line }] } : { bullet: true, runs: [] },
-      );
-    }
-  } else if (bullets !== undefined) {
-    return el;
-  }
-  return { ...rest, paragraphs };
+      ),
+  );
+  return {
+    ...rest,
+    paragraphs: [...studioSlideParagraphsFromPlainText(text), ...bulletParagraphs],
+  };
 };
 
 const migrateSlide = (slide: unknown): unknown => {

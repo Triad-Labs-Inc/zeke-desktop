@@ -8,8 +8,13 @@ import {
   validateStudioChartSpec,
 } from "./studioCharts.ts";
 import {
-  computeStudioTableRowHeights,
   layoutStudioSlideText,
+  type StudioSlideTextSegment,
+  studioSlideTextAnchor,
+  wrapStudioSlideText,
+} from "./studioSlidesTextLayout.ts";
+import {
+  computeStudioTableRowHeights,
   resolveStudioTableColumnWidths,
   type StudioSlide,
   type StudioSlideChartElement,
@@ -20,12 +25,9 @@ import {
   type StudioSlidesDeck,
   type StudioSlideShapeElement,
   type StudioSlideTableElement,
-  type StudioSlideTextAlign,
   type StudioSlideTextElement,
-  type StudioSlideTextSegment,
   type StudioSlideTheme,
   studioSlideWidth,
-  wrapStudioSlideText,
 } from "./studioSlidesTypes.ts";
 
 /**
@@ -71,12 +73,6 @@ const round2 = (value: number): number => {
   }
   const scaled = Math.round(value * 100) / 100;
   return Object.is(scaled, -0) ? 0 : scaled;
-};
-
-const textAnchorFor = (align: StudioSlideTextAlign | undefined): "start" | "middle" | "end" => {
-  if (align === "center") return "middle";
-  if (align === "right") return "end";
-  return "start";
 };
 
 const resolveFontCss = (
@@ -239,7 +235,7 @@ const renderShapeElementSvg = (
   const fontCss = escapeSvgText(theme.sansFont);
   const labelFill = safeSvgColor(label.color, theme.foreground);
   const weight = fontWeightNumber[label.fontWeight ?? "medium"];
-  const anchor = textAnchorFor(align);
+  const anchor = studioSlideTextAnchor(align);
 
   const parts: Array<string> = [
     `<g>`,

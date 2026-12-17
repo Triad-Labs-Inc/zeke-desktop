@@ -4,11 +4,13 @@ import {
   validateStudioChartSpec,
 } from "./studioCharts.ts";
 import { isSafeDocumentId } from "./studioDocumentContracts.ts";
+import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
 import {
   studioMaxSlideAltLength,
   studioMaxSlideCellLength,
   studioMaxSlideTextLength,
   studioMaxSlideTextParagraphs,
+  studioMaxSlideTextRuns,
   studioMaxTableCols,
   studioMaxTableRows,
   type StudioSlideChartElement,
@@ -208,9 +210,6 @@ const validateElementBase = (
   };
 };
 
-const sameRunFormat = (a: StudioSlideTextRun, b: StudioSlideTextRun): boolean =>
-  a.bold === b.bold && a.italic === b.italic && a.underline === b.underline && a.color === b.color;
-
 const lineBreakPattern = /[\r\n]/;
 
 /**
@@ -226,7 +225,7 @@ const validateTextParagraphs = (
     push(
       `${elPath}.paragraphs`,
       "invalid_payload",
-      "Text element must use paragraphs, not text or bullets, in a version 2 deck.",
+      "Text element must use paragraphs. Version 1 text is accepted only as a string text with an optional array of string bullets, and never beside paragraphs.",
     );
     return [];
   }
@@ -249,6 +248,7 @@ const validateTextParagraphs = (
   }
   const paragraphs: Array<StudioSlideTextParagraph> = [];
   let totalChars = 0;
+  let totalRuns = 0;
   for (let pIdx = 0; pIdx < rawParagraphs.length; pIdx += 1) {
     const rawParagraph: unknown = rawParagraphs[pIdx];
     const pPath = `${elPath}.paragraphs[${pIdx}]`;
@@ -258,6 +258,15 @@ const validateTextParagraphs = (
     }
     if (rawParagraph.bullet !== undefined && typeof rawParagraph.bullet !== "boolean") {
       push(`${pPath}.bullet`, "invalid_payload", "Paragraph bullet must be a boolean.");
+    }
+    totalRuns += rawParagraph.runs.length;
+    if (totalRuns > studioMaxSlideTextRuns) {
+      push(
+        `${pPath}.runs`,
+        "limit_exceeded",
+        `Text element exceeds maximum of ${studioMaxSlideTextRuns} runs.`,
+      );
+      return paragraphs;
     }
     const runs: Array<StudioSlideTextRun> = [];
     for (let rIdx = 0; rIdx < rawParagraph.runs.length; rIdx += 1) {
@@ -307,7 +316,7 @@ const validateTextParagraphs = (
         ...(isValidStudioChartHexColor(rawRun.color) ? { color: rawRun.color } : {}),
       };
       const last = runs.at(-1);
-      if (last !== undefined && sameRunFormat(last, run)) {
+      if (last !== undefined && sameStudioSlideTextFormat(last, run)) {
         runs[runs.length - 1] = { ...last, text: last.text + run.text };
       } else {
         runs.push(run);
