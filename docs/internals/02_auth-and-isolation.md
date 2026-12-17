@@ -69,6 +69,45 @@ off, or turn public links off for the whole workspace.
   room never stored, the desktop keeps those edits so the person can save them as a new Private
   doc or discard them. A cached copy with no unsent edits is deleted as soon as access ends.
 
+### Spaces
+
+A **Space** is a flat, shared collection of documents. Space operations take a **`SpaceAccess`**
+(`findSpaceAccess` in `packages/db/src/spaces.ts`), built from an active `WorkspaceMember` and the
+person's own `space_members` row; a Space id from a request body is resolved the same way, never
+trusted.
+
+- Membership is the whole rule for a document in a Space: each member's one Space role (`view`,
+  `comment`, `edit`) applies to every document in it, and nothing else grants it — not the owner,
+  not an access list, not a workspace role (`roleFor` in `docReads.ts`). A Space document has no
+  access list, public link, or folder; moving a doc in removes them in the same write. Workspace
+  owners and admins who are not members get the same not-found answer as a Space that does not
+  exist.
+- There is no owner role: anyone who can edit renames it and manages members, and a Space always
+  keeps one editor (`SpaceLastEditor`, checked under the `spaces` row lock). Only its creator
+  deletes it while still a member; after that, any editor may. Deleting it leaves each document
+  Private to its owner.
+- A document in a Space is deleted by its owner or the Space's creator, each while an active member;
+  when neither is, any editor may, so no document is left that nobody can delete.
+- Leaving or being removed from the workspace settles each of the person's Spaces in the same write,
+  under the `spaces` row locks (taken before the member row's delete cascades, in the order
+  `workspace_members` → `spaces` → `docs`): a Space with no `space_members` rows left is deleted; one
+  with active members but no active editor gives `edit` to its longest-standing active member. The
+  hourly sweep (`sweepSpacesWithoutEditor`) does the same promotion for a Space whose last editor was
+  a guest whose access ended. It never deletes: an expired guest keeps their row and role so an admin
+  can extend them.
+- Only a document's owner moves it into a Space, or between Spaces, and only into one where they
+  edit. "Make private" takes it out of its Space.
+- Decks and workbooks (`kind` `slides`, `sheets`) outside a Space are Private to their owner: a Space
+  is the only way to share them (`canHaveDocAccessList`).
+- A client names the kinds it can open (`?kinds=`, `parseDocKinds`); without it — older desktop
+  builds and the mobile app — lists, search, open-by-id (every doc route) and the doc room's connect
+  answer prose docs only, and any other kind is the same not-found as a doc they cannot see. A prose
+  doc in a Space lists as shared there, and its "Make private" works as before.
+- A Space write that changes anyone's role tells the open rooms of the Space's documents each
+  person's role, read again from Postgres (`tellSpaceChanged` in `tellDocRooms.ts`). That push is
+  best-effort and bounded; the doc room's check deadline (`docCheckDeadlineSeconds`) is the
+  guarantee that a lost role ends.
+
 ### Scoped exceptions (background work and account-level state)
 
 A narrow set of operations act without a session `WorkspaceMember` because they belong to an account

@@ -36,6 +36,7 @@ import { tellNotesChanged, tellWorkspaceDeleted } from "./tellRooms.ts";
 import { tellDocsDeleted } from "./tellDocRooms.ts";
 import { routeWorkspaceInbox } from "./inboxRoutes.ts";
 import { routeWorkspaceSearch } from "./searchRoutes.ts";
+import { routeSpaces } from "./spaceRoutes.ts";
 import { routeWorkspaceThreads } from "./threadRoutes.ts";
 import { routeWorkspaceIcon } from "./workspaceIconRoutes.ts";
 import { Workspaces } from "./Workspaces.ts";
@@ -229,6 +230,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === "docs" || collection === "doc-folders") {
     return routeDocs(method, workspaceId, underWorkspace);
+  }
+  if (collection === "spaces") {
+    return routeSpaces(method, workspaceId, underWorkspace);
   }
   if (collection === "slack") {
     return routeWorkspaceSlack(method, workspaceId, underWorkspace.slice(1));

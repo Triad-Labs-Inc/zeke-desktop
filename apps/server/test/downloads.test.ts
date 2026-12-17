@@ -19,6 +19,7 @@ import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { DocRooms } from "../src/DocRooms.ts";
 import { DocMedia } from "../src/DocMedia.ts";
 import { Docs } from "../src/Docs.ts";
+import { Spaces } from "../src/Spaces.ts";
 import { Downloads, DownloadsUnavailable } from "../src/Downloads.ts";
 import { requestedRangeOf, spanOf } from "../src/downloads/byteRanges.ts";
 import { versionOfFeed } from "../src/downloads/feedVersion.ts";
@@ -139,6 +140,7 @@ const fetchWith = (downloads: Downloads["Service"], path: string, init?: Request
       handleRequest
         .pipe(
           Effect.provideService(Docs, Docs.unavailable),
+          Effect.provideService(Spaces, Spaces.unavailable),
           Effect.provideService(DocMedia, DocMedia.unavailable),
           Effect.provideService(DocRooms, DocRooms.none),
           Effect.provideService(AndroidAssetLinks, AndroidAssetLinks.none),

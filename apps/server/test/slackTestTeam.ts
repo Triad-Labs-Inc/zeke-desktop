@@ -19,6 +19,7 @@ import { DatabaseHealth } from "../src/DatabaseHealth.ts";
 import { DocRooms } from "../src/DocRooms.ts";
 import { DocMedia } from "../src/DocMedia.ts";
 import { Docs } from "../src/Docs.ts";
+import { Spaces } from "../src/Spaces.ts";
 import { Downloads } from "../src/Downloads.ts";
 import { FileStore } from "../src/FileStore.ts";
 import { handleRequest } from "../src/handleRequest.ts";
@@ -254,6 +255,7 @@ export const withSlackTeam = <A, E>(
           handleRequest
             .pipe(
               Effect.provideService(Docs, Docs.unavailable),
+              Effect.provideService(Spaces, Spaces.unavailable),
               Effect.provideService(DocMedia, DocMedia.unavailable),
               Effect.provideService(DocRooms, DocRooms.none),
             )

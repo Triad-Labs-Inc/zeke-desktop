@@ -1,0 +1,94 @@
+import { Option, Schema } from "effect";
+import { describe, expect, it } from "vitest";
+import { Doc } from "../src/Docs.ts";
+import { SearchDocHit, workspaceSearchPath } from "../src/Search.ts";
+import {
+  docSpacePlacePath,
+  spaceDocsPath,
+  spaceLeavePath,
+  spaceMemberPath,
+  spaceMembersPath,
+  spacePath,
+  workspaceSpacesPath,
+} from "../src/Spaces.ts";
+
+const at = "2026-12-01T12:00:00.000Z";
+
+/** A `Doc` as a server from before doc kinds and Spaces answered it, or the desktop cached it. */
+const docBeforeKinds = {
+  _tag: "Doc",
+  id: "doc-1",
+  title: "Plan",
+  ownerId: "ada",
+  ownerName: "Ada",
+  isOwner: true,
+  isShared: false,
+  hasPublicLink: false,
+  role: "edit",
+  folderId: null,
+  sharedChannelIds: [],
+  sharedChannels: [],
+  sharedPeople: [],
+  formatVersion: 1,
+  createdAt: at,
+  updatedAt: at,
+  editedAt: at,
+};
+
+describe("doc kinds and Spaces on the wire", () => {
+  it("read a doc from before kinds as a prose doc outside any Space", () => {
+    const doc = Schema.decodeUnknownSync(Doc)(docBeforeKinds);
+    expect(doc.kind).toBe("doc");
+    expect(doc.spaceId).toBeNull();
+    const inSpace = Schema.decodeUnknownSync(Doc)({
+      ...docBeforeKinds,
+      kind: "slides",
+      spaceId: "space-1",
+    });
+    expect(inSpace.kind).toBe("slides");
+    expect(inSpace.spaceId).toBe("space-1");
+    expect(
+      Option.isNone(Schema.decodeUnknownOption(Doc)({ ...docBeforeKinds, kind: "video" })),
+    ).toBe(true);
+  });
+
+  it("read a search hit from before kinds as a prose doc", () => {
+    const hit = Schema.decodeUnknownSync(SearchDocHit)({
+      _tag: "SearchDocHit",
+      docId: "00000000-0000-4000-8000-000000000001",
+      title: "Plan",
+      ownerId: "ada",
+      ownerName: "Ada",
+      isOwner: true,
+      isShared: false,
+      role: "edit",
+      sharedChannelNames: [],
+      excerpt: "",
+      excerptCutBefore: false,
+      excerptCut: false,
+      editedAt: at,
+      updatedAt: at,
+    });
+    expect(hit.docKind).toBe("doc");
+    expect(hit.spaceId).toBeNull();
+  });
+
+  it("name kinds in a search only when the client asks", () => {
+    expect(workspaceSearchPath("w", { q: "a", tab: "docs" })).toBe(
+      "/api/workspaces/w/search?q=a&tab=docs",
+    );
+    expect(workspaceSearchPath("w", { q: "a", tab: "docs", kinds: ["doc", "slides"] })).toBe(
+      "/api/workspaces/w/search?q=a&tab=docs&kinds=doc%2Cslides",
+    );
+  });
+
+  it("address Spaces under their workspace, each id in its own segment", () => {
+    expect(workspaceSpacesPath("w")).toBe("/api/workspaces/w/spaces");
+    expect(spacePath("w", "s/1")).toBe("/api/workspaces/w/spaces/s%2F1");
+    expect(spaceDocsPath("w", "s")).toBe("/api/workspaces/w/spaces/s/docs");
+    expect(spaceMembersPath("w", "s")).toBe("/api/workspaces/w/spaces/s/members");
+    expect(spaceMemberPath("w", "s", "u")).toBe("/api/workspaces/w/spaces/s/members/u");
+    expect(spaceLeavePath("w", "s")).toBe("/api/workspaces/w/spaces/s/leave");
+    expect(docSpacePlacePath("w", "d")).toBe("/api/workspaces/w/docs/d/space");
+  });
+});

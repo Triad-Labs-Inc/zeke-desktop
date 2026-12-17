@@ -1,6 +1,7 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { ChannelId, ChannelVisibility } from "./Channels.ts";
-import { DocId, DocRole } from "./Docs.ts";
+import { docKindsQueryName } from "./docRules.ts";
+import { DocId, DocKind, DocRole } from "./Docs.ts";
 import { FileId, FileKind } from "./MessageFiles.ts";
 import { MessageAuthor, MessageId, SlackAuthor } from "./Messages.ts";
 import {
@@ -88,6 +89,11 @@ export const WorkspaceSearchOptions = Schema.Struct({
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(searchMaxLimit)),
   ),
   cursor: Schema.optional(SearchCursor),
+  /**
+   * The doc kinds the client can open; left out, the Docs tab finds prose
+   * docs only, as for an older client (`docKindsQueryName`).
+   */
+  kinds: Schema.optional(Schema.Array(DocKind).check(Schema.isMinLength(1))),
 });
 
 export type WorkspaceSearchOptions = typeof WorkspaceSearchOptions.Type;
@@ -100,7 +106,8 @@ export type WorkspaceSearchOptions = typeof WorkspaceSearchOptions.Type;
  * shared with that channel, or owned by that person); `sort` is `newest` by
  * default; `limit` is 1 to `searchMaxLimit` (`searchPageSize` by
  * default); `afterKey`, `afterId` and (`relevant` only) `afterRank` are
- * the `nextCursor` of the page before. Anything else in the query, or a
+ * the `nextCursor` of the page before; `kinds` the doc kinds the client
+ * can open (prose docs only without it). Anything else in the query, or a
  * name twice, is a 400.
  */
 export const workspaceSearchPath = (workspaceId: string, options: WorkspaceSearchOptions = {}) => {
@@ -138,6 +145,9 @@ export const workspaceSearchPath = (workspaceId: string, options: WorkspaceSearc
     if (options.cursor.rank !== null) {
       query.set("afterRank", options.cursor.rank);
     }
+  }
+  if (options.kinds !== undefined) {
+    query.set(docKindsQueryName, options.kinds.join(","));
   }
   const text = query.toString();
   const path = `${workspacePath(workspaceId)}/search`;
@@ -234,6 +244,10 @@ export type SearchPersonHit = typeof SearchPersonHit.Type;
  */
 export const SearchDocHit = Schema.TaggedStruct("SearchDocHit", {
   docId: DocId,
+  /** As `Doc.kind`; missing from a server from before kinds, which reads as `doc`. */
+  docKind: DocKind.pipe(Schema.withDecodingDefaultKey(Effect.succeed("doc" as const))),
+  /** As `Doc.spaceId`. */
+  spaceId: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
   title: Schema.String,
   ownerId: Schema.String,
   ownerName: Schema.String,

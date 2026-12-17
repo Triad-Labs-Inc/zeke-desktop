@@ -1,0 +1,364 @@
+import {
+  createDocInSpace,
+  createSpace,
+  type Database,
+  type DeletedSpace,
+  type DocAccess,
+  type DocCreatedInSpace,
+  type DocMovedToSpace,
+  type DocSummary,
+  deleteSpace,
+  findSpaceAccess,
+  findSpaceAccessForUser,
+  getSpace,
+  type LeftSpace,
+  leaveSpace,
+  listSpaceDocs,
+  listSpaces,
+  moveDocToSpace,
+  removeSpaceMember,
+  type SpaceAccess,
+  type SpaceDetails,
+  type SpaceEditorPromoted,
+  type SpaceMemberRemoved,
+  type SpaceMemberSet,
+  type SpaceSummary,
+  type SpaceUpdated,
+  setSpaceMember,
+  sweepSpacesWithoutEditor,
+  updateSpace,
+  type WorkspaceMember,
+} from "@zeke/db";
+import {
+  type DocActionNotAllowed,
+  type DocKind,
+  type DocNotFound,
+  type DocRole,
+  InvalidWorkspaceRequest,
+  SpaceActionNotAllowed,
+  SpaceLastEditor,
+  SpaceNotFound,
+  type WorkspaceNotFound,
+  type WorkspacesUnavailable,
+} from "@zeke/shared";
+import {
+  docTitleMaxLength,
+  spaceDescriptionMaxLength,
+  spaceNameMaxLength,
+} from "@zeke/shared/docRules";
+import { Context, Effect } from "effect";
+import type { SignedInUser } from "./Auth.ts";
+import { docActionNotAllowed, docNotFound } from "./Docs.ts";
+import { databaseFailures, memberFailures, runOn, workspacesUnavailable } from "./Workspaces.ts";
+
+/**
+ * The one answer for a Space the person is not in: one that does not
+ * exist, an id that is not a uuid, a Space of another workspace, and a
+ * Space they are not a member of, owners' and admins' of the workspace
+ * included. Every such answer is this value, so the bodies are identical
+ * byte for byte.
+ */
+export const spaceNotFound = new SpaceNotFound({
+  message: "This Space does not exist, or you are not in it.",
+});
+
+export const spaceActionNotAllowed = new SpaceActionNotAllowed({
+  message: "Your role in this Space does not allow this.",
+});
+
+export const spaceLastEditor = new SpaceLastEditor({
+  message: "A Space needs at least one person who can edit it.",
+});
+
+const invalidName = new InvalidWorkspaceRequest({
+  message: `A Space name must have 1 to ${spaceNameMaxLength} characters, with no NUL character.`,
+});
+
+const invalidDescription = new InvalidWorkspaceRequest({
+  message: `A Space description can be at most ${spaceDescriptionMaxLength} characters, with no NUL character.`,
+});
+
+const invalidMember = new InvalidWorkspaceRequest({
+  message: "This person cannot be added to this Space.",
+});
+
+const invalidTitle = new InvalidWorkspaceRequest({
+  message: `A doc title can be at most ${docTitleMaxLength} characters, with no NUL character.`,
+});
+
+const noSpaceAccess = { NoSpaceAccess: () => Effect.fail(spaceNotFound) };
+
+const roleNotAllowed = { SpaceRoleNotAllowed: () => Effect.fail(spaceActionNotAllowed) };
+
+const lastEditor = { SpaceLastEditor: () => Effect.fail(spaceLastEditor) };
+
+const nameFailures = {
+  SpaceNameNotValid: () => Effect.fail(invalidName),
+  SpaceDescriptionNotValid: () => Effect.fail(invalidDescription),
+};
+
+type Unavailable = WorkspaceNotFound | WorkspacesUnavailable;
+
+/**
+ * Spaces. The routes in `spaceRoutes.ts` use this service after sign-in;
+ * `Server.ts` picks the implementation, and tests provide their own.
+ *
+ * {@link Spaces.accessForUser} and {@link Spaces.accessOf} are the Space
+ * check on the server: every route that names one Space gets its
+ * `SpaceAccess` from one of them, never from an id it trusts. The rules are
+ * at the top of `packages/db/src/spaces.ts`.
+ */
+export class Spaces extends Context.Service<
+  Spaces,
+  {
+    /**
+     * Checks that the signed-in person is an active member of
+     * `rawWorkspaceId` and of the Space `rawSpaceId` names, in one query.
+     * Fails with `WorkspaceNotFound` before `SpaceNotFound`.
+     */
+    readonly accessForUser: (
+      user: SignedInUser,
+      rawWorkspaceId: string,
+      rawSpaceId: string,
+    ) => Effect.Effect<
+      { readonly member: WorkspaceMember; readonly access: SpaceAccess },
+      SpaceNotFound | Unavailable
+    >;
+
+    /** Checks that the member is in the Space `rawSpaceId` names (a request body's id). */
+    readonly accessOf: (
+      member: WorkspaceMember,
+      rawSpaceId: string,
+    ) => Effect.Effect<SpaceAccess, SpaceNotFound | Unavailable>;
+
+    /** The Spaces the member is in, by name. */
+    readonly list: (
+      member: WorkspaceMember,
+    ) => Effect.Effect<ReadonlyArray<SpaceSummary>, WorkspacesUnavailable>;
+
+    /** Creates a Space with the member as its one editor. */
+    readonly create: (
+      member: WorkspaceMember,
+      input: { readonly name: string; readonly description?: string | null },
+    ) => Effect.Effect<SpaceDetails, InvalidWorkspaceRequest | Unavailable>;
+
+    /** The Space with its members. */
+    readonly get: (access: SpaceAccess) => Effect.Effect<SpaceDetails, SpaceNotFound | Unavailable>;
+
+    /** Renames or describes the Space; its editors only. */
+    readonly update: (
+      access: SpaceAccess,
+      input: { readonly name?: string; readonly description?: string | null },
+    ) => Effect.Effect<
+      SpaceUpdated,
+      InvalidWorkspaceRequest | SpaceActionNotAllowed | SpaceNotFound | Unavailable
+    >;
+
+    /** Deletes the Space: its creator while a member, else any editor. */
+    readonly delete: (
+      access: SpaceAccess,
+    ) => Effect.Effect<DeletedSpace, SpaceActionNotAllowed | SpaceNotFound | Unavailable>;
+
+    /** The Space's documents of `kinds`, most recently changed first. */
+    readonly listDocs: (
+      access: SpaceAccess,
+      kinds: ReadonlyArray<DocKind>,
+    ) => Effect.Effect<ReadonlyArray<DocSummary>, SpaceNotFound | Unavailable>;
+
+    /** Creates a document in the Space; its editors only. */
+    readonly createDoc: (
+      access: SpaceAccess,
+      input: { readonly title?: string; readonly kind?: DocKind },
+    ) => Effect.Effect<
+      DocCreatedInSpace,
+      InvalidWorkspaceRequest | SpaceActionNotAllowed | SpaceNotFound | Unavailable
+    >;
+
+    /** Adds a member or changes their role; its editors only. */
+    readonly setMember: (
+      access: SpaceAccess,
+      input: { readonly userId: string; readonly role: DocRole },
+    ) => Effect.Effect<
+      SpaceMemberSet,
+      | InvalidWorkspaceRequest
+      | SpaceActionNotAllowed
+      | SpaceLastEditor
+      | SpaceNotFound
+      | Unavailable
+    >;
+
+    /** Removes another member; its editors only. */
+    readonly removeMember: (
+      access: SpaceAccess,
+      userId: string,
+    ) => Effect.Effect<
+      SpaceMemberRemoved,
+      | InvalidWorkspaceRequest
+      | SpaceActionNotAllowed
+      | SpaceLastEditor
+      | SpaceNotFound
+      | Unavailable
+    >;
+
+    /** Leaves the Space. */
+    readonly leave: (
+      access: SpaceAccess,
+    ) => Effect.Effect<LeftSpace, SpaceLastEditor | SpaceNotFound | Unavailable>;
+
+    /**
+     * Moves the doc `doc` names into the Space `space` names, from outside
+     * a Space or from another one; the doc's owner only, into a Space they
+     * edit.
+     */
+    readonly moveDoc: (
+      doc: DocAccess,
+      space: SpaceAccess,
+    ) => Effect.Effect<
+      DocMovedToSpace,
+      DocActionNotAllowed | DocNotFound | SpaceActionNotAllowed | SpaceNotFound | Unavailable
+    >;
+
+    /**
+     * The hourly sweep (`sweepSpacesWithoutEditor`): each Space left with
+     * active members but no active editor, as when an editor's guest access
+     * ends, gives `edit` to its longest-standing active member. It never
+     * deletes a Space. Answers the Spaces it promoted in, for `Server.ts`
+     * to tell their people and documents' rooms within the run's budget
+     * (`tellSweepSpacesPromoted` in `spacesSweep.ts`). It never fails: a failure is logged,
+     * answers none, and the next run goes on.
+     */
+    readonly sweep: Effect.Effect<ReadonlyArray<SpaceEditorPromoted>>;
+  }
+>()("@zeke/server/Spaces") {
+  /** For a server without a database: every call answers 503, as `Docs.unavailable`. */
+  static readonly unavailable = Spaces.of({
+    accessForUser: () => Effect.fail(workspacesUnavailable),
+    accessOf: () => Effect.fail(workspacesUnavailable),
+    list: () => Effect.fail(workspacesUnavailable),
+    create: () => Effect.fail(workspacesUnavailable),
+    get: () => Effect.fail(workspacesUnavailable),
+    update: () => Effect.fail(workspacesUnavailable),
+    delete: () => Effect.fail(workspacesUnavailable),
+    listDocs: () => Effect.fail(workspacesUnavailable),
+    createDoc: () => Effect.fail(workspacesUnavailable),
+    setMember: () => Effect.fail(workspacesUnavailable),
+    removeMember: () => Effect.fail(workspacesUnavailable),
+    leave: () => Effect.fail(workspacesUnavailable),
+    moveDoc: () => Effect.fail(workspacesUnavailable),
+    sweep: Effect.succeed([]),
+  });
+
+  /**
+   * For a server with a database. `sweepOnly` keeps a test's sweep to its
+   * own workspaces.
+   */
+  static readonly fromDatabase = (
+    database: Database["Service"],
+    options: { readonly sweepOnly?: ReadonlyArray<string> } = {},
+  ) => {
+    const run = runOn(database);
+    const only = options.sweepOnly === undefined ? {} : { onlyWorkspaceIds: options.sweepOnly };
+
+    return Spaces.of({
+      accessForUser: (user, rawWorkspaceId, rawSpaceId) =>
+        run(
+          findSpaceAccessForUser({
+            workspaceId: rawWorkspaceId,
+            userId: user.id,
+            spaceId: rawSpaceId,
+          }),
+        ).pipe(Effect.catchTags({ ...memberFailures, ...noSpaceAccess })),
+
+      accessOf: (member, rawSpaceId) =>
+        run(findSpaceAccess(member, rawSpaceId)).pipe(
+          Effect.catchTags({ ...memberFailures, ...noSpaceAccess }),
+        ),
+
+      list: (member) => run(listSpaces(member)).pipe(Effect.catchTags(databaseFailures)),
+
+      create: (member, input) =>
+        run(createSpace(member, input)).pipe(
+          Effect.catchTags({ ...memberFailures, ...nameFailures }),
+        ),
+
+      get: (access) =>
+        run(getSpace(access)).pipe(Effect.catchTags({ ...databaseFailures, ...noSpaceAccess })),
+
+      update: (access, input) =>
+        run(updateSpace(access, input)).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noSpaceAccess,
+            ...roleNotAllowed,
+            ...nameFailures,
+          }),
+        ),
+
+      delete: (access) =>
+        run(deleteSpace(access)).pipe(
+          Effect.catchTags({ ...memberFailures, ...noSpaceAccess, ...roleNotAllowed }),
+        ),
+
+      listDocs: (access, kinds) =>
+        run(listSpaceDocs(access, { kinds })).pipe(
+          Effect.catchTags({ ...databaseFailures, ...noSpaceAccess }),
+        ),
+
+      createDoc: (access, input) =>
+        run(createDocInSpace(access, input)).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noSpaceAccess,
+            ...roleNotAllowed,
+            DocTitleNotValid: () => Effect.fail(invalidTitle),
+          }),
+        ),
+
+      setMember: (access, input) =>
+        run(setSpaceMember(access, input)).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noSpaceAccess,
+            ...roleNotAllowed,
+            ...lastEditor,
+            SpaceMemberTargetInvalid: () => Effect.fail(invalidMember),
+          }),
+        ),
+
+      removeMember: (access, userId) =>
+        run(removeSpaceMember(access, { userId })).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noSpaceAccess,
+            ...roleNotAllowed,
+            ...lastEditor,
+            SpaceMemberTargetInvalid: () => Effect.fail(invalidMember),
+          }),
+        ),
+
+      leave: (access) =>
+        run(leaveSpace(access)).pipe(
+          Effect.catchTags({ ...memberFailures, ...noSpaceAccess, ...lastEditor }),
+        ),
+
+      moveDoc: (doc, space) =>
+        run(moveDocToSpace(doc, space)).pipe(
+          Effect.catchTags({
+            ...memberFailures,
+            ...noSpaceAccess,
+            ...roleNotAllowed,
+            NoDocAccess: () => Effect.fail(docNotFound),
+            DocRoleNotAllowed: () => Effect.fail(docActionNotAllowed),
+          }),
+        ),
+
+      sweep: run(sweepSpacesWithoutEditor(only)).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("The Spaces sweep failed; the next run goes on.", cause).pipe(
+            Effect.as<ReadonlyArray<SpaceEditorPromoted>>([]),
+          ),
+        ),
+      ),
+    });
+  };
+}

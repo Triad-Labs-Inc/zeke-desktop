@@ -1,8 +1,14 @@
 import { assert, describe, it } from "@effect/vitest";
+import { olderClientDocKinds } from "@zeke/shared/docRules";
 import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, drizzleOf, toDatabaseError } from "../src/Database.ts";
-import { docAccessQuery, docRowsQuery, reachableDocIds } from "../src/docReads.ts";
+import {
+  docAccessQuery,
+  docKindCondition,
+  docRowsQuery,
+  reachableDocIds,
+} from "../src/docReads.ts";
 import {
   addChannelMember,
   createChannel,
@@ -1190,6 +1196,23 @@ describe("the doc queries", () => {
           assert.include(json, `"Index Name":"doc_access_workspace_id_user_id_idx"`);
           assert.include(json, `"Index Name":"doc_access_workspace_id_channel_id_idx"`);
           assert.include(json, `"Index Name":"docs_workspace_id_owner_id_updated_at_idx"`);
+
+          // An older client's list (prose docs only) reads the same way.
+          const proseOnly = docKindCondition(olderClientDocKinds);
+          assert.isDefined(proseOnly);
+          const listedProse = yield* explain(
+            docRowsQuery(
+              drizzle,
+              team.workspaceId,
+              bram,
+              sql`${docs.id} in (${reachableDocIds(team.workspaceId, bram)}) and ${proseOnly}`,
+            ),
+          );
+          assertSelectiveScans(listedProse);
+          assert.include(
+            JSON.stringify(listedProse),
+            `"Index Name":"doc_access_workspace_id_user_id_idx"`,
+          );
         }),
       ),
     planTestTimeout,

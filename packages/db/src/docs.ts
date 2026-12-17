@@ -23,7 +23,7 @@ import {
   readSummary,
 } from "./docReads.ts";
 import { docImages, docs } from "./schema.ts";
-import { readSpaceCreatedBy } from "./spaces.ts";
+import { mayDeleteInSpace, readSpaceDeleteContext } from "./spaces.ts";
 import {
   findWorkspaceMember,
   lockActor,
@@ -189,6 +189,14 @@ export interface DeletedDoc {
 }
 
 /**
+ * Whether a doc of `kind` is one the caller's client can open: every kind
+ * when it named none. A client that cannot open a kind must not learn such
+ * a doc exists, or delete it unseen.
+ */
+const isOfKinds = (kind: DocKind, kinds: ReadonlyArray<DocKind> | undefined) =>
+  kinds === undefined || kinds.includes(kind);
+
+/**
  * Combined workspace membership and doc access check in a single query.
  *
  * Keeps the exact error precedence of `findWorkspaceMember` followed by
@@ -201,6 +209,8 @@ export const findDocAccessForUser = (input: {
   readonly workspaceId: string;
   readonly userId: string;
   readonly docId: string;
+  /** The kinds the caller's client can open; a doc of another kind is {@link NoDocAccess}. */
+  readonly kinds?: ReadonlyArray<DocKind> | undefined;
 }): Effect.Effect<
   { readonly member: WorkspaceMember; readonly access: DocAccess },
   NotAWorkspaceMember | NoDocAccess | DatabaseError,
@@ -219,7 +229,7 @@ export const findDocAccessForUser = (input: {
     if (read.kind === "not-member") {
       return yield* new NotAWorkspaceMember();
     }
-    if (read.kind !== "access") {
+    if (read.kind !== "access" || !isOfKinds(read.doc.kind, input.kinds)) {
       return yield* new NoDocAccess();
     }
     return {
@@ -240,11 +250,12 @@ export const findDocAccessForUser = (input: {
  * Fails with {@link NotAWorkspaceMember} when the person's member row is
  * gone or no longer active, as `findChannelAccess` does. Every other
  * refusal is {@link NoDocAccess}, an id that is not a uuid included, which
- * is never sent to Postgres.
+ * is never sent to Postgres, and a doc of a kind not in `options.kinds`.
  */
 export const findDocAccess = (
   member: WorkspaceMember,
   docId: string,
+  options: { readonly kinds?: ReadonlyArray<DocKind> } = {},
 ): Effect.Effect<DocAccess, NotAWorkspaceMember | NoDocAccess | DatabaseError, Database> =>
   Effect.gen(function* () {
     if (!uuidShape.test(docId)) {
@@ -254,6 +265,7 @@ export const findDocAccess = (
       workspaceId: member.workspaceId,
       userId: member.userId,
       docId,
+      kinds: options.kinds,
     });
     return access;
   }).pipe(Effect.withSpan("findDocAccess"));
@@ -598,20 +610,24 @@ export const moveDocToFolder = (
  * Deletes a doc for good, with its access list, comments, versions and
  * list of link preview pages; its images turn `removing` for the sweep.
  *
- * - For a doc in a Space: only its owner (while still a member of the Space)
- *   or the Space's creator (while still a member of the Space) may delete it.
- *   Anyone outside the Space — workspace owners and admins included — fails
- *   with {@link NoDocAccess}; other Space members fail with
- *   {@link WorkspaceRoleNotAllowed}.
+ * - For a doc in a Space: its owner or the Space's creator may delete it,
+ *   each while an active member of the Space. When neither is one any more,
+ *   anyone in the Space with `edit` may, so no document is left that nobody
+ *   can delete. Anyone outside the Space — workspace owners and admins
+ *   included — fails with {@link NoDocAccess}; other Space members fail
+ *   with {@link WorkspaceRoleNotAllowed}.
  * - Outside a Space: its owner may; so may an owner or admin of the workspace
  *   (`canDeleteOthersSharedDoc`) when it is Shared, whether or not they are
  *   on its list. A Private doc of someone else is {@link NoDocAccess} to
  *   everyone, as if it did not exist; someone else who has the doc is
  *   refused with {@link WorkspaceRoleNotAllowed}.
+ *
+ * A doc of a kind not in `options.kinds` is {@link NoDocAccess} to everyone.
  */
 export const deleteDoc = (
   member: WorkspaceMember,
   docId: string,
+  options: { readonly kinds?: ReadonlyArray<DocKind> } = {},
 ): Effect.Effect<
   DeletedDoc,
   NoDocAccess | WorkspaceRoleNotAllowed | NotAWorkspaceMember | DatabaseError,
@@ -625,7 +641,7 @@ export const deleteDoc = (
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         const { actor, doc } = yield* lockDoc(tx, member.workspaceId, member.userId, docId);
-        if (doc.kind === "not-found") {
+        if (doc.kind === "not-found" || !isOfKinds(doc.doc.kind, options.kinds)) {
           return yield* new NoDocAccess();
         }
         const isOwner = doc.doc.ownerId === member.userId;
@@ -633,9 +649,18 @@ export const deleteDoc = (
           if (doc.kind !== "access") {
             return yield* new NoDocAccess();
           }
+          const { createdBy, privilegedStillIn } = yield* readSpaceDeleteContext(
+            tx,
+            member.workspaceId,
+            doc.doc.spaceId,
+            doc.doc.ownerId,
+          );
           if (
-            !isOwner &&
-            (yield* readSpaceCreatedBy(tx, member.workspaceId, doc.doc.spaceId)) !== member.userId
+            !mayDeleteInSpace({
+              isPrivileged: isOwner || createdBy === member.userId,
+              privilegedStillIn,
+              role: doc.access.docRole,
+            })
           ) {
             return yield* new WorkspaceRoleNotAllowed();
           }

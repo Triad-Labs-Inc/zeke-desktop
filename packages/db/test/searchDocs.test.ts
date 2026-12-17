@@ -19,6 +19,7 @@ import {
 import { type WorkspaceRole, workspaceMembers } from "../src/schema.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
 import { searchDocsStatement } from "../src/searchDocs.ts";
+import { type DocKind, docKinds as allDocKinds, olderClientDocKinds } from "@zeke/shared/docRules";
 import { searchTextParts } from "@zeke/shared/searchQuery";
 import {
   analyzePlanDatabase,
@@ -459,12 +460,13 @@ describe("the Docs tab's plan", () => {
             sort: "relevant",
             limit: 20,
           };
-          const explain = (userId: string, text = query.text) =>
+          const explain = (userId: string, text = query.text, kinds?: ReadonlyArray<DocKind>) =>
             Effect.gen(function* () {
               const statement = searchDocsStatement(
                 yield* team.memberOf(userId),
                 { ...query, text },
                 searchTextParts(text),
+                kinds ?? allDocKinds,
               );
               if (statement === undefined) {
                 return assert.fail("Free text always makes a statement.");
@@ -496,6 +498,14 @@ describe("the Docs tab's plan", () => {
           assert.include(indexesOf(gracesMany), "doc_blocks_search_idx");
           assert.include(indexesOf(gracesMany), "docs_title_search_idx");
           assert.deepStrictEqual(seqScansOf(gracesMany, "doc_blocks"), []);
+          // An older client's search (prose docs only) reads the same way.
+          const mayasProse = yield* explain(maya, query.text, olderClientDocKinds);
+          assert.include(indexesOf(mayasProse), "doc_access_workspace_id_user_id_idx");
+          assert.deepStrictEqual(seqScansOf(mayasProse, "doc_blocks"), []);
+          assert.deepStrictEqual(seqScansOf(mayasProse, "docs"), []);
+          const gracesProse = yield* explain(grace, query.text, olderClientDocKinds);
+          assert.include(indexesOf(gracesProse), "doc_blocks_search_idx");
+          assert.deepStrictEqual(seqScansOf(gracesProse, "doc_blocks"), []);
 
           assert.lengthOf(yield* team.idsOf(maya, { text: "needle" }), 40);
           assert.lengthOf(yield* team.idsOf(grace, { text: "needle", limit: 50 }), 40);

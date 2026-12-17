@@ -50,6 +50,7 @@ import {
   PublicDocLinksDisabled,
 } from "../src/Docs.ts";
 import { refusalStatuses } from "../src/refusalStatuses.ts";
+import { SpaceActionNotAllowed, SpaceLastEditor, SpaceNotFound } from "../src/Spaces.ts";
 import {
   SlackAlreadyConnected,
   SlackAutoSyncKept,
@@ -163,6 +164,9 @@ describe("refusalStatuses", () => {
       new PublicDocLinkNotFound({ message: "" }),
       new DocImageNotFound({ message: "" }),
       new DocLinkPreviewNotFound({ message: "" }),
+      new SpaceNotFound({ message: "" }),
+      new SpaceActionNotAllowed({ message: "" }),
+      new SpaceLastEditor({ message: "" }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });

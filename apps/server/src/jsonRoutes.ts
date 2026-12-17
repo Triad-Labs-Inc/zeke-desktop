@@ -77,6 +77,9 @@ import {
   DocLinkPreviewNotFound,
   PublicDocLinkNotFound,
   PublicDocLinksDisabled,
+  SpaceActionNotAllowed,
+  SpaceLastEditor,
+  SpaceNotFound,
 } from "@zeke/shared";
 import { ByteSize, Effect, Schema } from "effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -306,6 +309,9 @@ const routeFailures = [
   routeFailure(PublicDocLinkNotFound, refusalStatuses.PublicDocLinkNotFound),
   routeFailure(DocImageNotFound, refusalStatuses.DocImageNotFound),
   routeFailure(DocLinkPreviewNotFound, refusalStatuses.DocLinkPreviewNotFound),
+  routeFailure(SpaceNotFound, refusalStatuses.SpaceNotFound),
+  routeFailure(SpaceActionNotAllowed, refusalStatuses.SpaceActionNotAllowed),
+  routeFailure(SpaceLastEditor, refusalStatuses.SpaceLastEditor),
 ];
 
 type RouteFailure = InstanceType<(typeof routeFailures)[number]["errorClass"]>;

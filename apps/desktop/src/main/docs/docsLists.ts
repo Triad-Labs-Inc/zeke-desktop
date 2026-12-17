@@ -126,6 +126,8 @@ export const withoutDoc = (state: DocsState, docId: string): DocsState => ({
 export const docOfDetails = (details: DocDetails): Doc => ({
   _tag: "Doc",
   id: details.id,
+  kind: details.kind,
+  spaceId: details.spaceId,
   title: details.title,
   ownerId: details.ownerId,
   ownerName: details.ownerName,

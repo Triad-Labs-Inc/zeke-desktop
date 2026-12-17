@@ -3,8 +3,10 @@ import {
   docAccessRoles,
   type DocAccessRole,
   type DocKind,
+  docKinds,
+  olderClientDocKinds,
 } from "@zeke/shared/docRules";
-import { and, asc, desc, eq, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { Effect } from "effect";
@@ -599,12 +601,35 @@ export const docsInSpace =
     sql`${column} in (select ${docs.id} from ${docs} where ${docs.workspaceId} = ${workspaceId} and ${docs.spaceId} = ${spaceId})`;
 
 /**
- * The docs `filter` covers, most recently changed first, as `userId` sees
- * them. A doc they have no role on is left out.
+ * The condition on the outer `docs` row that keeps `kinds` (the kinds a
+ * client can open, `parseDocKinds`), or `undefined` when it keeps every
+ * kind and needs none.
  */
-export const readSummaries = (db: Db, workspaceId: string, userId: string, filter: DocFilter) =>
+export const docKindCondition = (kinds: ReadonlyArray<DocKind>): SQL | undefined => {
+  if (docKinds.every((kind) => kinds.includes(kind))) {
+    return undefined;
+  }
+  return kinds.length === 0 ? sql`false` : inArray(docs.kind, [...kinds]);
+};
+
+/**
+ * The docs `filter` covers, of `kinds`, most recently changed first, as
+ * `userId` sees them. A doc they have no role on is left out.
+ */
+export const readSummaries = (
+  db: Db,
+  workspaceId: string,
+  userId: string,
+  filter: DocFilter,
+  kinds: ReadonlyArray<DocKind>,
+) =>
   Effect.gen(function* () {
-    const rows = yield* docRowsQuery(db, workspaceId, userId, filter(docs.id));
+    const rows = yield* docRowsQuery(
+      db,
+      workspaceId,
+      userId,
+      and(filter(docs.id), docKindCondition(kinds)) ?? filter(docs.id),
+    );
     if (rows.length === 0) {
       return [];
     }
@@ -631,7 +656,8 @@ export const readSummaries = (db: Db, workspaceId: string, userId: string, filte
 /** One doc as `userId` sees it in their list; `undefined` when they have no role on it. */
 export const readSummary = (db: Db, workspaceId: string, userId: string, docId: string) =>
   Effect.map(
-    readSummaries(db, workspaceId, userId, oneDoc(docId)),
+    // Opening one doc by id reads it whatever its kind; routes check the kind.
+    readSummaries(db, workspaceId, userId, oneDoc(docId), docKinds),
     (summaries): DocSummary | undefined => summaries[0],
   );
 
@@ -755,13 +781,15 @@ export const readAudienceOfDocs = (db: Db, workspaceId: string, docIds: Readonly
   });
 
 /**
- * The member's docs, most recently changed first: their own, those shared
- * with them, those shared with a channel they are in, and those in Spaces they
- * belong to; with their own folders. This is a read, so it trusts the
- * membership `member` was read with in this request.
+ * The member's docs of `kinds` (prose docs only when left out,
+ * `olderClientDocKinds`), most recently changed first: their own, those shared with them, those shared with a
+ * channel they are in, and those in Spaces they belong to; with their own
+ * folders. This is a read, so it trusts the membership `member` was read
+ * with in this request.
  */
 export const listDocs = (
   member: WorkspaceMember,
+  options: { readonly kinds?: ReadonlyArray<DocKind> } = {},
 ): Effect.Effect<DocList, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
@@ -770,6 +798,7 @@ export const listDocs = (
       member.workspaceId,
       member.userId,
       reachableDocs(member.workspaceId, member.userId),
+      options.kinds ?? olderClientDocKinds,
     );
     const folders = yield* selectFoldersOf(drizzle, member.workspaceId, member.userId);
     return { docs: listed, folders };

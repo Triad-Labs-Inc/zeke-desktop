@@ -31,6 +31,7 @@ import {
   NoDocAccess,
   projectDocBlocks,
   raiseDocFormat,
+  readDocRolesOnDocs,
   registerPushDevice,
   readPublicDocByToken,
   removeSpaceMember,
@@ -822,6 +823,111 @@ describe("Moving docs into Spaces, making Space docs private, and document kinds
             yield* deleteDoc(ownerMember, deleted.id);
             assert.instanceOf(yield* t.docOf(owner, deleted.id).pipe(Effect.flip), NoDocAccess);
           }
+        }),
+      ),
+    timeout,
+  );
+});
+
+const idsOf = (docs: ReadonlyArray<{ readonly id: string }>) =>
+  docs.map((doc) => doc.id).toSorted();
+
+describe("The doc kinds a client can open, and roles read for Space rooms", () => {
+  it.live(
+    "lists, lists a Space and searches only the kinds asked for, and reads every member's role on every doc at once",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { owner, memberOf, add, spaceOf, docOf } = yield* makeSpaceTeam("Kinds");
+          const ada = yield* memberOf(owner);
+          const bea = yield* add("Bea");
+          const cal = yield* add("Cal");
+          const spaceA = yield* createSpace(ada, { name: "A" });
+          const spaceB = yield* createSpace(ada, { name: "B" });
+          const inA = yield* spaceOf(owner, spaceA.id);
+          const inB = yield* spaceOf(owner, spaceB.id);
+          yield* setSpaceMember(inA, { userId: bea, role: "edit" });
+          yield* setSpaceMember(inA, { userId: cal, role: "edit" });
+          yield* setSpaceMember(inB, { userId: cal, role: "view" });
+          const prose = (yield* createDocInSpace(inA, { title: "Kindred prose" })).doc;
+          const deck = (yield* createDocInSpace(inA, { title: "Kindred deck", kind: "slides" }))
+            .doc;
+          const book = yield* createDoc(ada, { title: "Kindred book", kind: "sheets" });
+          const all = ["doc", "slides", "sheets"] as const;
+
+          assert.deepStrictEqual(idsOf((yield* listDocs(ada, { kinds: ["doc"] })).docs), [
+            prose.id,
+          ]);
+          assert.deepStrictEqual(
+            idsOf((yield* listDocs(ada, { kinds: all })).docs),
+            [prose.id, deck.id, book.id].toSorted(),
+          );
+          // Naming no kinds is an older client's: prose docs only.
+          assert.deepStrictEqual(idsOf((yield* listDocs(ada)).docs), [prose.id]);
+          assert.deepStrictEqual(idsOf(yield* listSpaceDocs(inA)), [prose.id]);
+          assert.deepStrictEqual(idsOf(yield* listSpaceDocs(inA, { kinds: ["doc"] })), [prose.id]);
+          assert.deepStrictEqual(
+            idsOf(yield* listSpaceDocs(inA, { kinds: ["doc", "slides"] })),
+            [prose.id, deck.id].toSorted(),
+          );
+          const proseListed = (yield* listDocs(ada, { kinds: ["doc"] })).docs[0];
+          assert.strictEqual(proseListed?.kind, "doc");
+          assert.strictEqual(proseListed?.spaceId, spaceA.id);
+          assert.isTrue(proseListed?.isShared);
+
+          const search = (docKinds?: ReadonlyArray<"doc" | "slides" | "sheets">) =>
+            Effect.map(
+              searchWorkspace(ada, {
+                tab: "docs",
+                text: "kindred",
+                hasFile: false,
+                hasLink: false,
+                fileType: "all",
+                sort: "newest",
+                limit: 20,
+                docKinds,
+              }),
+              (result) =>
+                result.hits.flatMap((hit) => (hit.kind === "doc" ? [hit.docId] : [])).toSorted(),
+            );
+          assert.deepStrictEqual(yield* search(["doc"]), [prose.id]);
+          assert.deepStrictEqual(yield* search(), [prose.id]);
+          assert.deepStrictEqual(yield* search(all), [prose.id, deck.id, book.id].toSorted());
+
+          // Moving the deck from A to B: Bea (A only) loses it, Cal takes B's view.
+          yield* moveDocToSpace(yield* docOf(owner, deck.id), inB);
+          const read = yield* readDocRolesOnDocs(
+            ada,
+            [owner, bea, cal, owner],
+            [deck.id, prose.id],
+          );
+          assert.isAbove(read.readAtMicros, 0);
+          assert.deepStrictEqual(read.roles, [
+            {
+              docId: deck.id,
+              roles: [
+                { userId: owner, role: "edit" },
+                { userId: bea, role: null },
+                { userId: cal, role: "view" },
+              ],
+            },
+            {
+              docId: prose.id,
+              roles: [
+                { userId: owner, role: "edit" },
+                { userId: bea, role: "edit" },
+                { userId: cal, role: "edit" },
+              ],
+            },
+          ]);
+          assert.deepStrictEqual(yield* readDocRolesOnDocs(ada, [], [deck.id]), {
+            readAtMicros: 0,
+            roles: [],
+          });
+          assert.deepStrictEqual(yield* readDocRolesOnDocs(ada, [bea], ["not-a-uuid"]), {
+            readAtMicros: 0,
+            roles: [],
+          });
         }),
       ),
     timeout,

@@ -1,6 +1,13 @@
+import type { DocKind } from "@zeke/shared/docRules";
 import { hasSearchText, type SearchTextParts } from "@zeke/shared/searchQuery";
 import { sql, type SQL } from "drizzle-orm";
-import { grantedRankOf, isSharedOf, reachableDocIds, spaceMemberRoleOf } from "./docReads.ts";
+import {
+  docKindCondition,
+  grantedRankOf,
+  isSharedOf,
+  reachableDocIds,
+  spaceMemberRoleOf,
+} from "./docReads.ts";
 import {
   channelMembers,
   channels,
@@ -30,6 +37,7 @@ import type { WorkspaceMember } from "./workspaces.ts";
  *   they own it, its access list names them, or it names a channel they
  *   are in. A workspace owner or admin is no exception: someone else's
  *   Private doc is never found;
+ * - `kinds` keeps only the kinds the client can open (`parseDocKinds`);
  * - `in:` keeps the docs shared with that channel, and only for someone in
  *   it (or the doc's owner, who sees every entry), so nobody learns what
  *   a channel they are not in holds;
@@ -57,6 +65,7 @@ export const searchDocsStatement = (
   member: WorkspaceMember,
   query: WorkspaceSearchQuery,
   parts: SearchTextParts,
+  kinds: ReadonlyArray<DocKind>,
 ): SQL | undefined => {
   const tsquery = searchAnyTermQuery(parts);
   if (tsquery === undefined && query.channelId === undefined && query.authorUserId === undefined) {
@@ -110,6 +119,10 @@ export const searchDocsStatement = (
   }
   if (query.authorUserId !== undefined) {
     conditions.push(sql`${docs.ownerId} = ${query.authorUserId}`);
+  }
+  const ofKinds = docKindCondition(kinds);
+  if (ofKinds !== undefined) {
+    conditions.push(ofKinds);
   }
   const needsRankBeforeLimit = query.sort === "relevant" && tsquery !== undefined;
   const bestMatchLateral = (docWorkspaceId: SQL, docId: SQL) =>
