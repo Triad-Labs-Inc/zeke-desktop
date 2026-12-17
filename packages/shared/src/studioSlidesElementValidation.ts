@@ -4,6 +4,7 @@ import {
   validateStudioChartSpec,
 } from "./studioCharts.ts";
 import { isSafeDocumentId } from "./studioDocumentContracts.ts";
+import { studioMaxObjectSize } from "./studioSlidesGeometry.ts";
 import { studioSlideParagraphsFromTextV1 } from "./studioSlidesMigration.ts";
 import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
 import {
@@ -135,14 +136,14 @@ const validateElementBase = (
     push(`${elPath}.y`, "invalid_payload", "Element y coordinate must be a finite bounded number.");
   }
   if (isLineShape) {
-    if (!isFiniteInRange(width, 0, studioSlideWidth * 2)) {
+    if (!isFiniteInRange(width, 0, studioMaxObjectSize.width)) {
       push(
         `${elPath}.width`,
         "invalid_payload",
         "Line width must be a finite non-negative number.",
       );
     }
-    if (!isFiniteInRange(height, 0, studioSlideHeight * 2)) {
+    if (!isFiniteInRange(height, 0, studioMaxObjectSize.height)) {
       push(
         `${elPath}.height`,
         "invalid_payload",
@@ -153,10 +154,10 @@ const validateElementBase = (
       push(`${elPath}.width`, "invalid_payload", "Line element must have non-zero length.");
     }
   } else {
-    if (!isFiniteInRange(width, 1, studioSlideWidth * 2)) {
+    if (!isFiniteInRange(width, 1, studioMaxObjectSize.width)) {
       push(`${elPath}.width`, "invalid_payload", "Element width must be a positive finite number.");
     }
-    if (!isFiniteInRange(height, 1, studioSlideHeight * 2)) {
+    if (!isFiniteInRange(height, 1, studioMaxObjectSize.height)) {
       push(
         `${elPath}.height`,
         "invalid_payload",
