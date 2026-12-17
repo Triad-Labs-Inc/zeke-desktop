@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  checkStudioDeckOverflow,
   extractSlidesDeckFromEnvelope,
   hashStudioSlide,
   replaceSlideInDeck,
@@ -360,14 +361,13 @@ describe("Studio Native Slides Main Operations & Scoped Preview (#386)", () => {
           const serializedPreview = JSON.stringify({
             deck: preview.data.deck,
             resolvedAssets: preview.data.resolvedAssets,
-            overflowIssues: preview.data.overflowIssues,
           });
           assert.isFalse(serializedPreview.includes(harness.studioRoot));
           assert.isFalse(serializedPreview.includes(externalDir));
 
           // Overflow diagnostic reported for slide-5 tight text box.
           assert.isTrue(
-            preview.data.overflowIssues.some(
+            checkStudioDeckOverflow(preview.data.deck).some(
               (issue) =>
                 issue.slideId === "slide-5" &&
                 issue.elementId === "el-s5-tight-text" &&

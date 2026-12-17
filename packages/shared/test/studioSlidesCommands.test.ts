@@ -12,6 +12,7 @@ import {
   type StudioSlideTextElement,
   type StudioSlideTextParagraph,
   studioSlideWidth,
+  validateStudioSlidesDeck,
 } from "../src/studioSlides.ts";
 import {
   applyStudioSlidesCommand,
@@ -103,7 +104,7 @@ describe("slide commands", () => {
     expect(copy.elements.map((e) => e.id)).toEqual(["s1-copy-1"]);
     expect(paragraphsOf(deck, "s1-copy", "s1-copy-1")).toEqual(paragraphsOf(baseDeck));
     expect(refusal(run({ type: "duplicate_slide", slideId: "s1", newSlideId: "s2" }))).toBe(
-      "That slide id is already in use.",
+      "That slide reuses an id already in the deck.",
     );
     expect(refusal(run({ type: "duplicate_slide", slideId: "gone", newSlideId: "n" }))).toBe(
       "That slide no longer exists.",
@@ -194,6 +195,7 @@ describe("element commands", () => {
     const deck = applied(
       run({
         type: "update_element",
+        kind: "text",
         slideId: "s1",
         elementId: "t1",
         changes: { x: -99_999, rotation: 900, fontSize: 40 },
@@ -208,12 +210,73 @@ describe("element commands", () => {
     });
     expect(
       refusal(
-        run({ type: "update_element", slideId: "s1", elementId: "t1", changes: { fontSize: 2 } }),
+        run({
+          type: "update_element",
+          kind: "text",
+          slideId: "s1",
+          elementId: "t1",
+          changes: { fontSize: 2 },
+        }),
       ),
     ).toBe("fontSize must be between 8 and 160.");
     expect(
-      refusal(run({ type: "update_element", slideId: "s1", elementId: "nope", changes: { x: 1 } })),
+      refusal(
+        run({
+          type: "update_element",
+          kind: "text",
+          slideId: "s1",
+          elementId: "nope",
+          changes: { x: 1 },
+        }),
+      ),
     ).toBe("That object no longer exists.");
+    expect(
+      refusal(
+        run({
+          type: "update_element",
+          kind: "shape",
+          slideId: "s1",
+          elementId: "t1",
+          changes: { fill: "#111111" },
+        }),
+      ),
+    ).toBe("That change does not fit this object.");
+  });
+
+  it("gives a duplicated chart a new id and refuses a chart id already in the deck", () => {
+    const chart = {
+      id: "c1",
+      kind: "column" as const,
+      categories: ["Q1"],
+      series: [{ id: "s", name: "Revenue", values: [1] }],
+    };
+    const withChart = deckOf([
+      slide("s1", [
+        { id: "ch", kind: "chart", x: 0, y: 0, width: 400, height: 300, chart, chartId: "c1" },
+      ]),
+      slide("s2"),
+    ]);
+    const deck = applied(
+      run({ type: "duplicate_slide", slideId: "s1", newSlideId: "copy" }, withChart),
+    );
+    expect(deck.slides[1]!.elements[0]).toMatchObject({
+      id: "copy-1",
+      chartId: "copy-1-chart",
+      chart: { id: "copy-1-chart" },
+    });
+    expect(validateStudioSlidesDeck(deck).ok).toBe(true);
+    expect(
+      refusal(
+        run(
+          {
+            type: "add_element",
+            slideId: "s2",
+            element: { id: "ch2", kind: "chart", x: 0, y: 0, width: 400, height: 300, chart },
+          },
+          withChart,
+        ),
+      ),
+    ).toBe("That chart id is already used in this deck.");
   });
 });
 

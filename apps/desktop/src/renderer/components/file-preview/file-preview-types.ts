@@ -44,6 +44,17 @@ export interface FilePreviewSource {
   readonly loaded: FilePreviewLoadedState;
 }
 
+/** Whether the preview shows an older version than the latest. */
+export const isHistoricalPreview = (source: FilePreviewSource): boolean => {
+  const versions = source.versions ?? [];
+  const active =
+    source.activeVersionNumber ?? versions.find((v) => v.isLatest)?.versionNumber ?? null;
+  return (
+    source.isHistorical === true ||
+    (active !== null && versions.some((v) => v.isLatest && v.versionNumber !== active))
+  );
+};
+
 export interface FilePreviewActions {
   readonly onSelectVersion?: (versionNumber: number) => void;
   readonly onRestoreVersion?: (versionNumber: number) => Promise<boolean>;

@@ -188,8 +188,8 @@ export const createStudioSlidesSession = (
       kind: "conflict",
       message,
       latestVersionNumber,
-      canReapply,
-      dismissed: false,
+      reload: reloadLatest,
+      reapply: canReapply ? reapplyEdits : null,
     };
   };
 
@@ -224,7 +224,7 @@ export const createStudioSlidesSession = (
       }
       changed();
       if (pending.length > 0) {
-        scheduleSave(0);
+        void saveNow();
       }
       return;
     }
@@ -234,13 +234,7 @@ export const createStudioSlidesSession = (
       options.requestLatest();
       return;
     }
-    problem = {
-      kind: "error",
-      message: answer.message,
-      latestVersionNumber: undefined,
-      canReapply: false,
-      dismissed: false,
-    };
+    problem = { kind: "error", message: answer.message };
     changed();
   };
 
@@ -279,6 +273,30 @@ export const createStudioSlidesSession = (
     pending = replayed.length > 0 ? [{ kind: "commands", commands: replayed }] : [];
     scheduleSave(0);
   };
+
+  function reloadLatest(): void {
+    cancelSave();
+    if (latest !== null) {
+      adopt(latest);
+      changed();
+      return;
+    }
+    awaitingLatest = "reload";
+    options.requestLatest();
+  }
+
+  function reapplyEdits(): void {
+    if (problem?.kind !== "conflict" || problem.reapply === null) {
+      return;
+    }
+    if (latest !== null) {
+      reapplyOnto(latest);
+      changed();
+      return;
+    }
+    awaitingLatest = "reapply";
+    options.requestLatest();
+  }
 
   const session: StudioSlidesSession = {
     getSnapshot: () => snapshot,
@@ -349,46 +367,6 @@ export const createStudioSlidesSession = (
       pending.push({ kind: "restore" });
       changed();
       scheduleSave();
-    },
-
-    reloadLatest: () => {
-      cancelSave();
-      if (latest !== null) {
-        adopt(latest);
-        changed();
-        return;
-      }
-      awaitingLatest = "reload";
-      options.requestLatest();
-    },
-
-    reapplyEdits: () => {
-      if (problem?.kind !== "conflict" || !problem.canReapply) {
-        return;
-      }
-      if (latest !== null) {
-        reapplyOnto(latest);
-        changed();
-        return;
-      }
-      awaitingLatest = "reapply";
-      options.requestLatest();
-    },
-
-    dismissProblem: () => {
-      if (problem === null) {
-        return;
-      }
-      problem = problem.kind === "error" ? null : { ...problem, dismissed: true };
-      changed();
-    },
-
-    showProblem: () => {
-      if (problem?.dismissed !== true) {
-        return;
-      }
-      problem = { ...problem, dismissed: false };
-      changed();
     },
 
     whenSaved: () => {

@@ -49,15 +49,22 @@ export interface StudioSlideTextFormatChange {
   readonly color?: string | null;
 }
 
-type ElementChanges<E> = Partial<Omit<E, "id" | "kind">>;
+/** Properties one kind of element can change; text goes through the text commands. */
+interface ElementChangesByKind {
+  readonly text: Partial<Omit<StudioSlideTextElement, "id" | "kind" | "paragraphs">>;
+  readonly shape: Partial<Omit<StudioSlideShapeElement, "id" | "kind">>;
+  readonly image: Partial<Omit<StudioSlideImageElement, "id" | "kind">>;
+  readonly table: Partial<Omit<StudioSlideTableElement, "id" | "kind">>;
+  readonly chart: Partial<Omit<StudioSlideChartElement, "id" | "kind">>;
+}
 
-/** Properties to set on one element; the element's kind decides which apply. */
-export type StudioSlideElementChanges =
-  | ElementChanges<Omit<StudioSlideTextElement, "paragraphs">>
-  | ElementChanges<StudioSlideShapeElement>
-  | ElementChanges<StudioSlideImageElement>
-  | ElementChanges<StudioSlideTableElement>
-  | ElementChanges<StudioSlideChartElement>;
+/** Changes for one element, named by the kind they apply to. */
+export type StudioSlideElementUpdate = {
+  readonly [K in keyof ElementChangesByKind]: {
+    readonly kind: K;
+    readonly changes: ElementChangesByKind[K];
+  };
+}[keyof ElementChangesByKind];
 
 export type StudioSlidesCommand =
   | { readonly type: "add_slide"; readonly index: number; readonly slide: StudioSlide }
@@ -82,12 +89,11 @@ export type StudioSlidesCommand =
       readonly slideId: string;
       readonly elementIds: ReadonlyArray<string>;
     }
-  | {
+  | ({
       readonly type: "update_element";
       readonly slideId: string;
       readonly elementId: string;
-      readonly changes: StudioSlideElementChanges;
-    }
+    } & StudioSlideElementUpdate)
   | {
       readonly type: "insert_text";
       readonly slideId: string;
@@ -138,7 +144,7 @@ const clampIndex = (value: number, length: number): number =>
  * keys it knows. Asset and chart references are checked when the deck is saved.
  */
 const validateSlideAlone = (
-  slide: unknown,
+  slide: StudioSlide,
 ):
   | { readonly ok: true; readonly slide: StudioSlide }
   | { readonly ok: false; readonly message: string } => {
@@ -155,28 +161,39 @@ const validateSlideAlone = (
   return { ok: true, slide: result.value.slides[0]! };
 };
 
-const clampNumber = (
-  record: Readonly<Record<string, unknown>>,
-  key: string,
-  min: number,
-  max: number,
-): Record<string, unknown> => {
-  const value = record[key];
-  return typeof value === "number" ? { [key]: clamp(value, min, max) } : {};
-};
+const isLine = (element: StudioSlideElement): boolean =>
+  element.kind === "shape" && element.shape === "line";
 
 /** Keeps position, size, rotation and opacity inside what validation accepts. */
-const clampGeometry = (element: Readonly<Record<string, unknown>>): Record<string, unknown> => {
-  const isLine = element.kind === "shape" && element.shape === "line";
+const clampGeometry = <E extends StudioSlideElement>(element: E): E => {
+  const minSize = isLine(element) ? 0 : 1;
   return {
     ...element,
-    ...clampNumber(element, "x", -studioSlideWidth, studioSlideWidth * 2),
-    ...clampNumber(element, "y", -studioSlideHeight, studioSlideHeight * 2),
-    ...clampNumber(element, "width", isLine ? 0 : 1, studioSlideWidth * 2),
-    ...clampNumber(element, "height", isLine ? 0 : 1, studioSlideHeight * 2),
-    ...clampNumber(element, "rotation", -360, 360),
-    ...clampNumber(element, "opacity", 0, 1),
+    x: clamp(element.x, -studioSlideWidth, studioSlideWidth * 2),
+    y: clamp(element.y, -studioSlideHeight, studioSlideHeight * 2),
+    width: clamp(element.width, minSize, studioSlideWidth * 2),
+    height: clamp(element.height, minSize, studioSlideHeight * 2),
+    ...(element.rotation !== undefined ? { rotation: clamp(element.rotation, -360, 360) } : {}),
+    ...(element.opacity !== undefined ? { opacity: clamp(element.opacity, 0, 1) } : {}),
   };
+};
+
+const inlineChartIds = (slides: ReadonlyArray<StudioSlide>): Set<string> => {
+  const ids = new Set<string>();
+  for (const slide of slides) {
+    for (const el of slide.elements) {
+      if (el.kind === "chart" && el.chart !== undefined) {
+        ids.add(el.chart.id);
+      }
+    }
+  }
+  return ids;
+};
+
+/** Every inline chart id in a deck must be unique, or the deck cannot be saved. */
+const reusesChartId = (otherSlides: ReadonlyArray<StudioSlide>, slide: StudioSlide): boolean => {
+  const taken = inlineChartIds(otherSlides);
+  return [...inlineChartIds([slide])].some((id) => taken.has(id));
 };
 
 const findSlide = (deck: StudioSlidesDeck, slideId: string): StudioSlide | undefined =>
@@ -197,7 +214,7 @@ const deckIds = (deck: StudioSlidesDeck): Set<string> => {
 const withSlide = (
   deck: StudioSlidesDeck,
   slideId: string,
-  update: (slide: StudioSlide) => unknown,
+  update: (slide: StudioSlide) => StudioSlide | string,
 ): StudioSlidesCommandResult => {
   const index = deck.slides.findIndex((slide) => slide.id === slideId);
   if (index < 0) {
@@ -209,6 +226,14 @@ const withSlide = (
   }
   if (updated === deck.slides[index]) {
     return { ok: true, deck };
+  }
+  if (
+    reusesChartId(
+      deck.slides.filter((_slide, i) => i !== index),
+      updated,
+    )
+  ) {
+    return refuse("That chart id is already used in this deck.");
   }
   const checked = validateSlideAlone(updated);
   if (!checked.ok) {
@@ -479,36 +504,30 @@ export const setStudioSlideBullets = (
   });
 };
 
-// ---- Commands ----------------------------------------------------------------
-
-const duplicateSlide = (
-  deck: StudioSlidesDeck,
-  slideId: string,
-  newSlideId: string,
-): StudioSlidesCommandResult => {
-  const index = deck.slides.findIndex((slide) => slide.id === slideId);
-  if (index < 0) {
-    return refuse("That slide no longer exists.");
-  }
-  if (deck.slides.length >= studioMaxSlides) {
-    return refuse(`A deck holds at most ${studioMaxSlides} slides.`);
-  }
-  const taken = deckIds(deck);
-  if (taken.has(newSlideId)) {
-    return refuse("That slide id is already in use.");
-  }
-  const original = deck.slides[index]!;
-  const elements = original.elements.map((el, elementIndex) => {
-    let id = `${newSlideId}-${elementIndex + 1}`;
-    while (taken.has(id)) {
-      id = `${id}-copy`;
+/** Applies changes of the element's own kind; `id` and `kind` never change. */
+const mergeElementChanges = (
+  el: StudioSlideElement,
+  update: StudioSlideElementUpdate,
+): StudioSlideElement => {
+  switch (update.kind) {
+    case "text":
+      return el.kind === "text" ? { ...el, ...update.changes, id: el.id, kind: "text" } : el;
+    case "shape":
+      return el.kind === "shape" ? { ...el, ...update.changes, id: el.id, kind: "shape" } : el;
+    case "image":
+      return el.kind === "image" ? { ...el, ...update.changes, id: el.id, kind: "image" } : el;
+    case "table":
+      return el.kind === "table" ? { ...el, ...update.changes, id: el.id, kind: "table" } : el;
+    case "chart":
+      return el.kind === "chart" ? { ...el, ...update.changes, id: el.id, kind: "chart" } : el;
+    default: {
+      const exhaustive: never = update;
+      return exhaustive;
     }
-    taken.add(id);
-    return { ...el, id };
-  });
-  const copy: StudioSlide = { ...original, id: newSlideId, elements };
-  return addSlide(deck, index + 1, copy);
+  }
 };
+
+// ---- Commands ----------------------------------------------------------------
 
 const addSlide = (
   deck: StudioSlidesDeck,
@@ -522,6 +541,9 @@ const addSlide = (
   if (taken.has(slide.id) || slide.elements.some((el) => taken.has(el.id))) {
     return refuse("That slide reuses an id already in the deck.");
   }
+  if (reusesChartId(deck.slides, slide)) {
+    return refuse("That chart id is already used in this deck.");
+  }
   const checked = validateSlideAlone(slide);
   if (!checked.ok) {
     return refuse(checked.message);
@@ -534,6 +556,33 @@ const addSlide = (
       slides: [...deck.slides.slice(0, index), checked.slide, ...deck.slides.slice(index)],
     },
   };
+};
+
+/** Copies a slide after itself; every element and inline chart gets an id made from `newSlideId`. */
+const duplicateSlide = (
+  deck: StudioSlidesDeck,
+  slideId: string,
+  newSlideId: string,
+): StudioSlidesCommandResult => {
+  const index = deck.slides.findIndex((slide) => slide.id === slideId);
+  if (index < 0) {
+    return refuse("That slide no longer exists.");
+  }
+  const original = deck.slides[index]!;
+  const elements = original.elements.map((el, elementIndex): StudioSlideElement => {
+    const id = `${newSlideId}-${elementIndex + 1}`;
+    if (el.kind !== "chart" || el.chart === undefined) {
+      return { ...el, id };
+    }
+    const chartId = `${id}-chart`;
+    return {
+      ...el,
+      id,
+      chart: { ...el.chart, id: chartId },
+      ...(el.chartId !== undefined ? { chartId } : {}),
+    };
+  });
+  return addSlide(deck, index + 1, { ...original, id: newSlideId, elements });
 };
 
 export const applyStudioSlidesCommand = (
@@ -588,7 +637,7 @@ export const applyStudioSlidesCommand = (
         if (deckIds(deck).has(command.element.id)) {
           return "That object id is already in use.";
         }
-        const element = clampGeometry({ ...command.element });
+        const element = clampGeometry(command.element);
         const index = clampIndex(command.index ?? slide.elements.length, slide.elements.length);
         return {
           ...slide,
@@ -607,7 +656,10 @@ export const applyStudioSlidesCommand = (
         if (el === undefined) {
           return "That object no longer exists.";
         }
-        const merged = clampGeometry({ ...el, ...command.changes, id: el.id, kind: el.kind });
+        if (el.kind !== command.kind) {
+          return "That change does not fit this object.";
+        }
+        const merged = clampGeometry(mergeElementChanges(el, command));
         return {
           ...slide,
           elements: slide.elements.map((candidate) =>

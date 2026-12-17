@@ -1,11 +1,12 @@
 import { memo, useCallback, useMemo } from "react";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { FilePreviewShell } from "../file-preview/file-preview-shell.tsx";
-import type {
-  FilePreviewActions,
-  FilePreviewLoadedState,
-  FilePreviewSource,
-  FilePreviewVersionOption,
+import {
+  type FilePreviewActions,
+  type FilePreviewLoadedState,
+  type FilePreviewSource,
+  type FilePreviewVersionOption,
+  isHistoricalPreview,
 } from "../file-preview/file-preview-types.ts";
 import { StudioSheetsViewer } from "./studio-sheets-viewer.tsx";
 import { StudioSlidesDocument } from "./studio-slides-document.tsx";
@@ -218,10 +219,11 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
     const versionItems: Array<SlidesEditorMenuItem> = [];
     const restore = previewActions.onRestoreVersion;
     const viewing = source.activeVersionNumber ?? null;
-    if (source.isHistorical === true && viewing !== null && restore !== undefined) {
+    if (isHistoricalPreview(source) && viewing !== null && restore !== undefined) {
       versionItems.push({
         label: `Restore version ${viewing}`,
         disabled: busyAction,
+        leavesEditor: true,
         onSelect: () => void restore(viewing),
       });
     }
@@ -236,6 +238,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
             ? `Open version ${version.versionNumber}, the latest`
             : `Open version ${version.versionNumber}`,
           onSelect: () => selectVersion(version.versionNumber),
+          leavesEditor: true,
         });
       }
     }
@@ -256,7 +259,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
         payload={readyPayload}
         title={source.displayName}
         historicalVersionNumber={
-          source.isHistorical === true ? (source.activeVersionNumber ?? null) : null
+          isHistoricalPreview(source) ? (source.activeVersionNumber ?? null) : null
         }
         exporting={busyAction}
         menuGroups={slidesMenuGroups}

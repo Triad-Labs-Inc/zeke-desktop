@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { StudioLibraryFile, StudioLibraryFileVersion, StudioScope } from "@zeke/shared";
 import type { StudioChartSpec } from "@zeke/shared/studioCharts";
-import { checkStudioDeckOverflow, type StudioSlidesDeck } from "@zeke/shared/studioSlides";
+import type { StudioSlidesDeck } from "@zeke/shared/studioSlides";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -80,7 +80,7 @@ const makeSession = (
 
 const renderEditor = (
   session: StudioSlidesSession,
-  overrides: { onExportPdf?: () => Promise<void> } = {},
+  overrides: { onExportPdf?: () => Promise<void>; onClose?: () => void } = {},
 ) =>
   render(
     <StudioSlidesEditor
@@ -92,6 +92,7 @@ const renderEditor = (
       exporting={false}
       onExportPdf={overrides.onExportPdf ?? (async () => undefined)}
       onExportPptx={async () => undefined}
+      {...(overrides.onClose !== undefined ? { onClose: overrides.onClose } : {})}
     />,
   );
 
@@ -168,7 +169,6 @@ const deckPayload = (
   version,
   deck: fiveSlideDeck,
   charts: [revenueChart],
-  overflowIssues: checkStudioDeckOverflow(fiveSlideDeck),
   resolvedAssets,
 });
 
@@ -337,7 +337,8 @@ describe("<StudioSlidesEditor>", () => {
       latestVersionNumber: 4,
     }));
     const { session } = makeSession({ save });
-    renderEditor(session);
+    const onClose = vi.fn<() => void>();
+    renderEditor(session, { onClose });
     fireEvent.change(notesField(), {
       target: { value: "Mine" },
     });
@@ -350,6 +351,12 @@ describe("<StudioSlidesEditor>", () => {
 
     // Closing the banner keeps the change and says it is not saved.
     fireEvent.click(within(banner).getByRole("button", { name: "Dismiss conflict" }));
+    // Closing now would drop the change, so the editor asks first.
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(await screen.findByRole("alertdialog", { name: "Leave without saving?" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(onClose).not.toHaveBeenCalled();
+
     fireEvent.click(screen.getByRole("button", { name: "Not saved" }));
     expect(screen.getByTestId("decks-conflict-banner")).toBeTruthy();
 

@@ -7,6 +7,7 @@ import type {
 import { ChevronLeftIcon, ChevronRightIcon, Minimize2Icon } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { isEditableTarget } from "../../lib/editableTarget.ts";
 import { Button } from "../ui/button.tsx";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
 
@@ -19,12 +20,6 @@ export interface StudioSlidesPresentationProps {
   /** Called with the slide shown when the presentation ends. */
   readonly onExit: (slideIndex: number) => void;
 }
-
-const isEditableTarget = (target: EventTarget | null): boolean =>
-  (target instanceof HTMLElement && target.isContentEditable) ||
-  (target instanceof Element &&
-    target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]') !==
-      null);
 
 const isButtonOrLinkTarget = (target: EventTarget | null): boolean =>
   target instanceof Element && target.closest("button, a") !== null;
@@ -58,6 +53,9 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const indexRef = useRef(index);
   indexRef.current = index;
+  // The host passes a new `onExit` on each render; the fullscreen effect must run only once.
+  const onExitRef = useRef(onExit);
+  onExitRef.current = onExit;
 
   const safeIndex = Math.max(0, Math.min(Math.max(0, slideCount - 1), index));
   const slide = slides[safeIndex];
@@ -70,8 +68,8 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
   );
 
   const exit = useCallback(() => {
-    onExit(indexRef.current);
-  }, [onExit]);
+    onExitRef.current(indexRef.current);
+  }, []);
 
   // Native fullscreen where available; everything else on the page goes inert
   // so keyboard and assistive focus stay inside the presentation.
@@ -129,7 +127,7 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
       } else if (wasNativeFullscreen && document.fullscreenElement === null) {
         // Leaving fullscreen with the window's own control ends the presentation.
         wasNativeFullscreen = false;
-        onExit(indexRef.current);
+        onExitRef.current(indexRef.current);
       }
     };
     const onFocusIn = (event: FocusEvent) => {
@@ -156,7 +154,7 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
         focusBefore.focus();
       }
     };
-  }, [onExit]);
+  }, []);
 
   useEffect(() => {
     const onWindowKeyDown = (event: KeyboardEvent) => {

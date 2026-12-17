@@ -176,12 +176,16 @@ describe("Studio slides session", () => {
 
         const conflicted = session.getSnapshot();
         assert.strictEqual(conflicted.problem?.kind, "conflict");
-        assert.isTrue(conflicted.problem?.canReapply);
+        const problem = conflicted.problem;
+        assert.isTrue(problem?.kind === "conflict" && problem.reapply !== null);
+        if (problem?.kind !== "conflict" || problem.reapply === null) {
+          return;
+        }
         assert.strictEqual(conflicted.deck.slides[0]!.notes, "Unsaved", "the change is kept");
         assert.isFalse(conflicted.canUndo);
         assert.isAtLeast(requestLatestCalls(), 1);
 
-        session.reapplyEdits();
+        problem.reapply();
         assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
         const saved = yield* Effect.promise(() => latestDeck());
         assert.strictEqual(saved.slides[0]!.notes, "Unsaved");
@@ -201,10 +205,13 @@ describe("Studio slides session", () => {
         // The agent's version arrives while the change is still waiting to save.
         yield* Effect.promise(() => agentEdit((deck) => retitleSlide2(deck, "Agent again")));
         yield* Effect.promise(() => deliverLatest());
-        assert.strictEqual(session.getSnapshot().problem?.kind, "conflict");
+        const problem = session.getSnapshot().problem;
+        assert.strictEqual(problem?.kind, "conflict");
         assert.strictEqual(session.getSnapshot().deck.slides[0]!.notes, "Typing");
 
-        session.reloadLatest();
+        if (problem?.kind === "conflict") {
+          problem.reload();
+        }
         const snapshot = session.getSnapshot();
         assert.isNull(snapshot.problem);
         assert.strictEqual(snapshot.deck.slides[1]!.title, "Agent again");
@@ -222,7 +229,8 @@ describe("Studio slides session", () => {
         session.undo();
         yield* Effect.promise(() => agentEdit((deck) => retitleSlide2(deck, "Agent")));
         yield* Effect.promise(() => deliverLatest());
-        assert.isFalse(session.getSnapshot().problem?.canReapply);
+        const problem = session.getSnapshot().problem;
+        assert.isTrue(problem?.kind === "conflict" && problem.reapply === null);
       }),
     ),
   );

@@ -9,17 +9,22 @@ import { useSyncExternalStore } from "react";
  * only this, so they never see how or where a deck is stored.
  */
 
-/** Why the deck is not saving. Only Studio has these; a Space resolves edits live. */
-export interface SlidesSessionProblem {
-  readonly kind: "conflict" | "error";
-  readonly message: string;
-  /** The version someone else saved, for a conflict. */
-  readonly latestVersionNumber: number | undefined;
-  /** False when an unsaved undo or redo cannot be replayed on the newer deck. */
-  readonly canReapply: boolean;
-  /** The person closed the banner; the deck still is not saving. */
-  readonly dismissed: boolean;
-}
+/**
+ * Why the deck is not saving. Only Studio has these; a Space resolves
+ * simultaneous edits live and always reports `null`.
+ */
+export type SlidesSessionProblem =
+  | {
+      readonly kind: "conflict";
+      readonly message: string;
+      /** The version someone else saved, when known. */
+      readonly latestVersionNumber: number | undefined;
+      /** Drops the unsaved change and shows the latest saved deck. */
+      readonly reload: () => void;
+      /** Puts the unsaved change on top of the latest deck; `null` when it cannot be replayed. */
+      readonly reapply: (() => void) | null;
+    }
+  | { readonly kind: "error"; readonly message: string };
 
 export interface SlidesSessionSnapshot {
   readonly deck: StudioSlidesDeck;
@@ -48,12 +53,6 @@ export interface SlidesSession {
   ) => string | null;
   readonly undo: () => void;
   readonly redo: () => void;
-  /** Drops unsaved changes and shows the latest saved deck. */
-  readonly reloadLatest: () => void;
-  /** Puts unsaved changes on top of the latest saved deck. */
-  readonly reapplyEdits: () => void;
-  readonly dismissProblem: () => void;
-  readonly showProblem: () => void;
   /** Resolves once every change so far is saved; `false` if one could not be. */
   readonly whenSaved: () => Promise<boolean>;
 }

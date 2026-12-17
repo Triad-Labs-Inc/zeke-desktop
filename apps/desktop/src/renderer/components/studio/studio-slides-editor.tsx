@@ -24,7 +24,22 @@ import {
   useRef,
   useState,
 } from "react";
-import { type SlidesSession, useSlidesSession } from "../../lib/slidesSession.ts";
+import { isEditableTarget } from "../../lib/editableTarget.ts";
+import {
+  type SlidesSession,
+  type SlidesSessionProblem,
+  useSlidesSession,
+} from "../../lib/slidesSession.ts";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "../ui/alert-dialog.tsx";
 import { Button } from "../ui/button.tsx";
 import {
   DropdownMenu,
@@ -47,6 +62,8 @@ export interface SlidesEditorMenuItem {
   readonly label: string;
   readonly onSelect: () => void;
   readonly disabled?: boolean;
+  /** Closes this editor, such as opening another version; asked first if a change cannot save. */
+  readonly leavesEditor?: boolean;
 }
 
 export interface SlidesEditorMenuGroup {
@@ -74,11 +91,6 @@ export interface StudioSlidesEditorProps {
 /** Below this width the rail shows small tiles, as in a narrow Studio pane. */
 const compactEditorWidth = 1_100;
 
-const isTextField = (target: EventTarget | null): boolean =>
-  target instanceof Element &&
-  target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]') !==
-    null;
-
 const newSlideId = (): string => `slide-${crypto.randomUUID()}`;
 
 const blankSlide = (): StudioSlide => ({ id: newSlideId(), elements: [] });
@@ -102,6 +114,18 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   onClose,
 }: StudioSlidesEditorProps) {
   const { deck, canEdit, canUndo, canRedo, saving, problem } = useSlidesSession(session);
+  // The problem whose banner the person closed; a new problem shows again.
+  const [closedProblem, setClosedProblem] = useState<SlidesSessionProblem | null>(null);
+  const bannerProblem = problem !== null && problem !== closedProblem ? problem : null;
+  // Leaving while a change cannot be saved would drop it, so ask first.
+  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
+  const leave = (run: () => void) => {
+    if (problem === null) {
+      run();
+    } else {
+      setPendingLeave(() => run);
+    }
+  };
   const [currentIndex, setCurrentIndex] = useState(0);
   const [presentingFrom, setPresentingFrom] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -208,7 +232,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     } else if (key === "y" && !event.shiftKey) {
       event.preventDefault();
       session.redo();
-    } else if (event.key === "Enter" && !isTextField(event.target)) {
+    } else if (event.key === "Enter" && !isEditableTarget(event.target)) {
       event.preventDefault();
       setPresentingFrom(safeIndex);
     }
@@ -292,7 +316,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                     <DropdownMenuItem
                       key={item.label}
                       disabled={item.disabled === true}
-                      onClick={item.onSelect}
+                      onClick={() =>
+                        item.leavesEditor === true ? leave(item.onSelect) : item.onSelect()
+                      }
                     >
                       {item.label}
                     </DropdownMenuItem>
@@ -307,7 +333,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               variant="ghost"
               size="md"
               aria-label="Close"
-              onClick={onClose}
+              onClick={() => leave(onClose)}
               className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
             >
               <XIcon aria-hidden="true" />
@@ -353,12 +379,12 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         </Toolbar>
         <div className="flex min-w-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
           {!canEdit ? <span>Read-only</span> : null}
-          {problem?.kind === "conflict" && problem.dismissed ? (
+          {problem?.kind === "conflict" && bannerProblem === null ? (
             <Button
               type="button"
               variant="outline"
               size="md"
-              onClick={session.showProblem}
+              onClick={() => setClosedProblem(null)}
               className="h-6 px-2 text-[11px]"
             >
               Not saved
@@ -372,22 +398,22 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         </div>
       </div>
 
-      {problem?.kind === "conflict" && !problem.dismissed ? (
+      {bannerProblem?.kind === "conflict" ? (
         <StudioConflictBanner
           documentNoun="deck"
-          message={problem.message}
-          latestVersionNumber={problem.latestVersionNumber}
-          canReapply={problem.canReapply}
-          onReloadLatest={session.reloadLatest}
-          onReapplyEdit={session.reapplyEdits}
-          onDismiss={session.dismissProblem}
+          message={bannerProblem.message}
+          latestVersionNumber={bannerProblem.latestVersionNumber}
+          canReapply={bannerProblem.reapply !== null}
+          onReloadLatest={bannerProblem.reload}
+          onReapplyEdit={bannerProblem.reapply ?? bannerProblem.reload}
+          onDismiss={() => setClosedProblem(bannerProblem)}
         />
       ) : null}
-      {problem?.kind === "error" ? (
+      {bannerProblem?.kind === "error" ? (
         <StudioErrorBanner
           documentNoun="deck"
-          message={problem.message}
-          onDismiss={session.dismissProblem}
+          message={bannerProblem.message}
+          onDismiss={() => setClosedProblem(bannerProblem)}
         />
       ) : null}
       {notice !== null ? (
@@ -454,6 +480,37 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           </div>
         </div>
       )}
+
+      <AlertDialog
+        open={pendingLeave !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPendingLeave(null);
+          }
+        }}
+      >
+        <AlertDialogContent className="sm:max-w-[440px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Leave without saving?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Your latest change to this deck has not been saved. Leaving drops it.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep editing</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              action={() => {
+                const run = pendingLeave;
+                setPendingLeave(null);
+                run?.();
+              }}
+            >
+              Leave without saving
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {presentingFrom !== null ? (
         <StudioSlidesPresentation
