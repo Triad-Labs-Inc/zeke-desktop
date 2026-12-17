@@ -383,6 +383,33 @@ describe("<StudioSlidesEditor>", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
+  it("keeps undo and redo working after a press on the grey around the slide or the page", () => {
+    const { session } = makeSession();
+    renderEditor(session);
+    const stage = screen.getByTestId("slides-stage");
+    stage.focus();
+    fireEvent.keyDown(stage, { key: "a", metaKey: true });
+    fireEvent.keyDown(stage, { key: "ArrowRight" });
+    const moved = session.getSnapshot().deck;
+    expect(moved).not.toBe(fiveSlideDeck);
+
+    // The grey clears the selection and keeps the keys on the slide.
+    const surround = stage.parentElement!;
+    fireEvent.pointerDown(surround, { button: 0 });
+    expect(document.activeElement).toBe(stage);
+    expect(screen.queryByText(/objects selected$/)).toBeNull();
+    fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true });
+    expect(session.getSnapshot().deck).toBe(fiveSlideDeck);
+
+    // With focus left on the page, ⇧⌘Z and ⌘Z still reach the deck.
+    stage.blur();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(document.body, { key: "z", metaKey: true, shiftKey: true });
+    expect(session.getSnapshot().deck).toBe(moved);
+    fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+    expect(session.getSnapshot().deck).toBe(fiveSlideDeck);
+  });
+
   it("never closes the deck on Escape: from a thumbnail, the slide, the notes or the page", async () => {
     const { session } = makeSession();
     const onClose = vi.fn<() => void>();

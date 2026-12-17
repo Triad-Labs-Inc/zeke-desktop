@@ -22,8 +22,10 @@ import {
 import {
   type KeyboardEvent,
   memo,
+  type PointerEvent,
   type ReactNode,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -118,6 +120,28 @@ const compactEditorWidth = 1_100;
 const newSlideId = (): string => `slide-${crypto.randomUUID()}`;
 
 const blankSlide = (): StudioSlide => ({ id: newSlideId(), elements: [] });
+
+/** Undo with ⌘Z, redo with ⇧⌘Z or ⌘Y; true when the key was one of them. */
+const undoRedoKey = (
+  session: SlidesSession,
+  event: Pick<
+    globalThis.KeyboardEvent,
+    "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "preventDefault"
+  >,
+): boolean => {
+  const mod = event.metaKey || event.ctrlKey;
+  const key = event.key.toLowerCase();
+  if (!mod || event.altKey || (key !== "z" && !(key === "y" && !event.shiftKey))) {
+    return false;
+  }
+  event.preventDefault();
+  if (key === "z" && !event.shiftKey) {
+    session.undo();
+  } else {
+    session.redo();
+  }
+  return true;
+};
 
 const sameIds = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
   a.length === b.length && a.every((id, i) => id === b[i]);
@@ -288,25 +312,44 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const mod = event.metaKey || event.ctrlKey;
-    if (!mod || event.altKey) {
+    if (undoRedoKey(session, event)) {
       return;
     }
-    const key = event.key.toLowerCase();
-    if (key === "z") {
-      event.preventDefault();
-      if (event.shiftKey) {
-        session.redo();
-      } else {
-        session.undo();
-      }
-    } else if (key === "y" && !event.shiftKey) {
-      event.preventDefault();
-      session.redo();
-    } else if (event.key === "Enter" && !isEditableTarget(event.target)) {
+    const mod = event.metaKey || event.ctrlKey;
+    if (mod && !event.altKey && event.key === "Enter" && !isEditableTarget(event.target)) {
       event.preventDefault();
       setPresentingFrom(safeIndex);
     }
+  };
+
+  // A press on a part of the page that takes no focus leaves it on the page
+  // itself; undo and redo still belong to the deck there.
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.target === document.body) {
+        undoRedoKey(session, event);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [session]);
+
+  /** A press on the grey around the slide is a press on nothing: it clears the selection and keeps the keys on the slide. */
+  const onSurroundPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    const area = event.currentTarget;
+    // A press on the area's own scrollbar scrolls it.
+    const onScrollbar =
+      area.clientWidth > 0 &&
+      (event.nativeEvent.offsetX >= area.clientWidth ||
+        event.nativeEvent.offsetY >= area.clientHeight);
+    if (event.target !== area || event.button !== 0 || onScrollbar) {
+      return;
+    }
+    event.preventDefault();
+    choose([]);
+    area
+      .querySelector<HTMLElement>('[aria-roledescription="slide canvas"]')
+      ?.focus({ preventScroll: true });
   };
 
   const overflow = useMemo(
@@ -320,7 +363,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       onKeyDown={handleKeyDown}
       aria-label={`${title} slides editor`}
       role="region"
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-[12px]"
+      // Takes focus from a press on anything in it that takes none, so its keys keep working.
+      tabIndex={-1}
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-[12px] outline-none"
     >
       <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -549,7 +594,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             onMove={moveSlide}
           />
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className="flex min-h-0 flex-1 overflow-auto bg-muted px-6 pb-6 pt-10 [container-type:size]">
+            <div
+              onPointerDown={onSurroundPointerDown}
+              className="flex min-h-0 flex-1 overflow-auto bg-muted px-6 pb-6 pt-10 [container-type:size]"
+            >
               {currentSlide !== undefined ? (
                 <StudioSlidesStage
                   key={currentSlide.id}
