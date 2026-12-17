@@ -8,6 +8,7 @@ import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
 import {
   studioMaxSlideAltLength,
   studioMaxSlideCellLength,
+  studioMaxSlideBulletsV1,
   studioMaxSlideTextLength,
   studioMaxSlideTextParagraphs,
   studioMaxSlideTextRuns,
@@ -68,6 +69,26 @@ export const isVersion1Text = (
   el.paragraphs === undefined &&
   typeof el.text === "string" &&
   (el.bullets === undefined || isStringArray(el.bullets));
+
+/**
+ * Whether version 1 text is within version 1's limits. Migration checks this
+ * before splitting text into paragraphs, so oversized text is refused without
+ * building them.
+ */
+export const version1TextFitsLimits = (el: {
+  readonly text: string;
+  readonly bullets?: ReadonlyArray<string>;
+}): boolean => {
+  const bullets = el.bullets ?? [];
+  if (bullets.length > studioMaxSlideBulletsV1) {
+    return false;
+  }
+  let chars = el.text.length;
+  for (const bullet of bullets) {
+    chars += bullet.length;
+  }
+  return chars <= studioMaxSlideTextLength;
+};
 
 export const isSafeIdString = (value: unknown): value is string =>
   typeof value === "string" && isSafeDocumentId(value);
@@ -237,9 +258,17 @@ const validateTextParagraphs = (
   push: ElementValidationContext["push"],
 ): ReadonlyArray<StudioSlideTextParagraph> => {
   if (rawEl.text !== undefined || rawEl.bullets !== undefined) {
-    // Well-formed version 1 text is here only when migration skipped a deck
-    // with the wrong schemaVersion, which the deck-level issue reports.
+    // Well-formed version 1 text is here only when it was too large to migrate,
+    // or when migration skipped a deck with the wrong schemaVersion, which the
+    // deck-level issue reports.
     if (isVersion1Text(rawEl)) {
+      if (!version1TextFitsLimits(rawEl)) {
+        push(
+          `${elPath}.text`,
+          "limit_exceeded",
+          `Text and bullets exceed ${studioMaxSlideTextLength} characters or ${studioMaxSlideBulletsV1} bullets.`,
+        );
+      }
       return [];
     }
     if (rawEl.paragraphs !== undefined) {

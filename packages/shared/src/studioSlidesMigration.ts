@@ -1,8 +1,14 @@
-import { isPlainObject, isVersion1Text } from "./studioSlidesElementValidation.ts";
+import {
+  isPlainObject,
+  isVersion1Text,
+  version1TextFitsLimits,
+} from "./studioSlidesElementValidation.ts";
 import { studioSlideParagraphsFromPlainText } from "./studioSlidesTextLayout.ts";
 import {
   type StudioSlide,
   type StudioSlideElement,
+  studioMaxElementsPerSlide,
+  studioMaxSlides,
   type StudioSlidesDeck,
   studioSlidesSchemaVersion,
   type StudioSlideTextElement,
@@ -39,7 +45,7 @@ export interface StudioSlidesDeckV1 extends Omit<StudioSlidesDeck, "schemaVersio
 }
 
 const migrateTextElement = (el: Record<string, unknown>): Record<string, unknown> => {
-  if (!isVersion1Text(el)) {
+  if (!isVersion1Text(el) || !version1TextFitsLimits(el)) {
     return el;
   }
   const { text, bullets, ...rest } = el;
@@ -62,7 +68,12 @@ const migrateTextElement = (el: Record<string, unknown>): Record<string, unknown
 };
 
 const migrateSlide = (slide: unknown): unknown => {
-  if (!isPlainObject(slide) || !Array.isArray(slide.elements)) {
+  // An over-limit slide is refused by validation; leave it unmigrated.
+  if (
+    !isPlainObject(slide) ||
+    !Array.isArray(slide.elements) ||
+    slide.elements.length > studioMaxElementsPerSlide
+  ) {
     return slide;
   }
   return {
@@ -83,6 +94,9 @@ export const migrateStudioSlidesDeck = (input: unknown): unknown => {
   return {
     ...input,
     schemaVersion: studioSlidesSchemaVersion,
-    slides: Array.isArray(input.slides) ? input.slides.map(migrateSlide) : input.slides,
+    slides:
+      Array.isArray(input.slides) && input.slides.length <= studioMaxSlides
+        ? input.slides.map(migrateSlide)
+        : input.slides,
   };
 };

@@ -33,7 +33,7 @@ export const studioMaxSlideTextLength = 20_000;
 export const studioMaxSlideTitleLength = 200;
 export const studioMaxSlideIdLength = 128;
 /** Version 1's bullet cap, kept so every version 1 text box still migrates. */
-const studioMaxSlideBulletsV1 = 100;
+export const studioMaxSlideBulletsV1 = 100;
 // Version 1 limited only characters, so a box could hold one line per
 // character plus its bullets. Version 2 keeps that ceiling for everyone.
 export const studioMaxSlideTextParagraphs = studioMaxSlideTextLength + studioMaxSlideBulletsV1;

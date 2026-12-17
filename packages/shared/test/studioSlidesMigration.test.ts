@@ -35,6 +35,17 @@ const validateBox = (paragraphs: unknown) =>
     slides: [{ id: "s1", elements: [{ ...textBox({}), paragraphs }] }],
   });
 
+const version1Box = (id: string, text: string, bullets?: ReadonlyArray<string>) => ({
+  id,
+  kind: "text",
+  x: 0,
+  y: 0,
+  width: 400,
+  height: 200,
+  text,
+  ...(bullets !== undefined ? { bullets } : {}),
+});
+
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 const migrate = (raw: unknown): StudioSlidesDeck => {
@@ -222,6 +233,52 @@ describe("deck format 2 migration", () => {
       ],
     });
     expect(issuesOf(unversioned).map((issue) => issue.path)).toEqual(["schemaVersion"]);
+  });
+
+  it("refuses oversized version 1 text without splitting it", () => {
+    const oversized = {
+      ...deckOf([]),
+      schemaVersion: 1,
+      slides: [
+        {
+          id: "s1",
+          elements: [version1Box("t1", "\n".repeat(studioMaxSlideTextLength + 1))],
+        },
+        {
+          id: "s2",
+          elements: [
+            version1Box(
+              "t2",
+              "a",
+              Array.from({ length: 101 }, () => "b"),
+            ),
+          ],
+        },
+      ],
+    };
+    // Left as sent: still version 1 text, never split into paragraphs.
+    expect(migrateStudioSlidesDeck(oversized)).toMatchObject({
+      slides: [
+        { elements: [oversized.slides[0]!.elements[0]] },
+        { elements: [oversized.slides[1]!.elements[0]] },
+      ],
+    });
+    const message = `Text and bullets exceed ${studioMaxSlideTextLength} characters or 100 bullets.`;
+    expect(issuesOf(validateStudioSlidesDeck(oversized))).toEqual([
+      { path: "slides[0].elements[0].text", code: "limit_exceeded", message },
+      { path: "slides[1].elements[0].text", code: "limit_exceeded", message },
+    ]);
+
+    const tooManySlides = {
+      ...oversized,
+      slides: Array.from({ length: 101 }, (_slide, s) => ({
+        id: `s${s}`,
+        elements: [version1Box(`t${s}`, "x")],
+      })),
+    };
+    expect(migrateStudioSlidesDeck(tooManySlides)).toMatchObject({
+      slides: { 0: { elements: [{ text: "x" }] } },
+    });
   });
 
   it("splits a version 1 bullet with line breaks into one bullet per line", () => {
