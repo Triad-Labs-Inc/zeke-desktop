@@ -70,6 +70,7 @@
     "./studioDocumentContracts": "./src/studioDocumentContracts.ts",
     "./studioFileUrls": "./src/studioFileUrls.ts",
     "./studioSheets": "./src/studioSheets.ts",
+    "./StudioSheetsProtocol": "./src/StudioSheetsProtocol.ts",
     "./studioSlides": "./src/studioSlides.ts",
     "./studioState": "./src/studioState.ts",
     "./threadSummaries": "./src/threadSummaries.ts",

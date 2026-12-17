@@ -1,14 +1,15 @@
-import type { StudioSheetCellDelta, StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
-import { Data, Effect } from "effect";
-import { existsSync } from "node:fs";
-import path from "node:path";
-import { Worker } from "node:worker_threads";
 import {
   isSheetsWorkerResponse,
   type SheetsWorkerEvaluateSuccess,
   type SheetsWorkerRequest,
   type SheetsWorkerResponse,
-} from "./studioSheetsProtocol.ts";
+  type StudioSheetCellDelta,
+  type StudioSheetsWorkbook,
+} from "@zeke/shared";
+import { Data, Effect } from "effect";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { Worker } from "node:worker_threads";
 
 /**
  * Isolated Effect 4 client managing the IronCalc WASM worker process

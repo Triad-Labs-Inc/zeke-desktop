@@ -13,11 +13,13 @@ import {
   parseA1Ref,
   refreshWorkbookChartSpecs,
   resolveStudioSheetChartSpec,
+  rewriteSheetReferencesInFormula,
   studioMaxSheetFormulaLength,
   studioMaxSheetRows,
   type StudioSheetsWorkbook,
   validateStudioSheetsWorkbook,
 } from "../src/studioSheets.ts";
+import { isSheetsWorkerRequest, isSheetsWorkerResponse } from "../src/StudioSheetsProtocol.ts";
 import { studioFileKindForPath } from "../src/studioFileUrls.ts";
 
 describe("Native Sheets pure IR, A1 coordinates, validator, and patch ops (#388)", () => {
@@ -220,5 +222,102 @@ describe("Native Sheets pure IR, A1 coordinates, validator, and patch ops (#388)
       { op: "delete_sheet", sheetId: "sheet-1" },
     ]);
     assert.isFalse(deleteLast.ok);
+  });
+
+  it("rewrites sheet references on rename_sheet and validates worker protocol schemas", () => {
+    assert.strictEqual(
+      rewriteSheetReferencesInFormula("=Hiring!G5*15000", "Hiring", "Team"),
+      "=Team!G5*15000",
+    );
+    assert.strictEqual(
+      rewriteSheetReferencesInFormula('=Hiring!G5+MyHiring!G5+"Hiring!G5"', "Hiring", "Team Plan"),
+      "='Team Plan'!G5+MyHiring!G5+\"Hiring!G5\"",
+    );
+    assert.strictEqual(
+      rewriteSheetReferencesInFormula("='Q1''s Plan'!A1+SUM(Hiring:Infra!B2)", "Q1's Plan", "Q1"),
+      "='Q1'!A1+SUM(Hiring:Infra!B2)",
+    );
+    assert.strictEqual(
+      rewriteSheetReferencesInFormula("=SUM(Hiring:Infra!B2)", "Hiring", "Team Plan"),
+      "=SUM('Team Plan:Infra'!B2)",
+    );
+    assert.strictEqual(
+      rewriteSheetReferencesInFormula("=[Book.xlsx]Hiring!A1", "Hiring", "Team"),
+      "=[Book.xlsx]Hiring!A1",
+    );
+    assert.strictEqual(
+      rewriteSheetReferencesInFormula("='[Book.xlsx]Other:Hiring'!A1", "Hiring", "Team Plan"),
+      "='[Book.xlsx]Other:Hiring'!A1",
+    );
+    assert.strictEqual(
+      rewriteSheetReferencesInFormula("=[Book.xlsx]Other:Hiring!A1", "Hiring", "Team Plan"),
+      "=[Book.xlsx]Other:Hiring!A1",
+    );
+    assert.strictEqual(
+      rewriteSheetReferencesInFormula("=SUM(Hiring!A1:Hiring!B2)", "Hiring", "Team Plan"),
+      "=SUM('Team Plan'!A1:'Team Plan'!B2)",
+    );
+    assert.strictEqual(
+      rewriteSheetReferencesInFormula("=SUM(Hiring!$A$1:Hiring!$B$2)", "Hiring", "Team Plan"),
+      "=SUM('Team Plan'!$A$1:'Team Plan'!$B$2)",
+    );
+    assert.strictEqual(
+      rewriteSheetReferencesInFormula("=SUM(A1:Hiring!B2)", "Hiring", "Team Plan"),
+      "=SUM(A1:'Team Plan'!B2)",
+    );
+
+    // Formula length overflow during sheet rename fails cleanly with limit_exceeded
+    const longFormula = `=${"A!A1+".repeat(1638)}0`;
+    const overflowWb: StudioSheetsWorkbook = {
+      schemaVersion: 1,
+      sheets: [
+        { sheetId: "sh-a", name: "A", index: 0, cells: { A1: { input: "1" } } },
+        { sheetId: "sh-b", name: "B", index: 1, cells: { A1: { input: longFormula } } },
+      ],
+      charts: [],
+    };
+    const overflowRes = applyStudioSheetPatchOps(overflowWb, [
+      { op: "rename_sheet", sheetId: "sh-a", name: "Much Longer Sheet Name" },
+    ]);
+    assert.isFalse(overflowRes.ok);
+    if (!overflowRes.ok) {
+      assert.strictEqual(overflowRes.code, "limit_exceeded");
+    }
+
+    const wb: StudioSheetsWorkbook = {
+      schemaVersion: 1,
+      sheets: [
+        { sheetId: "sh-hiring", name: "Hiring", index: 0, cells: { G5: { input: "3" } } },
+        {
+          sheetId: "sh-model",
+          name: "Model",
+          index: 1,
+          cells: { A1: { input: "=Hiring!G5*15000" }, A2: { input: "Hiring!G5" } },
+        },
+      ],
+      namedRanges: [{ name: "Headcount", formula: "=Hiring!$G$5" }],
+      charts: [],
+    };
+    const renamed = applyStudioSheetPatchOps(wb, [
+      { op: "rename_sheet", sheetId: "sh-hiring", name: "Team Plan" },
+    ]);
+    assert.isTrue(renamed.ok);
+    if (!renamed.ok) return;
+    assert.strictEqual(renamed.workbook.sheets[1]!.cells.A1!.input, "='Team Plan'!G5*15000");
+    assert.strictEqual(renamed.workbook.sheets[1]!.cells.A2!.input, "Hiring!G5");
+    assert.strictEqual(renamed.workbook.namedRanges?.[0]?.formula, "='Team Plan'!$G$5");
+
+    // Effect Schema worker wire protocol checks
+    assert.isTrue(isSheetsWorkerRequest({ id: 1, op: "ping" }));
+    assert.isTrue(isSheetsWorkerRequest({ id: 2, op: "evaluate_workbook", workbook: wb }));
+    assert.isFalse(isSheetsWorkerRequest({ id: -1, op: "ping" }));
+    assert.isFalse(isSheetsWorkerRequest({ id: 2, op: "evaluate_workbook", workbook: null }));
+    assert.isTrue(isSheetsWorkerResponse({ id: 1, ok: true, op: "ping", wasmReady: true }));
+    assert.isTrue(
+      isSheetsWorkerResponse({ id: 2, ok: false, code: "evaluation_failed", message: "boom" }),
+    );
+    assert.isFalse(
+      isSheetsWorkerResponse({ id: 2, ok: false, code: "unknown_code", message: "boom" }),
+    );
   });
 });

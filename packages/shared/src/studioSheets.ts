@@ -1322,6 +1322,7 @@ export const extractSheetsWorkbookFromEnvelope = (
 
 export {
   applyStudioSheetPatchOps,
+  rewriteSheetReferencesInFormula,
   type StudioSheetCellDelta,
   type StudioSheetPatchApplyResult,
 } from "./studioSheetsPatch.ts";

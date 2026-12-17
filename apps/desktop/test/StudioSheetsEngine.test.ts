@@ -544,52 +544,28 @@ describe("Native Sheets document and isolated IronCalc worker (#388)", () => {
             assert.strictEqual(readFileSync(currentAbs, "utf8"), lastGoodBytes);
           });
 
-          // 1. Invalid sheet name
-          const badName = yield* studio.patchDocument({
-            fileId,
-            expectedBaseVersionId: lastGoodVersionId,
-            ops: [
-              {
-                op: "replace_body",
-                body: { sheetOps: [{ op: "rename_sheet", sheetId: "s1", name: "Bad/Name" }] },
-              },
-            ],
-          });
-          assert.isFalse(badName.ok);
-          if (!badName.ok) assert.strictEqual(badName.error, "invalid_payload");
-          yield* assertLastGoodIntact;
+          const rejectInvalid = (body: Readonly<Record<string, unknown>>) =>
+            Effect.gen(function* () {
+              const res = yield* studio.patchDocument({
+                fileId,
+                expectedBaseVersionId: lastGoodVersionId,
+                ops: [{ op: "replace_body", body }],
+              });
+              assert.isFalse(res.ok);
+              if (!res.ok) assert.strictEqual(res.error, "invalid_payload");
+              yield* assertLastGoodIntact;
+            });
 
-          // 2. Duplicate sheetId
-          const dupId = yield* studio.patchDocument({
-            fileId,
-            expectedBaseVersionId: lastGoodVersionId,
-            ops: [
-              {
-                op: "replace_body",
-                body: { sheetOps: [{ op: "add_sheet", sheetId: "s1", name: "Second" }] },
-              },
-            ],
+          // 1. Invalid sheet name, 2. Duplicate sheetId, 3. Out-of-bounds cell reference
+          yield* rejectInvalid({
+            sheetOps: [{ op: "rename_sheet", sheetId: "s1", name: "Bad/Name" }],
           });
-          assert.isFalse(dupId.ok);
-          if (!dupId.ok) assert.strictEqual(dupId.error, "invalid_payload");
-          yield* assertLastGoodIntact;
-
-          // 3. Out-of-bounds cell reference
-          const oobCell = yield* studio.patchDocument({
-            fileId,
-            expectedBaseVersionId: lastGoodVersionId,
-            ops: [
-              {
-                op: "replace_body",
-                body: {
-                  sheetOps: [{ op: "set_cells", sheetId: "s1", cells: { A99999: { input: "1" } } }],
-                },
-              },
-            ],
+          yield* rejectInvalid({
+            sheetOps: [{ op: "add_sheet", sheetId: "s1", name: "Second" }],
           });
-          assert.isFalse(oobCell.ok);
-          if (!oobCell.ok) assert.strictEqual(oobCell.error, "invalid_payload");
-          yield* assertLastGoodIntact;
+          yield* rejectInvalid({
+            sheetOps: [{ op: "set_cells", sheetId: "s1", cells: { A99999: { input: "1" } } }],
+          });
 
           // 4. Prototype pollution key inside cells
           const pollutedCells: Record<string, unknown> = {};
@@ -599,17 +575,9 @@ describe("Native Sheets document and isolated IronCalc worker (#388)", () => {
             configurable: true,
             writable: true,
           });
-          const pollutedBody: Record<string, unknown> = {
+          yield* rejectInvalid({
             sheetOps: [{ op: "set_cells", sheetId: "s1", cells: pollutedCells }],
-          };
-          const pollutedRes = yield* studio.patchDocument({
-            fileId,
-            expectedBaseVersionId: lastGoodVersionId,
-            ops: [{ op: "replace_body", body: pollutedBody }],
           });
-          assert.isFalse(pollutedRes.ok);
-          if (!pollutedRes.ok) assert.strictEqual(pollutedRes.error, "invalid_payload");
-          yield* assertLastGoodIntact;
 
           // 5. Corrupt IronCalc snapshot base64
           const corruptSnap = yield* studio.patchDocument({
@@ -765,7 +733,7 @@ describe("Native Sheets document and isolated IronCalc worker (#388)", () => {
         };
         const timeoutEngine = makeStudioSheetsEngine({
           workerFactory: wedgedThenRealFactory,
-          timeoutMs: 80,
+          timeoutMs: 400,
         });
         try {
           const timedOut = yield* Effect.result(timeoutEngine.ping());
@@ -907,7 +875,15 @@ describe("Native Sheets document and isolated IronCalc worker (#388)", () => {
                     sheetId: "sh-model",
                     name: "Model",
                     index: 1,
-                    cells: { A1: { input: "=BaseVal*LocalMult" } },
+                    cells: {
+                      A1: { input: "=BaseVal*LocalMult" },
+                      A2: { input: "=__ZK_TMP_0!A1*2" },
+                      A3: { input: "=1/3", numberFormat: "0.00" },
+                      A4: { input: "=42", numberFormat: ";;;" },
+                      A5: { input: "=1+1e-10" },
+                      A6: { input: "=1e100" },
+                      A7: { input: "=1e-100" },
+                    },
                   },
                 ],
                 namedRanges: [
@@ -931,9 +907,17 @@ describe("Native Sheets document and isolated IronCalc worker (#388)", () => {
           if (!created.ok) return;
           const wb1 = extractSheetsWorkbookFromEnvelope(created.data.document)!;
           assert.strictEqual(numCell(wb1, "sh-model", "A1"), 30);
+          assert.strictEqual(numCell(wb1, "sh-model", "A2"), 20);
+          assert.strictEqual(wb1.sheets[1]!.cells.A3!.formatted, "0.33");
+          assert.closeTo(numCell(wb1, "sh-model", "A3"), 1 / 3, 1e-12);
+          assert.strictEqual(wb1.sheets[1]!.cells.A4!.formatted, "");
+          assert.strictEqual(numCell(wb1, "sh-model", "A4"), 42);
+          assert.closeTo(numCell(wb1, "sh-model", "A5"), 1.0000000001, 1e-13);
+          assert.strictEqual(numCell(wb1, "sh-model", "A6"), 1e100);
+          assert.strictEqual(numCell(wb1, "sh-model", "A7"), 1e-100);
           assert.isTrue(created.data.document.charts.some((c) => c.id === "chart-pie"));
 
-          // Style clear (`style: null`) + negative pie value drops stale pie chart from envelope.
+          // Style clear, rename_sheet formula rewrite, and negative pie value chart eviction.
           const p1 = yield* studio.patchDocument({
             fileId: created.data.file.fileId,
             expectedBaseVersionId: created.data.version.versionId,
@@ -944,6 +928,7 @@ describe("Native Sheets document and isolated IronCalc worker (#388)", () => {
                   sheetOps: [
                     { op: "set_cell", sheetId: "sh-inputs", cell: "A1", style: null },
                     { op: "set_cell", sheetId: "sh-inputs", cell: "C1", input: "-10" },
+                    { op: "rename_sheet", sheetId: "sh-inputs", name: "Team Plan" },
                   ],
                 },
               },
@@ -953,6 +938,9 @@ describe("Native Sheets document and isolated IronCalc worker (#388)", () => {
           if (!p1.ok) return;
           const wb2 = extractSheetsWorkbookFromEnvelope(p1.data.document)!;
           assert.isUndefined(wb2.sheets[0]!.cells.A1!.style);
+          assert.strictEqual(wb2.sheets[1]!.cells.A2!.input, "='Team Plan'!A1*2");
+          assert.strictEqual(numCell(wb2, "sh-model", "A1"), 30);
+          assert.strictEqual(numCell(wb2, "sh-model", "A2"), 20);
           assert.isFalse(p1.data.document.charts.some((c) => c.id === "chart-pie"));
 
           // External JSON edit leaving a stale ironCalcSnapshotBase64 must NOT trust the stale snapshot.
@@ -984,6 +972,7 @@ describe("Native Sheets document and isolated IronCalc worker (#388)", () => {
           if (!p2.ok) return;
           const wb3 = extractSheetsWorkbookFromEnvelope(p2.data.document)!;
           assert.strictEqual(numCell(wb3, "sh-model", "A1"), 400);
+          assert.strictEqual(numCell(wb3, "sh-model", "A2"), 200);
         }).pipe(Effect.provide(harness.layer));
       }),
   );

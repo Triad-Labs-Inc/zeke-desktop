@@ -1,5 +1,10 @@
 import { initSync, Model } from "@ironcalc/wasm-xlsx";
 import {
+  isSheetsWorkerRequest,
+  type SheetsWorkerEvaluateRequest,
+  type SheetsWorkerResponse,
+} from "@zeke/shared/StudioSheetsProtocol";
+import {
   parseA1Ref,
   refreshWorkbookChartSpecs,
   studioMaxIronCalcSnapshotBase64Length,
@@ -13,11 +18,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { parentPort as workerParentPort } from "node:worker_threads";
-import {
-  isSheetsWorkerRequest,
-  type SheetsWorkerEvaluateRequest,
-  type SheetsWorkerResponse,
-} from "./studioSheetsProtocol.ts";
 
 /**
  * Isolated off-thread / utility-process IronCalc WASM worker
@@ -266,42 +266,43 @@ const tryHydrateSnapshotWithDeltas = (
   }
 };
 
+// Single-digit exponent (`E+0`) avoids an IronCalc WASM bug where `E+00`
+// misformats 3-digit exponents (`1e100` -> `E+10100`).
+const exactNumericReadbackFormat = "0.00000000000000E+0";
+
 const readNumericValueExact = (
   model: Model,
   sheetIdx: number,
   row: number,
   col: number,
   input: string,
-  rawFormatted: string,
 ): number | null => {
-  if (rawFormatted.length === 0) {
-    return null;
-  }
   if (!input.startsWith("=")) {
     const content = model.getCellContent(sheetIdx, row, col);
-    if (content.length === 0) {
+    if (content.length > 0) {
+      const parsed = Number(content);
+      if (Number.isFinite(parsed)) {
+        return parsed;
+      }
+    }
+  }
+  const prevFmt = model.getCellStyle(sheetIdx, row, col).style.num_fmt;
+  // Read the underlying numeric result independently of display formatting
+  // (including rounding formats like "0.00", currency/percent, hidden ";;;",
+  // and General-rounded decimals/large integers) at full 15-digit Excel
+  // scientific precision, then restore the cell's original format.
+  const area = { sheet: sheetIdx, row, column: col, width: 1, height: 1 };
+  model.updateRangeStyle(area, "num_fmt", exactNumericReadbackFormat);
+  try {
+    const plain = model.getFormattedCellValue(sheetIdx, row, col);
+    if (plain.length === 0) {
       return null;
     }
-    const parsed = Number(content);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
+    const parsedPlain = Number(plain);
+    return Number.isFinite(parsedPlain) ? parsedPlain : null;
+  } finally {
+    model.updateRangeStyle(area, "num_fmt", prevFmt.length > 0 ? prevFmt : "General");
   }
-  const direct = Number(rawFormatted);
-  if (Number.isFinite(direct)) {
-    return direct;
-  }
-  // Formula inherited or already holds a number format (e.g. "$#,##0" or "0.0%"):
-  // briefly read unformatted General value and restore the format.
-  const prevFmt = model.getCellStyle(sheetIdx, row, col).style.num_fmt;
-  const area = { sheet: sheetIdx, row, column: col, width: 1, height: 1 };
-  model.updateRangeStyle(area, "num_fmt", "General");
-  const plain = model.getFormattedCellValue(sheetIdx, row, col);
-  if (prevFmt.length > 0 && prevFmt.toLowerCase() !== "general") {
-    model.updateRangeStyle(area, "num_fmt", prevFmt);
-  }
-  const parsedPlain = Number(plain);
-  return Number.isFinite(parsedPlain) ? parsedPlain : null;
 };
 
 const evaluateWorkbookRequest = (req: SheetsWorkerEvaluateRequest): SheetsWorkerResponse => {
@@ -385,14 +386,7 @@ const evaluateWorkbookRequest = (req: SheetsWorkerEvaluateRequest): SheetsWorker
         } else if (cellType === 2) {
           value = initialFormatted;
         } else if (cellType === 1) {
-          value = readNumericValueExact(
-            model,
-            sIdx,
-            ref.row,
-            ref.col,
-            cell.input,
-            initialFormatted,
-          );
+          value = readNumericValueExact(model, sIdx, ref.row, ref.col, cell.input);
         } else {
           value = initialFormatted.length > 0 ? initialFormatted : null;
         }

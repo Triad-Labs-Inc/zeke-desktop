@@ -196,6 +196,299 @@ const generateUniqueSheetId = (existingIds: ReadonlySet<string>): string => {
   return `sheet-${Date.now()}`;
 };
 
+const a1RefLikePattern = /^[A-Za-z]{1,3}[0-9]+$/;
+const r1c1LikePattern = /^[Rr][0-9]*[Cc][0-9]*$/;
+const unquotedSheetNamePattern = /^[A-Za-z_][A-Za-z0-9_.]*$/;
+
+const needsSheetNameQuoting = (name: string): boolean => {
+  if (!unquotedSheetNamePattern.test(name)) {
+    return true;
+  }
+  const upper = name.toUpperCase();
+  if (upper === "TRUE" || upper === "FALSE") {
+    return true;
+  }
+  return a1RefLikePattern.test(name) || r1c1LikePattern.test(name);
+};
+
+const escapeQuotedSheetName = (name: string): string => name.replaceAll("'", "''");
+
+const formatSheetPrefix = (name: string): string =>
+  needsSheetNameQuoting(name) ? `'${escapeQuotedSheetName(name)}'` : name;
+
+const isUnquotedSheetIdentChar = (ch: string): boolean => {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 95 || // _
+    code === 46 || // .
+    code >= 128
+  );
+};
+
+/**
+ * Rewrites Excel sheet references (`OldName!A1`, `'Old Name'!A1`, and 3D sheet
+ * ranges like `OldName:Sheet3!A1` or `'Old Name:Sheet 3'!A1`) in a formula or
+ * named-range expression while leaving double-quoted string literals and
+ * non-matching identifiers untouched.
+ */
+export const rewriteSheetReferencesInFormula = (
+  formula: string,
+  oldName: string,
+  newName: string,
+): string => {
+  if (oldName === newName || formula.length === 0) {
+    return formula;
+  }
+  const oldLower = oldName.toLowerCase();
+  let out = "";
+  let i = 0;
+
+  while (i < formula.length) {
+    const ch = formula[i]!;
+
+    // 1. Skip double-quoted string literals (`"..."`, with `""` escapes).
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      while (i < formula.length) {
+        if (formula[i] === '"') {
+          if (formula[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += formula.slice(start, i);
+      continue;
+    }
+
+    // 2. Single-quoted sheet reference (`'Sheet Name'!` or `'Sheet 1:Sheet 3'!`).
+    if (ch === "'") {
+      const start = i;
+      let j = i + 1;
+      let unescaped = "";
+      let closed = false;
+      while (j < formula.length) {
+        if (formula[j] === "'") {
+          if (formula[j + 1] === "'") {
+            unescaped += "'";
+            j += 2;
+            continue;
+          }
+          closed = true;
+          j += 1;
+          break;
+        }
+        unescaped += formula[j]!;
+        j += 1;
+      }
+      if (closed && formula[j] === "!") {
+        // External workbook refs (`'[Book.xlsx]Sheet1'!` or `'C:\[Book.xlsx]A:B'!`)
+        // always contain `[` or `]` (which `isValidSheetName` forbids locally).
+        if (unescaped.includes("[") || unescaped.includes("]")) {
+          out += formula.slice(start, j + 1);
+          i = j + 1;
+          continue;
+        }
+        const colonIdx = unescaped.indexOf(":");
+        if (colonIdx >= 0) {
+          const left = unescaped.slice(0, colonIdx);
+          const right = unescaped.slice(colonIdx + 1);
+          const matchLeft = left.toLowerCase() === oldLower;
+          const matchRight = right.toLowerCase() === oldLower;
+          if (matchLeft || matchRight) {
+            const nextLeft = matchLeft ? newName : left;
+            const nextRight = matchRight ? newName : right;
+            if (needsSheetNameQuoting(nextLeft) || needsSheetNameQuoting(nextRight)) {
+              out += `'${escapeQuotedSheetName(nextLeft)}:${escapeQuotedSheetName(nextRight)}'!`;
+            } else {
+              out += `${nextLeft}:${nextRight}!`;
+            }
+          } else {
+            out += formula.slice(start, j + 1);
+          }
+        } else if (unescaped.toLowerCase() === oldLower) {
+          out += `${formatSheetPrefix(newName)}!`;
+        } else {
+          out += formula.slice(start, j + 1);
+        }
+        i = j + 1;
+        continue;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    // 3. Unquoted external workbook sheet prefix (`[Book.xlsx]Other:Hiring!`) — copy verbatim.
+    const prev = i > 0 ? formula[i - 1]! : "";
+    if (prev === "]" && isUnquotedSheetIdentChar(ch)) {
+      let j = i;
+      while (j < formula.length && isUnquotedSheetIdentChar(formula[j]!)) {
+        j += 1;
+      }
+      if (formula[j] === "!") {
+        out += formula.slice(i, j + 1);
+        i = j + 1;
+        continue;
+      }
+      if (
+        formula[j] === ":" &&
+        j + 1 < formula.length &&
+        isUnquotedSheetIdentChar(formula[j + 1]!)
+      ) {
+        let k = j + 1;
+        while (k < formula.length && isUnquotedSheetIdentChar(formula[k]!)) {
+          k += 1;
+        }
+        if (formula[k] === "!") {
+          out += formula.slice(i, k + 1);
+          i = k + 1;
+          continue;
+        }
+      }
+      out += formula.slice(i, j);
+      i = j;
+      continue;
+    }
+
+    // 4. Unquoted sheet reference (`OldName!` or `OldName:Other!` / `Other:OldName!`).
+    const atBoundary =
+      i === 0 ||
+      (!isUnquotedSheetIdentChar(prev) &&
+        prev !== "'" &&
+        prev !== "]" &&
+        prev !== "!" &&
+        prev !== "$");
+    if (atBoundary && isUnquotedSheetIdentChar(ch)) {
+      let j = i;
+      while (j < formula.length && isUnquotedSheetIdentChar(formula[j]!)) {
+        j += 1;
+      }
+      const ident1 = formula.slice(i, j);
+      if (formula[j] === "!") {
+        if (ident1.toLowerCase() === oldLower) {
+          out += `${formatSheetPrefix(newName)}!`;
+        } else {
+          out += `${ident1}!`;
+        }
+        i = j + 1;
+        continue;
+      }
+      const canBeUnquotedSheet =
+        !/^[0-9]/.test(ident1) && !a1RefLikePattern.test(ident1) && !r1c1LikePattern.test(ident1);
+      if (
+        canBeUnquotedSheet &&
+        formula[j] === ":" &&
+        j + 1 < formula.length &&
+        isUnquotedSheetIdentChar(formula[j + 1]!)
+      ) {
+        let k = j + 1;
+        while (k < formula.length && isUnquotedSheetIdentChar(formula[k]!)) {
+          k += 1;
+        }
+        const ident2 = formula.slice(j + 1, k);
+        if (formula[k] === "!") {
+          const match1 = ident1.toLowerCase() === oldLower;
+          const match2 = ident2.toLowerCase() === oldLower;
+          if (match1 || match2) {
+            const nextLeft = match1 ? newName : ident1;
+            const nextRight = match2 ? newName : ident2;
+            if (needsSheetNameQuoting(nextLeft) || needsSheetNameQuoting(nextRight)) {
+              out += `'${escapeQuotedSheetName(nextLeft)}:${escapeQuotedSheetName(nextRight)}'!`;
+            } else {
+              out += `${nextLeft}:${nextRight}!`;
+            }
+          } else {
+            out += `${ident1}:${ident2}!`;
+          }
+          i = k + 1;
+          continue;
+        }
+      }
+      out += ident1;
+      i = j;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+};
+
+interface RenameableSheet {
+  name: string;
+  cells: Record<string, StudioSheetCell>;
+}
+
+const normalizeSheetRenameInWorkbook = (
+  sheets: ReadonlyArray<RenameableSheet>,
+  namedRanges: Array<StudioSheetNamedRange>,
+  oldName: string,
+  newName: string,
+): { readonly ok: true } | { readonly ok: false; readonly message: string } => {
+  if (oldName === newName) {
+    return { ok: true };
+  }
+  const cellUpdates: Array<{
+    readonly sheet: RenameableSheet;
+    readonly addr: string;
+    readonly input: string;
+  }> = [];
+  for (const sheet of sheets) {
+    for (const [addr, cell] of Object.entries(sheet.cells)) {
+      if (!cell.input.startsWith("=")) {
+        continue;
+      }
+      const rewritten = rewriteSheetReferencesInFormula(cell.input, oldName, newName);
+      if (rewritten !== cell.input) {
+        if (rewritten.length > studioMaxSheetFormulaLength) {
+          return {
+            ok: false,
+            message: `Renaming sheet "${oldName}" to "${newName}" caused formula in ${sheet.name}!${addr} to exceed ${studioMaxSheetFormulaLength} characters.`,
+          };
+        }
+        cellUpdates.push({ sheet, addr, input: rewritten });
+      }
+    }
+  }
+  const nrUpdates: Array<{ readonly index: number; readonly formula: string }> = [];
+  for (let i = 0; i < namedRanges.length; i += 1) {
+    const nr = namedRanges[i]!;
+    const rewritten = rewriteSheetReferencesInFormula(nr.formula, oldName, newName);
+    if (rewritten !== nr.formula) {
+      if (rewritten.length > studioMaxSheetFormulaLength) {
+        return {
+          ok: false,
+          message: `Renaming sheet "${oldName}" to "${newName}" caused named range "${nr.name}" formula to exceed ${studioMaxSheetFormulaLength} characters.`,
+        };
+      }
+      nrUpdates.push({ index: i, formula: rewritten });
+    }
+  }
+  for (const upd of cellUpdates) {
+    const prev = upd.sheet.cells[upd.addr]!;
+    upd.sheet.cells[upd.addr] = {
+      input: upd.input,
+      ...(prev.numberFormat !== undefined ? { numberFormat: prev.numberFormat } : {}),
+      ...(prev.style !== undefined ? { style: prev.style } : {}),
+    };
+  }
+  for (const upd of nrUpdates) {
+    const prev = namedRanges[upd.index]!;
+    namedRanges[upd.index] = { ...prev, formula: upd.formula };
+  }
+  return { ok: true };
+};
+
 export const applyStudioSheetPatchOps = (
   base: StudioSheetsWorkbook,
   rawOps: unknown,
@@ -503,12 +796,17 @@ export const applyStudioSheetPatchOps = (
         if (!isValidSheetName(op.name)) {
           return fail("invalid_payload", `${opPath}.name "${String(op.name)}" is invalid.`);
         }
+        const oldName = sheets[sIdx]!.name;
         const renamedTo = op.name;
         const conflict = sheets.some(
           (s, idx) => idx !== sIdx && s.name.toLowerCase() === renamedTo.toLowerCase(),
         );
         if (conflict) {
           return fail("invalid_payload", `${opPath}.name: duplicate sheet name "${renamedTo}".`);
+        }
+        const rewritten = normalizeSheetRenameInWorkbook(sheets, namedRanges, oldName, renamedTo);
+        if (!rewritten.ok) {
+          return fail("limit_exceeded", rewritten.message);
         }
         sheets[sIdx]!.name = renamedTo;
         structuralChange = true;
