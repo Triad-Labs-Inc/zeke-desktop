@@ -61,6 +61,28 @@ const themeColors = (theme: StudioSlideTheme) => [
   { name: "Background", color: theme.background },
 ];
 
+/** The Bold, Italic and Underline buttons: name, shortcut, and how the letter on each is drawn. */
+const markTools: Readonly<
+  Record<SlideTextMark, { label: string; keys: string; glyph: string; glyphClass: string }>
+> = {
+  bold: { label: "Bold", keys: "Meta+B", glyph: "B", glyphClass: "font-bold" },
+  italic: {
+    label: "Italic",
+    keys: "Meta+I",
+    glyph: "I",
+    glyphClass: "font-[Georgia,serif] italic",
+  },
+  underline: {
+    label: "Underline",
+    keys: "Meta+U",
+    glyph: "U",
+    glyphClass: "underline underline-offset-2",
+  },
+};
+
+/** The Bullets tool's name, as a button in the toolbar or an item in the narrow pane's menu. */
+const bulletsLabel = "Bullets";
+
 /** Keeps the caret in the text: a press on a tool does not take focus from it. */
 const keepTextFocus = (event: MouseEvent) => event.preventDefault();
 
@@ -146,37 +168,31 @@ export function StudioSlidesTextToolbar({
     </>
   );
 
-  const markButton = (mark: SlideTextMark, label: string, keys: string, glyph: string) => (
-    <ToolbarButton
-      render={
-        <Button
-          type="button"
-          variant="ghost"
-          size="md"
-          aria-label={label}
-          aria-keyshortcuts={keys}
-          aria-pressed={!disabled && format[mark]}
-          disabled={disabled}
-          onMouseDown={keepTextFocus}
-          onClick={() => onToggleMark(mark)}
-          className={toolClass}
-        />
-      }
-    >
-      <span
-        aria-hidden="true"
-        className={
-          mark === "bold"
-            ? "font-bold"
-            : mark === "italic"
-              ? "font-[Georgia,serif] italic"
-              : "underline underline-offset-2"
+  const markButton = (mark: SlideTextMark) => {
+    const { label, keys, glyph, glyphClass } = markTools[mark];
+    return (
+      <ToolbarButton
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            aria-label={label}
+            aria-keyshortcuts={keys}
+            aria-pressed={!disabled && format[mark]}
+            disabled={disabled}
+            onMouseDown={keepTextFocus}
+            onClick={() => onToggleMark(mark)}
+            className={toolClass}
+          />
         }
       >
-        {glyph}
-      </span>
-    </ToolbarButton>
-  );
+        <span aria-hidden="true" className={glyphClass}>
+          {glyph}
+        </span>
+      </ToolbarButton>
+    );
+  };
 
   return (
     <>
@@ -209,7 +225,7 @@ export function StudioSlidesTextToolbar({
               onCheckedChange={onToggleBullets}
               closeOnSelect
             >
-              Bullets
+              {bulletsLabel}
             </DropdownMenuCheckboxItem>
             <DropdownMenuSeparator />
             {paragraphItems}
@@ -259,9 +275,9 @@ export function StudioSlidesTextToolbar({
           </DropdownMenu>
         </>
       )}
-      {markButton("bold", "Bold", "Meta+B", "B")}
-      {markButton("italic", "Italic", "Meta+I", "I")}
-      {markButton("underline", "Underline", "Meta+U", "U")}
+      {markButton("bold")}
+      {markButton("italic")}
+      {markButton("underline")}
       <ColourMenu theme={theme} format={format} disabled={disabled} onColor={onColor} />
       {compact ? null : (
         <>
@@ -271,7 +287,7 @@ export function StudioSlidesTextToolbar({
                 type="button"
                 variant="ghost"
                 size="md"
-                aria-label="Bullets"
+                aria-label={bulletsLabel}
                 aria-keyshortcuts="Shift+Meta+L"
                 aria-pressed={!disabled && format.bullets}
                 disabled={disabled}
