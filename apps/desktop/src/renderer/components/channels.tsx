@@ -12,7 +12,6 @@ import {
   type FormEvent,
   type ReactNode,
   type Ref,
-  useEffect,
   useId,
   useImperativeHandle,
   useRef,
@@ -21,6 +20,7 @@ import {
 import { type ChannelEntry, type ChannelsController, toChannelName } from "../lib/useChannels.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { useMounted } from "../lib/useMounted.ts";
 import { Notice } from "./notice.tsx";
 import { SlackMark } from "./slack-mark.tsx";
 import { Badge } from "./ui/badge.tsx";
@@ -260,20 +260,6 @@ export function ChannelNameField({
       ) : null}
     </div>
   );
-}
-
-/** False once the component is gone, so a late answer does not close a newer dialog. */
-export function useMounted() {
-  const mounted = useRef(true);
-  useEffect(() => {
-    // Set again because React's StrictMode runs effects twice in
-    // development, calling the cleanup in between.
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  return mounted;
 }
 
 /** A small icon button in the sidebar's Channels heading, with its tooltip. */

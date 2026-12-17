@@ -539,7 +539,8 @@ export const createStudioPreviewAndSearchActions = (
 
       openFilePreview,
       refreshLivePreview: async (fileId) => {
-        // Only the live preview that is open now refreshes.
+        // A late save answer from an editor that has closed may still ask;
+        // only the live preview that is open now refreshes.
         const target = get().previewTarget;
         if (target?.fileId !== fileId || target.versionNumber !== null) {
           return;

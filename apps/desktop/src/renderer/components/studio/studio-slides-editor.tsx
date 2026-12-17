@@ -26,6 +26,7 @@ import {
   useState,
 } from "react";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
+import { useLeaveAfterSave } from "../../lib/useLeaveAfterSave.ts";
 import { escapeClosesPreview } from "../../lib/previewEscape.ts";
 import {
   type SlidesSession,
@@ -119,42 +120,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   // The problem whose banner the person closed; a new problem shows again.
   const [closedProblem, setClosedProblem] = useState<SlidesSessionProblem | null>(null);
   const bannerProblem = problem !== null && problem !== closedProblem ? problem : null;
-  // Leaving saves what is pending first; if a change cannot be saved, the
-  // person is asked, since leaving would lose it with no editor to say so.
-  // One leave runs at a time, and none acts once the editor is gone: the host
-  // may have opened another file by then.
-  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
-  const [leaving, setLeaving] = useState(false);
-  const leavingRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  const leave = useCallback(
-    (run: () => void) => {
-      if (leavingRef.current) {
-        return;
-      }
-      leavingRef.current = true;
-      setLeaving(true);
-      void session.whenSaved().then((saved) => {
-        leavingRef.current = false;
-        if (!mountedRef.current) {
-          return;
-        }
-        setLeaving(false);
-        if (saved) {
-          run();
-        } else {
-          setPendingLeave(() => run);
-        }
-      });
-    },
-    [session],
-  );
+  const { leave, leaving, asking, confirmLeave, cancelLeave } = useLeaveAfterSave(session);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [presentingFrom, setPresentingFrom] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -360,7 +326,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   {group.items.map((item) => (
                     <DropdownMenuItem
                       key={item.label}
-                      disabled={item.disabled === true}
+                      disabled={item.disabled === true || (item.leavesEditor === true && leaving)}
                       onClick={() =>
                         item.leavesEditor === true ? leave(item.onSelect) : item.onSelect()
                       }
@@ -528,10 +494,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       )}
 
       <AlertDialog
-        open={pendingLeave !== null}
+        open={asking}
         onOpenChange={(open) => {
           if (!open) {
-            setPendingLeave(null);
+            cancelLeave();
           }
         }}
       >
@@ -545,14 +511,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep editing</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              action={() => {
-                const run = pendingLeave;
-                setPendingLeave(null);
-                run?.();
-              }}
-            >
+            <AlertDialogAction variant="destructive" action={confirmLeave}>
               Leave without saving
             </AlertDialogAction>
           </AlertDialogFooter>

@@ -14,12 +14,8 @@ import { type FormEvent, type Ref, useId, useImperativeHandle, useRef, useState 
 import type { ChannelsController } from "../lib/useChannels.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
-import {
-  ChannelNameField,
-  type DialogOpener,
-  useMounted,
-  zekeOnlyChannelLine,
-} from "./channels.tsx";
+import { useMounted } from "../lib/useMounted.ts";
+import { ChannelNameField, type DialogOpener, zekeOnlyChannelLine } from "./channels.tsx";
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";

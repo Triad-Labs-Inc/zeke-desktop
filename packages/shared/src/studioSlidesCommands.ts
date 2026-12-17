@@ -250,19 +250,18 @@ const withSlide = (
   const before = inlineChartIds(current.elements);
   const after = inlineChartIds(updated.elements);
   const added = new Set([...after].filter((id) => !before.has(id)));
+  const removed = new Set([...before].filter((id) => !after.has(id)));
   if (chartIdTaken(deck, added)) {
     return refuse("That chart id is already used in this deck.");
-  }
-  const slides = [...deck.slides];
-  slides[index] = updated;
-  if (pointsToChart(slides, new Set([...before].filter((id) => !after.has(id))))) {
-    return refuse(sharedChartMessage);
   }
   const checked = validateSlideAlone(updated);
   if (!checked.ok) {
     return refuse(checked.message);
   }
-  slides[index] = checked.slide;
+  const slides = deck.slides.map((slide, i) => (i === index ? checked.slide : slide));
+  if (pointsToChart(slides, removed)) {
+    return refuse(sharedChartMessage);
+  }
   return { ok: true, deck: { ...deck, slides } };
 };
 

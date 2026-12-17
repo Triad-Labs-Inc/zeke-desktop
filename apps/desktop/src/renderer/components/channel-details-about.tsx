@@ -9,7 +9,7 @@ import { isArchivedChannel } from "../lib/channelDirectory.ts";
 import { createdDateWords } from "../lib/channelDetails.ts";
 import type { ChannelEntry, ChannelsController } from "../lib/useChannels.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
-import { useMounted } from "./channels.tsx";
+import { useMounted } from "../lib/useMounted.ts";
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 import { Textarea } from "./ui/textarea.tsx";

@@ -400,6 +400,7 @@ describe("Studio slides session", () => {
       "components/studio/studio-slide-canvas.tsx",
       "components/studio/studio-document-banners.tsx",
       "lib/slidesSession.ts",
+      "lib/useLeaveAfterSave.ts",
     ];
     for (const file of editorFiles) {
       const source = readFileSync(path.join(import.meta.dirname, "../src/renderer", file), "utf8");
