@@ -18,6 +18,7 @@ export type FilePreviewLoadedState =
       readonly status: "ready";
       readonly versionId?: string | null;
       readonly bytes: Uint8Array;
+      readonly companionPdfBytes?: Uint8Array;
       readonly sizeBytes: number;
       readonly mimeType: string;
     }

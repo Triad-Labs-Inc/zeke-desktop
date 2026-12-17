@@ -458,6 +458,7 @@ export interface StudioLibraryFileBinaryPreviewPayload {
   readonly mimeType: string;
   readonly sizeBytes: number;
   readonly bytes: Uint8Array;
+  readonly companionPdfBytes?: Uint8Array;
   readonly notice?: string;
 }
 
@@ -478,6 +479,7 @@ export interface StudioLibraryFileSlidesPreviewPayload {
   readonly charts: ReadonlyArray<StudioChartSpec>;
   readonly overflowIssues: ReadonlyArray<StudioSlideOverflowIssue>;
   readonly resolvedAssets: Readonly<Record<string, StudioResolvedPreviewAsset>>;
+  readonly companionPdfBytes?: Uint8Array;
 }
 
 export type StudioLibraryFilePreviewPayload =

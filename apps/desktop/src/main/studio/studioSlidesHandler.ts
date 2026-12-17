@@ -10,9 +10,16 @@ import {
   validateStudioSlidesDeck,
 } from "@zeke/shared";
 import { Effect } from "effect";
+import { lstatIfExists } from "../../studio/fsHelpers.ts";
 import { failDocOp, type StudioDocumentKindHandler } from "./studioDocumentValidation.ts";
 import { resolveStudioSlidesAssets } from "./studioSlidesAssets.ts";
-import { exportSlidesToPdfEffect, type StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
+import {
+  computeSlidesCompanionSourceSha256,
+  exportSlidesToPdfEffect,
+  studioMaxCompanionPdfBytes,
+  type StudioSlidesPdfPrinter,
+  writeVerifiedCompanionPdfAsync,
+} from "./studioSlidesPdfExport.ts";
 import { exportSlidesToPptxEffect } from "./studioSlidesPptxExport.ts";
 
 /**
@@ -224,6 +231,10 @@ export const makeStudioSlidesHandler = (
           );
       }
 
+      const previewsDir = yield* directories
+        .ensurePreviewsDir(scope)
+        .pipe(Effect.orElseSucceed(() => null));
+
       return () =>
         exportSlidesToPdfEffect({
           title: document.title,
@@ -234,23 +245,51 @@ export const makeStudioSlidesHandler = (
           resolvedAssets,
           ...(options?.pdfPrinter !== undefined ? { printer: options.pdfPrinter } : {}),
         }).pipe(
-          Effect.map((data) => {
-            const contentBase64 = Buffer.from(data.bytes).toString("base64");
-            return {
-              ok: true as const,
-              data: {
-                fileId: file.fileId,
-                versionId: version.versionId,
-                versionNumber: version.versionNumber,
-                format: "pdf" as const,
-                mimeType: "application/pdf",
-                fileName: data.fileName,
-                encoding: "base64" as const,
-                contentBase64,
-                byteLength: data.bytes.byteLength,
-              },
-            };
-          }),
+          Effect.flatMap((data) =>
+            Effect.gen(function* () {
+              if (previewsDir !== null && data.bytes.byteLength <= studioMaxCompanionPdfBytes) {
+                yield* Effect.tryPromise({
+                  try: async () => {
+                    const dirStat = lstatIfExists(previewsDir);
+                    if (
+                      dirStat !== undefined &&
+                      !dirStat.isSymbolicLink() &&
+                      dirStat.isDirectory()
+                    ) {
+                      await writeVerifiedCompanionPdfAsync({
+                        previewsDir,
+                        studioRoot: directories.studioRoot,
+                        provenance: {
+                          ...data.provenance,
+                          sourceSha256: computeSlidesCompanionSourceSha256(
+                            data.provenance.sourceSha256,
+                            resolvedAssets,
+                          ),
+                        },
+                        pdfBytes: data.bytes,
+                      });
+                    }
+                  },
+                  catch: () => undefined,
+                }).pipe(Effect.orElseSucceed(() => undefined));
+              }
+              const contentBase64 = Buffer.from(data.bytes).toString("base64");
+              return {
+                ok: true as const,
+                data: {
+                  fileId: file.fileId,
+                  versionId: version.versionId,
+                  versionNumber: version.versionNumber,
+                  format: "pdf" as const,
+                  mimeType: "application/pdf",
+                  fileName: data.fileName,
+                  encoding: "base64" as const,
+                  contentBase64,
+                  byteLength: data.bytes.byteLength,
+                },
+              };
+            }),
+          ),
           Effect.catch((error) => Effect.succeed(failDocOp(error.code, error.message))),
         );
     });

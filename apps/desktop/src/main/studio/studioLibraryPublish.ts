@@ -1,7 +1,14 @@
 import type { StudioLibraryFile, StudioLibraryFileVersion, StudioScope } from "@zeke/shared";
 import { Data, Effect } from "effect";
 import { randomUUID } from "node:crypto";
-import { constants as fsConstants, readdirSync, type Stats } from "node:fs";
+import {
+  chmodSync,
+  constants as fsConstants,
+  lstatSync,
+  readdirSync,
+  rmSync,
+  type Stats,
+} from "node:fs";
 import { copyFile, link, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -640,3 +647,54 @@ export const repairCurrentFromCommittedSnapshot = (args: {
       hasUnsavedExternalEdit: false,
     };
   });
+
+const makeTreeOwnerWritableBestEffort = (dir: string, depth = 0): void => {
+  if (depth > 8) {
+    return;
+  }
+  let entries: ReadonlyArray<string>;
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const full = path.join(dir, name);
+    try {
+      const stat = lstatSync(full);
+      if (stat.isSymbolicLink()) {
+        continue;
+      }
+      if (stat.isDirectory()) {
+        chmodSync(full, 0o700);
+        makeTreeOwnerWritableBestEffort(full, depth + 1);
+      } else if (stat.isFile()) {
+        chmodSync(full, 0o600);
+      }
+    } catch {
+      // Best-effort permission relaxation before cleanup.
+    }
+  }
+};
+
+export const cleanupUncommittedDir = (rootDir: string, candidateDir: string): void => {
+  try {
+    const rootStat = lstatIfExists(rootDir);
+    const dirStat = lstatIfExists(candidateDir);
+    if (
+      rootStat === undefined ||
+      rootStat.isSymbolicLink() ||
+      !rootStat.isDirectory() ||
+      dirStat === undefined ||
+      dirStat.isSymbolicLink() ||
+      !dirStat.isDirectory()
+    ) {
+      return;
+    }
+    const verified = assertContainedPath(rootDir, candidateDir, { rejectSymlinks: true });
+    makeTreeOwnerWritableBestEffort(verified);
+    rmSync(verified, { recursive: true, force: true });
+  } catch {
+    // Best-effort cleanup of uncommitted staging directory.
+  }
+};

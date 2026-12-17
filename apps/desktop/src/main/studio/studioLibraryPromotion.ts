@@ -5,7 +5,7 @@ import {
   type StudioScope,
 } from "@zeke/shared";
 import { Effect, Semaphore } from "effect";
-import { chmodSync, lstatSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
@@ -20,6 +20,7 @@ import { assertContainedPath, StudioPathContainmentError } from "../../studio/pa
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import {
+  cleanupUncommittedDir,
   hasVerifiedCommittedCopyOnDiskAsync,
   listPreservedBackupsInCurrentDir,
   publishCurrentGuardedAsync,
@@ -42,6 +43,7 @@ import {
 import { extractIndexableTextAsync, isRichOffThreadIndexableFile } from "./studioTextExtract.ts";
 
 export {
+  cleanupUncommittedDir,
   listPreservedBackupsInCurrentDir,
   readStagedManifest,
   recordStagedManifestEntries,
@@ -105,57 +107,6 @@ export type StudioLibraryFileLock = <A, E>(
 export const makeLibraryFileLock = (): StudioLibraryFileLock => {
   const keyedLock = makeKeyedEffectLock();
   return (scope, fileId, effect) => keyedLock(`${scopeKeyOf(scope)}:${fileId}`, effect);
-};
-
-const makeTreeOwnerWritableBestEffort = (dir: string, depth = 0): void => {
-  if (depth > 8) {
-    return;
-  }
-  let entries: ReadonlyArray<string>;
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return;
-  }
-  for (const name of entries) {
-    const full = path.join(dir, name);
-    try {
-      const stat = lstatSync(full);
-      if (stat.isSymbolicLink()) {
-        continue;
-      }
-      if (stat.isDirectory()) {
-        chmodSync(full, 0o700);
-        makeTreeOwnerWritableBestEffort(full, depth + 1);
-      } else if (stat.isFile()) {
-        chmodSync(full, 0o600);
-      }
-    } catch {
-      // Best-effort permission relaxation before cleanup.
-    }
-  }
-};
-
-export const cleanupUncommittedDir = (rootDir: string, candidateDir: string): void => {
-  try {
-    const rootStat = lstatIfExists(rootDir);
-    const dirStat = lstatIfExists(candidateDir);
-    if (
-      rootStat === undefined ||
-      rootStat.isSymbolicLink() ||
-      !rootStat.isDirectory() ||
-      dirStat === undefined ||
-      dirStat.isSymbolicLink() ||
-      !dirStat.isDirectory()
-    ) {
-      return;
-    }
-    const verified = assertContainedPath(rootDir, candidateDir, { rejectSymlinks: true });
-    makeTreeOwnerWritableBestEffort(verified);
-    rmSync(verified, { recursive: true, force: true });
-  } catch {
-    // Best-effort cleanup of uncommitted staging directory.
-  }
 };
 
 export const extractIndexableTextEffect = (
@@ -540,6 +491,27 @@ export const promoteFileVersionToLibrary = (
         ...(archiveOnly ? { preserveExistingLatest: true } : {}),
       });
 
+    const archiveDivergedLiveOrWarn = (
+      sourceAbs: string,
+      liveHash: {
+        readonly dev: number;
+        readonly ino: number;
+        readonly sha256: string;
+        readonly sizeBytes: number;
+      } | null,
+      contextLabel: string,
+    ) =>
+      liveHash === null
+        ? Effect.logWarning(`Studio promotion could not hash diverged live file (${contextLabel}).`)
+        : archiveDivergedLiveFile(sourceAbs, liveHash, false).pipe(
+            Effect.asVoid,
+            Effect.catch((err) =>
+              Effect.logWarning(
+                `Studio promotion could not archive diverged live file (${contextLabel}): ${err.message}`,
+              ),
+            ),
+          );
+
     // Invariant: before ANY ordinary promotion replaces an existing live `current/` file,
     // preserve any unrecorded external edit sitting in `current/` as a committed version
     // so ordinary capture/promotion can never overwrite user edits made outside Zeke.
@@ -851,11 +823,7 @@ export const promoteFileVersionToLibrary = (
               guarded.outcome === "published" &&
               (backupHash === null || backupHash.sha256 !== args.expectedLiveSha256)
             ) {
-              if (backupHash !== null) {
-                yield* archiveDivergedLiveFile(backupAbs, backupHash, false).pipe(
-                  Effect.catch(() => Effect.succeed(null)),
-                );
-              }
+              yield* archiveDivergedLiveOrWarn(backupAbs, backupHash, "publish_conflict");
               yield* Effect.promise(() => guarded.restoreBackupToCurrent(backupAbs));
               return yield* Effect.fail(
                 new StudioPromotionError({
@@ -903,11 +871,11 @@ export const promoteFileVersionToLibrary = (
                   }),
                 catch: () => undefined,
               }).pipe(Effect.orElseSucceed(() => null));
-              if (concurrentLiveHash !== null) {
-                yield* archiveDivergedLiveFile(currentAbs, concurrentLiveHash, false).pipe(
-                  Effect.catch(() => Effect.succeed(null)),
-                );
-              }
+              yield* archiveDivergedLiveOrWarn(
+                currentAbs,
+                concurrentLiveHash,
+                "concurrent_create_conflict",
+              );
               return yield* Effect.fail(
                 new StudioPromotionError({
                   code: "version_conflict",

@@ -1,6 +1,7 @@
 import {
   checkStudioDeckOverflow,
   collectEnvelopeAndDeckCharts,
+  studioCompanionPdfProvenanceVersion,
   StudioDocumentEnvelopeSchema,
   type StudioLibraryFile,
   type StudioLibraryFileVersion,
@@ -9,6 +10,7 @@ import {
   studioMaxDocumentCharts,
   studioMaxDocumentElements,
   type StudioScope,
+  type StudioSlideResolvedAsset,
   validateStudioSlidesDeck,
 } from "@zeke/shared";
 import { studioFileKindForPath, studioSafeServeMimeType } from "@zeke/shared/studioFileUrls";
@@ -41,6 +43,11 @@ import {
   studioMaxSlidesAssetPreviewBytes,
   studioMaxSlidesTotalAssetsPreviewBytes,
 } from "./studioSlidesAssets.ts";
+import {
+  computeSlidesCompanionSourceSha256,
+  readVerifiedCompanionPdfAsync,
+  sha256HexBytes,
+} from "./studioSlidesPdfExport.ts";
 
 export {
   resolveContainedLibraryFile,
@@ -65,6 +72,7 @@ export {
  */
 
 export const studioMaxPreviewBytes = 32 * 1024 * 1024;
+export const studioMaxCombinedPreviewBytes = 40 * 1024 * 1024;
 export const studioMaxTextPreviewBytes = 4 * 1024 * 1024;
 export const studioMaxImagePreviewBytes = 16 * 1024 * 1024;
 
@@ -76,6 +84,16 @@ const isSlidesDocumentPath = (filePath: string): boolean =>
 const isSlidesLibraryFile = (
   file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
 ): boolean => isSlidesDocumentPath(file.relativePath) || isSlidesDocumentPath(file.displayName);
+
+const pptxMimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+const isPptxLibraryFile = (
+  file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
+  safeMimeType: string,
+): boolean =>
+  path.extname(file.relativePath).toLowerCase() === ".pptx" ||
+  path.extname(file.displayName).toLowerCase() === ".pptx" ||
+  safeMimeType === pptxMimeType;
 
 const inlinePreviewableMimes = new Set([
   "application/pdf",
@@ -239,6 +257,60 @@ const copyFileNoFollowToDestinationAsync = async (
   }
 };
 
+const loadVerifiedCompanionPdfForPreview = (args: {
+  readonly directories: StudioDirectoriesService;
+  readonly scope: StudioScope;
+  readonly file: Pick<StudioLibraryFile, "fileId">;
+  readonly version: StudioLibraryFileVersion | null;
+  readonly bytes: Uint8Array;
+  readonly resolvedAssets?: Readonly<Record<string, StudioSlideResolvedAsset>>;
+}): Effect.Effect<Uint8Array | undefined> =>
+  Effect.gen(function* () {
+    if (args.version === null) {
+      return undefined;
+    }
+    const actualBytesSha256 = sha256HexBytes(args.bytes);
+    // Only load a companion PDF when the exact previewed bytes still match the
+    // committed version's SHA-256 (an externally edited live file must NEVER
+    // display a stale companion PDF from the prior committed version).
+    if (actualBytesSha256 !== args.version.sha256.toLowerCase()) {
+      return undefined;
+    }
+    const expectedSourceSha256 =
+      args.resolvedAssets !== undefined
+        ? computeSlidesCompanionSourceSha256(actualBytesSha256, args.resolvedAssets)
+        : actualBytesSha256;
+    const previewsDir = yield* args.directories
+      .ensurePreviewsDir(args.scope)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (previewsDir === null) {
+      return undefined;
+    }
+    const companion = yield* Effect.tryPromise({
+      try: () =>
+        readVerifiedCompanionPdfAsync({
+          previewsDir,
+          studioRoot: args.directories.studioRoot,
+          expected: {
+            schemaVersion: studioCompanionPdfProvenanceVersion,
+            sourceFileId: args.file.fileId,
+            sourceVersionId: args.version!.versionId,
+            sourceVersionNumber: args.version!.versionNumber,
+            sourceSha256: expectedSourceSha256,
+          },
+        }),
+      catch: () => undefined,
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (
+      companion !== null &&
+      companion.ok &&
+      args.bytes.byteLength + companion.bytes.byteLength <= studioMaxCombinedPreviewBytes
+    ) {
+      return companion.bytes;
+    }
+    return undefined;
+  });
+
 export const readStudioLibraryFilePreview = (args: {
   readonly store: StudioStoreService;
   readonly directories: StudioDirectoriesService;
@@ -311,6 +383,16 @@ export const readStudioLibraryFilePreview = (args: {
       });
     }
 
+    const companionPdfBytes = isPptxLibraryFile(file, safeMimeType)
+      ? yield* loadVerifiedCompanionPdfForPreview({
+          directories: args.directories,
+          scope: args.scope,
+          file,
+          version,
+          bytes: read.bytes,
+        })
+      : undefined;
+
     return {
       ok: true as const,
       data: {
@@ -323,6 +405,7 @@ export const readStudioLibraryFilePreview = (args: {
         mimeType: safeMimeType,
         sizeBytes: read.bytes.byteLength,
         bytes: read.bytes,
+        ...(companionPdfBytes !== undefined ? { companionPdfBytes } : {}),
       },
     };
   });
@@ -439,6 +522,14 @@ const buildSlidesPreviewPayload = (args: {
 
     const charts = collectEnvelopeAndDeckCharts(envelope, deck);
     const overflowIssues = checkStudioDeckOverflow(deck);
+    const companionPdfBytes = yield* loadVerifiedCompanionPdfForPreview({
+      directories,
+      scope,
+      file,
+      version,
+      bytes,
+      resolvedAssets,
+    });
 
     return {
       ok: true as const,
@@ -459,6 +550,7 @@ const buildSlidesPreviewPayload = (args: {
         charts,
         overflowIssues,
         resolvedAssets,
+        ...(companionPdfBytes !== undefined ? { companionPdfBytes } : {}),
       },
     };
   });

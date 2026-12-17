@@ -49,10 +49,12 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
 
     let loaded: FilePreviewLoadedState;
     if (previewState.status === "ready" && previewState.payload.fileId === previewTarget.fileId) {
+      const companionPdfBytes = previewState.payload.companionPdfBytes;
       loaded = {
         status: "ready",
         versionId: previewState.payload.versionId,
         bytes: previewState.payload.bytes,
+        ...(companionPdfBytes !== undefined ? { companionPdfBytes } : {}),
         sizeBytes: previewState.payload.sizeBytes,
         mimeType: previewState.payload.mimeType,
       };
@@ -160,6 +162,8 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
         overflowIssues={readyPayload.overflowIssues}
         resolvedAssets={readyPayload.resolvedAssets}
         title={source.displayName}
+        companionPdfBytes={readyPayload.companionPdfBytes}
+        onOpenExternal={previewActions.onOpenExternal}
         exporting={busyAction}
         onExportPdf={async () => {
           await actions.saveDocumentExport(
