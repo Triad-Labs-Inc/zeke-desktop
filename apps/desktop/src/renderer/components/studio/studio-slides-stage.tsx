@@ -74,10 +74,8 @@ import {
 } from "./studio-slides-selection-frame.tsx";
 import {
   selectedTextBox,
-  setBoxText,
-  steppedFontSize,
-  toggleBoxBullets,
-  toggleBoxMark,
+  type SlideTextShortcut,
+  slideTextShortcut,
 } from "./studio-slides-text-actions.ts";
 import {
   type SlideTextControls,
@@ -122,6 +120,8 @@ export interface StudioSlidesStageProps {
   /** The format of the text the toolbar acts on while a box is edited. */
   readonly onTextFormatChange: (state: SlideTextFormatState) => void;
   readonly onTextControls: (controls: SlideTextControls | null) => void;
+  /** A text shortcut, on the selected box or the text being edited in it. */
+  readonly onTextShortcut: (shortcut: SlideTextShortcut) => void;
 }
 
 /** Screen pixels a press may wander before it counts as a drag. */
@@ -190,6 +190,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   onEditingChange,
   onTextFormatChange,
   onTextControls,
+  onTextShortcut,
 }: StudioSlidesStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
@@ -581,44 +582,19 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     }
   };
 
-  /**
-   * Enter edits the selected text box; ⌘B, ⌘I, ⌘U, ⇧⌘L and ⇧⌘. or ⇧⌘, format
-   * all of its text. True when the key was one of them.
-   */
-  const textShortcut = (
-    event: KeyboardEvent<HTMLDivElement>,
-    box: StudioSlideTextElement,
-  ): boolean => {
-    const mod = event.metaKey || event.ctrlKey;
-    const key = event.key.toLowerCase();
-    if (event.key === "Enter" && !mod && !event.altKey && !event.shiftKey) {
+  /** Enter edits the selected text box; the text shortcuts format all of it. True when the key was one of them. */
+  const textKey = (event: KeyboardEvent<HTMLDivElement>, box: StudioSlideTextElement): boolean => {
+    const plainKey = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+    if (event.key === "Enter" && plainKey) {
       onEditingChange({ elementId: box.id, start: { kind: "end" } });
       return true;
     }
-    if (!mod || event.altKey) {
+    const shortcut = slideTextShortcut(event);
+    if (shortcut === null) {
       return false;
     }
-    if (!event.shiftKey && (key === "b" || key === "i" || key === "u")) {
-      const mark = key === "b" ? "bold" : key === "i" ? "italic" : "underline";
-      apply(toggleBoxMark(slide.id, box, mark));
-      return true;
-    }
-    if (event.shiftKey && key === "l") {
-      apply([toggleBoxBullets(slide.id, box)]);
-      return true;
-    }
-    if (event.shiftKey && (event.code === "Period" || event.code === "Comma")) {
-      stepFontSize(box, event.code === "Period" ? 1 : -1);
-      return true;
-    }
-    return false;
-  };
-
-  const stepFontSize = (box: StudioSlideTextElement, direction: 1 | -1) => {
-    const size = steppedFontSize(box.fontSize ?? 20, direction);
-    if (size !== (box.fontSize ?? 20)) {
-      apply([setBoxText(slide.id, box, { fontSize: size })]);
-    }
+    onTextShortcut(shortcut);
+    return true;
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -645,7 +621,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       return;
     }
     const textBox = selectedTextBox(selected);
-    if (textBox !== null && textShortcut(event, textBox)) {
+    if (textBox !== null && textKey(event, textBox)) {
       event.preventDefault();
       return;
     }
@@ -780,7 +756,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
             onFormatChange={onTextFormatChange}
             onControls={onTextControls}
             onEnd={endEditing}
-            onStepFontSize={(direction) => stepFontSize(edited, direction)}
+            onShortcut={onTextShortcut}
           />
         </div>
       ) : null}

@@ -15,6 +15,43 @@ import { boxFormatState, type SlideTextFormatState, wholeTextRange } from "../..
 
 export type SlideTextMark = "bold" | "italic" | "underline";
 
+/** What a text shortcut does: a mark, bullets, or the next font size up or down. */
+export type SlideTextShortcut = SlideTextMark | "bullets" | { readonly fontStep: 1 | -1 };
+
+const markKeys: ReadonlyMap<string, SlideTextMark> = new Map([
+  ["b", "bold"],
+  ["i", "italic"],
+  ["u", "underline"],
+]);
+
+/**
+ * The text shortcut a key press is, the same while a box is selected or
+ * edited: ⌘B, ⌘I, ⌘U, ⇧⌘L for bullets, and ⇧⌘. or ⇧⌘, for a size larger or
+ * smaller. Null for any other key.
+ */
+export const slideTextShortcut = (
+  event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+): SlideTextShortcut | null => {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey) {
+    return null;
+  }
+  const key = event.key.toLowerCase();
+  if (!event.shiftKey) {
+    return markKeys.get(key) ?? null;
+  }
+  if (key === "l") {
+    return "bullets";
+  }
+  // By code, as Shift turns the key into ">" or "<" on most layouts.
+  if (event.code === "Period") {
+    return { fontStep: 1 };
+  }
+  if (event.code === "Comma") {
+    return { fontStep: -1 };
+  }
+  return null;
+};
+
 /** The one text box the text tools act on, if the selection is one. */
 export const selectedTextBox = (
   selected: ReadonlyArray<StudioSlideElement>,

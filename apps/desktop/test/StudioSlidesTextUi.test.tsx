@@ -540,4 +540,30 @@ describe("inline text editing on a slide", () => {
     expect(el.kind === "text" ? el.fontWeight : null).toBe("normal");
     expect(screen.getByRole("button", { name: "Bold" }).getAttribute("aria-pressed")).toBe("false");
   });
+
+  it("turns a bold box regular with ⌘B while editing it, as the toolbar's Bold does", async () => {
+    const { session, paragraphsNow } = renderBox(plain("Revenue grew"), { fontWeight: "bold" });
+    startEditing();
+    await selectText([0, 0], [0, 7]);
+    key(textEditor(), { key: "b", metaKey: true });
+    const el = session.getSnapshot().deck.slides[0]!.elements[0]!;
+    expect(el.kind === "text" ? el.fontWeight : null).toBe("normal");
+    expect(paragraphsNow()).toEqual(plain("Revenue grew"));
+    expect(screen.getByRole("button", { name: "Bold" }).getAttribute("aria-pressed")).toBe("false");
+    expect(document.activeElement).toBe(textEditor());
+  });
+
+  it("steps the font size with ⇧⌘. and ⇧⌘, while editing and while the box is selected", () => {
+    const { session } = renderBox(plain("Revenue"));
+    const size = () => {
+      const el = session.getSnapshot().deck.slides[0]!.elements[0]!;
+      return el.kind === "text" ? el.fontSize : null;
+    };
+    const editor = startEditing();
+    key(editor, { key: ">", code: "Period", metaKey: true, shiftKey: true });
+    expect(size()).toBe(28);
+    key(editor, { key: "Escape" });
+    key(stage(), { key: "<", code: "Comma", metaKey: true, shiftKey: true });
+    expect(size()).toBe(24);
+  });
 });

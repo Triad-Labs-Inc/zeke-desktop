@@ -32,6 +32,7 @@ import {
   withoutFormatting,
 } from "../../lib/slideText.ts";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
+import { type SlideTextShortcut, slideTextShortcut } from "./studio-slides-text-actions.ts";
 
 /** What the toolbar does to the selected text while a box is edited. */
 export interface SlideTextControls {
@@ -61,8 +62,8 @@ export interface StudioSlidesTextEditorProps {
   readonly onControls: (controls: SlideTextControls | null) => void;
   /** Escape: stop editing and select the box. */
   readonly onEnd: () => void;
-  /** ⇧⌘. and ⇧⌘, make the box's text one step larger or smaller. */
-  readonly onStepFontSize: (direction: 1 | -1) => void;
+  /** ⌘B, ⇧⌘L and the other text shortcuts, which act as the toolbar's tools do. */
+  readonly onShortcut: (shortcut: SlideTextShortcut) => void;
 }
 
 /** A font's ascent and descent as fractions of its size, which place its baseline in a line. */
@@ -284,7 +285,7 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
   onFormatChange,
   onControls,
   onEnd,
-  onStepFontSize,
+  onShortcut,
 }: StudioSlidesTextEditorProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -298,7 +299,7 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
     onFormatChange,
     onControls,
     onEnd,
-    onStepFontSize,
+    onShortcut,
   };
   const latest = useRef(props);
   latest.current = props;
@@ -322,11 +323,6 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
     let pasteIsOurs = false;
     const textKeymap = keymap({
       Enter: splitParagraph,
-      "Mod-b": toggleMark(slideTextSchema.marks.bold),
-      "Mod-i": toggleMark(slideTextSchema.marks.italic),
-      "Mod-u": toggleMark(slideTextSchema.marks.underline),
-      "Shift-Mod-l": toggleBulletsCommand,
-      "Shift-Mod-L": toggleBulletsCommand,
       Escape: () => {
         latest.current.onEnd();
         return true;
@@ -353,18 +349,13 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
       }),
       decorations: (state) => layoutDecorations(state.doc, latest.current.element),
       handleKeyDown: (_view, event) => {
-        const mod = event.metaKey || event.ctrlKey;
-        if (
-          mod &&
-          event.shiftKey &&
-          !event.altKey &&
-          (event.code === "Period" || event.code === "Comma")
-        ) {
-          event.preventDefault();
-          latest.current.onStepFontSize(event.code === "Period" ? 1 : -1);
-          return true;
+        const shortcut = slideTextShortcut(event);
+        if (shortcut === null) {
+          return false;
         }
-        return false;
+        event.preventDefault();
+        latest.current.onShortcut(shortcut);
+        return true;
       },
       handleDOMEvents: {
         paste: (_view, event) => {
