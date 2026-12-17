@@ -149,12 +149,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       ]),
     [charts, deck.slides],
   );
-  // The images this document has, including ones too large to preview, so a
-  // cut image still pastes back and one the document no longer has does not.
-  const assetIdSet = useMemo(
-    () => new Set([...assetIds, ...Object.keys(resolvedAssets)]),
-    [assetIds, resolvedAssets],
-  );
+  // The images this document declares, including ones too large to preview.
+  const assetIdSet = useMemo(() => new Set(assetIds), [assetIds]);
 
   useLayoutEffect(() => {
     const el = rootRef.current;

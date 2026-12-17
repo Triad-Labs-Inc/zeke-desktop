@@ -103,8 +103,7 @@ export const resizeBox = (
     if (sx !== 0 && sy !== 0) {
       // A corner follows the drag along the box's diagonal, so the size
       // changes smoothly however the pointer crosses it.
-      const scale =
-        (width * box.width + height * box.height) / (box.width ** 2 + box.height ** 2);
+      const scale = (width * box.width + height * box.height) / (box.width ** 2 + box.height ** 2);
       width = box.width * scale;
       height = box.height * scale;
     } else if (sx !== 0) {
@@ -287,6 +286,19 @@ export const sameBox = (a: SlideBox, b: SlideBox): boolean =>
   a.width === b.width &&
   a.height === b.height &&
   a.rotation === b.rotation;
+
+/**
+ * Whether every object is still where a gesture found it. One that is gone
+ * counts as unchanged: setting geometry skips removed objects.
+ */
+export const boxesStillAt = (
+  start: ReadonlyMap<string, SlideBox>,
+  now: ReadonlyMap<string, SlideBox>,
+): boolean =>
+  [...start].every(([id, box]) => {
+    const current = now.get(id);
+    return current === undefined || sameBox(current, box);
+  });
 
 const isLineElement = (el: StudioSlideElement): boolean =>
   el.kind === "shape" && el.shape === "line";

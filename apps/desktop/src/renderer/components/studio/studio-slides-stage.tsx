@@ -19,7 +19,7 @@ import {
   resizeBox,
   rotationTowards,
   roundBox,
-  sameBox,
+  boxesStillAt,
   scaleBoxInto,
   screenToSlidePoint,
   slideCornerHandles,
@@ -118,24 +118,24 @@ const describeElement = (el: StudioSlideElement): string => {
 
 /**
  * A drag that changes objects. A press becomes a move once it travels.
- * `startBoxes` holds where its objects were when it began: if someone else
- * moves one meanwhile, the drag is dropped rather than saved over them.
+ * `startBoxes` is where its objects were at the press, the one snapshot the
+ * preview works from. If someone else moves one meanwhile, the drag is
+ * dropped rather than saved over them.
  */
-type DragGesture = { readonly startBoxes: ReadonlyMap<string, SlideBox> } & (
-  | {
-      readonly kind: "move";
-      readonly start: SlidePoint;
-      readonly ids: ReadonlyArray<string>;
-    }
+type DragGesture = {
+  readonly start: SlidePoint;
+  readonly startBoxes: ReadonlyMap<string, SlideBox>;
+} & (
+  | { readonly kind: "move" }
   | {
       readonly kind: "resize";
-      readonly start: SlidePoint;
       readonly handle: SlideResizeHandle;
-      readonly ids: ReadonlyArray<string>;
       /** The frame being dragged: the object itself, or the bounds of several. */
       readonly frame: SlideBox;
+      /** The smallest width and height: 0 for a single line. */
+      readonly minSize: number;
     }
-  | { readonly kind: "rotate"; readonly id: string }
+  | { readonly kind: "rotate" }
 );
 
 type Gesture = { readonly pointerId: number } & (
@@ -146,8 +146,9 @@ type Gesture = { readonly pointerId: number } & (
       readonly start: SlidePoint;
       /** Pressed on an already selected object without Shift; a click alone selects only it. */
       readonly narrowTo: string | null;
-      readonly ids: ReadonlyArray<string>;
-      /** Whether dragging moves `ids`: not in a read-only deck, nor after Shift took one out. */
+      /** Where the objects a drag would move were at the press. */
+      readonly startBoxes: ReadonlyMap<string, SlideBox>;
+      /** Whether dragging moves them: not in a read-only deck, nor after Shift took one out. */
       readonly movable: boolean;
     }
   | {
@@ -187,41 +188,27 @@ const pressSelection = (
 const dragPreview = (
   gesture: DragGesture,
   point: SlidePoint,
-  elementsById: ReadonlyMap<string, StudioSlideElement>,
   shiftKey: boolean,
 ): ReadonlyMap<string, SlideBox> => {
-  const boxesOf = (ids: ReadonlyArray<string>, place: (box: SlideBox) => SlideBox) =>
-    new Map(
-      ids.flatMap((id) => {
-        const el = elementsById.get(id);
-        return el === undefined ? [] : [[id, place(elementBox(el))] as const];
-      }),
-    );
+  const place = (to: (box: SlideBox) => SlideBox) =>
+    new Map([...gesture.startBoxes].map(([id, box]) => [id, to(box)] as const));
+  const dx = point.x - gesture.start.x;
+  const dy = point.y - gesture.start.y;
   switch (gesture.kind) {
     case "move":
-      return boxesOf(gesture.ids, (box) =>
-        moveBox(box, point.x - gesture.start.x, point.y - gesture.start.y),
-      );
+      return place((box) => moveBox(box, dx, dy));
     case "resize": {
-      const only = gesture.ids.length === 1 ? elementsById.get(gesture.ids[0]!) : undefined;
-      const min = only !== undefined ? minElementSize(only) : 1;
-      const frame = resizeBox(
-        gesture.frame,
-        gesture.handle,
-        point.x - gesture.start.x,
-        point.y - gesture.start.y,
-        { keepRatio: shiftKey, minWidth: min, minHeight: min },
-      );
-      if (only !== undefined) {
-        return new Map([[only.id, frame]]);
-      }
-      return boxesOf(gesture.ids, (box) => scaleBoxInto(box, gesture.frame, frame));
+      const frame = resizeBox(gesture.frame, gesture.handle, dx, dy, {
+        keepRatio: shiftKey,
+        minWidth: gesture.minSize,
+        minHeight: gesture.minSize,
+      });
+      return gesture.startBoxes.size === 1
+        ? place(() => frame)
+        : place((box) => scaleBoxInto(box, gesture.frame, frame));
     }
     case "rotate":
-      return boxesOf([gesture.id], (box) => ({
-        ...box,
-        rotation: rotationTowards(box, point, shiftKey),
-      }));
+      return place((box) => ({ ...box, rotation: rotationTowards(box, point, shiftKey) }));
     default: {
       const exhaustive: never = gesture;
       return exhaustive;
@@ -374,7 +361,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       startScreen: { x: event.clientX, y: event.clientY },
       start: point,
       narrowTo: press.narrowTo,
-      ids: press.ids,
+      startBoxes: boxesOf(press.ids),
       movable: canEdit && !press.removed,
     });
   };
@@ -385,17 +372,18 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       return;
     }
     event.stopPropagation();
-    const boxes = selected.map(elementBox);
+    const startBoxes = boxesOf(selectedIds);
+    const boxes = [...startBoxes.values()];
     const frame: SlideBox =
-      selected.length === 1 ? boxes[0]! : { ...(boundsOfBoxes(boxes) ?? boxes[0]!), rotation: 0 };
+      boxes.length === 1 ? boxes[0]! : { ...(boundsOfBoxes(boxes) ?? boxes[0]!), rotation: 0 };
     begin(event, {
       kind: "resize",
       pointerId: event.pointerId,
       start: point,
       handle,
-      ids: selectedIds,
       frame,
-      startBoxes: boxesOf(selectedIds),
+      minSize: selected.length === 1 ? minElementSize(selected[0]!) : 1,
+      startBoxes,
     });
   };
 
@@ -405,10 +393,14 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       return;
     }
     event.stopPropagation();
+    const point = toSlide(event);
+    if (point === null) {
+      return;
+    }
     begin(event, {
       kind: "rotate",
       pointerId: event.pointerId,
-      id: only.id,
+      start: point,
       startBoxes: boxesOf([only.id]),
     });
   };
@@ -440,12 +432,11 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         kind: "move",
         pointerId: gesture.pointerId,
         start: gesture.start,
-        ids: gesture.ids,
-        startBoxes: boxesOf(gesture.ids),
+        startBoxes: gesture.startBoxes,
       };
       gestureRef.current = gesture;
     }
-    setPreview(dragPreview(gesture, point, elementsById, event.shiftKey));
+    setPreview(dragPreview(gesture, point, event.shiftKey));
   };
 
   /** Stops the gesture and puts back what it showed; a marquee gives back the selection from before it. */
@@ -478,14 +469,10 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       }
       return;
     }
-    if (
-      gesture.kind !== "marquee" &&
-      boxes !== null &&
-      [...gesture.startBoxes].every(([id, start]) => {
-        const el = elementsById.get(id);
-        return el === undefined || sameBox(elementBox(el), start);
-      })
-    ) {
+    if (gesture.kind === "marquee" || boxes === null) {
+      return;
+    }
+    if (boxesStillAt(gesture.startBoxes, boxesOf([...gesture.startBoxes.keys()]))) {
       commitBoxes(boxes);
     }
   };

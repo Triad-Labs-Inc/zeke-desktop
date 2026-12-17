@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   boundsOfBoxes,
+  boxesStillAt,
   boxContainsPoint,
   boxCorners,
   moveBox,
@@ -246,5 +247,13 @@ describe("hit tests, bounds and group scaling", () => {
       height: 200,
       rotation: 0,
     });
+  });
+
+  it("tells whether objects are still where a gesture found them", () => {
+    const start = new Map([["a", box]]);
+    expect(boxesStillAt(start, new Map([["a", box]]))).toBe(true);
+    expect(boxesStillAt(start, new Map([["a", { ...box, x: 101 }]]))).toBe(false);
+    // A removed object counts as unchanged; setting geometry skips it.
+    expect(boxesStillAt(start, new Map())).toBe(true);
   });
 });
