@@ -11,7 +11,7 @@ import {
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
-import { grantedRankOf, roleFor } from "./docReads.ts";
+import { docRoleColumns, roleFor } from "./docReads.ts";
 import { type PushRecipient, readBadgesIfQuick, readDevices } from "./pushDevices.ts";
 import {
   docCommentReplies,
@@ -217,8 +217,7 @@ export const listPushRecipientsForDocComment = (input: {
     const people = yield* drizzle
       .select({
         userId: workspaceMembers.userId,
-        ownerId: docs.ownerId,
-        grantedRank: grantedRankOf(input.workspaceId, workspaceMembers.userId),
+        ...docRoleColumns(input.workspaceId, workspaceMembers.userId),
         ...settingsColumns,
       })
       .from(workspaceMembers)
@@ -238,7 +237,7 @@ export const listPushRecipientsForDocComment = (input: {
     const notified = people
       .filter((person) => {
         // A viewer never hears of comments: only `comment` or `edit` now.
-        const role = roleFor(person.ownerId, person.userId, person.grantedRank);
+        const role = roleFor(person);
         return role !== null && canCommentWithDocRole(role) && notifiesAt(person, event.nowMs);
       })
       .map((person) => ({ ...person, mentioned: mentionedUserIds.includes(person.userId) }));

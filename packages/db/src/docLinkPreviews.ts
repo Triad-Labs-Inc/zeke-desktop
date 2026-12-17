@@ -22,7 +22,8 @@ import {
   raiseDocFormatVersion,
 } from "./docs.ts";
 import { readHasExpired, readIsLost, readIsOut } from "./linkPreviewRows.ts";
-import { docLinkPreviews, docPublicLinks, linkPreviewPages, workspaces } from "./schema.ts";
+import { docOfPublicLink, isLivePublicLink } from "./docPublicLinkRows.ts";
+import { docLinkPreviews, docPublicLinks, docs, linkPreviewPages, workspaces } from "./schema.ts";
 import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
 
 /**
@@ -137,6 +138,7 @@ const readPublicListedPages = (token: string, where: SQL | undefined) =>
     return yield* drizzle
       .select(pageColumns)
       .from(docPublicLinks)
+      .innerJoin(docs, docOfPublicLink)
       .innerJoin(workspaces, eq(workspaces.id, docPublicLinks.workspaceId))
       .innerJoin(
         docLinkPreviews,
@@ -152,14 +154,7 @@ const readPublicListedPages = (token: string, where: SQL | undefined) =>
           eq(linkPreviewPages.workspaceId, docLinkPreviews.workspaceId),
         ),
       )
-      .where(
-        and(
-          eq(docPublicLinks.token, token),
-          eq(workspaces.publicDocLinksEnabled, true),
-          eq(workspaces.linkPreviews, true),
-          where,
-        ),
-      )
+      .where(and(isLivePublicLink(token), eq(workspaces.linkPreviews, true), where))
       .orderBy(asc(linkPreviewPages.url))
       .pipe(Effect.mapError(toDatabaseError));
   });

@@ -1,4 +1,9 @@
-import { canEditWithDocRole, docAccessRoles, type DocAccessRole } from "@zeke/shared/docRules";
+import {
+  canEditWithDocRole,
+  docAccessRoles,
+  type DocAccessRole,
+  type DocKind,
+} from "@zeke/shared/docRules";
 import { and, asc, desc, eq, type SQL, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
@@ -19,6 +24,7 @@ import {
   docAccess,
   docPublicLinks,
   docs,
+  spaceMembers,
   users,
   type WorkspaceRole,
   workspaceMembers,
@@ -48,6 +54,8 @@ export interface DocSharedPerson {
 /** A doc as one person sees it in their list. */
 export interface DocSummary {
   readonly id: string;
+  readonly kind: DocKind;
+  readonly spaceId: string | null;
   readonly title: string;
   readonly ownerId: string;
   readonly ownerName: string;
@@ -55,9 +63,9 @@ export interface DocSummary {
   readonly isShared: boolean;
   /** Whether its public link is on: anyone with the address can read it. */
   readonly hasPublicLink: boolean;
-  /** Their role on it: `edit` for its owner. */
+  /** Their role on it: `edit` for its owner (or Space role when in a Space). */
   readonly role: DocAccessRole;
-  /** The owner's own folder, for the owner only; `null` for everyone else. */
+  /** The owner's own folder, for the owner only outside a Space; `null` otherwise. */
   readonly folderId: string | null;
   /**
    * The channels on its access list that the person may know of: every one
@@ -126,13 +134,15 @@ export interface DocList {
 export interface DocAccessFields {
   readonly workspaceId: string;
   readonly docId: string;
+  readonly docKind: DocKind;
+  readonly spaceId: string | null;
   readonly userId: string;
   /** The person's role in the workspace. */
   readonly workspaceRole: WorkspaceRole;
-  /** Their role on the doc: `edit` for its owner. */
+  /** Their role on the doc: Space role in a Space, else owner's `edit` or highest entry. */
   readonly docRole: DocAccessRole;
   readonly isOwner: boolean;
-  /** Whether the doc had any access list entry when this was read. */
+  /** Whether the doc is in a Space or had any access list entry when this was read. */
   readonly isShared: boolean;
   readonly formatVersion: number;
   /** When this was read, by Postgres' clock ({@link readAtMicrosNow}). */
@@ -143,6 +153,8 @@ export interface DocAccessFields {
 export interface DocRow {
   readonly id: string;
   readonly ownerId: string;
+  readonly kind: DocKind;
+  readonly spaceId: string | null;
 }
 
 /** What {@link readDocAccess} decided. */
@@ -183,12 +195,31 @@ const roleRank = sql<number>`case ${docAccess.role} ${sql.join(
 const roleOfRank = (rank: number | null): DocAccessRole | null =>
   rank === null ? null : (docAccessRoles[rank - 1] ?? null);
 
-/** Someone's role on a doc: its owner's `edit`, else the highest of their entries (`grantedRank`), else `null`. */
-export const roleFor = (
-  ownerId: string,
-  userId: string,
-  grantedRank: number | null,
-): DocAccessRole | null => (ownerId === userId ? "edit" : roleOfRank(grantedRank));
+/** Inputs to {@link roleFor}, the single rule for a person's role on a document. */
+export interface DocRoleInput {
+  readonly userId: string;
+  readonly ownerId: string;
+  readonly spaceId: string | null;
+  readonly spaceMemberRole: DocAccessRole | null;
+  readonly grantedRank: number | null;
+}
+
+/**
+ * The one rule for what `userId` may do with a document:
+ * - In a Space (`spaceId !== null`): their `space_members` role alone, or
+ *   `null`. Neither `docs.owner_id` nor `doc_access` grants access inside a
+ *   Space. Every write path enforces that a Space document has no `doc_access`
+ *   rows (`moveDocToSpace` deletes them atomically; `shareDoc` refuses Space
+ *   docs), which `reachableDocIds` and `readAudienceOfDocs` rely on.
+ * - Outside a Space (`spaceId === null`): `edit` for its owner, else the
+ *   highest role of their `doc_access` entries (`grantedRank`), else `null`.
+ */
+export const roleFor = (input: DocRoleInput): DocAccessRole | null => {
+  if (input.spaceId !== null) {
+    return input.spaceMemberRole;
+  }
+  return input.ownerId === input.userId ? "edit" : roleOfRank(input.grantedRank);
+};
 
 /**
  * Whether someone sees a channel entry of a doc: its owner sees every one,
@@ -257,9 +288,20 @@ const channelsOf = (workspaceId: string, userId: RankUser) =>
   sql`select ${channelMembers.channelId} from ${channelMembers} where ${channelMembers.workspaceId} = ${workspaceId} and ${channelMembers.userId} = ${userId}`;
 
 /**
+ * `userId`'s role in `spaceId` from `space_members`, or `null` when the doc is
+ * not in a Space or they have no membership row there.
+ */
+export const spaceMemberRoleOf = (
+  workspaceId: string,
+  userId: RankUser,
+  spaceId: SQL | typeof docs.spaceId = docs.spaceId,
+) =>
+  sql<DocAccessRole | null>`case when ${spaceId} is null then null else (select ${spaceMembers.role} from ${spaceMembers} where ${spaceMembers.spaceId} = ${spaceId} and ${spaceMembers.workspaceId} = ${workspaceId} and ${spaceMembers.userId} = ${userId}) end`;
+
+/**
  * The highest rank `userId`'s entries give them on the outer query's
- * `docs` row: their own entry and those of the channels they are in.
- * `null` for none. The one place the highest role is decided.
+ * `docs` row outside a Space: their own entry and those of the channels they
+ * are in. Always `null` when the doc is in a Space.
  */
 export const grantedRankOf = (
   workspaceId: string,
@@ -271,12 +313,29 @@ export const grantedRankOf = (
   >`(select max(${roleRank}) from ${docAccess} where ${docAccess.workspaceId} = ${workspaceId} and ${docAccess.docId} = ${docId} and (${docAccess.userId} = ${userId} or ${docAccess.channelId} in (${channelsOf(workspaceId, userId)})))`;
 
 /**
- * Whether the outer query's `docs` row has any entry. Matched on `doc_id`
- * alone: `doc_access_doc_fkey` ties an entry to its doc's workspace, and
- * adding `workspace_id` here makes Postgres hash every entry of the
- * workspace instead of probing `doc_access_doc_id_idx` (the plan test).
+ * The four columns {@link roleFor} needs for `userId` on the outer `docs` row.
+ * Spread this into every query that evaluates a person's role on a doc so no
+ * caller can accidentally omit `spaceId` or `spaceMemberRole`.
  */
-const isSharedDoc = sql<boolean>`exists (select 1 from ${docAccess} where ${docAccess.docId} = ${docs.id})`;
+export const docRoleColumns = (workspaceId: string, userId: RankUser) => ({
+  ownerId: docs.ownerId,
+  spaceId: docs.spaceId,
+  spaceMemberRole: spaceMemberRoleOf(workspaceId, userId),
+  grantedRank: grantedRankOf(workspaceId, userId),
+});
+
+/**
+ * Whether the doc `docId` names is shared: in a Space (`spaceId` not null) or
+ * with any `doc_access` entry. Matched on `doc_id` alone with `limit 1`:
+ * `doc_access_doc_fkey` ties an entry to its doc's workspace, and `limit 1`
+ * stops Postgres from turning `exists (...)` into a Hashed SubPlan that
+ * seq-scans all of `doc_access` instead of probing `doc_access_doc_id_idx`
+ * (the plan tests in `docs.test.ts` and `searchDocs.test.ts`).
+ */
+export const isSharedOf = (docId: SQL | AnyPgColumn, spaceId: SQL | AnyPgColumn) =>
+  sql<boolean>`(${spaceId} is not null or coalesce((select true from ${docAccess} where ${docAccess.docId} = ${docId} limit 1), false))`;
+
+const isSharedDoc = isSharedOf(docs.id, docs.spaceId);
 
 /** Whether the outer query's `docs` row has its public link on, by the link's primary key. */
 const hasPublicLinkOf = sql<boolean>`exists (select 1 from ${docPublicLinks} where ${docPublicLinks.docId} = ${docs.id})`;
@@ -303,10 +362,10 @@ export const docAccessQuery = (db: Db, workspaceId: string, userId: string, docI
       userId: workspaceMembers.userId,
       workspaceRole: workspaceMembers.role,
       docId: docs.id,
-      ownerId: docs.ownerId,
+      docKind: docs.kind,
+      ...docRoleColumns(workspaceId, userId),
       formatVersion: docs.formatVersion,
       isShared: isSharedDoc,
-      grantedRank: grantedRankOf(workspaceId, userId),
       readAtMicros: readAtMicrosNow,
     })
     .from(workspaceMembers)
@@ -333,11 +392,27 @@ export const readDocAccess = (
     if (row === undefined) {
       return { kind: "not-member" };
     }
-    if (row.docId === null || row.ownerId === null || row.formatVersion === null) {
+    if (
+      row.docId === null ||
+      row.docKind === null ||
+      row.ownerId === null ||
+      row.formatVersion === null
+    ) {
       return { kind: "not-found" };
     }
-    const doc = { id: row.docId, ownerId: row.ownerId };
-    const docRole = roleFor(row.ownerId, row.userId, row.grantedRank);
+    const doc: DocRow = {
+      id: row.docId,
+      ownerId: row.ownerId,
+      kind: row.docKind,
+      spaceId: row.spaceId,
+    };
+    const docRole = roleFor({
+      userId: row.userId,
+      ownerId: row.ownerId,
+      spaceId: row.spaceId,
+      spaceMemberRole: row.spaceMemberRole,
+      grantedRank: row.grantedRank,
+    });
     if (docRole === null) {
       return { kind: "no-access", doc, isShared: row.isShared };
     }
@@ -348,6 +423,8 @@ export const readDocAccess = (
       access: {
         workspaceId: row.workspaceId,
         docId: row.docId,
+        docKind: row.docKind,
+        spaceId: row.spaceId,
         userId: row.userId,
         workspaceRole: row.workspaceRole,
         docRole,
@@ -360,29 +437,53 @@ export const readDocAccess = (
   });
 
 /**
- * The ids of the docs `userId` has in `workspaceId`: their own, those
- * shared with them, and those shared with a channel they are in. Exported
- * for its plan test only.
+ * The docs of `workspaceId` in the Spaces `userId` belongs to (with one of
+ * `roles`, an SQL list, when given), selecting `columns` of `docs`. The
+ * `space_id is not null` keeps Postgres on the partial index
+ * `docs_workspace_id_space_id_updated_at_idx`. Shared by
+ * {@link reachableDocIds} and `commentableDocsOf` (`inboxDocComments.ts`).
+ */
+export const spaceDocsOf = (
+  workspaceId: string,
+  userId: string,
+  columns: SQL = sql`${docs.id}`,
+  roles?: SQL,
+) =>
+  sql`select ${columns} from ${docs}
+    where ${docs.workspaceId} = ${workspaceId}::uuid and ${docs.spaceId} is not null
+      and ${docs.spaceId} in (
+        select ${spaceMembers.spaceId} from ${spaceMembers}
+        where ${spaceMembers.workspaceId} = ${workspaceId}::uuid and ${spaceMembers.userId} = ${userId}
+          ${roles === undefined ? sql`` : sql`and ${spaceMembers.role} in ${roles}`}
+      )`;
+
+/**
+ * The ids of the docs `userId` has in `workspaceId`: their own outside Spaces,
+ * those shared with them or a channel they are in outside Spaces, and every doc
+ * in Spaces they belong to. Exported for its plan test only.
  */
 export const reachableDocIds = (workspaceId: string, userId: string) =>
-  sql`select ${docs.id} from ${docs} where ${docs.workspaceId} = ${workspaceId} and ${docs.ownerId} = ${userId}
+  sql`select ${docs.id} from ${docs} where ${docs.workspaceId} = ${workspaceId} and ${docs.ownerId} = ${userId} and ${docs.spaceId} is null
     union
     select ${docAccess.docId} from ${docAccess} where ${docAccess.workspaceId} = ${workspaceId} and ${docAccess.userId} = ${userId}
     union
     select ${docAccess.docId} from ${channelMembers}
       join ${docAccess} on ${docAccess.workspaceId} = ${channelMembers.workspaceId} and ${docAccess.channelId} = ${channelMembers.channelId}
-      where ${channelMembers.workspaceId} = ${workspaceId} and ${channelMembers.userId} = ${userId}`;
+      where ${channelMembers.workspaceId} = ${workspaceId} and ${channelMembers.userId} = ${userId}
+    union
+    ${spaceDocsOf(workspaceId, userId)}`;
 
 const reachableDocs =
   (workspaceId: string, userId: string): DocFilter =>
   (column) =>
     sql`${column} in (${reachableDocIds(workspaceId, userId)})`;
 
-/** A `docs` row's columns as a summary needs them, with the rank `userId`'s entries give. */
+/** A `docs` row's columns as a summary needs them, with the Space role or `doc_access` rank for `userId`. */
 const docColumns = (workspaceId: string, userId: string) => ({
   id: docs.id,
+  kind: docs.kind,
+  ...docRoleColumns(workspaceId, userId),
   title: docs.title,
-  ownerId: docs.ownerId,
   // `docs.owner_id` references `users.id`, so there is always a name.
   ownerName: sql<string>`(select ${users.name} from ${users} where ${users.id} = ${docs.ownerId})`,
   folderId: docs.folderId,
@@ -392,7 +493,6 @@ const docColumns = (workspaceId: string, userId: string) => ({
   editedAt: docs.editedAt,
   isShared: isSharedDoc,
   hasPublicLink: hasPublicLinkOf,
-  grantedRank: grantedRankOf(workspaceId, userId),
 });
 
 /**
@@ -410,6 +510,8 @@ export const docRowsQuery = (db: Db, workspaceId: string, userId: string, where:
 
 type DocColumnsRow = {
   readonly id: string;
+  readonly kind: DocKind;
+  readonly spaceId: string | null;
   readonly title: string;
   readonly ownerId: string;
   readonly ownerName: string;
@@ -420,6 +522,7 @@ type DocColumnsRow = {
   readonly editedAt: Date;
   readonly isShared: boolean;
   readonly hasPublicLink: boolean;
+  readonly spaceMemberRole: DocAccessRole | null;
   readonly grantedRank: number | null;
 };
 
@@ -433,13 +536,21 @@ const summaryOf = (
   entries: ReadonlyArray<EntryRow>,
 ): DocSummary | null => {
   const isOwner = row.ownerId === userId;
-  const role = roleFor(row.ownerId, userId, row.grantedRank);
+  const role = roleFor({
+    userId,
+    ownerId: row.ownerId,
+    spaceId: row.spaceId,
+    spaceMemberRole: row.spaceMemberRole,
+    grantedRank: row.grantedRank,
+  });
   if (role === null) {
     return null;
   }
   const shares = sharesOf(entries, isOwner, userId);
   return {
     id: row.id,
+    kind: row.kind,
+    spaceId: row.spaceId,
     title: row.title,
     ownerId: row.ownerId,
     ownerName: row.ownerName,
@@ -481,11 +592,17 @@ const entriesQuery = (db: Db, workspaceId: string, userId: string, where: SQL) =
     )
     .where(and(eq(docAccess.workspaceId, workspaceId), where));
 
+/** The docs in one Space, as a {@link DocFilter}. */
+export const docsInSpace =
+  (workspaceId: string, spaceId: string): DocFilter =>
+  (column) =>
+    sql`${column} in (select ${docs.id} from ${docs} where ${docs.workspaceId} = ${workspaceId} and ${docs.spaceId} = ${spaceId})`;
+
 /**
- * The docs `filter` covers, as `userId` sees them. A doc they have no
- * role on is left out.
+ * The docs `filter` covers, most recently changed first, as `userId` sees
+ * them. A doc they have no role on is left out.
  */
-const readSummaries = (db: Db, workspaceId: string, userId: string, filter: DocFilter) =>
+export const readSummaries = (db: Db, workspaceId: string, userId: string, filter: DocFilter) =>
   Effect.gen(function* () {
     const rows = yield* docRowsQuery(db, workspaceId, userId, filter(docs.id));
     if (rows.length === 0) {
@@ -616,7 +733,7 @@ export const readAudienceOfDocs = (db: Db, workspaceId: string, docIds: Readonly
       .execute<{ readonly user_id: string }>(
         sql`select ${docs.ownerId} as user_id from ${docs}
             join ${workspaceMembers} on ${workspaceMembers.workspaceId} = ${docs.workspaceId} and ${workspaceMembers.userId} = ${docs.ownerId}
-            where ${docs.id} = any(${ids}) and ${docs.workspaceId} = ${workspaceId} and ${activeMember}
+            where ${docs.id} = any(${ids}) and ${docs.workspaceId} = ${workspaceId} and ${docs.spaceId} is null and ${activeMember}
           union
           select ${docAccess.userId} from ${docAccess}
             join ${workspaceMembers} on ${workspaceMembers.workspaceId} = ${docAccess.workspaceId} and ${workspaceMembers.userId} = ${docAccess.userId}
@@ -625,7 +742,12 @@ export const readAudienceOfDocs = (db: Db, workspaceId: string, docIds: Readonly
           select ${channelMembers.userId} from ${docAccess}
             join ${channelMembers} on ${channelMembers.channelId} = ${docAccess.channelId} and ${channelMembers.workspaceId} = ${docAccess.workspaceId}
             join ${workspaceMembers} on ${workspaceMembers.workspaceId} = ${channelMembers.workspaceId} and ${workspaceMembers.userId} = ${channelMembers.userId}
-            where ${docAccess.docId} = any(${ids}) and ${docAccess.workspaceId} = ${workspaceId} and ${activeMember}`,
+            where ${docAccess.docId} = any(${ids}) and ${docAccess.workspaceId} = ${workspaceId} and ${activeMember}
+          union
+          select ${spaceMembers.userId} from ${docs}
+            join ${spaceMembers} on ${spaceMembers.spaceId} = ${docs.spaceId} and ${spaceMembers.workspaceId} = ${docs.workspaceId}
+            join ${workspaceMembers} on ${workspaceMembers.workspaceId} = ${spaceMembers.workspaceId} and ${workspaceMembers.userId} = ${spaceMembers.userId}
+            where ${docs.id} = any(${ids}) and ${docs.workspaceId} = ${workspaceId} and ${activeMember}`,
         "objects",
       )
       .pipe(Effect.mapError(toDatabaseError));
@@ -634,9 +756,9 @@ export const readAudienceOfDocs = (db: Db, workspaceId: string, docIds: Readonly
 
 /**
  * The member's docs, most recently changed first: their own, those shared
- * with them, and those shared with a channel they are in; with their own
- * folders. This is a read, so it trusts the membership `member` was read
- * with in this request.
+ * with them, those shared with a channel they are in, and those in Spaces they
+ * belong to; with their own folders. This is a read, so it trusts the
+ * membership `member` was read with in this request.
  */
 export const listDocs = (
   member: WorkspaceMember,

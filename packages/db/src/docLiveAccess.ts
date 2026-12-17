@@ -3,7 +3,7 @@ import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
 import type { ChannelAccess } from "./channels.ts";
-import { grantedRankOf, reachableDocIds, readAtMicrosNow, roleFor } from "./docReads.ts";
+import { docRoleColumns, reachableDocIds, readAtMicrosNow, roleFor } from "./docReads.ts";
 import type { DocAccess } from "./docs.ts";
 import { docAccess, docs, workspaceMembers } from "./schema.ts";
 import { activeMember, uuidShape, type WorkspaceMember } from "./workspaces.ts";
@@ -71,8 +71,7 @@ export const readDocRolesForUsers = (
     const rows = yield* drizzle
       .select({
         userId: workspaceMembers.userId,
-        ownerId: docs.ownerId,
-        grantedRank: grantedRankOf(access.workspaceId, workspaceMembers.userId),
+        ...docRoleColumns(access.workspaceId, workspaceMembers.userId),
       })
       .from(workspaceMembers)
       .innerJoin(
@@ -87,9 +86,7 @@ export const readDocRolesForUsers = (
         ),
       )
       .pipe(Effect.mapError(toDatabaseError));
-    const roles = new Map(
-      rows.map((row) => [row.userId, roleFor(row.ownerId, row.userId, row.grantedRank)]),
-    );
+    const roles = new Map(rows.map((row) => [row.userId, roleFor(row)]));
     return {
       readAtMicros,
       roles: unique.map((userId) => ({ userId, role: roles.get(userId) ?? null })),
@@ -117,8 +114,7 @@ export const readDocRolesOfUser = (
     const rows = yield* drizzle
       .select({
         docId: docs.id,
-        ownerId: docs.ownerId,
-        grantedRank: grantedRankOf(scope.workspaceId, userId),
+        ...docRoleColumns(scope.workspaceId, userId),
       })
       .from(docs)
       .innerJoin(
@@ -131,9 +127,7 @@ export const readDocRolesOfUser = (
       )
       .where(and(eq(docs.workspaceId, scope.workspaceId), inArray(docs.id, unique)))
       .pipe(Effect.mapError(toDatabaseError));
-    const roles = new Map(
-      rows.map((row) => [row.docId, roleFor(row.ownerId, userId, row.grantedRank)]),
-    );
+    const roles = new Map(rows.map((row) => [row.docId, roleFor({ ...row, userId })]));
     return {
       readAtMicros,
       roles: unique.map((docId) => ({ docId, role: roles.get(docId) ?? null })),

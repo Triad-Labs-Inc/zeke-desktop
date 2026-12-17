@@ -184,6 +184,9 @@ const noDocAccess = { NoDocAccess: () => Effect.fail(docNotFound) };
 /** A role on the doc that does not allow the write. */
 const roleNotAllowed = { DocRoleNotAllowed: () => Effect.fail(docActionNotAllowed) };
 
+/** A doc that cannot take a change of who has it: answered as a refused action too. */
+const notShareable = { DocNotShareable: () => Effect.fail(docActionNotAllowed) };
+
 const folderNotFound = () => Effect.fail(docFolderNotFound);
 
 const commentNotFound = { DocCommentNotFound: () => Effect.fail(docCommentNotFound) };
@@ -593,6 +596,7 @@ export class Docs extends Context.Service<
             ...memberFailures,
             ...noDocAccess,
             ...roleNotAllowed,
+            ...notShareable,
             DocFolderNotFound: folderNotFound,
           }),
         ),
@@ -612,6 +616,7 @@ export class Docs extends Context.Service<
             ...memberFailures,
             ...noDocAccess,
             ...roleNotAllowed,
+            ...notShareable,
             DocShareTargetInvalid: () => Effect.fail(invalidShareTarget),
           }),
         ),
@@ -627,6 +632,7 @@ export class Docs extends Context.Service<
             ...memberFailures,
             ...noDocAccess,
             ...roleNotAllowed,
+            ...notShareable,
             ...linksDisabled,
           }),
         ),
@@ -669,7 +675,12 @@ export class Docs extends Context.Service<
 
       unshare: (access, target) =>
         run(unshareDoc(access, { target })).pipe(
-          Effect.catchTags({ ...memberFailures, ...noDocAccess, ...roleNotAllowed }),
+          Effect.catchTags({
+            ...memberFailures,
+            ...noDocAccess,
+            ...roleNotAllowed,
+            ...notShareable,
+          }),
         ),
 
       createFolder: (member, name) =>

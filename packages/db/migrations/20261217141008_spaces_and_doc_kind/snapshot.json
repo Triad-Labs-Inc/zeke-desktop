@@ -1,0 +1,917 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "29554c92-9c7d-4ff5-bd20-94ea015122dc",
+  "prevIds": [
+    "80a865cc-b60d-4d40-831a-9c8546cee65d"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "space_members"
+      ],
+      "writes": [
+        "s|tbl|public.space_members",
+        "n|tbl|public.space_members",
+        "e|tbl|public.space_members",
+        "n|rel|public.space_members",
+        "n|type|public.space_members",
+        "n|rel|public.space_members_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "spaces"
+      ],
+      "writes": [
+        "s|tbl|public.spaces",
+        "n|tbl|public.spaces",
+        "e|tbl|public.spaces",
+        "n|rel|public.spaces",
+        "n|type|public.spaces",
+        "n|rel|public.spaces_pkey",
+        "n|rel|public.spaces_id_workspace_id_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "docs",
+        "space_id"
+      ],
+      "writes": [
+        "s|col|public.docs.space_id",
+        "n|col|public.docs.space_id",
+        "e|col|public.docs.space_id"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "docs",
+        "kind"
+      ],
+      "writes": [
+        "s|col|public.docs.kind",
+        "n|col|public.docs.kind",
+        "e|col|public.docs.kind"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "docs",
+        "docs_workspace_id_space_id_updated_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.docs_workspace_id_space_id_updated_at_idx",
+        "n|idx|public.docs_workspace_id_space_id_updated_at_idx",
+        "e|idx|public.docs_workspace_id_space_id_updated_at_idx",
+        "n|rel|public.docs_workspace_id_space_id_updated_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|col|public.docs.workspace_id",
+        "n|col|public.docs.space_id",
+        "n|col|public.docs.updated_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "space_members",
+        "space_members_workspace_id_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.space_members_workspace_id_user_id_idx",
+        "n|idx|public.space_members_workspace_id_user_id_idx",
+        "e|idx|public.space_members_workspace_id_user_id_idx",
+        "n|rel|public.space_members_workspace_id_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.space_members",
+        "n|sch|public",
+        "n|col|public.space_members.workspace_id",
+        "n|col|public.space_members.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "spaces",
+        "spaces_workspace_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.spaces_workspace_id_idx",
+        "n|idx|public.spaces_workspace_id_idx",
+        "e|idx|public.spaces_workspace_id_idx",
+        "n|rel|public.spaces_workspace_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.spaces",
+        "n|sch|public",
+        "n|col|public.spaces.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "spaces",
+        "spaces_created_by_idx"
+      ],
+      "writes": [
+        "s|idx|public.spaces_created_by_idx",
+        "n|idx|public.spaces_created_by_idx",
+        "e|idx|public.spaces_created_by_idx",
+        "n|rel|public.spaces_created_by_idx"
+      ],
+      "reads": [
+        "n|tbl|public.spaces",
+        "n|sch|public",
+        "n|col|public.spaces.created_by"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "docs"
+      ],
+      "writes": [
+        "s|fk|public.docs.docs_space_fkey",
+        "n|fk|public.docs.docs_space_fkey",
+        "e|fk|public.docs.docs_space_fkey",
+        "n|con|public.docs.docs_space_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|tbl|public.spaces",
+        "n|sch|public",
+        "n|col|public.docs.space_id",
+        "n|col|public.docs.workspace_id",
+        "n|col|public.spaces.id",
+        "n|col|public.spaces.workspace_id",
+        "e|uniqueness|public.spaces.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "space_members"
+      ],
+      "writes": [
+        "s|fk|public.space_members.space_members_workspace_id_workspaces_id_fkey",
+        "n|fk|public.space_members.space_members_workspace_id_workspaces_id_fkey",
+        "e|fk|public.space_members.space_members_workspace_id_workspaces_id_fkey",
+        "n|con|public.space_members.space_members_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.space_members",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.space_members.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "space_members"
+      ],
+      "writes": [
+        "s|fk|public.space_members.space_members_space_fkey",
+        "n|fk|public.space_members.space_members_space_fkey",
+        "e|fk|public.space_members.space_members_space_fkey",
+        "n|con|public.space_members.space_members_space_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.space_members",
+        "n|sch|public",
+        "n|tbl|public.spaces",
+        "n|sch|public",
+        "n|col|public.space_members.space_id",
+        "n|col|public.space_members.workspace_id",
+        "n|col|public.spaces.id",
+        "n|col|public.spaces.workspace_id",
+        "e|uniqueness|public.spaces.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "space_members"
+      ],
+      "writes": [
+        "s|fk|public.space_members.space_members_workspace_member_fkey",
+        "n|fk|public.space_members.space_members_workspace_member_fkey",
+        "e|fk|public.space_members.space_members_workspace_member_fkey",
+        "n|con|public.space_members.space_members_workspace_member_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.space_members",
+        "n|sch|public",
+        "n|tbl|public.workspace_members",
+        "n|sch|public",
+        "n|col|public.space_members.workspace_id",
+        "n|col|public.space_members.user_id",
+        "n|col|public.workspace_members.workspace_id",
+        "n|col|public.workspace_members.user_id",
+        "e|uniqueness|public.workspace_members.user_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "spaces"
+      ],
+      "writes": [
+        "s|fk|public.spaces.spaces_workspace_id_workspaces_id_fkey",
+        "n|fk|public.spaces.spaces_workspace_id_workspaces_id_fkey",
+        "e|fk|public.spaces.spaces_workspace_id_workspaces_id_fkey",
+        "n|con|public.spaces.spaces_workspace_id_workspaces_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.spaces",
+        "n|sch|public",
+        "n|tbl|public.workspaces",
+        "n|sch|public",
+        "n|col|public.spaces.workspace_id",
+        "n|col|public.workspaces.id",
+        "e|uniqueness|public.workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "spaces"
+      ],
+      "writes": [
+        "s|fk|public.spaces.spaces_created_by_users_id_fkey",
+        "n|fk|public.spaces.spaces_created_by_users_id_fkey",
+        "e|fk|public.spaces.spaces_created_by_users_id_fkey",
+        "n|con|public.spaces.spaces_created_by_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.spaces",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.spaces.created_by",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "docs"
+      ],
+      "writes": [
+        "s|ck|public.docs.docs_kind_check",
+        "n|ck|public.docs.docs_kind_check",
+        "e|ck|public.docs.docs_kind_check",
+        "n|con|public.docs.docs_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.docs",
+        "n|sch|public",
+        "n|col|public.docs.kind"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "space_members",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "spaces",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "space_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'doc'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_members",
+        "name": "space_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_members",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_members",
+        "name": "user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_members",
+        "name": "role",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_members",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_members",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "workspace_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "created_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "description",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_workspace_id_space_id_updated_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "space_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "updated_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"space_id\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_members",
+        "name": "space_members_workspace_id_user_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "spaces_workspace_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "spaces_created_by_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "created_by",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"created_by\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_space_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "space_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "spaces",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_members",
+        "name": "space_members_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_members",
+        "name": "space_members_space_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "space_id",
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "spaces",
+        "columnsTo": [
+          "id",
+          "workspace_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_members",
+        "name": "space_members_workspace_member_fkey",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_id",
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspace_members",
+        "columnsTo": [
+          "workspace_id",
+          "user_id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "spaces_workspace_id_workspaces_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "workspaces",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "spaces_created_by_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "created_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_members",
+        "name": "space_members_pkey",
+        "columns": [
+          "space_id",
+          "user_id"
+        ],
+        "nameExplicit": true,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "spaces_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "spaces_id_workspace_id_key",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "workspace_id"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "docs",
+        "name": "docs_kind_check",
+        "value": "\"kind\" in ('doc', 'slides', 'sheets')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "space_members",
+        "name": "space_members_role_check",
+        "value": "\"role\" in ('view', 'comment', 'edit')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "spaces_name_check",
+        "value": "\"name\" = btrim(\"name\") and char_length(\"name\") between 1 and 100",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "spaces",
+        "name": "spaces_description_check",
+        "value": "\"description\" = btrim(\"description\") and char_length(\"description\") between 1 and 500",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

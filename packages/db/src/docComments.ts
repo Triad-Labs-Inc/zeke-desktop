@@ -17,7 +17,7 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { grantedRankOf, readAudience, roleFor } from "./docReads.ts";
+import { docRoleColumns, readAudience, roleFor } from "./docReads.ts";
 import { type DocAccess, DocRoleNotAllowed, docVanished, lockDoc, NoDocAccess } from "./docs.ts";
 import { docCommentReplies, docComments, docs, users, workspaceMembers } from "./schema.ts";
 import { activeMember, type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
@@ -254,8 +254,7 @@ export const findDocCommentAudienceUserIds = (db: Db, access: DocAccess) =>
     const rows = yield* db
       .select({
         userId: workspaceMembers.userId,
-        ownerId: docs.ownerId,
-        grantedRank: grantedRankOf(access.workspaceId, workspaceMembers.userId),
+        ...docRoleColumns(access.workspaceId, workspaceMembers.userId),
       })
       .from(workspaceMembers)
       .innerJoin(
@@ -272,7 +271,7 @@ export const findDocCommentAudienceUserIds = (db: Db, access: DocAccess) =>
       .pipe(Effect.mapError(toDatabaseError));
     return rows
       .filter((row) => {
-        const role = roleFor(row.ownerId, row.userId, row.grantedRank);
+        const role = roleFor(row);
         return role !== null && canCommentWithDocRole(role);
       })
       .map((row) => row.userId)

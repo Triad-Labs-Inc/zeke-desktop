@@ -1,5 +1,6 @@
 import {
   canEditWithDocRole,
+  canHaveDocAccessList,
   type DocBlockKind,
   isValidDocPublicLinkToken,
 } from "@zeke/shared/docRules";
@@ -14,9 +15,16 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
-import { deletePublicLinkLocked } from "./docPublicLinkRows.ts";
+import { deletePublicLinkLocked, docOfPublicLink, isLivePublicLink } from "./docPublicLinkRows.ts";
 import { type DocDetails, readAudience, readAudienceOfDocs, readDetails } from "./docReads.ts";
-import { type DocAccess, DocRoleNotAllowed, docVanished, lockDoc, NoDocAccess } from "./docs.ts";
+import {
+  type DocAccess,
+  DocNotShareable,
+  DocRoleNotAllowed,
+  docVanished,
+  lockDoc,
+  NoDocAccess,
+} from "./docs.ts";
 import { docBlocks, docPublicLinks, docs, users, workspaceMembers, workspaces } from "./schema.ts";
 import {
   activeMember,
@@ -161,7 +169,9 @@ export const newDocPublicLinkToken = (): string => {
 /**
  * Turns the doc's public link on (`enabled`) or off. Its owner and editors
  * may; a commenter or viewer fails with {@link DocRoleNotAllowed}, as
- * their role says inside the write. Turning on a link that is on keeps its
+ * their role says inside the write. Turning one on for a doc that may not
+ * have one (`canHaveDocAccessList`) fails with {@link DocNotShareable}.
+ * Turning on a link that is on keeps its
  * token; turning on one that is off makes a new token. Turning one on
  * while the workspace has public links off fails with
  * {@link PublicDocLinksDisabled}.
@@ -171,7 +181,12 @@ export const setDocPublicLink = (
   enabled: boolean,
 ): Effect.Effect<
   DocPublicLinkChanged,
-  DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | PublicDocLinksDisabled | DatabaseError,
+  | DocRoleNotAllowed
+  | DocNotShareable
+  | NoDocAccess
+  | NotAWorkspaceMember
+  | PublicDocLinksDisabled
+  | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
@@ -191,6 +206,9 @@ export const setDocPublicLink = (
         }
         if (!canEditWithDocRole(locked.doc.access.docRole)) {
           return yield* new DocRoleNotAllowed();
+        }
+        if (enabled && !canHaveDocAccessList(locked.doc.doc)) {
+          return yield* new DocNotShareable();
         }
         if (!allowed) {
           return yield* new PublicDocLinksDisabled();
@@ -473,9 +491,9 @@ const publicDocQuery = (token: string) =>
   sql`select ${docs.id} as doc_id, ${docs.title} as title, ${docs.formatVersion} as format_version,
       ${docs.editedAt} as edited_at, ${docs.updatedAt} as updated_at
     from ${docPublicLinks}
-    join ${docs} on ${docs.id} = ${docPublicLinks.docId} and ${docs.workspaceId} = ${docPublicLinks.workspaceId}
+    join ${docs} on ${docOfPublicLink}
     join ${workspaces} on ${workspaces.id} = ${docPublicLinks.workspaceId}
-    where ${docPublicLinks.token} = ${token} and ${workspaces.publicDocLinksEnabled}`;
+    where ${isLivePublicLink(token)}`;
 
 /**
  * The doc whose public link is `token`, as its public page shows it, or
@@ -529,6 +547,7 @@ export const readPublicDocBlocksByToken = (
     return yield* drizzle
       .select({ kind: docBlocks.kind, text: docBlocks.text })
       .from(docPublicLinks)
+      .innerJoin(docs, docOfPublicLink)
       .innerJoin(
         docBlocks,
         and(
@@ -537,7 +556,7 @@ export const readPublicDocBlocksByToken = (
         ),
       )
       .innerJoin(workspaces, eq(workspaces.id, docPublicLinks.workspaceId))
-      .where(and(eq(docPublicLinks.token, token), eq(workspaces.publicDocLinksEnabled, true)))
+      .where(isLivePublicLink(token))
       .orderBy(asc(docBlocks.position))
       .pipe(Effect.mapError(toDatabaseError));
   }).pipe(Effect.withSpan("readPublicDocBlocksByToken"));

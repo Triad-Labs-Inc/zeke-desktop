@@ -1,9 +1,10 @@
-import type { DocAccessRole } from "@zeke/shared/docRules";
+import type { DocAccessRole, DocKind } from "@zeke/shared/docRules";
 import { mediaFamilies, type FileKind, type MediaKind } from "@zeke/shared/messageFileRules";
 import type { SearchFileType, SearchTab, SearchTextParts } from "@zeke/shared/searchQuery";
 import { searchExcerptOf } from "@zeke/shared/searchQuery";
 import { writtenSlackNamesOf } from "@zeke/shared/mentionClaims";
 import { Schema } from "effect";
+import { roleFor } from "./docReads.ts";
 import {
   type MessageAuthorDetails,
   type SlackAuthorDetails,
@@ -96,6 +97,8 @@ export interface SearchPersonHitDetails {
 export interface SearchDocHitDetails {
   readonly kind: "doc";
   readonly docId: string;
+  readonly docKind: DocKind;
+  readonly spaceId: string | null;
   readonly title: string;
   readonly ownerId: string;
   readonly ownerName: string;
@@ -160,12 +163,17 @@ export interface FileHitRow extends MessagePartRow, CursorRow {
 
 export interface DocHitRow extends CursorRow {
   readonly doc_id: string;
+  readonly doc_kind: DocKind;
+  readonly space_id: string | null;
   readonly title: string;
   readonly owner_id: string;
   readonly owner_name: string;
   readonly is_owner: boolean;
   readonly is_shared: boolean;
-  readonly role: DocAccessRole;
+  /** The person's role in the doc's Space; `null` outside one or without a membership. */
+  readonly space_member_role: DocAccessRole | null;
+  /** The highest rank of the person's entries on the doc (`grantedRankOf`). */
+  readonly granted_rank: number | null;
   /** A JSON array of names. */
   readonly shared_channel_names: unknown;
   /** The best matching block's text, or the first block's; `null` for a doc with no text. */
@@ -247,18 +255,39 @@ export const toFileHit = (row: FileHitRow): SearchFileHitDetails => ({
 
 const decodeNames = Schema.decodeUnknownSync(Schema.Array(Schema.String));
 
-/** A doc hit from its row: the excerpt is the part of its block around the first match. */
-export const toDocHit = (row: DocHitRow, parts: SearchTextParts): SearchDocHitDetails => {
+/**
+ * A doc hit from its row for `userId`: the excerpt is the part of its block
+ * around the first match, the role is `roleFor`'s. `null` when they have no
+ * role on it, which the statement's reach already rules out.
+ */
+export const toDocHit = (
+  row: DocHitRow,
+  userId: string,
+  parts: SearchTextParts,
+): SearchDocHitDetails => {
+  const role = roleFor({
+    userId,
+    ownerId: row.owner_id,
+    spaceId: row.space_id,
+    spaceMemberRole: row.space_member_role,
+    grantedRank: row.granted_rank,
+  });
+  if (role === null) {
+    // The reach CTE only returns docs the member can open.
+    throw new Error(`Doc search returned a doc the member cannot open: ${row.doc_id}`);
+  }
   const { excerpt, cutBefore, cutAfter } = searchExcerptOf(row.block_text ?? "", parts);
   return {
     kind: "doc",
     docId: row.doc_id,
+    docKind: row.doc_kind,
+    spaceId: row.space_id,
     title: row.title,
     ownerId: row.owner_id,
     ownerName: row.owner_name,
     isOwner: row.is_owner,
     isShared: row.is_shared,
-    role: row.role,
+    role,
     sharedChannelNames: decodeNames(row.shared_channel_names),
     excerpt,
     excerptCutBefore: cutBefore,
