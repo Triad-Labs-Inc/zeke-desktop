@@ -487,9 +487,11 @@ describe("Studio M1 combined end-to-end workflow regression suite", () => {
             new Uint8Array(Buffer.from(pptxExp.contentBase64!, "base64")),
           );
           assert.isTrue(pptxZip.entries.has("ppt/slides/slide1.xml"));
-          const [chartEntry] = chartEntriesInOrder(pptxZip.entries.keys());
-          assert.isDefined(chartEntry);
-          const chartXml = yield* Effect.promise(() => pptxZip.readEntryText(chartEntry));
+          const chartEntries = chartEntriesInOrder(pptxZip.entries.keys());
+          assert.lengthOf(chartEntries, 1);
+          const chartXml = yield* Effect.promise(() =>
+            pptxZip.readEntryText(chartEntries[0] ?? ""),
+          );
           assert.include(chartXml, "<c:v>0</c:v>");
           assert.include(chartXml, "<c:v>260</c:v>");
 
