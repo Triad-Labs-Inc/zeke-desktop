@@ -328,7 +328,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   {group.items.map((item) => (
                     <DropdownMenuItem
                       key={item.label}
-                      disabled={item.disabled}
+                      disabled={item.disabled === true}
                       onClick={() =>
                         item.leavesEditor === true ? leave(item.onSelect) : item.onSelect()
                       }
