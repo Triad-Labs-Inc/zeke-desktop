@@ -4,7 +4,6 @@ import { type FormEvent, useId, useState } from "react";
 import type { SpaceEdit } from "../../spacesIpc.ts";
 import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
 import type { DocsController } from "../lib/useDocs.ts";
-import { useStillOnWorkspace } from "../lib/useStillOnWorkspace.ts";
 import { type Confirmation, ConfirmDialog } from "./confirm-dialog.tsx";
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
@@ -49,7 +48,6 @@ type Editing = { readonly kind: "name" } | { readonly kind: "description" };
  */
 export function SpaceMenu({ docs, space }: { docs: DocsController; space: SpaceMenuTarget }) {
   const afterMenu = useAfterMenuClose();
-  const stillOnWorkspace = useStillOnWorkspace(docs.spaces.workspace);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   if (!space.canEdit && !space.canDelete) {
@@ -62,9 +60,12 @@ export function SpaceMenu({ docs, space }: { docs: DocsController; space: SpaceM
         "Its documents are not deleted: each goes back to its owner's Private docs, and everyone else loses access.",
       confirmLabel: "Delete Space",
       onConfirm: async () => {
-        const onSame = stillOnWorkspace();
         const error = await docs.spaces.deleteSpace(space.id);
-        if (error === null && onSame()) {
+        // Not `useStillOnWorkspace`: the Space's page drops this menu once
+        // main says the Space is gone, often before this answer. `docs` is
+        // the workspace's the menu was opened in, so these change only its
+        // page and docs, even after another workspace was selected.
+        if (error === null) {
           docs.showSpaces({ kind: "overview" });
           docs.reload();
         }

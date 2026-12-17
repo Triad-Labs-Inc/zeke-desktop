@@ -233,28 +233,31 @@ export const withHomeAnswer = (
 
 /**
  * An action's answer (rename, describe, a member added, changed or
- * removed), numbered `load` as a load taken when it answered: the Space's
- * details, in its home and the list. A home load that started before it
- * answers too late (`withHomeAnswer` drops it), so it never puts back what
- * the action changed.
+ * removed), for the action numbered `started` as a load taken when it was
+ * sent: the Space's details, in its home and the list. A home load that
+ * started before the action answers too late (`withHomeAnswer` drops it),
+ * so it never puts back what the action changed. `undefined` when the
+ * answer is dropped by the same rule as a home load's: a read of the home
+ * started after the action was sent, or a list read that did no longer has
+ * the Space (deleted, or the person removed, meanwhile), so the answer may
+ * be older than what was read; the caller reads the Spaces again instead.
  */
 export const withSpaceChanged = (
   state: SpacesState,
-  load: number,
+  started: number,
   details: SpaceDetails,
-): SpacesState =>
-  withActionApplied(
-    withSpace(
-      withHome(state, details.id, (home) => withHomeLoaded({ ...home, load }, load, details)),
-      summaryOf(details),
-    ),
-  );
+): SpacesState | undefined => {
+  const answered = withHomeAnswer(state, details.id, started, details);
+  return answered === undefined
+    ? undefined
+    : withActionApplied(withHome(answered, details.id, (home) => ({ ...home, load: started })));
+};
 
 /**
  * The person is not in the Space any more (they left it, deleted it, or
- * the server says it is gone), numbered `load` as in
- * {@link withSpaceChanged}: out of the list, its home gone, and a home
- * load that started before it never brings it back.
+ * the server says it is gone), numbered `load`, a load taken once the
+ * server answered: out of the list, its home gone, and a home load that
+ * started before it never brings it back.
  */
 export const withoutSpace = (state: SpacesState, load: number, spaceId: string): SpacesState =>
   withActionApplied({

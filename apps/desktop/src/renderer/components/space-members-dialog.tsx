@@ -125,13 +125,14 @@ function MembersContent({
   };
   /**
    * The person left the Space: close, and leave its home if it is on
-   * screen, unless they switched workspace while leaving.
+   * screen; nothing, if they switched workspace or this dialog closed
+   * while leaving (the Members dialog open now may be another Space's).
    */
   const left = (onSame: () => boolean) => {
-    docs.showSpaceMembers(null);
     if (!onSame()) {
       return;
     }
+    docs.showSpaceMembers(null);
     if (docs.spacesPage?.kind === "space" && docs.spacesPage.spaceId === spaceId) {
       docs.showSpaces({ kind: "overview" });
     }

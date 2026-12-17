@@ -352,7 +352,11 @@ const makeSpaces = Effect.gen(function* () {
   /**
    * Runs one call on a Space with the account's token, and applies its
    * answer (`apply`) to the list held; a refusal answers its sentence, and
-   * `SpaceNotFound` takes the Space out of the list.
+   * `SpaceNotFound` takes the Space out of the list. `apply` gets two load
+   * numbers: `started`, taken before the call was sent, and `answered`,
+   * taken once it answered. An `update` that answers `undefined` dropped
+   * the answer as older than a read since: nothing is kept, and the
+   * Spaces are read again.
    */
   const change = <A, B>(
     accountId: string,
@@ -362,9 +366,9 @@ const makeSpaces = Effect.gen(function* () {
     call: (token: string) => Effect.Effect<A, SpacesCallFailure>,
     apply: (
       answer: A,
-      load: number,
+      numbers: { readonly started: number; readonly answered: number },
     ) => {
-      readonly update: (latest: SpacesState) => SpacesState;
+      readonly update: (latest: SpacesState) => SpacesState | undefined;
       readonly keep: Effect.Effect<void>;
       readonly value: B;
     },
@@ -374,6 +378,7 @@ const makeSpaces = Effect.gen(function* () {
       if (!lookup.found) {
         return refused(lookup.notice);
       }
+      const started = yield* nextLoad;
       const answer = yield* call(lookup.session.token).pipe(Effect.result);
       if (Result.isFailure(answer)) {
         yield* Effect.logWarning(`${what} failed: ${describeFailure(answer.failure)}`);
@@ -388,8 +393,22 @@ const makeSpaces = Effect.gen(function* () {
         }
         return refused(spacesNoticeOf(answer.failure));
       }
-      const applied = apply(answer.success, yield* nextLoad);
-      yield* updateFor(accountId, workspaceId, applied.update);
+      const applied = apply(answer.success, { started, answered: yield* nextLoad });
+      // The state the answer left, "dropped", or `undefined` once another workspace is held.
+      const kept = yield* list.modify<SpacesState | "dropped" | undefined>((latest) => {
+        if (!isSpacesOf(latest, accountId, workspaceId)) {
+          return [undefined, latest];
+        }
+        const next = applied.update(latest);
+        return next === undefined ? ["dropped", latest] : [next, next];
+      });
+      if (kept === "dropped") {
+        yield* list.reloadSoon(accountId, workspaceId);
+        return { status: "done", value: applied.value } as const;
+      }
+      if (kept?.status === "loaded" && !kept.fromCache) {
+        yield* cache.saveSpaceList(accountId, workspaceId, { spaces: kept.spaces });
+      }
       yield* applied.keep;
       return { status: "done", value: applied.value } as const;
     });
@@ -426,8 +445,8 @@ const makeSpaces = Effect.gen(function* () {
     what: string,
     call: (token: string) => Effect.Effect<SpaceDetails, SpacesCallFailure>,
   ) =>
-    change(accountId, workspaceId, spaceId, what, call, (details, number) => ({
-      update: (latest) => withSpaceChanged(latest, number, details),
+    change(accountId, workspaceId, spaceId, what, call, (details, { started }) => ({
+      update: (latest) => withSpaceChanged(latest, started, details),
       keep: cache.saveSpaceHome(accountId, workspaceId, details.id, details),
       value: details,
     }));
@@ -440,8 +459,9 @@ const makeSpaces = Effect.gen(function* () {
     what: string,
     call: (token: string) => Effect.Effect<unknown, SpacesCallFailure>,
   ) =>
-    change(accountId, workspaceId, spaceId, what, call, (_answer, number) => ({
-      update: (latest) => withoutSpace(latest, number, spaceId),
+    // Numbered when it answered: no read from before then brings the Space back.
+    change(accountId, workspaceId, spaceId, what, call, (_answer, { answered }) => ({
+      update: (latest) => withoutSpace(latest, answered, spaceId),
       keep: forgetOnDisk(accountId, workspaceId, spaceId),
       value: null,
     }));

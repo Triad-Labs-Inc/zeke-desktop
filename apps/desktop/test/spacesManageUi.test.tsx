@@ -316,6 +316,49 @@ describe("A Space's Members (A5)", () => {
     expect(within(spacesList()).queryByRole("button", { name: /Board materials/ })).toBeNull();
   });
 
+  it("leaves a newer Members dialog and page alone when Leave answers after a workspace switch", async () => {
+    const zeke = launchEngine();
+    const events = user();
+    const leaving = Promise.withResolvers<{ readonly status: "done"; readonly value: null }>();
+    vi.spyOn(window.zeke, "leaveSpace").mockImplementation(() => leaving.promise);
+    const reloads = () => docCallsOf(zeke, "refreshDocs").length;
+    const dialog = await openMembers(events, "Board materials");
+    await events.click(within(dialog).getByRole("button", { name: "Leave this Space" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Leave Board materials?" });
+    await events.click(within(confirm).getByRole("button", { name: "Leave" }));
+    // Another workspace while Leave is out, then back, where Q1 planning's Members opens.
+    const engine = workspacesAs();
+    const twoWorkspaces = {
+      ...engine,
+      accounts: engine.accounts.map((account) => ({
+        ...account,
+        workspaces: [
+          ...(account.status === "loaded" ? account.workspaces : []),
+          { id: "w-other", name: "Difference Engine", role: "member" as const },
+        ],
+      })),
+    };
+    act(() =>
+      zeke.pushWorkspaces({
+        ...twoWorkspaces,
+        selected: { accountId: ada, workspaceId: "w-other" },
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Members of Board materials" })).toBeNull(),
+    );
+    act(() => zeke.pushWorkspaces(twoWorkspaces));
+    const q1Dialog = await openMembers(events, "Q1 planning");
+    const before = reloads();
+    await act(async () => {
+      leaving.resolve({ status: "done", value: null });
+      await leaving.promise;
+    });
+    expect(screen.getByRole("dialog", { name: "Members of Q1 planning" })).toBe(q1Dialog);
+    expect(screen.getByRole("main", { name: "Q1 planning" })).toBeTruthy();
+    expect(reloads()).toBe(before);
+  });
+
   it("shows a commenter the list only, with no role menus", async () => {
     launchEngine({
       spaceHomes: {
@@ -751,6 +794,40 @@ describe("Moving a document into a Space (A6a)", () => {
     expect(docCallsOf(zeke, "moveDocToSpace")).toEqual([]);
   });
 
+  it("never moves on members read earlier while a newer read is out or failed", async () => {
+    const zeke = launchEngine({ spaceHomes: { [board]: boardDetails, [crit]: critDetails } });
+    const events = user();
+    await rowMenu(events, "Launch checklist");
+    await events.click(screen.getByRole("menuitem", { name: "Move to a Space…" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Move “Launch checklist” to a Space",
+    });
+    await events.click(within(dialog).getByText("Q1 planning"));
+    const box = within(dialog).getByRole("region", { name: "Who can open it after the move" });
+    const move = within(dialog).getByRole("button", { name: "Move to Q1 planning" });
+    const read: SpaceHome = {
+      spaceId: q1,
+      details: q1Details,
+      status: "loaded",
+      fromCache: false,
+      reloading: true,
+      error: null,
+      gone: false,
+    };
+    await pushHome(zeke, read);
+    expect(within(box).getByText(/Checking who has it now…/)).toBeTruthy();
+    expect(within(box).queryByRole("list", { name: "Who loses access" })).toBeNull();
+    expect(move).toHaveProperty("disabled", true);
+    await pushHome(zeke, { ...read, reloading: false, error: "Zeke could not reach the server." });
+    expect((await within(box).findByRole("alert")).textContent).toBe(
+      "Zeke could not reach the server.",
+    );
+    expect(within(box).queryByRole("list", { name: "Who loses access" })).toBeNull();
+    expect(move).toHaveProperty("disabled", true);
+    await events.click(move);
+    expect(docCallsOf(zeke, "moveDocToSpace")).toEqual([]);
+  });
+
   it("says why a move was refused, and keeps the dialog open", async () => {
     launchEngine({
       placeAnswer: { status: "error", message: "Your role in this Space does not allow this." },
@@ -842,6 +919,38 @@ describe("Make private (A6b)", () => {
     expect((await within(confirm).findByRole("alert")).textContent).toBe(
       "Zeke could not reach the server.",
     );
+    expect(button).toHaveProperty("disabled", true);
+    await events.click(button);
+    expect(docCallsOf(zeke, "makeDocPrivate")).toEqual([]);
+  });
+
+  it("never makes private on members read earlier while a newer read is out or failed", async () => {
+    const zeke = launchEngine({ spaceHomes: { [board]: boardDetails, [crit]: critDetails } });
+    const events = user();
+    await rowMenu(events, "Planning offsite notes");
+    await events.click(screen.getByRole("menuitem", { name: "Make private" }));
+    const confirm = await screen.findByRole("alertdialog", {
+      name: "Make “Planning offsite notes” private?",
+    });
+    const button = within(confirm).getByRole("button", { name: "Make private" });
+    const read: SpaceHome = {
+      spaceId: q1,
+      details: q1Details,
+      status: "loaded",
+      fromCache: false,
+      reloading: true,
+      error: null,
+      gone: false,
+    };
+    await pushHome(zeke, read);
+    expect(within(confirm).getByText("Checking who loses access…")).toBeTruthy();
+    expect(within(confirm).queryByRole("list", { name: "Who loses access" })).toBeNull();
+    expect(button).toHaveProperty("disabled", true);
+    await pushHome(zeke, { ...read, reloading: false, error: "Zeke could not reach the server." });
+    expect((await within(confirm).findByRole("alert")).textContent).toBe(
+      "Zeke could not reach the server.",
+    );
+    expect(within(confirm).queryByRole("list", { name: "Who loses access" })).toBeNull();
     expect(button).toHaveProperty("disabled", true);
     await events.click(button);
     expect(docCallsOf(zeke, "makeDocPrivate")).toEqual([]);

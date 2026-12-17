@@ -27,8 +27,9 @@ export interface SpaceMembersRead {
  * not held yet (a document's menu or dialog can need them before the
  * Space's page was ever opened). `spaceId` `null` asks for nothing.
  * `fresh` waits for the server's list: a change that says who loses
- * access must not go ahead on members this computer cached earlier, and
- * when the server could not be read over a cached list, that is a failure.
+ * access must not go ahead on members this computer cached earlier, nor
+ * on members read earlier this run while a newer read is out or failed;
+ * when the server could not be read, that is a failure.
  */
 export function useSpaceMembers(
   spaces: SpacesController,
@@ -45,7 +46,8 @@ export function useSpaceMembers(
     ready &&
     fresh &&
     home !== undefined &&
-    (home.fromCache || home.status === "error") &&
+    !home.gone &&
+    (home.fromCache || home.status === "error" || home.error !== null) &&
     !home.reloading;
   const asked = useRef<string | null>(null);
   const { openHome } = spaces;
@@ -66,13 +68,17 @@ export function useSpaceMembers(
   if (home?.gone === true) {
     return { home, members: undefined, failure: home.error ?? spaceMembersNotices.gone };
   }
-  const stale = fresh && home?.fromCache === true;
-  if (stale) {
-    // While the server is read again, its earlier error is no longer the answer.
+  const unsettled =
+    fresh &&
+    home !== undefined &&
+    (home.fromCache || home.reloading || home.status !== "loaded" || home.error !== null);
+  if (unsettled) {
+    // While the server is read (again), an earlier error is no longer the answer.
+    const reading = home.reloading || home.status === "loading" || home.status === "idle";
     return {
       home,
       members: undefined,
-      failure: home.reloading ? null : (home.error ?? spaceMembersNotices.notLoaded),
+      failure: reading ? null : (home.error ?? spaceMembersNotices.notLoaded),
     };
   }
   const members = home?.details?.members;

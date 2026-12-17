@@ -7,6 +7,7 @@ import {
   workspaceSpacesPath,
 } from "@zeke/shared";
 import { Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { afterEach } from "vitest";
 import { IpcChannel } from "../src/ipc.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
@@ -41,6 +42,11 @@ import {
 afterEach(removeCacheFolders);
 
 const linus = "linus-id";
+
+const listReads = (setup: ReturnType<typeof adaWorld>) =>
+  setup.world.server.requests.filter(
+    (request) => request.method === "GET" && request.path === workspaceSpacesPath(setup.engine),
+  ).length;
 
 describe("Managing a Space", () => {
   it.effect("renames and describes a Space: its home, the list and the cache follow", () =>
@@ -352,6 +358,56 @@ describe("Managing a Space while a read is out", () => {
             (yield* cache.spaceList(ada.id, setup.engine))?.spaces.map((space) => space.name),
             ["Renamed"],
           );
+        }),
+      );
+    }),
+  );
+
+  it.effect("never brings back a Space deleted while a rename's answer was out", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const spaces = yield* Spaces;
+          const cache = yield* Cache;
+          yield* spaces.openHome(ada.id, setup.engine, setup.research.id);
+          // The rename commits on the server, but its answer comes late.
+          const late = Promise.withResolvers<void>();
+          let renamed = false;
+          const answering = setup.world.server.answer;
+          setup.world.server.answer = async (input, init) => {
+            const renaming =
+              init?.method === "PATCH" &&
+              requestUrl(input).pathname === spacePath(setup.engine, setup.research.id);
+            const answer = await answering(input, init);
+            if (renaming) {
+              renamed = true;
+              await late.promise;
+            }
+            return answer;
+          };
+          const renaming = yield* Effect.forkChild(
+            spaces.updateSpace(ada.id, setup.engine, setup.research.id, { name: "Renamed" }),
+          );
+          yield* waitForSpaces(() => renamed);
+          // Another editor deletes the Space; a list read after that answers first.
+          setup.spaceRoutes.spaces.splice(0, 1);
+          yield* spaces.refresh(ada.id, setup.engine);
+          yield* waitForSpaces((view) => homeOf(view, setup.research.id)?.gone === true);
+          const reads = listReads(setup);
+          late.resolve();
+          assert.strictEqual((yield* Fiber.join(renaming)).status, "done");
+          const view = yield* spaces.view;
+          assert.deepStrictEqual(names(view), []);
+          assert.isTrue(homeOf(view, setup.research.id)?.gone);
+          assert.isUndefined(yield* cache.spaceHome(ada.id, setup.engine, setup.research.id));
+          assert.deepStrictEqual((yield* cache.spaceList(ada.id, setup.engine))?.spaces, []);
+          // And the Spaces are read again, so what the server holds now wins.
+          yield* TestClock.adjust("500 millis");
+          yield* waitForSpaces(() => listReads(setup) > reads);
+          const again = yield* waitForSpaces((latest) => latest.workspace?.reloading === false);
+          assert.deepStrictEqual(names(again), []);
+          assert.isTrue(homeOf(again, setup.research.id)?.gone);
         }),
       );
     }),
