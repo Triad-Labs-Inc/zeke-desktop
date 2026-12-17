@@ -250,7 +250,7 @@ const validateTextParagraphs = (
       );
     } else if (typeof rawEl.text !== "string") {
       push(`${elPath}.text`, "invalid_payload", "Text element text must be a string.");
-    } else {
+    } else if (!isStringArray(rawEl.bullets)) {
       push(
         `${elPath}.bullets`,
         "invalid_payload",
