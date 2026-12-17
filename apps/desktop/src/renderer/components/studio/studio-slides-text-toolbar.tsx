@@ -279,7 +279,7 @@ export function StudioSlidesTextToolbar({
       {markButton("underline")}
       <ColourMenu
         theme={theme}
-        boxColor={box?.color}
+        defaultColor={box?.color ?? theme.foreground}
         format={format}
         disabled={disabled}
         onColor={onColor}
@@ -358,14 +358,14 @@ export function StudioSlidesTextToolbar({
 /** Text colour: the theme's six colours, recent ones, and any custom value. */
 function ColourMenu({
   theme,
-  boxColor,
+  defaultColor,
   format,
   disabled,
   onColor,
 }: {
   readonly theme: StudioSlideTheme;
-  /** The box's own colour, which its text without a run colour takes. */
-  readonly boxColor: string | undefined;
+  /** The colour text without its own colour shows: the box's, else the theme's. */
+  readonly defaultColor: string;
   readonly format: SlideTextFormatState;
   readonly disabled: boolean;
   readonly onColor: (color: string) => void;
@@ -373,7 +373,7 @@ function ColourMenu({
   const [open, setOpen] = useState(false);
   const [recent, setRecent] = useState<ReadonlyArray<string>>([]);
   const [custom, setCustom] = useState("");
-  const shown = format.color === null ? null : (format.color ?? boxColor ?? theme.foreground);
+  const shown = format.color === null ? null : (format.color ?? defaultColor);
   const choose = (color: string) => {
     onColor(color);
     setRecent((colors) =>

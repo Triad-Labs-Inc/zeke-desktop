@@ -889,6 +889,16 @@ describe("inline text editing on a slide", () => {
     expect(swatch.getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("shows a box's own colour while editing text that has none", async () => {
+    renderBox(plain("Revenue"), { color: defaultStudioSlideTheme.accent });
+    startEditing();
+    fireEvent.click(screen.getByRole("button", { name: "Text colour" }));
+    const swatch = await screen.findByRole("button", {
+      name: `Accent, ${defaultStudioSlideTheme.accent}`,
+    });
+    expect(swatch.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("formats a whole selected box from the keyboard and the toolbar", () => {
     const { paragraphsNow, session } = renderBox(plain("One", "Two"));
     stage().focus();
