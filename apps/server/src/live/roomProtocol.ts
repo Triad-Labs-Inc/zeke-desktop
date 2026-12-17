@@ -44,6 +44,12 @@ export const RoomMember = Schema.Struct({
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
   /**
+   * The Spaces they are a member of: only they hear how many people have
+   * one of its documents open. A note stored before Spaces had none, and
+   * reads as an empty list until the next read of it.
+   */
+  spaceIds: Schema.Array(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+  /**
    * When the read that made the note was taken, in epoch microseconds by
    * Postgres' clock: the room keeps the newer of two notes (see
    * `roomRouting.ts`). Only ever compared with another such read time.
@@ -306,6 +312,17 @@ export interface RoomReaction {
  *   and nobody else's, to read their Spaces again. The Worker names only
  *   people who are or were in the Space, never a workspace owner or admin
  *   who is not. A room from before it ignores it.
+ *   With `read`, the room first applies it as `NotesRefreshed` does, so
+ *   whose Spaces changed is routed by them at once, and someone just
+ *   added to a Space hears the counts it already holds for it.
+ * - `SpaceDocPresence`: a doc's room says how many people have the doc
+ *   open, and which Space it is in. The room keeps it in memory only and
+ *   tells the connections whose note lists that Space, and nobody else's;
+ *   members of `previousSpaceId` (or of the Space the room held for the
+ *   doc) hear `0` when the doc left it. The doc's room repeats a count
+ *   that is not `0` now and then, so a room that woke without it learns it
+ *   again, and one the doc's room stopped repeating is dropped
+ *   (`roomSpacePresence.ts`).
  * - `DocCommentsChanged`: the comments of doc `docId` changed: tell the
  *   connections of `userIds`, and nobody else's. The Worker names only
  *   the people with `comment` or `edit` on the doc, never a viewer. A
@@ -420,7 +437,27 @@ export type RoomCommand =
     }
   | { readonly kind: "CustomEmojiChanged" }
   | { readonly kind: "DocsChanged"; readonly userIds: ReadonlyArray<string> }
-  | { readonly kind: "SpacesChanged"; readonly userIds: ReadonlyArray<string> }
+  | {
+      readonly kind: "SpacesChanged";
+      readonly userIds: ReadonlyArray<string>;
+      /**
+       * The notes of `userIds` read after a write that changed who is in
+       * a Space, so the room routes "here now" counts by the new
+       * membership at once; missing or `null` when there was no such
+       * write or the read failed (the next check reads them again).
+       */
+      readonly read?: RoomNotesRead | null;
+    }
+  | {
+      readonly kind: "SpaceDocPresence";
+      readonly docId: string;
+      /** The Space the doc is in now, or `null` when it is in none. */
+      readonly spaceId: string | null;
+      /** The Space the doc's room last told a count for, when it was another one. */
+      readonly previousSpaceId: string | null;
+      /** How many people have the doc open: one per person. */
+      readonly count: number;
+    }
   | {
       readonly kind: "DocCommentsChanged";
       readonly docId: string;

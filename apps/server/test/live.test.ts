@@ -299,6 +299,7 @@ describe("GET live", () => {
                 accessEndsAt: null,
                 channelIds: [generalId, secret.id].toSorted(),
                 conversationIds: [yield* notesIdOf(team, team.ada)],
+                spaceIds: [],
                 readAtMicros: request.value.note.readAtMicros,
               },
             );
@@ -609,6 +610,7 @@ describe("every write tells the workspace's room", () => {
             accessEndsAt: null,
             channelIds: [generalId],
             conversationIds: [yield* notesIdOf(team, team.mary)],
+            spaceIds: [],
             readAtMicros: readAtOf(told[0]),
           });
           assert.deepStrictEqual(told[0], {
@@ -678,6 +680,7 @@ describe("every write tells the workspace's room", () => {
                     accessEndsAt: null,
                     channelIds: [generalId],
                     conversationIds: [yield* notesIdOf(team, team.eve)],
+                    spaceIds: [],
                     readAtMicros: readAtOf(told[0]),
                   },
                 ],

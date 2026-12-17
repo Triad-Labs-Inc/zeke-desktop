@@ -884,6 +884,27 @@ describe("workspace shell wire contracts", () => {
     }
   });
 
+  it("ignores a Space doc's head count, which the phone does not show", () => {
+    const text = writeLiveNotice({
+      _tag: "SpaceDocHereNow",
+      spaceId: acmeWorkspace.id,
+      docId: generalChannel.id,
+      count: 2,
+    });
+    expect(sharedReadLiveNotice(text)?.["_tag"]).toBe("SpaceDocHereNow");
+    expect(readLiveNotice(text)).toBeUndefined();
+    // A Hello with counts reads as before: the people, nothing more.
+    const hello = readLiveNotice(
+      JSON.stringify({
+        _tag: "Hello",
+        protocolVersion: 1,
+        people: [],
+        hereNow: [{ spaceId: acmeWorkspace.id, docId: generalChannel.id, count: 2 }],
+      }),
+    );
+    expect(hello).toEqual({ _tag: "Hello", protocolVersion: 1, people: [] });
+  });
+
   it("ignores what the shared reader ignores", () => {
     const channelId = generalChannel.id;
     const texts = [

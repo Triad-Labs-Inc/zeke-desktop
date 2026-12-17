@@ -12,7 +12,7 @@ import {
   spaceDescriptionMaxLength,
   spaceNameMaxLength,
 } from "@zeke/shared/docRules";
-import { Context, Duration, Effect, Layer, Result } from "effect";
+import { Context, Duration, Effect, Layer, Predicate, Result } from "effect";
 import type { DocsAnswer } from "../../docsIpc.ts";
 import type { NewSpace, SpaceEdit } from "../../spacesIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
@@ -20,9 +20,17 @@ import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
 import { callFailureSentence, callNotices } from "../docs/docNotices.ts";
 import { ServerApi, type SpacesCallFailure } from "../ServerApi.ts";
+import { Live } from "../live/Live.ts";
 import { makeSelectedWorkspaceCore } from "../workspaceLists/selectedWorkspaceList.ts";
+import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
+  hereNowChanged,
+  type HereNowCounts,
+  hereNowListed,
+  hereNowSaid,
+  hereNowWithoutSpace,
   homeOf,
+  noneHereNow,
   isSpacesOf,
   isStaleLoad,
   noticeChangesSpaces,
@@ -62,6 +70,13 @@ import {
  * - On `SpacesChanged`, and on each catch-up after a connection opened (a
  *   notice may have been lost), the list and every home held are read
  *   again, coalesced and a moment later.
+ * - "Here now" (how many people have each of the Spaces' documents open)
+ *   comes from each workspace's live connection alone: each `Hello` says
+ *   all of it, each `SpaceDocHereNow` one change. It is held in memory for
+ *   every workspace in the rail, the ones not on screen included, so
+ *   coming back to one shows its counts at once, and never saved to this
+ *   computer's cache. A Space that leaves the list takes its counts with
+ *   it, so they never come back stale if the person is added again.
  * - Creating a Space adds its first members in the same request: the
  *   server makes all of it or nothing.
  * - Managing a Space (renaming or describing it, its members and roles,
@@ -108,6 +123,9 @@ export class SpacesListener extends Context.Service<
 /** How long a notice's reload waits, so a burst of notices reads the lists once. */
 export const spacesReloadDelay = Duration.millis(400);
 
+/** Where a workspace's counts are kept in `Spaces`. */
+const hereNowKey = (accountId: string, workspaceId: string) => `${accountId} ${workspaceId}`;
+
 const refused = (message: string) => ({ status: "error", message }) as const;
 
 const makeSpaces = Effect.gen(function* () {
@@ -115,11 +133,83 @@ const makeSpaces = Effect.gen(function* () {
   const server = yield* ServerApi;
   const cache = yield* Cache;
   const listener = yield* SpacesListener;
+  const live = yield* Live;
+  const workspaces = yield* Workspaces;
+  const scope = yield* Effect.scope;
   let lastLoad = 0;
   /** A new number for a load, or an action applied as one: later than every one before. */
   const nextLoad = Effect.sync(() => {
     lastLoad += 1;
     return lastLoad;
+  });
+
+  /** Each workspace's counts, by account and workspace: the one place they are kept. */
+  const hereNowKept = new Map<string, HereNowCounts>();
+  const hereNowOf = (accountId: string, workspaceId: string) =>
+    hereNowKept.get(hereNowKey(accountId, workspaceId)) ?? noneHereNow;
+
+  /** Changes a workspace's counts kept, at once; whether they changed. */
+  const keepHereNow = (
+    accountId: string,
+    workspaceId: string,
+    change: (held: HereNowCounts) => HereNowCounts,
+  ): boolean => {
+    const held = hereNowOf(accountId, workspaceId);
+    const next = change(held);
+    if (next === held) {
+      return false;
+    }
+    if (next.size === 0) {
+      hereNowKept.delete(hereNowKey(accountId, workspaceId));
+    } else {
+      hereNowKept.set(hereNowKey(accountId, workspaceId), next);
+    }
+    return true;
+  };
+
+  /** Shows the counts kept for the workspace, if it is the one held. */
+  const showHereNow = (accountId: string, workspaceId: string) =>
+    updateFor(
+      accountId,
+      workspaceId,
+      (latest) => {
+        const kept = hereNowOf(accountId, workspaceId);
+        return latest.hereNow === kept ? latest : { ...latest, hereNow: kept };
+      },
+      false,
+    );
+
+  /** {@link keepHereNow}, then shows them. */
+  const changeHereNow = (
+    accountId: string,
+    workspaceId: string,
+    change: (held: HereNowCounts) => HereNowCounts,
+  ) =>
+    keepHereNow(accountId, workspaceId, change) ? showHereNow(accountId, workspaceId) : Effect.void;
+
+  /** Forgets the counts of workspaces no longer in the rail, or of an account no longer on it. */
+  const forgetHereNowOfLeftWorkspaces = Effect.gen(function* () {
+    const view = yield* workspaces.view;
+    const inRail = new Set<string>();
+    for (const account of view.accounts) {
+      if (account.status !== "loaded") {
+        // Not read yet: its workspaces are not known to be gone.
+        for (const key of hereNowKept.keys()) {
+          if (key.startsWith(`${account.accountId} `)) {
+            inRail.add(key);
+          }
+        }
+        continue;
+      }
+      for (const workspace of account.workspaces) {
+        inRail.add(hereNowKey(account.accountId, workspace.id));
+      }
+    }
+    for (const key of hereNowKept.keys()) {
+      if (!inRail.has(key)) {
+        hereNowKept.delete(key);
+      }
+    }
   });
 
   const list = yield* makeSelectedWorkspaceCore<SpacesState>({
@@ -131,10 +221,14 @@ const makeSpaces = Effect.gen(function* () {
     prepare: (accountId, workspaceId): Effect.Effect<void> =>
       Effect.gen(function* () {
         const cached = yield* cache.spaceList(accountId, workspaceId);
+        yield* forgetHereNowOfLeftWorkspaces;
         yield* updateFor(
           accountId,
           workspaceId,
-          (latest: SpacesState) => withCachedSpaces(latest, cached),
+          (latest: SpacesState) => ({
+            ...withCachedSpaces(latest, cached),
+            hereNow: hereNowOf(accountId, workspaceId),
+          }),
           false,
         );
       }),
@@ -190,6 +284,9 @@ const makeSpaces = Effect.gen(function* () {
           yield* list.reloadSoon(accountId, workspaceId);
         }
         if (isSpacesOf(latest, accountId, workspaceId) && latest.listedLoad === number) {
+          yield* changeHereNow(accountId, workspaceId, (counts) =>
+            hereNowListed(counts, answer.success.spaces, number),
+          );
           // The person is not in these any more: their homes stay off this computer.
           yield* Effect.forEach(
             latest.homes.filter(
@@ -276,6 +373,23 @@ const makeSpaces = Effect.gen(function* () {
         false,
       );
     });
+
+  // Every workspace's connection, not only the one on screen: kept at
+  // once, in the order heard, and shown after.
+  yield* live.followNotices(({ accountId, workspaceId, notice }) =>
+    Effect.suspend(() => {
+      const changed = Predicate.isTagged(notice, "Hello")
+        ? keepHereNow(accountId, workspaceId, (held) =>
+            hereNowSaid(held, notice.hereNow ?? [], lastLoad),
+          )
+        : Predicate.isTagged(notice, "SpaceDocHereNow")
+          ? keepHereNow(accountId, workspaceId, (held) => hereNowChanged(held, notice, lastLoad))
+          : false;
+      return changed
+        ? Effect.forkIn(showHereNow(accountId, workspaceId), scope).pipe(Effect.asVoid)
+        : Effect.void;
+    }),
+  );
 
   yield* list.start((heard, held) =>
     noticeChangesSpaces(heard.notice)
@@ -418,6 +532,9 @@ const makeSpaces = Effect.gen(function* () {
     Effect.gen(function* () {
       const number = yield* nextLoad;
       yield* updateFor(accountId, workspaceId, (latest) => withoutSpace(latest, number, spaceId));
+      yield* changeHereNow(accountId, workspaceId, (counts) =>
+        hereNowWithoutSpace(counts, spaceId),
+      );
       yield* forgetOnDisk(accountId, workspaceId, spaceId);
     });
 
@@ -462,7 +579,10 @@ const makeSpaces = Effect.gen(function* () {
     // Numbered when it answered: no read from before then brings the Space back.
     change(accountId, workspaceId, spaceId, what, call, (_answer, { answered }) => ({
       update: (latest) => withoutSpace(latest, answered, spaceId),
-      keep: forgetOnDisk(accountId, workspaceId, spaceId),
+      keep: Effect.andThen(
+        changeHereNow(accountId, workspaceId, (counts) => hereNowWithoutSpace(counts, spaceId)),
+        forgetOnDisk(accountId, workspaceId, spaceId),
+      ),
       value: null,
     }));
 

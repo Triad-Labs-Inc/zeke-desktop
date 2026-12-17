@@ -1,6 +1,6 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { docPing, docPong, docSyncCloseCodes } from "@zeke/shared/docSyncProtocol";
-import { Clock, Effect, Option } from "effect";
+import { Clock, Duration, Effect, Exit, Option, Semaphore } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { connectDocProjectionWriter } from "./docProjectionQueue.ts";
@@ -11,8 +11,9 @@ import {
   type DocSocket,
   makeDocRoomCore,
 } from "./docRoomCore.ts";
-import type { DocRoleNow, DocRolesRead } from "@zeke/db";
+import Room from "../live/Room.ts";
 import {
+  type DocRoomAccessChange,
   type DocRoomAttachment,
   type DocRoomCheck,
   decodeDocConnectRequest,
@@ -37,6 +38,8 @@ import { type DocSql, makeDocRoomStorage } from "./docRoomStorage.ts";
  * Only the Worker reaches it: the upgrade it forwards with the checked
  * `DocRoomConnectRequest`, the `check`, `accessChanged`, `formatVersionChanged`,
  * `addCommentMark`, `seedSnapshot` and `docDeleted` RPC methods, and the projection consumer's read-only `readSnapshot`.
+ * For a doc in a Space it tells the workspace's room (`live/Room.ts`,
+ * through its `tell`) how many people have it open (`docRoomSpaceCount.ts`).
  * After edits it sends a job to the doc projection queue
  * (`docProjectionQueue.ts`), whose producer binding it declares here, on
  * a Worker with a database only. It never logs a doc's content or an id.
@@ -60,6 +63,9 @@ const ownBuffer = (value: Uint8Array): ArrayBuffer => {
   copy.set(value);
   return copy.buffer;
 };
+
+/** How long telling the workspace's room a head count may take. */
+const spaceCountTellTimeout = Duration.seconds(2);
 
 /** Cached decoded attachment per live WebSocket so steady-state messages avoid re-decoding. */
 interface CachedAttachment {
@@ -100,6 +106,8 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
     const roomState = yield* Cloudflare.DurableObjectState;
     // Sends nowhere without a database: there is no readable copy to update.
     const sendProjection = yield* connectDocProjectionWriter;
+    // The workspaces' rooms, told a Space doc's head count.
+    const rooms = yield* Room;
 
     // Runs each time the object is constructed, a wake from hibernation
     // included, under the runtime's concurrency gate.
@@ -123,7 +131,6 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
       const attachmentCache = new WeakMap<object, CachedAttachment>();
       // The open sockets as of the current event, read once at its start.
       let current: Array<DocSocket> = [];
-      const core = makeDocRoomCore({ storage, sockets: () => current });
 
       const lastPingOf = (socket: Cloudflare.WebSocket): (() => number | null) => {
         let cached: number | null | undefined;
@@ -159,6 +166,11 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
             .pipe(Effect.catchDefect(() => Effect.void));
         }
       }
+
+      // Read before the core is made: one that wakes from hibernation with
+      // people here starts from their sockets (`docRoomSpaceCount.ts`).
+      yield* readSockets;
+      const core = makeDocRoomCore({ storage, sockets: () => current });
 
       let armedAt = yield* roomState.storage.getAlarm();
 
@@ -205,11 +217,71 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
         core.projectionDone(due, sent, yield* Clock.currentTimeMillis);
       });
 
-      /** After any event: sends a projection job that is due, then rearms. */
+      // One head count told at a time, in order: a caller that finds one on
+      // its way waits for it, so the deleted doc's `0` is never skipped.
+      const spaceCountTurn = yield* Semaphore.make(1);
+
+      /**
+       * Tells the workspace's room the head count that is due, if one is,
+       * and records whether it was told; one not told is tried again later.
+       * `immediate` tells a change without the wait between reports. The
+       * report is always settled, even when the telling is interrupted, so
+       * the next one is never held back for good.
+       */
+      const flushSpaceCount = (immediate: boolean) =>
+        Semaphore.withPermit(
+          spaceCountTurn,
+          Effect.acquireUseRelease(
+            Effect.map(Clock.currentTimeMillis, (now) => core.takeSpaceCount(now, immediate)),
+            (due) =>
+              due === null
+                ? Effect.succeed(false)
+                : rooms
+                    .getByName(due.workspaceId)
+                    .tell({
+                      kind: "SpaceDocPresence",
+                      docId: due.docId,
+                      spaceId: due.spaceId,
+                      previousSpaceId: due.previousSpaceId,
+                      count: due.count,
+                    })
+                    .pipe(
+                      Effect.timeout(spaceCountTellTimeout),
+                      Effect.as(true),
+                      // A fixed sentence, never the cause: it could hold an id.
+                      Effect.catchCause(() =>
+                        Effect.logWarning("A doc's head count could not be told.").pipe(
+                          Effect.as(false),
+                        ),
+                      ),
+                    ),
+            (due, exit) =>
+              due === null
+                ? Effect.void
+                : Effect.map(Clock.currentTimeMillis, (now) =>
+                    core.spaceCountDone(due, Exit.isSuccess(exit) && exit.value, now),
+                  ),
+          ),
+        );
+
+      /**
+       * Tells a due head count in the background, then rearms for its retry
+       * or repeat: opening or closing a doc never waits on the workspace's
+       * room.
+       */
+      const flushSpaceCountLater = roomState.waitUntil(
+        Effect.gen(function* () {
+          yield* flushSpaceCount(false);
+          yield* rearm(false);
+        }),
+      );
+
+      /** After any event: sends a projection job and a head count that are due, then rearms. */
       const afterChange = (exact: boolean) =>
         Effect.gen(function* () {
           yield* flushProjection;
           yield* rearm(exact);
+          yield* flushSpaceCountLater;
         });
 
       /** Reads the open sockets, runs `use` with them, then settles ({@link afterChange}). */
@@ -247,6 +319,7 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
             yield* Clock.currentTimeMillis,
           );
           yield* rearm(false);
+          yield* flushSpaceCountLater;
           return response;
         }),
 
@@ -254,7 +327,7 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
         check: (input: DocRoomCheck) => withSockets((now) => core.check(input, now)),
 
         /** A write changed these people's roles on the doc. */
-        accessChanged: (changes: DocRolesRead<DocRoleNow>) =>
+        accessChanged: (changes: DocRoomAccessChange) =>
           withSockets((now) => core.accessChanged(changes, now)),
 
         /** The doc's stored format rose: older connections take it; whether the room holds the doc. */
@@ -281,6 +354,11 @@ export default class DocRoom extends Cloudflare.DurableObject<DocRoom>()(
           Effect.gen(function* () {
             yield* readSockets;
             core.docDeleted();
+            // Its Space's members see nobody here any more, now: the room's
+            // storage and alarm go next, so a later report would never go.
+            // A `0` that times out is still cleared by `DocsChanged` and the
+            // workspace room's sweep of counts no longer repeated.
+            yield* flushSpaceCount(true);
             yield* roomState.storage.deleteAlarm();
             armedAt = null;
             yield* roomState.storage.deleteAll();

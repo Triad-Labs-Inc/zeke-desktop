@@ -8,6 +8,7 @@ import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { useSpaceMembers } from "../lib/useSpaceMembers.ts";
 import { cn } from "../lib/utils.ts";
+import { HereNowBadge } from "./here-now-badge.tsx";
 import type { DocDialogRequest } from "./doc-dialogs.tsx";
 import { KindIcon } from "./doc-kind-mark.tsx";
 import { Button } from "./ui/button.tsx";
@@ -207,18 +208,22 @@ export const hasDocActions = (
 
 /**
  * One doc: opens it. A quiet dot says edits made here have not reached
- * the server yet. `menu` is its ⋯, if it has any action.
+ * the server yet; a Space doc people have open says how many, as its
+ * Space's home does (A2). `menu` is its ⋯, if it has any action.
  */
 export function DocRow({
   doc,
   current,
   unsent,
+  hereNow = 0,
   onOpen,
   menu,
 }: {
   doc: DocEncoded;
   current: boolean;
   unsent: boolean;
+  /** How many people have it open now ("here now"). */
+  hereNow?: number;
   onOpen: () => void;
   menu: ReactNode;
 }) {
@@ -238,6 +243,7 @@ export function DocRow({
           className={cn("size-[15px]", kind === "doc" && "stroke-current")}
         />
         <span className="min-w-0 flex-1 truncate">{docTitleOf(doc.title)}</span>
+        <HereNowBadge count={hereNow} size="sidebar" />
         {unsent ? (
           <>
             <span

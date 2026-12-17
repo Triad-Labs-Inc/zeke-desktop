@@ -67,6 +67,14 @@ const makeSpaceDocRoom = (team: Team) => {
     sockets: () => sockets.filter((socket) => socket.closedWith === undefined),
   });
 
+  /** Tells the head count that is due, as `DocRoom.ts` does after every event. */
+  const tellCount = (now: number) => {
+    const due = core.takeSpaceCount(now);
+    if (due !== null) {
+      core.spaceCountDone(due, true, now);
+    }
+  };
+
   /**
    * Opens the doc's live route as `session`, as the apps do (bearer token,
    * upgrade, no kinds for a prose doc), and opens what the Worker forwarded
@@ -78,7 +86,7 @@ const makeSpaceDocRoom = (team: Team) => {
         headers: { ...bearer(session.token), upgrade: "websocket" },
       });
       if (answer.status !== fakeRoomStatus) {
-        return { status: answer.status, socket: undefined };
+        return { status: answer.status, socket: undefined, connectRequest: undefined };
       }
       const forwarded = team.recordedDocRooms.connects.splice(0).at(-1);
       const request = decodeDocConnectRequest(forwarded?.headers[docConnectionHeader] ?? "");
@@ -90,7 +98,8 @@ const makeSpaceDocRoom = (team: Team) => {
       const socket = makeSocket();
       sockets.push(socket);
       core.open(socket, connectRequest, now);
-      return { status: answer.status, socket };
+      tellCount(now);
+      return { status: answer.status, socket, connectRequest };
     });
 
   /** Hands the room every role change the routes told it, at `now`. */
@@ -107,7 +116,7 @@ const makeSpaceDocRoom = (team: Team) => {
     }
   };
 
-  return { core, connect, deliverPushes, deliverChecks };
+  return { core, connect, deliverPushes, deliverChecks, tellCount };
 };
 
 /** The role a socket holds now, and the role of the last `Hello` the room sent it. */
@@ -181,6 +190,7 @@ describe("an open Space doc when its Space's membership changes", () => {
           team.recordedDocRooms.accessChanges.splice(0);
           if (first !== undefined) first.pingedAt = start + deadlineMs - 1;
           room.core.alarm(start + deadlineMs - 1);
+          room.tellCount(start + deadlineMs - 1);
           assert.deepStrictEqual(roleOf(first), { attached: "edit", told: "edit" });
           // At its check deadline the room closes it, to check again.
           assert.strictEqual(room.core.nextAlarmAt(), start + deadlineMs);

@@ -1004,12 +1004,11 @@ export const tellDocsChanged = (workspaceId: string, userIds: ReadonlyArray<stri
   });
 
 /**
- * Spaces of `userIds` changed (one created, renamed, deleted, or its
- * members changed): their connections hear `SpacesChanged` and read their
- * Spaces again; nobody else's do. The caller names only people who are or
- * were in the Space, from our rows, never a workspace owner or admin who
- * is not. No one named: nothing is told.
- * In the background, like every telling.
+ * Spaces of `userIds` changed without changing who is in one (a Space
+ * renamed): their connections hear `SpacesChanged` and read their Spaces
+ * again; nobody else's do. The caller names only people who are or were in
+ * the Space, from our rows, never a workspace owner or admin who is not.
+ * No one named: nothing is told. In the background, like every telling.
  */
 export const tellSpacesChanged = (workspaceId: string, userIds: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -1017,5 +1016,38 @@ export const tellSpacesChanged = (workspaceId: string, userIds: ReadonlyArray<st
       return;
     }
     const rooms = yield* Rooms;
-    yield* rooms.inBackground(rooms.tell(workspaceId, { kind: "SpacesChanged", userIds }));
+    yield* rooms.inBackground(
+      rooms.tell(workspaceId, { kind: "SpacesChanged", userIds, read: null }),
+    );
+  });
+
+/**
+ * {@link tellSpacesChanged} after a write that changed who is in a Space
+ * (one created or deleted, a member added, changed, removed or gone): the
+ * notes of `userIds` are read again after the write and go with it, so the
+ * room stops routing a Space's "here now" counts to someone taken out of
+ * it at once. A failed read is logged and sends none: the room keeps the
+ * older notes until the person's next check.
+ */
+export const tellSpaceMembershipChanged = (
+  member: WorkspaceMember,
+  userIds: ReadonlyArray<string>,
+) =>
+  Effect.gen(function* () {
+    if (userIds.length === 0) {
+      return;
+    }
+    const rooms = yield* Rooms;
+    const notes = yield* RoutingNotes;
+    yield* rooms.inBackground(
+      Effect.gen(function* () {
+        const read = yield* notes.forUsers(member, userIds).pipe(
+          Effect.catchTag("WorkspacesUnavailable", () =>
+            // A fixed sentence, never the cause: it could hold an id.
+            Effect.logWarning("Reading notes after a Space change failed.").pipe(Effect.as(null)),
+          ),
+        );
+        yield* rooms.tell(member.workspaceId, { kind: "SpacesChanged", userIds, read });
+      }),
+    );
   });

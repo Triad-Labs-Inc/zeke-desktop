@@ -69,6 +69,7 @@ describe("connecting to a doc's room", () => {
       role: "edit" as const,
       formatVersion: 1,
       readAtMicros: start,
+      spaceId: null,
     };
     expect(room.core.admit(other, start)).toEqual({ kind: "refused" });
     expect(
@@ -546,6 +547,7 @@ describe("deleting the doc", () => {
           role: "edit",
           formatVersion: 1,
           readAtMicros: start + 2,
+          spaceId: null,
         },
         start + 2,
       ),

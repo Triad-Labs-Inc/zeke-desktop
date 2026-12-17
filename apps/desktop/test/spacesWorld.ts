@@ -5,6 +5,7 @@ import { Docs, DocsListener } from "../src/main/docs/Docs.ts";
 import { DocSync, DocSyncListener } from "../src/main/docs/DocSync.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
 import { Spaces, SpacesListener } from "../src/main/spaces/Spaces.ts";
+import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
   ada,
   grace,
@@ -68,7 +69,9 @@ export const adaWorld = (cacheFolder = makeCacheFolder()): Setup => {
 
 export const run = <A, E>(
   setup: Setup,
-  use: (views: Array<SpacesView>) => Effect.Effect<A, E, Spaces | Docs | DocSync | Cache>,
+  use: (
+    views: Array<SpacesView>,
+  ) => Effect.Effect<A, E, Spaces | Docs | DocSync | Cache | Workspaces>,
   done: (view: SpacesView) => boolean = (view) =>
     view.workspace?.status === "loaded" && !view.workspace.fromCache,
 ) => {

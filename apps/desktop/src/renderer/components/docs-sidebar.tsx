@@ -135,6 +135,7 @@ export function DocsSidebar({
       doc={doc}
       current={doc.id === currentId}
       unsent={unsent.has(doc.id)}
+      hereNow={docs.spaces.hereNowOf(doc)}
       onOpen={() => openDoc(doc.id)}
       menu={
         hasDocActions(doc, role, docs) ? (

@@ -1,6 +1,7 @@
+import type { DocRolesWithSpace } from "@zeke/db";
 import { DocRole } from "@zeke/shared";
 import type { DocAccessRole } from "@zeke/shared/docRules";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 
 /**
  * What the Worker and a doc's room exchange, and what the room keeps on
@@ -32,6 +33,13 @@ export const DocRoomConnectRequest = Schema.Struct({
   role: DocRole,
   formatVersion: Schema.Int,
   readAtMicros: Schema.Int,
+  /**
+   * The Space the doc is in, read with the role, or `null`: the room
+   * tells that Space's members how many people have it open. Missing from
+   * a Worker from before Spaces: none, read at `0`, so it never overrides
+   * a newer connection's read of the Space.
+   */
+  spaceId: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 export type DocRoomConnectRequest = typeof DocRoomConnectRequest.Type;
@@ -67,6 +75,14 @@ export const DocRoomAttachment = Schema.Struct({
   checkedAt: Schema.Finite,
   /** When Postgres read the role it holds (its clock, epoch microseconds). */
   roleReadAtMicros: Schema.Int,
+  /**
+   * The doc's Space as Postgres read it at `spaceReadAtMicros` (its
+   * clock), or `null`: the room's Space is the newest read among its
+   * connections (`docRoomSpaceCount.ts`). An attachment from before
+   * Spaces has none, read at `0`.
+   */
+  spaceId: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
+  spaceReadAtMicros: Schema.Int.pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))),
 });
 
 export type DocRoomAttachment = typeof DocRoomAttachment.Type;
@@ -87,4 +103,14 @@ export interface DocRoomCheck {
   readonly readAtMicros: number;
   /** Optional while an older Worker during a rolling deploy calls a newer DocRoom DO. */
   readonly formatVersion?: number;
+  /** The doc's Space, read with the role; missing from an older Worker. */
+  readonly spaceId?: string | null;
 }
+
+/**
+ * A write's read of roles on the doc (`accessChanged`), with the doc's
+ * Space from the same select, which follows the clock read that gives
+ * both their `readAtMicros`; `undefined` when the doc is gone or from an
+ * older Worker.
+ */
+export type DocRoomAccessChange = DocRolesWithSpace;

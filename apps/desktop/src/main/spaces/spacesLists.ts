@@ -1,4 +1,11 @@
-import type { DocsStatus, LiveNotice, SpaceDetails, SpaceSummary, SpacesView } from "@zeke/shared";
+import type {
+  DocsStatus,
+  LiveNotice,
+  LiveSpaceDocCount,
+  SpaceDetails,
+  SpaceSummary,
+  SpacesView,
+} from "@zeke/shared";
 import { byNameThenId } from "@zeke/shared/docRules";
 import { Predicate } from "effect";
 import type { CachedSpaceList } from "../cache/cacheSpaces.ts";
@@ -92,7 +99,29 @@ export interface SpacesState extends Loadable {
   readonly listedLoad: number;
   /** The homes opened this run in this workspace, in the order they were opened. */
   readonly homes: ReadonlyArray<SpaceHomeState>;
+  /**
+   * How many people have each of the Spaces' documents open now ("here
+   * now"), by doc id, from the workspace's live connection: memory only,
+   * never this computer's cache, and only counts above `0`.
+   */
+  readonly hereNow: HereNowCounts;
 }
+
+/** One document's head count, and the Space the room said it is in. */
+export interface HereNow {
+  readonly spaceId: string;
+  readonly count: number;
+  /**
+   * The latest load number taken when it was heard: a list load numbered
+   * after it that leaves its Space out drops it ({@link hereNowListed}).
+   */
+  readonly heard: number;
+}
+
+/** A workspace's counts, by doc id. */
+export type HereNowCounts = ReadonlyMap<string, HereNow>;
+
+export const noneHereNow: HereNowCounts = new Map();
 
 export const isSpacesOf = (
   state: SpacesState | undefined,
@@ -109,6 +138,7 @@ export const spacesFor = (accountId: string, workspaceId: string): SpacesState =
   changedDuring: -1,
   listedLoad: 0,
   homes: [],
+  hereNow: noneHereNow,
 });
 
 /** What this computer's cache held, shown until the server answers. */
@@ -276,6 +306,98 @@ export const withHomeLoadFailed = (
   gone: boolean,
 ): SpaceHomeState => loadFailed(home, load, error, gone, (latest) => ({ ...latest, gone }));
 
+/**
+ * The counts a `Hello` says, in place of every count held: the room sends
+ * one on every connection and after every check, so a count lost or left
+ * over (a reconnect, a room that restarted) is put right by it. `heard` is
+ * the latest load number taken.
+ */
+export const hereNowSaid = (
+  held: HereNowCounts,
+  counts: ReadonlyArray<LiveSpaceDocCount>,
+  heard: number,
+): HereNowCounts => {
+  if (counts.length === 0 && held.size === 0) {
+    return held;
+  }
+  return new Map(
+    counts
+      .filter((each) => each.count > 0)
+      .map((each) => [each.docId, { spaceId: each.spaceId, count: each.count, heard }] as const),
+  );
+};
+
+/** One document's count changed (`SpaceDocHereNow`); `0` takes it away. */
+export const hereNowChanged = (
+  held: HereNowCounts,
+  said: LiveSpaceDocCount,
+  heard: number,
+): HereNowCounts => {
+  const before = held.get(said.docId);
+  if (said.count <= 0) {
+    // A `0` for another Space than the one held is late: the doc moved since.
+    if (before === undefined || before.spaceId !== said.spaceId) {
+      return held;
+    }
+    const next = new Map(held);
+    next.delete(said.docId);
+    return next;
+  }
+  if (before?.spaceId === said.spaceId && before.count === said.count) {
+    return held;
+  }
+  return new Map(held).set(said.docId, { spaceId: said.spaceId, count: said.count, heard });
+};
+
+/**
+ * The counts after list load `load` answered `spaces`: a count of a Space
+ * it leaves out, heard before the load was taken, goes, since the person
+ * is not in that Space any more and its room stopped telling them. One
+ * heard since may be for a Space this list was read too early to have.
+ */
+export const hereNowListed = (
+  held: HereNowCounts,
+  spaces: ReadonlyArray<SpaceSummary>,
+  load: number,
+): HereNowCounts => {
+  const listed = new Set(spaces.map((space) => space.id));
+  const kept = [...held].filter(([, here]) => listed.has(here.spaceId) || here.heard >= load);
+  return kept.length === held.size ? held : new Map(kept);
+};
+
+/** The counts without those of `spaceId`, a Space the person is not in any more. */
+export const hereNowWithoutSpace = (held: HereNowCounts, spaceId: string): HereNowCounts => {
+  const kept = [...held].filter(([, here]) => here.spaceId !== spaceId);
+  return kept.length === held.size ? held : new Map(kept);
+};
+
+/** {@link hereNowSaid} on `state`, heard at its latest load. */
+export const withHereNowSaid = (
+  state: SpacesState,
+  counts: ReadonlyArray<LiveSpaceDocCount>,
+): SpacesState => {
+  const hereNow = hereNowSaid(state.hereNow, counts, state.load);
+  return hereNow === state.hereNow ? state : { ...state, hereNow };
+};
+
+/** {@link hereNowChanged} on `state`, heard at its latest load. */
+export const withHereNow = (state: SpacesState, said: LiveSpaceDocCount): SpacesState => {
+  const hereNow = hereNowChanged(state.hereNow, said, state.load);
+  return hereNow === state.hereNow ? state : { ...state, hereNow };
+};
+
+/**
+ * The counts of the Spaces listed now. Only the view filters: a count can
+ * arrive while an older list read is on its way, before its Space is
+ * listed, and shows once it is; the next `Hello` drops any left over.
+ */
+const listedHereNow = (state: SpacesState) => {
+  const listed = new Set(state.spaces.map((space) => space.id));
+  return [...state.hereNow]
+    .filter(([, here]) => listed.has(here.spaceId))
+    .map(([docId, here]) => ({ docId, spaceId: here.spaceId, count: here.count }));
+};
+
 export const spacesViewOf = (state: SpacesState | undefined): SpacesView => ({
   _tag: "SpacesView",
   workspace:
@@ -290,5 +412,6 @@ export const spacesViewOf = (state: SpacesState | undefined): SpacesView => ({
           reloading: state.reloading,
           error: state.error,
           homes: state.homes.map(({ load: _load, ...home }) => home),
+          hereNow: listedHereNow(state),
         },
 });

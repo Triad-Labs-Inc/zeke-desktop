@@ -31,7 +31,7 @@ import { requestedDocKinds, signedInMember, signedInMemberAndDoc } from "./signe
 import { Spaces } from "./Spaces.ts";
 import { tellDocAccessChanged, tellSpaceChanged } from "./tellDocRooms.ts";
 import { tellInboxChanged } from "./tellOwnRooms.ts";
-import { tellDocsChanged, tellSpacesChanged } from "./tellRooms.ts";
+import { tellDocsChanged, tellSpaceMembershipChanged, tellSpacesChanged } from "./tellRooms.ts";
 
 /**
  * The routes of a workspace's Spaces, under `/api/workspaces/<id>` (the
@@ -143,7 +143,7 @@ const createSpace = (rawWorkspaceId: string) =>
     const body = yield* decodeJsonBody(CreateSpaceRequest, invalidCreateRequest);
     const created = yield* (yield* Spaces).create(member, body);
     // Its creator's other devices and its first members list it.
-    yield* tellSpacesChanged(member.workspaceId, created.affectedUserIds);
+    yield* tellSpaceMembershipChanged(member, created.affectedUserIds);
     return yield* encodeSpaceDetails(toSpaceDetails(created.space), privateResponse);
   });
 
@@ -243,7 +243,7 @@ export const moveDocToSpace = (rawWorkspaceId: string, rawDocId: string) =>
     yield* tellDocsChanged(member.workspaceId, moved.affectedUserIds);
     // Everyone who had it or has it now: the old Space's members who are
     // not in the new one lose it, those in both take the new Space's role.
-    yield* tellDocAccessChanged(access, moved.changedUserIds);
+    yield* tellDocAccessChanged(access, moved.changedUserIds, { moved: true });
     if (moved.ownerInboxChanged) {
       yield* tellInboxChanged(member);
     }

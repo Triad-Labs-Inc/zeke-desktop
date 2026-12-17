@@ -234,3 +234,23 @@ export function spaceHomeViewOf(
   // A docs list that failed to load says nothing of whether the Space is empty.
   return home.status === "error" || docs.failed ? { kind: "failed" } : { kind: "empty" };
 }
+
+/**
+ * How many people have `doc` open now ("here now", A2): `0` unless the
+ * workspace's room said so for the Space the doc is in, so a count left
+ * from before the doc moved never shows.
+ */
+export function hereNowOf(
+  workspace: Pick<WorkspaceSpaces, "hereNow"> | undefined,
+  doc: Pick<DocEncoded, "id" | "spaceId">,
+): number {
+  const spaceId = doc.spaceId ?? null;
+  if (spaceId === null) {
+    return 0;
+  }
+  const said = workspace?.hereNow.find((each) => each.docId === doc.id);
+  return said !== undefined && said.spaceId === spaceId ? said.count : 0;
+}
+
+/** A2's words for a head count. */
+export const hereNowLabel = (count: number) => `${count} here now`;

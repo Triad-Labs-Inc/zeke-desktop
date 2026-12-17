@@ -89,6 +89,21 @@ frame lists the connections whose cursors may show and clients drop every other 
 `Cursor` frame names nobody), relays it to the others only, and ignores a viewer's. Cursor frames
 have their own rate window, because typing moves the cursor as often as it sends an edit.
 
+"Here now" on Space lists is the one thing a doc room tells the workspace `Room`: a Space doc's
+head count (`docRoomSpaceCount.ts` → `SpaceDocPresence` → `roomSpacePresence.ts`). The doc room
+does not decide who hears it. It only knows the doc's Space, which the Worker reads with each
+connect and check, and with every role read after a write (the same select as the roles, after
+the clock read that gives its read time, so that time orders it against a concurrent move). The `Room` routes the count by the
+`spaceIds` in each person's routing note. That is why every Space membership write sends
+`SpacesChanged` with freshly read notes: without them, someone taken out of a Space would keep
+hearing counts until their next check. Counts live in memory on both sides, never in Durable
+Object storage, on purpose: a count must clear when its room hibernates or restarts, and storing
+it would cost a write per join and leave. So a woken `Room` shows no counts until the doc room's
+next change or its one-minute repeat of any count above `0`, and drops a count that stops being
+repeated (`Hello` never carries one past that point). Clients replace all their counts with the
+ones in each `Hello`. A Space only ever hears that a doc left it after it was shown a count above
+`0`: a doc that emptied, then moved or went private, says nothing to its old Space when reopened.
+
 The workspace `Room`:
 
 - **Bodiless notices only:** The room never receives or stores message text; it broadcasts small

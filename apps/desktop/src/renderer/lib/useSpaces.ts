@@ -1,7 +1,8 @@
 import type { DocRole, SpacesViewEncoded } from "@zeke/shared";
 import { useCallback } from "react";
-import type { DocsAnswer } from "../../docsIpc.ts";
+import type { DocEncoded, DocsAnswer } from "../../docsIpc.ts";
 import type { NewSpace, SpaceDetailsEncoded, SpaceEdit } from "../../spacesIpc.ts";
+import { hereNowOf } from "./spaces.ts";
 import { useMainProcessView } from "./useMainProcessView.ts";
 import type { AccountWorkspace } from "./workspaces.ts";
 
@@ -28,6 +29,8 @@ export interface SpacesController {
   readonly homeOf: (spaceId: string) => SpaceHomeEncoded | undefined;
   /** The Space as the list has it, or `undefined` when the list does not (or `spaceId` is `null`). */
   readonly summaryOf: (spaceId: string | null) => SpaceSummaryEncoded | undefined;
+  /** How many people have the Space doc open now ("here now"); `0` for none, or no Space. */
+  readonly hereNowOf: (doc: Pick<DocEncoded, "id" | "spaceId">) => number;
   /** Asks main to show the Space's home (cache first) and read it again. */
   readonly openHome: (spaceId: string) => void;
   /** A new Space with its first members, all or nothing; the window opens it on success. */
@@ -110,6 +113,7 @@ export function useSpaces(entry: AccountWorkspace | undefined): SpacesController
     homeOf: (spaceId) => workspace?.homes.find((home) => home.spaceId === spaceId),
     summaryOf: (spaceId) =>
       spaceId === null ? undefined : workspace?.spaces.find((space) => space.id === spaceId),
+    hereNowOf: (doc) => hereNowOf(workspace, doc),
     openHome,
     createSpace: async (request) => {
       if (entry === undefined) {

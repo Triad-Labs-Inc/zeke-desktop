@@ -139,6 +139,8 @@ describe("a doc's live routes", () => {
                 role: "comment",
                 formatVersion: 1,
                 readAtMicros: 0,
+                // A doc shared with people, in no Space.
+                spaceId: null,
               },
             );
             assert.isAbove(request.value.sessionExpiresAt, Date.now());

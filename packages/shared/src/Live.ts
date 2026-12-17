@@ -178,6 +178,18 @@ export const LivePersonPresence = Schema.Struct({
 export type LivePersonPresence = typeof LivePersonPresence.Type;
 
 /**
+ * How many people have one document of a Space open now: a head count,
+ * one per person however many windows they have it open in.
+ */
+export const LiveSpaceDocCount = Schema.Struct({
+  spaceId: Schema.String,
+  docId: Schema.String,
+  count: Schema.Int,
+});
+
+export type LiveSpaceDocCount = typeof LiveSpaceDocCount.Type;
+
+/**
  * The first notice on every connection, and sent again after every passed
  * {@link liveCheckPath} to the connections of the checked session.
  * `people` is everyone the person may see who has a connection open,
@@ -188,6 +200,12 @@ export type LivePersonPresence = typeof LivePersonPresence.Type;
 export const LiveHello = Schema.TaggedStruct("Hello", {
   protocolVersion: Schema.Int,
   people: Schema.Array(LivePersonPresence),
+  /**
+   * The documents of the person's Spaces that people have open now, as
+   * {@link LiveSpaceDocHereNow} would say each. Like `people`, it replaces
+   * whatever the app knew. Missing from a server from before it: none.
+   */
+  hereNow: Schema.optionalKey(Schema.Array(LiveSpaceDocCount)),
 });
 
 export type LiveHello = typeof LiveHello.Type;
@@ -590,6 +608,23 @@ export const LiveDocCommentsChanged = Schema.TaggedStruct("DocCommentsChanged", 
 
 export type LiveDocCommentsChanged = typeof LiveDocCommentsChanged.Type;
 
+/**
+ * The head count of a Space's document changed ("2 here now"); `0` once
+ * the last person closed it, or when it left that Space. Sent only to the
+ * connections of the Space's members, never to a workspace owner or admin
+ * who is not one, so it never tells anyone the document exists. Counts are
+ * coalesced in the doc's room, so a burst of joins and leaves arrives as a
+ * few notices. Nothing about it is stored: after a reconnect the next
+ * `Hello` says the counts anew. An app that does not know it ignores it.
+ */
+export const LiveSpaceDocHereNow = Schema.TaggedStruct("SpaceDocHereNow", {
+  spaceId: Schema.String,
+  docId: Schema.String,
+  count: Schema.Int,
+});
+
+export type LiveSpaceDocHereNow = typeof LiveSpaceDocHereNow.Type;
+
 /** Every notice the room sends to an app, as JSON text. */
 export const LiveNotice = Schema.Union([
   LiveHello,
@@ -610,6 +645,7 @@ export const LiveNotice = Schema.Union([
   LiveDocsChanged,
   LiveSpacesChanged,
   LiveDocCommentsChanged,
+  LiveSpaceDocHereNow,
   LivePresenceNotice,
   LiveTypingNotice,
   LiveThreadTypingNotice,

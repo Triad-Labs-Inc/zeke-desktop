@@ -916,6 +916,7 @@ describe("The doc kinds a client can open, and roles read for Space rooms", () =
                 { userId: bea, role: null },
                 { userId: cal, role: "view" },
               ],
+              spaceId: spaceB.id,
             },
             {
               docId: prose.id,
@@ -924,12 +925,15 @@ describe("The doc kinds a client can open, and roles read for Space rooms", () =
                 { userId: bea, role: "edit" },
                 { userId: cal, role: "edit" },
               ],
+              spaceId: spaceA.id,
             },
           ]);
-          assert.deepStrictEqual(yield* readDocRolesOnDocs(ada, [], [deck.id]), {
-            readAtMicros: 0,
-            roles: [],
-          });
+          // Nobody asked about: each doc's Space is still read, from the same statement.
+          const spacesOnly = yield* readDocRolesOnDocs(ada, [], [deck.id]);
+          assert.isAbove(spacesOnly.readAtMicros, read.readAtMicros);
+          assert.deepStrictEqual(spacesOnly.roles, [
+            { docId: deck.id, roles: [], spaceId: spaceB.id },
+          ]);
           assert.deepStrictEqual(yield* readDocRolesOnDocs(ada, [bea], ["not-a-uuid"]), {
             readAtMicros: 0,
             roles: [],

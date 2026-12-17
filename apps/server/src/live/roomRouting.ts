@@ -29,6 +29,14 @@ import {
   staleNotesKey,
   staleNotesKeyPrefix,
 } from "./roomProtocol.ts";
+import {
+  inSpace,
+  type SpaceCountNotice,
+  type SpaceDocCounts,
+  spaceDocCountHeard,
+  spaceDocCountsFor,
+  withoutStaleSpaceDocCounts,
+} from "./roomSpacePresence.ts";
 
 export type {
   RoomConnection,
@@ -167,6 +175,11 @@ export type {
  *   the Space): nobody else learns a Space exists.
  * - `DocCommentsChanged`: likewise only the people the Worker names (those
  *   with `comment` or `edit`): a viewer never hears of comments.
+ * - `SpaceDocHereNow`, and the counts in `Hello`: only connections whose
+ *   note lists the doc's Space (`spaceIds`). A workspace owner or admin
+ *   who is not in it hears nothing, not even that the doc exists; someone
+ *   taken out of the Space stops hearing as soon as the room holds their
+ *   newer note (`SpacesChanged` with its `read`, or the next check).
  * - `Presence` and the presence in `Hello`: a non-guest hears about
  *   everyone, a guest only about people who share a channel with them (and
  *   themselves); a shared conversation does not count. A person's presence comes from all of their connections
@@ -201,6 +214,11 @@ export interface RoomState {
   readonly staleNotes: ReadonlyMap<string, RoomStaleNotes>;
   /** Sessions that signed out recently, by session id, until their `forgetAt`. */
   readonly endedSessions: ReadonlyMap<string, RoomEndedSession>;
+  /**
+   * How many people have each open Space document open (`roomSpacePresence.ts`):
+   * memory only, never stored, so a room that wakes has none.
+   */
+  readonly spaceDocs: SpaceDocCounts;
 }
 
 export const emptyRoom: RoomState = {
@@ -208,6 +226,7 @@ export const emptyRoom: RoomState = {
   members: new Map(),
   staleNotes: new Map(),
   endedSessions: new Map(),
+  spaceDocs: new Map(),
 };
 
 /** A notice to send on one connection. */
@@ -640,13 +659,67 @@ const newerNote = (held: RoomMember | undefined, note: RoomMember) =>
   held !== undefined && held.readAtMicros > note.readAtMicros ? held : note;
 
 /** The `Hello` for a connection of `viewer` in `state`: everyone they may see who has a connection. */
-const helloFor = (state: RoomState, viewer: RoomMember): LiveNotice => {
+const helloFor = (state: RoomState, viewer: RoomMember, now: number): LiveNotice => {
   const presence = presenceOf(state);
   const people: Array<LivePersonPresence> = [...state.members.keys()].flatMap((userId) => {
     const seen = presenceSeen(state, presence, viewer, userId);
     return seen === undefined ? [] : [{ userId, presence: seen }];
   });
-  return { _tag: "Hello", protocolVersion: liveProtocolVersion, people };
+  return {
+    _tag: "Hello",
+    protocolVersion: liveProtocolVersion,
+    people,
+    hereNow: spaceDocCountsFor(state.spaceDocs, viewer, now),
+  };
+};
+
+/** Each of `notices` to the live connections of its Space's members, and nobody else's. */
+const spaceCountDeliveries = (
+  state: RoomState,
+  now: number,
+  notices: ReadonlyArray<SpaceCountNotice>,
+): Array<Delivery> =>
+  notices.flatMap(({ spaceId, docId, count }) =>
+    deliverTo(
+      state,
+      now,
+      { _tag: "SpaceDocHereNow", spaceId, docId, count },
+      (_connection, member) => inSpace(member, spaceId),
+    ),
+  );
+
+/**
+ * The counts held for each Space a person's note in `after` lists and
+ * their note in `before` did not, to their connections alone: someone just
+ * added to a Space sees who is there without waiting for their next `Hello`.
+ */
+const countsOfJoinedSpaces = (
+  before: RoomState,
+  after: RoomState,
+  now: number,
+): Array<Delivery> => {
+  const deliveries: Array<Delivery> = [];
+  for (const [userId, note] of after.members) {
+    const held = before.members.get(userId);
+    if (held === undefined || held === note) {
+      continue;
+    }
+    const joined = note.spaceIds.filter((spaceId) => !held.spaceIds.includes(spaceId));
+    if (joined.length === 0) {
+      continue;
+    }
+    for (const count of spaceDocCountsFor(after.spaceDocs, { ...note, spaceIds: joined }, now)) {
+      deliveries.push(
+        ...deliverTo(
+          after,
+          now,
+          { _tag: "SpaceDocHereNow", ...count },
+          (_connection, member) => member.userId === userId,
+        ),
+      );
+    }
+  }
+  return deliveries;
 };
 
 /** The closes for every connection opened with `sessionId`, which signed out. */
@@ -743,7 +816,7 @@ export const connect = (
   return {
     state: after,
     deliveries: [
-      { connectionId: connection.connectionId, notice: helloFor(after, note) },
+      { connectionId: connection.connectionId, notice: helloFor(after, note, now) },
       ...presenceChanges(state, after, now, [connection.userId]),
     ],
     closings: evicted,
@@ -798,7 +871,17 @@ export const expire = (
       (closing) => !dueIds.has(closing.connectionId),
     ),
   ];
-  const outcome = closings.length === 0 ? unchanged(state) : closeConnections(state, closings, now);
+  const closed = closings.length === 0 ? unchanged(state) : closeConnections(state, closings, now);
+  const staleCounts = withoutStaleSpaceDocCounts(closed.state.spaceDocs, now);
+  let outcome: RoomOutcome = closed;
+  if (staleCounts.notices.length > 0) {
+    const swept: RoomState = { ...closed.state, spaceDocs: staleCounts.counts };
+    outcome = {
+      ...closed,
+      state: swept,
+      deliveries: [...closed.deliveries, ...spaceCountDeliveries(swept, now, staleCounts.notices)],
+    };
+  }
   const { staleNotes, endedSessions } = outcome.state;
   const keptStale = [...staleNotes].filter(([, stale]) => stale.forgetAt > now);
   const keptSessions = [...endedSessions].filter(([, ended]) => ended.forgetAt > now);
@@ -1282,11 +1365,43 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
   }
   if (command.kind === "SpacesChanged") {
     const userIds = new Set(command.userIds);
+    // Newer notes first, kept as `NotesRefreshed` keeps them, so a count
+    // routes by who is in the Space now.
+    const refreshed: RoomOutcome =
+      command.read == null
+        ? { state, deliveries: [], closings: [] }
+        : notesRefreshed(
+            state,
+            {
+              kind: "NotesRefreshed",
+              read: command.read,
+              channelsChangedFor: [],
+              inChannel: null,
+              isPublic: false,
+              membersChanged: false,
+              thenMessage: null,
+            },
+            now,
+          );
+    const after = refreshed.state;
     return {
-      state,
-      deliveries: deliverTo(state, now, { _tag: "SpacesChanged" }, (_connection, member) =>
-        userIds.has(member.userId),
-      ),
+      state: after,
+      deliveries: [
+        ...refreshed.deliveries,
+        ...deliverTo(after, now, { _tag: "SpacesChanged" }, (_connection, member) =>
+          userIds.has(member.userId),
+        ),
+        ...countsOfJoinedSpaces(state, after, now),
+      ],
+      closings: refreshed.closings,
+    };
+  }
+  if (command.kind === "SpaceDocPresence") {
+    const heard = spaceDocCountHeard(state.spaceDocs, command, now);
+    const after: RoomState = { ...state, spaceDocs: heard.counts };
+    return {
+      state: after,
+      deliveries: spaceCountDeliveries(after, now, heard.notices),
       closings: [],
     };
   }
@@ -1371,7 +1486,7 @@ export const check = (state: RoomState, input: RoomCheck, now: number): RoomOutc
       connection !== undefined &&
       closingDue(after, connection, now) === undefined
     ) {
-      hellos.push({ connectionId, notice: helloFor(after, note) });
+      hellos.push({ connectionId, notice: helloFor(after, note, now) });
     }
   }
   return {
@@ -1512,7 +1627,8 @@ export const rebuildRoom = (
     }
   }
   return {
-    state: { connections, members, staleNotes, endedSessions },
+    // Counts are memory only: a room that wakes learns them again.
+    state: { connections, members, staleNotes, endedSessions, spaceDocs: new Map() },
     socketsToClose,
     staleKeys,
   };

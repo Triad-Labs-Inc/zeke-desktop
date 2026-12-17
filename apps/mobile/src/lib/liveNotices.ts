@@ -110,6 +110,17 @@ export type LiveNotice =
   | { readonly _tag: "DocsChanged" }
   | { readonly _tag: "SpacesChanged" }
   | { readonly _tag: "DocCommentsChanged"; readonly docId: string }
+  /**
+   * How many people have a Space's document open. Typed only so this
+   * union matches `@zeke/shared`'s (`wire.test.ts`); the phone shows no
+   * per-doc counts, so the reader never returns it.
+   */
+  | {
+      readonly _tag: "SpaceDocHereNow";
+      readonly spaceId: string;
+      readonly docId: string;
+      readonly count: number;
+    }
   | {
       readonly _tag: "Presence";
       readonly userId: string;

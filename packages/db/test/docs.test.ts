@@ -847,10 +847,11 @@ describe("the reads that close doc rooms", () => {
           const nobody = yield* readDocRolesForUsers(owned, ["nobody"]);
           assert.deepStrictEqual(nobody.roles, [{ userId: "nobody", role: null }]);
           assert.isAbove(nobody.readAtMicros, second.readAtMicros);
-          assert.deepStrictEqual(yield* readDocRolesForUsers(owned, []), {
-            readAtMicros: 0,
-            roles: [],
-          });
+          // Nobody asked about: the doc's Space is still read, at a read time.
+          const noOne = yield* readDocRolesForUsers(owned, []);
+          assert.deepStrictEqual(noOne.roles, []);
+          assert.isNull(noOne.spaceId);
+          assert.isAbove(noOne.readAtMicros, nobody.readAtMicros);
         }),
       ),
     timeout,
