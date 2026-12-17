@@ -266,7 +266,8 @@ export const scaleBoxInto = (box: SlideBox, from: SlideRect, to: SlideRect): Sli
   return { x: cx - width / 2, y: cy - height / 2, width, height, rotation: box.rotation };
 };
 
-const roundTenth = (value: number) => Math.round(value * 10) / 10;
+/** Rounds to tenths of a slide unit, the precision a deck stores. */
+export const roundTenth = (value: number) => Math.round(value * 10) / 10;
 
 /** Rounds geometry to tenths of a slide unit, so saved decks stay readable. */
 export const roundBox = (box: SlideBox): SlideBox => ({

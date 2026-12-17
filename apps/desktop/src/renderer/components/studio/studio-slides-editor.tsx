@@ -460,7 +460,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   type="button"
                   variant="ghost"
                   size="md"
-                  aria-pressed={formatOpen}
+                  aria-pressed={formatOpen && selectedElements.length > 0}
                   disabled={selectedElements.length === 0}
                   onClick={() => setFormatOpen((open) => !open)}
                   className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"

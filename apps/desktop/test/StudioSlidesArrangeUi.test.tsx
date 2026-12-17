@@ -147,7 +147,10 @@ describe("the Format panel", () => {
     fireEvent.keyDown(stage, { key: "a", metaKey: true });
     const panel = screen.getByRole("complementary", { name: "Format" });
     expect(within(panel).getByText("3 objects")).toBeTruthy();
-    expect(within(panel).getByText("to selection")).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "to slide" })).toHaveProperty(
+      "ariaPressed",
+      "false",
+    );
 
     fireEvent.click(within(panel).getByRole("button", { name: "Align top" }));
     expect(["a", "b", "c"].map((id) => elementOf(session, id)!.y)).toEqual([100, 100, 100]);
@@ -168,8 +171,11 @@ describe("the Format panel", () => {
     renderEditor(session);
     fireEvent.keyDown(stageAt(1), { key: "a", metaKey: true });
     const panel = screen.getByRole("complementary", { name: "Format" });
-    fireEvent.click(within(panel).getByRole("button", { name: "Align to the slide" }));
-    expect(within(panel).getByText("to slide")).toBeTruthy();
+    fireEvent.click(within(panel).getByRole("button", { name: "to slide" }));
+    expect(within(panel).getByRole("button", { name: "to slide" })).toHaveProperty(
+      "ariaPressed",
+      "true",
+    );
     fireEvent.click(within(panel).getByRole("button", { name: "Align right" }));
     expect(elementOf(session, "a")).toMatchObject({ x: 1180 });
     expect(elementOf(session, "b")).toMatchObject({ x: 1180 });

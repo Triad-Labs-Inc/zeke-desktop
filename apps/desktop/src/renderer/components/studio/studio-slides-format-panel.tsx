@@ -3,6 +3,7 @@ import {
   elementBox,
   minElementSize,
   normalizeRotation,
+  roundTenth,
   scaleBoxInto,
   selectionFrame,
   type SlideAlignment,
@@ -21,7 +22,7 @@ import {
   canDistribute,
   distributeCommand,
   distributions,
-  setGeometryCommand,
+  placeCommand,
 } from "./studio-slides-object-actions.ts";
 
 export interface StudioSlidesFormatPanelProps {
@@ -54,7 +55,7 @@ const titleOf = (selected: ReadonlyArray<StudioSlideElement>) => {
   return only.kind === "shape" && only.shape === "line" ? "Line" : kindName[only.kind];
 };
 
-const shown = (value: number) => String(Math.round(value * 10) / 10);
+const shown = (value: number) => String(roundTenth(value));
 
 /** Icons for the six align buttons, from the design. */
 const alignIcon: Readonly<Record<SlideAlignment, ReadonlyArray<string>>> = {
@@ -96,13 +97,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   const rotations = new Set(boxes.map((b) => b.rotation));
   const sharedRotation = rotations.size === 1 ? boxes[0]!.rotation : null;
 
-  const setBoxes = (next: ReadonlyArray<SlideBox>) =>
-    apply([
-      setGeometryCommand(
-        slide.id,
-        next.map((box, i) => [selected[i]!.id, box] as const),
-      ),
-    ]);
+  const setBoxes = (next: ReadonlyArray<SlideBox>) => apply([placeCommand(slide, selected, next)]);
 
   /** Moves or resizes the selection so its frame becomes `to`. */
   const reframe = (to: SlideBox) => {
@@ -205,12 +200,11 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
                 variant="ghost"
                 size="md"
                 aria-pressed={alignToSlide}
-                aria-label="Align to the slide"
                 disabled={!canEdit}
                 onClick={() => onAlignToSlideChange(!alignToSlide)}
                 className="h-auto px-1 py-0 text-[12px] font-normal text-muted-foreground"
               >
-                to {alignTarget(selected, alignToSlide)}
+                to slide
               </Button>
             ) : (
               <span className="text-muted-foreground">
@@ -351,8 +345,8 @@ function NumberField({
     }
     setDraft(null);
     const parsed = Number.parseFloat(draft.replaceAll(unit, "").trim());
-    // Retyping the value shown (rounded to tenths) changes nothing.
-    if (Number.isFinite(parsed) && (value === null || String(parsed) !== shown(value))) {
+    // Anything that rounds to the value already stored changes nothing.
+    if (Number.isFinite(parsed) && (value === null || roundTenth(parsed) !== roundTenth(value))) {
       onCommit(parsed);
     }
   };

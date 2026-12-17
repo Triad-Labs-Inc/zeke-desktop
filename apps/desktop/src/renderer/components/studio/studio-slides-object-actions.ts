@@ -23,19 +23,20 @@ import type { StudioSlide, StudioSlideElement } from "@zeke/shared/studioSlides"
 /** Places objects in new boxes, rounded as the deck stores them. */
 export const setGeometryCommand = (
   slideId: string,
-  boxes: Iterable<readonly [string, SlideBox]>,
+  boxes: ReadonlyMap<string, SlideBox>,
 ): StudioSlidesCommand => ({
   type: "set_geometry",
   slideId,
   boxes: [...boxes].map(([elementId, box]) => ({ elementId, ...roundBox(box) })),
 });
 
-/** Each selected object paired with its new box. */
-const paired = (
+/** Puts each selected object in the box at the same place in `boxes`. */
+export const placeCommand = (
+  slide: StudioSlide,
   selected: ReadonlyArray<StudioSlideElement>,
   boxes: ReadonlyArray<SlideBox>,
-): ReadonlyArray<readonly [string, SlideBox]> =>
-  boxes.map((box, i) => [selected[i]!.id, box] as const);
+): StudioSlidesCommand =>
+  setGeometryCommand(slide.id, new Map(boxes.map((box, i) => [selected[i]!.id, box] as const)));
 
 /** What objects align to: one always to the slide; several to their bounds, unless asked. */
 export const alignTarget = (
@@ -54,7 +55,7 @@ export const alignCommand = (
     alignTarget(selected, toSlide) === "slide"
       ? studioSlideRect
       : (boundsOfBoxes(boxes) ?? studioSlideRect);
-  return setGeometryCommand(slide.id, paired(selected, alignBoxes(boxes, alignment, to)));
+  return placeCommand(slide, selected, alignBoxes(boxes, alignment, to));
 };
 
 /** Spacing needs three or more objects. */
@@ -65,7 +66,7 @@ export const distributeCommand = (
   selected: ReadonlyArray<StudioSlideElement>,
   axis: "across" | "down",
 ): StudioSlidesCommand =>
-  setGeometryCommand(slide.id, paired(selected, distributeBoxes(selected.map(elementBox), axis)));
+  placeCommand(slide, selected, distributeBoxes(selected.map(elementBox), axis));
 
 export const arrangeCommand = (
   slide: StudioSlide,
