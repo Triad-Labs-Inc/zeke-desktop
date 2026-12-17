@@ -18,6 +18,15 @@ export const docAccessRoles = ["view", "comment", "edit"] as const;
 
 export type DocAccessRole = (typeof docAccessRoles)[number];
 
+/**
+ * The kinds of collaborative document (`docs.kind`): prose docs, slide decks,
+ * and spreadsheets, matching the Studio names. The `docs` CHECK constraint
+ * spells out the same list; change both together.
+ */
+export const docKinds = ["doc", "slides", "sheets"] as const;
+
+export type DocKind = (typeof docKinds)[number];
+
 const rankOf = (role: DocAccessRole) => docAccessRoles.indexOf(role);
 
 /** Whether `role` may change the doc's text and title. */
@@ -27,6 +36,18 @@ export const canEditWithDocRole = (role: DocAccessRole) => role === "edit";
 export const canCommentWithDocRole = (role: DocAccessRole) => rankOf(role) >= rankOf("comment");
 
 /**
+ * Whether a document may have its own access list (shared with a person or
+ * a channel): only prose docs (`kind === "doc"`) outside a Space
+ * (`spaceId === null`). A deck or sheet outside a Space stays private to its
+ * owner; inside a Space, the Space's members have it instead. The same
+ * documents may have a public link.
+ */
+export const canHaveDocAccessList = (doc: {
+  readonly kind: DocKind;
+  readonly spaceId: string | null;
+}) => doc.kind === "doc" && doc.spaceId === null;
+
+/**
  * The longest title, in characters (Unicode code points, as Postgres'
  * `char_length` counts them).
  */
@@ -34,6 +55,12 @@ export const docTitleMaxLength = 200;
 
 /** The longest folder name, in characters, as {@link docTitleMaxLength}. */
 export const docFolderNameMaxLength = 100;
+
+/** The longest Space name, in characters, as {@link docTitleMaxLength}. */
+export const spaceNameMaxLength = 100;
+
+/** The longest Space description, in characters, as {@link docTitleMaxLength}. */
+export const spaceDescriptionMaxLength = 500;
 
 /**
  * The newest stored document format this code reads and writes. A client
@@ -167,6 +194,40 @@ export const normalizeDocFolderName = (name: string): string | null => {
   const trimmed = name.trim();
   const length = characterCount(trimmed);
   return length >= 1 && length <= docFolderNameMaxLength ? trimmed : null;
+};
+
+/**
+ * A Space name as it is stored: trimmed, 1 to {@link spaceNameMaxLength}
+ * characters, storable as a title is; `null` for any other.
+ */
+export const normalizeSpaceName = (name: string): string | null => {
+  if (!isStorableDocText(name)) {
+    return null;
+  }
+  const trimmed = name.trim();
+  const length = characterCount(trimmed);
+  return length >= 1 && length <= spaceNameMaxLength ? trimmed : null;
+};
+
+/**
+ * A Space description as it is stored: trimmed, with an empty one (or
+ * `null`) stored as `null`; `undefined` when it is longer than
+ * {@link spaceDescriptionMaxLength} or not storable as a title is.
+ */
+export const normalizeSpaceDescription = (
+  description: string | null,
+): string | null | undefined => {
+  if (description === null) {
+    return null;
+  }
+  if (!isStorableDocText(description)) {
+    return undefined;
+  }
+  const trimmed = description.trim();
+  if (trimmed === "") {
+    return null;
+  }
+  return characterCount(trimmed) <= spaceDescriptionMaxLength ? trimmed : undefined;
 };
 
 /**

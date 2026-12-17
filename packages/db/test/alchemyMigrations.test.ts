@@ -3,11 +3,16 @@ import { NodeServices } from "@effect/platform-node";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { readdir } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-import { Client } from "pg";
 import { createWorkspace, listWorkspacesOf } from "../src/index.ts";
-import { refuseDevelopmentDatabase, testDatabaseUrl } from "../src/testing.ts";
-import { atDatabase, insertUser } from "./testDatabase.ts";
+import { testDatabaseUrl } from "../src/testing.ts";
+import {
+  atDatabase,
+  insertUser,
+  migrationsFolder,
+  runAdminSql,
+  withEmptyDatabase,
+  withPgClient,
+} from "./testDatabase.ts";
 
 /**
  * A deploy of the `prod` stage applies the committed migrations with
@@ -23,8 +28,6 @@ import { atDatabase, insertUser } from "./testDatabase.ts";
  * tables, nor the development database.
  */
 
-const migrationsFolder = fileURLToPath(new URL("../migrations", import.meta.url));
-
 /** The test database's URL with another database name, user or password. */
 const localUrlWith = (change: { database?: string; user?: string; password?: string }) => {
   const url = new URL(testDatabaseUrl);
@@ -32,35 +35,6 @@ const localUrlWith = (change: { database?: string; user?: string; password?: str
   if (change.user !== undefined) url.username = change.user;
   if (change.password !== undefined) url.password = change.password;
   return url.toString();
-};
-
-/** Runs `use` with a `pg` client on `url`, closing it afterwards. */
-const withClient = <A>(url: string, use: (client: Client) => Promise<A>) =>
-  Effect.acquireUseRelease(
-    Effect.promise(async () => {
-      const client = new Client({ connectionString: refuseDevelopmentDatabase(url) });
-      await client.connect();
-      return client;
-    }),
-    (client) => Effect.promise(() => use(client)),
-    (client) => Effect.promise(() => client.end()),
-  );
-
-/** Runs SQL as the local superuser, on the test database. */
-const asAdmin = (statement: string) =>
-  withClient(testDatabaseUrl, (client) => client.query(statement)).pipe(Effect.asVoid);
-
-/**
- * A fresh, empty database for the length of `use`, dropped afterwards
- * (with any connection still open to it).
- */
-const withEmptyDatabase = <A, E, R>(use: (url: string) => Effect.Effect<A, E, R>) => {
-  const name = `zeke_migrations_${crypto.randomUUID().replaceAll("-", "")}`;
-  return Effect.acquireUseRelease(
-    asAdmin(`CREATE DATABASE "${name}"`).pipe(Effect.as(localUrlWith({ database: name }))),
-    use,
-    () => asAdmin(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`),
-  );
 };
 
 /** Applies the committed migrations the way a `prod` deploy does. */
@@ -81,7 +55,7 @@ const migrateLikeAlchemy = (url: string) =>
  * drizzle's lives in the `drizzle` schema.
  */
 const schemaOf = (url: string) =>
-  withClient(url, async (client) => {
+  withPgClient(url, async (client) => {
     const queries = [
       `SELECT table_name, column_name, ordinal_position, data_type, udt_name,
               is_nullable, column_default, character_maximum_length
@@ -107,7 +81,7 @@ const schemaOf = (url: string) =>
   });
 
 const appliedByAlchemy = (url: string) =>
-  withClient(url, async (client) => {
+  withPgClient(url, async (client) => {
     const result = await client.query<{ name: string }>(
       "SELECT name FROM __alchemy_migrations ORDER BY name",
     );
@@ -128,13 +102,13 @@ describe("the committed migrations under Alchemy's runner", () => {
   it.live(
     "build on an empty database the schema drizzle-kit builds, idempotently, and work with the server's read-and-write role",
     () =>
-      withEmptyDatabase((alchemyUrl) => {
+      withEmptyDatabase("zeke_migrations_", (alchemyUrl) => {
         const role = `zeke_server_${crypto.randomUUID().replaceAll("-", "")}`;
         const password = crypto.randomUUID();
-        const createRole = asAdmin(
+        const createRole = runAdminSql(
           `CREATE ROLE "${role}" LOGIN PASSWORD '${password}' IN ROLE pg_read_all_data, pg_write_all_data`,
         );
-        const dropRole = asAdmin(`DROP ROLE IF EXISTS "${role}"`);
+        const dropRole = runAdminSql(`DROP ROLE IF EXISTS "${role}"`);
         const asServer = localUrlWith({
           database: new URL(alchemyUrl).pathname.slice(1),
           user: role,

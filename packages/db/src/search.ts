@@ -516,7 +516,7 @@ export const searchWorkspace = (
     if (query.tab === "docs") {
       const parts = searchTextParts(query.text);
       const rows = yield* rowsOf<DocHitRow>(searchDocsStatement(member, query, parts));
-      return pageOf(query, rows, (row) => toDocHit(row, parts));
+      return pageOf(query, rows, (row) => toDocHit(row, member.userId, parts));
     }
     if (query.tab === "files") {
       return pageOf(

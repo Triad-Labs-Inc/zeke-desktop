@@ -1,4 +1,5 @@
 import { inArray, sql } from "drizzle-orm";
+import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 import { Context, Effect, Exit, Redacted, Schema, Scope } from "effect";
 import { drizzleOf } from "../src/Database.ts";
@@ -21,6 +22,41 @@ import {
  */
 
 export const timeout = 10_000;
+
+/** The committed Drizzle migration folders for `@zeke/db`. */
+export const migrationsFolder = fileURLToPath(new URL("../migrations", import.meta.url));
+
+/** Runs `use` with a `pg` client on `url`, closing it afterwards. */
+export const withPgClient = <A>(url: string, use: (client: Client) => Promise<A>) =>
+  Effect.acquireUseRelease(
+    Effect.promise(async () => {
+      const client = new Client({ connectionString: refuseDevelopmentDatabase(url) });
+      await client.connect();
+      return client;
+    }),
+    (client) => Effect.promise(() => use(client)),
+    (client) => Effect.promise(() => client.end()),
+  );
+
+/** Runs one SQL statement as the local superuser on the test database. */
+export const runAdminSql = (statement: string) =>
+  withPgClient(testDatabaseUrl, (client) => client.query(statement)).pipe(Effect.asVoid);
+
+/**
+ * Creates a fresh empty database for the length of `use` and drops it
+ * afterwards (with any connection still open to it).
+ */
+export const withEmptyDatabase = <A, E, R>(
+  prefix: string,
+  use: (url: string) => Effect.Effect<A, E, R>,
+) => {
+  const name = `${prefix}${crypto.randomUUID().replaceAll("-", "")}`;
+  return Effect.acquireUseRelease(
+    runAdminSql(`CREATE DATABASE "${name}"`).pipe(Effect.as(testDatabaseUrlFor(name))),
+    use,
+    () => runAdminSql(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`),
+  );
+};
 
 /**
  * The plan tests' budget: {@link atPlanDatabase} creates a database and

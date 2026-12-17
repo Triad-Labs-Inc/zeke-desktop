@@ -9,6 +9,7 @@ import {
   isValidDocBlockId,
   canCommentWithDocRole,
   canEditWithDocRole,
+  canHaveDocAccessList,
   docAccessRoles,
   docFolderNameMaxLength,
   docTitleMaxLength,
@@ -16,8 +17,10 @@ import {
   normalizeDocFolderName,
   normalizeDocCommentQuote,
   normalizeDocTitle,
+  normalizeSpaceDescription,
   publicDocPath,
   publicDocStylePath,
+  spaceDescriptionMaxLength,
   truncateDocCommentQuote,
 } from "../src/docRules.ts";
 
@@ -29,6 +32,17 @@ describe("doc roles", () => {
   it("let only editors edit, and editors and commenters comment", () => {
     expect(docAccessRoles.filter(canEditWithDocRole)).toEqual(["edit"]);
     expect(docAccessRoles.filter(canCommentWithDocRole)).toEqual(["comment", "edit"]);
+  });
+});
+
+describe("who may share a doc", () => {
+  it("lets only prose docs outside a Space have an access list or a public link", () => {
+    expect(canHaveDocAccessList({ kind: "doc", spaceId: null })).toBe(true);
+    expect(canHaveDocAccessList({ kind: "slides", spaceId: null })).toBe(false);
+    expect(canHaveDocAccessList({ kind: "sheets", spaceId: null })).toBe(false);
+    expect(canHaveDocAccessList({ kind: "doc", spaceId: "space" })).toBe(false);
+    expect(canHaveDocAccessList({ kind: "slides", spaceId: "space" })).toBe(false);
+    expect(canHaveDocAccessList({ kind: "sheets", spaceId: "space" })).toBe(false);
   });
 });
 
@@ -132,5 +146,19 @@ describe("a new comment's target", () => {
     expect(docCommentTargetProblem({ anchor: null, targetBlockId: "block-1" })).toBeUndefined();
     expect(docCommentTargetProblem({ anchor, targetBlockId: "block-1" })).toBe("both");
     expect(docCommentTargetProblem({ targetBlockId: "unassigned:0" })).toBe("block-id");
+  });
+});
+
+describe("normalizeSpaceDescription", () => {
+  it("trims, stores an empty one as none, and refuses a long or unstorable one", () => {
+    expect(normalizeSpaceDescription("  Launch plans ")).toBe("Launch plans");
+    expect(normalizeSpaceDescription("   ")).toBeNull();
+    expect(normalizeSpaceDescription("")).toBeNull();
+    expect(normalizeSpaceDescription(null)).toBeNull();
+    const longest = "d".repeat(spaceDescriptionMaxLength);
+    expect(normalizeSpaceDescription(longest)).toBe(longest);
+    expect(normalizeSpaceDescription(`${longest}d`)).toBeUndefined();
+    expect(normalizeSpaceDescription("bad\u0000text")).toBeUndefined();
+    expect(normalizeSpaceDescription("lone \ud800")).toBeUndefined();
   });
 });

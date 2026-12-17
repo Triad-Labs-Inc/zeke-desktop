@@ -2,6 +2,7 @@ import { canCommentWithDocRole, docAccessRoles } from "@zeke/shared/docRules";
 import { sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
+import { spaceDocsOf } from "./docReads.ts";
 import type { DocAccess } from "./docs.ts";
 import { InboxItemNotFound } from "./inboxReads.ts";
 import {
@@ -51,12 +52,14 @@ const commentingRoles = sql.raw(
 /**
  * The docs of the workspace `member` has `comment` or `edit` on now, as
  * rows of `id`, `owner_id` and `title`: their own, those whose entry for
- * them gives at least `comment`, and those whose entry for a channel they
- * are in does. Each part reads through its own index.
+ * them gives at least `comment`, those whose entry for a channel they
+ * are in does, and those in Spaces where their role does. Each part reads
+ * through its own index.
  */
 export const commentableDocsOf = (member: WorkspaceMember | DocAccess) => sql`(
   select ${docs.id} as id, ${docs.ownerId} as owner_id, ${docs.title} as title from ${docs}
   where ${docs.workspaceId} = ${member.workspaceId}::uuid and ${docs.ownerId} = ${member.userId}
+    and ${docs.spaceId} is null
   union
   select shared.id, shared.owner_id, shared.title from ${docAccess} as entry
   join ${docs} as shared on shared.id = entry.doc_id and shared.workspace_id = entry.workspace_id
@@ -69,6 +72,13 @@ export const commentableDocsOf = (member: WorkspaceMember | DocAccess) => sql`(
   join ${docs} as shared on shared.id = entry.doc_id and shared.workspace_id = entry.workspace_id
   where mine.workspace_id = ${member.workspaceId}::uuid and mine.user_id = ${member.userId}
     and entry.role in ${commentingRoles}
+  union
+  ${spaceDocsOf(
+    member.workspaceId,
+    member.userId,
+    sql`${docs.id}, ${docs.ownerId}, ${docs.title}`,
+    commentingRoles,
+  )}
 )`;
 
 /**

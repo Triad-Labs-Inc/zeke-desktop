@@ -1,7 +1,6 @@
-import { docAccessRoles } from "@zeke/shared/docRules";
 import { hasSearchText, type SearchTextParts } from "@zeke/shared/searchQuery";
 import { sql, type SQL } from "drizzle-orm";
-import { grantedRankOf, reachableDocIds } from "./docReads.ts";
+import { grantedRankOf, isSharedOf, reachableDocIds, spaceMemberRoleOf } from "./docReads.ts";
 import {
   channelMembers,
   channels,
@@ -34,6 +33,8 @@ import type { WorkspaceMember } from "./workspaces.ts";
  * - `in:` keeps the docs shared with that channel, and only for someone in
  *   it (or the doc's owner, who sees every entry), so nobody learns what
  *   a channel they are not in holds;
+ * - the person's role is decided by `roleFor` (`docReads.ts`) from the
+ *   raw inputs the statement reads, as everywhere else;
  * - `sharedChannelNames` names only the channels the person may know of
  *   on the access list (`canSeeChannelEntry`: every one for the owner,
  *   else those they are in).
@@ -46,9 +47,6 @@ import type { WorkspaceMember } from "./workspaces.ts";
  * `relevant` rank use a query of any one term (`searchAnyTermQuery`). No
  * free text, channel or owner finds nothing, as the other tabs.
  */
-
-/** A role's name by its rank (`grantedRankOf`), as an SQL array counted from 1. */
-const rolesByRank = sql.raw(`array[${docAccessRoles.map((role) => `'${role}'`).join(", ")}]`);
 
 /**
  * The statement of the Docs tab for `member`, matching the free text
@@ -158,6 +156,7 @@ export const searchDocsStatement = (
   ),
   matched as (
     select ${docs.id} as id, ${docs.workspaceId} as workspace_id, ${docs.title} as title,
+      ${docs.kind} as doc_kind, ${docs.spaceId} as space_id,
       ${docs.ownerId} as owner_id, ${docs.editedAt} as edited_at, ${docs.updatedAt} as updated_at,
       ${needsRankBeforeLimit ? sql`best_match.text` : sql`null::text`} as best_text,
       ${effectiveRank} as sort_rank
@@ -170,13 +169,14 @@ export const searchDocsStatement = (
     order by ${matchedOrder}
     limit ${query.limit + 1}
   )
-  select matched.id::text as doc_id, matched.title, matched.owner_id,
+  select matched.id::text as doc_id, matched.doc_kind, matched.space_id::text as space_id,
+    matched.title, matched.owner_id,
     -- docs.owner_id references users.id, so owner_name is never null.
     (select ${users.name} from ${users} where ${users.id} = matched.owner_id) as owner_name,
     ${matchedIsOwner} as is_owner,
-    exists (select 1 from ${docAccess} as entry where entry.doc_id = matched.id) as is_shared,
-    case when ${matchedIsOwner} then 'edit'
-      else (${rolesByRank})[${grantedRankOf(member.workspaceId, member.userId, sql`matched.id`)}] end as role,
+    ${isSharedOf(sql`matched.id`, sql`matched.space_id`)} as is_shared,
+    ${spaceMemberRoleOf(member.workspaceId, member.userId, sql`matched.space_id`)} as space_member_role,
+    ${grantedRankOf(member.workspaceId, member.userId, sql`matched.id`)} as granted_rank,
     coalesce((
       select json_agg(shared.name order by shared.name collate "C")
       from ${docAccess} as entry

@@ -84,8 +84,8 @@ export const iconVersionOf = sql<
 /**
  * Proof that a person is a member of a workspace, with their role, as our
  * rows said when it was read. Only this package's membership/access lookups
- * (`findWorkspaceMember`, `findChannelAccessForUser`, `findDocAccessForUser`)
- * build one.
+ * (`findWorkspaceMember`, `findChannelAccessForUser`, `findDocAccessForUser`,
+ * `findSpaceAccessForUser`) build one.
  *
  * The class is not exported (`index.ts` exports its type only), so code
  * outside the package cannot call `new`. The `private declare` brand exists
@@ -300,6 +300,8 @@ export const findWorkspaceMember = (input: {
  * author's `users` row, which no write in this package locks.
  *
  * Doc writes (`docs.ts`) lock member rows (step 2), then one `docs` row.
+ * Space writes (`spaces.ts`) lock member rows (step 2), then one `spaces` row,
+ * then `docs` (or `space_members`); no write locks `docs` before `spaces`.
  * Turning a doc's public link on puts the `workspaces` row `FOR SHARE`
  * between the two, and the workspace's public links switch locks the
  * actor's member row, then the `workspaces` row `FOR NO KEY UPDATE`, and
@@ -388,6 +390,26 @@ export const lockMemberRows = (
     .for("update")
     .pipe(Effect.mapError(toDatabaseError));
 };
+
+/**
+ * Locks the member rows of the actor `userId` and of `otherUserIds` in one
+ * statement ({@link lockMemberRows}) and refuses an actor who is no longer
+ * active with {@link NotAWorkspaceMember}. Doc and Space writes start here.
+ */
+export const lockActorAmong = (
+  tx: Transaction,
+  workspaceId: string,
+  userId: string,
+  otherUserIds: ReadonlyArray<string> = [],
+) =>
+  Effect.gen(function* () {
+    const memberRows = yield* lockMemberRows(tx, workspaceId, [userId, ...otherUserIds]);
+    const actor = memberRows.find((row) => row.userId === userId);
+    if (actor === undefined || !actor.isActive) {
+      return yield* new NotAWorkspaceMember();
+    }
+    return { actor, memberRows };
+  });
 
 /**
  * The re-check every write starts with. `member` was read earlier in the

@@ -1,4 +1,4 @@
-import { canEditWithDocRole, normalizeDocTitle } from "@zeke/shared/docRules";
+import { canEditWithDocRole, type DocKind, normalizeDocTitle } from "@zeke/shared/docRules";
 import { canDeleteOthersSharedDoc } from "@zeke/shared/workspacePermissions";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
@@ -23,10 +23,11 @@ import {
   readSummary,
 } from "./docReads.ts";
 import { docImages, docs } from "./schema.ts";
+import { readSpaceCreatedBy } from "./spaces.ts";
 import {
   findWorkspaceMember,
   lockActor,
-  lockMemberRows,
+  lockActorAmong,
   makeWorkspaceMember,
   NotAWorkspaceMember,
   uuidShape,
@@ -88,6 +89,8 @@ class DocAccess implements DocAccessFields {
 
   readonly workspaceId: string;
   readonly docId: string;
+  readonly docKind: DocKind;
+  readonly spaceId: string | null;
   readonly userId: string;
   readonly workspaceRole: DocAccessFields["workspaceRole"];
   readonly docRole: DocAccessFields["docRole"];
@@ -99,6 +102,8 @@ class DocAccess implements DocAccessFields {
   constructor(fields: DocAccessFields) {
     this.workspaceId = fields.workspaceId;
     this.docId = fields.docId;
+    this.docKind = fields.docKind;
+    this.spaceId = fields.spaceId;
     this.userId = fields.userId;
     this.workspaceRole = fields.workspaceRole;
     this.docRole = fields.docRole;
@@ -130,6 +135,17 @@ export class DocRoleNotAllowed extends Schema.TaggedError<
   DocRoleNotAllowed,
   { readonly brand: unique symbol }
 >()("DocRoleNotAllowed", {}) {}
+
+/**
+ * The doc cannot take this change of who has it: a doc in a Space (which
+ * its Space's members have, with no access list, public link or folder),
+ * or a deck or sheet, which stays private to its owner outside a Space
+ * (`canHaveDocAccessList`).
+ */
+export class DocNotShareable extends Schema.TaggedError<
+  DocNotShareable,
+  { readonly brand: unique symbol }
+>()("DocNotShareable", {}) {}
 
 /**
  * The title is longer than `docTitleMaxLength` once trimmed, or holds a
@@ -254,6 +270,35 @@ type LockedDoc =
     };
 
 /**
+ * Locks the `docs` row (caller already holds `workspace_members` lock in lock
+ * order) and re-reads `userId`'s access to it under that lock. Shared by
+ * {@link lockDoc} and `moveDocToSpace`.
+ */
+export const lockDocRow = (
+  tx: Transaction,
+  workspaceId: string,
+  userId: string,
+  docId: string,
+): Effect.Effect<LockedDoc, DatabaseError> =>
+  Effect.gen(function* () {
+    const [locked] = yield* tx
+      .select({ id: docs.id })
+      .from(docs)
+      .where(and(eq(docs.workspaceId, workspaceId), eq(docs.id, docId)))
+      .for("update")
+      .pipe(Effect.mapError(toDatabaseError));
+    if (locked === undefined) {
+      return { kind: "not-found" };
+    }
+    const read = yield* readDocAccess(tx, workspaceId, userId, docId);
+    if (read.kind === "not-member") {
+      // The member row is locked and was active a statement ago.
+      return yield* Effect.die(new Error("A locked active member row was not read as one."));
+    }
+    return read.kind === "access" ? { ...read, access: new DocAccess(read.access) } : read;
+  });
+
+/**
  * The checks every write to one doc starts with, inside its transaction,
  * in the lock order at the top of this file: locks the member rows of the
  * actor and of `otherUserIds`, refuses an actor who is no longer active,
@@ -268,28 +313,8 @@ export const lockDoc = (
   otherUserIds: ReadonlyArray<string> = [],
 ) =>
   Effect.gen(function* () {
-    const memberRows = yield* lockMemberRows(tx, workspaceId, [userId, ...otherUserIds]);
-    const actor = memberRows.find((row) => row.userId === userId);
-    if (actor === undefined || !actor.isActive) {
-      return yield* new NotAWorkspaceMember();
-    }
-    const [locked] = yield* tx
-      .select({ id: docs.id })
-      .from(docs)
-      .where(and(eq(docs.workspaceId, workspaceId), eq(docs.id, docId)))
-      .for("update")
-      .pipe(Effect.mapError(toDatabaseError));
-    if (locked === undefined) {
-      const notFound: LockedDoc = { kind: "not-found" };
-      return { actor, memberRows, doc: notFound };
-    }
-    const read = yield* readDocAccess(tx, workspaceId, userId, docId);
-    if (read.kind === "not-member") {
-      // The member row is locked and was active a statement ago.
-      return yield* Effect.die(new Error("A locked active member row was not read as one."));
-    }
-    const doc: LockedDoc =
-      read.kind === "access" ? { ...read, access: new DocAccess(read.access) } : read;
+    const { actor, memberRows } = yield* lockActorAmong(tx, workspaceId, userId, otherUserIds);
+    const doc = yield* lockDocRow(tx, workspaceId, userId, docId);
     return { actor, memberRows, doc };
   });
 
@@ -314,6 +339,23 @@ export const lockOwnDoc = (
       return yield* new DocRoleNotAllowed();
     }
     return { actor: locked.actor, memberRows: locked.memberRows, access: locked.doc.access };
+  });
+
+/**
+ * {@link lockOwnDoc} for a write that only applies outside a Space (per-doc
+ * folders): refuses a doc in a Space with {@link DocNotShareable}.
+ */
+export const lockOwnDocOutsideSpace = (
+  tx: Transaction,
+  access: DocAccess,
+  otherUserIds: ReadonlyArray<string> = [],
+) =>
+  Effect.gen(function* () {
+    const locked = yield* lockOwnDoc(tx, access, otherUserIds);
+    if (locked.access.spaceId !== null) {
+      return yield* new DocNotShareable();
+    }
+    return locked;
   });
 
 /**
@@ -388,7 +430,7 @@ export const raiseDocFormat = (
     );
   }).pipe(Effect.withSpan("raiseDocFormat"));
 
-const titleOrFail = (title: string) => {
+export const titleOrFail = (title: string) => {
   const normalized = normalizeDocTitle(title);
   return normalized === null ? Effect.fail(new DocTitleNotValid()) : Effect.succeed(normalized);
 };
@@ -397,13 +439,41 @@ const titleOrFail = (title: string) => {
 export const docVanished = Effect.die(new Error("A doc row vanished inside its own transaction."));
 
 /**
+ * Inside a write that holds the owner's member row: inserts one doc and
+ * answers it as its owner sees it in their list.
+ */
+export const insertDoc = (
+  tx: Transaction,
+  values: {
+    readonly workspaceId: string;
+    readonly ownerId: string;
+    readonly folderId: string | null;
+    readonly spaceId: string | null;
+    readonly kind: DocKind | undefined;
+    readonly title: string;
+  },
+) =>
+  Effect.gen(function* () {
+    const [created] = yield* tx
+      .insert(docs)
+      .values(values)
+      .returning({ id: docs.id })
+      .pipe(Effect.mapError(toDatabaseError));
+    if (created === undefined) {
+      return yield* Effect.die(new Error("Creating a doc returned no row."));
+    }
+    const summary = yield* readSummary(tx, values.workspaceId, values.ownerId, created.id);
+    return summary ?? (yield* docVanished);
+  });
+
+/**
  * Creates a Private doc owned by the member, optionally in one of their
  * own folders ({@link DocFolderNotFound} for any other). Every role may,
  * guests included.
  */
 export const createDoc = (
   member: WorkspaceMember,
-  input: { readonly title?: string; readonly folderId?: string | null },
+  input: { readonly title?: string; readonly folderId?: string | null; readonly kind?: DocKind },
 ): Effect.Effect<
   DocSummary,
   DocTitleNotValid | DocFolderNotFound | NotAWorkspaceMember | DatabaseError,
@@ -419,16 +489,14 @@ export const createDoc = (
           input.folderId === undefined || input.folderId === null
             ? null
             : yield* lockOwnFolder(tx, member.workspaceId, member.userId, input.folderId);
-        const [created] = yield* tx
-          .insert(docs)
-          .values({ workspaceId: member.workspaceId, ownerId: member.userId, folderId, title })
-          .returning({ id: docs.id })
-          .pipe(Effect.mapError(toDatabaseError));
-        if (created === undefined) {
-          return yield* Effect.die(new Error("Creating a doc returned no row."));
-        }
-        const summary = yield* readSummary(tx, member.workspaceId, member.userId, created.id);
-        return summary ?? (yield* docVanished);
+        return yield* insertDoc(tx, {
+          workspaceId: member.workspaceId,
+          ownerId: member.userId,
+          folderId,
+          spaceId: null,
+          kind: input.kind,
+          title,
+        });
       }),
     );
   }).pipe(Effect.withSpan("createDoc"));
@@ -498,14 +566,19 @@ export const moveDocToFolder = (
   input: { readonly folderId: string | null },
 ): Effect.Effect<
   DocSummary,
-  DocFolderNotFound | DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError,
+  | DocFolderNotFound
+  | DocRoleNotAllowed
+  | DocNotShareable
+  | NoDocAccess
+  | NotAWorkspaceMember
+  | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        yield* lockOwnDoc(tx, access);
+        yield* lockOwnDocOutsideSpace(tx, access);
         const folderId =
           input.folderId === null
             ? null
@@ -524,11 +597,17 @@ export const moveDocToFolder = (
 /**
  * Deletes a doc for good, with its access list, comments, versions and
  * list of link preview pages; its images turn `removing` for the sweep.
- * Its owner may; so may an owner or admin of the workspace
- * (`canDeleteOthersSharedDoc`) when it is Shared, whether or not they are
- * on its list. A Private doc of someone else is {@link NoDocAccess} to
- * everyone, as if it did not exist; someone else who has the doc is
- * refused with {@link WorkspaceRoleNotAllowed}.
+ *
+ * - For a doc in a Space: only its owner (while still a member of the Space)
+ *   or the Space's creator (while still a member of the Space) may delete it.
+ *   Anyone outside the Space — workspace owners and admins included — fails
+ *   with {@link NoDocAccess}; other Space members fail with
+ *   {@link WorkspaceRoleNotAllowed}.
+ * - Outside a Space: its owner may; so may an owner or admin of the workspace
+ *   (`canDeleteOthersSharedDoc`) when it is Shared, whether or not they are
+ *   on its list. A Private doc of someone else is {@link NoDocAccess} to
+ *   everyone, as if it did not exist; someone else who has the doc is
+ *   refused with {@link WorkspaceRoleNotAllowed}.
  */
 export const deleteDoc = (
   member: WorkspaceMember,
@@ -550,11 +629,23 @@ export const deleteDoc = (
           return yield* new NoDocAccess();
         }
         const isOwner = doc.doc.ownerId === member.userId;
-        if (!isOwner && !doc.isShared) {
-          return yield* new NoDocAccess();
-        }
-        if (!isOwner && !canDeleteOthersSharedDoc(actor.role)) {
-          return yield* doc.kind === "access" ? new WorkspaceRoleNotAllowed() : new NoDocAccess();
+        if (doc.doc.spaceId !== null) {
+          if (doc.kind !== "access") {
+            return yield* new NoDocAccess();
+          }
+          if (
+            !isOwner &&
+            (yield* readSpaceCreatedBy(tx, member.workspaceId, doc.doc.spaceId)) !== member.userId
+          ) {
+            return yield* new WorkspaceRoleNotAllowed();
+          }
+        } else {
+          if (!isOwner && !doc.isShared) {
+            return yield* new NoDocAccess();
+          }
+          if (!isOwner && !canDeleteOthersSharedDoc(actor.role)) {
+            return yield* doc.kind === "access" ? new WorkspaceRoleNotAllowed() : new NoDocAccess();
+          }
         }
         const affectedUserIds = yield* readAudience(tx, member.workspaceId, docId);
         // The foreign key would delete the link too; this reads whose it was.

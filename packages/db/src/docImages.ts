@@ -28,7 +28,8 @@ import {
   NoDocAccess,
   raiseDocFormatVersion,
 } from "./docs.ts";
-import { docImages, docPublicLinks, workspaces } from "./schema.ts";
+import { docOfPublicLink, isLivePublicLink } from "./docPublicLinkRows.ts";
+import { docImages, docPublicLinks, docs, workspaces } from "./schema.ts";
 import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
 import { checkStorageTakes, type StoragePoolFull } from "./workspaceStorage.ts";
 
@@ -274,6 +275,7 @@ export const findPublicDocImage = (
     const [row] = yield* drizzle
       .select(rowColumns)
       .from(docPublicLinks)
+      .innerJoin(docs, docOfPublicLink)
       .innerJoin(workspaces, eq(workspaces.id, docPublicLinks.workspaceId))
       .innerJoin(
         docImages,
@@ -282,14 +284,7 @@ export const findPublicDocImage = (
           eq(docImages.workspaceId, docPublicLinks.workspaceId),
         ),
       )
-      .where(
-        and(
-          eq(docPublicLinks.token, token),
-          eq(workspaces.publicDocLinksEnabled, true),
-          eq(docImages.id, imageId),
-          eq(docImages.status, "ready"),
-        ),
-      )
+      .where(and(isLivePublicLink(token), eq(docImages.id, imageId), eq(docImages.status, "ready")))
       .pipe(Effect.mapError(toDatabaseError));
     return row === undefined ? null : toRow(row);
   }).pipe(Effect.withSpan("findPublicDocImage"));

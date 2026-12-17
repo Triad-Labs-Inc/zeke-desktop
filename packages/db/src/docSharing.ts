@@ -1,7 +1,6 @@
-import type { DocAccessRole } from "@zeke/shared/docRules";
-import { canSeeChannel, canShareDocWithPerson } from "@zeke/shared/workspacePermissions";
-import { and, eq, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { canHaveDocAccessList, type DocAccessRole } from "@zeke/shared/docRules";
+import { canSeeChannel } from "@zeke/shared/workspacePermissions";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   Database,
@@ -15,13 +14,15 @@ import { deletePublicLinkLocked } from "./docPublicLinkRows.ts";
 import { type DocDetails, readAudience, readDetails } from "./docReads.ts";
 import {
   type DocAccess,
+  DocNotShareable,
   DocRoleNotAllowed,
   DocShareTargetInvalid,
   docVanished,
   lockOwnDoc,
   NoDocAccess,
 } from "./docs.ts";
-import { channelMembers, channels, docAccess, type WorkspaceRole } from "./schema.ts";
+import { channelMembers, channels, docAccess, docs, type WorkspaceRole } from "./schema.ts";
+import { isShareablePerson, unionOf } from "./shareTargets.ts";
 import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
 
 /**
@@ -89,67 +90,12 @@ const entryOf = (target: DocShareTarget) =>
 
 type Actor = { readonly userId: string; readonly role: WorkspaceRole };
 
-/** Whether `firstId` and `secondId` are both in at least one named channel of `workspaceId`. */
-const shareAChannel = (tx: Transaction, workspaceId: string, firstId: string, secondId: string) =>
-  Effect.gen(function* () {
-    const theirs = alias(channelMembers, "theirs");
-    const [shared] = yield* tx
-      .select({ channelId: channelMembers.channelId })
-      .from(channelMembers)
-      .innerJoin(
-        theirs,
-        and(
-          eq(theirs.workspaceId, channelMembers.workspaceId),
-          eq(theirs.channelId, channelMembers.channelId),
-          eq(theirs.userId, secondId),
-        ),
-      )
-      .innerJoin(
-        channels,
-        and(
-          eq(channels.workspaceId, channelMembers.workspaceId),
-          eq(channels.id, channelMembers.channelId),
-        ),
-      )
-      .where(
-        and(
-          eq(channelMembers.workspaceId, workspaceId),
-          eq(channelMembers.userId, firstId),
-          eq(channels.kind, "channel"),
-        ),
-      )
-      .limit(1)
-      .pipe(Effect.mapError(toDatabaseError));
-    return shared !== undefined;
-  });
-
 /**
- * Inside a sharing write that holds both member rows: whether the person
- * `userId` names may get an entry: another active member the actor may
- * reach (`canShareDocWithPerson`).
+ * Whether the locked doc may have an access list (`canHaveDocAccessList`),
+ * read under the doc's lock: not in a Space, and not a deck or sheet.
  */
-const isShareablePerson = (
-  tx: Transaction,
-  workspaceId: string,
-  actor: Actor,
-  memberRows: ReadonlyArray<{
-    readonly userId: string;
-    readonly role: WorkspaceRole;
-    readonly isActive: boolean;
-  }>,
-  userId: string,
-) =>
-  Effect.gen(function* () {
-    const person = memberRows.find((row) => row.userId === userId);
-    if (person === undefined || !person.isActive || person.userId === actor.userId) {
-      return false;
-    }
-    return canShareDocWithPerson({
-      actorRole: actor.role,
-      targetRole: person.role,
-      shareAChannel: yield* shareAChannel(tx, workspaceId, actor.userId, person.userId),
-    });
-  });
+const isShareableDoc = (access: DocAccess) =>
+  canHaveDocAccessList({ kind: access.docKind, spaceId: access.spaceId });
 
 /**
  * Inside a sharing write: whether `channelId` is a named channel of the
@@ -190,8 +136,23 @@ const isShareableChannel = (
     );
   });
 
-const unionOf = (first: ReadonlyArray<string>, second: ReadonlyArray<string>) =>
-  [...new Set([...first, ...second])].toSorted();
+/**
+ * Deletes every `doc_access` row and any public link for a locked doc inside
+ * its write transaction. Shared by {@link makeDocPrivate} and `moveDocToSpace`.
+ */
+export const clearDocSharingLocked = (
+  tx: Transaction,
+  workspaceId: string,
+  docId: string,
+  ownerId: string,
+) =>
+  Effect.gen(function* () {
+    yield* tx
+      .delete(docAccess)
+      .where(and(eq(docAccess.workspaceId, workspaceId), eq(docAccess.docId, docId)))
+      .pipe(Effect.mapError(toDatabaseError));
+    return yield* deletePublicLinkLocked(tx, workspaceId, docId, ownerId);
+  });
 
 /**
  * Runs `change` on the doc's access list inside one write by its owner,
@@ -238,7 +199,12 @@ export const shareDoc = (
   input: { readonly target: DocShareTarget; readonly role: DocAccessRole },
 ): Effect.Effect<
   DocShared,
-  DocShareTargetInvalid | DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError,
+  | DocShareTargetInvalid
+  | DocRoleNotAllowed
+  | DocNotShareable
+  | NoDocAccess
+  | NotAWorkspaceMember
+  | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
@@ -251,6 +217,9 @@ export const shareDoc = (
       target.kind === "user" ? [target.userId] : [],
       (tx, locked) =>
         Effect.gen(function* () {
+          if (!isShareableDoc(locked.access)) {
+            return yield* new DocNotShareable();
+          }
           const shareable =
             target.kind === "user"
               ? yield* isShareablePerson(
@@ -309,35 +278,40 @@ export const unshareDoc = (
   input: { readonly target: DocShareTarget },
 ): Effect.Effect<
   DocSharingChanged,
-  DocRoleNotAllowed | NoDocAccess | NotAWorkspaceMember | DatabaseError,
+  DocRoleNotAllowed | DocNotShareable | NoDocAccess | NotAWorkspaceMember | DatabaseError,
   Database
 > =>
-  changeSharing(access, [], (tx) => {
-    const { target } = input;
-    if (!namesARow(target)) {
-      return Effect.void;
-    }
-    return tx
-      .delete(docAccess)
-      .where(
-        and(
-          eq(docAccess.workspaceId, access.workspaceId),
-          eq(docAccess.docId, access.docId),
-          entryOf(target).matches,
-        ),
-      )
-      .pipe(Effect.asVoid, Effect.mapError(toDatabaseError));
-  }).pipe(
+  changeSharing(access, [], (tx, locked) =>
+    Effect.gen(function* () {
+      if (!isShareableDoc(locked.access)) {
+        return yield* new DocNotShareable();
+      }
+      const { target } = input;
+      if (!namesARow(target)) {
+        return undefined;
+      }
+      return yield* tx
+        .delete(docAccess)
+        .where(
+          and(
+            eq(docAccess.workspaceId, access.workspaceId),
+            eq(docAccess.docId, access.docId),
+            entryOf(target).matches,
+          ),
+        )
+        .pipe(Effect.asVoid, Effect.mapError(toDatabaseError));
+    }),
+  ).pipe(
     Effect.map(({ changed }) => changed),
     Effect.withSpan("unshareDoc"),
   );
 
 /**
- * Removes every entry from the doc's access list in one write, so it is
- * Private again, back in its owner's folder if it had one, and turns its
- * public link off. A doc already Private with no link changes nothing.
- * Its owner only. Answers as {@link unshareDoc}: everyone who lost the doc
- * is among `affectedUserIds`.
+ * Removes every entry from the doc's access list, takes it out of its Space
+ * if it is in one, and turns its public link off in one write, so it is
+ * Private again and back in its owner's folder if it had one. A doc already
+ * Private with no link changes nothing. Its owner only. Answers as
+ * {@link unshareDoc}: everyone who lost the doc is among `affectedUserIds`.
  */
 export const makeDocPrivate = (
   access: DocAccess,
@@ -349,13 +323,18 @@ export const makeDocPrivate = (
   changeSharing(access, [], (tx) =>
     Effect.gen(function* () {
       yield* tx
-        .delete(docAccess)
+        .update(docs)
+        .set({ spaceId: null })
         .where(
-          and(eq(docAccess.workspaceId, access.workspaceId), eq(docAccess.docId, access.docId)),
+          and(
+            eq(docs.workspaceId, access.workspaceId),
+            eq(docs.id, access.docId),
+            isNotNull(docs.spaceId),
+          ),
         )
         .pipe(Effect.mapError(toDatabaseError));
       // Only the owner gets here (`lockOwnDoc`), so they are `ownerId`.
-      return yield* deletePublicLinkLocked(tx, access.workspaceId, access.docId, access.userId);
+      return yield* clearDocSharingLocked(tx, access.workspaceId, access.docId, access.userId);
     }),
   ).pipe(
     Effect.map(({ changed, result }) => ({

@@ -30,6 +30,11 @@
 // they have no role on. A person's doc folders (`docFolders.ts`) take
 // their `WorkspaceMember` and reach only their own.
 //
+// The Space check is `findSpaceAccess` in `spaces.ts`, built on a
+// `WorkspaceMember`, and it is the only way to get a `SpaceAccess`, whose
+// class is not exported either. Every Space operation takes a `SpaceAccess`,
+// never a bare space id.
+//
 // A doc's readable copy (`docProjection.ts`) is read with a `DocAccess`.
 // `projectDocBlocks` writes it for nobody: the doc projection queue's
 // consumer calls it with the workspace and doc ids its own doc room
@@ -161,6 +166,7 @@ export {
   type DeletedDoc,
   type DocAccess,
   type DocFormatRaised,
+  DocNotShareable,
   DocRoleNotAllowed,
   DocShareTargetInvalid,
   DocTitleNotValid,
@@ -206,6 +212,43 @@ export {
   shareDoc,
   unshareDoc,
 } from "./docSharing.ts";
+export {
+  createSpace,
+  type DeletedSpace,
+  deleteSpace,
+  findSpaceAccess,
+  findSpaceAccessForUser,
+  getSpace,
+  listSpaces,
+  NoSpaceAccess,
+  type SpaceAccess,
+  SpaceDescriptionNotValid,
+  type SpaceDetails,
+  SpaceLastEditor,
+  type SpaceMemberDetails,
+  SpaceMemberTargetInvalid,
+  SpaceNameNotValid,
+  SpaceRoleNotAllowed,
+  type SpaceSummary,
+  type SpaceUpdated,
+  updateSpace,
+} from "./spaces.ts";
+export {
+  leaveSpace,
+  type LeftSpace,
+  removeSpaceMember,
+  setSpaceMember,
+  type SpaceMemberRemoved,
+  type SpaceMemberSet,
+  type SpaceMembershipChanged,
+} from "./spaceMembers.ts";
+export {
+  createDocInSpace,
+  type DocCreatedInSpace,
+  type DocMovedToSpace,
+  listSpaceDocs,
+  moveDocToSpace,
+} from "./spaceDocs.ts";
 export {
   DocVersionNotFound,
   type DocVersionDetailRow,
