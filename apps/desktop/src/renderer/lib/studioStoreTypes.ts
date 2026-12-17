@@ -3,7 +3,10 @@ import type {
   RunTarget,
   StudioApproval,
   StudioApprovalDecision,
+  StudioAttachmentRef,
+  StudioChat,
   StudioHandoffPreview,
+  StudioLibraryFile,
   StudioPermissionMode,
   StudioProvider,
   StudioReasoningEffort,
@@ -70,6 +73,8 @@ export interface StudioStoreState {
   readonly chatErrors: Readonly<Record<string, string | null>>;
   readonly dirtyChats: Readonly<Record<string, boolean>>;
   readonly draftsByChat: Readonly<Record<string, string>>;
+  readonly pendingAttachmentsByChat: Readonly<Record<string, ReadonlyArray<StudioAttachmentRef>>>;
+  readonly libraryFiles: ReadonlyArray<StudioLibraryFile>;
   readonly selectedProvider: StudioProvider;
   readonly selectedModel: string;
   readonly selectedReasoningEffort: StudioReasoningEffort | undefined;
@@ -117,6 +122,13 @@ export interface StudioStoreActions {
   readonly recoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly archiveChat: (chatId: string) => Promise<void>;
   readonly deleteChat: (chatId: string) => Promise<void>;
+  readonly pickAttachments: () => Promise<ReadonlyArray<StudioAttachmentRef>>;
+  readonly importAttachments: (
+    files: ReadonlyArray<File>,
+  ) => Promise<ReadonlyArray<StudioAttachmentRef>>;
+  readonly removePendingAttachment: (chatId: string | null, relativePath: string) => void;
+  readonly refreshLibraryFiles: () => Promise<void>;
+  readonly startNewChatWithFile: (fileId: string) => Promise<StudioChat | null>;
   readonly refreshCapabilities: (force?: boolean) => Promise<void>;
   readonly dismissError: () => void;
   readonly applyChangedEvent: (event: StudioChangedEvent) => void;
@@ -147,6 +159,8 @@ export const initialScopedFields = (): Omit<
   chatErrors: {},
   dirtyChats: {},
   draftsByChat: {},
+  pendingAttachmentsByChat: {},
+  libraryFiles: [],
   selectedProvider: "claude-code",
   selectedModel: "claude-sonnet-4-6",
   selectedReasoningEffort: "medium",

@@ -899,7 +899,7 @@ const api: ZekeApi = {
       ipcRenderer.off(IpcChannel.openSettings, handler);
     };
   },
-  ...createStudioPreloadApi(ipcRenderer),
+  ...createStudioPreloadApi(ipcRenderer, (file) => webUtils.getPathForFile(file)),
 };
 
 contextBridge.exposeInMainWorld("zeke", api);

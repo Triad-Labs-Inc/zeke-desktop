@@ -5,6 +5,7 @@ import type {
   StudioApproval,
   StudioApprovalDecision,
   StudioHandoffReceipt,
+  StudioLibraryFile,
   StudioMessage,
   StudioRun,
   StudioRunStatus,
@@ -26,10 +27,12 @@ import { Button } from "../ui/button.tsx";
 import { StudioActivityAndPlan } from "./studio-activity-and-plan.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
+import { StudioChatFilesBar, StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-dialog.tsx";
 import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
 
 const autoScrollThresholdPx = 80;
+const emptyLibraryFiles: ReadonlyArray<StudioLibraryFile> = [];
 
 const unusualStatusMeta = (
   activeRunStatus: StudioRunStatus | null,
@@ -100,17 +103,20 @@ function StudioMessageTimeline({
   approvals,
   activitiesByRun,
   handoffReceipts,
+  libraryFiles,
   capabilities,
   composerTarget,
   busyAction,
   onDecideApproval,
   onRecoverRun,
+  onStartNewChatWithFile,
 }: {
   readonly messages: ReadonlyArray<StudioMessage>;
   readonly runs: ReadonlyArray<StudioRun>;
   readonly approvals: ReadonlyArray<StudioApproval>;
   readonly activitiesByRun: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>;
   readonly handoffReceipts: Readonly<Record<string, StudioHandoffReceipt>>;
+  readonly libraryFiles: ReadonlyArray<StudioLibraryFile>;
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly composerTarget: RunTarget;
   readonly busyAction: boolean;
@@ -120,6 +126,7 @@ function StudioMessageTimeline({
     decision: StudioApprovalDecision,
   ) => Promise<void>;
   readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
+  readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
 }) {
   const runsById = useMemo(() => new Map(runs.map((run) => [run.runId, run])), [runs]);
   const hasActiveRun = useMemo(() => runs.some((run) => !isTerminalRunStatus(run.status)), [runs]);
@@ -196,6 +203,11 @@ function StudioMessageTimeline({
               <div className="flex justify-end">
                 <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 whitespace-pre-wrap wrap-anywhere text-foreground">
                   {message.content}
+                  <StudioMessageAttachmentChips
+                    attachments={message.attachments}
+                    disabled={busyAction}
+                    onStartNewChatWithFile={onStartNewChatWithFile}
+                  />
                 </div>
               </div>
 
@@ -260,6 +272,12 @@ function StudioMessageTimeline({
       {latestRun?.status === "interrupted" ? (
         <StudioInterruptedBanner run={latestRun} busy={busyAction} onRecover={onRecoverRun} />
       ) : null}
+
+      <StudioChatFilesBar
+        files={libraryFiles}
+        disabled={busyAction}
+        onStartNewChatWithFile={onStartNewChatWithFile}
+      />
     </div>
   );
 }
@@ -280,6 +298,7 @@ function StudioChatViewportInner({
   composerTarget,
   onDecideApproval,
   onRecoverRun,
+  onStartNewChatWithFile,
 }: {
   readonly selectedChatId: string | null;
   readonly page: StudioChatPage | undefined;
@@ -295,6 +314,7 @@ function StudioChatViewportInner({
     decision: StudioApprovalDecision,
   ) => Promise<void>;
   readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
+  readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -411,11 +431,13 @@ function StudioChatViewportInner({
               approvals={page.approvals}
               activitiesByRun={page.activities}
               handoffReceipts={page.handoffReceipts}
+              libraryFiles={page.libraryFiles ?? emptyLibraryFiles}
               capabilities={capabilities}
               composerTarget={composerTarget}
               busyAction={busyAction}
               onDecideApproval={onDecideApproval}
               onRecoverRun={onRecoverRun}
+              onStartNewChatWithFile={onStartNewChatWithFile}
             />
           </div>
         )}
@@ -491,6 +513,7 @@ function StudioChatViewport() {
       composerTarget={composerTarget}
       onDecideApproval={actions.decideApproval}
       onRecoverRun={actions.recoverRun}
+      onStartNewChatWithFile={actions.startNewChatWithFile}
     />
   );
 }

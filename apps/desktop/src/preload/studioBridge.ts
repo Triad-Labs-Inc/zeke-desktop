@@ -6,10 +6,24 @@ import {
   type StudioZekeApi,
 } from "../studioIpc.ts";
 
+const maxDroppedFilesPerImport = 32;
+
 /**
  * Sandboxed preload bindings for Agentic Studio (`window.zeke` Studio methods).
+ *
+ * `pathOfFile` resolves local paths strictly from Electron `webUtils.getPathForFile`
+ * so the renderer can never request arbitrary host file paths.
  */
-export const createStudioPreloadApi = (ipcRenderer: IpcRenderer): StudioZekeApi => ({
+export interface StudioPreloadIpc {
+  readonly invoke: IpcRenderer["invoke"];
+  readonly on: (channel: string, listener: Parameters<IpcRenderer["on"]>[1]) => unknown;
+  readonly off: (channel: string, listener: Parameters<IpcRenderer["off"]>[1]) => unknown;
+}
+
+export const createStudioPreloadApi = (
+  ipcRenderer: StudioPreloadIpc,
+  pathOfFile: (file: File) => string = () => "",
+): StudioZekeApi => ({
   getStudioSnapshot: () => ipcRenderer.invoke(StudioIpcChannel.getStudioSnapshot),
   getStudioChatPage: (chatId, expectedScope) =>
     ipcRenderer.invoke(StudioIpcChannel.getStudioChatPage, {
@@ -52,6 +66,35 @@ export const createStudioPreloadApi = (ipcRenderer: IpcRenderer): StudioZekeApi 
     ipcRenderer.invoke(StudioIpcChannel.hasStudioAccountData, { accountId }),
   deleteStudioAccountData: (accountId) =>
     ipcRenderer.invoke(StudioIpcChannel.deleteStudioAccountData, { accountId }),
+  pickStudioAttachments: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.pickStudioAttachments, request),
+  importStudioAttachments: (request) => {
+    const filePaths: Array<string> = [];
+    for (const file of request.files.slice(0, maxDroppedFilesPerImport)) {
+      const resolved = pathOfFile(file);
+      if (resolved.length > 0) {
+        filePaths.push(resolved);
+      }
+    }
+    if (filePaths.length === 0) {
+      return Promise.resolve({
+        ok: false as const,
+        error: "invalid_request" as const,
+        message: "Only local files dropped from your computer can be attached to Studio.",
+      });
+    }
+    return ipcRenderer.invoke(StudioIpcChannel.importStudioAttachments, {
+      chatId: request.chatId,
+      filePaths,
+      ...(request.expectedScope !== undefined ? { expectedScope: request.expectedScope } : {}),
+    });
+  },
+  listStudioLibraryFiles: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.listStudioLibraryFiles, request ?? {}),
+  searchStudioLibraryFiles: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.searchStudioLibraryFiles, request),
+  startNewStudioChatWithFile: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.startNewStudioChatWithFile, request),
   onStudioChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, event: StudioChangedEvent) => listener(event);
     ipcRenderer.on(StudioIpcChannel.studioChanged, handler);

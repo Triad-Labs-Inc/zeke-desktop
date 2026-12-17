@@ -184,6 +184,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           ...(shouldApplyCapabilities ? { capabilities: snapshot.capabilities } : {}),
           runnerPhase: snapshot.runnerPhase,
           notice: snapshot.notice,
+          ...(snapshot.libraryFiles !== undefined ? { libraryFiles: snapshot.libraryFiles } : {}),
           ...modelUpdate,
         };
       });
@@ -490,6 +491,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           capabilities: state.capabilities,
           runnerPhase: state.runnerPhase,
           notice: state.notice,
+          libraryFiles: state.libraryFiles,
         },
         event.patches,
       );

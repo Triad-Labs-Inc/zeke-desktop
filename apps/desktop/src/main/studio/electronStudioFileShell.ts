@@ -10,10 +10,10 @@ import { StudioDirectoryError, StudioFileShell } from "./StudioDirectories.ts";
 
 const toShellIoError =
   (fallback: string) =>
-  (error: unknown): StudioDirectoryError =>
+  (_error: unknown): StudioDirectoryError =>
     new StudioDirectoryError({
       code: "io_error",
-      message: error instanceof Error ? error.message : fallback,
+      message: fallback,
     });
 
 /**

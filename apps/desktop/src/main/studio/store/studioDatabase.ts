@@ -16,6 +16,8 @@ import {
   type UpdateChatInput,
 } from "./studioChatOps.ts";
 import {
+  type CommitLibraryFileWithVersionInput,
+  type CommitLibraryFileWithVersionResult,
   type IndexLibraryFileContentInput,
   type ListLibraryFilesOptions,
   makeLibraryOps,
@@ -28,8 +30,6 @@ import {
   type StudioExpectedSchema,
   studioMigrations,
   studioSchemaVersion,
-  studioV1ExpectedSchema,
-  studioV2ExpectedSchema,
 } from "./studioMigrations.ts";
 import { makeReconcileOps, type StartupReconciliationReport } from "./studioReconcile.ts";
 import { classifyStudioSqliteError, inStudioTransaction } from "./studioRows.ts";
@@ -62,6 +62,8 @@ export type {
   AppendMessageChunkResult,
   AppendRunEventInput,
   AppendUserMessageInput,
+  CommitLibraryFileWithVersionInput,
+  CommitLibraryFileWithVersionResult,
   CreateApprovalInput,
   CreateChatInput,
   DecideApprovalInput,
@@ -138,8 +140,7 @@ const verifyForeignKeys = (database: DatabaseSync, dbPath: string): void => {
 
 /**
  * Validates `user_version` and schema layout for both read-only preflight and
- * read-write open. For legacy v1 databases, verifies v1 tables and foreign keys
- * before enabling WAL or migrating so foreign/damaged files stay untouched.
+ * read-write open so foreign, damaged, or future-version files stay untouched.
  */
 const assertSupportedLayout = (
   database: DatabaseSync,
@@ -165,17 +166,10 @@ const assertSupportedLayout = (
     }
     return foundVersion;
   }
-  if (foundVersion === 1) {
-    verifySchema(database, dbPath, studioV1ExpectedSchema);
-    verifyForeignKeys(database, dbPath);
-    return foundVersion;
-  }
-  if (foundVersion === 2) {
-    verifySchema(database, dbPath, studioV2ExpectedSchema);
-    verifyForeignKeys(database, dbPath);
-    return foundVersion;
-  }
   verifySchema(database, dbPath, studioExpectedSchema);
+  if (options?.quickCheck) {
+    verifyForeignKeys(database, dbPath);
+  }
   return foundVersion;
 };
 

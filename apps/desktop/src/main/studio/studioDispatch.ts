@@ -30,6 +30,11 @@ import {
 } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import {
+  bindPendingAttachmentsToChat,
+  type StudioStagedAttachmentTracker,
+  validateAndStageRunAttachments,
+} from "./studioFileImport.ts";
+import {
   buildSingleChatSummary,
   deriveChatTitle,
   runStoreAnswer,
@@ -73,6 +78,12 @@ export interface StudioDispatchDeps {
   readonly knownOpenScopes: ReadonlyMap<string, StudioScope>;
   readonly isChatDeleting: (scopeKey: string, chatId: string) => boolean;
   readonly onStoreError: (scope: StudioScope, error: StudioStoreError) => void;
+  readonly stagedTracker?: StudioStagedAttachmentTracker;
+  readonly withChatFileLock?: <A, E>(
+    scope: StudioScope,
+    chatId: string,
+    effect: Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E>;
   readonly getProviderSessionPolicy?: (provider: StudioProvider) => ProviderSessionPolicy;
   readonly ensureRunnerCredentialsSynced?: (provider: StudioProvider) => Effect.Effect<void>;
   readonly isProviderDisconnected?: (provider: StudioProvider, scope: StudioScope) => boolean;
@@ -572,53 +583,43 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         };
       }
 
+      let validatedAttachments = request.attachments;
       if (request.attachments !== undefined && request.attachments.length > 0) {
-        for (const attachment of request.attachments) {
-          const validPath = yield* directories
-            .validateAttachmentRelativePath(scope, attachment.relativePath)
-            .pipe(
-              Effect.as({ ok: true as const }),
-              Effect.catch((error) =>
-                Effect.succeed({ ok: false as const, message: error.message }),
-              ),
-            );
-          if (!validPath.ok) {
-            return {
-              ok: false as const,
-              error: "invalid_request" as const,
-              message: validPath.message,
-            };
-          }
-        }
+        const staged = yield* validateAndStageRunAttachments({
+          store,
+          directories,
+          scope,
+          chatId: request.chatId,
+          attachments: request.attachments,
+          ...(deps.stagedTracker !== undefined ? { stagedTracker: deps.stagedTracker } : {}),
+          ...(deps.withChatFileLock !== undefined
+            ? { withChatFileLock: deps.withChatFileLock }
+            : {}),
+          onStoreError,
+        });
+        if (!staged.ok) return staged;
+        validatedAttachments = staged.data;
       }
 
       // Provision private managed working directory automatically — zero folder prompt.
       const dirResult = yield* directories.ensureChatWorkDir(scope, request.chatId).pipe(
         Effect.map((paths) => ({ ok: true as const, paths })),
-        Effect.catch((error) =>
-          Effect.succeed({
-            ok: false as const,
-            message: error.message,
-          }),
-        ),
+        Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
       );
       if (!dirResult.ok) {
-        return {
-          ok: false as const,
-          error: "storage_error" as const,
-          message: dirResult.message,
-        };
+        return { ok: false as const, error: "storage_error" as const, message: dirResult.message };
       }
 
       const workDir = dirResult.paths.workDir;
       const shouldSetTitle =
         chat.title.trim().length === 0 || chat.title.trim() === "New conversation";
+      const effectiveChatTitle = shouldSetTitle ? deriveChatTitle(request.prompt) : chat.title;
       if (chat.workDir !== workDir || shouldSetTitle) {
         yield* store
           .updateChat(scope, {
             chatId: request.chatId,
             workDir,
-            ...(shouldSetTitle ? { title: deriveChatTitle(request.prompt) } : {}),
+            ...(shouldSetTitle ? { title: effectiveChatTitle } : {}),
           })
           .pipe(Effect.orElseSucceed(() => undefined));
       }
@@ -638,7 +639,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           chatId: request.chatId,
           clientRequestId: request.clientRequestId,
           prompt: request.prompt,
-          ...(request.attachments !== undefined ? { attachments: request.attachments } : {}),
+          ...(validatedAttachments !== undefined ? { attachments: validatedAttachments } : {}),
           target: effectiveTarget,
           requestTarget: request.target,
           origin: extra?.origin ?? "studio",
@@ -654,8 +655,17 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       }
 
       const { run, userMessage, replayed } = startedAnswer.data;
-      if (replayed) {
-        return { ok: true as const, data: { run, replayed: true } };
+      if (replayed) return { ok: true as const, data: { run, replayed: true } };
+
+      if (validatedAttachments !== undefined && validatedAttachments.length > 0) {
+        yield* bindPendingAttachmentsToChat({
+          store,
+          projection,
+          scope,
+          chatId: request.chatId,
+          chatTitle: effectiveChatTitle,
+          attachments: validatedAttachments,
+        });
       }
 
       // Compute the real summary once and emit it to both `chat:<chatId>` and `"scope"`
@@ -682,7 +692,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         prompt: request.prompt,
         target: effectiveTarget,
         requestedPermissionMode,
-        attachments: request.attachments ?? [],
+        attachments: validatedAttachments ?? [],
         workDir,
         resumeGeneration: extra?.resumeGeneration ?? 0,
       });
@@ -801,9 +811,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       const runAnswer = yield* runStoreAnswer(store.getRun(scope, request.runId), (err) =>
         onStoreError(scope, err),
       );
-      if (!runAnswer.ok) {
-        return runAnswer;
-      }
+      if (!runAnswer.ok) return runAnswer;
       const run = runAnswer.data;
       if (run === undefined || run.chatId !== request.chatId) {
         return {
@@ -831,10 +839,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       // interrupted task are never silently restored without fresh user consent.
       const recoveredTarget = {
         ...run.target,
-        options: {
-          ...run.target.options,
-          permissionMode: "supervised" as const,
-        },
+        options: { ...run.target.options, permissionMode: "supervised" as const },
       };
 
       return yield* startRun(

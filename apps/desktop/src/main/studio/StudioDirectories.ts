@@ -100,6 +100,8 @@ export interface StudioDirectoriesConfigValue {
   readonly buildServerKey: string;
   /** Optional authoritative SQLite store directory to include in `protectedRootsForScope`. */
   readonly storeDir?: string;
+  /** Additional managed/app-data roots (e.g. Electron `storageRoot` / `userData`) denied as attachment sources. */
+  readonly deniedSourceRoots?: ReadonlyArray<string>;
 }
 
 export class StudioDirectoriesConfig extends Context.Service<
@@ -149,6 +151,7 @@ export interface StudioDirectoriesService {
   readonly trashAccountDirectories: (
     accountId: string,
   ) => Effect.Effect<boolean, StudioDirectoryError>;
+  readonly pickFiles: Effect.Effect<ReadonlyArray<string>, StudioDirectoryError>;
 }
 
 const attachmentTooLargeMessage = "Attached files must be 256 MB or smaller.";
@@ -196,7 +199,7 @@ const isInsideManagedRoot = (managedRoot: string, canonicalCandidate: string): b
 const validateAttachmentSource = (
   sourcePath: string,
   studioRoot: string,
-  configuredStoreDir: string | undefined,
+  deniedSourceRoots: ReadonlyArray<string>,
 ): { readonly canonicalSrc: string; readonly identity: ExpectedFileIdentity } => {
   if (sourcePath.length === 0 || sourcePath.includes("\0") || !path.isAbsolute(sourcePath)) {
     throw new StudioDirectoryError({
@@ -224,18 +227,20 @@ const validateAttachmentSource = (
     });
   }
   const canonicalSrc = realpathSync.native(sourcePath);
-  // Never copy files out of Zeke's own managed Studio storage or SQLite store (cross-account defense).
+  // Never copy files out of Zeke's own managed Studio storage, SQLite store, or app data tree (cross-account defense).
   if (isInsideManagedRoot(studioRoot, canonicalSrc)) {
     throw new StudioDirectoryError({
       code: "containment",
       message: "Managed Studio storage files cannot be re-attached directly.",
     });
   }
-  if (configuredStoreDir !== undefined && isInsideManagedRoot(configuredStoreDir, canonicalSrc)) {
-    throw new StudioDirectoryError({
-      code: "containment",
-      message: "Managed Studio database files cannot be attached.",
-    });
+  for (const deniedRoot of deniedSourceRoots) {
+    if (isInsideManagedRoot(deniedRoot, canonicalSrc)) {
+      throw new StudioDirectoryError({
+        code: "containment",
+        message: "Managed Zeke application files cannot be attached.",
+      });
+    }
   }
   return {
     canonicalSrc,
@@ -256,9 +261,10 @@ const toDirectoryError = (error: unknown, fallbackMessage: string): StudioDirect
   if (error instanceof StudioPathContainmentError) {
     return new StudioDirectoryError({ code: "containment", message: error.message });
   }
+  // Never leak raw host filesystem paths from Node ErrnoException messages into renderer errors.
   return new StudioDirectoryError({
     code: "io_error",
-    message: error instanceof Error ? error.message : fallbackMessage,
+    message: fallbackMessage,
   });
 };
 
@@ -271,6 +277,10 @@ const makeStudioDirectories = Effect.gen(function* () {
     config.storeDir !== undefined && config.storeDir.trim().length > 0
       ? config.storeDir
       : undefined;
+  const deniedSourceRoots: ReadonlyArray<string> = [
+    ...(configuredStoreDir !== undefined ? [configuredStoreDir] : []),
+    ...(config.deniedSourceRoots ?? []).filter((root) => root.trim().length > 0),
+  ];
 
   const protectedRootsForScope = (
     scope: StudioScope,
@@ -411,7 +421,7 @@ const makeStudioDirectories = Effect.gen(function* () {
       });
 
       const validated = yield* Effect.try({
-        try: () => validateAttachmentSource(sourcePath, config.studioRoot, configuredStoreDir),
+        try: () => validateAttachmentSource(sourcePath, config.studioRoot, deniedSourceRoots),
         catch: (error) =>
           error instanceof StudioDirectoryError
             ? error
@@ -440,9 +450,10 @@ const makeStudioDirectories = Effect.gen(function* () {
       const copied = yield* Effect.tryPromise({
         try: () =>
           copyFileUniqueAsync(validated.canonicalSrc, prepared.importDir, prepared.sanitizedName, {
-            mode: 0o600,
+            mode: 0o400,
             maxBytes: studioMaxFileBytes,
             expectedIdentity: validated.identity,
+            verifyReadBack: true,
           }),
         catch: (error) => toDirectoryError(error, "Failed to copy attachment into Studio imports."),
       });
@@ -569,7 +580,15 @@ const makeStudioDirectories = Effect.gen(function* () {
         }
         const candidatePath = path.join(scopeDir, ...segments);
         assertContainedPath(config.studioRoot, candidatePath);
-        return assertContainedPath(allowedRoot, candidatePath);
+        const verified = assertContainedPath(allowedRoot, candidatePath);
+        const leafStat = lstatIfExists(verified);
+        if (leafStat === undefined || leafStat.isSymbolicLink() || !leafStat.isFile()) {
+          throw new StudioPathContainmentError({
+            reason: "invalid_path",
+            message: "Attachment path must refer to an existing regular file.",
+          });
+        }
+        return verified;
       },
       catch: (error) => toDirectoryError(error, "Attachment path is outside this workspace."),
     });
@@ -593,6 +612,7 @@ const makeStudioDirectories = Effect.gen(function* () {
     trashChatWorkDir,
     hasAccountDirectories,
     trashAccountDirectories,
+    pickFiles: fileShell.pickFiles,
   };
 
   return service;

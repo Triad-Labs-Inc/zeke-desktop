@@ -11,6 +11,7 @@ import type { StudioModelCacheStore } from "../src/main/studio/studioCapabilityC
 import {
   StudioDirectories,
   StudioDirectoriesConfig,
+  type StudioDirectoryError,
   StudioFileShell,
 } from "../src/main/studio/StudioDirectories.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
@@ -28,6 +29,8 @@ export const scopeB = { accountId: "acct-a", workspaceId: wsBId } as const;
 export const scopeOtherAccount = { accountId: "acct-b", workspaceId: wsOtherId } as const;
 
 export interface StudioServiceHarness {
+  readonly storageRoot: string;
+  readonly studioRoot: string;
   readonly changed: Array<StudioChangedEvent>;
   readonly invalidated: Array<StudioInvalidatedEvent>;
   readonly trashedPaths: Array<string>;
@@ -57,9 +60,12 @@ export const makeStudioHarness = (options?: {
   readonly enabled?: boolean;
   readonly modelCache?: StudioModelCacheStore;
   readonly wrapStore?: (real: StudioStoreService) => Partial<StudioStoreService>;
+  readonly pickFiles?: () => Effect.Effect<ReadonlyArray<string>, StudioDirectoryError>;
+  readonly storageRoot?: string;
+  readonly studioRoot?: string;
 }): StudioServiceHarness => {
-  const storageRoot = makeTempDir("zeke-studio-svc-db-");
-  const studioRoot = makeTempDir("zeke-studio-svc-root-");
+  const storageRoot = options?.storageRoot ?? makeTempDir("zeke-studio-svc-db-");
+  const studioRoot = options?.studioRoot ?? makeTempDir("zeke-studio-svc-root-");
   const changed: Array<StudioChangedEvent> = [];
   const invalidated: Array<StudioInvalidatedEvent> = [];
   const trashedPaths: Array<string> = [];
@@ -199,7 +205,7 @@ export const makeStudioHarness = (options?: {
         }),
       showItemInFolder: () => Effect.void,
       openPath: () => Effect.succeed(""),
-      pickFiles: Effect.succeed([]),
+      pickFiles: Effect.suspend(() => options?.pickFiles?.() ?? Effect.succeed([])),
       pickSavePath: () => Effect.succeed(null),
     }),
   );
@@ -346,6 +352,8 @@ export const makeStudioHarness = (options?: {
     });
 
   return {
+    storageRoot,
+    studioRoot,
     changed,
     invalidated,
     trashedPaths,
