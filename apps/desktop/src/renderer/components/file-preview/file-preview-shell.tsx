@@ -11,6 +11,7 @@ import {
   MinusIcon,
   PlusIcon,
   RotateCcwIcon,
+  Table2Icon,
   XIcon,
 } from "lucide-react";
 import {
@@ -40,6 +41,7 @@ import {
 import { PdfPreview } from "./pdf-preview.tsx";
 import { PptxViewer } from "./pptx-viewer.tsx";
 import { TextPreview } from "./text-preview.tsx";
+import { XlsxViewer } from "./xlsx-viewer.tsx";
 
 const minPaneWidthPx = 360;
 const maxPaneWidthPx = 880;
@@ -195,18 +197,26 @@ function PreviewFallbackCard({
  *   switch to a full-pane compact overlay so adjacent views are never crushed.
  * - Tolerates `0px` parent measurements (e.g., hidden columns under Settings).
  */
+export interface FilePreviewDisclosure {
+  readonly title: string;
+  readonly warnings: ReadonlyArray<string>;
+  readonly onDismiss?: () => void;
+}
+
 export function FilePreviewShell({
   source,
   actions,
   busy = false,
   customViewer,
   notice,
+  disclosure,
 }: {
   readonly source: FilePreviewSource;
   readonly actions: FilePreviewActions;
   readonly busy?: boolean;
   readonly customViewer?: ReactNode | undefined;
   readonly notice?: string | undefined;
+  readonly disclosure?: FilePreviewDisclosure | undefined;
 }) {
   const asideRef = useRef<HTMLElement | null>(null);
   const [paneWidth, setPaneWidth] = useState(defaultPaneWidthPx);
@@ -506,6 +516,22 @@ export function FilePreviewShell({
             </Button>
           ) : null}
 
+          {actions.onEditAsSheet !== undefined ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              disabled={busy}
+              onClick={() => {
+                void actions.onEditAsSheet?.();
+              }}
+              className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            >
+              <Table2Icon aria-hidden="true" />
+              Edit as Studio Sheet
+            </Button>
+          ) : null}
+
           {actions.onStartNewChat !== undefined ? (
             <Button
               type="button"
@@ -572,6 +598,35 @@ export function FilePreviewShell({
         </div>
       ) : null}
 
+      {disclosure !== undefined && disclosure.warnings.length > 0 ? (
+        <div
+          role="status"
+          data-testid="file-preview-disclosure"
+          className="flex shrink-0 items-start justify-between gap-2 border-b border-border bg-amber-500/10 px-3.5 py-2 text-[12px]/4 text-foreground"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <p className="font-medium text-foreground">{disclosure.title}</p>
+            <ul className="space-y-0.5 text-[11.5px]/4 text-muted-foreground">
+              {disclosure.warnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          </div>
+          {disclosure.onDismiss !== undefined ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-label="Dismiss compatibility notes"
+              onClick={disclosure.onDismiss}
+              className="size-6 shrink-0 p-0 [&_svg]:size-3.5"
+            >
+              <XIcon aria-hidden="true" />
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {source.loaded.status === "loading" || source.loaded.status === "idle" ? (
           <div className="flex flex-1 items-center justify-center p-8 text-[13px]/5 text-muted-foreground">
@@ -618,6 +673,15 @@ export function FilePreviewShell({
               : {})}
             zoom={zoom}
             onOpenExternal={actions.onOpenExternal}
+          />
+        ) : viewer === "xlsx" ? (
+          <XlsxViewer
+            key={`${source.id}:${activeVersionNumber ?? "latest"}:${source.loaded.versionId ?? "live"}`}
+            bytes={source.loaded.bytes}
+            zoom={zoom}
+            busy={busy}
+            onOpenExternal={actions.onOpenExternal}
+            onEditAsSheet={actions.onEditAsSheet}
           />
         ) : (
           <TextPreview

@@ -35,6 +35,7 @@ export type StudioSheetsEngineErrorCode =
   | "worker_crashed"
   | "timeout"
   | "corrupt_snapshot"
+  | "limit_exceeded"
   | "evaluation_failed"
   | "queue_full"
   | "disposed";
@@ -66,10 +67,36 @@ export interface EvaluateWorkbookResult {
   readonly timingMs: SheetsWorkerEvaluateSuccess["timingMs"];
 }
 
+export interface ImportXlsxOptions {
+  readonly name: string;
+  readonly xlsxBytes: Uint8Array;
+}
+
+export interface ImportXlsxResult {
+  readonly workbook: StudioSheetsWorkbook;
+  readonly warnings: ReadonlyArray<string>;
+}
+
+export interface ExportXlsxOptions {
+  readonly name: string;
+  readonly workbook: StudioSheetsWorkbook;
+}
+
+export interface ExportXlsxResult {
+  readonly xlsxBytes: Uint8Array;
+  readonly warnings: ReadonlyArray<string>;
+}
+
 export interface StudioSheetsEngineService {
   readonly evaluateWorkbook: (
     options: EvaluateWorkbookOptions,
   ) => Effect.Effect<EvaluateWorkbookResult, StudioSheetsEngineError>;
+  readonly importXlsx: (
+    options: ImportXlsxOptions,
+  ) => Effect.Effect<ImportXlsxResult, StudioSheetsEngineError>;
+  readonly exportXlsx: (
+    options: ExportXlsxOptions,
+  ) => Effect.Effect<ExportXlsxResult, StudioSheetsEngineError>;
   readonly ping: () => Effect.Effect<{ readonly wasmReady: boolean }, StudioSheetsEngineError>;
   readonly restart: () => void;
   readonly dispose: () => void;
@@ -396,6 +423,68 @@ export const makeStudioSheetsEngine = (
           return Effect.succeed({
             workbook: response.workbook,
             timingMs: response.timingMs,
+          });
+        }),
+      ),
+
+    importXlsx: (importOptions) =>
+      sendRequest((id) => ({
+        id,
+        op: "import_xlsx",
+        name: importOptions.name,
+        xlsxBytes: importOptions.xlsxBytes,
+      })).pipe(
+        Effect.flatMap((response) => {
+          if (!response.ok) {
+            return Effect.fail(
+              new StudioSheetsEngineError({
+                code: response.code === "limit_exceeded" ? "limit_exceeded" : "evaluation_failed",
+                message: response.message,
+              }),
+            );
+          }
+          if (response.op !== "import_xlsx") {
+            return Effect.fail(
+              new StudioSheetsEngineError({
+                code: "evaluation_failed",
+                message: "Unexpected worker response type for import_xlsx.",
+              }),
+            );
+          }
+          return Effect.succeed({
+            workbook: response.workbook,
+            warnings: response.warnings,
+          });
+        }),
+      ),
+
+    exportXlsx: (exportOptions) =>
+      sendRequest((id) => ({
+        id,
+        op: "export_xlsx",
+        name: exportOptions.name,
+        workbook: exportOptions.workbook,
+      })).pipe(
+        Effect.flatMap((response) => {
+          if (!response.ok) {
+            return Effect.fail(
+              new StudioSheetsEngineError({
+                code: response.code === "limit_exceeded" ? "limit_exceeded" : "evaluation_failed",
+                message: response.message,
+              }),
+            );
+          }
+          if (response.op !== "export_xlsx") {
+            return Effect.fail(
+              new StudioSheetsEngineError({
+                code: "evaluation_failed",
+                message: "Unexpected worker response type for export_xlsx.",
+              }),
+            );
+          }
+          return Effect.succeed({
+            xlsxBytes: response.xlsxBytes,
+            warnings: response.warnings,
           });
         }),
       ),

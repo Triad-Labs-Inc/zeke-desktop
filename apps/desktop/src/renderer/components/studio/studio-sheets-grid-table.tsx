@@ -28,6 +28,45 @@ import { cn } from "../../lib/utils.ts";
 
 const overscanRows = 10;
 
+export const emptyVisibleDataRows: VisibleDataRowsModel = {
+  filtered: false,
+  frozenRows: 0,
+  totalDataRows: 0,
+  visibleCount: 0,
+  matchedRows: null,
+};
+
+export const emptyColumnWindow: SheetColumnWindow = {
+  frozenOffsets: {},
+  startScrollCol: 1,
+  endScrollCol: 0,
+  leftSpacerWidth: 0,
+  rightSpacerWidth: 0,
+  totalWidth: sheetRowHeaderWidthPx,
+};
+
+export const buildVisibleRowIndex = (
+  frozenRows: number,
+  visibleDataRows: VisibleDataRowsModel,
+): {
+  readonly visibleRowOrder: ReadonlyArray<number> | undefined;
+  readonly visibleRowSet: ReadonlySet<number> | undefined;
+} => {
+  if (!visibleDataRows.filtered) {
+    return { visibleRowOrder: undefined, visibleRowSet: undefined };
+  }
+  const order: Array<number> = [];
+  for (let r = 1; r <= frozenRows; r += 1) {
+    order.push(r);
+  }
+  if (visibleDataRows.matchedRows !== null) {
+    for (const r of visibleDataRows.matchedRows) {
+      order.push(r);
+    }
+  }
+  return { visibleRowOrder: order, visibleRowSet: new Set(order) };
+};
+
 export const computeScrollOffsetsForCell = (args: {
   readonly sheet: StudioSheetDefinition;
   readonly targetRow: number;

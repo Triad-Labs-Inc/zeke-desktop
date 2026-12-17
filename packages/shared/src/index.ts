@@ -1572,6 +1572,16 @@ export {
   validateStudioSheetsWorkbook,
 } from "./studioSheets.ts";
 export {
+  type CsvExportResult,
+  type CsvImportResult,
+  csvToStudioSheetsWorkbook,
+  type ParseCsvOptions,
+  type ParsedCsvResult,
+  parseCsvText,
+  sanitizeCsvSheetName,
+  serializeStudioSheetToCsv,
+} from "./studioSheetsCsv.ts";
+export {
   isSheetsWorkerRequest,
   isSheetsWorkerResponse,
   type SheetsWorkerErrorCode,
@@ -1580,8 +1590,16 @@ export {
   SheetsWorkerEvaluateRequestSchema,
   type SheetsWorkerEvaluateSuccess,
   SheetsWorkerEvaluateSuccessSchema,
+  type SheetsWorkerExportXlsxRequest,
+  SheetsWorkerExportXlsxRequestSchema,
+  type SheetsWorkerExportXlsxSuccess,
+  SheetsWorkerExportXlsxSuccessSchema,
   type SheetsWorkerFailure,
   SheetsWorkerFailureSchema,
+  type SheetsWorkerImportXlsxRequest,
+  SheetsWorkerImportXlsxRequestSchema,
+  type SheetsWorkerImportXlsxSuccess,
+  SheetsWorkerImportXlsxSuccessSchema,
   type SheetsWorkerPingRequest,
   SheetsWorkerPingRequestSchema,
   type SheetsWorkerPingSuccess,

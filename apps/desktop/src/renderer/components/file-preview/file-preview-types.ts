@@ -50,13 +50,14 @@ export interface FilePreviewActions {
   readonly onReveal?: () => Promise<void>;
   readonly onOpenExternal?: () => Promise<void>;
   readonly onSaveCopy?: () => Promise<void>;
+  readonly onEditAsSheet?: () => Promise<void>;
   readonly onStartNewChat?: () => Promise<void>;
   readonly onOpenSourceChat?: (chatId: string) => void;
   readonly onClose: () => void;
 }
 
 export type RegisteredViewerKind =
-  "pdf" | "pptx" | "image" | "markdown" | "csv" | "code" | "text" | "unsupported";
+  "pdf" | "pptx" | "xlsx" | "image" | "markdown" | "csv" | "code" | "text" | "unsupported";
 
 const extensionOf = (filePath: string): string => {
   const base = filePath.split(/[\\/]/).at(-1) ?? "";
@@ -122,6 +123,12 @@ export const resolveRegisteredViewer = (
   ) {
     return "pptx";
   }
+  if (
+    ext === "xlsx" ||
+    normalizedMime === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  ) {
+    return "xlsx";
+  }
   if (safeImageExtensions.has(ext) || safeImageMimes.has(normalizedMime)) {
     return "image";
   }
@@ -146,4 +153,4 @@ export const resolveRegisteredViewer = (
 };
 
 export const viewerSupportsZoom = (viewer: RegisteredViewerKind): boolean =>
-  viewer === "pdf" || viewer === "pptx" || viewer === "image";
+  viewer === "pdf" || viewer === "pptx" || viewer === "xlsx" || viewer === "image";

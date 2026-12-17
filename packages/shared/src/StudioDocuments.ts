@@ -231,6 +231,7 @@ export const StudioDocumentExportRequestSchema = Schema.Struct({
   format: StudioDocumentExportFormatSchema,
   versionNumber: Schema.optionalKey(PositiveInt),
   chartId: Schema.optionalKey(StudioDocumentId),
+  sheetId: Schema.optionalKey(StudioDocumentId),
 });
 
 export const StudioDocumentOpRequestSchema = Schema.Union([
@@ -286,6 +287,7 @@ export const StudioDocumentExportResultSchema = Schema.Struct({
   contentUtf8: Schema.optionalKey(Schema.String),
   contentBase64: Schema.optionalKey(Schema.String),
   byteLength: StudioNonNegativeInt,
+  warnings: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type StudioDocumentExportResultWire = typeof StudioDocumentExportResultSchema.Type;
 

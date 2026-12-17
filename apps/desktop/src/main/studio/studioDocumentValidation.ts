@@ -67,6 +67,7 @@ export interface StudioDocumentKindHandler {
     readonly version: StudioLibraryFileVersion;
     readonly format: StudioDocumentExportFormat;
     readonly chartId?: string;
+    readonly sheetId?: string;
     readonly store: StudioStoreService;
     readonly directories: StudioDirectoriesService;
   }) => Effect.Effect<
@@ -79,6 +80,7 @@ export interface StudioDocumentKindHandler {
     readonly version: StudioLibraryFileVersion;
     readonly format: StudioDocumentExportFormat;
     readonly chartId?: string;
+    readonly sheetId?: string;
     readonly store: StudioStoreService;
     readonly directories: StudioDirectoriesService;
   }) => Effect.Effect<StudioDocumentOpResult<StudioDocumentExportResult> | undefined>;

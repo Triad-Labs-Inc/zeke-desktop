@@ -31,6 +31,20 @@ interface MutableXmlNode {
 export const defaultMaxXmlDepth = 64;
 export const defaultMaxXmlNodes = 250_000;
 
+export interface SharedXmlNodeCounter {
+  count: number;
+  readonly maxNodes: number;
+}
+
+export const assertNoXmlEntitiesOrDoctype = (source: string): void => {
+  if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(source)) {
+    throw new OfficeParseError(
+      "xxe_rejected",
+      "XML document contains a forbidden DOCTYPE or ENTITY declaration.",
+    );
+  }
+};
+
 export const xmlLocalName = (tag: string): string => {
   const colon = tag.indexOf(":");
   return colon >= 0 ? tag.slice(colon + 1) : tag;
@@ -81,18 +95,18 @@ const finalizeNode = (node: MutableXmlNode): XmlNode => ({
 
 export const parseSafeXml = (
   source: string,
-  options?: { readonly maxDepth?: number; readonly maxNodes?: number },
+  options?: {
+    readonly maxDepth?: number;
+    readonly maxNodes?: number;
+    readonly sharedNodeCounter?: SharedXmlNodeCounter;
+  },
 ): XmlNode => {
   const maxDepth = options?.maxDepth ?? defaultMaxXmlDepth;
   const maxNodes = options?.maxNodes ?? defaultMaxXmlNodes;
+  const sharedCounter = options?.sharedNodeCounter;
 
   // Reject any DOCTYPE / ENTITY declaration up front (defense against XXE & entity expansion).
-  if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(source)) {
-    throw new OfficeParseError(
-      "xxe_rejected",
-      "XML document contains a forbidden DOCTYPE or ENTITY declaration.",
-    );
-  }
+  assertNoXmlEntitiesOrDoctype(source);
 
   const len = source.length;
   let pos = source.charCodeAt(0) === 0xfeff ? 1 : 0;
@@ -232,6 +246,15 @@ export const parseSafeXml = (
         "malformed_xml",
         `XML document exceeds maximum node limit (${maxNodes}).`,
       );
+    }
+    if (sharedCounter !== undefined) {
+      sharedCounter.count += 1;
+      if (sharedCounter.count > sharedCounter.maxNodes) {
+        throw new OfficeParseError(
+          "malformed_xml",
+          `Workbook XML exceeds maximum cumulative node limit (${sharedCounter.maxNodes}).`,
+        );
+      }
     }
 
     const node: MutableXmlNode = {

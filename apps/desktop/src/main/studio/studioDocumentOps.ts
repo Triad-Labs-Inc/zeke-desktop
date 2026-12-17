@@ -790,6 +790,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
               version,
               format: req.format,
               ...(req.chartId !== undefined ? { chartId: req.chartId } : {}),
+              ...(req.sheetId !== undefined ? { sheetId: req.sheetId } : {}),
               store,
               directories,
             });
@@ -806,6 +807,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
               version,
               format: req.format,
               ...(req.chartId !== undefined ? { chartId: req.chartId } : {}),
+              ...(req.sheetId !== undefined ? { sheetId: req.sheetId } : {}),
               store,
               directories,
             });

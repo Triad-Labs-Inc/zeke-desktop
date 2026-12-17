@@ -31,7 +31,6 @@ import {
   normalizeSelectionRange,
   selectionToA1,
   serializeRangeToTsv,
-  sheetRowHeaderWidthPx,
   singleCellSelection,
   type SheetColumnFilter,
   type SheetSelectionRange,
@@ -44,7 +43,13 @@ import {
   StudioSheetsFormulaBar,
 } from "./studio-sheets-bars.tsx";
 import { StudioSheetsChartsPanel } from "./studio-sheets-charts-panel.tsx";
-import { computeScrollOffsetsForCell, StudioSheetsGridTable } from "./studio-sheets-grid-table.tsx";
+import {
+  buildVisibleRowIndex,
+  computeScrollOffsetsForCell,
+  emptyColumnWindow,
+  emptyVisibleDataRows,
+  StudioSheetsGridTable,
+} from "./studio-sheets-grid-table.tsx";
 import { StudioSheetsTabs } from "./studio-sheets-tabs.tsx";
 import { StudioSheetsToolbar } from "./studio-sheets-toolbar.tsx";
 
@@ -68,6 +73,8 @@ export interface StudioSheetsViewerProps {
   readonly charts: ReadonlyArray<StudioChartSpec>;
   readonly title?: string;
   readonly readOnly?: boolean;
+  readonly exporting?: boolean;
+  readonly onExportSheet?: (format: "xlsx" | "csv", sheetId: string) => Promise<void>;
   readonly onPatchDocument: (
     request: StudioDocumentPatchRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
@@ -82,6 +89,8 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   charts,
   title,
   readOnly = false,
+  exporting = false,
+  onExportSheet,
   onPatchDocument,
   onReloadLatest,
 }: StudioSheetsViewerProps) {
@@ -208,43 +217,24 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   const activeFilter: SheetColumnFilter | null =
     columnFilter.query.trim().length > 0 ? columnFilter : null;
 
-  const visibleDataRows = useMemo(() => {
-    if (activeSheet === undefined) {
-      return {
-        filtered: false,
-        frozenRows: 0,
-        totalDataRows: 0,
-        visibleCount: 0,
-        matchedRows: null,
-      };
-    }
-    return computeVisibleDataRows(
-      activeSheet,
-      dimensions.rowCount,
-      frozenRows,
-      dimensions.maxPopulatedRow,
-      activeFilter,
-    );
-  }, [activeSheet, dimensions.rowCount, dimensions.maxPopulatedRow, frozenRows, activeFilter]);
+  const visibleDataRows = useMemo(
+    () =>
+      activeSheet !== undefined
+        ? computeVisibleDataRows(
+            activeSheet,
+            dimensions.rowCount,
+            frozenRows,
+            dimensions.maxPopulatedRow,
+            activeFilter,
+          )
+        : emptyVisibleDataRows,
+    [activeSheet, dimensions.rowCount, dimensions.maxPopulatedRow, frozenRows, activeFilter],
+  );
 
-  const { visibleRowOrder, visibleRowSet } = useMemo(() => {
-    if (!visibleDataRows.filtered) {
-      return {
-        visibleRowOrder: undefined as ReadonlyArray<number> | undefined,
-        visibleRowSet: undefined as ReadonlySet<number> | undefined,
-      };
-    }
-    const order: Array<number> = [];
-    for (let r = 1; r <= frozenRows; r += 1) {
-      order.push(r);
-    }
-    if (visibleDataRows.matchedRows !== null) {
-      for (const r of visibleDataRows.matchedRows) {
-        order.push(r);
-      }
-    }
-    return { visibleRowOrder: order, visibleRowSet: new Set(order) };
-  }, [frozenRows, visibleDataRows]);
+  const { visibleRowOrder, visibleRowSet } = useMemo(
+    () => buildVisibleRowIndex(frozenRows, visibleDataRows),
+    [frozenRows, visibleDataRows],
+  );
 
   const mutations = useStudioSheetsMutations({
     fileId,
@@ -262,27 +252,21 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
     onSwitchSheet: switchToSheet,
   });
 
-  const colWindow = useMemo(() => {
-    if (activeSheet === undefined) {
-      return {
-        frozenOffsets: {},
-        startScrollCol: 1,
-        endScrollCol: 0,
-        leftSpacerWidth: 0,
-        rightSpacerWidth: 0,
-        totalWidth: sheetRowHeaderWidthPx,
-      };
-    }
-    return computeColumnWindow({
-      sheet: activeSheet,
-      colCount: dimensions.colCount,
-      frozenCols,
-      widthOverrides: colWidthOverrides,
-      scrollLeft,
-      viewportWidth,
-      overscanCols,
-    });
-  }, [activeSheet, dimensions.colCount, frozenCols, colWidthOverrides, scrollLeft, viewportWidth]);
+  const colWindow = useMemo(
+    () =>
+      activeSheet !== undefined
+        ? computeColumnWindow({
+            sheet: activeSheet,
+            colCount: dimensions.colCount,
+            frozenCols,
+            widthOverrides: colWidthOverrides,
+            scrollLeft,
+            viewportWidth,
+            overscanCols,
+          })
+        : emptyColumnWindow,
+    [activeSheet, dimensions.colCount, frozenCols, colWidthOverrides, scrollLeft, viewportWidth],
+  );
 
   const normSelection = useMemo(() => normalizeSelectionRange(selection), [selection]);
   const activeCoord = selection.anchor;
@@ -795,6 +779,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         chartsOpen={chartsOpen}
         chartCount={workbook.charts.length}
         formulaErrorCount={workbook.evaluationSummary?.formulaErrorCount ?? 0}
+        exporting={exporting}
         onUndo={mutations.handleUndo}
         onRedo={mutations.handleRedo}
         onApplyNumberFormat={mutations.handleApplyNumberFormat}
@@ -804,6 +789,12 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         onSetFreeze={mutations.handleSetFreeze}
         onToggleFilter={() => setFilterOpen((prev) => !prev)}
         onToggleCharts={() => setChartsOpen((prev) => !prev)}
+        onExportXlsx={
+          onExportSheet ? () => void onExportSheet("xlsx", activeSheet.sheetId) : undefined
+        }
+        onExportCsv={
+          onExportSheet ? () => void onExportSheet("csv", activeSheet.sheetId) : undefined
+        }
       />
 
       <StudioSheetsFormulaBar

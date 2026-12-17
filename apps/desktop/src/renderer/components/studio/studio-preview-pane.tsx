@@ -18,6 +18,7 @@ import { StudioSlidesViewer } from "./studio-slides-viewer.tsx";
 export const StudioPreviewPane = memo(function StudioPreviewPane() {
   const previewTarget = useStudioStore((s) => s.previewTarget);
   const previewState = useStudioStore((s) => s.previewState);
+  const previewDisclosure = useStudioStore((s) => s.previewDisclosure);
   const libraryFiles = useStudioStore((s) => s.libraryFiles);
   const fileVersionsById = useStudioStore((s) => s.fileVersionsById);
   const busyAction = useStudioStore((s) => s.busyAction);
@@ -114,6 +115,20 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
     };
   }, [previewTarget, previewState, file, versions]);
 
+  const canImportAsSheet = useMemo(() => {
+    if (source === null) {
+      return false;
+    }
+    const pathLower = (source.subtitlePath ?? source.displayName).toLowerCase();
+    const mimeLower = source.mimeType.toLowerCase().split(";")[0]?.trim() ?? "";
+    return (
+      pathLower.endsWith(".xlsx") ||
+      pathLower.endsWith(".csv") ||
+      mimeLower === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
+      mimeLower === "text/csv"
+    );
+  }, [source]);
+
   const previewActions = useMemo<FilePreviewActions | null>(() => {
     if (previewTarget === null) {
       return null;
@@ -138,6 +153,13 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
       onSaveCopy: async () => {
         await actions.saveLibraryFileCopy(fileId, versionNumber ?? undefined);
       },
+      ...(canImportAsSheet
+        ? {
+            onEditAsSheet: async () => {
+              await actions.importSpreadsheetCopy(fileId, versionNumber ?? undefined);
+            },
+          }
+        : {}),
       onStartNewChat: async () => {
         await actions.startNewChatWithFile(fileId);
       },
@@ -146,7 +168,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
       },
       onClose: actions.closeFilePreview,
     };
-  }, [previewTarget, versions, actions]);
+  }, [previewTarget, versions, actions, canImportAsSheet]);
 
   const readyPayload =
     previewTarget !== null &&
@@ -204,6 +226,15 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
         charts={readyPayload.charts}
         title={source.displayName}
         readOnly={source.isHistorical === true || !readyPayload.isLatest}
+        exporting={busyAction}
+        onExportSheet={async (format, sheetId) => {
+          await actions.saveDocumentExport(
+            source.id,
+            format,
+            previewTarget?.versionNumber ?? undefined,
+            format === "csv" ? sheetId : undefined,
+          );
+        }}
         onPatchDocument={actions.patchDocument}
         onReloadLatest={handleReloadLatest}
       />
@@ -214,6 +245,17 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
       ? readyPayload.notice
       : undefined;
 
+  const disclosure =
+    previewDisclosure !== null &&
+    previewDisclosure.fileId === source.id &&
+    previewDisclosure.versionNumber === (previewTarget?.versionNumber ?? null)
+      ? {
+          title: previewDisclosure.title,
+          warnings: previewDisclosure.warnings,
+          onDismiss: actions.dismissPreviewDisclosure,
+        }
+      : undefined;
+
   return (
     <FilePreviewShell
       source={source}
@@ -221,6 +263,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane() {
       busy={busyAction}
       customViewer={customViewer}
       notice={notice}
+      disclosure={disclosure}
     />
   );
 });

@@ -18,6 +18,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { parentPort as workerParentPort } from "node:worker_threads";
+import { handleExportXlsxRequest, handleImportXlsxRequest } from "./studioSheetsWorkerXlsx.ts";
 
 /**
  * Isolated off-thread / utility-process IronCalc WASM worker
@@ -467,6 +468,13 @@ const evaluateWorkbookRequest = (req: SheetsWorkerEvaluateRequest): SheetsWorker
   }
 };
 
+const xlsxDeps = {
+  ensureWasmInitialized,
+  isWasmTrapError,
+  buildModelTwoPass,
+  readNumericValueExact,
+};
+
 const handleRequest = (raw: unknown, reply: (message: SheetsWorkerResponse) => void): void => {
   if (!isSheetsWorkerRequest(raw)) {
     return;
@@ -484,6 +492,14 @@ const handleRequest = (raw: unknown, reply: (message: SheetsWorkerResponse) => v
         fatal: true,
       });
     }
+    return;
+  }
+  if (raw.op === "import_xlsx") {
+    reply(handleImportXlsxRequest(raw, xlsxDeps));
+    return;
+  }
+  if (raw.op === "export_xlsx") {
+    reply(handleExportXlsxRequest(raw, xlsxDeps));
     return;
   }
   reply(evaluateWorkbookRequest(raw));

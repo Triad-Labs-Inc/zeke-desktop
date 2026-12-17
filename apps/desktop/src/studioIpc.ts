@@ -75,6 +75,7 @@ export const StudioIpcChannel = {
   patchStudioDocument: "studio:patch-document",
   exportStudioDocument: "studio:export-document",
   saveStudioDocumentExport: "studio:save-document-export",
+  importStudioSpreadsheetCopy: "studio:import-spreadsheet-copy",
   /** Main -> window: revisioned incremental patch for active scope or visible chat. */
   studioChanged: "studio:changed",
   /** Main -> window: coarse invalidation for hidden chats, scope switches, or crashes. */
@@ -114,6 +115,7 @@ export const studioChannels = [
   StudioIpcChannel.patchStudioDocument,
   StudioIpcChannel.exportStudioDocument,
   StudioIpcChannel.saveStudioDocumentExport,
+  StudioIpcChannel.importStudioSpreadsheetCopy,
 ] as const;
 
 export type StudioChannel = (typeof studioChannels)[number];
@@ -524,6 +526,18 @@ export interface StudioSaveLibraryFileCopyRequest extends StudioExpectedScopeGua
 export interface StudioSaveLibraryFileCopyResult {
   readonly saved: boolean;
   readonly fileName: string | null;
+  readonly warnings?: ReadonlyArray<string>;
+}
+
+export interface StudioImportSpreadsheetCopyRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  readonly versionNumber?: number;
+}
+
+export interface StudioImportSpreadsheetCopyResult {
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion;
+  readonly warnings: ReadonlyArray<string>;
 }
 
 export interface StudioCreateDocumentIpcRequest
@@ -638,6 +652,9 @@ export interface StudioZekeApi {
   readonly saveStudioDocumentExport: (
     request: StudioSaveDocumentExportIpcRequest,
   ) => Promise<StudioAnswer<StudioSaveLibraryFileCopyResult>>;
+  readonly importStudioSpreadsheetCopy: (
+    request: StudioImportSpreadsheetCopyRequest,
+  ) => Promise<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
   readonly onStudioChanged: (listener: (event: StudioChangedEvent) => void) => () => void;
   readonly onStudioInvalidated: (listener: (event: StudioInvalidatedEvent) => void) => () => void;
 }

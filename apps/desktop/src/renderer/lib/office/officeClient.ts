@@ -1,5 +1,6 @@
 import { OfficeParseError } from "../../../office/ooxmlZip.ts";
 import type { ParsedPptxDeck } from "../../../office/parsePptx.ts";
+import type { ParsedXlsxWorkbook } from "../../../office/parseXlsx.ts";
 import { officeWorkerRefused, type OfficeWorkerResponse } from "./officeWorkerProtocol.ts";
 
 /**
@@ -137,7 +138,7 @@ export const makeOfficeSession = (options: {
     return created;
   };
 
-  const run = async (kind: "pptx", bytes: Uint8Array): Promise<OfficeWorkerResponse> => {
+  const run = async (kind: "pptx" | "xlsx", bytes: Uint8Array): Promise<OfficeWorkerResponse> => {
     const worker = await ensureWorker();
     if (worker !== liveWorker) {
       throw new OfficeParseError("worker_failed", "Office preview worker was reset.");
@@ -184,7 +185,20 @@ export const makeOfficeSession = (options: {
       if (!response.ok) {
         throw new OfficeParseError(response.code, response.message);
       }
+      if (response.kind !== "pptx") {
+        throw new OfficeParseError("worker_failed", "Unexpected Office worker response.");
+      }
       return response.deck;
+    },
+    parseXlsx: async (bytes: Uint8Array): Promise<ParsedXlsxWorkbook> => {
+      const response = await run("xlsx", bytes);
+      if (!response.ok) {
+        throw new OfficeParseError(response.code, response.message);
+      }
+      if (response.kind !== "xlsx") {
+        throw new OfficeParseError("worker_failed", "Unexpected Office worker response.");
+      }
+      return response.workbook;
     },
     dispose: () => {
       failWorkerAndReset(
@@ -203,11 +217,13 @@ const browserOfficeSession = makeOfficeSession({
 });
 
 /**
- * Browser Office parser entry point; tests may replace `parsePptx`
+ * Browser Office parser entry point; tests may replace `parsePptx` / `parseXlsx`
  * (just like `pdfWork` in `lib/pdf.ts`) because jsdom has no Web Workers.
  */
 export const officeWork: {
   parsePptx: (bytes: Uint8Array) => Promise<ParsedPptxDeck>;
+  parseXlsx: (bytes: Uint8Array) => Promise<ParsedXlsxWorkbook>;
 } = {
   parsePptx: (bytes) => browserOfficeSession.parsePptx(bytes),
+  parseXlsx: (bytes) => browserOfficeSession.parseXlsx(bytes),
 };

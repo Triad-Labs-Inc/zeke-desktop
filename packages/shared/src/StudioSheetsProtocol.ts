@@ -18,6 +18,7 @@ export const SheetsWorkerErrorCodeSchema = Schema.Literals([
   "corrupt_snapshot",
   "evaluation_failed",
   "invalid_request",
+  "limit_exceeded",
 ]);
 export type SheetsWorkerErrorCode = typeof SheetsWorkerErrorCodeSchema.Type;
 
@@ -69,6 +70,17 @@ export const StudioSheetsWorkbookWireSchema = Schema.declare<StudioSheetsWorkboo
   { title: "StudioSheetsWorkbook" },
 );
 
+export const studioMaxSheetsWorkerXlsxBytes = 32 * 1024 * 1024;
+
+const Uint8ArrayWireSchema = Schema.declare<Uint8Array>(
+  (input): input is Uint8Array =>
+    ArrayBuffer.isView(input) &&
+    (input instanceof Uint8Array ||
+      Object.prototype.toString.call(input) === "[object Uint8Array]") &&
+    input.byteLength <= studioMaxSheetsWorkerXlsxBytes,
+  { title: "Uint8Array" },
+);
+
 export const SheetsWorkerEvaluateRequestSchema = Schema.Struct({
   id: NonNegativeInt,
   op: Schema.Literal("evaluate_workbook"),
@@ -80,6 +92,22 @@ export const SheetsWorkerEvaluateRequestSchema = Schema.Struct({
 });
 export type SheetsWorkerEvaluateRequest = typeof SheetsWorkerEvaluateRequestSchema.Type;
 
+export const SheetsWorkerImportXlsxRequestSchema = Schema.Struct({
+  id: NonNegativeInt,
+  op: Schema.Literal("import_xlsx"),
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  xlsxBytes: Uint8ArrayWireSchema,
+});
+export type SheetsWorkerImportXlsxRequest = typeof SheetsWorkerImportXlsxRequestSchema.Type;
+
+export const SheetsWorkerExportXlsxRequestSchema = Schema.Struct({
+  id: NonNegativeInt,
+  op: Schema.Literal("export_xlsx"),
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  workbook: StudioSheetsWorkbookWireSchema,
+});
+export type SheetsWorkerExportXlsxRequest = typeof SheetsWorkerExportXlsxRequestSchema.Type;
+
 export const SheetsWorkerPingRequestSchema = Schema.Struct({
   id: NonNegativeInt,
   op: Schema.Literal("ping"),
@@ -88,6 +116,8 @@ export type SheetsWorkerPingRequest = typeof SheetsWorkerPingRequestSchema.Type;
 
 export const SheetsWorkerRequestSchema = Schema.Union([
   SheetsWorkerEvaluateRequestSchema,
+  SheetsWorkerImportXlsxRequestSchema,
+  SheetsWorkerExportXlsxRequestSchema,
   SheetsWorkerPingRequestSchema,
 ]);
 export type SheetsWorkerRequest = typeof SheetsWorkerRequestSchema.Type;
@@ -110,6 +140,24 @@ export const SheetsWorkerEvaluateSuccessSchema = Schema.Struct({
 });
 export type SheetsWorkerEvaluateSuccess = typeof SheetsWorkerEvaluateSuccessSchema.Type;
 
+export const SheetsWorkerImportXlsxSuccessSchema = Schema.Struct({
+  id: NonNegativeInt,
+  ok: Schema.Literal(true),
+  op: Schema.Literal("import_xlsx"),
+  workbook: StudioSheetsWorkbookWireSchema,
+  warnings: Schema.Array(Schema.String),
+});
+export type SheetsWorkerImportXlsxSuccess = typeof SheetsWorkerImportXlsxSuccessSchema.Type;
+
+export const SheetsWorkerExportXlsxSuccessSchema = Schema.Struct({
+  id: NonNegativeInt,
+  ok: Schema.Literal(true),
+  op: Schema.Literal("export_xlsx"),
+  xlsxBytes: Uint8ArrayWireSchema,
+  warnings: Schema.Array(Schema.String),
+});
+export type SheetsWorkerExportXlsxSuccess = typeof SheetsWorkerExportXlsxSuccessSchema.Type;
+
 export const SheetsWorkerPingSuccessSchema = Schema.Struct({
   id: NonNegativeInt,
   ok: Schema.Literal(true),
@@ -130,6 +178,8 @@ export type SheetsWorkerFailure = typeof SheetsWorkerFailureSchema.Type;
 
 export const SheetsWorkerResponseSchema = Schema.Union([
   SheetsWorkerEvaluateSuccessSchema,
+  SheetsWorkerImportXlsxSuccessSchema,
+  SheetsWorkerExportXlsxSuccessSchema,
   SheetsWorkerPingSuccessSchema,
   SheetsWorkerFailureSchema,
 ]);

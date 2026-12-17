@@ -11,6 +11,7 @@ import {
   BarChart3Icon,
   BoldIcon,
   ChevronDownIcon,
+  DownloadIcon,
   FilterIcon,
   ItalicIcon,
   LockIcon,
@@ -49,6 +50,7 @@ export interface StudioSheetsToolbarProps {
   readonly chartsOpen: boolean;
   readonly chartCount: number;
   readonly formulaErrorCount: number;
+  readonly exporting?: boolean;
   readonly onUndo: () => void;
   readonly onRedo: () => void;
   readonly onApplyNumberFormat: (format: string | null) => void;
@@ -58,6 +60,8 @@ export interface StudioSheetsToolbarProps {
   readonly onSetFreeze: (frozenRows: number, frozenCols: number) => void;
   readonly onToggleFilter: () => void;
   readonly onToggleCharts: () => void;
+  readonly onExportXlsx?: (() => void) | undefined;
+  readonly onExportCsv?: (() => void) | undefined;
 }
 
 const activeFormatLabel = (format: string | undefined): string => {
@@ -83,6 +87,7 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
   chartsOpen,
   chartCount,
   formulaErrorCount,
+  exporting = false,
   onUndo,
   onRedo,
   onApplyNumberFormat,
@@ -92,6 +97,8 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
   onSetFreeze,
   onToggleFilter,
   onToggleCharts,
+  onExportXlsx,
+  onExportCsv,
 }: StudioSheetsToolbarProps) {
   const isBold = activeCell?.style?.bold === true;
   const isItalic = activeCell?.style?.italic === true;
@@ -324,6 +331,40 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
         <BarChart3Icon aria-hidden="true" />
         <span>Charts{chartCount > 0 ? ` (${chartCount})` : ""}</span>
       </Button>
+
+      {onExportXlsx !== undefined || onExportCsv !== undefined ? (
+        <>
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
+          {onExportXlsx !== undefined ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              disabled={exporting}
+              onClick={onExportXlsx}
+              aria-label="Export XLSX"
+              className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            >
+              <DownloadIcon aria-hidden="true" />
+              <span>Export XLSX</span>
+            </Button>
+          ) : null}
+          {onExportCsv !== undefined ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              disabled={exporting}
+              onClick={onExportCsv}
+              aria-label="Export CSV"
+              className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            >
+              <DownloadIcon aria-hidden="true" />
+              <span>Export CSV</span>
+            </Button>
+          ) : null}
+        </>
+      ) : null}
 
       <div className="ml-auto flex items-center gap-2 text-[11px] text-muted-foreground">
         {formulaErrorCount > 0 ? (
