@@ -68,13 +68,13 @@ export interface StudioSlidesTextEditorProps {
 }
 
 /** A font's ascent and descent as fractions of its size, which place its baseline in a line. */
-interface FontExtent {
+export interface FontExtent {
   readonly ascent: number;
   readonly descent: number;
 }
 
 /** A common sans extent, for where there is no canvas to measure the font with. */
-const fallbackExtent: FontExtent = { ascent: 0.97, descent: 0.21 };
+export const fallbackFontExtent: FontExtent = { ascent: 0.97, descent: 0.21 };
 const measuredExtents = new Map<string, FontExtent>();
 
 /** Measured large, as a canvas reports the extent in whole pixels. */
@@ -87,11 +87,11 @@ const fontExtent = (weight: number, family: string): FontExtent => {
     return known;
   }
   if (typeof OffscreenCanvas === "undefined") {
-    return fallbackExtent;
+    return fallbackFontExtent;
   }
   const context = new OffscreenCanvas(1, 1).getContext("2d");
   if (context === null) {
-    return fallbackExtent;
+    return fallbackFontExtent;
   }
   context.font = font;
   const measured = context.measureText("Hg");
@@ -104,6 +104,21 @@ const fontExtent = (weight: number, family: string): FontExtent => {
     measuredExtents.set(font, extent);
   }
   return extent;
+};
+
+/**
+ * Where a browser line puts the baseline of text of a size, from the line's
+ * top: it rounds the font's ascent and descent to whole pixels, centres
+ * them in the line, and rounds the space above down.
+ */
+export const browserBaselineInLine = (
+  lineHeight: number,
+  size: number,
+  extent: FontExtent,
+): number => {
+  const ascent = Math.round(extent.ascent * size);
+  const descent = Math.round(extent.descent * size);
+  return Math.floor((lineHeight - (ascent + descent)) / 2) + ascent;
 };
 
 /**
@@ -122,13 +137,7 @@ export const slideTextEditorStyle = (
   const room = Math.max(0, layout.availableHeight - layout.contentHeight);
   const alignOffset =
     el.verticalAlign === "middle" ? room / 2 : el.verticalAlign === "bottom" ? room : 0;
-  // Where a line puts the baseline, from its top: the browser rounds the
-  // font's ascent and descent to whole pixels and the space above down.
-  const baselineIn = (size: number) => {
-    const ascent = Math.round(extent.ascent * size);
-    const descent = Math.round(extent.descent * size);
-    return Math.floor((lineStep - (ascent + descent)) / 2) + ascent;
-  };
+  const baselineIn = (size: number) => browserBaselineInLine(lineStep, size, extent);
   const top = padding + alignOffset + metrics.firstBaseline - baselineIn(fontSize);
   const bulletTop = baselineIn(fontSize) - metrics.bulletRaise - baselineIn(metrics.bulletSize);
   return [

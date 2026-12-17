@@ -12,6 +12,10 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
 import {
+  browserBaselineInLine,
+  fallbackFontExtent,
+} from "../src/renderer/components/studio/studio-slides-text-editor.tsx";
+import {
   createStudioSlidesSession,
   type StudioSlidesSave,
   type StudioSlidesSession,
@@ -160,49 +164,172 @@ const typeInto = async (paragraph: number, offset: number, text: string) => {
 const undo = () => key(textEditor(), { key: "z", ctrlKey: true });
 const redo = () => key(textEditor(), { key: "z", ctrlKey: true, shiftKey: true });
 
-// The editor's text without the spaces it hides, as the slide drops them.
-const shownText = (p: Element) => {
-  let text = "";
-  const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (node.parentElement?.closest(".slide-text-dropped-space") === null) {
-      text += node.textContent ?? "";
+/** A stretch of one line drawn with one format. */
+interface LineSegment {
+  readonly text: string;
+  readonly bold: boolean;
+  readonly italic: boolean;
+  readonly underline: boolean;
+  readonly color: string | null;
+}
+
+/** One line of a text box as drawn: its text by format, where its baseline starts, and how it is anchored. */
+interface DrawnLine {
+  readonly segments: ReadonlyArray<LineSegment>;
+  readonly x: number;
+  readonly y: number;
+  readonly anchor: string;
+}
+
+const round = (value: number) => Math.round(value * 100) / 100;
+
+/** Joins neighbouring stretches of one format and drops empty ones. */
+const joinSegments = (segments: ReadonlyArray<LineSegment>): ReadonlyArray<LineSegment> => {
+  const joined: Array<LineSegment> = [];
+  for (const segment of segments) {
+    const last = joined.at(-1);
+    if (segment.text.length === 0) {
+      continue;
+    }
+    if (
+      last !== undefined &&
+      last.bold === segment.bold &&
+      last.italic === segment.italic &&
+      last.underline === segment.underline &&
+      last.color === segment.color
+    ) {
+      joined[joined.length - 1] = { ...last, text: last.text + segment.text };
+    } else {
+      joined.push(segment);
     }
   }
-  return text;
+  return joined;
+};
+
+/** The lines and bullet glyphs the slide's SVG draws for the box. */
+const canvasLines = () => {
+  const drawn = stage().querySelector('g[data-element-id="box"]')!;
+  const texts = [...drawn.querySelectorAll("text")];
+  const lines: Array<DrawnLine> = texts
+    .filter((text) => text.textContent !== "●")
+    .map((text) => ({
+      segments: joinSegments(
+        [...text.childNodes].map((node) => {
+          const tspan = node instanceof Element ? node : null;
+          return {
+            text: node.textContent ?? "",
+            bold: tspan?.getAttribute("font-weight") === "700",
+            italic: tspan?.getAttribute("font-style") === "italic",
+            underline: tspan?.getAttribute("text-decoration") === "underline",
+            color: tspan?.getAttribute("fill") ?? null,
+          };
+        }),
+      ),
+      x: round(Number(text.getAttribute("x"))),
+      y: round(Number(text.getAttribute("y"))),
+      anchor: text.getAttribute("text-anchor") ?? "start",
+    }));
+  const glyphs = texts
+    .filter((text) => text.textContent === "●")
+    .map((text) => ({
+      x: round(Number(text.getAttribute("x"))),
+      y: round(Number(text.getAttribute("y"))),
+    }));
+  return { lines, glyphs };
+};
+
+const px = (value: string) => Number.parseFloat(value);
+
+/**
+ * The lines and bullet glyphs the editor shows, placed as a browser lays
+ * out its DOM and style: lines end at the slide's line-break widgets, hidden
+ * spaces take no room, each line is one line-height tall, a paragraph's own
+ * top margin is a bullet gap, and the baseline sits where a browser puts it.
+ */
+const editorLines = () => {
+  const frame = screen.getByTestId("slides-text-editor");
+  const editor = textEditor();
+  const style = editor.style;
+  const left = px(frame.style.left);
+  const top = px(frame.style.top);
+  const width = px(frame.style.width);
+  const lineHeight = px(style.lineHeight);
+  const baseline = browserBaselineInLine(lineHeight, px(style.fontSize), fallbackFontExtent);
+  const padding = px(style.paddingLeft);
+  const bulletIndent = px(style.getPropertyValue("--bullet-indent"));
+  const anchors: Record<string, string> = { left: "start", center: "middle", right: "end" };
+
+  const lines: Array<DrawnLine> = [];
+  const glyphs: Array<{ x: number; y: number }> = [];
+  let lineTop = top + px(style.marginTop);
+  for (const p of editor.querySelectorAll("p")) {
+    lineTop += px(p.style.marginTop || "0");
+    const bullet = p.hasAttribute("data-bullet");
+    const anchor = bullet ? "start" : (anchors[style.textAlign] ?? "start");
+    const x =
+      anchor === "middle"
+        ? left + width / 2
+        : anchor === "end"
+          ? left + width - padding
+          : left + padding + (bullet ? bulletIndent : 0);
+    if (bullet) {
+      const glyphBaseline = browserBaselineInLine(
+        lineHeight,
+        px(style.getPropertyValue("--bullet-size")),
+        fallbackFontExtent,
+      );
+      glyphs.push({
+        x: round(left + padding + px(style.getPropertyValue("--bullet-left"))),
+        y: round(lineTop + px(style.getPropertyValue("--bullet-top")) + glyphBaseline),
+      });
+    }
+    let segments: Array<LineSegment> = [];
+    const endLine = () => {
+      lines.push({
+        segments: joinSegments(segments),
+        x: round(x),
+        y: round(lineTop + baseline),
+        anchor,
+      });
+      segments = [];
+      lineTop += lineHeight;
+    };
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      if (node instanceof HTMLBRElement && node.classList.contains("ProseMirror-widget")) {
+        endLine();
+      } else if (
+        node instanceof Text &&
+        node.parentElement?.closest(".slide-text-dropped-space") === null
+      ) {
+        const inside = (selector: string) => {
+          const found = node.parentElement?.closest(selector);
+          return found !== null && found !== undefined && p.contains(found);
+        };
+        segments.push({
+          text: node.data,
+          bold: inside("strong"),
+          italic: inside("em"),
+          underline: inside("u"),
+          color:
+            node.parentElement?.closest("span[data-color]")?.getAttribute("data-color") ?? null,
+        });
+      }
+    }
+    endLine();
+  }
+  return { lines, glyphs };
 };
 
 /**
- * The edited box and the slide's own drawing of it say the same: per
- * paragraph its text, bullet and bold, italic and underlined stretches, and
- * where each line wraps. While editing, the slide keeps drawing the box,
- * hidden, so both can be read.
+ * The edited box and the slide's own drawing of it say the same, line by
+ * line: the text of each line, so where each wraps; its bold, italic,
+ * underlined and coloured stretches; its alignment and where its baseline
+ * starts; and each bullet glyph. While editing, the slide keeps drawing the
+ * box, hidden, so both can be read.
  */
 const expectEditorMatchesCanvas = () => {
-  const drawn = stage().querySelector('g[data-element-id="box"]')!;
-  const lines = [...drawn.querySelectorAll("text")];
-  const glyphs = lines.filter((line) => line.textContent === "●");
-  const textLines = lines.filter((line) => line.textContent !== "●");
-  const paragraphs = [...textEditor().querySelectorAll("p")];
-  expect(glyphs.length).toBe(paragraphs.filter((p) => p.hasAttribute("data-bullet")).length);
-  // Each wrap in the editor is a line on the slide; empty paragraphs draw an empty line.
-  expect(textLines.length).toBe(
-    paragraphs.reduce((n, p) => n + 1 + p.querySelectorAll("br.ProseMirror-widget").length, 0),
-  );
-  expect(textLines.map((line) => line.textContent).join("")).toBe(
-    paragraphs.map(shownText).join(""),
-  );
-  const drawnBold = [...drawn.querySelectorAll('tspan[font-weight="700"]')].map(
-    (t) => t.textContent,
-  );
-  const editedBold = [...textEditor().querySelectorAll("strong")].map((t) => t.textContent);
-  expect(drawnBold.join("")).toBe(editedBold.join(""));
-  const drawnItalic = [...drawn.querySelectorAll('tspan[font-style="italic"]')].map(
-    (t) => t.textContent,
-  );
-  expect(drawnItalic.join("")).toBe(
-    [...textEditor().querySelectorAll("em")].map((t) => t.textContent).join(""),
-  );
+  expect(editorLines()).toEqual(canvasLines());
 };
 
 describe("inline text editing on a slide", () => {
@@ -230,6 +357,36 @@ describe("inline text editing on a slide", () => {
     fireEvent.pointerDown(stage(), { button: 0, clientX: 900, clientY: 600, pointerId: 1 });
     expect(screen.queryByRole("textbox", { name: "Text box" })).toBeNull();
   });
+
+  it.each([
+    { align: "center", verticalAlign: "middle" },
+    { align: "right", verticalAlign: "bottom" },
+    { align: "left", verticalAlign: "top" },
+  ] as const)(
+    "draws the edited box line for line as the slide does: $align, $verticalAlign",
+    (alignment) => {
+      renderBox(
+        [
+          {
+            runs: [
+              { text: "Revenue grew " },
+              { text: "18%", bold: true, color: "#c2410c" },
+              { text: " in Q4, ahead of plan and well ahead of last year", italic: true },
+            ],
+          },
+          { runs: [{ text: "Margins held", underline: true }], bullet: true },
+          { runs: [] },
+          { runs: [{ text: "Hiring slowed in every team but sales and support" }] },
+        ],
+        { ...alignment, lineHeight: 1.5 },
+      );
+      startEditing();
+      const { lines, glyphs } = canvasLines();
+      expect(lines.length).toBeGreaterThan(5);
+      expect(glyphs).toHaveLength(1);
+      expectEditorMatchesCanvas();
+    },
+  );
 
   it("sends typing as inserts and deletes of ranges, one undo step per burst", async () => {
     const { applied, paragraphsNow } = renderBox(plain("Revenue grew"));
