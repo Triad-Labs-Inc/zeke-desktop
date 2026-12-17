@@ -9,6 +9,7 @@ import {
   type SlideBox,
   snapLinesFor,
   snapRect,
+  snapToEqualGap,
 } from "../src/studioSlidesGeometry.ts";
 import { renderStudioSlideSvg } from "../src/studioSlidesSvg.ts";
 import {
@@ -52,6 +53,41 @@ describe("snapping", () => {
     expect(snapRect(box(497, 50), lines, 4).dx).toBe(3);
     // Nothing within 4 units: no move, no guides.
     expect(snapRect(box(150, 150), lines, 4)).toEqual({ dx: 0, dy: 0, guides: { x: [], y: [] } });
+  });
+});
+
+describe("equal gaps", () => {
+  // Two boxes side by side with an 80-unit gap between them.
+  const left = { x: 100, y: 100, width: 100, height: 50 };
+  const middle = { x: 280, y: 100, width: 100, height: 50 };
+
+  it("snaps across so the gap to a neighbour matches a gap nearby, and marks it", () => {
+    // Moving box 77 units right of the middle one: within 4 of the 80 gap.
+    const result = snapToEqualGap({ x: 457, y: 110, width: 100, height: 50 }, [left, middle], 4);
+    expect(result.dx).toBe(3);
+    expect(result.marks).toEqual([{ axis: "x", from: 380, to: 460, at: 130, size: 80 }]);
+  });
+
+  it("snaps down the same way, and leaves far or unfacing boxes alone", () => {
+    const top = { x: 100, y: 100, width: 100, height: 50 };
+    const below = { x: 100, y: 210, width: 100, height: 50 };
+    // 58 units below `below`; the gap above it is 60.
+    expect(
+      snapToEqualGap({ x: 120, y: 318, width: 80, height: 40 }, [top, below], 4),
+    ).toMatchObject({
+      dx: 0,
+      dy: 2,
+    });
+    // Too far from any matching gap.
+    expect(snapToEqualGap({ x: 470, y: 110, width: 100, height: 50 }, [left, middle], 4)).toEqual({
+      dx: 0,
+      dy: 0,
+      marks: [],
+    });
+    // Not facing the neighbours: no gap to match.
+    expect(
+      snapToEqualGap({ x: 457, y: 400, width: 100, height: 50 }, [left, middle], 4).marks,
+    ).toEqual([]);
   });
 });
 

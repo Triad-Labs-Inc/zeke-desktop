@@ -515,3 +515,116 @@ export const sizeKeepingRatio = (
   const scale = Math.min(highest, Math.max(lowest, requested));
   return { width: box.width * scale, height: box.height * scale };
 };
+
+// ---- Equal gaps -------------------------------------------------------------
+
+/** A gap drawn while dragging: a line between two objects, and its size. */
+export interface GapMark {
+  /** "x" for a gap across (left to right), "y" for a gap down. */
+  readonly axis: "x" | "y";
+  /** Where the gap starts and ends along its axis. */
+  readonly from: number;
+  readonly to: number;
+  /** Where the line sits on the other axis. */
+  readonly at: number;
+  readonly size: number;
+}
+
+const overlap = (aStart: number, aEnd: number, bStart: number, bEnd: number) =>
+  Math.min(aEnd, bEnd) - Math.max(aStart, bStart);
+
+type Axis = "x" | "y";
+
+const span = (r: SlideRect, axis: Axis) =>
+  axis === "x" ? { start: r.x, end: r.x + r.width } : { start: r.y, end: r.y + r.height };
+
+const cross = (r: SlideRect, axis: Axis) => span(r, axis === "x" ? "y" : "x");
+
+/** The gaps between pairs of objects side by side along `axis` that face each other. */
+const gapsBetween = (others: ReadonlyArray<SlideRect>, axis: Axis): ReadonlyArray<number> =>
+  others.flatMap((a) =>
+    others.flatMap((b) => {
+      const gap = span(b, axis).start - span(a, axis).end;
+      const facing =
+        overlap(
+          cross(a, axis).start,
+          cross(a, axis).end,
+          cross(b, axis).start,
+          cross(b, axis).end,
+        ) > 0;
+      return a !== b && gap > 0 && facing ? [gap] : [];
+    }),
+  );
+
+interface GapSnap {
+  readonly shift: number;
+  readonly mark: GapMark;
+}
+
+/** The smallest shift along `axis` that makes the gap to a facing neighbour match `gaps`. */
+const nearestGapSnap = (
+  moving: SlideRect,
+  others: ReadonlyArray<SlideRect>,
+  gaps: ReadonlyArray<number>,
+  axis: Axis,
+  threshold: number,
+): GapSnap | null => {
+  const self = span(moving, axis);
+  const side = cross(moving, axis);
+  let best: GapSnap | null = null;
+  for (const other of others) {
+    const o = span(other, axis);
+    const c = cross(other, axis);
+    const shared = overlap(side.start, side.end, c.start, c.end);
+    if (shared <= 0) {
+      continue;
+    }
+    const at = Math.max(side.start, c.start) + shared / 2;
+    for (const size of gaps) {
+      // The neighbour before the object, then the one after it.
+      const before = o.end + size - self.start;
+      const after = o.start - size - self.end;
+      for (const shift of [before, after]) {
+        if (
+          Math.abs(shift) > threshold ||
+          (best !== null && Math.abs(shift) >= Math.abs(best.shift))
+        ) {
+          continue;
+        }
+        const isBefore = shift === before;
+        best = {
+          shift,
+          mark: isBefore
+            ? { axis, from: o.end, to: o.end + size, at, size }
+            : { axis, from: o.start - size, to: o.start, at, size },
+        };
+      }
+    }
+  }
+  return best;
+};
+
+export interface EqualGapResult {
+  /** How far to move further on each axis, or 0 when no gap matched. */
+  readonly dx: number;
+  readonly dy: number;
+  readonly marks: ReadonlyArray<GapMark>;
+}
+
+/**
+ * Snaps a moving rectangle so its gap to a neighbour equals a gap between two
+ * other objects, within `threshold` slide units, on each axis on its own.
+ */
+export const snapToEqualGap = (
+  moving: SlideRect,
+  others: ReadonlyArray<SlideRect>,
+  threshold: number,
+): EqualGapResult => {
+  const x = nearestGapSnap(moving, others, gapsBetween(others, "x"), "x", threshold);
+  const y = nearestGapSnap(moving, others, gapsBetween(others, "y"), "y", threshold);
+  return {
+    dx: x?.shift ?? 0,
+    dy: y?.shift ?? 0,
+    marks: [...(x !== null ? [x.mark] : []), ...(y !== null ? [y.mark] : [])],
+  };
+};

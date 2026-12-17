@@ -13,6 +13,9 @@ import {
   type SnapLines,
   snapLinesFor,
   snapRect,
+  snapToEqualGap,
+  type GapMark,
+  boxBounds,
   elementBox,
   elementsBottomUp,
   minElementSize,
@@ -146,6 +149,8 @@ type DragGesture = {
       readonly kind: "move";
       /** Edges and centres of the slide and of every object not moving. */
       readonly snapLines: SnapLines;
+      /** The upright bounds of every object not moving, for equal gaps. */
+      readonly neighbours: ReadonlyArray<SlideRect>;
     }
   | {
       readonly kind: "resize";
@@ -208,6 +213,8 @@ const pressSelection = (
 interface DragFrame {
   readonly boxes: ReadonlyMap<string, SlideBox>;
   readonly guides: SnapLines;
+  /** Gaps a move matched to a gap between other objects. */
+  readonly gaps: ReadonlyArray<GapMark>;
 }
 
 /** What a running drag shows over the slide. */
@@ -238,12 +245,26 @@ const dragPreview = (
       const moved = place((box) => moveBox(box, dx, dy));
       const bounds = boundsOfBoxes([...moved.values()]);
       if (snapWithin === null || bounds === null) {
-        return { boxes: moved, guides: noGuides };
+        return { boxes: moved, guides: noGuides, gaps: [] };
       }
-      const snap = snapRect(bounds, gesture.snapLines, snapWithin);
+      // On each axis, whichever is nearer: an edge or centre line, or an equal gap.
+      const edges = snapRect(bounds, gesture.snapLines, snapWithin);
+      const gaps = snapToEqualGap(bounds, gesture.neighbours, snapWithin);
+      const gapWins = (axis: "x" | "y") => {
+        const mark = gaps.marks.some((m) => m.axis === axis);
+        const edge = axis === "x" ? edges.dx : edges.dy;
+        const gap = axis === "x" ? gaps.dx : gaps.dy;
+        const edgeMet = (axis === "x" ? edges.guides.x : edges.guides.y).length > 0;
+        return mark && (!edgeMet || Math.abs(gap) < Math.abs(edge));
+      };
+      const gapX = gapWins("x");
+      const gapY = gapWins("y");
       return {
-        boxes: place((box) => moveBox(box, dx + snap.dx, dy + snap.dy)),
-        guides: snap.guides,
+        boxes: place((box) =>
+          moveBox(box, dx + (gapX ? gaps.dx : edges.dx), dy + (gapY ? gaps.dy : edges.dy)),
+        ),
+        guides: { x: gapX ? [] : edges.guides.x, y: gapY ? [] : edges.guides.y },
+        gaps: gaps.marks.filter((m) => (m.axis === "x" ? gapX : gapY)),
       };
     }
     case "resize": {
@@ -258,12 +279,14 @@ const dragPreview = (
             ? place(() => frame)
             : place((box) => scaleBoxInto(box, gesture.frame, frame)),
         guides: noGuides,
+        gaps: [],
       };
     }
     case "rotate":
       return {
         boxes: place((box) => ({ ...box, rotation: rotationTowards(box, point, shiftKey) })),
         guides: noGuides,
+        gaps: [],
       };
     default: {
       const exhaustive: never = gesture;
@@ -496,15 +519,14 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
         return;
       }
       const { startBoxes } = gesture;
+      const still = slide.elements.filter((el) => !startBoxes.has(el.id)).map(elementBox);
       gesture = {
         kind: "move",
         pointerId: gesture.pointerId,
         start: gesture.start,
         startBoxes,
-        snapLines: snapLinesFor(
-          slide.elements.filter((el) => !startBoxes.has(el.id)).map(elementBox),
-          studioSlideRect,
-        ),
+        snapLines: snapLinesFor(still, studioSlideRect),
+        neighbours: still.map(boxBounds),
       };
       gestureRef.current = gesture;
     }
@@ -819,6 +841,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
             style={{ top: y * scale }}
           />
         ))}
+        {(drag?.gaps ?? []).map((gap) => (
+          <GapMarker key={`${gap.axis}${gap.from}${gap.at}`} gap={gap} scale={scale} />
+        ))}
         {marquee !== null ? (
           <div
             data-testid="slides-marquee"
@@ -838,3 +863,31 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     </div>
   );
 });
+
+/** A gap a move matched: a clay line across it and a pill with its size. */
+function GapMarker({ gap, scale }: { readonly gap: GapMark; readonly scale: number }) {
+  const across = gap.axis === "x";
+  const length = (gap.to - gap.from) * scale;
+  const middle = ((gap.from + gap.to) / 2) * scale;
+  return (
+    <>
+      <div
+        data-testid="slides-gap"
+        className={across ? "absolute h-px bg-clay" : "absolute w-px bg-clay"}
+        style={
+          across
+            ? { left: gap.from * scale, top: gap.at * scale, width: length }
+            : { top: gap.from * scale, left: gap.at * scale, height: length }
+        }
+      />
+      <span
+        className="absolute -translate-x-1/2 -translate-y-1/2 rounded bg-clay px-[5px] py-px text-[10px]/[14px] font-semibold text-white"
+        style={
+          across ? { left: middle, top: gap.at * scale } : { left: gap.at * scale, top: middle }
+        }
+      >
+        {Math.round(gap.size)}
+      </span>
+    </>
+  );
+}
