@@ -353,16 +353,26 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     }
   };
 
-  // A press on a part of the page that takes no focus leaves it on the page
-  // itself; undo and redo still belong to the deck there.
+  // A press on a part of the editor that takes no focus, such as the grey
+  // around the slide, can leave focus on the page itself; undo and redo still
+  // belong to the deck there, but not after a press anywhere else in the window.
   useEffect(() => {
+    let pressedInEditor = false;
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      pressedInEditor =
+        event.target instanceof Node && rootRef.current?.contains(event.target) === true;
+    };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.target === document.body) {
+      if (event.target === document.body && pressedInEditor) {
         undoRedoKey(session, event);
       }
     };
+    window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [session]);
 
   const toggleTextMark = (mark: SlideTextMark) => {

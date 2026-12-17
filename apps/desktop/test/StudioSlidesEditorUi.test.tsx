@@ -457,13 +457,38 @@ describe("<StudioSlidesEditor>", () => {
     fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true });
     expect(session.getSnapshot().deck).toBe(fiveSlideDeck);
 
-    // With focus left on the page, ⇧⌘Z and ⌘Z still reach the deck.
+    // With focus left on the page after a press in the editor, ⇧⌘Z and ⌘Z still reach the deck.
     stage.blur();
     expect(document.activeElement).toBe(document.body);
     fireEvent.keyDown(document.body, { key: "z", metaKey: true, shiftKey: true });
     expect(session.getSnapshot().deck).toBe(moved);
     fireEvent.keyDown(document.body, { key: "z", metaKey: true });
     expect(session.getSnapshot().deck).toBe(fiveSlideDeck);
+    fireEvent.keyDown(document.body, { key: "z", metaKey: true, shiftKey: true });
+    expect(session.getSnapshot().deck).toBe(moved);
+  });
+
+  it("leaves ⌘Z alone after a press outside the editor, such as on text in the chat beside it", () => {
+    const { session } = makeSession();
+    renderEditor(session);
+    const stage = screen.getByTestId("slides-stage");
+    stage.focus();
+    fireEvent.keyDown(stage, { key: "a", metaKey: true });
+    fireEvent.keyDown(stage, { key: "ArrowRight" });
+    const moved = session.getSnapshot().deck;
+
+    const chat = document.createElement("p");
+    chat.textContent = "A message beside the deck";
+    document.body.append(chat);
+    try {
+      fireEvent.pointerDown(chat, { button: 0 });
+      stage.blur();
+      expect(document.activeElement).toBe(document.body);
+      fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+      expect(session.getSnapshot().deck).toBe(moved);
+    } finally {
+      chat.remove();
+    }
   });
 
   it("never closes the deck on Escape: from a thumbnail, the slide, the notes or the page", async () => {
