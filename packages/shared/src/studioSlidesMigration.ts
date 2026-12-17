@@ -1,4 +1,4 @@
-import { isPlainObject } from "./studioSlidesElementValidation.ts";
+import { isPlainObject, isVersion1Text } from "./studioSlidesElementValidation.ts";
 import { studioSlideParagraphsFromPlainText } from "./studioSlidesTextLayout.ts";
 import {
   type StudioSlide,
@@ -38,18 +38,6 @@ export interface StudioSlidesDeckV1 extends Omit<StudioSlidesDeck, "schemaVersio
   >;
 }
 
-const isVersion1Text = (
-  el: Record<string, unknown>,
-): el is Record<string, unknown> & {
-  readonly text: string;
-  readonly bullets?: ReadonlyArray<string>;
-} =>
-  el.kind === "text" &&
-  el.paragraphs === undefined &&
-  typeof el.text === "string" &&
-  (el.bullets === undefined ||
-    (Array.isArray(el.bullets) && el.bullets.every((bullet) => typeof bullet === "string")));
-
 const migrateTextElement = (el: Record<string, unknown>): Record<string, unknown> => {
   if (!isVersion1Text(el)) {
     return el;
@@ -59,7 +47,7 @@ const migrateTextElement = (el: Record<string, unknown>): Record<string, unknown
   // version 1 bullet becomes its own bullet. Blank lines drew nothing, so they
   // are dropped, but a bullet that was empty still drew its dot.
   const bulletParagraphs = (bullets ?? []).flatMap((bullet) => {
-    const lines = bullet.split(/\r\n|\r|\n/).filter((line) => line.length > 0);
+    const lines = bullet.split(/\r\n|\r|\n/).filter((line) => line.trim().length > 0);
     return lines.length > 0
       ? lines.map((line) => ({ bullet: true, runs: [{ text: line }] }))
       : [{ bullet: true, runs: [] }];

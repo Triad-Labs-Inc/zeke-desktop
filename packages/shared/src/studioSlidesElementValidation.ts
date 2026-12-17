@@ -54,6 +54,21 @@ export const isPlainObject = (value: unknown): value is Record<string, unknown> 
 export const isFiniteInRange = (value: unknown, min: number, max: number): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
 
+const isStringArray = (value: unknown): value is ReadonlyArray<string> =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
+
+/** A version 1 text box that migration can turn into paragraphs. */
+export const isVersion1Text = (
+  el: Record<string, unknown>,
+): el is Record<string, unknown> & {
+  readonly text: string;
+  readonly bullets?: ReadonlyArray<string>;
+} =>
+  el.kind === "text" &&
+  el.paragraphs === undefined &&
+  typeof el.text === "string" &&
+  (el.bullets === undefined || isStringArray(el.bullets));
+
 export const isSafeIdString = (value: unknown): value is string =>
   typeof value === "string" && isSafeDocumentId(value);
 
@@ -221,8 +236,8 @@ const validateTextParagraphs = (
   elPath: string,
   push: ElementValidationContext["push"],
 ): ReadonlyArray<StudioSlideTextParagraph> => {
-  // Well-formed version 1 text was migrated before validation; what is left
-  // here was sent malformed or beside paragraphs.
+  // Migration already turned well-formed version 1 text into paragraphs, unless
+  // the deck's schemaVersion was wrong, which the deck-level issue reports.
   if (rawEl.text !== undefined || rawEl.bullets !== undefined) {
     if (rawEl.paragraphs !== undefined) {
       push(
@@ -232,7 +247,7 @@ const validateTextParagraphs = (
       );
     } else if (typeof rawEl.text !== "string") {
       push(`${elPath}.text`, "invalid_payload", "Text element text must be a string.");
-    } else {
+    } else if (rawEl.bullets !== undefined && !isStringArray(rawEl.bullets)) {
       push(
         `${elPath}.bullets`,
         "invalid_payload",

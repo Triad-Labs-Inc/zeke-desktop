@@ -209,6 +209,19 @@ describe("deck format 2 migration", () => {
       ["slides[0].elements[0].text", "Text element text must be a string."],
       ["slides[0].elements[1].bullets", "Text element bullets must be an array of strings."],
     ]);
+
+    // Version 1 text in a deck with the wrong version names only the version.
+    const unversioned = validateStudioSlidesDeck({
+      ...deckOf([]),
+      schemaVersion: 3,
+      slides: [
+        {
+          id: "s1",
+          elements: [{ id: "t1", kind: "text", x: 0, y: 0, width: 400, height: 200, text: "Hi" }],
+        },
+      ],
+    });
+    expect(issuesOf(unversioned).map((issue) => issue.path)).toEqual(["schemaVersion"]);
   });
 
   it("splits a version 1 bullet with line breaks into one bullet per line", () => {
@@ -227,7 +240,7 @@ describe("deck format 2 migration", () => {
               width: 400,
               height: 200,
               text: "Lead",
-              bullets: ["A\nB", "C\n", "D\r\n\r\nE", ""],
+              bullets: ["A\nB", "C\n  ", "D\r\n\r\nE", "", " "],
             },
           ],
         },
@@ -241,6 +254,7 @@ describe("deck format 2 migration", () => {
         { bullet: true, runs: [{ text: "C" }] },
         { bullet: true, runs: [{ text: "D" }] },
         { bullet: true, runs: [{ text: "E" }] },
+        { bullet: true, runs: [] },
         { bullet: true, runs: [] },
       ],
     });

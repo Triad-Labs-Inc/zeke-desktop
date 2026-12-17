@@ -76,8 +76,13 @@ const widthOf = (
   chars: ReadonlyArray<StyledChar>,
   fontSize: number,
   fontFamily: StudioSlideFontFamily,
-): number =>
-  estimateStudioSlideTextWidth(chars.map((char) => char.ch).join(""), fontSize, fontFamily);
+): number => {
+  let width = 0;
+  for (const { ch } of chars) {
+    width += estimateCharWidthFactor(ch, fontFamily) * fontSize;
+  }
+  return width;
+};
 
 const breakLongWord = (
   word: ReadonlyArray<StyledChar>,
