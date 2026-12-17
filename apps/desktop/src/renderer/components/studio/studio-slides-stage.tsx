@@ -147,7 +147,10 @@ type Gesture = { readonly pointerId: number } & (
   | {
       readonly kind: "marquee";
       readonly start: SlidePoint;
+      /** What the marquee adds to: the selection with Shift, nothing without. */
       readonly base: ReadonlyArray<string>;
+      /** The selection before the press, for Escape to give back. */
+      readonly before: ReadonlyArray<string>;
     }
 );
 
@@ -339,7 +342,13 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     if (hit === undefined) {
       const base = event.shiftKey ? selectedIds : [];
       select(base);
-      begin(event, { kind: "marquee", pointerId: event.pointerId, start: point, base });
+      begin(event, {
+        kind: "marquee",
+        pointerId: event.pointerId,
+        start: point,
+        base,
+        before: selectedIds,
+      });
       return;
     }
     const press = pressSelection(selectedIds, hit.id, event.shiftKey);
@@ -417,14 +426,14 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     setPreview(dragPreview(gesture, point, elementsById, event.shiftKey));
   };
 
-  /** Stops the gesture and puts back what it showed; a marquee restores the selection it began with. */
+  /** Stops the gesture and puts back what it showed; a marquee gives back the selection from before it. */
   const cancelGesture = () => {
     const gesture = gestureRef.current;
     gestureRef.current = null;
     setPreview(null);
     setMarquee(null);
     if (gesture?.kind === "marquee") {
-      select(gesture.base);
+      select(gesture.before);
     }
   };
 

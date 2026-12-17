@@ -329,6 +329,14 @@ describe("editing objects on the slide", () => {
     fireEvent.keyDown(stage, { key: "Escape" });
     expect(selectionStatus()?.textContent).toBe("Text box, Alpha selected");
     expect(screen.queryByTestId("slides-marquee")).toBeNull();
+    fireEvent.pointerUp(stage, { pointerId: 2, ...at(1, 350, 250) });
+
+    // Without Shift too: the selection from before the press comes back.
+    fireEvent.pointerDown(stage, { pointerId: 3, button: 0, ...at(1, 900, 600) });
+    fireEvent.pointerMove(stage, { pointerId: 3, ...at(1, 350, 250) });
+    expect(selectionStatus()?.textContent).toBe("Text box, Beta selected");
+    fireEvent.keyDown(stage, { key: "Escape" });
+    expect(selectionStatus()?.textContent).toBe("Text box, Alpha selected");
   });
 
   it("selects in a read-only deck, for copying, but moves nothing", () => {
