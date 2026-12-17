@@ -1,4 +1,4 @@
-import { extractSheetsWorkbookFromEnvelope } from "@zeke/shared";
+import { extractSheetsWorkbookFromEnvelope, type StudioSheetsWorkbook } from "@zeke/shared";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import fs from "node:fs";
@@ -10,6 +10,7 @@ import { inspectXlsxFidelity } from "../src/office/inspectXlsxFidelity.ts";
 import { defaultZipSecurityLimits, OfficeParseError } from "../src/office/ooxmlZip.ts";
 import { parseXlsxWorkbook } from "../src/office/parseXlsx.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
+import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { cleanupTempDirs } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
@@ -438,5 +439,374 @@ describe("Studio XLSX security & fidelity hardening (PR 18)", () => {
         }).pipe(Effect.provide(harness.layer));
       }),
     { timeout: 20_000 },
+  );
+
+  it("handles Excel 1900 early date serials (1, 59, 60, 61), enforces expanded-text caps, and counts sharedStrings XML nodes", async () => {
+    const dateStylesXml = `<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="1"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts>
+  <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="2">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+  </cellXfs>
+  <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+
+    const earlyDatesXlsx = buildZip([
+      {
+        name: "xl/workbook.xml",
+        data: utf8(
+          `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Dates" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+        ),
+      },
+      {
+        name: "xl/_rels/workbook.xml.rels",
+        data: utf8(
+          `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+        ),
+      },
+      { name: "xl/styles.xml", data: utf8(dateStylesXml) },
+      {
+        name: "xl/worksheets/sheet1.xml",
+        data: utf8(
+          `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><v>1</v></c><c r="B1" s="1"><v>59</v></c><c r="C1" s="1"><v>60</v></c><c r="D1" s="1"><v>61</v></c></row></sheetData></worksheet>`,
+        ),
+      },
+    ]);
+    const parsedDates = await parseXlsxWorkbook(earlyDatesXlsx);
+    const byRef = new Map(parsedDates.sheets[0]!.cells.map((c) => [c.ref, c.display]));
+    assert.strictEqual(byRef.get("A1"), "1900-01-01");
+    assert.strictEqual(byRef.get("B1"), "1900-02-28");
+    assert.strictEqual(byRef.get("C1"), "1900-02-29");
+    assert.strictEqual(byRef.get("D1"), "1900-03-01");
+
+    // Repeated 8192-char shared string x 600 cells (>4M chars) must reject BEFORE postMessage.
+    const bigString = "A".repeat(8_192);
+    const cellRows = Array.from(
+      { length: 600 },
+      (_, idx) => `<row r="${idx + 1}"><c r="A${idx + 1}" t="s"><v>0</v></c></row>`,
+    ).join("");
+    const expandedXlsx = buildZip([
+      {
+        name: "xl/workbook.xml",
+        data: utf8(
+          `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Big" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+        ),
+      },
+      {
+        name: "xl/_rels/workbook.xml.rels",
+        data: utf8(
+          `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+        ),
+      },
+      {
+        name: "xl/sharedStrings.xml",
+        data: utf8(
+          `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1"><si><t>${bigString}</t></si></sst>`,
+        ),
+        compress: true,
+      },
+      { name: "xl/styles.xml", data: utf8(minimalStylesXml) },
+      {
+        name: "xl/worksheets/sheet1.xml",
+        data: utf8(
+          `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${cellRows}</sheetData></worksheet>`,
+        ),
+        compress: true,
+      },
+    ]);
+    let expandedErr: unknown = null;
+    try {
+      await parseXlsxWorkbook(expandedXlsx);
+    } catch (err) {
+      expandedErr = err;
+    }
+    assert.isTrue(
+      expandedErr instanceof OfficeParseError && expandedErr.code === "uncompressed_cap",
+    );
+
+    // Cumulative XML node cap across 2 sheets + xl/sharedStrings.xml must reject in inspectXlsxFidelity!
+    const manyRows = Array.from({ length: 160_000 }, (_, i) => `<row r="${i + 1}"/>`).join("");
+    const manyStrings = Array.from({ length: 100_000 }, () => "<si><t>a</t></si>").join("");
+    const nodeFloodXlsx = buildZip([
+      {
+        name: "xl/workbook.xml",
+        data: utf8(
+          `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S1" sheetId="1" r:id="rId1"/><sheet name="S2" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+        ),
+      },
+      {
+        name: "xl/_rels/workbook.xml.rels",
+        data: utf8(
+          `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`,
+        ),
+      },
+      {
+        name: "xl/sharedStrings.xml",
+        data: utf8(
+          `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${manyStrings}</sst>`,
+        ),
+        compress: true,
+      },
+      {
+        name: "xl/worksheets/sheet1.xml",
+        data: utf8(
+          `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${manyRows}</sheetData></worksheet>`,
+        ),
+        compress: true,
+      },
+      {
+        name: "xl/worksheets/sheet2.xml",
+        data: utf8(
+          `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${manyRows}</sheetData></worksheet>`,
+        ),
+        compress: true,
+      },
+    ]);
+    let floodErr: unknown = null;
+    try {
+      await inspectXlsxFidelity(nodeFloodXlsx);
+    } catch (err) {
+      floodErr = err;
+    }
+    assert.isTrue(floodErr instanceof OfficeParseError && floodErr.code === "malformed_xml");
+  });
+
+  it.effect(
+    "preserves numeric date/time serials on XLSX import, rejects 1904 date workbooks, recalculates externally edited sheets, invalidates deleted sheet refs, and resets snapshot formats",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const dirs = yield* StudioDirectories;
+
+          // 1. Numeric date (44927.5 with mm-dd-yy) & time (0.5 with h:mm) preserve serials across import -> create -> export!
+          const dateTimeStyles = `<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy"/></numFmts>
+  <fonts count="1"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts>
+  <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="4">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="20" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+  </cellXfs>
+  <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+          const dateTimeXlsx = buildZip([
+            {
+              name: "[Content_Types].xml",
+              data: utf8(
+                `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,
+              ),
+            },
+            {
+              name: "_rels/.rels",
+              data: utf8(
+                `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+              ),
+            },
+            {
+              name: "xl/workbook.xml",
+              data: utf8(
+                `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Times" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+              ),
+            },
+            {
+              name: "xl/_rels/workbook.xml.rels",
+              data: utf8(
+                `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
+              ),
+            },
+            { name: "xl/styles.xml", data: utf8(dateTimeStyles) },
+            {
+              name: "xl/worksheets/sheet1.xml",
+              data: utf8(
+                `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><v>44927.5</v></c><c r="B1"><f>HOUR(A1)</f></c><c r="C1" s="2"><v>0.5</v></c><c r="D1"><f>SUM(C1:C1)</f></c><c r="E1"><f>ISNUMBER(C1)</f></c><c r="F1" s="3"><v>44927.5</v></c><c r="G1"><f>YEAR(F1)</f></c></row></sheetData></worksheet>`,
+              ),
+            },
+          ]);
+
+          const date1904Xlsx = buildZip([
+            {
+              name: "xl/workbook.xml",
+              data: utf8(
+                `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookPr date1904="1"/><sheets><sheet name="Legacy" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+              ),
+            },
+            {
+              name: "xl/_rels/workbook.xml.rels",
+              data: utf8(
+                `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
+              ),
+            },
+            { name: "xl/styles.xml", data: utf8(dateTimeStyles) },
+            {
+              name: "xl/worksheets/sheet1.xml",
+              data: utf8(
+                `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><v>44000</v></c></row></sheetData></worksheet>`,
+              ),
+            },
+          ]);
+
+          const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeke-xlsx-stage-e-"));
+          const dtPath = path.join(tmpDir, "DateTimes.xlsx");
+          const legacyPath = path.join(tmpDir, "Date1904.xlsx");
+          fs.writeFileSync(dtPath, dateTimeXlsx);
+          fs.writeFileSync(legacyPath, date1904Xlsx);
+          try {
+            const attached = yield* studio.importAttachments({
+              chatId: null,
+              filePaths: [dtPath, legacyPath],
+              expectedScope: scopeA,
+            });
+            assert.isTrue(attached.ok);
+            if (!attached.ok) return;
+
+            const dtImport = yield* studio.importSpreadsheetCopy({
+              fileId: attached.data[0]!.fileId!,
+              expectedScope: scopeA,
+            });
+            assert.isTrue(dtImport.ok);
+            if (!dtImport.ok) return;
+            const dtDoc = yield* studio.readDocument({
+              fileId: dtImport.data.file.fileId,
+              expectedScope: scopeA,
+            });
+            assert.isTrue(dtDoc.ok);
+            if (!dtDoc.ok) return;
+            const dtWb = extractSheetsWorkbookFromEnvelope(dtDoc.data.document)!;
+            assert.strictEqual(dtWb.sheets[0]!.cells.A1?.value, 44927.5);
+            assert.strictEqual(dtWb.sheets[0]!.cells.B1?.value, 12);
+            assert.strictEqual(dtWb.sheets[0]!.cells.C1?.value, 0.5);
+            assert.strictEqual(dtWb.sheets[0]!.cells.D1?.value, 0.5);
+            assert.strictEqual(dtWb.sheets[0]!.cells.E1?.value, true);
+            assert.strictEqual(dtWb.sheets[0]!.cells.F1?.value, 44927.5);
+            assert.strictEqual(dtWb.sheets[0]!.cells.F1?.formatted, "2023");
+            assert.strictEqual(dtWb.sheets[0]!.cells.G1?.value, 2023);
+
+            // 2. 1904 workbook must be rejected cleanly with explicit explanation.
+            const legacyImport = yield* studio.importSpreadsheetCopy({
+              fileId: attached.data[1]!.fileId!,
+              expectedScope: scopeA,
+            });
+            assert.isFalse(legacyImport.ok);
+            if (!legacyImport.ok) {
+              assert.isTrue(legacyImport.message.includes("1904 date system"));
+            }
+
+            // 3. External JSON edit to a native `.sheets.json` recalculates on preview & CSV export!
+            const baseWb: StudioSheetsWorkbook = {
+              schemaVersion: 1,
+              sheets: [
+                {
+                  sheetId: "s1",
+                  name: "Sheet1",
+                  index: 0,
+                  cells: {
+                    A1: { input: "10" },
+                    B1: { input: "=A1*2" },
+                    C1: { input: "50%" },
+                    D1: { input: "=Sheet2!A1*2" },
+                  },
+                },
+                {
+                  sheetId: "s2",
+                  name: "Sheet2",
+                  index: 1,
+                  cells: { A1: { input: "42" } },
+                },
+              ],
+              charts: [],
+            };
+            const created = yield* studio.createDocument({
+              kind: "sheets",
+              title: "LiveCalc",
+              initialBody: { workbook: baseWb },
+              expectedScope: scopeA,
+            });
+            assert.isTrue(created.ok);
+            if (!created.ok) return;
+
+            // Replace `50%` with `2` via snapshot fast-path -> must display `"2"`, not `"200%"`!
+            const pctPatch = yield* studio.patchDocument({
+              fileId: created.data.file.fileId,
+              expectedBaseVersionId: created.data.version.versionId,
+              ops: [
+                {
+                  op: "replace_body",
+                  body: {
+                    sheetOps: [{ op: "set_cells", sheetId: "s1", cells: { C1: { input: "2" } } }],
+                  },
+                },
+              ],
+              expectedScope: scopeA,
+            });
+            assert.isTrue(pctPatch.ok);
+            if (!pctPatch.ok) return;
+            const afterPct = extractSheetsWorkbookFromEnvelope(pctPatch.data.document)!;
+            assert.strictEqual(afterPct.sheets[0]!.cells.C1?.formatted, "2");
+
+            // Delete Sheet2 -> add new Sheet2 with A1=8 -> Sheet1!D1 MUST stay `#REF!`, NOT `16`!
+            const delPatch = yield* studio.patchDocument({
+              fileId: created.data.file.fileId,
+              expectedBaseVersionId: pctPatch.data.version.versionId,
+              ops: [
+                {
+                  op: "replace_body",
+                  body: {
+                    sheetOps: [
+                      { op: "delete_sheet", sheetId: "s2" },
+                      { op: "add_sheet", sheetId: "s2-new", name: "Sheet2" },
+                      { op: "set_cells", sheetId: "s2-new", cells: { A1: { input: "8" } } },
+                    ],
+                  },
+                },
+              ],
+              expectedScope: scopeA,
+            });
+            assert.isTrue(delPatch.ok);
+            if (!delPatch.ok) return;
+            const afterDel = extractSheetsWorkbookFromEnvelope(delPatch.data.document)!;
+            assert.strictEqual(afterDel.sheets[0]!.cells.D1?.input, "=#REF!*2");
+            assert.strictEqual(afterDel.sheets[0]!.cells.D1?.error, "#REF!");
+
+            // Externally mutate A1.input from "10" -> "100" on disk while keeping stale value/formatted!
+            const livePath = path.join(dirs.scopeDir(scopeA), created.data.file.storagePath);
+            const rawDiskText = fs.readFileSync(livePath, "utf8");
+            const mutatedDiskText = rawDiskText.replace('"input":"10"', '"input":"100"');
+            assert.notStrictEqual(mutatedDiskText, rawDiskText);
+            fs.writeFileSync(livePath, mutatedDiskText, "utf8");
+
+            const previewAfterExt = yield* studio.readLibraryFilePreview({
+              fileId: created.data.file.fileId,
+              expectedScope: scopeA,
+            });
+            assert.isTrue(previewAfterExt.ok);
+            if (!previewAfterExt.ok || previewAfterExt.data.kind !== "sheets") return;
+            assert.strictEqual(previewAfterExt.data.workbook.sheets[0]!.cells.A1?.value, 100);
+            assert.strictEqual(previewAfterExt.data.workbook.sheets[0]!.cells.B1?.value, 200);
+
+            const csvAfterExt = yield* studio.exportDocument({
+              fileId: created.data.file.fileId,
+              format: "csv",
+              expectedScope: scopeA,
+            });
+            assert.isTrue(csvAfterExt.ok);
+            if (!csvAfterExt.ok) return;
+            assert.isTrue(csvAfterExt.data.contentUtf8?.startsWith("100,200,2,#REF!"));
+          } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+          }
+        }).pipe(Effect.provide(harness.layer));
+      }),
+    { timeout: 25_000 },
   );
 });

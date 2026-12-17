@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ParsedXlsxWorkbook } from "../src/office/parseXlsx.ts";
 import { XlsxViewer } from "../src/renderer/components/file-preview/xlsx-viewer.tsx";
+import { StudioSheetsViewer } from "../src/renderer/components/studio/studio-sheets-viewer.tsx";
 import { StudioPreviewPane } from "../src/renderer/components/studio/studio-preview-pane.tsx";
 import { officeWork } from "../src/renderer/lib/office/officeClient.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
@@ -75,6 +76,7 @@ const sampleParsedXlsx: ParsedXlsxWorkbook = {
     mergedCellCount: 0,
     outOfBoundsRowCount: 0,
     outOfBoundsColCount: 0,
+    usesDate1904: false,
     warnings: [
       "1 formula cell has no cached value in this .xlsx file (B3) and cannot be calculated in read-only preview. Edit as Studio Sheet to recalculate with IronCalc.",
       "Workbook contains 1 embedded OOXML chart, which is not shown in read-only preview.",
@@ -431,6 +433,7 @@ describe("Issue #390 · XLSX preview UI, editable import flow, and Sheets XLSX/C
         mergedCellCount: 0,
         outOfBoundsRowCount: 0,
         outOfBoundsColCount: 0,
+        usesDate1904: false,
         warnings: ["1 formula cell has no cached value in this .xlsx file (A1)."],
         importWarnings: ["1 formula cell had no cached value in the original .xlsx file (A1)."],
       },
@@ -568,5 +571,261 @@ describe("Issue #390 · XLSX preview UI, editable import flow, and Sheets XLSX/C
     expect(studioStore.getState().previewDisclosure).toBeNull();
     await studioStore.getState().actions.openFilePreview("file-other", null);
     expect(studioStore.getState().previewDisclosure).toBeNull();
+  });
+
+  it("preserves subsequent manual edits after an Undo version conflict and flushes queued edits before export", async () => {
+    const initialWb: StudioSheetsWorkbook = {
+      schemaVersion: 1,
+      sheets: [
+        {
+          sheetId: "sheet-1",
+          name: "Plan",
+          index: 0,
+          cells: {
+            A1: { input: "10", value: 10, formatted: "10" },
+            B1: { input: "20", value: 20, formatted: "20" },
+          },
+        },
+      ],
+      charts: [],
+    };
+
+    const patchCalls: Array<{
+      readonly baseVersionId?: string;
+      readonly ops: ReadonlyArray<unknown>;
+    }> = [];
+    let callIdx = 0;
+    let resolveUndo!: () => void;
+    const undoGate = new Promise<void>((r) => {
+      resolveUndo = r;
+    });
+    let resolveSlowSave!: () => void;
+    const slowSaveGate = new Promise<void>((r) => {
+      resolveSlowSave = r;
+    });
+    const exportOrder: Array<string> = [];
+
+    const onPatchDocument = vi.fn<
+      (
+        req: import("@zeke/shared").StudioDocumentPatchRequest,
+      ) => Promise<
+        import("../src/studioIpc.ts").StudioDocumentIpcAnswer<
+          import("../src/studioIpc.ts").StudioDocumentPatchResult
+        >
+      >
+    >(async (req) => {
+      callIdx += 1;
+      patchCalls.push({
+        ...(req.expectedBaseVersionId !== undefined
+          ? { baseVersionId: req.expectedBaseVersionId }
+          : {}),
+        ops: req.ops,
+      });
+      if (callIdx === 1) {
+        // Initial edit `A1 = 100` succeeds -> version 2.
+        const nextWb: StudioSheetsWorkbook = {
+          ...initialWb,
+          sheets: [
+            {
+              ...initialWb.sheets[0]!,
+              cells: {
+                ...initialWb.sheets[0]!.cells,
+                A1: { input: "100", value: 100, formatted: "100" },
+              },
+            },
+          ],
+        };
+        return {
+          ok: true,
+          data: {
+            file: makeLibraryFile({
+              fileId: "file-s1",
+              displayName: "Plan.sheets.json",
+              relativePath: "Plan.sheets.json",
+              mimeType: "application/json",
+              latestVersionId: "ver-2",
+            }),
+            version: makeVersion({ versionId: "ver-2", fileId: "file-s1", versionNumber: 2 }),
+            previousVersionNumber: 1,
+            document: {
+              schemaVersion: 1,
+              docId: "doc-1",
+              kind: "sheets",
+              title: "Plan",
+              assets: [],
+              elements: [],
+              charts: [],
+              metadata: {
+                createdAt: "2026-01-01T00:00:00.000Z",
+                updatedAt: "2026-01-01T00:00:00.000Z",
+              },
+              body: { workbook: nextWb },
+            },
+          },
+        };
+      }
+      if (callIdx === 2) {
+        // Undo conflicts against external version 3!
+        await undoGate;
+        return {
+          ok: false,
+          error: "version_conflict",
+          message: "Workbook changed externally.",
+          latestVersion: { versionId: "ver-3", versionNumber: 3, sha256: "abc" },
+        };
+      }
+      if (callIdx === 3) {
+        // Reapply should send ONLY the manual edit `B1 = 456` against ver-3 (NOT the stale Undo!).
+        await slowSaveGate;
+        exportOrder.push("save-completed");
+        return {
+          ok: true,
+          data: {
+            file: makeLibraryFile({
+              fileId: "file-s1",
+              displayName: "Plan.sheets.json",
+              relativePath: "Plan.sheets.json",
+              mimeType: "application/json",
+              latestVersionId: "ver-4",
+            }),
+            version: makeVersion({ versionId: "ver-4", fileId: "file-s1", versionNumber: 4 }),
+            previousVersionNumber: 3,
+            document: {
+              schemaVersion: 1,
+              docId: "doc-1",
+              kind: "sheets",
+              title: "Plan",
+              assets: [],
+              elements: [],
+              charts: [],
+              metadata: {
+                createdAt: "2026-01-01T00:00:00.000Z",
+                updatedAt: "2026-01-01T00:00:00.000Z",
+              },
+              body: { workbook: initialWb },
+            },
+          },
+        };
+      }
+      throw new Error(`Unexpected patch call #${callIdx}`);
+    });
+
+    const onExportSheet = vi.fn<(format: "xlsx" | "csv", sheetId?: string) => Promise<void>>(
+      async () => {
+        exportOrder.push("export-started");
+      },
+    );
+
+    render(
+      <StudioSheetsViewer
+        fileId="file-s1"
+        versionId="ver-1"
+        versionNumber={1}
+        workbook={initialWb}
+        charts={[]}
+        title="Plan.sheets.json"
+        readOnly={false}
+        onPatchDocument={onPatchDocument}
+        onReloadLatest={async () => undefined}
+        onExportSheet={onExportSheet}
+      />,
+    );
+
+    const grid = screen.getByRole("grid");
+    const formulaInput = screen.getByLabelText("Formula bar");
+
+    // 1. Edit A1 = 100 and commit.
+    fireEvent.focus(formulaInput);
+    fireEvent.change(formulaInput, { target: { value: "100" } });
+    fireEvent.keyDown(formulaInput, { key: "Enter" });
+    await waitFor(() => expect(onPatchDocument).toHaveBeenCalledTimes(1));
+
+    // 2. Move to B1, trigger Undo (in flight), and immediately queue B1 = 456!
+    fireEvent.keyDown(grid, { key: "ArrowRight" });
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    fireEvent.focus(formulaInput);
+    fireEvent.change(formulaInput, { target: { value: "456" } });
+    fireEvent.keyDown(formulaInput, { key: "Enter" });
+
+    // Resolve Undo with a version_conflict.
+    resolveUndo();
+    const reapplyBtn = await screen.findByRole("button", { name: "Reapply edit" });
+
+    // 3. Click Reapply -> starts slow save #3, and immediately click Export CSV while save #3 is in flight!
+    fireEvent.click(reapplyBtn);
+    await waitFor(() => expect(onPatchDocument).toHaveBeenCalledTimes(3));
+    const reappliedPayload = JSON.stringify(patchCalls[2]?.ops ?? []);
+    expect(reappliedPayload).toContain('"B1":{"input":"456"}');
+    expect(reappliedPayload).not.toContain('"A1":{"input":"10"}');
+
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    // Export must wait until slow save #3 completes!
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onExportSheet).not.toHaveBeenCalled();
+
+    resolveSlowSave();
+    await waitFor(() => expect(onExportSheet).toHaveBeenCalledTimes(1));
+    expect(exportOrder).toEqual(["save-completed", "export-started"]);
+  });
+
+  it("rejects truncated TSV paste with an error and keeps cells intact when Keyboard Cut clipboard write fails", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: vi.fn<(text: string) => Promise<void>>(async () => {
+          throw new Error("clipboard denied");
+        }),
+      },
+    });
+
+    const wb: StudioSheetsWorkbook = {
+      schemaVersion: 1,
+      sheets: [
+        {
+          sheetId: "sheet-1",
+          name: "Sheet1",
+          index: 0,
+          cells: { A1: { input: "KeepMe", value: "KeepMe", formatted: "KeepMe" } },
+        },
+      ],
+      charts: [],
+    };
+    const onPatchDocument = vi.fn<
+      (
+        req: import("@zeke/shared").StudioDocumentPatchRequest,
+      ) => Promise<
+        import("../src/studioIpc.ts").StudioDocumentIpcAnswer<
+          import("../src/studioIpc.ts").StudioDocumentPatchResult
+        >
+      >
+    >(async () => ({ ok: false, error: "storage_error", message: "should not be called" }));
+
+    render(
+      <StudioSheetsViewer
+        fileId="file-cut"
+        versionId="ver-1"
+        versionNumber={1}
+        workbook={wb}
+        charts={[]}
+        title="Cut.sheets.json"
+        readOnly={false}
+        onPatchDocument={onPatchDocument}
+        onReloadLatest={async () => undefined}
+      />,
+    );
+
+    const grid = screen.getByRole("grid");
+    // Keyboard Cut with failing clipboard must NOT clear A1.
+    fireEvent.keyDown(grid, { key: "x", metaKey: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onPatchDocument).not.toHaveBeenCalled();
+
+    // Oversized TSV field (>8192 chars) must show a truncation error instead of silently clipping.
+    fireEvent.paste(grid, {
+      clipboardData: { getData: () => "x".repeat(8_200) },
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("exceeds the maximum paste limit");
+    expect(onPatchDocument).not.toHaveBeenCalled();
   });
 });

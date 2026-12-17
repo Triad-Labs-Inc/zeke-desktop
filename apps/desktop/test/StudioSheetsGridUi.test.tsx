@@ -766,7 +766,11 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
     expect(getPatchCalls()).toBe(2);
     expect(screen.queryByTestId("sheets-conflict-banner")).toBeNull();
 
-    // 2. Cmd+X fires a single clear patch and a single Cmd+Z restores it.
+    // 2. Cmd+X fires a single clear patch after clipboard write succeeds, and a single Cmd+Z restores it.
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async () => undefined },
+    });
     fireEvent.pointerDown(getCell("B4"), { button: 0 });
     fireEvent.keyDown(grid, { key: "x", metaKey: true });
     await waitFor(() => {

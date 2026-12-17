@@ -18,7 +18,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { parentPort as workerParentPort } from "node:worker_threads";
-import { handleExportXlsxRequest, handleImportXlsxRequest } from "./studioSheetsWorkerXlsx.ts";
+import {
+  handleExportXlsxRequest,
+  handleImportXlsxRequest,
+  studioMaxExpandedWorkbookChars,
+} from "./studioSheetsWorkerXlsx.ts";
 
 /**
  * Isolated off-thread / utility-process IronCalc WASM worker
@@ -238,14 +242,18 @@ const tryHydrateSnapshotWithDeltas = (
       if (delta.cleared) {
         model.rangeClearAll(delta.sheetIndex, delta.row, delta.col, delta.row, delta.col);
       } else {
-        model.setUserInput(delta.sheetIndex, delta.row, delta.col, delta.input);
-        if (delta.numberFormat === null) {
+        // Reset any previously auto-inferred format (e.g. replacing `50%` with `2`)
+        // BEFORE `setUserInput` when the IR carries no explicit `numberFormat` so
+        // snapshot hydration matches full rebuilds (while still letting `setUserInput`
+        // infer a format if the new input itself carries one, e.g. `$10` or `25%`).
+        if (delta.numberFormat === undefined || delta.numberFormat === null) {
           model.updateRangeStyle(
             { sheet: delta.sheetIndex, row: delta.row, column: delta.col, width: 1, height: 1 },
             "num_fmt",
             "General",
           );
         }
+        model.setUserInput(delta.sheetIndex, delta.row, delta.col, delta.input);
         applyCellStyle(
           model,
           delta.sheetIndex,
@@ -278,7 +286,12 @@ const readNumericValueExact = (
   col: number,
   input: string,
 ): number | null => {
-  if (!input.startsWith("=")) {
+  const prevFmt = model.getCellStyle(sheetIdx, row, col).style.num_fmt;
+  // Only take the `getCellContent` fast-path for unformatted / General cells:
+  // custom date/time formats like `"yyyy"`, `"mm"`, `"dd"`, or `"yyyymmdd"` cause
+  // `getCellContent` to return a formatted digit string (e.g. `"2023"`) instead of
+  // the underlying Excel serial number (`44927.5`).
+  if (!input.startsWith("=") && (prevFmt.length === 0 || prevFmt.toLowerCase() === "general")) {
     const content = model.getCellContent(sheetIdx, row, col);
     if (content.length > 0) {
       const parsed = Number(content);
@@ -287,7 +300,6 @@ const readNumericValueExact = (
       }
     }
   }
-  const prevFmt = model.getCellStyle(sheetIdx, row, col).style.num_fmt;
   // Read the underlying numeric result independently of display formatting
   // (including rounding formats like "0.00", currency/percent, hidden ";;;",
   // and General-rounded decimals/large integers) at full 15-digit Excel
@@ -360,6 +372,7 @@ const evaluateWorkbookRequest = (req: SheetsWorkerEvaluateRequest): SheetsWorker
 
     let formulaErrorCount = 0;
     let cellCount = 0;
+    let totalExpandedChars = 0;
 
     const evaluatedSheets: Array<StudioSheetDefinition> = [];
     for (let sIdx = 0; sIdx < workbook.sheets.length; sIdx += 1) {
@@ -390,6 +403,20 @@ const evaluateWorkbookRequest = (req: SheetsWorkerEvaluateRequest): SheetsWorker
           value = readNumericValueExact(model, sIdx, ref.row, ref.col, cell.input);
         } else {
           value = initialFormatted.length > 0 ? initialFormatted : null;
+        }
+
+        totalExpandedChars +=
+          cell.input.length +
+          initialFormatted.length +
+          (typeof value === "string" ? value.length : 0) +
+          (error?.length ?? 0);
+        if (totalExpandedChars > studioMaxExpandedWorkbookChars) {
+          return {
+            id: req.id,
+            ok: false,
+            code: "limit_exceeded",
+            message: `Workbook expanded text exceeds maximum budget (${studioMaxExpandedWorkbookChars.toLocaleString()} characters).`,
+          };
         }
 
         nextCells[ref.canonical] = {

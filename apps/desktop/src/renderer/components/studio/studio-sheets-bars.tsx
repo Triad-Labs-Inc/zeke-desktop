@@ -43,11 +43,13 @@ export const StudioSheetsConflictBanner = memo(function StudioSheetsConflictBann
       <div className="flex min-w-0 items-center gap-2">
         <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0 text-amber-600" />
         <span className="min-w-0">
-          {latestVersion !== undefined
-            ? canReapply
-              ? `This sheet changed to v${latestVersion.versionNumber} while you were editing. Reload to see the latest version, or reapply your edit on top.`
-              : `This sheet changed to v${latestVersion.versionNumber} while you were editing. Reload to see the latest version.`
-            : message}
+          {message.includes("earlier undo/redo")
+            ? message
+            : latestVersion !== undefined
+              ? canReapply
+                ? `This sheet changed to v${latestVersion.versionNumber} while you were editing. Reload to see the latest version, or reapply your edit on top.`
+                : `This sheet changed to v${latestVersion.versionNumber} while you were editing. Reload to see the latest version.`
+              : message}
         </span>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">

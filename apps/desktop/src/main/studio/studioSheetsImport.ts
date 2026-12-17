@@ -83,30 +83,64 @@ const stripSpreadsheetExtension = (name: string): string => {
   return stem.length > 0 ? stem : "Imported Sheet";
 };
 
-const pickCollisionFreeSheetsPath = (
-  stem: string,
-  existingFiles: ReadonlyArray<StudioLibraryFile>,
-): string => {
-  const taken = new Set<string>();
-  for (const file of existingFiles) {
-    if (file.deletedAt === null) {
-      taken.add(file.relativePath.toLowerCase());
-    }
-  }
-  const safeStem = sanitizeDocumentFileStem(stem);
+const pickCollisionFreeSheetsPathViaStore = (args: {
+  readonly store: StudioStoreService;
+  readonly scope: StudioScope;
+  readonly sourceChatId: string | null;
+  readonly stem: string;
+  readonly onStoreError?: (error: StudioStoreError) => void;
+}): Effect.Effect<string> =>
+  Effect.gen(function* () {
+    const safeStem = sanitizeDocumentFileStem(args.stem);
+    const chatId = args.sourceChatId;
 
-  const first = `${safeStem}.sheets.json`;
-  if (!taken.has(first.toLowerCase())) {
-    return first;
-  }
-  for (let i = 2; i <= 1_000; i += 1) {
-    const candidate = `${safeStem}-copy-${i}.sheets.json`;
-    if (!taken.has(candidate.toLowerCase())) {
-      return candidate;
+    if (chatId !== null) {
+      const isTakenInChat = (candidate: string): Effect.Effect<boolean> =>
+        args.store.getLibraryFileByChatPath(args.scope, chatId, candidate).pipe(
+          Effect.map((existing) => existing !== undefined && existing.deletedAt === null),
+          Effect.catch((err) => {
+            args.onStoreError?.(err);
+            return Effect.succeed(false);
+          }),
+        );
+
+      const first = `${safeStem}.sheets.json`;
+      if (!(yield* isTakenInChat(first))) {
+        return first;
+      }
+      for (let i = 2; i <= 1_000; i += 1) {
+        const candidate = `${safeStem}-copy-${i}.sheets.json`;
+        if (!(yield* isTakenInChat(candidate))) {
+          return candidate;
+        }
+      }
+      return `${safeStem}-${Date.now()}.sheets.json`;
     }
-  }
-  return `${safeStem}-${Date.now()}.sheets.json`;
-};
+
+    const existingFiles = yield* args.store.listLibraryFiles(args.scope, { limit: 1_000 }).pipe(
+      Effect.catch((err) => {
+        args.onStoreError?.(err);
+        return Effect.succeed([] as ReadonlyArray<StudioLibraryFile>);
+      }),
+    );
+    const taken = new Set<string>();
+    for (const file of existingFiles) {
+      if (file.deletedAt === null) {
+        taken.add(file.relativePath.toLowerCase());
+      }
+    }
+    const first = `${safeStem}.sheets.json`;
+    if (!taken.has(first.toLowerCase())) {
+      return first;
+    }
+    for (let i = 2; i <= 1_000; i += 1) {
+      const candidate = `${safeStem}-copy-${i}.sheets.json`;
+      if (!taken.has(candidate.toLowerCase())) {
+        return candidate;
+      }
+    }
+    return `${safeStem}-${Date.now()}.sheets.json`;
+  });
 
 const deduplicateWarnings = (warnings: ReadonlyArray<string>): ReadonlyArray<string> => {
   const seen = new Set<string>();
@@ -201,12 +235,36 @@ export const convertSpreadsheetToWorkbook = (args: {
           message: imported.message,
         };
       }
+      // Pre-evaluate outside `scopeSyncMutex` so Phase 3 document commit never
+      // stalls the global scope mutex on IronCalc WASM work.
+      const evaluated = yield* args.sheetsEngine
+        .evaluateWorkbook({
+          workbook: imported.workbook,
+          verifySnapshot: false,
+          includeSnapshot: true,
+        })
+        .pipe(
+          Effect.map((res) => ({ ok: true as const, workbook: res.workbook })),
+          Effect.catch((err) =>
+            Effect.succeed({
+              ok: false as const,
+              error:
+                err.code === "limit_exceeded" || err.code === "evaluation_failed"
+                  ? ("invalid_request" as const)
+                  : ("storage_error" as const),
+              message: err.message,
+            }),
+          ),
+        );
+      if (!evaluated.ok) {
+        return evaluated;
+      }
       return {
         ok: true as const,
         data: {
           title,
           stem: title,
-          workbook: imported.workbook,
+          workbook: evaluated.workbook,
           warnings: imported.warnings,
         },
       };
@@ -234,8 +292,18 @@ export const convertSpreadsheetToWorkbook = (args: {
     if (!inspected.ok) {
       return inspected;
     }
+    if (inspected.report.usesDate1904) {
+      return {
+        ok: false as const,
+        error: "invalid_request" as const,
+        message:
+          "This .xlsx workbook uses the legacy 1904 date system, which is not supported for editable Sheets import. Read-only preview displays its dates accurately, and the original .xlsx file is preserved untouched.",
+      };
+    }
 
-    // Phase 2b: Load & recalculate formulas inside the isolated IronCalc WASM worker.
+    // Phase 2b: Load & recalculate formulas inside the isolated IronCalc WASM worker,
+    // then run a final `evaluateWorkbook` pass OUTSIDE `scopeSyncMutex` so the
+    // trusted evaluated digest + snapshot are ready before Phase 3 commit.
     const workerWorkbookName = (sourceFile.displayName.trim() || title).slice(0, 255);
     const imported = yield* args.sheetsEngine
       .importXlsx({ name: workerWorkbookName, xlsxBytes: bytes })
@@ -256,6 +324,29 @@ export const convertSpreadsheetToWorkbook = (args: {
       return imported;
     }
 
+    const evaluated = yield* args.sheetsEngine
+      .evaluateWorkbook({
+        workbook: imported.result.workbook,
+        verifySnapshot: false,
+        includeSnapshot: true,
+      })
+      .pipe(
+        Effect.map((res) => ({ ok: true as const, workbook: res.workbook })),
+        Effect.catch((err) =>
+          Effect.succeed({
+            ok: false as const,
+            error:
+              err.code === "limit_exceeded" || err.code === "evaluation_failed"
+                ? ("invalid_request" as const)
+                : ("storage_error" as const),
+            message: err.message,
+          }),
+        ),
+      );
+    if (!evaluated.ok) {
+      return evaluated;
+    }
+
     const warnings = deduplicateWarnings([
       ...inspected.report.importWarnings,
       ...imported.result.warnings,
@@ -266,7 +357,7 @@ export const convertSpreadsheetToWorkbook = (args: {
       data: {
         title,
         stem: title,
-        workbook: imported.result.workbook,
+        workbook: evaluated.workbook,
         warnings,
       },
     };
@@ -281,21 +372,13 @@ export const commitImportedSheetsCopy = (args: {
   readonly onStoreError?: (error: StudioStoreError) => void;
 }): Effect.Effect<StudioAnswer<StudioImportSpreadsheetCopyResult>> =>
   Effect.gen(function* () {
-    const existingFiles = yield* args.store
-      .listLibraryFiles(args.scope, {
-        limit: 1_000,
-        ...(args.sourceFile.sourceChatId !== null
-          ? { sourceChatId: args.sourceFile.sourceChatId }
-          : {}),
-      })
-      .pipe(
-        Effect.catch((err) => {
-          args.onStoreError?.(err);
-          return Effect.succeed([] as ReadonlyArray<StudioLibraryFile>);
-        }),
-      );
-
-    const relativePath = pickCollisionFreeSheetsPath(args.converted.stem, existingFiles);
+    const relativePath = yield* pickCollisionFreeSheetsPathViaStore({
+      store: args.store,
+      scope: args.scope,
+      sourceChatId: args.sourceFile.sourceChatId,
+      stem: args.converted.stem,
+      ...(args.onStoreError !== undefined ? { onStoreError: args.onStoreError } : {}),
+    });
 
     const created = yield* args.docOps.createDocument(
       {

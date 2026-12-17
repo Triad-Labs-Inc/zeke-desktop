@@ -32,6 +32,7 @@ export const xlsxMaxSheets = 64;
 export const xlsxMaxCellsTotal = 250_000;
 export const xlsxMaxRowsPerSheet = 50_000;
 export const xlsxMaxColsPerSheet = 256;
+export const xlsxMaxExpandedTextChars = 4_000_000;
 const xlsxMaxCellTextChars = 8_192;
 
 export type XlsxCellKind = "number" | "string" | "boolean" | "date" | "error" | "empty";
@@ -266,7 +267,28 @@ const formatExcelSerialDate = (
   if (!Number.isFinite(serial)) {
     return String(serial);
   }
-  const baseUtc = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+  // Excel's 1900 date system includes a fictitious leap day at serial 60
+  // (1900-02-29): serials 1..59 map from 1899-12-31 (serial 1 = 1900-01-01),
+  // serial 60 maps explicitly to 1900-02-29, and serials >= 61 map from 1899-12-30.
+  if (!date1904 && Math.floor(serial) === 60) {
+    if (!includeTime) {
+      return "1900-02-29";
+    }
+    const fracMs = Math.max(0, Math.round((serial - 60) * 86_400_000));
+    const t = new Date(fracMs);
+    const hh = String(t.getUTCHours()).padStart(2, "0");
+    const mi = String(t.getUTCMinutes()).padStart(2, "0");
+    if (!includeSeconds) {
+      return `1900-02-29 ${hh}:${mi}`;
+    }
+    const ss = String(t.getUTCSeconds()).padStart(2, "0");
+    return `1900-02-29 ${hh}:${mi}:${ss}`;
+  }
+  const baseUtc = date1904
+    ? Date.UTC(1904, 0, 1)
+    : serial < 60
+      ? Date.UTC(1899, 11, 31)
+      : Date.UTC(1899, 11, 30);
   const ms = Math.round(serial * 86_400_000);
   const d = new Date(baseUtc + ms);
   if (Number.isNaN(d.getTime())) {
@@ -484,6 +506,7 @@ const parseWorksheet = (
   styles: XlsxStyles,
   date1904: boolean,
   remainingCellBudget: number,
+  textBudget: { used: number; readonly max: number },
 ): ParsedXlsxSheet => {
   let frozenRows = 0;
   let frozenCols = 0;
@@ -618,6 +641,13 @@ const parseWorksheet = (
         }
 
         const ref = `${xlsxColIndexToLetters(colIndex)}${actualRow + 1}`;
+        textBudget.used += display.length + (formula?.length ?? 0);
+        if (textBudget.used > textBudget.max) {
+          throw new OfficeParseError(
+            "uncompressed_cap",
+            `Spreadsheet expanded text exceeds maximum preview budget (${textBudget.max.toLocaleString()} characters).`,
+          );
+        }
         cells.push({
           row: actualRow,
           col: colIndex,
@@ -692,8 +722,14 @@ export const parseXlsxWorkbook = async (
   }
 
   const maxCellsTotal = options.maxCellsTotal ?? xlsxMaxCellsTotal;
+  const textBudget = { used: 0, max: xlsxMaxExpandedTextChars };
   const sheets: Array<ParsedXlsxSheet> = [];
-  const collector = createXlsxFidelityCollector(zip, sheetNodes.length > 1, sharedNodeCounter);
+  const collector = createXlsxFidelityCollector(
+    zip,
+    sheetNodes.length > 1,
+    sharedNodeCounter,
+    date1904,
+  );
   let totalCells = 0;
   let workbookTruncated = sheetNodes.length > xlsxMaxSheets;
 
@@ -709,7 +745,15 @@ export const parseXlsxWorkbook = async (
     const remaining = Math.max(0, maxCellsTotal - totalCells);
     const sheetDoc = parseSafeXml(await zip.readEntryText(resolvedTarget), { sharedNodeCounter });
     collector.inspectWorksheet(sheetName, sheetDoc);
-    const parsed = parseWorksheet(sheetName, sheetDoc, sharedStrings, styles, date1904, remaining);
+    const parsed = parseWorksheet(
+      sheetName,
+      sheetDoc,
+      sharedStrings,
+      styles,
+      date1904,
+      remaining,
+      textBudget,
+    );
     sheets.push(parsed);
     totalCells += parsed.cells.length;
     if (parsed.truncated) {

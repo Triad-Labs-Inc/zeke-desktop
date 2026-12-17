@@ -8,9 +8,9 @@ import {
   type ZipSecurityLimits,
 } from "./ooxmlZip.ts";
 import {
-  assertNoXmlEntitiesOrDoctype,
   parseSafeXml,
   resolveOoxmlTarget,
+  scanSafeXmlLimits,
   type SharedXmlNodeCounter,
   xmlChild,
   xmlChildren,
@@ -58,6 +58,7 @@ export interface XlsxFidelityReport {
   readonly mergedCellCount: number;
   readonly outOfBoundsRowCount: number;
   readonly outOfBoundsColCount: number;
+  readonly usesDate1904: boolean;
   /** Calm, factual disclosures for raw read-only `.xlsx` preview. */
   readonly warnings: ReadonlyArray<string>;
   /** Calm, factual disclosures when importing `.xlsx` into an editable `.sheets.json` copy. */
@@ -253,6 +254,12 @@ const buildFidelityWarnings = (
     );
   }
 
+  if (counts.usesDate1904) {
+    importWarnings.push(
+      "Workbook uses the legacy 1904 date system, which is not supported for editable Sheets import. The original .xlsx file is preserved untouched.",
+    );
+  }
+
   return { warnings: previewWarnings, importWarnings };
 };
 
@@ -272,6 +279,7 @@ export const createXlsxFidelityCollector = (
   zip: SafeZipArchive,
   multiSheet: boolean,
   sharedNodeCounter?: SharedXmlNodeCounter,
+  usesDate1904 = false,
 ): XlsxFidelityCollector => {
   let uncachedFormulaCount = 0;
   const uncachedFormulaSamples: Array<string> = [];
@@ -436,7 +444,10 @@ export const createXlsxFidelityCollector = (
               : entryBytes.byteLength >= 2 && entryBytes[0] === 0xfe && entryBytes[1] === 0xff
                 ? new TextDecoder("utf-16be", { fatal: false }).decode(entryBytes)
                 : utf8Decoder.decode(entryBytes);
-          assertNoXmlEntitiesOrDoctype(decoded);
+          scanSafeXmlLimits(
+            decoded,
+            sharedNodeCounter !== undefined ? { sharedNodeCounter } : undefined,
+          );
         }
       }
     }
@@ -455,6 +466,7 @@ export const createXlsxFidelityCollector = (
       mergedCellCount,
       outOfBoundsRowCount,
       outOfBoundsColCount,
+      usesDate1904,
     };
     const { warnings, importWarnings } = buildFidelityWarnings(baseCounts);
     return {
@@ -515,6 +527,8 @@ export const inspectXlsxFidelity = async (
 
   readEntries.add(workbookEntry);
   const workbookXml = parseSafeXml(await zip.readEntryText(workbookEntry), { sharedNodeCounter });
+  const workbookPr = xmlChild(workbookXml, "workbookPr");
+  const usesDate1904 = workbookPr?.attrs.date1904 === "1" || workbookPr?.attrs.date1904 === "true";
 
   const relsEntry = "xl/_rels/workbook.xml.rels";
   let rels: ReadonlyMap<string, string> = new Map();
@@ -537,7 +551,12 @@ export const inspectXlsxFidelity = async (
     );
   }
 
-  const collector = createXlsxFidelityCollector(zip, sheetNodes.length > 1, sharedNodeCounter);
+  const collector = createXlsxFidelityCollector(
+    zip,
+    sheetNodes.length > 1,
+    sharedNodeCounter,
+    usesDate1904,
+  );
   for (let idx = 0; idx < sheetNodes.length; idx += 1) {
     const sheetNode = sheetNodes[idx]!;
     const name = (sheetNode.attrs.name ?? `Sheet ${idx + 1}`).slice(0, 128);

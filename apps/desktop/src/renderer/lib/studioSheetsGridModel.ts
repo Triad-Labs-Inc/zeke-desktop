@@ -345,17 +345,23 @@ export const serializeRangeToTsv = (
 
 const maxClipboardParseChars = 2 * 1024 * 1024;
 
+export interface ParsedTsvClipboard {
+  readonly rows: ReadonlyArray<ReadonlyArray<string>>;
+  readonly truncated: boolean;
+}
+
 /**
  * Parses clipboard TSV text (supporting `\r\n`, `\n`, and RFC-4180 double-quoted
  * fields containing tabs, newlines, or escaped `""` quotes) into a bounded 2D
- * string matrix so huge clipboard payloads can never freeze the renderer.
+ * string matrix while explicitly flagging any cell-count, row-count, or
+ * per-cell-length truncation so callers never silently lose pasted data.
  */
-export const parseTsvClipboard = (rawText: string): ReadonlyArray<ReadonlyArray<string>> => {
+export const parseTsvClipboardDetailed = (rawText: string): ParsedTsvClipboard => {
   if (rawText.length === 0) {
-    return [];
+    return { rows: [], truncated: false };
   }
-  const boundedRaw =
-    rawText.length > maxClipboardParseChars ? rawText.slice(0, maxClipboardParseChars) : rawText;
+  let truncated = rawText.length > maxClipboardParseChars;
+  const boundedRaw = truncated ? rawText.slice(0, maxClipboardParseChars) : rawText;
   // Strip a single trailing newline emitted by spreadsheet apps when copying ranges.
   const text = boundedRaw.endsWith("\r\n")
     ? boundedRaw.slice(0, -2)
@@ -363,7 +369,7 @@ export const parseTsvClipboard = (rawText: string): ReadonlyArray<ReadonlyArray<
       ? boundedRaw.slice(0, -1)
       : boundedRaw;
   if (text.length === 0) {
-    return [[""]];
+    return { rows: [[""]], truncated };
   }
 
   const rows: Array<Array<string>> = [];
@@ -373,36 +379,36 @@ export const parseTsvClipboard = (rawText: string): ReadonlyArray<ReadonlyArray<
   let totalCells = 0;
   let i = 0;
 
+  const appendChar = (ch: string) => {
+    if (field.length < studioMaxSheetFormulaLength) field += ch;
+    else truncated = true;
+  };
   const pushField = () => {
-    currentRow.push(
-      field.length > studioMaxSheetFormulaLength
-        ? field.slice(0, studioMaxSheetFormulaLength)
-        : field,
-    );
+    currentRow.push(field);
     field = "";
   };
 
   while (i < text.length && rows.length < studioMaxSheetRows) {
     if (totalCells >= studioMaxSheetRangeExpand) {
+      truncated = true;
       break;
     }
     const ch = text[i]!;
     if (inQuotes) {
       if (ch === '"') {
         if (text[i + 1] === '"') {
-          if (field.length < studioMaxSheetFormulaLength) field += '"';
+          appendChar('"');
           i += 2;
         } else {
           inQuotes = false;
           i += 1;
         }
       } else {
-        if (field.length < studioMaxSheetFormulaLength) field += ch;
+        appendChar(ch);
         i += 1;
       }
       continue;
     }
-
     if (ch === '"' && field.length === 0) {
       inQuotes = true;
       i += 1;
@@ -414,34 +420,31 @@ export const parseTsvClipboard = (rawText: string): ReadonlyArray<ReadonlyArray<
       i += 1;
       continue;
     }
-    if (ch === "\r") {
+    if (ch === "\r" || ch === "\n") {
       pushField();
       totalCells += 1;
       rows.push(currentRow);
       currentRow = [];
-      i += text[i + 1] === "\n" ? 2 : 1;
+      i += ch === "\r" && text[i + 1] === "\n" ? 2 : 1;
       continue;
     }
-    if (ch === "\n") {
-      pushField();
-      totalCells += 1;
-      rows.push(currentRow);
-      currentRow = [];
-      i += 1;
-      continue;
-    }
-    if (field.length < studioMaxSheetFormulaLength) field += ch;
+    appendChar(ch);
     i += 1;
   }
 
+  if (i < text.length) truncated = true;
   if (totalCells < studioMaxSheetRangeExpand && rows.length < studioMaxSheetRows) {
     pushField();
     rows.push(currentRow);
-  } else if (currentRow.length > 0 && rows.length < studioMaxSheetRows) {
-    rows.push(currentRow);
+  } else {
+    truncated = true;
+    if (currentRow.length > 0 && rows.length < studioMaxSheetRows) rows.push(currentRow);
   }
-  return rows;
+  return { rows, truncated };
 };
+
+export const parseTsvClipboard = (rawText: string): ReadonlyArray<ReadonlyArray<string>> =>
+  parseTsvClipboardDetailed(rawText).rows;
 
 export interface BuiltPasteCells {
   readonly cells: Readonly<Record<string, StudioSheetCellPatch | null>>;

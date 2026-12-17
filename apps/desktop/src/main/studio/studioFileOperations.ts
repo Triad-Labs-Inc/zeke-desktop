@@ -1,6 +1,9 @@
 import {
+  resolveStudioSheetChartSpec,
   sameStudioScope,
+  studioMaxDocumentCharts,
   type StudioAttachmentRef,
+  type StudioChartSpec,
   type StudioDocumentCreateResult,
   type StudioDocumentExportResult,
   type StudioDocumentOpFailureWire,
@@ -523,16 +526,81 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     readLibraryFilePreview: (
       request: StudioReadLibraryFilePreviewRequest,
     ): Effect.Effect<StudioAnswer<StudioLibraryFilePreviewPayload>> =>
-      withActiveScope(request.expectedScope, (scope) =>
-        readStudioLibraryFilePreview({
-          store,
-          directories,
-          scope,
-          fileId: request.fileId,
-          ...(request.versionNumber !== undefined ? { versionNumber: request.versionNumber } : {}),
-          onStoreError: (err) => recordScopeError(scope, err),
-        }),
-      ),
+      Effect.gen(function* () {
+        const readOutcome = yield* withActiveScope(request.expectedScope, (scope) =>
+          readStudioLibraryFilePreview({
+            store,
+            directories,
+            scope,
+            fileId: request.fileId,
+            ...(request.versionNumber !== undefined
+              ? { versionNumber: request.versionNumber }
+              : {}),
+            onStoreError: (err) => recordScopeError(scope, err),
+          }).pipe(
+            Effect.map((res) =>
+              res.ok ? { ok: true as const, data: { scope, payload: res.data } } : res,
+            ),
+          ),
+        );
+        if (!readOutcome.ok) {
+          return readOutcome;
+        }
+        const { scope, payload } = readOutcome.data;
+        if (
+          payload.kind !== "sheets" ||
+          sheetsEngine.isEvaluatedWorkbookTrusted(payload.workbook)
+        ) {
+          return { ok: true as const, data: payload };
+        }
+        // Recalculate externally edited or untrusted `.sheets.json` previews
+        // OUTSIDE `scopeSyncMutex` so stale cached values/charts are never shown.
+        const evaluated = yield* sheetsEngine
+          .evaluateWorkbook({
+            workbook: payload.workbook,
+            verifySnapshot: false,
+            includeSnapshot: false,
+          })
+          .pipe(
+            Effect.map((res) => ({ ok: true as const, workbook: res.workbook })),
+            Effect.catch((err) =>
+              Effect.succeed({
+                ok: false as const,
+                error: "invalid_request" as const,
+                message: err.message,
+              }),
+            ),
+          );
+        const stillActive = yield* withActiveScope(scope, () =>
+          Effect.succeed({ ok: true as const, data: true as const }),
+        );
+        if (!stillActive.ok) {
+          return stillActive;
+        }
+        if (!evaluated.ok) {
+          return evaluated;
+        }
+        const chartMap = new Map<string, StudioChartSpec>();
+        for (const chart of payload.charts) {
+          chartMap.set(chart.id, chart);
+        }
+        for (const binding of evaluated.workbook.charts) {
+          const resolved = resolveStudioSheetChartSpec(evaluated.workbook, binding);
+          if (resolved !== null) {
+            chartMap.set(binding.id, resolved);
+          } else {
+            chartMap.delete(binding.id);
+          }
+        }
+        return {
+          ok: true as const,
+          data: {
+            ...payload,
+            workbook: evaluated.workbook,
+            charts: Array.from(chartMap.values()).slice(0, studioMaxDocumentCharts),
+          },
+        };
+      }),
 
     revealLibraryFile: (
       request: StudioRevealLibraryFileRequest,

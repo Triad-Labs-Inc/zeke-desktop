@@ -42,6 +42,8 @@ import {
 const defaultIronCalcColWidth = 90;
 const defaultIronCalcRowHeight = 25;
 const hexColorPattern = /^#[0-9a-fA-F]{6}$/;
+/** Cumulative expanded-text ceiling before `postMessage` so JSON stays safely below 10 MiB. */
+export const studioMaxExpandedWorkbookChars = 6_000_000;
 
 const normalizeResolvedHexColor = (resolved: string): string | undefined => {
   const trimmed = resolved.trim();
@@ -288,6 +290,7 @@ export const handleImportXlsxRequest = (
 
     const sheets: Array<StudioSheetDefinition> = [];
     let totalCellCount = 0;
+    let totalExpandedChars = 0;
     let formulaErrorCount = 0;
     let skippedOutOfBoundsRows = 0;
 
@@ -336,8 +339,18 @@ export const handleImportXlsxRequest = (
             col,
           );
 
+          let exactNumericValue: number | null = null;
           let input = rawInput.length > 0 ? rawInput : initialFormatted;
-          if (cellType === 2 && !quotePrefix && rawInput.length > 0) {
+          if (cellType === 1) {
+            exactNumericValue = deps.readNumericValueExact(model, sIdx, row, col, rawInput);
+            // For non-formula numeric cells (especially dates and times where
+            // `getCellContent` returns formatted text like `"01-01-23"` or `"12:00"`),
+            // persist the exact underlying numeric serial as `input` while retaining
+            // `numberFormat` separately so subsequent rebuilds never lose precision or type.
+            if (!rawInput.startsWith("=") && exactNumericValue !== null) {
+              input = String(exactNumericValue);
+            }
+          } else if (cellType === 2 && !quotePrefix && rawInput.length > 0) {
             // Preserve literal `.xlsx` text cells (e.g. `"=1+1"`, `"00123"`,
             // `"TRUE"`, `"'foo"`) verbatim when `buildModelTwoPass` later feeds
             // `input` into `model.setUserInput`.
@@ -372,7 +385,7 @@ export const handleImportXlsxRequest = (
           } else if (cellType === 2) {
             value = initialFormatted.slice(0, studioMaxSheetFormulaLength);
           } else if (cellType === 1) {
-            value = deps.readNumericValueExact(model, sIdx, row, col, input);
+            value = exactNumericValue;
           } else {
             value =
               initialFormatted.length > 0
@@ -380,11 +393,26 @@ export const handleImportXlsxRequest = (
                 : null;
           }
 
+          const formatted = initialFormatted.slice(0, studioMaxSheetFormulaLength);
+          totalExpandedChars +=
+            input.length +
+            formatted.length +
+            (typeof value === "string" ? value.length : 0) +
+            (error?.length ?? 0);
+          if (totalExpandedChars > studioMaxExpandedWorkbookChars) {
+            return {
+              id: req.id,
+              ok: false,
+              code: "limit_exceeded",
+              message: `Workbook expanded text exceeds maximum budget (${studioMaxExpandedWorkbookChars.toLocaleString()} characters).`,
+            };
+          }
+
           const ref = formatA1Ref(row, col);
           cells[ref] = {
             input,
             value,
-            formatted: initialFormatted.slice(0, studioMaxSheetFormulaLength),
+            formatted,
             ...(error !== null ? { error } : {}),
             ...(numberFormat !== undefined ? { numberFormat } : {}),
             ...(style !== undefined ? { style } : {}),

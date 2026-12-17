@@ -517,13 +517,12 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
           return;
         }
         if (lowerKey === "x" && !event.shiftKey) {
-          // Prevent default so native `cut` does not double-clear cells and duplicate undo entries.
+          // Prevent default so native `cut` does not double-clear cells; wait for clipboard confirmation before clearing.
           event.preventDefault();
-          void copyToClipboard(
-            serializeRangeToTsv(activeSheet, selection, "input", visibleRowSet),
-            "Could not cut selected spreadsheet cells.",
-          );
-          if (!readOnly) mutations.handleClearSelection();
+          const tsv = serializeRangeToTsv(activeSheet, selection, "input", visibleRowSet);
+          void copyToClipboard(tsv, "Could not cut selected spreadsheet cells.").then((ok) => {
+            if (ok && !readOnly) mutations.handleClearSelection();
+          });
           return;
         }
         if (lowerKey === "v") {
@@ -737,6 +736,14 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
     normSelection.startRow !== normSelection.endRow ||
     normSelection.startCol !== normSelection.endCol;
 
+  const exportWithFlush = (format: "xlsx" | "csv"): void => {
+    if (onExportSheet === undefined) return;
+    if (editingRef.current !== null) commitActiveEdit(editingRef.current, undefined, false);
+    void mutations.flushPendingSaves().then((ok) => {
+      if (ok) void onExportSheet(format, activeSheet.sheetId);
+    });
+  };
+
   return (
     <div
       data-testid="studio-sheets-viewer"
@@ -789,12 +796,8 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
         onSetFreeze={mutations.handleSetFreeze}
         onToggleFilter={() => setFilterOpen((prev) => !prev)}
         onToggleCharts={() => setChartsOpen((prev) => !prev)}
-        onExportXlsx={
-          onExportSheet ? () => void onExportSheet("xlsx", activeSheet.sheetId) : undefined
-        }
-        onExportCsv={
-          onExportSheet ? () => void onExportSheet("csv", activeSheet.sheetId) : undefined
-        }
+        onExportXlsx={onExportSheet ? () => exportWithFlush("xlsx") : undefined}
+        onExportCsv={onExportSheet ? () => exportWithFlush("csv") : undefined}
       />
 
       <StudioSheetsFormulaBar

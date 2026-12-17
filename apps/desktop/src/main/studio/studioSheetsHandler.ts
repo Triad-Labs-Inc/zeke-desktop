@@ -257,20 +257,30 @@ export const makeStudioSheetsHandler = (
           workbook = createDefaultStudioSheetsWorkbook(document.title);
         }
 
-        const evaluated = yield* engine.evaluateWorkbook({ workbook, verifySnapshot }).pipe(
-          Effect.map((res) => ({ ok: true as const, workbook: res.workbook })),
-          Effect.catch((err) => Effect.succeed(mapEngineFailure(err))),
-        );
-        if (!evaluated.ok) {
-          return evaluated;
+        // If the workbook was already evaluated by this IronCalc engine (e.g.
+        // during off-lock Phase 2 of `importSpreadsheetCopy`) and carries a valid
+        // binary snapshot, reuse it directly without repeating WASM evaluation
+        // under `scopeSyncMutex`.
+        let evaluatedWorkbook: StudioSheetsWorkbook;
+        if (
+          hasWorkbook &&
+          workbook.ironCalcSnapshotBase64 !== undefined &&
+          engine.isEvaluatedWorkbookTrusted(workbook)
+        ) {
+          evaluatedWorkbook = workbook;
+        } else {
+          const evaluated = yield* engine.evaluateWorkbook({ workbook, verifySnapshot }).pipe(
+            Effect.map((res) => ({ ok: true as const, workbook: res.workbook })),
+            Effect.catch((err) => Effect.succeed(mapEngineFailure(err))),
+          );
+          if (!evaluated.ok) {
+            return evaluated;
+          }
+          evaluatedWorkbook = evaluated.workbook;
         }
-        rememberTrustedSnapshot(evaluated.workbook);
+        rememberTrustedSnapshot(evaluatedWorkbook);
 
-        const syncedCharts = syncWorkbookChartsIntoEnvelope(
-          document,
-          evaluated.workbook,
-          new Set(),
-        );
+        const syncedCharts = syncWorkbookChartsIntoEnvelope(document, evaluatedWorkbook, new Set());
         if (!syncedCharts.ok) {
           return syncedCharts;
         }
@@ -282,7 +292,7 @@ export const makeStudioSheetsHandler = (
             charts: syncedCharts.charts,
             body: {
               ...document.body,
-              workbook: evaluated.workbook,
+              workbook: evaluatedWorkbook,
             },
           },
         };
@@ -510,32 +520,54 @@ export const makeStudioSheetsHandler = (
       const totalChartCount = Math.max(workbook.charts.length, document.charts.length);
 
       if (format === "csv") {
-        return Effect.succeed(() => {
-          const serialized = serializeStudioSheetToCsv(workbook, {
-            ...(sheetId !== undefined ? { sheetId } : {}),
-            extraChartCount: totalChartCount,
-          });
-          if (!serialized.ok) {
-            return Effect.succeed(failDocOp(serialized.code, serialized.message));
-          }
-          const sheetStem = sanitizeDocumentFileStem(serialized.sheet.name);
-          const fileName = workbook.sheets.length > 1 ? `${stem}-${sheetStem}.csv` : `${stem}.csv`;
-          return Effect.succeed({
-            ok: true as const,
-            data: {
-              fileId: file.fileId,
-              versionId: version.versionId,
-              versionNumber: version.versionNumber,
-              format: "csv" as const,
-              mimeType: "text/csv; charset=utf-8",
-              fileName,
-              encoding: "utf8" as const,
-              contentUtf8: serialized.csv,
-              byteLength: Buffer.byteLength(serialized.csv, "utf8"),
-              warnings: serialized.warnings,
-            },
-          });
-        });
+        return Effect.succeed(() =>
+          Effect.gen(function* () {
+            // Re-evaluate externally edited or otherwise untrusted `.sheets.json`
+            // workbooks before CSV export so stale cached values are never exported.
+            let exportWorkbook = workbook;
+            if (!engine.isEvaluatedWorkbookTrusted(workbook)) {
+              const evaluated = yield* engine
+                .evaluateWorkbook({
+                  workbook,
+                  verifySnapshot: false,
+                  includeSnapshot: false,
+                })
+                .pipe(
+                  Effect.map((res) => ({ ok: true as const, workbook: res.workbook })),
+                  Effect.catch((err) => Effect.succeed(mapEngineFailure(err))),
+                );
+              if (!evaluated.ok) {
+                return evaluated;
+              }
+              exportWorkbook = evaluated.workbook;
+            }
+            const serialized = serializeStudioSheetToCsv(exportWorkbook, {
+              ...(sheetId !== undefined ? { sheetId } : {}),
+              extraChartCount: totalChartCount,
+            });
+            if (!serialized.ok) {
+              return failDocOp(serialized.code, serialized.message);
+            }
+            const sheetStem = sanitizeDocumentFileStem(serialized.sheet.name);
+            const fileName =
+              exportWorkbook.sheets.length > 1 ? `${stem}-${sheetStem}.csv` : `${stem}.csv`;
+            return {
+              ok: true as const,
+              data: {
+                fileId: file.fileId,
+                versionId: version.versionId,
+                versionNumber: version.versionNumber,
+                format: "csv" as const,
+                mimeType: "text/csv; charset=utf-8",
+                fileName,
+                encoding: "utf8" as const,
+                contentUtf8: serialized.csv,
+                byteLength: Buffer.byteLength(serialized.csv, "utf8"),
+                warnings: serialized.warnings,
+              },
+            };
+          }),
+        );
       }
 
       return Effect.succeed(() =>
