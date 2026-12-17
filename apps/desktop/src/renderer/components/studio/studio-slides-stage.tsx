@@ -61,6 +61,8 @@ export interface StudioSlidesStageProps {
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
   /** Every chart id a pasted chart may point to: the document's and the deck's inline ones. */
   readonly chartIds: ReadonlySet<string>;
+  /** Every image a pasted object may show: the deck's own. */
+  readonly assetIds: ReadonlySet<string>;
   readonly canEdit: boolean;
   readonly zoom: SlidesZoom;
   /** Applies one gesture's commands as one undo step; false if refused. */
@@ -206,6 +208,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   charts,
   resolvedAssets,
   chartIds,
+  assetIds,
   canEdit,
   zoom,
   apply,
@@ -301,7 +304,8 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
 
   const onStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     const point = toSlide(event);
-    if (!canEdit || event.button !== 0 || point === null) {
+    // A read-only deck still selects, so objects can be copied out of it.
+    if (event.button !== 0 || point === null) {
       return;
     }
     const hit = elementsBottomUp(slide.elements)
@@ -329,7 +333,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       start: point,
       narrowTo: !event.shiftKey && isSelected && selectedIds.length > 1 ? hit.id : null,
       // Shift-clicking a selected object only takes it out; nothing moves.
-      ids: event.shiftKey && isSelected ? [] : ids,
+      ids: !canEdit || (event.shiftKey && isSelected) ? [] : ids,
     });
   };
 
@@ -423,7 +427,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   const pasteElements = (copied: ReadonlyArray<StudioSlideElement>) => {
     const plan = planSlidePaste(copied, {
       slide,
-      assetIds: new Set(Object.keys(resolvedAssets)),
+      assetIds,
       chartIds,
       newId: newElementId,
     });
@@ -493,6 +497,14 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     const key = event.key.toLowerCase();
     if (event.key === "Tab" && !mod && !event.altKey) {
       stepThroughObjects(event);
+      return;
+    }
+    if (event.key === "Escape" && gestureRef.current !== null) {
+      // Escape during a drag puts everything back and saves nothing.
+      event.preventDefault();
+      gestureRef.current = null;
+      setPreview(null);
+      setMarquee(null);
       return;
     }
     if (event.key === "Escape" && selectedIds.length > 0) {

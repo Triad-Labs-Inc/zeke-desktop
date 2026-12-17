@@ -100,7 +100,40 @@ export const planSlidePaste = (
   copied: ReadonlyArray<StudioSlideElement>,
   context: SlidePasteContext,
 ): SlidePastePlan => {
-  const usable = copied.filter((el) => !needsWhatDeckLacks(el, context));
+  // Inline charts get new ids; objects that point at one of them follow it.
+  const newIds = new Map(copied.map((el) => [el.id, context.newId()]));
+  const newChartIds = new Map(
+    copied.flatMap((el) =>
+      el.kind === "chart" && el.chart !== undefined
+        ? [[el.chart.id, `${newIds.get(el.id)!}-chart`] as const]
+        : [],
+    ),
+  );
+  const withNewIds = copied.map((el): StudioSlideElement => {
+    const id = newIds.get(el.id)!;
+    if (el.kind !== "chart") {
+      return { ...el, id };
+    }
+    if (el.chart !== undefined) {
+      const chartId = newChartIds.get(el.chart.id)!;
+      return {
+        ...el,
+        id,
+        chart: { ...el.chart, id: chartId },
+        ...(el.chartId !== undefined ? { chartId } : {}),
+      };
+    }
+    const followed = el.chartId !== undefined ? newChartIds.get(el.chartId) : undefined;
+    return { ...el, id, ...(followed !== undefined ? { chartId: followed } : {}) };
+  });
+  const pastedChartIds = new Set(newChartIds.values());
+  const usable = withNewIds.filter(
+    (el) =>
+      !needsWhatDeckLacks(el, {
+        ...context,
+        chartIds: new Set([...context.chartIds, ...pastedChartIds]),
+      }),
+  );
   const taken = new Set(context.slide.elements.map((el) => `${el.x},${el.y}`));
   let offset = 0;
   // Ten steps is far enough; after that, pasting on top is fine.
@@ -111,18 +144,8 @@ export const planSlidePaste = (
       break;
     }
   }
-  const elements = usable.map((el): StudioSlideElement => {
-    const id = context.newId();
-    const moved = { ...el, id, x: el.x + offset, y: el.y + offset };
-    if (moved.kind !== "chart" || moved.chart === undefined) {
-      return moved;
-    }
-    const chartId = `${id}-chart`;
-    return {
-      ...moved,
-      chart: { ...moved.chart, id: chartId },
-      ...(moved.chartId !== undefined ? { chartId } : {}),
-    };
-  });
-  return { elements, skipped: copied.length - usable.length };
+  return {
+    elements: usable.map((el) => ({ ...el, x: el.x + offset, y: el.y + offset })),
+    skipped: copied.length - usable.length,
+  };
 };

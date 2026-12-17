@@ -691,7 +691,8 @@ export const applyStudioSlidesCommand = (
     case "set_geometry":
       return withSlide(deck, command.slideId, (slide) => {
         const byId = new Map(command.boxes.map((box) => [box.elementId, box]));
-        if ([...byId.keys()].some((id) => !slide.elements.some((el) => el.id === id))) {
+        // Objects someone else removed are skipped; the rest still move.
+        if (!slide.elements.some((el) => byId.has(el.id))) {
           return "That object no longer exists.";
         }
         let changed = false;

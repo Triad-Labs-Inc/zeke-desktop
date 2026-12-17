@@ -309,6 +309,37 @@ describe("editing objects on the slide", () => {
     expect(deckB.getSnapshot().deck.slides[0]!.elements).toHaveLength(0);
   });
 
+  it("puts everything back when Escape is pressed during a drag", () => {
+    const session = makeSession(twoBoxes);
+    renderEditor(session);
+    const stage = stageAt(1);
+    fireEvent.pointerDown(stage, { pointerId: 1, button: 0, ...at(1, 150, 150) });
+    fireEvent.pointerMove(stage, { pointerId: 1, ...at(1, 300, 300) });
+    fireEvent.keyDown(stage, { key: "Escape" });
+    fireEvent.pointerUp(stage, { pointerId: 1, ...at(1, 300, 300) });
+    expect(elementOf(session, "a")).toMatchObject({ x: 100, y: 100 });
+    expect(session.getSnapshot().canUndo).toBe(false);
+    // The selection stays, so a second Escape clears it.
+    expect(selectionStatus()?.textContent).toBe("Text box, Alpha selected");
+  });
+
+  it("selects in a read-only deck, for copying, but moves nothing", () => {
+    const session = createStudioSlidesSession({
+      deck: twoBoxes,
+      versionId: "ver-1",
+      versionNumber: 1,
+      canEdit: false,
+      save: vi.fn<StudioSlidesSave>(),
+      requestLatest: () => undefined,
+    });
+    renderEditor(session);
+    const stage = stageAt(1);
+    drag(stage, stage, at(1, 150, 150), at(1, 300, 300));
+    expect(selectionStatus()?.textContent).toBe("Text box, Alpha selected");
+    expect(elementOf(session, "a")).toMatchObject({ x: 100, y: 100 });
+    expect(stage.querySelectorAll("[data-handle]")).toHaveLength(0);
+  });
+
   it("changes the zoom from the toolbar", () => {
     const session = makeSession(twoBoxes);
     renderEditor(session);

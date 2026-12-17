@@ -244,6 +244,21 @@ describe("element commands", () => {
         ),
       ),
     ).toBe("That object no longer exists.");
+    // An object someone else removed is skipped; the rest still move.
+    const partly = applied(
+      run(
+        {
+          type: "set_geometry",
+          slideId: "s1",
+          boxes: [
+            { elementId: "gone", x: 0, y: 0, width: 10, height: 10, rotation: 0 },
+            { elementId: "t1", x: 5, y: 6, width: 640, height: 210, rotation: 0 },
+          ],
+        },
+        straight,
+      ),
+    );
+    expect(partly.slides[0]!.elements[0]).toMatchObject({ x: 5, y: 6 });
   });
 
   it("removes elements", () => {

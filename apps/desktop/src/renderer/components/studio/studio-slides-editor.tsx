@@ -146,6 +146,18 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       ]),
     [charts, deck.slides],
   );
+  // Images the deck already uses are its own, even ones too large to preview.
+  const assetIds = useMemo(
+    () =>
+      new Set([
+        ...Object.keys(resolvedAssets),
+        ...deck.slides.flatMap((slide) => [
+          ...(slide.background?.assetId !== undefined ? [slide.background.assetId] : []),
+          ...slide.elements.flatMap((el) => (el.kind === "image" ? [el.assetId] : [])),
+        ]),
+      ]),
+    [deck.slides, resolvedAssets],
+  );
 
   useLayoutEffect(() => {
     const el = rootRef.current;
@@ -479,7 +491,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             onMove={moveSlide}
           />
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className="flex min-h-0 flex-1 overflow-auto bg-muted p-6 [container-type:size]">
+            <div className="flex min-h-0 flex-1 overflow-auto bg-muted px-6 pb-6 pt-10 [container-type:size]">
               {currentSlide !== undefined ? (
                 <StudioSlidesStage
                   key={currentSlide.id}
@@ -489,6 +501,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   charts={charts}
                   resolvedAssets={resolvedAssets}
                   chartIds={chartIds}
+                  assetIds={assetIds}
                   canEdit={canEdit}
                   zoom={zoom}
                   apply={apply}

@@ -87,14 +87,27 @@ describe("the slide clipboard", () => {
       newId: counter(),
     });
     expect(plan.skipped).toBe(2);
-    expect(plan.elements.map((el) => el.id)).toEqual(["new-1", "new-2"]);
+    expect(plan.elements.map((el) => el.id)).toEqual(["new-1", "new-3"]);
     expect(plan.elements[0]).toMatchObject({ kind: "text", x: 64, y: 90 });
     // An inline chart travels with its data, under a new id.
     expect(plan.elements[1]).toMatchObject({
       kind: "chart",
-      chartId: "new-2-chart",
-      chart: { id: "new-2-chart" },
+      chartId: "new-3-chart",
+      chart: { id: "new-3-chart" },
     });
+  });
+
+  it("keeps an object pointing at a chart copied with it, under the chart's new id", () => {
+    const pointer: StudioSlideElement = { ...sharedChartRef, chartId: "chart-a" };
+    const plan = planSlidePaste([chart, pointer], {
+      slide: emptySlide,
+      assetIds: new Set(),
+      chartIds: new Set(),
+      newId: counter(),
+    });
+    expect(plan.skipped).toBe(0);
+    expect(plan.elements[1]).toMatchObject({ id: "new-2", chartId: "new-1-chart" });
+    expect(plan.elements[1]).not.toHaveProperty("chart");
   });
 
   it("keeps images and shared charts the deck has, and steps repeated pastes", () => {
