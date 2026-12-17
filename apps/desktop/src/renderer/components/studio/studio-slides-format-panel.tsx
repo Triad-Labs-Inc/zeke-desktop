@@ -17,7 +17,6 @@ import { Button } from "../ui/button.tsx";
 import {
   alignCommand,
   alignments,
-  alignTarget,
   arrangeCommand,
   canDistribute,
   distributeCommand,
@@ -194,23 +193,18 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
         <section aria-label="Align" className="flex flex-col gap-2 px-4 pb-3.5 pt-3">
           <div className="flex justify-between">
             <h4 className="font-semibold text-muted-foreground">Align</h4>
-            {selected.length > 1 ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="md"
-                aria-pressed={alignToSlide}
-                disabled={!canEdit}
-                onClick={() => onAlignToSlideChange(!alignToSlide)}
-                className="h-auto px-1 py-0 text-[12px] font-normal text-muted-foreground"
-              >
-                to slide
-              </Button>
-            ) : (
-              <span className="text-muted-foreground">
-                to {alignTarget(selected, alignToSlide)}
-              </span>
-            )}
+            {/* One object always aligns to the slide; several can switch to it. */}
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-pressed={selected.length < 2 || alignToSlide}
+              disabled={!canEdit || selected.length < 2}
+              onClick={() => onAlignToSlideChange(!alignToSlide)}
+              className="h-auto px-1 py-0 text-[12px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+            >
+              to slide
+            </Button>
           </div>
           <div className="flex gap-1">
             {alignments.map(({ alignment, label }) => (

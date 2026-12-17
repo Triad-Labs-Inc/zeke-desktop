@@ -172,6 +172,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       ? []
       : elementsBottomUp(currentSlide.elements).filter((el) => ids.has(el.id));
   }, [currentSlide, selection]);
+  const formatShown = formatOpen && selectedElements.length > 0;
   const chartIds = useMemo(
     () =>
       new Set([
@@ -461,7 +462,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   type="button"
                   variant="ghost"
                   size="md"
-                  aria-pressed={formatOpen && selectedElements.length > 0}
+                  aria-pressed={formatShown}
                   disabled={selectedElements.length === 0}
                   onClick={() => setFormatOpen((open) => !open)}
                   className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
@@ -575,8 +576,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               />
             ) : null}
           </div>
-          {currentSlide !== undefined &&
-          (!compact || (formatOpen && selectedElements.length > 0)) ? (
+          {currentSlide !== undefined && (!compact || formatShown) ? (
             // Beside the slide when there is room; over its right side in a narrow pane.
             <div className={compact ? "absolute inset-y-0 right-0 z-10 flex shadow-lg" : "flex"}>
               <StudioSlidesFormatPanel
