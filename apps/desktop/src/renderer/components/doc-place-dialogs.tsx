@@ -41,9 +41,9 @@ import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
  * not in the chosen Space lose it and its public link stops working; from
  * another Space, the old Space's members who are not in the new one. The
  * Spaces' members come from their homes, read here when not held yet.
- * Move and Make private wait until every list they need is read: until
- * then nobody can say who loses access, and a list that fails to read
- * says so instead.
+ * Move and Make private wait until every list they need is read from the
+ * server (a cached list may be out of date): until then nobody can say who
+ * loses access, and a list that fails to read says so instead.
  */
 
 /** Who loses access, once every list it needs is read; or why that cannot be said. */
@@ -121,8 +121,8 @@ function MoveForm({
   const labelId = useId();
   const sourceId = doc.spaceId ?? null;
   const source = docs.spaces.summaryOf(sourceId);
-  const sourceRead = useSpaceMembers(docs.spaces, sourceId);
-  const targetRead = useSpaceMembers(docs.spaces, chosen?.id ?? null);
+  const sourceRead = useSpaceMembers(docs.spaces, sourceId, { fresh: true });
+  const targetRead = useSpaceMembers(docs.spaces, chosen?.id ?? null, { fresh: true });
   const accountId = docs.workspace?.accountId;
   const workspaceId = docs.workspace?.workspaceId;
   // Only a doc from outside a Space has an access list of its own to replace.
@@ -388,7 +388,7 @@ function MakePrivateDialog({
   onClose: () => void;
 }) {
   const spaceId = doc?.spaceId ?? null;
-  const { members, failure } = useSpaceMembers(docs.spaces, spaceId);
+  const { members, failure } = useSpaceMembers(docs.spaces, spaceId, { fresh: true });
   const space = docs.spaces.summaryOf(spaceId);
   const lost = lossesOf<ReadonlyArray<SpaceMember>>(
     [{ failure, read: members !== undefined }],

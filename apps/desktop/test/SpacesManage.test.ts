@@ -567,6 +567,35 @@ describe("the Space management IPC", () => {
             }),
             notValid,
           );
+          // An edit that changes nothing.
+          assert.deepStrictEqual(
+            yield* handlers[IpcChannel.updateSpace]({
+              ...place,
+              spaceId: setup.research.id,
+              edit: {},
+            }),
+            notValid,
+          );
+          // A member id that could name another URL path.
+          for (const userId of ["", ".", "..", "a/b", "a\\b", "x".repeat(101)]) {
+            assert.deepStrictEqual(
+              yield* handlers[IpcChannel.setSpaceMember]({
+                ...place,
+                spaceId: setup.research.id,
+                userId,
+                role: "view",
+              }),
+              notValid,
+            );
+            assert.deepStrictEqual(
+              yield* handlers[IpcChannel.removeSpaceMember]({
+                ...place,
+                spaceId: setup.research.id,
+                userId,
+              }),
+              notValid,
+            );
+          }
           assert.strictEqual(setup.world.server.requests.length, before);
 
           const added = yield* handlers[IpcChannel.setSpaceMember]({

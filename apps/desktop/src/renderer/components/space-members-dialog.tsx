@@ -105,7 +105,7 @@ function MembersContent({
   workspaceName: string;
 }) {
   // Opened from a document's Share, the Space's home may not be held yet.
-  const { home } = useSpaceMembers(docs.spaces, spaceId);
+  const { home, failure: unreadable } = useSpaceMembers(docs.spaces, spaceId);
   const details = home?.details ?? null;
   const summary = docs.spaces.summaryOf(spaceId);
   const name = details?.name ?? summary?.name ?? "";
@@ -185,7 +185,7 @@ function MembersContent({
         </>
       ) : details === null ? (
         <p role="status" className="px-6 pb-6 text-sm/5 text-muted-foreground">
-          {home?.error ?? "Loading members…"}
+          {unreadable ?? "Loading members…"}
         </p>
       ) : (
         <>

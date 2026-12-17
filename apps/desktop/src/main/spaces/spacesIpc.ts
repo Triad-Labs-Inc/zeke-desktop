@@ -52,14 +52,31 @@ const decodeUpdate = Schema.decodeUnknownOption(
       description: Schema.optionalKey(
         Schema.NullOr(Schema.String.check(Schema.isMaxLength(10_000))),
       ),
-    }),
+    }).check(
+      Schema.makeFilter((edit) => edit.name !== undefined || edit.description !== undefined, {
+        title: "SpaceEdit",
+      }),
+    ),
+  }),
+);
+
+/**
+ * A member's id goes into the server's URL path (`encodeURIComponent`
+ * leaves `.` and `..` as they are, and `new URL` would collapse them), so
+ * one that could name another path is refused here.
+ */
+const UserId = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(100),
+  Schema.makeFilter((id) => id !== "." && id !== ".." && !/[/\\]/.test(id), {
+    title: "UserId",
   }),
 );
 const decodeSetMember = Schema.decodeUnknownOption(
   Schema.Struct({
     ...Workspace,
     spaceId: Uuid,
-    userId: Schema.String.check(Schema.isMaxLength(100)),
+    userId: UserId,
     role: DocRole,
   }),
 );
@@ -67,7 +84,7 @@ const decodeRemoveMember = Schema.decodeUnknownOption(
   Schema.Struct({
     ...Workspace,
     spaceId: Uuid,
-    userId: Schema.String.check(Schema.isMaxLength(100)),
+    userId: UserId,
   }),
 );
 

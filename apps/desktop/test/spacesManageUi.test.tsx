@@ -714,6 +714,43 @@ describe("Moving a document into a Space (A6a)", () => {
     );
   });
 
+  it("never moves on a target's cached members: it waits for the server, and says so when it fails", async () => {
+    const zeke = launchEngine({ spaceHomes: { [board]: boardDetails, [crit]: critDetails } });
+    const events = user();
+    await rowMenu(events, "Launch checklist");
+    await events.click(screen.getByRole("menuitem", { name: "Move to a Space…" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Move “Launch checklist” to a Space",
+    });
+    await events.click(within(dialog).getByText("Q1 planning"));
+    const box = within(dialog).getByRole("region", { name: "Who can open it after the move" });
+    const move = within(dialog).getByRole("button", { name: "Move to Q1 planning" });
+    const cached: SpaceHome = {
+      spaceId: q1,
+      details: q1Details,
+      status: "loaded",
+      fromCache: true,
+      reloading: true,
+      error: null,
+      gone: false,
+    };
+    await pushHome(zeke, cached);
+    expect(within(box).getByText(/Checking who has it now…/)).toBeTruthy();
+    expect(within(box).queryByRole("list", { name: "Who loses access" })).toBeNull();
+    expect(move).toHaveProperty("disabled", true);
+    await pushHome(zeke, {
+      ...cached,
+      reloading: false,
+      error: "Zeke could not reach the server.",
+    });
+    expect((await within(box).findByRole("alert")).textContent).toBe(
+      "Zeke could not reach the server.",
+    );
+    expect(move).toHaveProperty("disabled", true);
+    await events.click(move);
+    expect(docCallsOf(zeke, "moveDocToSpace")).toEqual([]);
+  });
+
   it("says why a move was refused, and keeps the dialog open", async () => {
     launchEngine({
       placeAnswer: { status: "error", message: "Your role in this Space does not allow this." },
@@ -773,6 +810,107 @@ describe("Make private (A6b)", () => {
     expect(button).toHaveProperty("disabled", true);
     await events.click(button);
     expect(docCallsOf(zeke, "makeDocPrivate")).toEqual([]);
+  });
+
+  it("never makes private on cached members: it waits for the server, and says so when it fails", async () => {
+    const zeke = launchEngine({ spaceHomes: { [board]: boardDetails, [crit]: critDetails } });
+    const events = user();
+    await rowMenu(events, "Planning offsite notes");
+    await events.click(screen.getByRole("menuitem", { name: "Make private" }));
+    const confirm = await screen.findByRole("alertdialog", {
+      name: "Make “Planning offsite notes” private?",
+    });
+    const button = within(confirm).getByRole("button", { name: "Make private" });
+    const cached: SpaceHome = {
+      spaceId: q1,
+      details: q1Details,
+      status: "loaded",
+      fromCache: true,
+      reloading: true,
+      error: null,
+      gone: false,
+    };
+    await pushHome(zeke, cached);
+    expect(within(confirm).getByText("Checking who loses access…")).toBeTruthy();
+    expect(within(confirm).queryByRole("list", { name: "Who loses access" })).toBeNull();
+    expect(button).toHaveProperty("disabled", true);
+    await pushHome(zeke, {
+      ...cached,
+      reloading: false,
+      error: "Zeke could not reach the server.",
+    });
+    expect((await within(confirm).findByRole("alert")).textContent).toBe(
+      "Zeke could not reach the server.",
+    );
+    expect(button).toHaveProperty("disabled", true);
+    await events.click(button);
+    expect(docCallsOf(zeke, "makeDocPrivate")).toEqual([]);
+  });
+
+  it("reads the Space again when reopened after a failed read, once, and says so while it does", async () => {
+    const zeke = launchEngine({ spaceHomes: { [board]: boardDetails, [crit]: critDetails } });
+    const events = user();
+    const openConfirm = async () => {
+      await rowMenu(events, "Planning offsite notes");
+      await events.click(screen.getByRole("menuitem", { name: "Make private" }));
+      return screen.findByRole("alertdialog", { name: "Make “Planning offsite notes” private?" });
+    };
+    let confirm = await openConfirm();
+    const offline: SpaceHome = {
+      spaceId: q1,
+      details: q1Details,
+      status: "loaded",
+      fromCache: true,
+      reloading: false,
+      error: "Zeke could not reach the server.",
+      gone: false,
+    };
+    await pushHome(zeke, offline);
+    expect((await within(confirm).findByRole("alert")).textContent).toBe(
+      "Zeke could not reach the server.",
+    );
+    await events.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    const opensBefore = callsOf(zeke, "openSpaceHome").length;
+
+    confirm = await openConfirm();
+    await waitFor(() => expect(callsOf(zeke, "openSpaceHome").length).toBe(opensBefore + 1));
+    expect(callsOf(zeke, "openSpaceHome").at(-1)).toEqual([ada, engineId, q1]);
+    await pushHome(zeke, { ...offline, reloading: true });
+    expect(await within(confirm).findByText("Checking who loses access…")).toBeTruthy();
+    expect(within(confirm).queryByRole("alert")).toBeNull();
+    await pushHome(zeke, { ...offline, reloading: false });
+    expect((await within(confirm).findByRole("alert")).textContent).toBe(
+      "Zeke could not reach the server.",
+    );
+    // The retry failed too: it is not tried again on its own.
+    expect(callsOf(zeke, "openSpaceHome").length).toBe(opensBefore + 1);
+    expect(within(confirm).getByRole("button", { name: "Make private" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("says the members could not be read when only a cached list is held and nothing reads it again", async () => {
+    const zeke = launchEngine({ spaceHomes: { [board]: boardDetails, [crit]: critDetails } });
+    const events = user();
+    await rowMenu(events, "Planning offsite notes");
+    await events.click(screen.getByRole("menuitem", { name: "Make private" }));
+    const confirm = await screen.findByRole("alertdialog", {
+      name: "Make “Planning offsite notes” private?",
+    });
+    await pushHome(zeke, {
+      spaceId: q1,
+      details: q1Details,
+      status: "loaded",
+      fromCache: true,
+      reloading: false,
+      error: null,
+      gone: false,
+    });
+    expect((await within(confirm).findByRole("alert")).textContent).toBe(
+      "Zeke could not load this Space's members.",
+    );
   });
 
   it("is never offered to someone who is not the owner", async () => {
