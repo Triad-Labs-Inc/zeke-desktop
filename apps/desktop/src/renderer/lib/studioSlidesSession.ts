@@ -184,13 +184,26 @@ export const createStudioSlidesSession = (
 
   const conflictProblem = (latestVersionNumber: number | undefined, message: string) => {
     const canReapply = pending.every((edit) => edit.kind === "commands");
-    problem = {
+    // Each conflict's actions act only while it is the current problem, so a
+    // late click on a closed or older banner does nothing.
+    const conflict: SlidesSessionProblem = {
       kind: "conflict",
       message,
       latestVersionNumber,
-      reload: reloadLatest,
-      reapply: canReapply ? reapplyEdits : null,
+      reload: () => {
+        if (problem === conflict) {
+          reloadLatest();
+        }
+      },
+      reapply: canReapply
+        ? () => {
+            if (problem === conflict) {
+              reapplyEdits();
+            }
+          }
+        : null,
     };
+    problem = conflict;
   };
 
   const saveNow = async (): Promise<void> => {
@@ -277,9 +290,6 @@ export const createStudioSlidesSession = (
   };
 
   function reloadLatest(): void {
-    if (problem?.kind !== "conflict") {
-      return;
-    }
     cancelSave();
     if (latest !== null) {
       adopt(latest);
@@ -291,9 +301,6 @@ export const createStudioSlidesSession = (
   }
 
   function reapplyEdits(): void {
-    if (problem?.kind !== "conflict") {
-      return;
-    }
     if (latest !== null) {
       reapplyOnto(latest);
       changed();

@@ -15,6 +15,7 @@ import {
   type StudioSlidesSession,
   studioSlidesUndoLimit,
 } from "../src/renderer/lib/studioSlidesSession.ts";
+import type { SlidesSessionProblem } from "../src/renderer/lib/slidesSession.ts";
 import { cleanupTempDirs } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness } from "./studioServiceTestHelpers.ts";
 import { makeRichDeck } from "./studioSlidesFixtures.ts";
@@ -114,6 +115,13 @@ const openDeck = (studio: StudioService, saveDelayMs = 0) =>
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
+const expectConflict = (problem: SlidesSessionProblem | null) => {
+  if (problem?.kind !== "conflict") {
+    throw new Error(`Expected a conflict, got ${problem?.kind ?? "none"}.`);
+  }
+  return problem;
+};
+
 const withStudio = <A>(body: (studio: StudioService) => Effect.Effect<A>) =>
   Effect.gen(function* () {
     const harness = makeStudioHarness();
@@ -176,16 +184,14 @@ describe("Studio slides session", () => {
 
         const conflicted = session.getSnapshot();
         assert.strictEqual(conflicted.problem?.kind, "conflict");
-        const problem = conflicted.problem;
-        assert.isTrue(problem?.kind === "conflict" && problem.reapply !== null);
-        if (problem?.kind !== "conflict" || problem.reapply === null) {
-          return;
-        }
+        const problem = expectConflict(conflicted.problem);
+        const reapply = problem.reapply;
+        assert.isNotNull(reapply);
         assert.strictEqual(conflicted.deck.slides[0]!.notes, "Unsaved", "the change is kept");
         assert.isFalse(conflicted.canUndo);
         assert.isAtLeast(requestLatestCalls(), 1);
 
-        problem.reapply();
+        reapply?.();
         assert.isTrue(yield* Effect.promise(() => session.whenSaved()));
         const saved = yield* Effect.promise(() => latestDeck());
         assert.strictEqual(saved.slides[0]!.notes, "Unsaved");
@@ -332,54 +338,55 @@ describe("Studio slides session", () => {
     }),
   );
 
-  it.effect("ignores a reload or reapply from a conflict that has already cleared", () =>
+  it.effect("ignores late clicks on a cleared or older conflict's banner", () =>
     Effect.gen(function* () {
       const deck = makeRichDeck();
       let requests = 0;
+      let saves = 0;
       const session = createStudioSlidesSession({
         deck,
         versionId: "v1",
         versionNumber: 1,
         canEdit: true,
         saveDelayMs: 0,
-        save: async () => ({
-          ok: false,
-          conflict: true,
-          message: "Moved.",
-          latestVersionNumber: 2,
-        }),
+        save: async () => {
+          saves += 1;
+          return { ok: false, conflict: true, message: "Moved.", latestVersionNumber: 2 };
+        },
         requestLatest: () => {
           requests += 1;
         },
       });
       session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Mine" }]);
       yield* Effect.promise(settle);
-      const stale = session.getSnapshot().problem;
-      assert.isTrue(stale?.kind === "conflict" && stale.reapply !== null);
-      if (stale?.kind !== "conflict" || stale.reapply === null) {
-        return;
-      }
+      const stale = expectConflict(session.getSnapshot().problem);
+      const staleReapply = stale.reapply;
+      assert.isNotNull(staleReapply);
       session.receiveVersion({ deck, versionId: "agent-v2", versionNumber: 2 });
       stale.reload();
       assert.isNull(session.getSnapshot().problem);
 
-      // Late clicks on the old banner do nothing.
+      // With no conflict, late clicks on the old banner do nothing.
       const requestsBefore = requests;
-      stale.reapply();
+      staleReapply?.();
       stale.reload();
       assert.strictEqual(requests, requestsBefore);
 
-      // So the person's next edit is still theirs to keep when an agent saves
-      // v3: it is neither dropped by a reload nor replayed without asking.
+      // A newer conflict over an undone edit cannot be reapplied, and the old
+      // banner's Reapply must not do it anyway, dropping the undo.
       session.apply([{ type: "set_notes", slideId: "slide-2", notes: "Later" }]);
-      session.receiveVersion({
-        deck: { ...deck, slides: deck.slides.slice(0, 1) },
-        versionId: "agent-v3",
-        versionNumber: 3,
-      });
-      const after = session.getSnapshot();
-      assert.strictEqual(after.problem?.kind, "conflict");
-      assert.strictEqual(after.deck.slides[1]?.notes, "Later");
+      session.undo();
+      const agentDeck = { ...deck, slides: deck.slides.slice(0, 1) };
+      session.receiveVersion({ deck: agentDeck, versionId: "agent-v3", versionNumber: 3 });
+      const newer = expectConflict(session.getSnapshot().problem);
+      assert.isNull(newer.reapply);
+      const savesBefore = saves;
+      staleReapply?.();
+      stale.reload();
+      yield* Effect.promise(settle);
+      assert.strictEqual(session.getSnapshot().problem, newer);
+      assert.strictEqual(session.getSnapshot().deck.slides.length, deck.slides.length);
+      assert.strictEqual(saves, savesBefore);
     }),
   );
 
