@@ -120,7 +120,9 @@ describe("slide text as a ProseMirror document", () => {
 
   it("moves a held change by the characters the deck changed, not its formats", () => {
     // The deck bolded the whole box while 你 was composed after "Hello".
-    const bolded = [{ runs: [{ text: "Hello world", bold: true }] }];
+    const bolded: ReadonlyArray<StudioSlideTextParagraph> = [
+      { runs: [{ text: "Hello world", bold: true }] },
+    ];
     const commands = rebasedChangeCommands(
       plain("Hello world"),
       plain("Hello你 world"),
@@ -144,7 +146,10 @@ describe("slide text as a ProseMirror document", () => {
   });
 
   it("keeps the bullets a held change set when the deck moved on", () => {
-    const edited = [{ runs: [{ text: "abx" }] }, { runs: [{ text: "cd" }], bullet: true }];
+    const edited: ReadonlyArray<StudioSlideTextParagraph> = [
+      { runs: [{ text: "abx" }] },
+      { runs: [{ text: "cd" }], bullet: true },
+    ];
     const commands = rebasedChangeCommands(plain("ab", "cd"), edited, plain("ab", "cdZ"), target);
     expect(applied(plain("ab", "cdZ"), commands)).toEqual([
       { runs: [{ text: "abx" }] },

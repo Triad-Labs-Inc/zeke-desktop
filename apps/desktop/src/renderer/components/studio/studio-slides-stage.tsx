@@ -33,6 +33,7 @@ import {
   type StudioSlideElement,
   studioSlideHeight,
   type StudioSlideResolvedAsset,
+  type StudioSlidesDeck,
   type StudioSlideTextElement,
   type StudioSlideTheme,
   studioSlideWidth,
@@ -114,6 +115,8 @@ export interface StudioSlidesStageProps {
     commands: ReadonlyArray<StudioSlidesCommand>,
     options?: SlidesApplyOptions,
   ) => boolean;
+  /** The session's deck as it is now, which may be newer than the last render's. */
+  readonly readDeck: () => StudioSlidesDeck;
   readonly onNotice: (message: string) => void;
   readonly editing: SlideTextEditing | null;
   readonly onEditingChange: (editing: SlideTextEditing | null) => void;
@@ -185,6 +188,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   selection,
   onChosenChange,
   apply,
+  readDeck,
   onNotice,
   editing,
   onEditingChange,
@@ -753,6 +757,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
             theme={theme}
             start={editing?.start ?? { kind: "end" }}
             apply={apply}
+            readDeck={readDeck}
             onFormatChange={onTextFormatChange}
             onControls={onTextControls}
             onEnd={endEditing}

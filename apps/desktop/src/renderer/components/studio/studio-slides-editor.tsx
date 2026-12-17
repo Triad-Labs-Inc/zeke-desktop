@@ -209,6 +209,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     },
     [session],
   );
+  const readDeck = useCallback(() => session.getSnapshot().deck, [session]);
 
   // What is selected: the chosen objects with every member of their groups,
   // read against the slide as it is now, so an undo, a reload or another
@@ -668,6 +669,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   selection={selection}
                   onChosenChange={choose}
                   apply={apply}
+                  readDeck={readDeck}
                   onNotice={setNotice}
                   editing={textTools.editing}
                   onEditingChange={textTools.setEditing}

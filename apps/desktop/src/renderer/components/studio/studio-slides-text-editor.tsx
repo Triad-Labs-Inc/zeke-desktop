@@ -8,6 +8,7 @@ import {
   layoutStudioSlideText,
   studioSlideFontCss,
   studioSlideFontWeightNumber,
+  type StudioSlidesDeck,
   type StudioSlideTextElement,
   studioSlideTextLineStarts,
   studioSlideTextMetrics,
@@ -61,6 +62,8 @@ export interface StudioSlidesTextEditorProps {
     commands: ReadonlyArray<StudioSlidesCommand>,
     options?: SlidesApplyOptions,
   ) => boolean;
+  /** The session's deck as it is now, which may be newer than the last render's. */
+  readonly readDeck: () => StudioSlidesDeck;
   readonly onFormatChange: (state: SlideTextFormatState) => void;
   readonly onControls: (controls: SlideTextControls | null) => void;
   /** Escape: stop editing and select the box. */
@@ -294,6 +297,7 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
   theme,
   start,
   apply,
+  readDeck,
   onFormatChange,
   onControls,
   onEnd,
@@ -308,6 +312,7 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
     theme,
     start,
     apply,
+    readDeck,
     onFormatChange,
     onControls,
     onEnd,
@@ -338,12 +343,21 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
     const composition = createSlideTextComposition({
       layout: (doc) => layoutDecorations(doc, latest.current.element),
       sendChange: (startDoc, composedDoc) => {
-        // The deck may have taken a new version while the composition ran.
+        // The deck may have taken a new version while the composition ran, and
+        // when editing ends with that version the last render's box is older.
+        const where = target();
+        const box = latest.current
+          .readDeck()
+          .slides.find((slide) => slide.id === where.slideId)
+          ?.elements.find((el) => el.id === where.elementId);
+        if (box?.kind !== "text") {
+          return false;
+        }
         const commands = rebasedChangeCommands(
           slideTextParagraphs(startDoc),
           slideTextParagraphs(composedDoc),
-          latest.current.element.paragraphs,
-          target(),
+          box.paragraphs,
+          where,
         );
         send(commands, true);
         return commands.length > 0;

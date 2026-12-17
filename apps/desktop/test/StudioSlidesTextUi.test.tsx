@@ -532,6 +532,50 @@ describe("inline text editing on a slide", () => {
     expect(paragraphsNow()).toEqual(plain("Draft"));
   });
 
+  it("drops an unsent composition, without a notice, when a new version removes its box", async () => {
+    const { session, applied } = renderBox(plain("Draft"));
+    const editor = startEditing();
+    const before = applied.length;
+    fireEvent.compositionStart(editor, { data: "" });
+    const composing = textIn(0);
+    composing.data = "Draft 画";
+    document.getSelection()!.collapse(composing, composing.data.length);
+    await settle();
+    act(() => {
+      session.receiveVersion({
+        deck: { ...deckWith([]), slides: [{ id: "slide-1", elements: [] }] },
+        versionId: "ver-2",
+        versionNumber: 2,
+      });
+    });
+    expect(screen.queryByRole("textbox", { name: "Text box" })).toBeNull();
+    expect(applied).toHaveLength(before);
+    // No notice that the change was refused.
+    expect(screen.queryAllByRole("status").map((status) => status.textContent)).toEqual([""]);
+  });
+
+  it("adds an unsent composition to the newer text when a new version ends editing", async () => {
+    const { session } = renderBox(plain("Draft"));
+    const editor = startEditing();
+    fireEvent.compositionStart(editor, { data: "" });
+    const composing = textIn(0);
+    composing.data = "Draft 画";
+    document.getSelection()!.collapse(composing, composing.data.length);
+    await settle();
+    // A slide added before the box's moves it off the slide shown, which ends editing.
+    const newer = deckWith(plain("Intro Draft"));
+    act(() => {
+      session.receiveVersion({
+        deck: { ...newer, slides: [{ id: "slide-0", elements: [] }, ...newer.slides] },
+        versionId: "ver-2",
+        versionNumber: 2,
+      });
+    });
+    expect(screen.queryByRole("textbox", { name: "Text box" })).toBeNull();
+    const el = session.getSnapshot().deck.slides[1]!.elements[0]!;
+    expect(el.kind === "text" ? el.paragraphs : []).toEqual(plain("Intro Draft 画"));
+  });
+
   it("adds composed text where it was typed when the deck takes text before it mid-composition", async () => {
     const { session, paragraphsNow } = renderBox(plain("Draft"));
     const editor = startEditing();
