@@ -68,6 +68,38 @@ export const distributeCommand = (
 ): StudioSlidesCommand =>
   placeCommand(slide, selected, distributeBoxes(selected.map(elementBox), axis));
 
+/** Whether the selection is exactly one group, and so turns and reads as one. */
+export const isOneGroup = (selected: ReadonlyArray<StudioSlideElement>): boolean =>
+  selected.length > 1 &&
+  selected[0]!.groupId !== undefined &&
+  selected.every((el) => el.groupId === selected[0]!.groupId);
+
+/** Two or more objects that are not already one group can be grouped. */
+export const canGroup = (selected: ReadonlyArray<StudioSlideElement>): boolean =>
+  selected.length > 1 && !isOneGroup(selected);
+
+export const canUngroup = (selected: ReadonlyArray<StudioSlideElement>): boolean =>
+  selected.some((el) => el.groupId !== undefined);
+
+export const groupCommand = (
+  slide: StudioSlide,
+  selected: ReadonlyArray<StudioSlideElement>,
+): StudioSlidesCommand => ({
+  type: "group_elements",
+  slideId: slide.id,
+  elementIds: selected.map((el) => el.id),
+  groupId: `group-${crypto.randomUUID()}`,
+});
+
+export const ungroupCommand = (
+  slide: StudioSlide,
+  selected: ReadonlyArray<StudioSlideElement>,
+): StudioSlidesCommand => ({
+  type: "ungroup_elements",
+  slideId: slide.id,
+  elementIds: selected.map((el) => el.id),
+});
+
 export const arrangeCommand = (
   slide: StudioSlide,
   selected: ReadonlyArray<StudioSlideElement>,

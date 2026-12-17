@@ -20,6 +20,11 @@ import {
   alignTarget,
   arrangeCommand,
   canDistribute,
+  canGroup,
+  canUngroup,
+  groupCommand,
+  isOneGroup,
+  ungroupCommand,
   distributeCommand,
   distributions,
   placeCommand,
@@ -50,7 +55,7 @@ const kindName: Readonly<Record<StudioSlideElement["kind"], string>> = {
 const titleOf = (selected: ReadonlyArray<StudioSlideElement>) => {
   const only = selected.length === 1 ? selected[0] : undefined;
   if (only === undefined) {
-    return `${selected.length} objects`;
+    return isOneGroup(selected) ? `Group of ${selected.length}` : `${selected.length} objects`;
   }
   return only.kind === "shape" && only.shape === "line" ? "Line" : kindName[only.kind];
 };
@@ -260,6 +265,21 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
             >
               Send backward
             </PanelButton>
+            {canUngroup(selected) ? (
+              <PanelButton
+                disabled={!canEdit}
+                onClick={() => apply([ungroupCommand(slide, selected)])}
+              >
+                Ungroup
+              </PanelButton>
+            ) : (
+              <PanelButton
+                disabled={!canEdit || !canGroup(selected)}
+                onClick={() => apply([groupCommand(slide, selected)])}
+              >
+                Group
+              </PanelButton>
+            )}
           </div>
         </section>
       </div>

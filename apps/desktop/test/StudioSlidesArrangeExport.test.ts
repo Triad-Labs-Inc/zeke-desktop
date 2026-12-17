@@ -172,4 +172,47 @@ describe("layer order after arranging", () => {
         }).pipe(Effect.provide(harness.layer));
       }),
   );
+
+  it.effect("exports grouped objects to PowerPoint ungrouped", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        const created = yield* studio.createDocument({
+          kind: "slides",
+          title: "Grouped",
+          initialDocument: {
+            schemaVersion: studioDocumentSchemaVersion,
+            kind: "slides",
+            docId: "grouped",
+            title: "Grouped",
+            elements: [],
+            assets: [],
+            charts: [],
+            metadata: {},
+            body: {
+              deck: deckWith([
+                { ...labelled("a"), groupId: "g1" },
+                { ...labelled("b"), groupId: "g1" },
+                labelled("c"),
+              ]),
+            },
+          },
+        });
+        assert.isTrue(created.ok);
+        if (!created.ok) return;
+        const pptx = yield* studio.exportDocument({
+          fileId: created.data.file.fileId,
+          format: "pptx",
+        });
+        assert.isTrue(pptx.ok);
+        if (!pptx.ok || pptx.data.contentBase64 === undefined) return;
+        const zip = openSafeZip(new Uint8Array(Buffer.from(pptx.data.contentBase64, "base64")));
+        const slideXml = yield* Effect.promise(() => zip.readEntryText("ppt/slides/slide1.xml"));
+        // Each object is its own shape; there is no group shape.
+        assert.notInclude(slideXml, "<p:grpSp>");
+        assert.deepStrictEqual(orderIn(slideXml), ["a", "b", "c"]);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
 });

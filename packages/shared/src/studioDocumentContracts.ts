@@ -419,7 +419,7 @@ const documentPatchOpVariantsJsonSchema: ReadonlyArray<Readonly<Record<string, u
 ];
 
 const slidesBodyFormat =
-  ' A slides body is { deck } with deck schemaVersion 2: each text element holds paragraphs: [{ bullet?: true, runs: [{ text, bold?: true, italic?: true, underline?: true, color?: "#RRGGBB" }] }], where run text has no line breaks and each paragraph is one line or bullet. Version 1 text (text plus bullets) is accepted and migrated to version 2. A slide draws its elements in list order, each later one on top of the ones before it. An element may set an integer zIndex from -1000 to 1000, which is drawn first, lowest first, before list order; when someone arranges objects in the editor, the list is rewritten in drawing order and zIndex is removed.';
+  ' A slides body is { deck } with deck schemaVersion 2: each text element holds paragraphs: [{ bullet?: true, runs: [{ text, bold?: true, italic?: true, underline?: true, color?: "#RRGGBB" }] }], where run text has no line breaks and each paragraph is one line or bullet. Version 1 text (text plus bullets) is accepted and migrated to version 2. A slide draws its elements in list order, each later one on top of the ones before it. An element may set an integer zIndex from -1000 to 1000, which is drawn first, lowest first, before list order; when someone arranges objects in the editor, the list is rewritten in drawing order and zIndex is removed. Elements on one slide that share a groupId form a group, which the editor selects, moves and copies as one; there are no groups inside groups, and exports draw each element on its own.';
 
 /**
  * Provider-agnostic JSON-Schema tool definitions exposed identically to every

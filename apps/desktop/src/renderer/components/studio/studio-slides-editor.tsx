@@ -71,7 +71,11 @@ import {
   arrangements,
   arrangeShortcut,
   canDistribute,
+  canGroup,
+  canUngroup,
   distributeCommand,
+  groupCommand,
+  ungroupCommand,
   distributions,
 } from "./studio-slides-object-actions.ts";
 import { type SlidesZoom, StudioSlidesStage } from "./studio-slides-stage.tsx";
@@ -715,6 +719,23 @@ function ObjectMenus({
               </DropdownMenuItem>
             );
           })}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            aria-keyshortcuts="Meta+G"
+            disabled={!canGroup(selected)}
+            onClick={() => apply([groupCommand(slide, selected)])}
+          >
+            <span className="flex-1">Group</span>
+            <span className="text-muted-foreground">⌘G</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            aria-keyshortcuts="Shift+Meta+G"
+            disabled={!canUngroup(selected)}
+            onClick={() => apply([ungroupCommand(slide, selected)])}
+          >
+            <span className="flex-1">Ungroup</span>
+            <span className="text-muted-foreground">⇧⌘G</span>
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </>

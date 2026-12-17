@@ -628,3 +628,16 @@ export const snapToEqualGap = (
     marks: [...(x !== null ? [x.mark] : []), ...(y !== null ? [y.mark] : [])],
   };
 };
+
+/** Turns a box `deg` degrees about `pivot`, as a member of a turning group. */
+export const rotateBoxAbout = (box: SlideBox, pivot: SlidePoint, deg: number): SlideBox => {
+  const centre = boxCentre(box);
+  const turned = rotate({ x: centre.x - pivot.x, y: centre.y - pivot.y }, deg);
+  return {
+    x: pivot.x + turned.x - box.width / 2,
+    y: pivot.y + turned.y - box.height / 2,
+    width: box.width,
+    height: box.height,
+    rotation: normalizeRotation(box.rotation + deg),
+  };
+};

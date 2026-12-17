@@ -103,6 +103,8 @@ export interface StudioSlideElementBase {
   readonly rotation?: number;
   readonly opacity?: number;
   readonly zIndex?: number;
+  /** Elements that share a group id move, resize, turn, copy and delete as one. */
+  readonly groupId?: string;
 }
 
 /** A stretch of text with one format. Text never contains a line break. */

@@ -1,0 +1,210 @@
+// @vitest-environment jsdom
+import {
+  defaultStudioSlideTheme,
+  type StudioSlideElement,
+  studioSlideHeight,
+  type StudioSlidesDeck,
+  studioSlidesSchemaVersion,
+  studioSlideWidth,
+} from "@zeke/shared/studioSlides";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
+import {
+  createStudioSlidesSession,
+  type StudioSlidesSave,
+  type StudioSlidesSession,
+} from "../src/renderer/lib/studioSlidesSession.ts";
+import { installDialogShims } from "./fakeZeke.tsx";
+
+installDialogShims();
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const shape = (id: string, x: number, y: number): StudioSlideElement => ({
+  id,
+  kind: "shape",
+  shape: "rect",
+  x,
+  y,
+  width: 100,
+  height: 100,
+});
+
+const deckWith = (elements: ReadonlyArray<StudioSlideElement>): StudioSlidesDeck => ({
+  schemaVersion: studioSlidesSchemaVersion,
+  width: studioSlideWidth,
+  height: studioSlideHeight,
+  theme: { ...defaultStudioSlideTheme },
+  slides: [{ id: "slide-1", elements }],
+});
+
+const makeSession = (deck: StudioSlidesDeck): StudioSlidesSession =>
+  createStudioSlidesSession({
+    deck,
+    versionId: "ver-1",
+    versionNumber: 1,
+    canEdit: true,
+    save: vi.fn<StudioSlidesSave>(async () => ({ ok: true, versionId: "ver-2", versionNumber: 2 })),
+    requestLatest: () => undefined,
+    saveDelayMs: 60_000,
+  });
+
+const editor = (session: StudioSlidesSession, title: string) => (
+  <StudioSlidesEditor
+    key={title}
+    session={session}
+    title={title}
+    subtitle="Studio · Only you"
+    charts={[]}
+    assetIds={[]}
+    resolvedAssets={{}}
+    exporting={false}
+    onExportPdf={async () => undefined}
+    onExportPptx={async () => undefined}
+  />
+);
+
+const stageAt = (index = 0): HTMLElement => {
+  const stage = screen.getAllByTestId("slides-stage")[index]!;
+  stage.setPointerCapture = () => undefined;
+  vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, studioSlideWidth, studioSlideHeight),
+  );
+  return stage;
+};
+
+const at = (x: number, y: number) => ({ clientX: x, clientY: y });
+
+const drag = (target: Element, stage: Element, from: [number, number], to: [number, number]) => {
+  fireEvent.pointerDown(target, { pointerId: 1, button: 0, ...at(...from) });
+  fireEvent.pointerMove(stage, { pointerId: 1, ...at(...to), metaKey: true });
+  fireEvent.pointerUp(stage, { pointerId: 1, ...at(...to), metaKey: true });
+};
+
+const click = (stage: HTMLElement, x: number, y: number, shiftKey = false) => {
+  fireEvent.pointerDown(stage, { pointerId: 1, button: 0, ...at(x, y), shiftKey });
+  fireEvent.pointerUp(stage, { pointerId: 1, ...at(x, y), shiftKey });
+};
+
+const status = (index = 0) =>
+  screen.getAllByTestId("slides-stage")[index]!.querySelector('[role="status"]')?.textContent;
+
+const box = (session: StudioSlidesSession, id: string) => {
+  const el = session.getSnapshot().deck.slides[0]!.elements.find((e) => e.id === id)!;
+  return { x: el.x, y: el.y, width: el.width, height: el.height, rotation: el.rotation ?? 0 };
+};
+
+describe("groups", () => {
+  it("groups, transforms the members together, ungroups, and undoes each step", () => {
+    const session = makeSession(
+      deckWith([shape("a", 100, 100), shape("b", 300, 100), shape("c", 700, 500)]),
+    );
+    render(editor(session, "Deck"));
+    const stage = stageAt();
+    click(stage, 150, 150);
+    click(stage, 350, 150, true);
+    fireEvent.keyDown(stage, { key: "g", metaKey: true });
+    const groupId = session.getSnapshot().deck.slides[0]!.elements[0]!.groupId;
+    expect(groupId).toBeDefined();
+    expect(session.getSnapshot().deck.slides[0]!.elements[1]!.groupId).toBe(groupId);
+
+    // Clicking one member selects the whole group.
+    click(stage, 1000, 650);
+    click(stage, 150, 150);
+    expect(status()).toBe("Group of 2 objects selected");
+
+    // Move: both members together (⌘ keeps it free of snapping).
+    drag(stage, stage, [150, 150], [200, 180]);
+    expect(box(session, "a")).toMatchObject({ x: 150, y: 130 });
+    expect(box(session, "b")).toMatchObject({ x: 350, y: 130 });
+
+    // Resize from the group's corner: members scale within the group's box.
+    const corner = stage.querySelector('[data-handle="se"]')!;
+    drag(corner, stage, [450, 230], [750, 330]);
+    expect(box(session, "a")).toMatchObject({ x: 150, y: 130, width: 200, height: 200 });
+    expect(box(session, "b")).toMatchObject({ x: 550, y: 130, width: 200, height: 200 });
+
+    // Turn a quarter about the group's centre (450, 230).
+    const knob = stage.querySelector('[data-handle="rotate"]')!;
+    drag(knob, stage, [450, 100], [700, 230]);
+    const a = box(session, "a");
+    expect(a.rotation).toBe(90);
+    // a's centre (250, 230) swings to (450, 30).
+    expect(a.x + a.width / 2).toBeCloseTo(450, 0);
+    expect(a.y + a.height / 2).toBeCloseTo(30, 0);
+
+    // Ungroup: each object is its own again.
+    fireEvent.keyDown(stage, { key: "g", metaKey: true, shiftKey: true });
+    expect(
+      session.getSnapshot().deck.slides[0]!.elements.every((el) => el.groupId === undefined),
+    ).toBe(true);
+
+    // Undo each step back to the start.
+    act(() => session.undo());
+    expect(box(session, "a").rotation).toBe(90);
+    expect(session.getSnapshot().deck.slides[0]!.elements[0]!.groupId).toBe(groupId);
+    act(() => session.undo());
+    expect(box(session, "a")).toMatchObject({ rotation: 0, width: 200 });
+    act(() => session.undo());
+    expect(box(session, "a")).toMatchObject({ width: 100, x: 150 });
+    act(() => session.undo());
+    expect(box(session, "a")).toMatchObject({ x: 100, y: 100 });
+    act(() => session.undo());
+    expect(session.getSnapshot().deck.slides[0]!.elements[0]!.groupId).toBeUndefined();
+  });
+
+  it("makes one group when the selection holds a group: no groups inside groups", () => {
+    const session = makeSession(
+      deckWith([shape("a", 100, 100), shape("b", 300, 100), shape("c", 700, 500)]),
+    );
+    render(editor(session, "Deck"));
+    const stage = stageAt();
+    click(stage, 150, 150);
+    click(stage, 350, 150, true);
+    fireEvent.keyDown(stage, { key: "g", metaKey: true });
+    click(stage, 150, 150);
+    click(stage, 750, 550, true);
+    fireEvent.keyDown(stage, { key: "g", metaKey: true });
+    const ids = new Set(session.getSnapshot().deck.slides[0]!.elements.map((el) => el.groupId));
+    expect(ids.size).toBe(1);
+    expect([...ids][0]).toBeDefined();
+  });
+
+  it("pastes a group into another deck with a new group id", () => {
+    const deckA = makeSession(
+      deckWith([
+        { ...shape("a", 100, 100), groupId: "g1" },
+        { ...shape("b", 300, 100), groupId: "g1" },
+      ]),
+    );
+    const deckB = makeSession(deckWith([]));
+    render(
+      <>
+        {editor(deckA, "A")}
+        {editor(deckB, "B")}
+      </>,
+    );
+    const stageA = stageAt(0);
+    const stageB = stageAt(1);
+    const store = new Map<string, string>();
+    const clipboardData = {
+      setData: (type: string, value: string) => store.set(type, value),
+      getData: (type: string) => store.get(type) ?? "",
+    };
+    click(stageA, 150, 150);
+    expect(status(0)).toBe("Group of 2 objects selected");
+    fireEvent.copy(stageA, { clipboardData });
+    fireEvent.paste(stageB, { clipboardData });
+    const pasted = deckB.getSnapshot().deck.slides[0]!.elements;
+    expect(pasted).toHaveLength(2);
+    expect(pasted[0]!.groupId).toBeDefined();
+    expect(pasted[0]!.groupId).toBe(pasted[1]!.groupId);
+    expect(pasted[0]!.groupId).not.toBe("g1");
+    act(() => deckB.undo());
+    expect(deckB.getSnapshot().deck.slides[0]!.elements).toHaveLength(0);
+  });
+});

@@ -200,6 +200,15 @@ const validateElementBase = (
     }
   }
 
+  let groupId: string | undefined;
+  if (rawEl.groupId !== undefined) {
+    if (!isSafeIdString(rawEl.groupId)) {
+      push(`${elPath}.groupId`, "invalid_payload", "Element groupId is invalid.");
+    } else {
+      groupId = rawEl.groupId;
+    }
+  }
+
   return {
     id: elId,
     x: typeof x === "number" ? x : 0,
@@ -209,6 +218,7 @@ const validateElementBase = (
     ...(rotation !== undefined ? { rotation } : {}),
     ...(opacity !== undefined ? { opacity } : {}),
     ...(zIndex !== undefined ? { zIndex } : {}),
+    ...(groupId !== undefined ? { groupId } : {}),
   };
 };
 

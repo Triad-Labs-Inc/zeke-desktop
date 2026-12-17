@@ -6,7 +6,7 @@ import {
   slideClipboardText,
   studioSlidesClipboardType,
 } from "@zeke/shared/studioSlidesClipboard";
-import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
+import { type StudioSlidesCommand, withWholeGroups } from "@zeke/shared/studioSlidesCommands";
 import {
   boundsOfBoxes,
   boxContainsPoint,
@@ -14,6 +14,8 @@ import {
   snapLinesFor,
   snapRect,
   snapToEqualGap,
+  rotateBoxAbout,
+  boxCentre,
   type GapMark,
   boxBounds,
   elementBox,
@@ -61,7 +63,11 @@ import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
 import {
   arrangeCommand,
   arrangements,
+  canGroup,
+  groupCommand,
+  isOneGroup,
   setGeometryCommand,
+  ungroupCommand,
 } from "./studio-slides-object-actions.ts";
 import { BoxOutline, SelectionFrame } from "./studio-slides-selection-frame.tsx";
 
@@ -160,7 +166,11 @@ type DragGesture = {
       /** The smallest width and height: 0 for a single line. */
       readonly minSize: number;
     }
-  | { readonly kind: "rotate" }
+  | {
+      readonly kind: "rotate";
+      /** For a group, the frame its members turn about; null for one object. */
+      readonly groupFrame: SlideBox | null;
+    }
 );
 
 type Gesture = { readonly pointerId: number } & (
@@ -170,7 +180,7 @@ type Gesture = { readonly pointerId: number } & (
       readonly startScreen: SlidePoint;
       readonly start: SlidePoint;
       /** Pressed on an already selected object without Shift; a click alone selects only it. */
-      readonly narrowTo: string | null;
+      readonly narrowTo: ReadonlyArray<string> | null;
       /** Where the objects a drag would move were at the press. */
       readonly startBoxes: ReadonlyMap<string, SlideBox>;
       /** Whether dragging moves them: not in a read-only deck, nor after Shift took one out. */
@@ -186,27 +196,38 @@ type Gesture = { readonly pointerId: number } & (
     }
 );
 
-/** What a press on `hitId` selects. */
+/**
+ * What a press selects. `unit` is the object pressed, or its whole group:
+ * a group is selected, moved and Shift-clicked as one.
+ */
 const pressSelection = (
   selectedIds: ReadonlyArray<string>,
-  hitId: string,
+  unit: ReadonlyArray<string>,
   shiftKey: boolean,
 ): {
   readonly ids: ReadonlyArray<string>;
-  readonly narrowTo: string | null;
+  readonly narrowTo: ReadonlyArray<string> | null;
   readonly removed: boolean;
 } => {
-  const isSelected = selectedIds.includes(hitId);
+  const isSelected = unit.every((id) => selectedIds.includes(id));
   if (shiftKey) {
     return isSelected
-      ? { ids: selectedIds.filter((id) => id !== hitId), narrowTo: null, removed: true }
-      : { ids: [...selectedIds, hitId], narrowTo: null, removed: false };
+      ? { ids: selectedIds.filter((id) => !unit.includes(id)), narrowTo: null, removed: true }
+      : {
+          ids: [...selectedIds, ...unit.filter((id) => !selectedIds.includes(id))],
+          narrowTo: null,
+          removed: false,
+        };
   }
   if (!isSelected) {
-    return { ids: [hitId], narrowTo: null, removed: false };
+    return { ids: unit, narrowTo: null, removed: false };
   }
-  // A plain click on one of several selected objects selects only it, unless it drags.
-  return { ids: selectedIds, narrowTo: selectedIds.length > 1 ? hitId : null, removed: false };
+  // A plain click on one of several selected units selects only it, unless it drags.
+  return {
+    ids: selectedIds,
+    narrowTo: selectedIds.length > unit.length ? unit : null,
+    removed: false,
+  };
 };
 
 /** Where a drag puts its objects, and the guides a move snapped to. */
@@ -282,12 +303,23 @@ const dragPreview = (
         gaps: [],
       };
     }
-    case "rotate":
+    case "rotate": {
+      const { groupFrame } = gesture;
       return {
-        boxes: place((box) => ({ ...box, rotation: rotationTowards(box, point, shiftKey) })),
+        boxes:
+          groupFrame === null
+            ? place((box) => ({ ...box, rotation: rotationTowards(box, point, shiftKey) }))
+            : place((box) =>
+                rotateBoxAbout(
+                  box,
+                  boxCentre(groupFrame),
+                  rotationTowards(groupFrame, point, shiftKey),
+                ),
+              ),
         guides: noGuides,
         gaps: [],
       };
+    }
     default: {
       const exhaustive: never = gesture;
       return exhaustive;
@@ -364,6 +396,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     return elementsBottomUp(slide.elements).filter((el) => ids.has(el.id));
   }, [selection, slide.elements]);
   const selectedIds = useMemo(() => selected.map((el) => el.id), [selected]);
+  // The selection is exactly one group: it turns, and reads, as one.
+  const oneGroup = isOneGroup(selected);
+  const turnable = selected.length === 1 || oneGroup;
 
   const shownSlide = useMemo(() => {
     const preview = drag?.boxes;
@@ -442,7 +477,11 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       });
       return;
     }
-    const press = pressSelection(selectedIds, hit.id, event.shiftKey);
+    const press = pressSelection(
+      selectedIds,
+      [...withWholeGroups(slide.elements, [hit.id])],
+      event.shiftKey,
+    );
     select(press.ids);
     begin(event, {
       kind: "press",
@@ -478,8 +517,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   };
 
   const onKnobPointerDown = (event: PointerEvent<HTMLElement>) => {
-    const only = selected[0];
-    if (!canEdit || event.button !== 0 || selected.length !== 1 || only === undefined) {
+    if (!canEdit || event.button !== 0 || !turnable) {
       return;
     }
     event.stopPropagation();
@@ -491,7 +529,8 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       kind: "rotate",
       pointerId: event.pointerId,
       start: point,
-      startBoxes: boxesOf([only.id]),
+      startBoxes: boxesOf(selectedIds),
+      groupFrame: oneGroup ? selectionFrame(selected.map(elementBox)) : null,
     });
   };
 
@@ -507,7 +546,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       const touched = slide.elements
         .filter((el) => rectTouchesBox(rect, elementBox(el)))
         .map((el) => el.id);
-      select([...new Set([...gesture.base, ...touched])]);
+      select([...withWholeGroups(slide.elements, [...gesture.base, ...touched])]);
       return;
     }
     if (gesture.kind === "press") {
@@ -569,7 +608,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     setMarquee(null);
     if (gesture.kind === "press") {
       if (gesture.narrowTo !== null) {
-        select([gesture.narrowTo]);
+        select(gesture.narrowTo);
       }
       return;
     }
@@ -645,16 +684,24 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     );
 
   const stepThroughObjects = (event: KeyboardEvent<HTMLDivElement>) => {
-    const order = slide.elements.map((el) => el.id);
-    const current = selectedIds.length === 1 ? order.indexOf(selectedIds[0]!) : -1;
+    // Each object on its own, or each group as one, in list order.
+    const units: Array<ReadonlyArray<string>> = [];
+    for (const el of slide.elements) {
+      if (!units.some((unit) => unit.includes(el.id))) {
+        units.push([...withWholeGroups(slide.elements, [el.id])]);
+      }
+    }
+    const current = units.findIndex(
+      (unit) => unit.length === selectedIds.length && unit.every((id) => selectedIds.includes(id)),
+    );
     const next = event.shiftKey ? (current === -1 ? -1 : current - 1) : current + 1;
-    if (next < 0 || next >= order.length) {
+    if (next < 0 || next >= units.length) {
       // Past either end, Tab leaves the slide as usual.
       select([]);
       return;
     }
     event.preventDefault();
-    select([order[next]!]);
+    select(units[next]!);
   };
 
   /**
@@ -697,6 +744,15 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       return;
     }
     if (!canEdit || selectedIds.length === 0) {
+      return;
+    }
+    if (mod && !event.altKey && key === "g") {
+      event.preventDefault();
+      if (event.shiftKey) {
+        apply([ungroupCommand(slide, selected)]);
+      } else if (canGroup(selected)) {
+        apply([groupCommand(slide, selected)]);
+      }
       return;
     }
     const arrangement = mod
@@ -758,7 +814,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       ? ""
       : single !== undefined
         ? `${describeElement(single)} selected`
-        : `${selected.length} objects selected`;
+        : oneGroup
+          ? `Group of ${selected.length} objects selected`
+          : `${selected.length} objects selected`;
 
   return (
     <div
@@ -767,7 +825,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       role="group"
       aria-roledescription="slide canvas"
       aria-label={`Slide ${slideNumber}`}
-      aria-keyshortcuts="Tab Shift+Tab Escape Meta+A Meta+D Delete ArrowLeft ArrowRight ArrowUp ArrowDown Meta+] Meta+["
+      aria-keyshortcuts="Tab Shift+Tab Escape Meta+A Meta+D Delete ArrowLeft ArrowRight ArrowUp ArrowDown Meta+] Meta+[ Meta+G Shift+Meta+G"
       tabIndex={0}
       onPointerDown={onStagePointerDown}
       onPointerMove={onPointerMove}
@@ -805,7 +863,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
             box={frame}
             scale={scale}
             handles={single !== undefined ? slideResizeHandles : slideCornerHandles}
-            knob={single !== undefined}
+            knob={turnable}
             interactive={canEdit}
             onHandlePointerDown={onHandlePointerDown}
             onKnobPointerDown={onKnobPointerDown}
