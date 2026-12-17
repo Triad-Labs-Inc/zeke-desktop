@@ -10,11 +10,11 @@ export interface SlideTextComposition {
   /** Before the view shows a transaction: keeps the held line layout in step with it. */
   readonly beforeUpdate: (view: EditorView, tr: Transaction, next: EditorState) => void;
   /**
-   * After the view shows a change of the person's: whether it belongs to a
-   * composition, held while it runs and sent with its last change. False
-   * for a change to send at once.
+   * After the view shows a change of the person's: holds it while a
+   * composition runs, or sends the held composition with it when this is
+   * its last change. False for a change to send at once.
    */
-  readonly takesChange: (view: EditorView, tr: Transaction) => boolean;
+  readonly holdOrSendChange: (view: EditorView, tr: Transaction) => boolean;
   /** The line layout to draw. */
   readonly decorations: (state: EditorState) => DecorationSet;
   /** Sends a composition not yet sent, before the view goes as editing ends. */
@@ -86,7 +86,7 @@ export const createSlideTextComposition = ({
         ? (heldLayout ?? layout(view.state.doc)).map(tr.mapping, next.doc)
         : null;
     },
-    takesChange: (view, tr) => {
+    holdOrSendChange: (view, tr) => {
       if (view.composing) {
         startDoc ??= tr.before;
         return true;

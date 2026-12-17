@@ -436,7 +436,11 @@ export const StudioSlidesTextEditor = memo(function StudioSlidesTextEditor({
         composition.beforeUpdate(view, tr, next);
         // The view shows the change first, so a deck update it causes finds them equal.
         view.updateState(next);
-        if (tr.docChanged && tr.getMeta(fromDeck) !== true && !composition.takesChange(view, tr)) {
+        if (
+          tr.docChanged &&
+          tr.getMeta(fromDeck) !== true &&
+          !composition.holdOrSendChange(view, tr)
+        ) {
           const { commands, typing } = slideTextTransactionCommands(tr, target());
           // A paste, cut or drop is its own undo step, as formatting is.
           const pasted = ["paste", "drop", "cut"].includes(String(tr.getMeta("uiEvent")));
