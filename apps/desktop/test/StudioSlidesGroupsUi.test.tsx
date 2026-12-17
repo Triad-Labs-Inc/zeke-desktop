@@ -98,6 +98,8 @@ const box = (session: StudioSlidesSession, id: string) => {
   return { x: el.x, y: el.y, width: el.width, height: el.height, rotation: el.rotation ?? 0 };
 };
 
+const elementsOf = (session: StudioSlidesSession) => session.getSnapshot().deck.slides[0]!.elements;
+
 describe("groups", () => {
   it("groups, transforms the members together, ungroups, and undoes each step", () => {
     const session = makeSession(
@@ -206,6 +208,65 @@ describe("groups", () => {
     expect(pasted[0]!.groupId).not.toBe("g1");
     act(() => deckB.undo());
     expect(deckB.getSnapshot().deck.slides[0]!.elements).toHaveLength(0);
+  });
+
+  it("keeps the copies selected after ⌘D and ⌘V, so → moves the copies", () => {
+    const deckA = makeSession(
+      deckWith([
+        { ...shape("a", 100, 100), groupId: "g1" },
+        { ...shape("b", 300, 100), groupId: "g1" },
+      ]),
+    );
+    const deckB = makeSession(deckWith([]));
+    render(
+      <>
+        {editor(deckA, "A")}
+        {editor(deckB, "B")}
+      </>,
+    );
+    const stageA = stageAt(0);
+    const stageB = stageAt(1);
+    const store = new Map<string, string>();
+    const clipboardData = {
+      setData: (type: string, value: string) => store.set(type, value),
+      getData: (type: string) => store.get(type) ?? "",
+    };
+
+    click(stageA, 150, 150);
+    fireEvent.keyDown(stageA, { key: "d", metaKey: true });
+    expect(elementsOf(deckA)).toHaveLength(4);
+    expect(status(0)).toBe("Group of 2 objects selected");
+    const [, , copyA, copyB] = elementsOf(deckA);
+    fireEvent.keyDown(stageA, { key: "ArrowRight" });
+    expect(box(deckA, "a").x).toBe(100);
+    expect(box(deckA, "b").x).toBe(300);
+    expect(box(deckA, copyA!.id).x).toBe(copyA!.x + 1);
+    expect(box(deckA, copyB!.id).x).toBe(copyB!.x + 1);
+
+    click(stageA, 150, 150);
+    fireEvent.copy(stageA, { clipboardData });
+    fireEvent.paste(stageB, { clipboardData });
+    expect(status(1)).toBe("Group of 2 objects selected");
+    const pasted = elementsOf(deckB);
+    expect(pasted).toHaveLength(2);
+    fireEvent.keyDown(stageB, { key: "ArrowRight" });
+    expect(elementsOf(deckB).map((el) => el.x)).toEqual(pasted.map((el) => el.x + 1));
+  });
+
+  it("grows one turned object along its own sides, keeping its shape", () => {
+    for (const rotation of [90, 45]) {
+      const session = makeSession(
+        deckWith([{ ...shape("a", 500, 300), width: 200, height: 50, rotation }]),
+      );
+      render(editor(session, `Deck ${rotation}`));
+      const stage = stageAt();
+      click(stage, 600, 325);
+      expect(status()).toBe("Shape selected");
+      fireEvent.keyDown(stage, { key: "ArrowRight", altKey: true, shiftKey: true });
+      fireEvent.keyDown(stage, { key: "ArrowUp", altKey: true });
+      expect(box(session, "a")).toMatchObject({ width: 210, height: 49, rotation });
+      cleanup();
+    }
   });
 
   it("aligns, turns and grows a group as one object, keeping its layout", () => {

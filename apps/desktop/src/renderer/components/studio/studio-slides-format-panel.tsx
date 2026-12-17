@@ -1,7 +1,6 @@
 import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import {
   elementBox,
-  minElementSize,
   roundTenth,
   scaleBoxInto,
   selectionFrame,
@@ -23,6 +22,7 @@ import {
   canGroup,
   canUngroup,
   groupCommand,
+  minFrameSize,
   ungroupCommand,
   distributeCommand,
   distributions,
@@ -89,7 +89,7 @@ export const StudioSlidesFormatPanel = memo(function StudioSlidesFormatPanel({
   const boxes = selected.map(elementBox);
   const only = boxes.length === 1 ? boxes[0] : undefined;
   const frame = selectionFrame(boxes);
-  const minSize = only !== undefined ? minElementSize(selected[0]!) : 1;
+  const minSize = minFrameSize(selected);
   if (frame === null) {
     // Kept in place with nothing selected, so the slide beside it never moves.
     return (

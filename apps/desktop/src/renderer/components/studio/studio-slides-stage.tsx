@@ -13,7 +13,6 @@ import {
   boxesStillAt,
   elementBox,
   elementsBottomUp,
-  minElementSize,
   moveBox,
   moveSnapTargets,
   rectBetween,
@@ -56,6 +55,7 @@ import {
   canGroup,
   groupCommand,
   grownBoxes,
+  minFrameSize,
   setGeometryCommand,
   ungroupCommand,
 } from "./studio-slides-object-actions.ts";
@@ -324,7 +324,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       start: point,
       handle,
       frame,
-      minSize: startBoxes.size === 1 ? minElementSize(selected[0]!) : 1,
+      minSize: minFrameSize(selected),
       startBoxes,
     });
   };
@@ -456,7 +456,9 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       plan.elements.length > 0 &&
       apply(plan.elements.map((element) => ({ type: "add_element", slideId: slide.id, element })))
     ) {
-      select(plan.elements.map((el) => el.id));
+      // Not through `select`: the copies are not on `slide` yet, and a paste
+      // always holds whole groups.
+      onSelectionChange(plan.elements.map((el) => el.id));
     }
     if (plan.skipped > 0) {
       onNotice(

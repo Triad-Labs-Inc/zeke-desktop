@@ -56,11 +56,15 @@ const unitsOf = (
   return selectionUnits(selected).map((ids) => ids.map((id) => byId.get(id)!));
 };
 
-/** A unit's upright bounds, as a box. */
+/** A unit's upright bounds, as a box. A unit always holds at least one object. */
 const unitFrame = (unit: ReadonlyArray<StudioSlideElement>): SlideBox => ({
-  ...(boundsOfBoxes(unit.map(elementBox)) ?? elementBox(unit[0]!)),
+  ...boundsOfBoxes(unit.map(elementBox))!,
   rotation: 0,
 });
+
+/** The smallest a selection's frame may get: one object keeps its own smallest size. */
+export const minFrameSize = (selected: ReadonlyArray<StudioSlideElement>): number =>
+  selected.length === 1 ? minElementSize(selected[0]!) : 1;
 
 /** Moves every member of each unit by the shift its frame took. */
 const shiftUnits = (
@@ -135,7 +139,10 @@ export const turnCommand = (
     ),
   );
 
-/** Grows each unit by `dw` and `dh`: an object on its own, a group scaled within its bounds. */
+/**
+ * Grows each unit by `dw` and `dh`: an object its own box, turned or not, and a
+ * group scaled within its upright bounds.
+ */
 export const grownBoxes = (
   selected: ReadonlyArray<StudioSlideElement>,
   dw: number,
@@ -143,22 +150,28 @@ export const grownBoxes = (
 ): ReadonlyMap<string, SlideBox> =>
   new Map(
     unitsOf(selected).flatMap((unit) => {
+      if (unit.length === 1) {
+        const el = unit[0]!;
+        const box = elementBox(el);
+        const min = minElementSize(el);
+        return [
+          [
+            el.id,
+            {
+              ...box,
+              width: Math.max(min, box.width + dw),
+              height: Math.max(min, box.height + dh),
+            },
+          ] as const,
+        ];
+      }
       const frame = unitFrame(unit);
-      const min = unit.length === 1 ? minElementSize(unit[0]!) : 1;
       const to = {
         ...frame,
-        width: Math.max(min, frame.width + dw),
-        height: Math.max(min, frame.height + dh),
+        width: Math.max(1, frame.width + dw),
+        height: Math.max(1, frame.height + dh),
       };
-      return unit.map((el) => {
-        const box = elementBox(el);
-        return [
-          el.id,
-          unit.length === 1
-            ? { ...box, width: to.width, height: to.height }
-            : scaleBoxInto(box, frame, to),
-        ] as const;
-      });
+      return unit.map((el) => [el.id, scaleBoxInto(elementBox(el), frame, to)] as const);
     }),
   );
 
