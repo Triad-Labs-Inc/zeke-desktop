@@ -24,14 +24,12 @@ import {
   memo,
   type ReactNode,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
-import { escapeClosesPreview } from "../../lib/previewEscape.ts";
 import {
   type SlidesSession,
   type SlidesSessionProblem,
@@ -224,22 +222,6 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-
-  // Escape closes the editor, as it closes other previews, unless it belongs
-  // to a text field, an open menu or dialog, or the presentation.
-  useEffect(() => {
-    if (onClose === undefined) {
-      return undefined;
-    }
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      // Unlike other previews, the editor has its own text fields, where Escape is for the text.
-      if (escapeClosesPreview(event) && !isEditableTarget(event.target)) {
-        leave(onClose);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [leave, onClose]);
 
   const apply = useCallback(
     (...args: Parameters<SlidesSession["apply"]>) => {

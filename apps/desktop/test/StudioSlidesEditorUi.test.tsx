@@ -379,10 +379,29 @@ describe("<StudioSlidesEditor>", () => {
     expect(screen.queryByTestId("decks-conflict-banner")).toBeNull();
     expect(railButtons()).toHaveLength(2);
 
-    // Escape closes the editor, but not while typing in the notes.
-    fireEvent.keyDown(notesField(), { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it("never closes the deck on Escape: from a thumbnail, the slide, the notes or the page", async () => {
+    const { session } = makeSession();
+    const onClose = vi.fn<() => void>();
+    renderEditor(session, { onClose });
+    const stage = screen.getByTestId("slides-stage");
+    for (const target of [railButtons()[1]!, stage, notesField(), document.body]) {
+      target.focus();
+      fireEvent.keyDown(target, { key: "Escape" });
+    }
+    // Escape with an object selected clears the selection and leaves the deck open.
+    stage.focus();
+    fireEvent.keyDown(stage, { key: "a", metaKey: true });
+    expect(screen.getByText(/objects selected$/)).toBeTruthy();
+    fireEvent.keyDown(stage, { key: "Escape" });
+    expect(screen.queryByText(/objects selected$/)).toBeNull();
+    await act(async () => undefined);
     expect(onClose).not.toHaveBeenCalled();
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.getByRole("region", { name: "Q4 Review slides editor" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
@@ -400,7 +419,7 @@ describe("<StudioSlidesEditor>", () => {
     fireEvent.change(notesField(), { target: { value: "Last words" } });
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     // A second close while the save runs does not close twice.
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(onClose).not.toHaveBeenCalled();
 
@@ -412,7 +431,7 @@ describe("<StudioSlidesEditor>", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("asks before Escape closes the editor while a change cannot be saved", async () => {
+  it("asks before Close leaves the editor while a change cannot be saved", async () => {
     const save = vi.fn<StudioSlidesSave>(async () => ({
       ok: false,
       conflict: true,
@@ -424,7 +443,7 @@ describe("<StudioSlidesEditor>", () => {
     renderEditor(session, { onClose });
     fireEvent.change(notesField(), { target: { value: "Mine" } });
     await screen.findByTestId("decks-conflict-banner");
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(await screen.findByRole("alertdialog", { name: "Leave without saving?" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Leave without saving" }));
     expect(onClose).toHaveBeenCalledTimes(1);

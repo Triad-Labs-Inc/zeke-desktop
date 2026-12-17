@@ -525,7 +525,6 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       return;
     }
     if (event.key === "Escape" && selectedIds.length > 0) {
-      // Handled here, so the editor itself does not close.
       event.preventDefault();
       select([]);
       return;
