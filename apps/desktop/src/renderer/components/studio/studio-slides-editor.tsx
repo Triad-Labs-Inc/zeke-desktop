@@ -150,6 +150,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const safeIndex = Math.max(0, Math.min(slideCount - 1, currentIndex));
   const currentSlide = deck.slides[safeIndex];
   const [zoom, setZoom] = useState<SlidesZoom>("fit");
+  // In a narrow pane the Format panel opens over the slide only when asked.
+  const [formatOpen, setFormatOpen] = useState(false);
   // The selected objects on the current slide. A new slide starts with none;
   // objects another writer removed drop out.
   const [selection, setSelection] = useState<ReadonlyArray<string>>([]);
@@ -440,6 +442,23 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           {canEdit && currentSlide !== undefined ? (
             <ObjectMenus slide={currentSlide} selected={selectedElements} apply={apply} />
           ) : null}
+          {compact ? (
+            <ToolbarButton
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="md"
+                  aria-pressed={formatOpen}
+                  disabled={selectedElements.length === 0}
+                  onClick={() => setFormatOpen((open) => !open)}
+                  className="h-[30px] px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+                />
+              }
+            >
+              Format
+            </ToolbarButton>
+          ) : null}
         </Toolbar>
         <div className="flex min-w-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
           {!canEdit ? <span>Read-only</span> : null}
@@ -499,7 +518,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       ) : null}
 
       {alternateView ?? (
-        <div className="flex min-h-0 flex-1">
+        <div className="relative flex min-h-0 flex-1">
           <StudioSlidesRail
             deck={deck}
             charts={charts}
@@ -544,13 +563,16 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               />
             ) : null}
           </div>
-          {currentSlide !== undefined && selectedElements.length > 0 ? (
-            <StudioSlidesFormatPanel
-              slide={currentSlide}
-              selected={selectedElements}
-              canEdit={canEdit}
-              apply={apply}
-            />
+          {currentSlide !== undefined && selectedElements.length > 0 && (!compact || formatOpen) ? (
+            // Beside the slide when there is room; over its right side in a narrow pane.
+            <div className={compact ? "absolute inset-y-0 right-0 z-10 flex shadow-lg" : "flex"}>
+              <StudioSlidesFormatPanel
+                slide={currentSlide}
+                selected={selectedElements}
+                canEdit={canEdit}
+                apply={apply}
+              />
+            </div>
           ) : null}
         </div>
       )}
