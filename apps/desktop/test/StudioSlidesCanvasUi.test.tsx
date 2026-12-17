@@ -379,6 +379,19 @@ describe("editing objects on the slide", () => {
     expect(selectionStatus()?.textContent).toBe("Text box, Alpha selected");
   });
 
+  it("ends a drag unsaved if the pointer is lost without a release", () => {
+    const session = makeSession(twoBoxes);
+    renderEditor(session);
+    const stage = stageAt(1);
+    fireEvent.pointerDown(stage, { pointerId: 1, button: 0, ...at(1, 150, 150) });
+    fireEvent.pointerMove(stage, { pointerId: 1, ...at(1, 300, 300) });
+    fireEvent.lostPointerCapture(stage, { pointerId: 1 });
+    expect(elementOf(session, "a")).toMatchObject({ x: 100, y: 100 });
+    // Keys work again at once.
+    fireEvent.keyDown(stage, { key: "ArrowRight" });
+    expect(elementOf(session, "a")).toMatchObject({ x: 101 });
+  });
+
   it("selects in a read-only deck, for copying, but moves nothing", () => {
     const session = createStudioSlidesSession({
       deck: twoBoxes,

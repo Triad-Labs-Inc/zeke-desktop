@@ -671,6 +671,8 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       onPointerMove={onPointerMove}
       onPointerUp={(event) => endGesture(event, false)}
       onPointerCancel={(event) => endGesture(event, true)}
+      // If the pointer is lost without a release, the drag ends unsaved.
+      onLostPointerCapture={(event) => endGesture(event, true)}
       onKeyDownCapture={holdDuringDrag}
       onCopyCapture={holdDuringDrag}
       onCutCapture={holdDuringDrag}
