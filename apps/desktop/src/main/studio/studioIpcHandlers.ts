@@ -9,6 +9,7 @@ import {
   type StudioChat,
   StudioChatId,
   StudioClientRequestId,
+  StudioProvider,
   type StudioRun,
   StudioRunId,
   WorkspaceId,
@@ -19,6 +20,8 @@ import {
   type StudioChannel,
   type StudioChatPage,
   StudioIpcChannel,
+  type StudioProviderActionResult,
+  studioProviderActionKinds,
   type StudioSnapshot,
 } from "../../studioIpc.ts";
 import { Studio } from "./Studio.ts";
@@ -144,6 +147,15 @@ const decodeCapabilities = Schema.decodeUnknownOption(
   Schema.Struct({ refresh: Schema.optionalKey(Schema.Boolean) }),
 );
 
+const decodeProviderAction = Schema.decodeUnknownOption(
+  Schema.Struct({
+    provider: StudioProvider,
+    action: Schema.Literals(studioProviderActionKinds),
+    authUrl: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2048)))),
+    expectedScope: Schema.optionalKey(ExpectedScopeSchema),
+  }),
+);
+
 const decodeAccountAction = Schema.decodeUnknownOption(Schema.Struct({ accountId: AccountId }));
 
 const invalidRequest = (what: string): Effect.Effect<StudioAnswer<never>> =>
@@ -197,6 +209,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.getStudioCapabilities]: (
     input: unknown,
   ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
+  readonly [StudioIpcChannel.triggerStudioProviderAction]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioProviderActionResult>>;
   readonly [StudioIpcChannel.hasStudioAccountData]: (input: unknown) => Effect.Effect<boolean>;
   readonly [StudioIpcChannel.deleteStudioAccountData]: (
     input: unknown,
@@ -264,6 +279,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       const req = decodeCapabilities(input);
       return studio.getCapabilities(Option.isSome(req) ? req.value.refresh === true : false);
     },
+
+    [StudioIpcChannel.triggerStudioProviderAction]: onValid(
+      decodeProviderAction,
+      "provider action request",
+      (req) => studio.triggerProviderAction(req),
+    ),
 
     [StudioIpcChannel.hasStudioAccountData]: (input) => {
       const req = decodeAccountAction(input);

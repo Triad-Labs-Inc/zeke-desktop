@@ -11,8 +11,13 @@ import type { StudioAnswer, StudioZekeApi } from "../../studioIpc.ts";
 import {
   buildRunTarget,
   modelsForProvider,
+  readStickyEfforts,
+  readStudioFavorites,
   reconcileModelSelection,
   resolveEffortForModel,
+  studioModelKey,
+  writeStickyEfforts,
+  writeStudioFavorites,
 } from "./studioModels.ts";
 import { removeChatsFromState } from "./studioPatches.ts";
 import { createStudioStoreSync } from "./studioStoreSync.ts";
@@ -50,6 +55,8 @@ export const createStudioStore = (
   let sendInFlight = false;
   let lastReportedVisibleChat: string | null | undefined = undefined;
   let lastReportedScope: StudioScope | null = null;
+  let capabilitiesRequestSeq = 0;
+  let capabilitiesVersion = 0;
 
   return createStore<StudioStoreSlice>((set, get) => {
     const syncMainVisibility = () => {
@@ -82,6 +89,7 @@ export const createStudioStore = (
         },
         userPickedModel: state.userPickedModel,
         capabilities,
+        stickyEfforts: state.stickyEfforts,
       });
       // Intentionally NEVER touches `selectedPermissionMode` or `draftsByChat`.
       return {
@@ -110,6 +118,7 @@ export const createStudioStore = (
         selectedModel: reconciled.model,
         selectedReasoningEffort: reconciled.reasoningEffort,
         selectedPermissionMode: target.options.permissionMode,
+        userPickedModel: true,
       };
     };
 
@@ -120,6 +129,10 @@ export const createStudioStore = (
       syncMainVisibility,
       reconcileCapabilitiesIntoState,
       applyTargetFromChat,
+      getCapabilitiesVersion: () => capabilitiesVersion,
+      onCapabilitiesPublished: () => {
+        capabilitiesVersion += 1;
+      },
       onRequestCapabilities: () => {
         void actions.refreshCapabilities(false);
       },
@@ -130,6 +143,8 @@ export const createStudioStore = (
       sendInFlight = false;
       lastReportedVisibleChat = undefined;
       lastReportedScope = null;
+      capabilitiesRequestSeq += 1;
+      capabilitiesVersion += 1;
     };
 
     const runScopedAction = async <T>(options: {
@@ -186,10 +201,14 @@ export const createStudioStore = (
           return;
         }
         resetTransientTrackers();
+        const favorites = nextScope !== null ? readStudioFavorites(nextScope) : [];
+        const stickyEfforts = nextScope !== null ? readStickyEfforts(nextScope) : {};
         set({
           scope: nextScope,
           scopeGeneration: prev.scopeGeneration + 1,
           ...initialScopedFields(),
+          favorites,
+          stickyEfforts,
         });
         if (nextScope !== null) {
           void sync.fetchSnapshot(true);
@@ -227,8 +246,14 @@ export const createStudioStore = (
 
       selectChat: async (chatId) => {
         const state = get();
+        const nextSelectionEpoch = state.selectionEpoch + 1;
         if (chatId === null) {
-          set({ selectedChatId: null, selectedPermissionMode: "supervised", actionError: null });
+          set({
+            selectedChatId: null,
+            selectedPermissionMode: "supervised",
+            selectionEpoch: nextSelectionEpoch,
+            actionError: null,
+          });
           syncMainVisibility();
           return;
         }
@@ -239,8 +264,13 @@ export const createStudioStore = (
             ? applyTargetFromChat(existingPage.chat.lastTarget)
             : summary !== undefined
               ? applyTargetFromChat(summary.chat.lastTarget)
-              : {};
-        set({ selectedChatId: chatId, actionError: null, ...targetUpdate });
+              : { selectedPermissionMode: "supervised" as StudioPermissionMode };
+        set({
+          selectedChatId: chatId,
+          selectionEpoch: nextSelectionEpoch,
+          actionError: null,
+          ...targetUpdate,
+        });
         syncMainVisibility();
         if (existingPage === undefined || state.dirtyChats[chatId] === true) {
           await sync.fetchChatPage(chatId, false);
@@ -248,7 +278,12 @@ export const createStudioStore = (
       },
 
       startNewChat: () => {
-        set({ selectedChatId: null, selectedPermissionMode: "supervised", actionError: null });
+        set((prev) => ({
+          selectedChatId: null,
+          selectedPermissionMode: "supervised",
+          selectionEpoch: prev.selectionEpoch + 1,
+          actionError: null,
+        }));
         syncMainVisibility();
       },
 
@@ -277,19 +312,129 @@ export const createStudioStore = (
 
       setModelSelection: (provider, model) => {
         const state = get();
+        const key = studioModelKey(provider, model);
         const choice = modelsForProvider(provider, state.capabilities).find(
           (entry) => entry.model === model,
+        );
+        const nextEffort = resolveEffortForModel(
+          choice,
+          state.stickyEfforts[key] ?? state.selectedReasoningEffort,
         );
         set({
           selectedProvider: provider,
           selectedModel: model,
-          selectedReasoningEffort: resolveEffortForModel(choice, state.selectedReasoningEffort),
+          selectedReasoningEffort: nextEffort,
           userPickedModel: true,
+          selectionEpoch: state.selectionEpoch + 1,
+        });
+      },
+
+      setReasoningEffort: (effort) => {
+        const state = get();
+        const key = studioModelKey(state.selectedProvider, state.selectedModel);
+        const choice = modelsForProvider(state.selectedProvider, state.capabilities).find(
+          (entry) => entry.model === state.selectedModel,
+        );
+        const resolved = resolveEffortForModel(choice, effort);
+        if (resolved === undefined) {
+          return;
+        }
+        const nextStickyEfforts = { ...state.stickyEfforts, [key]: resolved };
+        writeStickyEfforts(nextStickyEfforts, state.scope);
+        set({
+          selectedReasoningEffort: resolved,
+          stickyEfforts: nextStickyEfforts,
+          selectionEpoch: state.selectionEpoch + 1,
         });
       },
 
       setPermissionMode: (mode) => {
-        set({ selectedPermissionMode: mode });
+        set((prev) => ({
+          selectedPermissionMode: mode,
+          selectionEpoch: prev.selectionEpoch + 1,
+        }));
+      },
+
+      setRunTarget: (target) => {
+        const state = get();
+        const key = studioModelKey(target.provider, target.model);
+        const choice = modelsForProvider(target.provider, state.capabilities).find(
+          (entry) => entry.model === target.model,
+        );
+        const resolvedEffort = resolveEffortForModel(
+          choice,
+          target.options.reasoningEffort ?? state.stickyEfforts[key],
+        );
+        let nextStickyEfforts = state.stickyEfforts;
+        if (resolvedEffort !== undefined && state.stickyEfforts[key] !== resolvedEffort) {
+          nextStickyEfforts = { ...state.stickyEfforts, [key]: resolvedEffort };
+          writeStickyEfforts(nextStickyEfforts, state.scope);
+        }
+        set({
+          selectedProvider: target.provider,
+          selectedModel: target.model,
+          selectedReasoningEffort: resolvedEffort,
+          selectedPermissionMode: target.options.permissionMode,
+          stickyEfforts: nextStickyEfforts,
+          userPickedModel: true,
+          selectionEpoch: state.selectionEpoch + 1,
+        });
+      },
+
+      toggleFavorite: (provider, model) => {
+        const state = get();
+        const key = studioModelKey(provider, model);
+        const nextFavorites = state.favorites.includes(key)
+          ? state.favorites.filter((item) => item !== key)
+          : [...state.favorites, key];
+        writeStudioFavorites(nextFavorites, state.scope);
+        set({ favorites: nextFavorites });
+      },
+
+      triggerProviderAction: async (provider, action, authUrl) => {
+        const api = getApi();
+        const state = get();
+        if (api === undefined || state.scope === null) {
+          return null;
+        }
+        const gen = state.scopeGeneration;
+        const mutatesCapabilities =
+          action === "connect" || action === "disconnect" || action === "recheck";
+        const reqSeq = mutatesCapabilities ? ++capabilitiesRequestSeq : capabilitiesRequestSeq;
+        const startCapVersion = capabilitiesVersion;
+        try {
+          const answer = await api.triggerStudioProviderAction({
+            provider,
+            action,
+            ...(authUrl !== undefined ? { authUrl } : {}),
+            expectedScope: state.scope,
+          });
+          if (get().scopeGeneration !== gen) {
+            return null;
+          }
+          if (!answer.ok) {
+            set({ actionError: answer.message });
+            return null;
+          }
+          if (
+            answer.data.capabilities !== undefined &&
+            (!mutatesCapabilities ||
+              (capabilitiesRequestSeq === reqSeq && capabilitiesVersion === startCapVersion))
+          ) {
+            capabilitiesVersion += 1;
+            const nextCapabilities = answer.data.capabilities;
+            set({
+              capabilities: nextCapabilities,
+              ...reconcileCapabilitiesIntoState(nextCapabilities),
+            });
+          }
+          return answer.data;
+        } catch {
+          if (get().scopeGeneration === gen) {
+            set({ actionError: "Could not complete that setup action. Try again." });
+          }
+          return null;
+        }
       },
 
       sendPrompt: async (rawPrompt) => {
@@ -456,11 +601,19 @@ export const createStudioStore = (
           return;
         }
         const gen = get().scopeGeneration;
+        const reqSeq = ++capabilitiesRequestSeq;
+        const startCapVersion = capabilitiesVersion;
         try {
           const capabilities = await api.getStudioCapabilities(force);
-          if (get().scopeGeneration === gen) {
-            set({ capabilities, ...reconcileCapabilitiesIntoState(capabilities) });
+          if (
+            get().scopeGeneration !== gen ||
+            capabilitiesRequestSeq !== reqSeq ||
+            capabilitiesVersion !== startCapVersion
+          ) {
+            return;
           }
+          capabilitiesVersion += 1;
+          set({ capabilities, ...reconcileCapabilitiesIntoState(capabilities) });
         } catch {
           // Ignore transient capability probe errors.
         }

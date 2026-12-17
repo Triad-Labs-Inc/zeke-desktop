@@ -219,6 +219,13 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       }
       return Promise.resolve<ReadonlyArray<RunnerProviderCapability>>(currentSnapshot.capabilities);
     },
+    triggerStudioProviderAction: (request) => {
+      record("triggerStudioProviderAction", request);
+      if (options.studioHandlers?.triggerStudioProviderAction !== undefined) {
+        return options.studioHandlers.triggerStudioProviderAction(request);
+      }
+      return Promise.resolve({ ok: true, data: { capabilities: currentSnapshot.capabilities } });
+    },
     hasStudioAccountData: (accountId) => {
       record("hasStudioAccountData", accountId);
       if (options.studioHandlers?.hasStudioAccountData !== undefined) {

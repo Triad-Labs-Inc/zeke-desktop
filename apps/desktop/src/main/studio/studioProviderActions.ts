@@ -1,0 +1,310 @@
+import type { RunnerModelInfo, RunnerProviderCapability, StudioProvider } from "@zeke/shared";
+import { Effect } from "effect";
+import type {
+  StudioAnswer,
+  StudioProviderActionRequest,
+  StudioProviderActionResult,
+} from "../../studioIpc.ts";
+import {
+  extractValidatedGoogleAuthUrl,
+  validateGoogleAuthUrl,
+} from "../../studio/googleAuthUrl.ts";
+import type { SystemBrowser } from "../accounts/Accounts.ts";
+import type { Clipboard } from "../members/Members.ts";
+
+/**
+ * Trusted static provider setup constants, capability merge/overlay rules, and
+ * consent-guided provider setup actions (`copy_install`, `copy_login`,
+ * `copy_logout`, `open_install_url`, `open_auth_url`, `connect`, `disconnect`,
+ * `recheck`).
+ *
+ * Security & privacy invariants:
+ * - Never executes install, login, or logout commands silently; only copies
+ *   trusted vendor text or opens static allowlisted vendor pages / strictly
+ *   validated `https://accounts.google.com` Antigravity OAuth URLs.
+ * - `disconnect` disables a provider inside Zeke Studio and retires active
+ *   Studio sessions without ever signing out the user's local CLI.
+ * - `mergeProviderCapabilities` never attaches cached models across a changed
+ *   CLI identity (`binaryPath`, `version`, `configDir`) or status change.
+ */
+
+export const allowedProviderInstallUrls: Readonly<Record<StudioProvider, string>> = {
+  "claude-code": "https://claude.ai/code",
+  codex: "https://developers.openai.com/codex",
+  antigravity: "https://antigravity.google/download",
+};
+
+export const fallbackInstallCommands: Readonly<Record<StudioProvider, string>> = {
+  "claude-code": "curl -fsSL https://claude.ai/install.sh | bash",
+  codex: "npm install -g @openai/codex",
+  antigravity: "Download Antigravity (>= 1.5.1) from https://antigravity.google/download",
+};
+
+export const fallbackAuthCommands: Readonly<Record<StudioProvider, string>> = {
+  "claude-code": "claude auth login",
+  codex: "codex login",
+  antigravity: "agy login",
+};
+
+export const fallbackLogoutCommands: Readonly<Record<StudioProvider, string>> = {
+  "claude-code": "claude auth logout",
+  codex: "codex logout",
+  antigravity: "agy logout",
+};
+
+export const disconnectedProviderDetail =
+  "Disconnected in Studio. Your local CLI sign-in is unchanged.";
+
+export const makeDisconnectedCapability = (provider: StudioProvider): RunnerProviderCapability => ({
+  provider,
+  status: "disconnected",
+  binaryPath: null,
+  version: null,
+  minimumVersion: null,
+  configDir: null,
+  models: [],
+  authCommand: fallbackAuthCommands[provider],
+  installCommand: fallbackInstallCommands[provider],
+  detail: disconnectedProviderDetail,
+});
+
+const normalizeTrustedCommands = (cap: RunnerProviderCapability): RunnerProviderCapability => ({
+  ...cap,
+  authCommand: fallbackAuthCommands[cap.provider],
+  installCommand: fallbackInstallCommands[cap.provider],
+});
+
+export const isMissingLiveModels = (cap: RunnerProviderCapability): boolean =>
+  cap.status === "ready" && (cap.modelInfos === undefined || cap.modelInfos.length === 0);
+
+export const hasLiveModels = (
+  cap: RunnerProviderCapability,
+): cap is RunnerProviderCapability & { readonly modelInfos: ReadonlyArray<RunnerModelInfo> } =>
+  cap.status === "ready" && cap.modelInfos !== undefined && cap.modelInfos.length > 0;
+
+export const sameReadyCliIdentity = (
+  prev: RunnerProviderCapability,
+  next: RunnerProviderCapability,
+): boolean =>
+  prev.binaryPath === next.binaryPath &&
+  prev.version === next.version &&
+  prev.configDir === next.configDir;
+
+const reconcileProviderCapability = (
+  prev: RunnerProviderCapability | undefined,
+  rawNext: RunnerProviderCapability,
+): RunnerProviderCapability => {
+  const next = normalizeTrustedCommands(rawNext);
+  if (
+    prev !== undefined &&
+    hasLiveModels(prev) &&
+    isMissingLiveModels(next) &&
+    sameReadyCliIdentity(prev, next)
+  ) {
+    return {
+      ...next,
+      models: prev.models,
+      modelInfos: prev.modelInfos,
+    };
+  }
+  return next;
+};
+
+/**
+ * Merges full or partial `CapabilitiesReport` snapshots into the cached list:
+ * - Full probes (`partial !== true`): emit `incoming` in canonical order,
+ *   reconciling against `previous` and evicting any provider absent from
+ *   `incoming` (so stale disk-seeded providers cannot survive a removed adapter).
+ * - Partial retries (`partial === true`): update only targeted providers in
+ *   place while preserving unaffected providers.
+ * - Never downgrades a `"ready"` provider with discovered live `modelInfos`
+ *   back to static fallback models on a transient timeout, while always
+ *   replacing cached models on status changes or CLI identity (`binaryPath`,
+ *   `version`, `configDir`) changes.
+ */
+export const mergeProviderCapabilities = (
+  previous: ReadonlyArray<RunnerProviderCapability>,
+  incoming: ReadonlyArray<RunnerProviderCapability>,
+  options?: { readonly partial?: boolean },
+): ReadonlyArray<RunnerProviderCapability> => {
+  if (incoming.length === 0) {
+    return previous;
+  }
+  const incomingByProvider = new Map(incoming.map((c) => [c.provider, c] as const));
+  if (options?.partial !== true) {
+    const previousByProvider = new Map(previous.map((c) => [c.provider, c] as const));
+    const merged: Array<RunnerProviderCapability> = [];
+    for (const next of incomingByProvider.values()) {
+      merged.push(reconcileProviderCapability(previousByProvider.get(next.provider), next));
+    }
+    return merged;
+  }
+
+  const merged: Array<RunnerProviderCapability> = [];
+  const seen = new Set<StudioProvider>();
+  for (const prev of previous) {
+    seen.add(prev.provider);
+    const next = incomingByProvider.get(prev.provider);
+    merged.push(next !== undefined ? reconcileProviderCapability(prev, next) : prev);
+  }
+  for (const next of incomingByProvider.values()) {
+    if (!seen.has(next.provider)) {
+      seen.add(next.provider);
+      merged.push(normalizeTrustedCommands(next));
+    }
+  }
+  return merged;
+};
+
+/**
+ * Projects raw runner-probed capabilities through Studio's local
+ * `disconnectedProviders` preference set:
+ * - Uninstalled or outdated CLIs keep their install/update status so the user
+ *   always sees the true prerequisite.
+ * - Installed CLIs disconnected in Studio report `status: "disconnected"` with
+ *   no live models attached, while leaving the user's local CLI login intact.
+ */
+export const applyDisconnectedOverlay = (
+  capabilities: ReadonlyArray<RunnerProviderCapability>,
+  disconnectedProviders: ReadonlySet<StudioProvider>,
+): ReadonlyArray<RunnerProviderCapability> => {
+  if (disconnectedProviders.size === 0) {
+    return capabilities;
+  }
+  return capabilities.map((cap) => {
+    if (
+      !disconnectedProviders.has(cap.provider) ||
+      cap.status === "not_installed" ||
+      cap.status === "unsupported_version"
+    ) {
+      return cap;
+    }
+    const { modelInfos: _dropped, ...rest } = cap;
+    return {
+      ...rest,
+      status: "disconnected" as const,
+      models: [],
+      detail: disconnectedProviderDetail,
+    };
+  });
+};
+
+export interface ExecuteStudioProviderActionDeps {
+  readonly request: StudioProviderActionRequest;
+  readonly cachedCapabilities: ReadonlyArray<RunnerProviderCapability>;
+  readonly browser: SystemBrowser["Service"];
+  readonly clipboard: Clipboard["Service"];
+  readonly disconnectProvider: (
+    provider: StudioProvider,
+  ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
+  readonly connectProvider: (
+    provider: StudioProvider,
+  ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
+  readonly recheckProvider: (
+    provider: StudioProvider,
+  ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
+}
+
+export const executeStudioProviderAction = (
+  deps: ExecuteStudioProviderActionDeps,
+): Effect.Effect<StudioAnswer<StudioProviderActionResult>> =>
+  Effect.gen(function* () {
+    const {
+      request,
+      cachedCapabilities,
+      browser,
+      clipboard,
+      disconnectProvider,
+      connectProvider,
+      recheckProvider,
+    } = deps;
+    const cap = cachedCapabilities.find((c) => c.provider === request.provider);
+
+    if (
+      request.action === "copy_install" ||
+      request.action === "copy_login" ||
+      request.action === "copy_logout"
+    ) {
+      // Always copy static trusted vendor commands — never runner/cache-supplied strings.
+      const text =
+        request.action === "copy_install"
+          ? fallbackInstallCommands[request.provider]
+          : request.action === "copy_login"
+            ? fallbackAuthCommands[request.provider]
+            : fallbackLogoutCommands[request.provider];
+      return yield* clipboard.writeText(text).pipe(
+        Effect.as({ ok: true as const, data: { copiedText: text } }),
+        Effect.catch(() =>
+          Effect.succeed({
+            ok: false as const,
+            error: "internal_error" as const,
+            message: "Zeke could not copy that command to the clipboard.",
+          }),
+        ),
+      );
+    }
+
+    if (request.action === "open_install_url") {
+      const url = allowedProviderInstallUrls[request.provider];
+      return yield* browser.open(url).pipe(
+        Effect.as({ ok: true as const, data: { openedUrl: url } }),
+        Effect.catch(() =>
+          Effect.succeed({
+            ok: false as const,
+            error: "internal_error" as const,
+            message: "Zeke could not open your browser.",
+          }),
+        ),
+      );
+    }
+
+    if (request.action === "open_auth_url") {
+      // Bind directly to Main's signed-out Antigravity capability detail so a
+      // compromised renderer cannot open arbitrary `accounts.google.com` URLs.
+      const expectedUrl =
+        request.provider === "antigravity" &&
+        cap?.status === "signed_out" &&
+        typeof cap.detail === "string"
+          ? extractValidatedGoogleAuthUrl(cap.detail)
+          : null;
+      const requestedValidated =
+        typeof request.authUrl === "string" && request.authUrl.length > 0
+          ? validateGoogleAuthUrl(request.authUrl)
+          : null;
+      const validated =
+        expectedUrl !== null &&
+        (request.authUrl === undefined || requestedValidated === expectedUrl)
+          ? expectedUrl
+          : null;
+      if (validated === null) {
+        return {
+          ok: false as const,
+          error: "invalid_request" as const,
+          message: "Only verified Google sign-in links can be opened directly.",
+        };
+      }
+      return yield* browser.open(validated).pipe(
+        Effect.as({ ok: true as const, data: { openedUrl: validated } }),
+        Effect.catch(() =>
+          Effect.succeed({
+            ok: false as const,
+            error: "internal_error" as const,
+            message: "Zeke could not open the sign-in link in your browser.",
+          }),
+        ),
+      );
+    }
+
+    if (request.action === "disconnect") {
+      const capabilities = yield* disconnectProvider(request.provider);
+      return { ok: true as const, data: { capabilities } };
+    }
+
+    if (request.action === "connect") {
+      const capabilities = yield* connectProvider(request.provider);
+      return { ok: true as const, data: { capabilities } };
+    }
+
+    const capabilities = yield* recheckProvider(request.provider);
+    return { ok: true as const, data: { capabilities } };
+  });

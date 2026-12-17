@@ -3,6 +3,8 @@ import { app, powerMonitor } from "electron";
 import { Context, Effect, Layer } from "effect";
 import { homedir } from "node:os";
 import path from "node:path";
+import { electronSystemBrowser } from "../accounts/electronServices.ts";
+import { electronClipboard } from "../members/electronServices.ts";
 import {
   confirmActiveStudioRuns,
   electronStudioListener,
@@ -13,6 +15,7 @@ import { RunnerSupervisor, type RunnerSupervisorService } from "./RunnerSupervis
 import { makeShutdownCoordinator } from "./ShutdownCoordinator.ts";
 import { studioFolderName, StudioStore, type StudioStoreService } from "./store/StudioStore.ts";
 import { isStudioEnabled, Studio, StudioConfig } from "./Studio.ts";
+import { makeFileStudioModelCache } from "./studioCapabilityCache.ts";
 import {
   StudioDirectories,
   StudioDirectoriesConfig,
@@ -153,12 +156,20 @@ export const studioServiceLayer = (options: {
       electronStudioFileShell,
     ]),
   );
+  const modelCache = makeFileStudioModelCache(
+    path.join(options.storageRoot, "studio-model-cache.json"),
+  );
   return Studio.layer.pipe(
     Layer.provide([
       Layer.succeed(StudioStore, options.bootstrap.store),
       Layer.succeed(RunnerSupervisor, options.bootstrap.supervisor),
-      Layer.succeed(StudioConfig, StudioConfig.of({ enabled: options.bootstrap.enabled })),
+      Layer.succeed(
+        StudioConfig,
+        StudioConfig.of({ enabled: options.bootstrap.enabled, modelCache }),
+      ),
       electronStudioListener(options.appPageUrl),
+      electronSystemBrowser,
+      electronClipboard,
       studioDirectories,
     ]),
   );

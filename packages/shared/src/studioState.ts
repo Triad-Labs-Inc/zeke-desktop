@@ -78,6 +78,7 @@ export type StudioProviderSessionStatus = (typeof studioProviderSessionStatuses)
 export const studioProviderHealthStatuses = [
   "not_installed",
   "unsupported_version",
+  "disconnected",
   "signed_out",
   "ready",
 ] as const;

@@ -1,4 +1,6 @@
 import type {
+  RunnerProviderCapability,
+  RunTarget,
   StudioActivityItem,
   StudioApproval,
   StudioApprovalDecision,
@@ -8,8 +10,10 @@ import type {
 } from "@zeke/shared";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { ChevronRightIcon, Loader2Icon, SparklesIcon } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { RunnerSupervisorPhase, StudioRecoverMode } from "../../../studioIpc.ts";
+import { buildRunTarget } from "../../lib/studioModels.ts";
+import { computeStudioTimelineSwitches } from "../../lib/studioModelSwitch.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { Notice } from "../notice.tsx";
@@ -18,6 +22,7 @@ import { Button } from "../ui/button.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
+import { StudioProviderSetupCard } from "./studio-provider-setup.tsx";
 
 const autoScrollThresholdPx = 80;
 
@@ -163,6 +168,8 @@ function StudioMessageTimeline({
   runs,
   approvals,
   activitiesByRun,
+  capabilities,
+  composerTarget,
   busyAction,
   onDecideApproval,
   onRecoverRun,
@@ -171,6 +178,8 @@ function StudioMessageTimeline({
   readonly runs: ReadonlyArray<StudioRun>;
   readonly approvals: ReadonlyArray<StudioApproval>;
   readonly activitiesByRun: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>;
+  readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
+  readonly composerTarget: RunTarget;
   readonly busyAction: boolean;
   readonly onDecideApproval: (
     runId: string,
@@ -180,6 +189,18 @@ function StudioMessageTimeline({
   readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
 }) {
   const runsById = useMemo(() => new Map(runs.map((run) => [run.runId, run])), [runs]);
+  const hasActiveRun = useMemo(() => runs.some((run) => !isTerminalRunStatus(run.status)), [runs]);
+  const switches = useMemo(
+    () =>
+      computeStudioTimelineSwitches({
+        runs,
+        messages,
+        capabilities,
+        composerTarget,
+        hasActiveRun,
+      }),
+    [runs, messages, capabilities, composerTarget, hasActiveRun],
+  );
   const approvalsByRun = useMemo(() => {
     const grouped = new Map<string, Array<StudioApproval>>();
     for (const approval of approvals) {
@@ -209,12 +230,31 @@ function StudioMessageTimeline({
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
       {messages.map((message) => {
         const run = message.runId !== null ? runsById.get(message.runId) : undefined;
+        const handoff = switches.handoffByMessageId.get(message.messageId);
+        const sameProviderSwitch = switches.sameProviderSwitchByMessageId.get(message.messageId);
         if (message.role === "user") {
           const runHasNoAssistantYet = run !== undefined && !assistantMessageRunIds.has(run.runId);
           const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
           const runActivities = run !== undefined ? (activitiesByRun[run.runId] ?? []) : [];
           return (
             <div key={message.messageId} className="flex min-w-0 flex-col gap-3">
+              {handoff !== undefined ? (
+                <div
+                  role="separator"
+                  aria-label={`Switched from ${handoff.fromLabel} to ${handoff.toLabel}`}
+                  className="flex items-center gap-2 text-[11px]/4 text-muted-foreground"
+                >
+                  <span className="h-px flex-1 bg-border" />
+                  <span>
+                    {handoff.fromLabel} → {handoff.toLabel}
+                  </span>
+                  <span className="h-px flex-1 bg-border" />
+                </div>
+              ) : sameProviderSwitch !== undefined ? (
+                <p className="text-center text-[11px]/4 text-muted-foreground">
+                  Switched to {sameProviderSwitch}
+                </p>
+              ) : null}
               <div className="flex justify-end">
                 <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 whitespace-pre-wrap wrap-anywhere text-foreground">
                   {message.content}
@@ -275,6 +315,21 @@ function StudioMessageTimeline({
         );
       })}
 
+      {switches.pendingHandoff !== null ? (
+        <div
+          role="separator"
+          aria-label={`Next message will switch from ${switches.pendingHandoff.fromLabel} to ${switches.pendingHandoff.toLabel}`}
+          className="flex items-center gap-2 text-[11px]/4 text-muted-foreground"
+        >
+          <span className="h-px flex-1 bg-border" />
+          <span>
+            Next message switches {switches.pendingHandoff.fromLabel} →{" "}
+            {switches.pendingHandoff.toLabel}
+          </span>
+          <span className="h-px flex-1 bg-border" />
+        </div>
+      ) : null}
+
       {latestRun?.status === "interrupted" ? (
         <StudioInterruptedBanner run={latestRun} busy={busyAction} onRecover={onRecoverRun} />
       ) : null}
@@ -298,7 +353,25 @@ function StudioChatViewport() {
   const loadingSnapshot = useStudioStore((s) => s.loadingSnapshot);
   const snapshotLoaded = useStudioStore((s) => s.snapshotLoaded);
   const busyAction = useStudioStore((s) => s.busyAction);
+  const capabilities = useStudioStore((s) => s.capabilities);
+  const selectedProvider = useStudioStore((s) => s.selectedProvider);
+  const selectedModel = useStudioStore((s) => s.selectedModel);
+  const selectedReasoningEffort = useStudioStore((s) => s.selectedReasoningEffort);
+  const selectedPermissionMode = useStudioStore((s) => s.selectedPermissionMode);
   const actions = useStudioStore((s) => s.actions);
+
+  const composerTarget = useMemo(
+    () =>
+      buildRunTarget(
+        {
+          provider: selectedProvider,
+          model: selectedModel,
+          reasoningEffort: selectedReasoningEffort,
+        },
+        selectedPermissionMode,
+      ),
+    [selectedProvider, selectedModel, selectedReasoningEffort, selectedPermissionMode],
+  );
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
@@ -363,6 +436,8 @@ function StudioChatViewport() {
           runs={page.runs}
           approvals={page.approvals}
           activitiesByRun={page.activities}
+          capabilities={capabilities}
+          composerTarget={composerTarget}
           busyAction={busyAction}
           onDecideApproval={actions.decideApproval}
           onRecoverRun={actions.recoverRun}
@@ -371,6 +446,25 @@ function StudioChatViewport() {
     </div>
   );
 }
+
+/**
+ * Self-subscribed setup slot so showing/updating provider setup cards never
+ * couples `StudioPage` to streaming `text_delta` updates.
+ */
+const StudioProviderSetupSlot = memo(function StudioProviderSetupSlot() {
+  const selectedProvider = useStudioStore((s) => s.selectedProvider);
+  const capabilities = useStudioStore((s) => s.capabilities);
+  const actions = useStudioStore((s) => s.actions);
+  const cap = capabilities.find((entry) => entry.provider === selectedProvider);
+  if (cap === undefined || cap.status === "ready") {
+    return null;
+  }
+  return (
+    <div className="shrink-0 px-4 pb-3 sm:px-6">
+      <StudioProviderSetupCard capability={cap} onAction={actions.triggerProviderAction} />
+    </div>
+  );
+});
 
 /**
  * Main private-chat page for Agentic Studio.
@@ -452,6 +546,8 @@ export function StudioPage({ notices }: { readonly notices?: ReactNode }) {
       ) : null}
 
       <StudioChatViewport />
+
+      <StudioProviderSetupSlot />
 
       <StudioComposer />
     </main>

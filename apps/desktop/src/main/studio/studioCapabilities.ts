@@ -7,26 +7,41 @@ import type {
 import { Effect } from "effect";
 import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
+import {
+  disconnectedAccountPrefix,
+  disconnectedScopeKeyOf,
+  type StudioModelCacheStore,
+} from "./studioCapabilityCache.ts";
 import { scopeKeyOf, type StudioProjection } from "./studioProjection.ts";
+import {
+  applyDisconnectedOverlay,
+  isMissingLiveModels,
+  makeDisconnectedCapability,
+  mergeProviderCapabilities,
+} from "./studioProviderActions.ts";
 import type { ProviderSessionPolicy } from "./studioSessionHandoff.ts";
 
 /**
- * Capability probing, monotonic probe fencing, and credential-change session
- * retirement for Studio's Main process.
+ * Capability probing, persisted model cache hydration, Studio-level provider
+ * connection state (`disconnect` vs `connect`), monotonic probe fencing, and
+ * credential/identity-change session retirement for Studio's Main process.
  *
  * Security invariants:
- * - Any observed change in a provider's `configDir` or readiness (`ready` <->
- *   not-ready) bumps `generation`, stamps `credentialChangedAt`, unconditionally
- *   retires all non-retired SQLite sessions for the affected `(provider, configDir)`
- *   across every open scope (so sessions persisted in prior app launches with
- *   higher generation numbers can never survive sign-out + re-login), and notifies
- *   the runner.
- * - Tracks the runner `epoch` synced per provider so after a runner crash/respawn,
- *   Main re-synchronizes non-zero credential generations before any new run binds
- *   a session on the fresh runner process.
+ * - Any observed change in a provider's `configDir`, `binaryPath`, `version`,
+ *   or readiness (`ready` <-> not-ready) bumps `generation` strictly above any
+ *   persisted SQLite generation, stamps `credentialChangedAt`, unconditionally
+ *   retires all non-retired SQLite sessions for the affected `(provider,
+ *   configDir)` across every open scope, and notifies the runner.
+ * - `disconnectProvider` disables a provider inside Zeke Studio and retires
+ *   active Studio sessions without ever signing out the user's local CLI.
+ * - Tracks the runner `epoch` synced per provider so after a runner crash /
+ *   respawn, Main re-synchronizes non-zero credential generations before any
+ *   new run binds a session on the fresh runner process.
  */
 
 interface TrackedProviderCredential {
+  readonly binaryPath: string | null;
+  readonly version: string | null;
   readonly configDir: string | null;
   readonly status: StudioProviderHealthStatus;
   readonly generation: number;
@@ -38,33 +53,256 @@ export interface StudioCapabilitiesDeps {
   readonly store: StudioStoreService;
   readonly supervisor: Pick<
     RunnerSupervisorService,
-    "start" | "state" | "probeCapabilities" | "retireSessions"
+    "start" | "waitUntilReady" | "state" | "probeCapabilities" | "retireSessions"
   >;
   readonly projection: Pick<StudioProjection, "emitScopePatches">;
   readonly knownOpenScopes: ReadonlyMap<string, StudioScope>;
   readonly getCurrentScope: () => StudioScope | null;
   readonly runPromise: <A, E>(effect: Effect.Effect<A, E>) => Promise<A>;
+  readonly modelCache?: StudioModelCacheStore;
+  readonly probeTimeoutMillis?: number;
+  readonly missingModelRetryCooldownMillis?: number;
+  readonly now?: () => number;
 }
 
 export interface StudioCapabilitiesController {
-  readonly cached: () => ReadonlyArray<RunnerProviderCapability>;
+  readonly cached: (scope?: StudioScope | null) => ReadonlyArray<RunnerProviderCapability>;
+  readonly isDisconnected: (provider: StudioProvider, scope?: StudioScope | null) => boolean;
   readonly getCapabilities: (
     refresh?: boolean,
+    scope?: StudioScope | null,
   ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
+  readonly disconnectProvider: (
+    provider: StudioProvider,
+    scope?: StudioScope | null,
+  ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
+  readonly prepareConnectProvider: (
+    provider: StudioProvider,
+    scope?: StudioScope | null,
+  ) => Effect.Effect<void>;
+  readonly connectProvider: (
+    provider: StudioProvider,
+    scope?: StudioScope | null,
+  ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
+  readonly prepareRecheckProvider: (provider: StudioProvider) => Effect.Effect<void>;
+  readonly recheckProvider: (
+    provider: StudioProvider,
+    scope?: StudioScope | null,
+  ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
+  readonly clearAccountState: (accountId: string) => Effect.Effect<void>;
   readonly getPolicy: (provider: StudioProvider) => ProviderSessionPolicy;
   readonly ensureRunnerSynced: (provider: StudioProvider) => Effect.Effect<void>;
   readonly resyncAllToRunner: () => Effect.Effect<void>;
 }
 
+const emptyProviderSet: ReadonlySet<StudioProvider> = new Set();
+
 export const makeStudioCapabilities = (
   deps: StudioCapabilitiesDeps,
 ): StudioCapabilitiesController => {
+  // Worst-case sequential Antigravity budget: 5s `--version` + 5s `login --status`
+  // + 20s `agy acp` model discovery + 5s headroom so healthy Claude/Codex results
+  // are never dropped by a premature Main IPC timeout.
+  const probeTimeoutMillis = deps.probeTimeoutMillis ?? 35_000;
+  const missingModelRetryCooldownMillis = deps.missingModelRetryCooldownMillis ?? 15_000;
+  const now = deps.now ?? Date.now;
+
   const providerCredentials = new Map<StudioProvider, TrackedProviderCredential>();
   const syncedRunnerEpochs = new Map<StudioProvider, number>();
 
-  let cachedCapabilities: ReadonlyArray<RunnerProviderCapability> = [];
+  const seeded =
+    deps.enabled && deps.modelCache !== undefined
+      ? deps.modelCache.load()
+      : {
+          capabilities: [] as ReadonlyArray<RunnerProviderCapability>,
+          disconnectedByScope: {} as Readonly<Record<string, ReadonlyArray<StudioProvider>>>,
+        };
+
+  let rawCapabilities: ReadonlyArray<RunnerProviderCapability> = seeded.capabilities;
+  // Seed tracked CLI identities from persisted cache so upgrades/moves across app
+  // restart trigger identity-change retirement on the first live probe.
+  for (const cap of seeded.capabilities) {
+    if (cap.status === "ready") {
+      providerCredentials.set(cap.provider, {
+        binaryPath: cap.binaryPath,
+        version: cap.version,
+        configDir: cap.configDir,
+        status: "ready",
+        generation: 0,
+        credentialChangedAt: null,
+      });
+    }
+  }
+  const disconnectedByScope = new Map<string, Set<StudioProvider>>();
+  for (const [sKey, providers] of Object.entries(seeded.disconnectedByScope)) {
+    if (providers.length > 0) {
+      disconnectedByScope.set(sKey, new Set(providers));
+    }
+  }
+  let probedOnce = false;
   let capabilitiesInFlight: Promise<ReadonlyArray<RunnerProviderCapability>> | undefined;
   let capabilityProbeSeq = 0;
+  let lastMissingRetryAt: number | null = null;
+
+  const resolveScope = (scope?: StudioScope | null): StudioScope | null =>
+    scope !== undefined ? scope : deps.getCurrentScope();
+
+  const disconnectedSetFor = (scope?: StudioScope | null): ReadonlySet<StudioProvider> => {
+    const resolved = resolveScope(scope);
+    if (resolved === null) {
+      return emptyProviderSet;
+    }
+    return disconnectedByScope.get(disconnectedScopeKeyOf(resolved)) ?? emptyProviderSet;
+  };
+
+  const projectedCapabilities = (
+    scope?: StudioScope | null,
+  ): ReadonlyArray<RunnerProviderCapability> => {
+    const disconnectedSet = disconnectedSetFor(scope);
+    const overlaid = applyDisconnectedOverlay(rawCapabilities, disconnectedSet);
+    if (disconnectedSet.size === 0) {
+      return overlaid;
+    }
+    const existing = new Set(overlaid.map((cap) => cap.provider));
+    const missing: Array<RunnerProviderCapability> = [];
+    for (const provider of disconnectedSet) {
+      if (!existing.has(provider)) {
+        missing.push(makeDisconnectedCapability(provider));
+      }
+    }
+    return missing.length > 0 ? [...overlaid, ...missing] : overlaid;
+  };
+
+  const serializeDisconnectedByScope = (): Readonly<
+    Record<string, ReadonlyArray<StudioProvider>>
+  > => {
+    const out: Record<string, ReadonlyArray<StudioProvider>> = {};
+    for (const [sKey, set] of disconnectedByScope) {
+      if (set.size > 0) {
+        out[sKey] = Array.from(set);
+      }
+    }
+    return out;
+  };
+
+  const persistCache: Effect.Effect<void> =
+    deps.modelCache === undefined
+      ? Effect.void
+      : deps.modelCache.save(() => ({
+          capabilities: rawCapabilities,
+          disconnectedByScope: serializeDisconnectedByScope(),
+        }));
+
+  const emitCapabilitiesUpdated = (
+    caps: ReadonlyArray<RunnerProviderCapability>,
+    targetScope?: StudioScope | null,
+  ) =>
+    Effect.gen(function* () {
+      const scope = resolveScope(targetScope);
+      if (scope !== null && deps.knownOpenScopes.has(scopeKeyOf(scope))) {
+        yield* deps.projection.emitScopePatches(scope, [
+          { kind: "capabilities_updated", capabilities: caps },
+        ]);
+      }
+    });
+
+  const scanPersistedSessions = (
+    provider: StudioProvider,
+    scopes: ReadonlyArray<StudioScope>,
+  ): Effect.Effect<{
+    readonly maxGen: number;
+    readonly configDirs: ReadonlyArray<string | null>;
+  }> =>
+    Effect.gen(function* () {
+      let maxGen = providerCredentials.get(provider)?.generation ?? 0;
+      const dirs = new Set<string | null>();
+      for (const openScope of scopes) {
+        const chats = yield* deps.store
+          .listChats(openScope)
+          .pipe(Effect.orElseSucceed(() => [] as const));
+        for (const chat of chats) {
+          const sessions = yield* deps.store
+            .listProviderSessionsForChat(openScope, chat.chatId)
+            .pipe(Effect.orElseSucceed(() => [] as const));
+          for (const session of sessions) {
+            if (session.provider === provider) {
+              dirs.add(session.configDir);
+              if (session.credentialGeneration > maxGen) {
+                maxGen = session.credentialGeneration;
+              }
+            }
+          }
+        }
+      }
+      return { maxGen, configDirs: Array.from(dirs) };
+    });
+
+  const retireProviderAcrossScopes = (
+    provider: StudioProvider,
+    configDirs: ReadonlyArray<string | null>,
+    nextGeneration: number,
+    options?: {
+      readonly scopes?: ReadonlyArray<StudioScope>;
+      readonly retireAllProfilesInSql?: boolean;
+    },
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const runnerState = deps.supervisor.state();
+      const uniqueDirs = Array.from(new Set(configDirs));
+      const scopes = options?.scopes ?? Array.from(deps.knownOpenScopes.values());
+      for (const configDir of uniqueDirs) {
+        yield* deps.supervisor.retireSessions({
+          provider,
+          configDir,
+          credentialGeneration: nextGeneration,
+        });
+      }
+      for (const openScope of scopes) {
+        if (options?.retireAllProfilesInSql === true) {
+          // Omit `configDir` so SQLite retires every profile's non-retired session for `provider`.
+          yield* deps.store
+            .retireProviderSessions(openScope, { provider })
+            .pipe(Effect.orElseSucceed(() => 0));
+        } else {
+          for (const configDir of uniqueDirs) {
+            yield* deps.store
+              .retireProviderSessions(openScope, { provider, configDir })
+              .pipe(Effect.orElseSucceed(() => 0));
+          }
+        }
+      }
+      if (runnerState.phase === "ready") {
+        syncedRunnerEpochs.set(provider, runnerState.epoch);
+      }
+    });
+
+  const retireProviderUnconditionally = (provider: StudioProvider): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const openScopes = Array.from(deps.knownOpenScopes.values());
+      const prev = providerCredentials.get(provider);
+      const currentCap = rawCapabilities.find((cap) => cap.provider === provider);
+      const scanned = yield* scanPersistedSessions(provider, openScopes);
+      const nextGeneration = scanned.maxGen + 1;
+      const changedAt = new Date().toISOString();
+      const allConfigDirs = new Set<string | null>([
+        null,
+        prev?.configDir ?? null,
+        currentCap?.configDir ?? null,
+        ...scanned.configDirs,
+      ]);
+      providerCredentials.set(provider, {
+        binaryPath: prev?.binaryPath ?? currentCap?.binaryPath ?? null,
+        version: prev?.version ?? currentCap?.version ?? null,
+        configDir: prev?.configDir ?? currentCap?.configDir ?? null,
+        status: prev?.status ?? currentCap?.status ?? "disconnected",
+        generation: nextGeneration,
+        credentialChangedAt: changedAt,
+      });
+      yield* retireProviderAcrossScopes(provider, Array.from(allConfigDirs), nextGeneration, {
+        scopes: openScopes,
+        retireAllProfilesInSql: true,
+      });
+    });
 
   const ensureRunnerSynced = (provider: StudioProvider): Effect.Effect<void> =>
     Effect.gen(function* () {
@@ -88,11 +326,12 @@ export const makeStudioCapabilities = (
     caps: ReadonlyArray<RunnerProviderCapability>,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const runnerState = deps.supervisor.state();
       for (const cap of caps) {
         const prev = providerCredentials.get(cap.provider);
         if (prev === undefined) {
           providerCredentials.set(cap.provider, {
+            binaryPath: cap.binaryPath,
+            version: cap.version,
             configDir: cap.configDir,
             status: cap.status,
             generation: 0,
@@ -101,44 +340,127 @@ export const makeStudioCapabilities = (
           continue;
         }
         const configChanged = prev.configDir !== cap.configDir;
+        const binaryChanged = prev.binaryPath !== cap.binaryPath;
+        const versionChanged = prev.version !== cap.version;
         const readinessChanged = (prev.status === "ready") !== (cap.status === "ready");
-        if (!configChanged && !readinessChanged) {
+        if (!configChanged && !binaryChanged && !versionChanged && !readinessChanged) {
           continue;
         }
-        const nextGeneration = prev.generation + 1;
+        const scanned = yield* scanPersistedSessions(
+          cap.provider,
+          Array.from(deps.knownOpenScopes.values()),
+        );
+        const nextGeneration = scanned.maxGen + 1;
         const changedAt = new Date().toISOString();
         providerCredentials.set(cap.provider, {
+          binaryPath: cap.binaryPath,
+          version: cap.version,
           configDir: cap.configDir,
           status: cap.status,
           generation: nextGeneration,
           credentialChangedAt: changedAt,
         });
         const dirsToRetire = configChanged ? [prev.configDir, cap.configDir] : [prev.configDir];
-        for (const configDir of dirsToRetire) {
-          yield* deps.supervisor.retireSessions({
-            provider: cap.provider,
-            configDir,
-            credentialGeneration: nextGeneration,
-          });
-          for (const openScope of Array.from(deps.knownOpenScopes.values())) {
-            // Omit `belowCredentialGeneration` so persisted sessions from earlier app
-            // runs with higher SQLite generations are unconditionally retired too.
-            yield* deps.store
-              .retireProviderSessions(openScope, {
-                provider: cap.provider,
-                configDir,
-              })
-              .pipe(Effect.orElseSucceed(() => 0));
-          }
-        }
-        if (runnerState.phase === "ready") {
-          syncedRunnerEpochs.set(cap.provider, runnerState.epoch);
-        }
+        yield* retireProviderAcrossScopes(cap.provider, dirsToRetire, nextGeneration);
       }
     });
 
+  const missingLiveModelProviders = (scope?: StudioScope | null): ReadonlyArray<StudioProvider> => {
+    const disconnectedSet = disconnectedSetFor(scope);
+    return rawCapabilities
+      .filter((cap) => !disconnectedSet.has(cap.provider) && isMissingLiveModels(cap))
+      .map((cap) => cap.provider);
+  };
+
+  const isCooldownElapsed = (): boolean =>
+    lastMissingRetryAt === null || now() - lastMissingRetryAt >= missingModelRetryCooldownMillis;
+
+  const getCapabilities = (
+    refresh = false,
+    scope?: StudioScope | null,
+  ): Effect.Effect<ReadonlyArray<RunnerProviderCapability>> =>
+    Effect.gen(function* () {
+      if (!deps.enabled) {
+        return [];
+      }
+
+      let providersToProbe: ReadonlyArray<StudioProvider> | undefined;
+      let isTargetedMissingRetry = false;
+
+      if (!refresh) {
+        const existingInFlight = capabilitiesInFlight;
+        if (existingInFlight !== undefined) {
+          yield* Effect.promise(() => existingInFlight);
+          return projectedCapabilities(scope);
+        }
+        if (probedOnce && rawCapabilities.length > 0) {
+          const missing = missingLiveModelProviders(scope);
+          if (missing.length === 0 || !isCooldownElapsed()) {
+            return projectedCapabilities(scope);
+          }
+          providersToProbe = missing;
+          isTargetedMissingRetry = true;
+        }
+      }
+
+      // Fence every probe with a monotonic generation so an older slow background
+      // probe can never overwrite a newer forced refresh, connect, or disconnect.
+      const probeSeq = ++capabilityProbeSeq;
+      const nextInFlight = deps
+        .runPromise(
+          Effect.gen(function* () {
+            yield* deps.supervisor.start;
+            const ready = yield* deps.supervisor.waitUntilReady(5_000);
+            if (!ready || probeSeq !== capabilityProbeSeq) {
+              return projectedCapabilities(scope);
+            }
+            const probed = yield* deps.supervisor.probeCapabilities(
+              providersToProbe,
+              probeTimeoutMillis,
+            );
+            if (probeSeq !== capabilityProbeSeq) {
+              return projectedCapabilities(scope);
+            }
+            if (probed.length > 0) {
+              rawCapabilities = mergeProviderCapabilities(rawCapabilities, probed, {
+                partial: isTargetedMissingRetry,
+              });
+              if (!isTargetedMissingRetry) {
+                probedOnce = true;
+              }
+              if (missingLiveModelProviders(scope).length === 0) {
+                lastMissingRetryAt = null;
+              } else if (refresh || isTargetedMissingRetry) {
+                lastMissingRetryAt = now();
+              }
+              yield* reconcileProviderCredentials(rawCapabilities);
+              yield* persistCache;
+              const projected = projectedCapabilities(scope);
+              if (probeSeq === capabilityProbeSeq) {
+                yield* emitCapabilitiesUpdated(projected, scope);
+              }
+              return projected;
+            }
+            if (refresh || isTargetedMissingRetry) {
+              lastMissingRetryAt = now();
+            }
+            return projectedCapabilities(scope);
+          }).pipe(Effect.orElseSucceed(() => projectedCapabilities(scope))),
+        )
+        .finally(() => {
+          if (capabilitiesInFlight === nextInFlight) {
+            capabilitiesInFlight = undefined;
+          }
+        });
+      capabilitiesInFlight = nextInFlight;
+      yield* Effect.promise(() => nextInFlight);
+      return projectedCapabilities(scope);
+    });
+
   return {
-    cached: () => cachedCapabilities,
+    cached: projectedCapabilities,
+
+    isDisconnected: (provider, scope) => disconnectedSetFor(scope).has(provider),
 
     getPolicy: (provider): ProviderSessionPolicy => {
       const tracked = providerCredentials.get(provider);
@@ -163,52 +485,109 @@ export const makeStudioCapabilities = (
         }
       }),
 
-    getCapabilities: (refresh = false) =>
+    getCapabilities,
+
+    disconnectProvider: (provider, scope) =>
       Effect.gen(function* () {
         if (!deps.enabled) {
           return [];
         }
-        if (!refresh && cachedCapabilities.length > 0) {
-          return cachedCapabilities;
+        const resolvedScope = resolveScope(scope);
+        // Advance probe sequence so any older in-flight probe cannot overwrite disconnect.
+        capabilityProbeSeq += 1;
+        if (resolvedScope !== null) {
+          const sKey = disconnectedScopeKeyOf(resolvedScope);
+          let set = disconnectedByScope.get(sKey);
+          if (set === undefined) {
+            set = new Set();
+            disconnectedByScope.set(sKey, set);
+          }
+          set.add(provider);
+          // Retire all persisted SQLite sessions (all configDirs) for this scope only.
+          yield* deps.store
+            .retireProviderSessions(resolvedScope, { provider })
+            .pipe(Effect.orElseSucceed(() => 0));
         }
-        const existingInFlight = capabilitiesInFlight;
-        if (!refresh && existingInFlight !== undefined) {
-          return yield* Effect.promise(() => existingInFlight);
+        yield* persistCache;
+        const projected = projectedCapabilities(resolvedScope);
+        yield* emitCapabilitiesUpdated(projected, resolvedScope);
+        return projected;
+      }),
+
+    prepareConnectProvider: (provider, scope) =>
+      Effect.gen(function* () {
+        if (!deps.enabled) {
+          return;
         }
-        // Fence every probe with a monotonic generation so an older slow background
-        // probe can never overwrite a newer forced refresh.
-        const probeSeq = ++capabilityProbeSeq;
-        const nextInFlight = deps
-          .runPromise(
-            Effect.gen(function* () {
-              yield* deps.supervisor.start;
-              // Worst-case sequential Antigravity budget: 5s `--version` + 5s `login --status`
-              // + 20s `agy acp` model discovery + 5s headroom so healthy Claude/Codex results
-              // are never dropped by a premature Main IPC timeout.
-              const caps = yield* deps.supervisor.probeCapabilities(undefined, 35_000);
-              if (probeSeq !== capabilityProbeSeq) {
-                return cachedCapabilities;
-              }
-              if (caps.length > 0) {
-                yield* reconcileProviderCredentials(caps);
-                cachedCapabilities = caps;
-                const currentScope = deps.getCurrentScope();
-                if (currentScope !== null && deps.knownOpenScopes.has(scopeKeyOf(currentScope))) {
-                  yield* deps.projection.emitScopePatches(currentScope, [
-                    { kind: "capabilities_updated", capabilities: caps },
-                  ]);
-                }
-              }
-              return cachedCapabilities;
-            }).pipe(Effect.orElseSucceed(() => cachedCapabilities)),
-          )
-          .finally(() => {
-            if (capabilitiesInFlight === nextInFlight) {
-              capabilitiesInFlight = undefined;
+        const resolvedScope = resolveScope(scope);
+        // Advance probe sequence so any older in-flight probe cannot overwrite connect.
+        capabilityProbeSeq += 1;
+        if (resolvedScope !== null) {
+          const sKey = disconnectedScopeKeyOf(resolvedScope);
+          const set = disconnectedByScope.get(sKey);
+          if (set !== undefined) {
+            set.delete(provider);
+            if (set.size === 0) {
+              disconnectedByScope.delete(sKey);
             }
-          });
-        capabilitiesInFlight = nextInFlight;
-        return yield* Effect.promise(() => nextInFlight);
+          }
+        }
+        yield* persistCache;
+      }),
+
+    connectProvider: (provider, scope) =>
+      Effect.gen(function* () {
+        if (!deps.enabled) {
+          return [];
+        }
+        const resolvedScope = resolveScope(scope);
+        capabilityProbeSeq += 1;
+        if (resolvedScope !== null) {
+          const sKey = disconnectedScopeKeyOf(resolvedScope);
+          const set = disconnectedByScope.get(sKey);
+          if (set !== undefined) {
+            set.delete(provider);
+            if (set.size === 0) {
+              disconnectedByScope.delete(sKey);
+            }
+          }
+        }
+        yield* persistCache;
+        return yield* getCapabilities(true, resolvedScope);
+      }),
+
+    prepareRecheckProvider: (provider) =>
+      Effect.gen(function* () {
+        if (!deps.enabled) {
+          return;
+        }
+        capabilityProbeSeq += 1;
+        yield* retireProviderUnconditionally(provider);
+      }),
+
+    recheckProvider: (provider, scope) =>
+      Effect.gen(function* () {
+        if (!deps.enabled) {
+          return [];
+        }
+        capabilityProbeSeq += 1;
+        yield* retireProviderUnconditionally(provider);
+        return yield* getCapabilities(true, scope);
+      }),
+
+    clearAccountState: (accountId) =>
+      Effect.gen(function* () {
+        const prefix = disconnectedAccountPrefix(accountId);
+        let changed = false;
+        for (const sKey of Array.from(disconnectedByScope.keys())) {
+          if (sKey.startsWith(prefix)) {
+            disconnectedByScope.delete(sKey);
+            changed = true;
+          }
+        }
+        if (changed) {
+          yield* persistCache;
+        }
       }),
   };
 };

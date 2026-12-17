@@ -5,11 +5,17 @@ import type {
   StudioPermissionMode,
   StudioProvider,
   StudioReasoningEffort,
+  StudioScope,
 } from "@zeke/shared";
-import { studioProviders, studioReasoningEfforts } from "@zeke/shared/studioState";
+import {
+  isStudioReasoningEffort,
+  studioProviders,
+  studioReasoningEfforts,
+} from "@zeke/shared/studioState";
 
 /**
- * Pure Effect-free model catalog, permission-mode labels, and late capability
+ * Pure Effect-free model catalog, provider labels, favorites, sticky reasoning
+ * effort per `(provider, model)`, permission-mode copy, and late capability
  * reconciliation helpers for the Studio renderer.
  *
  * Model/provider reconciliation is strictly decoupled from `permissionMode` so
@@ -22,11 +28,18 @@ export interface StudioModelChoice {
   readonly label: string;
   readonly description: string | null;
   readonly isDefault: boolean;
+  readonly overflow: boolean;
   readonly supportsEffort: boolean;
   readonly supportedEfforts: ReadonlyArray<StudioReasoningEffort>;
 }
 
 const allStudioEfforts: ReadonlyArray<StudioReasoningEffort> = [...studioReasoningEfforts];
+
+export const studioProviderLabels: Readonly<Record<StudioProvider, string>> = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  antigravity: "Antigravity",
+};
 
 export const studioDefaultCatalog: ReadonlyArray<StudioModelChoice> = [
   {
@@ -35,6 +48,7 @@ export const studioDefaultCatalog: ReadonlyArray<StudioModelChoice> = [
     label: "Claude Sonnet 4.6",
     description: null,
     isDefault: true,
+    overflow: false,
     supportsEffort: true,
     supportedEfforts: allStudioEfforts,
   },
@@ -44,6 +58,7 @@ export const studioDefaultCatalog: ReadonlyArray<StudioModelChoice> = [
     label: "Claude Opus 4.6",
     description: null,
     isDefault: false,
+    overflow: false,
     supportsEffort: true,
     supportedEfforts: allStudioEfforts,
   },
@@ -53,6 +68,7 @@ export const studioDefaultCatalog: ReadonlyArray<StudioModelChoice> = [
     label: "Claude Haiku 4.5",
     description: null,
     isDefault: false,
+    overflow: false,
     supportsEffort: false,
     supportedEfforts: [],
   },
@@ -62,6 +78,7 @@ export const studioDefaultCatalog: ReadonlyArray<StudioModelChoice> = [
     label: "GPT-5.4",
     description: null,
     isDefault: true,
+    overflow: false,
     supportsEffort: true,
     supportedEfforts: allStudioEfforts,
   },
@@ -71,6 +88,7 @@ export const studioDefaultCatalog: ReadonlyArray<StudioModelChoice> = [
     label: "GPT-5.3 Codex",
     description: null,
     isDefault: false,
+    overflow: false,
     supportsEffort: true,
     supportedEfforts: allStudioEfforts,
   },
@@ -80,6 +98,7 @@ export const studioDefaultCatalog: ReadonlyArray<StudioModelChoice> = [
     label: "Gemini 3.1 Pro",
     description: null,
     isDefault: true,
+    overflow: false,
     supportsEffort: true,
     supportedEfforts: allStudioEfforts,
   },
@@ -89,9 +108,20 @@ export const studioDefaultCatalog: ReadonlyArray<StudioModelChoice> = [
     label: "Gemini 3 Flash",
     description: null,
     isDefault: false,
+    overflow: false,
     supportsEffort: false,
     supportedEfforts: [],
   },
+];
+
+export const studioReasoningChoices: ReadonlyArray<{
+  readonly value: StudioReasoningEffort;
+  readonly label: string;
+}> = [
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+  { value: "max", label: "Max" },
 ];
 
 export const studioPermissionChoices: ReadonlyArray<{
@@ -118,6 +148,8 @@ export const studioPermissionChoices: ReadonlyArray<{
 
 export const studioModelValue = (provider: StudioProvider, model: string): string =>
   `${provider}::${model}`;
+
+export const studioModelKey = studioModelValue;
 
 export const parseStudioModelValue = (
   value: string,
@@ -150,6 +182,7 @@ const toModelChoice = (provider: StudioProvider, info: RunnerModelInfo): StudioM
     label: info.label,
     description: info.description,
     isDefault: info.isDefault === true,
+    overflow: info.overflow === true,
     supportsEffort,
     supportedEfforts: supportsEffort ? supportedEfforts : [],
   };
@@ -179,10 +212,26 @@ export const modelsForProvider = (
       label: model,
       description: null,
       isDefault: index === 0,
+      overflow: false,
       supportsEffort: true,
       supportedEfforts: allStudioEfforts,
     };
   });
+};
+
+export const modelLabelFor = (
+  provider: StudioProvider,
+  model: string,
+  capabilities: ReadonlyArray<RunnerProviderCapability>,
+): string => {
+  const live = modelsForProvider(provider, capabilities).find((entry) => entry.model === model);
+  if (live !== undefined) {
+    return live.label;
+  }
+  const fallback = studioDefaultCatalog.find(
+    (entry) => entry.provider === provider && entry.model === model,
+  );
+  return fallback?.label ?? model;
 };
 
 export const allStudioModelChoices = (
@@ -207,6 +256,14 @@ export const resolveEffortForModel = (
   return choice.supportedEfforts.includes("medium") ? "medium" : choice.supportedEfforts[0];
 };
 
+export const isProviderLiveReady = (
+  provider: StudioProvider,
+  capabilities: ReadonlyArray<RunnerProviderCapability>,
+): boolean => {
+  const cap = capabilities.find((entry) => entry.provider === provider);
+  return cap?.status === "ready" && cap.modelInfos !== undefined && cap.modelInfos.length > 0;
+};
+
 export interface StudioModelSelection {
   readonly provider: StudioProvider;
   readonly model: string;
@@ -216,13 +273,18 @@ export interface StudioModelSelection {
 /**
  * Reconciles `(provider, model, reasoningEffort)` when late capabilities arrive
  * without ever touching `selectedPermissionMode` or drafts.
+ *
+ * Invariant: once `userPickedModel === true`, late capability replies ALWAYS
+ * preserve the user's chosen provider (and model, when still present in that
+ * provider's catalog) instead of jumping to another provider.
  */
 export const reconcileModelSelection = (args: {
   readonly current: StudioModelSelection;
   readonly userPickedModel: boolean;
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
+  readonly stickyEfforts?: Readonly<Record<string, StudioReasoningEffort>>;
 }): StudioModelSelection => {
-  const { current, userPickedModel, capabilities } = args;
+  const { current, userPickedModel, capabilities, stickyEfforts } = args;
   if (capabilities.length === 0) {
     return current;
   }
@@ -231,25 +293,43 @@ export const reconcileModelSelection = (args: {
   const currentChoices = modelsForProvider(current.provider, capabilities);
   const currentChoice = currentChoices.find((m) => m.model === current.model);
 
-  // If the user explicitly picked a valid model on a ready (or unknown) provider, keep it.
-  if (userPickedModel && currentChoice !== undefined) {
-    if (currentCap === undefined || currentCap.status === "ready") {
+  if (userPickedModel) {
+    if (currentChoice !== undefined) {
       return {
         provider: current.provider,
         model: currentChoice.model,
         reasoningEffort: resolveEffortForModel(currentChoice, current.reasoningEffort),
       };
     }
+    if (currentCap?.status === "ready") {
+      const chosen = pickDefaultModelChoice(currentChoices);
+      if (chosen !== undefined) {
+        const preferred =
+          stickyEfforts?.[studioModelKey(current.provider, chosen.model)] ??
+          current.reasoningEffort ??
+          "medium";
+        return {
+          provider: current.provider,
+          model: chosen.model,
+          reasoningEffort: resolveEffortForModel(chosen, preferred),
+        };
+      }
+    }
+    return current;
   }
 
-  // If the current provider is ready, restore its live default (when model is stale or unpicked).
+  // Unpicked bootstrap default: upgrade current ready provider to its live default.
   if (currentCap?.status === "ready") {
     const chosen = pickDefaultModelChoice(currentChoices) ?? currentChoice;
     if (chosen !== undefined) {
+      const preferred =
+        stickyEfforts?.[studioModelKey(current.provider, chosen.model)] ??
+        current.reasoningEffort ??
+        "medium";
       return {
         provider: current.provider,
         model: chosen.model,
-        reasoningEffort: resolveEffortForModel(chosen, current.reasoningEffort ?? "medium"),
+        reasoningEffort: resolveEffortForModel(chosen, preferred),
       };
     }
   }
@@ -260,10 +340,14 @@ export const reconcileModelSelection = (args: {
     const readyChoices = modelsForProvider(readyCap.provider, capabilities);
     const chosen = pickDefaultModelChoice(readyChoices);
     if (chosen !== undefined) {
+      const preferred =
+        stickyEfforts?.[studioModelKey(readyCap.provider, chosen.model)] ??
+        current.reasoningEffort ??
+        "medium";
       return {
         provider: readyCap.provider,
         model: chosen.model,
-        reasoningEffort: resolveEffortForModel(chosen, current.reasoningEffort ?? "medium"),
+        reasoningEffort: resolveEffortForModel(chosen, preferred),
       };
     }
   }
@@ -285,3 +369,132 @@ export const buildRunTarget = (
       : {}),
   },
 });
+
+const favoritesStoragePrefix = "zeke.studio.favorites.v1";
+const stickyEffortStoragePrefix = "zeke.studio.stickyEfforts.v1";
+
+const scopedStorageKey = (prefix: string, scope: StudioScope | null): string =>
+  scope === null ? prefix : `${prefix}:${scope.accountId}:${scope.workspaceId}`;
+
+interface MinimalStorage {
+  readonly getItem: (key: string) => string | null;
+  readonly setItem: (key: string, value: string) => void;
+}
+
+const getSafeStorage = (): MinimalStorage | null => {
+  try {
+    const candidate: unknown = Reflect.get(globalThis, "localStorage");
+    if (typeof candidate !== "object" || candidate === null) {
+      return null;
+    }
+    const getItemFn: unknown = Reflect.get(candidate, "getItem");
+    const setItemFn: unknown = Reflect.get(candidate, "setItem");
+    if (typeof getItemFn !== "function" || typeof setItemFn !== "function") {
+      return null;
+    }
+    return {
+      getItem: (key) => {
+        const value: unknown = Reflect.apply(getItemFn, candidate, [key]);
+        return typeof value === "string" ? value : null;
+      },
+      setItem: (key, value) => {
+        Reflect.apply(setItemFn, candidate, [key, value]);
+      },
+    };
+  } catch {
+    return null;
+  }
+};
+
+export const readStudioFavorites = (scope: StudioScope | null = null): ReadonlyArray<string> => {
+  const storage = getSafeStorage();
+  if (storage === null) {
+    return [];
+  }
+  try {
+    const raw = storage.getItem(scopedStorageKey(favoritesStoragePrefix, scope));
+    if (raw === null) {
+      return [];
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const valid: Array<string> = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item === "string" && parseStudioModelValue(item) !== null && !seen.has(item)) {
+        seen.add(item);
+        valid.push(item);
+      }
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+};
+
+export const writeStudioFavorites = (
+  keys: ReadonlyArray<string>,
+  scope: StudioScope | null = null,
+): void => {
+  const storage = getSafeStorage();
+  if (storage === null) {
+    return;
+  }
+  try {
+    const valid = keys.filter((item) => parseStudioModelValue(item) !== null);
+    storage.setItem(scopedStorageKey(favoritesStoragePrefix, scope), JSON.stringify(valid));
+  } catch {
+    // Ignore storage quota errors in restricted environments.
+  }
+};
+
+export const readStickyEfforts = (
+  scope: StudioScope | null = null,
+): Readonly<Record<string, StudioReasoningEffort>> => {
+  const storage = getSafeStorage();
+  if (storage === null) {
+    return {};
+  }
+  try {
+    const raw = storage.getItem(scopedStorageKey(stickyEffortStoragePrefix, scope));
+    if (raw === null) {
+      return {};
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return {};
+    }
+    const result: Record<string, StudioReasoningEffort> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (parseStudioModelValue(key) !== null && isStudioReasoningEffort(value)) {
+        result[key] = value;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+};
+
+export const writeStickyEfforts = (
+  efforts: Readonly<Record<string, StudioReasoningEffort>>,
+  scope: StudioScope | null = null,
+): void => {
+  const storage = getSafeStorage();
+  if (storage === null) {
+    return;
+  }
+  try {
+    const sanitized: Record<string, StudioReasoningEffort> = {};
+    for (const [key, value] of Object.entries(efforts)) {
+      if (parseStudioModelValue(key) !== null && isStudioReasoningEffort(value)) {
+        sanitized[key] = value;
+      }
+    }
+    storage.setItem(scopedStorageKey(stickyEffortStoragePrefix, scope), JSON.stringify(sanitized));
+  } catch {
+    // Ignore storage quota errors in restricted environments.
+  }
+};
