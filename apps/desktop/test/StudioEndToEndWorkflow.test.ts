@@ -42,6 +42,7 @@ import {
   wsBId,
   wsOtherId,
 } from "./studioServiceTestHelpers.ts";
+import { chartEntriesInOrder } from "./studioSlidesFixtures.ts";
 
 afterEach(cleanupTempDirs);
 
@@ -486,10 +487,9 @@ describe("Studio M1 combined end-to-end workflow regression suite", () => {
             new Uint8Array(Buffer.from(pptxExp.contentBase64!, "base64")),
           );
           assert.isTrue(pptxZip.entries.has("ppt/slides/slide1.xml"));
-          assert.isTrue(pptxZip.entries.has("ppt/charts/chart1.xml"));
-          const chartXml = yield* Effect.promise(() =>
-            pptxZip.readEntryText("ppt/charts/chart1.xml"),
-          );
+          const [chartEntry] = chartEntriesInOrder(pptxZip.entries.keys());
+          assert.isDefined(chartEntry);
+          const chartXml = yield* Effect.promise(() => pptxZip.readEntryText(chartEntry));
           assert.include(chartXml, "<c:v>0</c:v>");
           assert.include(chartXml, "<c:v>260</c:v>");
 

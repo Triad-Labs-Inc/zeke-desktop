@@ -28,6 +28,7 @@ import { parseSafeXml, xmlChild, xmlChildren } from "../src/office/safeXml.ts";
 import { StudioIpcChannel } from "../src/studioIpc.ts";
 import { cleanupTempDirs, makeTempDir } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
+import { chartEntriesInOrder } from "./studioSlidesFixtures.ts";
 
 afterEach(cleanupTempDirs);
 
@@ -599,8 +600,9 @@ describe("Studio Slides P2 Polish (Companion PDF E2E & PPTX Fidelity)", () => {
         assert.include(tableFrameXml, '<a:alpha val="50000"/>');
 
         // 3. Charts preserve opacity on chartArea/plotArea fills and series alpha.
-        const chart1Xml = yield* Effect.promise(() => zip.readEntryText("ppt/charts/chart1.xml"));
-        const chart2Xml = yield* Effect.promise(() => zip.readEntryText("ppt/charts/chart2.xml"));
+        const [barChartEntry, areaChartEntry] = chartEntriesInOrder(zip.entries.keys());
+        const chart1Xml = yield* Effect.promise(() => zip.readEntryText(barChartEntry!));
+        const chart2Xml = yield* Effect.promise(() => zip.readEntryText(areaChartEntry!));
         assert.isNotNull(parseSafeXml(chart1Xml));
         assert.isNotNull(parseSafeXml(chart2Xml));
         // Bar chart opacity 0.6 -> alpha 60000 on series + chartArea/plotArea fill.
