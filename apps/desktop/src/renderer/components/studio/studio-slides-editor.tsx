@@ -134,17 +134,6 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   const safeIndex = Math.max(0, Math.min(slideCount - 1, currentIndex));
   const currentSlide = deck.slides[safeIndex];
   const [zoom, setZoom] = useState<SlidesZoom>("fit");
-  // The selected objects on the current slide; ones another writer removed drop out.
-  const [selection, setSelection] = useState<ReadonlyArray<string>>([]);
-  const [selectionSlideId, setSelectionSlideId] = useState(currentSlide?.id);
-  if (currentSlide?.id !== selectionSlideId) {
-    setSelectionSlideId(currentSlide?.id);
-    setSelection([]);
-  }
-  const liveSelection = useMemo(
-    () => selection.filter((id) => currentSlide?.elements.some((el) => el.id === id) === true),
-    [currentSlide, selection],
-  );
   const chartIds = useMemo(
     () =>
       new Set([
@@ -502,8 +491,6 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                   chartIds={chartIds}
                   canEdit={canEdit}
                   zoom={zoom}
-                  selection={liveSelection}
-                  onSelectionChange={setSelection}
                   apply={apply}
                   onNotice={setNotice}
                 />

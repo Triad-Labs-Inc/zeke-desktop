@@ -10,6 +10,9 @@ import type { StudioSlidesCommand } from "@zeke/shared/studioSlidesCommands";
 import {
   boundsOfBoxes,
   boxContainsPoint,
+  elementBox,
+  elementsBottomUp,
+  minElementSize,
   moveBox,
   rectBetween,
   rectTouchesBox,
@@ -24,6 +27,7 @@ import {
   type SlideRect,
   type SlideResizeHandle,
   slideResizeHandles,
+  withElementBox,
 } from "@zeke/shared/studioSlidesGeometry";
 import {
   type StudioSlide,
@@ -43,8 +47,8 @@ import {
   useState,
 } from "react";
 import type { SlidesApplyOptions } from "../../lib/slidesSession.ts";
-import { cn } from "../../lib/utils.ts";
 import { StudioSlideCanvas } from "./studio-slide-canvas.tsx";
+import { BoxOutline, SelectionFrame } from "./studio-slides-selection-frame.tsx";
 
 /** "fit" sizes the slide to the space; a number is a zoom, where 1 is 1280 px wide. */
 export type SlidesZoom = "fit" | number;
@@ -59,8 +63,6 @@ export interface StudioSlidesStageProps {
   readonly chartIds: ReadonlySet<string>;
   readonly canEdit: boolean;
   readonly zoom: SlidesZoom;
-  readonly selection: ReadonlyArray<string>;
-  readonly onSelectionChange: (ids: ReadonlyArray<string>) => void;
   /** Applies one gesture's commands as one undo step; false if refused. */
   readonly apply: (
     commands: ReadonlyArray<StudioSlidesCommand>,
@@ -73,27 +75,18 @@ export interface StudioSlidesStageProps {
 const dragThresholdPx = 3;
 /** Screen pixels around a thin object that still pick it. */
 const hitSlopPx = 4;
-/** Screen pixels between an object and its selection frame. */
-const framePadPx = 4;
 
 const newElementId = (): string => `el-${crypto.randomUUID()}`;
 
-const boxOf = (el: StudioSlideElement): SlideBox => ({
-  x: el.x,
-  y: el.y,
-  width: el.width,
-  height: el.height,
-  rotation: el.rotation ?? 0,
-});
+const sameIds = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
+  a.length === b.length && a.every((id, i) => id === b[i]);
 
-const isLine = (el: StudioSlideElement) => el.kind === "shape" && el.shape === "line";
-
-/** Objects from the top of the stack down, as the canvas draws them reversed. */
-const topFirst = (elements: ReadonlyArray<StudioSlideElement>) =>
-  elements
-    .map((el, idx) => ({ el, idx }))
-    .toSorted((a, b) => (b.el.zIndex ?? 0) - (a.el.zIndex ?? 0) || b.idx - a.idx)
-    .map((entry) => entry.el);
+const arrows: Readonly<Record<string, readonly [number, number]>> = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+};
 
 /** A short name for an object, for people who use a screen reader. */
 const describeElement = (el: StudioSlideElement): string => {
@@ -120,10 +113,27 @@ const describeElement = (el: StudioSlideElement): string => {
   }
 };
 
-type Gesture =
+/** A drag that changes objects. A press becomes a move once it travels. */
+type DragGesture =
+  | {
+      readonly kind: "move";
+      readonly start: SlidePoint;
+      readonly ids: ReadonlyArray<string>;
+    }
+  | {
+      readonly kind: "resize";
+      readonly start: SlidePoint;
+      readonly handle: SlideResizeHandle;
+      readonly ids: ReadonlyArray<string>;
+      /** The frame being dragged: the object itself, or the bounds of several. */
+      readonly frame: SlideBox;
+    }
+  | { readonly kind: "rotate"; readonly id: string };
+
+type Gesture = { readonly pointerId: number } & (
+  | DragGesture
   | {
       readonly kind: "press";
-      readonly pointerId: number;
       readonly startScreen: SlidePoint;
       readonly start: SlidePoint;
       /** Pressed on an already selected object without Shift; a click alone selects only it. */
@@ -131,37 +141,63 @@ type Gesture =
       readonly ids: ReadonlyArray<string>;
     }
   | {
-      readonly kind: "move";
-      readonly pointerId: number;
-      readonly start: SlidePoint;
-      readonly ids: ReadonlyArray<string>;
-    }
-  | {
-      readonly kind: "resize";
-      readonly pointerId: number;
-      readonly start: SlidePoint;
-      readonly handle: SlideResizeHandle;
-      readonly ids: ReadonlyArray<string>;
-      /** The frame being dragged: the object itself, or the bounds of several. */
-      readonly frame: SlideBox;
-    }
-  | {
-      readonly kind: "rotate";
-      readonly pointerId: number;
-      readonly id: string;
-    }
-  | {
       readonly kind: "marquee";
-      readonly pointerId: number;
-      readonly startScreen: SlidePoint;
       readonly start: SlidePoint;
       readonly base: ReadonlyArray<string>;
-    };
+    }
+);
+
+/** Where a drag puts its objects with the pointer at `point`. */
+export const dragPreview = (
+  gesture: DragGesture,
+  point: SlidePoint,
+  elementsById: ReadonlyMap<string, StudioSlideElement>,
+  shiftKey: boolean,
+): ReadonlyMap<string, SlideBox> => {
+  const boxesOf = (ids: ReadonlyArray<string>, place: (box: SlideBox) => SlideBox) =>
+    new Map(
+      ids.flatMap((id) => {
+        const el = elementsById.get(id);
+        return el === undefined ? [] : [[id, place(elementBox(el))] as const];
+      }),
+    );
+  switch (gesture.kind) {
+    case "move":
+      return boxesOf(gesture.ids, (box) =>
+        moveBox(box, point.x - gesture.start.x, point.y - gesture.start.y),
+      );
+    case "resize": {
+      const only = gesture.ids.length === 1 ? elementsById.get(gesture.ids[0]!) : undefined;
+      const min = only !== undefined ? minElementSize(only) : 1;
+      const frame = resizeBox(
+        gesture.frame,
+        gesture.handle,
+        point.x - gesture.start.x,
+        point.y - gesture.start.y,
+        { keepRatio: shiftKey, minWidth: min, minHeight: min },
+      );
+      if (only !== undefined) {
+        return new Map([[only.id, frame]]);
+      }
+      return boxesOf(gesture.ids, (box) => scaleBoxInto(box, gesture.frame, frame));
+    }
+    case "rotate":
+      return boxesOf([gesture.id], (box) => ({
+        ...box,
+        rotation: rotationTowards(box, point, shiftKey),
+      }));
+    default: {
+      const exhaustive: never = gesture;
+      return exhaustive;
+    }
+  }
+};
 
 /**
  * The slide being edited: the slide itself with selection frames, handles and
  * a marquee drawn over it. Every gesture ends as one change, so one undo
  * takes it back; while it runs, only a preview of the moved objects changes.
+ * Each slide gets its own stage, so a new slide starts with nothing selected.
  */
 export const StudioSlidesStage = memo(function StudioSlidesStage({
   slide,
@@ -172,13 +208,14 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   chartIds,
   canEdit,
   zoom,
-  selection,
-  onSelectionChange,
   apply,
   onNotice,
 }: StudioSlidesStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
+  const [selection, setSelection] = useState<ReadonlyArray<string>>([]);
+  const select = (ids: ReadonlyArray<string>) =>
+    setSelection((current) => (sameIds(current, ids) ? current : ids));
   const [preview, setPreviewState] = useState<ReadonlyMap<string, SlideBox> | null>(null);
   // The latest preview, for the gesture's end, which may come before it renders.
   const previewRef = useRef<ReadonlyMap<string, SlideBox> | null>(null);
@@ -213,10 +250,12 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     () => new Map(slide.elements.map((el) => [el.id, el])),
     [slide.elements],
   );
+  // Objects another writer removed drop out of the selection.
   const selected = useMemo(
     () => selection.flatMap((id) => elementsById.get(id) ?? []),
     [elementsById, selection],
   );
+  const selectedIds = selected.map((el) => el.id);
 
   const shownSlide = useMemo(() => {
     if (preview === null) {
@@ -226,29 +265,28 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       ...slide,
       elements: slide.elements.map((el) => {
         const box = preview.get(el.id);
-        if (box === undefined) {
-          return el;
-        }
-        const { rotation: _rotation, ...rest } = el;
-        return { ...rest, ...box, ...(box.rotation !== 0 ? { rotation: box.rotation } : {}) };
+        return box === undefined ? el : withElementBox(el, box);
       }),
     };
   }, [preview, slide]);
 
-  const shownBox = (el: StudioSlideElement): SlideBox => preview?.get(el.id) ?? boxOf(el);
+  const shownBox = (el: StudioSlideElement): SlideBox => preview?.get(el.id) ?? elementBox(el);
 
-  const toSlide = (event: { readonly clientX: number; readonly clientY: number }): SlidePoint => {
+  /** The slide point under the pointer; null while the stage has no size. */
+  const toSlide = (event: {
+    readonly clientX: number;
+    readonly clientY: number;
+  }): SlidePoint | null => {
     const rect = stageRef.current?.getBoundingClientRect();
-    if (rect === undefined || rect.width === 0) {
-      return { x: event.clientX, y: event.clientY };
-    }
-    return screenToSlidePoint({ x: event.clientX, y: event.clientY }, rect);
+    return rect === undefined || rect.width === 0
+      ? null
+      : screenToSlidePoint({ x: event.clientX, y: event.clientY }, rect);
   };
 
-  const commitBoxes = (boxes: ReadonlyMap<string, SlideBox>) => {
+  const commitBoxes = (boxes: ReadonlyMap<string, SlideBox>, options?: SlidesApplyOptions) => {
     const changed = [...boxes].map(([elementId, box]) => ({ elementId, ...roundBox(box) }));
     if (changed.length > 0) {
-      apply([{ type: "set_geometry", slideId: slide.id, boxes: changed }]);
+      apply([{ type: "set_geometry", slideId: slide.id, boxes: changed }], options);
     }
   };
 
@@ -262,73 +300,54 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   };
 
   const onStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (!canEdit || event.button !== 0) {
-      return;
-    }
     const point = toSlide(event);
-    const slop = hitSlopPx / scale;
-    const hit = topFirst(slide.elements).find((el) => boxContainsPoint(boxOf(el), point, slop));
-    const screen = { x: event.clientX, y: event.clientY };
+    if (!canEdit || event.button !== 0 || point === null) {
+      return;
+    }
+    const hit = elementsBottomUp(slide.elements)
+      .toReversed()
+      .find((el) => boxContainsPoint(elementBox(el), point, hitSlopPx / scale));
     if (hit === undefined) {
-      const base = event.shiftKey ? selection : [];
-      if (!event.shiftKey) {
-        onSelectionChange([]);
-      }
-      begin(event, {
-        kind: "marquee",
-        pointerId: event.pointerId,
-        startScreen: screen,
-        start: point,
-        base,
-      });
+      const base = event.shiftKey ? selectedIds : [];
+      select(base);
+      begin(event, { kind: "marquee", pointerId: event.pointerId, start: point, base });
       return;
     }
-    const isSelected = selection.includes(hit.id);
-    if (event.shiftKey) {
-      const next = isSelected ? selection.filter((id) => id !== hit.id) : [...selection, hit.id];
-      onSelectionChange(next);
-      if (isSelected) {
-        stageRef.current?.focus({ preventScroll: true });
-        return;
-      }
-      begin(event, {
-        kind: "press",
-        pointerId: event.pointerId,
-        startScreen: screen,
-        start: point,
-        narrowTo: null,
-        ids: next,
-      });
-      return;
-    }
-    const ids = isSelected ? selection : [hit.id];
-    if (!isSelected) {
-      onSelectionChange(ids);
-    }
+    const isSelected = selectedIds.includes(hit.id);
+    const ids = event.shiftKey
+      ? isSelected
+        ? selectedIds.filter((id) => id !== hit.id)
+        : [...selectedIds, hit.id]
+      : isSelected
+        ? selectedIds
+        : [hit.id];
+    select(ids);
     begin(event, {
       kind: "press",
       pointerId: event.pointerId,
-      startScreen: screen,
+      startScreen: { x: event.clientX, y: event.clientY },
       start: point,
-      narrowTo: isSelected && selection.length > 1 ? hit.id : null,
-      ids,
+      narrowTo: !event.shiftKey && isSelected && selectedIds.length > 1 ? hit.id : null,
+      // Shift-clicking a selected object only takes it out; nothing moves.
+      ids: event.shiftKey && isSelected ? [] : ids,
     });
   };
 
   const onHandlePointerDown = (event: PointerEvent<HTMLElement>, handle: SlideResizeHandle) => {
-    if (!canEdit || event.button !== 0 || selected.length === 0) {
+    const point = toSlide(event);
+    if (!canEdit || event.button !== 0 || selected.length === 0 || point === null) {
       return;
     }
     event.stopPropagation();
-    const boxes = selected.map(boxOf);
+    const boxes = selected.map(elementBox);
     const frame: SlideBox =
       selected.length === 1 ? boxes[0]! : { ...(boundsOfBoxes(boxes) ?? boxes[0]!), rotation: 0 };
     begin(event, {
       kind: "resize",
       pointerId: event.pointerId,
-      start: toSlide(event),
+      start: point,
       handle,
-      ids: selected.map((el) => el.id),
+      ids: selectedIds,
       frame,
     });
   };
@@ -342,91 +361,38 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     begin(event, { kind: "rotate", pointerId: event.pointerId, id: only.id });
   };
 
-  const resizedBoxes = (
-    gesture: Extract<Gesture, { kind: "resize" }>,
-    point: SlidePoint,
-    keepRatio: boolean,
-  ): Map<string, SlideBox> => {
-    const dx = point.x - gesture.start.x;
-    const dy = point.y - gesture.start.y;
-    const only = gesture.ids.length === 1 ? elementsById.get(gesture.ids[0]!) : undefined;
-    const lineLike = only !== undefined && isLine(only);
-    const frame = resizeBox(gesture.frame, gesture.handle, dx, dy, {
-      keepRatio,
-      minWidth: lineLike ? 0 : 1,
-      minHeight: lineLike ? 0 : 1,
-    });
-    if (only !== undefined) {
-      return new Map([[only.id, frame]]);
-    }
-    return new Map(
-      gesture.ids.flatMap((id) => {
-        const el = elementsById.get(id);
-        return el === undefined ? [] : [[id, scaleBoxInto(boxOf(el), gesture.frame, frame)]];
-      }),
-    );
-  };
-
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    const gesture = gestureRef.current;
-    if (gesture === null || gesture.pointerId !== event.pointerId) {
+    let gesture = gestureRef.current;
+    const point = toSlide(event);
+    if (gesture === null || gesture.pointerId !== event.pointerId || point === null) {
       return;
     }
-    const point = toSlide(event);
-    switch (gesture.kind) {
-      case "press": {
-        const moved = Math.hypot(
-          event.clientX - gesture.startScreen.x,
-          event.clientY - gesture.startScreen.y,
-        );
-        if (moved < dragThresholdPx) {
-          return;
-        }
-        gestureRef.current = {
-          kind: "move",
-          pointerId: gesture.pointerId,
-          start: gesture.start,
-          ids: gesture.ids,
-        };
-        onPointerMove(event);
-        return;
-      }
-      case "move": {
-        const dx = point.x - gesture.start.x;
-        const dy = point.y - gesture.start.y;
-        setPreview(
-          new Map(
-            gesture.ids.flatMap((id) => {
-              const el = elementsById.get(id);
-              return el === undefined ? [] : [[id, moveBox(boxOf(el), dx, dy)]];
-            }),
-          ),
-        );
-        return;
-      }
-      case "resize":
-        setPreview(resizedBoxes(gesture, point, event.shiftKey));
-        return;
-      case "rotate": {
-        const el = elementsById.get(gesture.id);
-        if (el !== undefined) {
-          const box = boxOf(el);
-          setPreview(
-            new Map([[el.id, { ...box, rotation: rotationTowards(box, point, event.shiftKey) }]]),
-          );
-        }
-        return;
-      }
-      case "marquee": {
-        const rect = rectBetween(gesture.start, point);
-        setMarquee(rect);
-        const touched = slide.elements
-          .filter((el) => rectTouchesBox(rect, boxOf(el)))
-          .map((el) => el.id);
-        onSelectionChange([...new Set([...gesture.base, ...touched])]);
-        return;
-      }
+    if (gesture.kind === "marquee") {
+      const rect = rectBetween(gesture.start, point);
+      setMarquee(rect);
+      const touched = slide.elements
+        .filter((el) => rectTouchesBox(rect, elementBox(el)))
+        .map((el) => el.id);
+      select([...new Set([...gesture.base, ...touched])]);
+      return;
     }
+    if (gesture.kind === "press") {
+      const travelled = Math.hypot(
+        event.clientX - gesture.startScreen.x,
+        event.clientY - gesture.startScreen.y,
+      );
+      if (travelled < dragThresholdPx || gesture.ids.length === 0) {
+        return;
+      }
+      gesture = {
+        kind: "move",
+        pointerId: gesture.pointerId,
+        start: gesture.start,
+        ids: gesture.ids,
+      };
+      gestureRef.current = gesture;
+    }
+    setPreview(dragPreview(gesture, point, elementsById, event.shiftKey));
   };
 
   const endGesture = (event: PointerEvent<HTMLDivElement>, cancelled: boolean) => {
@@ -443,7 +409,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     }
     if (gesture.kind === "press") {
       if (gesture.narrowTo !== null) {
-        onSelectionChange([gesture.narrowTo]);
+        select([gesture.narrowTo]);
       }
       return;
     }
@@ -452,10 +418,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     }
   };
 
-  // ---- Keyboard --------------------------------------------------------------
-
-  const copySelection = (): ReadonlyArray<StudioSlideElement> =>
-    slide.elements.filter((el) => selection.includes(el.id));
+  // ---- Keyboard and clipboard ------------------------------------------------
 
   const pasteElements = (copied: ReadonlyArray<StudioSlideElement>) => {
     const plan = planSlidePaste(copied, {
@@ -464,14 +427,11 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       chartIds,
       newId: newElementId,
     });
-    if (plan.elements.length > 0) {
-      const added = apply(
-        plan.elements.map((element) => ({ type: "add_element", slideId: slide.id, element })),
-      );
-      if (!added) {
-        return;
-      }
-      onSelectionChange(plan.elements.map((el) => el.id));
+    if (
+      plan.elements.length > 0 &&
+      apply(plan.elements.map((element) => ({ type: "add_element", slideId: slide.id, element })))
+    ) {
+      select(plan.elements.map((el) => el.id));
     }
     if (plan.skipped > 0) {
       onNotice(
@@ -483,37 +443,46 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
   };
 
   const removeSelection = () => {
-    if (selected.length > 0) {
-      apply([{ type: "remove_elements", slideId: slide.id, elementIds: selection }]);
-      onSelectionChange([]);
+    if (selectedIds.length > 0) {
+      apply([{ type: "remove_elements", slideId: slide.id, elementIds: selectedIds }]);
+      select([]);
     }
   };
 
-  const nudge = (dx: number, dy: number) => {
-    const boxes = new Map(selected.map((el) => [el.id, moveBox(boxOf(el), dx, dy)]));
-    const changed = [...boxes].map(([elementId, box]) => ({ elementId, ...roundBox(box) }));
-    // A run of presses on the same objects is one undo step.
-    apply([{ type: "set_geometry", slideId: slide.id, boxes: changed }], {
-      mergeKey: `nudge:${slide.id}:${selection.join(",")}`,
+  /** Moves (or, with ⌥, resizes) the selection; a run of presses is one undo step. */
+  const nudge = (dx: number, dy: number, resize: boolean) => {
+    const boxes = new Map(
+      selected.map((el) => {
+        const box = elementBox(el);
+        const min = minElementSize(el);
+        return [
+          el.id,
+          resize
+            ? {
+                ...box,
+                width: Math.max(min, box.width + dx),
+                height: Math.max(min, box.height + dy),
+              }
+            : moveBox(box, dx, dy),
+        ];
+      }),
+    );
+    commitBoxes(boxes, {
+      mergeKey: `${resize ? "size" : "nudge"}:${slide.id}:${selectedIds.join(",")}`,
     });
   };
 
-  const growBy = (dw: number, dh: number) => {
-    const changed = selected.map((el) => {
-      const min = isLine(el) ? 0 : 1;
-      const box = boxOf(el);
-      return {
-        elementId: el.id,
-        ...roundBox({
-          ...box,
-          width: Math.max(min, box.width + dw),
-          height: Math.max(min, box.height + dh),
-        }),
-      };
-    });
-    apply([{ type: "set_geometry", slideId: slide.id, boxes: changed }], {
-      mergeKey: `size:${slide.id}:${selection.join(",")}`,
-    });
+  const stepThroughObjects = (event: KeyboardEvent<HTMLDivElement>) => {
+    const order = slide.elements.map((el) => el.id);
+    const current = selectedIds.length === 1 ? order.indexOf(selectedIds[0]!) : -1;
+    const next = event.shiftKey ? (current === -1 ? -1 : current - 1) : current + 1;
+    if (next < 0 || next >= order.length) {
+      // Past either end, Tab leaves the slide as usual.
+      select([]);
+      return;
+    }
+    event.preventDefault();
+    select([order[next]!]);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -521,96 +490,63 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       return;
     }
     const mod = event.metaKey || event.ctrlKey;
+    const key = event.key.toLowerCase();
     if (event.key === "Tab" && !mod && !event.altKey) {
-      const order = slide.elements.map((el) => el.id);
-      if (order.length === 0) {
-        return;
-      }
-      const current = selection.length === 1 ? order.indexOf(selection[0]!) : -1;
-      const next = event.shiftKey ? (current === -1 ? -1 : current - 1) : current + 1;
-      if (next < 0 || next >= order.length) {
-        // Past either end, Tab leaves the slide as usual.
-        if (selection.length > 0) {
-          onSelectionChange([]);
-        }
-        return;
-      }
-      event.preventDefault();
-      onSelectionChange([order[next]!]);
+      stepThroughObjects(event);
       return;
     }
-    if (event.key === "Escape" && selection.length > 0) {
+    if (event.key === "Escape" && selectedIds.length > 0) {
       // Handled here, so the editor itself does not close.
       event.preventDefault();
-      onSelectionChange([]);
+      select([]);
       return;
     }
-    if (mod && !event.altKey && event.key.toLowerCase() === "a") {
+    if (mod && !event.altKey && key === "a") {
       event.preventDefault();
-      onSelectionChange(slide.elements.map((el) => el.id));
+      select(slide.elements.map((el) => el.id));
       return;
     }
-    if (!canEdit || selected.length === 0) {
+    if (!canEdit || selectedIds.length === 0) {
       return;
     }
-    if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "d") {
+    const arrow = arrows[event.key];
+    if (mod && !event.altKey && !event.shiftKey && key === "d") {
       event.preventDefault();
-      pasteElements(copySelection());
-      return;
-    }
-    if (!mod && (event.key === "Delete" || event.key === "Backspace")) {
+      pasteElements(selected);
+    } else if (!mod && (event.key === "Delete" || event.key === "Backspace")) {
       event.preventDefault();
       removeSelection();
-      return;
-    }
-    const arrows: Readonly<Record<string, readonly [number, number]>> = {
-      ArrowLeft: [-1, 0],
-      ArrowRight: [1, 0],
-      ArrowUp: [0, -1],
-      ArrowDown: [0, 1],
-    };
-    const direction = arrows[event.key];
-    if (direction === undefined || mod) {
-      return;
-    }
-    event.preventDefault();
-    const step = event.shiftKey ? 10 : 1;
-    if (event.altKey) {
-      // ⌥ with arrows resizes: right and down grow, left and up shrink.
-      growBy(direction[0] * step, direction[1] * step);
-    } else {
-      nudge(direction[0] * step, direction[1] * step);
+    } else if (!mod && arrow !== undefined) {
+      event.preventDefault();
+      const step = event.shiftKey ? 10 : 1;
+      nudge(arrow[0] * step, arrow[1] * step, event.altKey);
     }
   };
 
   const onCopy = (event: ClipboardEvent<HTMLDivElement>) => {
-    const copied = copySelection();
-    if (copied.length === 0) {
+    if (selected.length === 0) {
       return;
     }
     event.preventDefault();
-    event.clipboardData.setData(studioSlidesClipboardType, serializeSlideClipboard(copied));
-    event.clipboardData.setData("text/plain", slideClipboardText(copied));
+    event.clipboardData.setData(studioSlidesClipboardType, serializeSlideClipboard(selected));
+    event.clipboardData.setData("text/plain", slideClipboardText(selected));
   };
 
   const onCut = (event: ClipboardEvent<HTMLDivElement>) => {
-    if (!canEdit) {
-      return;
+    if (canEdit) {
+      onCopy(event);
+      removeSelection();
     }
-    onCopy(event);
-    removeSelection();
   };
 
   const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    if (!canEdit) {
-      return;
+    const copied = canEdit
+      ? parseSlideClipboard(event.clipboardData.getData(studioSlidesClipboardType))
+      : null;
+    if (copied !== null) {
+      event.preventDefault();
+      pasteElements(copied);
     }
-    const copied = parseSlideClipboard(event.clipboardData.getData(studioSlidesClipboardType));
-    if (copied === null) {
-      return;
-    }
-    event.preventDefault();
-    pasteElements(copied);
   };
 
   // ---- Drawing ---------------------------------------------------------------
@@ -636,7 +572,7 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
       role="group"
       aria-roledescription="slide canvas"
       aria-label={`Slide ${slideNumber}`}
-      aria-keyshortcuts="Tab Escape Meta+A Meta+D Delete"
+      aria-keyshortcuts="Tab Shift+Tab Escape Meta+A Meta+D Delete ArrowLeft ArrowRight ArrowUp ArrowDown"
       tabIndex={0}
       onPointerDown={onStagePointerDown}
       onPointerMove={onPointerMove}
@@ -693,115 +629,3 @@ export const StudioSlidesStage = memo(function StudioSlidesStage({
     </div>
   );
 });
-
-const handleCursor: Readonly<Record<SlideResizeHandle, string>> = {
-  nw: "cursor-nwse-resize",
-  se: "cursor-nwse-resize",
-  ne: "cursor-nesw-resize",
-  sw: "cursor-nesw-resize",
-  n: "cursor-ns-resize",
-  s: "cursor-ns-resize",
-  e: "cursor-ew-resize",
-  w: "cursor-ew-resize",
-};
-
-const handleLabel: Readonly<Record<SlideResizeHandle, string>> = {
-  nw: "top left",
-  n: "top",
-  ne: "top right",
-  e: "right",
-  se: "bottom right",
-  s: "bottom",
-  sw: "bottom left",
-  w: "left",
-};
-
-/** Where a handle sits on its frame, as fractions of its width and height. */
-const handleSpot = (handle: SlideResizeHandle) => ({
-  left: handle.includes("w") ? 0 : handle.includes("e") ? 1 : 0.5,
-  top: handle.includes("n") ? 0 : handle.includes("s") ? 1 : 0.5,
-});
-
-/** Positions a turned box on screen, `pad` pixels out from its edges. */
-const boxStyle = (box: SlideBox, scale: number, pad: number) => ({
-  left: box.x * scale - pad,
-  top: box.y * scale - pad,
-  width: box.width * scale + pad * 2,
-  height: box.height * scale + pad * 2,
-  transform: box.rotation !== 0 ? `rotate(${box.rotation}deg)` : undefined,
-});
-
-/** The thin outline each object keeps when several are selected. */
-function BoxOutline({ box, scale }: { readonly box: SlideBox; readonly scale: number }) {
-  return (
-    <div
-      data-testid="slides-object-outline"
-      className="absolute border border-foreground"
-      style={boxStyle(box, scale, 0)}
-    />
-  );
-}
-
-function SelectionFrame({
-  box,
-  scale,
-  handles,
-  knob,
-  interactive,
-  onHandlePointerDown,
-  onKnobPointerDown,
-}: {
-  readonly box: SlideBox;
-  readonly scale: number;
-  readonly handles: ReadonlyArray<SlideResizeHandle>;
-  readonly knob: boolean;
-  readonly interactive: boolean;
-  readonly onHandlePointerDown: (
-    event: PointerEvent<HTMLElement>,
-    handle: SlideResizeHandle,
-  ) => void;
-  readonly onKnobPointerDown: (event: PointerEvent<HTMLElement>) => void;
-}) {
-  return (
-    <div
-      data-testid="slides-selection-frame"
-      className="absolute border-[1.5px] border-foreground"
-      style={boxStyle(box, scale, framePadPx)}
-    >
-      {interactive
-        ? handles.map((handle) => {
-            const spot = handleSpot(handle);
-            return (
-              // A 16 px target around each 8 px handle.
-              <div
-                key={handle}
-                data-handle={handle}
-                aria-label={`Resize from the ${handleLabel[handle]}`}
-                onPointerDown={(event) => onHandlePointerDown(event, handle)}
-                className={cn(
-                  "pointer-events-auto absolute flex size-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center",
-                  handleCursor[handle],
-                )}
-                style={{ left: `${spot.left * 100}%`, top: `${spot.top * 100}%` }}
-              >
-                <span className="size-2 border-[1.5px] border-foreground bg-background" />
-              </div>
-            );
-          })
-        : null}
-      {interactive && knob ? (
-        <>
-          <span className="absolute left-1/2 top-[-16px] h-[11px] w-[1.5px] -translate-x-1/2 bg-foreground" />
-          <div
-            data-handle="rotate"
-            aria-label="Rotate"
-            onPointerDown={onKnobPointerDown}
-            className="pointer-events-auto absolute left-1/2 top-[-31px] flex size-5 -translate-x-1/2 cursor-grab items-center justify-center"
-          >
-            <span className="size-2.5 rounded-full border-[1.5px] border-foreground bg-background" />
-          </div>
-        </>
-      ) : null}
-    </div>
-  );
-}

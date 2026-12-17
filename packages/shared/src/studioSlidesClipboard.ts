@@ -1,12 +1,5 @@
-import { validateStudioSlidesDeck } from "./studioSlides.ts";
-import {
-  defaultStudioSlideTheme,
-  type StudioSlide,
-  type StudioSlideElement,
-  studioSlideHeight,
-  studioSlidesSchemaVersion,
-  studioSlideWidth,
-} from "./studioSlidesTypes.ts";
+import { validateStudioSlide } from "./studioSlidesCommands.ts";
+import type { StudioSlide, StudioSlideElement } from "./studioSlidesTypes.ts";
 
 /**
  * Copying slide objects. The clipboard holds the objects themselves, so they
@@ -45,14 +38,11 @@ export const parseSlideClipboard = (text: string): ReadonlyArray<StudioSlideElem
   if (!isRecord(parsed) || parsed.zekeSlides !== clipboardVersion) {
     return null;
   }
-  const checked = validateStudioSlidesDeck({
-    schemaVersion: studioSlidesSchemaVersion,
-    width: studioSlideWidth,
-    height: studioSlideHeight,
-    theme: defaultStudioSlideTheme,
-    slides: [{ id: "clipboard", elements: parsed.elements }],
-  });
-  return checked.ok ? (checked.value.slides[0]?.elements ?? null) : null;
+  if (!Array.isArray(parsed.elements)) {
+    return null;
+  }
+  const checked = validateStudioSlide({ id: "clipboard", elements: parsed.elements });
+  return checked.ok ? checked.slide.elements : null;
 };
 
 /** Plain text for pasting into other apps: the words in the copied objects. */

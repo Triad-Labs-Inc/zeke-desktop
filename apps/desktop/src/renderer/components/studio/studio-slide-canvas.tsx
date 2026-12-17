@@ -26,6 +26,7 @@ import {
   studioSlideWidth,
   wrapStudioSlideText,
 } from "@zeke/shared/studioSlides";
+import { elementsBottomUp } from "@zeke/shared/studioSlidesGeometry";
 import { memo, useId, useMemo } from "react";
 import { cn } from "../../lib/utils.ts";
 import { StudioChartSvgPrimitives } from "./studio-chart-svg.tsx";
@@ -583,14 +584,7 @@ export const StudioSlideCanvas = memo(function StudioSlideCanvas({
 }: StudioSlideCanvasProps) {
   const idPrefix = useId().replaceAll(":", "");
 
-  const orderedElements = useMemo(
-    () =>
-      slide.elements
-        .map((el, idx) => ({ el, idx }))
-        .toSorted((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.idx - b.idx)
-        .map((entry) => entry.el),
-    [slide.elements],
-  );
+  const orderedElements = useMemo(() => elementsBottomUp(slide.elements), [slide.elements]);
 
   const bgAsset = getOwnResolvedAsset(resolvedAssets, slide.background?.assetId);
   const bgColor = slide.background?.color ?? theme.background;

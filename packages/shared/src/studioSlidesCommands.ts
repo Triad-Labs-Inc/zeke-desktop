@@ -1,4 +1,5 @@
 import { validateStudioSlidesDeck } from "./studioSlides.ts";
+import { elementBox, minElementSize, sameBox, withElementBox } from "./studioSlidesGeometry.ts";
 import { sameStudioSlideTextFormat } from "./studioSlidesTextLayout.ts";
 import {
   defaultStudioSlideTheme,
@@ -159,8 +160,9 @@ const clampIndex = (value: number, length: number): number =>
  * Checks one slide with the deck validator and returns it rebuilt from the
  * keys it knows. Asset and chart references are checked when the deck is saved.
  */
-const validateSlideAlone = (
-  slide: StudioSlide,
+/** Checks one slide, which may come from outside, as a deck would, without the rest of the deck. */
+export const validateStudioSlide = (
+  slide: unknown,
 ):
   | { readonly ok: true; readonly slide: StudioSlide }
   | { readonly ok: false; readonly message: string } => {
@@ -177,12 +179,9 @@ const validateSlideAlone = (
   return { ok: true, slide: result.value.slides[0]! };
 };
 
-const isLine = (element: StudioSlideElement): boolean =>
-  element.kind === "shape" && element.shape === "line";
-
 /** Keeps position, size, rotation and opacity inside what validation accepts. */
 const clampGeometry = <E extends StudioSlideElement>(element: E): E => {
-  const minSize = isLine(element) ? 0 : 1;
+  const minSize = minElementSize(element);
   return {
     ...element,
     x: clamp(element.x, -studioSlideWidth, studioSlideWidth * 2),
@@ -270,7 +269,7 @@ const withSlide = (
   if (chartIdTaken(deck, added)) {
     return refuse("That chart id is already used in this deck.");
   }
-  const checked = validateSlideAlone(updated);
+  const checked = validateStudioSlide(updated);
   if (!checked.ok) {
     return refuse(checked.message);
   }
@@ -581,7 +580,7 @@ const addSlide = (
   if (chartIdTaken(deck, inlineChartIds(slide.elements))) {
     return refuse("That chart id is already used in this deck.");
   }
-  const checked = validateSlideAlone(slide);
+  const checked = validateStudioSlide(slide);
   if (!checked.ok) {
     return refuse(checked.message);
   }
@@ -701,22 +700,8 @@ export const applyStudioSlidesCommand = (
           if (box === undefined) {
             return el;
           }
-          const { rotation: _old, ...rest } = el;
-          const moved = clampGeometry({
-            ...rest,
-            x: box.x,
-            y: box.y,
-            width: box.width,
-            height: box.height,
-            ...(box.rotation !== 0 ? { rotation: box.rotation } : {}),
-          });
-          if (
-            moved.x === el.x &&
-            moved.y === el.y &&
-            moved.width === el.width &&
-            moved.height === el.height &&
-            (moved.rotation ?? 0) === (el.rotation ?? 0)
-          ) {
+          const moved = clampGeometry(withElementBox(el, box));
+          if (sameBox(elementBox(moved), elementBox(el))) {
             return el;
           }
           changed = true;

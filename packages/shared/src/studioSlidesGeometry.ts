@@ -1,4 +1,4 @@
-import { studioSlideWidth } from "./studioSlidesTypes.ts";
+import { type StudioSlideElement, studioSlideWidth } from "./studioSlidesTypes.ts";
 
 /**
  * Geometry for moving, resizing and rotating slide objects. Everything is in
@@ -253,3 +253,47 @@ export const roundBox = (box: SlideBox): SlideBox => ({
   height: roundTenth(box.height),
   rotation: roundTenth(box.rotation),
 });
+
+/** Where an object sits, as a box. */
+export const elementBox = (el: StudioSlideElement): SlideBox => ({
+  x: el.x,
+  y: el.y,
+  width: el.width,
+  height: el.height,
+  rotation: el.rotation ?? 0,
+});
+
+/** The object placed in `box`; a rotation of 0 is left out, as validation stores it. */
+export const withElementBox = (el: StudioSlideElement, box: SlideBox): StudioSlideElement => {
+  const { rotation: _rotation, ...rest } = el;
+  return {
+    ...rest,
+    x: box.x,
+    y: box.y,
+    width: box.width,
+    height: box.height,
+    ...(box.rotation !== 0 ? { rotation: box.rotation } : {}),
+  };
+};
+
+export const sameBox = (a: SlideBox, b: SlideBox): boolean =>
+  a.x === b.x &&
+  a.y === b.y &&
+  a.width === b.width &&
+  a.height === b.height &&
+  a.rotation === b.rotation;
+
+export const isLineElement = (el: StudioSlideElement): boolean =>
+  el.kind === "shape" && el.shape === "line";
+
+/** The smallest width or height an object may have; a line may be 0 tall. */
+export const minElementSize = (el: StudioSlideElement): number => (isLineElement(el) ? 0 : 1);
+
+/** Objects in the order they are drawn, bottom first: by layer, then by place in the list. */
+export const elementsBottomUp = (
+  elements: ReadonlyArray<StudioSlideElement>,
+): ReadonlyArray<StudioSlideElement> =>
+  elements
+    .map((el, idx) => ({ el, idx }))
+    .toSorted((a, b) => (a.el.zIndex ?? 0) - (b.el.zIndex ?? 0) || a.idx - b.idx)
+    .map((entry) => entry.el);
