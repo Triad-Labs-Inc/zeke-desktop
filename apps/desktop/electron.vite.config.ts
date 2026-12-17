@@ -1,7 +1,9 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "electron-vite";
-import { resolve } from "node:path";
+import { copyFileSync, mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
 import type { Plugin } from "vite";
 
 // ui-sdk adds a small <style> element at runtime, hence 'unsafe-inline' for
@@ -38,12 +40,35 @@ function contentSecurityPolicyForBuild(): Plugin {
   };
 }
 
+/**
+ * Copies `@ironcalc/wasm-xlsx`'s pinned WASM binary next to `out/main/studioSheetsWorker.js`
+ * so the isolated IronCalc utility process loads it offline from disk (and inside
+ * packaged `app.asar`) via `readFileSync` + `initSync` with zero renderer CSP impact.
+ */
+function copyIronCalcWasmForMain(): Plugin {
+  const require = createRequire(import.meta.url);
+  const wasmSource = require.resolve("@ironcalc/wasm-xlsx/wasm_bg.wasm");
+  let outDir = resolve(import.meta.dirname, "out/main");
+  return {
+    name: "zeke:copy-ironcalc-wasm",
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    writeBundle() {
+      const target = resolve(outDir, "ironcalc_wasm_bg.wasm");
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(wasmSource, target);
+    },
+  };
+}
+
 // The main process, the runner and the preload bundle every dependency
 // (`externalizeDeps: false`); only Node's built-ins and `electron` stay
 // imports. So the packaged app holds `out/` and no `node_modules`, and
 // workspace packages, which ship TypeScript source, are compiled in.
 export default defineConfig({
   main: {
+    plugins: [copyIronCalcWasmForMain()],
     build: {
       externalizeDeps: false,
       rolldownOptions: {
@@ -51,6 +76,7 @@ export default defineConfig({
           index: resolve(import.meta.dirname, "src/main/index.ts"),
           runner: resolve(import.meta.dirname, "src/runner/index.ts"),
           studioIndexWorker: resolve(import.meta.dirname, "src/main/studio/studioIndexWorker.ts"),
+          studioSheetsWorker: resolve(import.meta.dirname, "src/main/studio/studioSheetsWorker.ts"),
         },
       },
     },

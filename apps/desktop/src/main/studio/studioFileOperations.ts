@@ -46,6 +46,8 @@ import { makeStudioDocumentOps, type StudioDocumentHandlerRegistry } from "./stu
 import { writeExportedBytesToPath } from "./studioContainedFile.ts";
 import { makeStudioSlidesHandler } from "./studioSlidesHandler.ts";
 import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
+import { makeStudioSheetsEngine, type SheetsWorkerFactory } from "./studioSheetsEngine.ts";
+import { makeStudioSheetsHandler } from "./studioSheetsHandler.ts";
 import { makeStudioExternalWatchController } from "./studioExternalWatch.ts";
 import {
   importAttachmentsToLibrary,
@@ -137,6 +139,7 @@ export interface StudioFileOperationsDeps {
   readonly serviceScope: Scope.Scope;
   readonly fileLock?: StudioLibraryFileLock;
   readonly indexWorkerFactory?: ExtractionWorkerFactory;
+  readonly sheetsWorkerFactory?: SheetsWorkerFactory;
   readonly slidesPdfPrinter?: StudioSlidesPdfPrinter;
   readonly isScopeOpen: (scopeKey: string) => boolean;
   readonly runPromise: <A>(effect: Effect.Effect<A>) => Promise<A>;
@@ -215,6 +218,12 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     },
   });
 
+  const sheetsEngine = makeStudioSheetsEngine(
+    deps.sheetsWorkerFactory !== undefined
+      ? { workerFactory: deps.sheetsWorkerFactory }
+      : undefined,
+  );
+
   const docOps = makeStudioDocumentOps({
     store,
     directories,
@@ -231,6 +240,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
       deps.slidesPdfPrinter !== undefined ? { pdfPrinter: deps.slidesPdfPrinter } : undefined,
     ),
   );
+  docOps.registry.register(makeStudioSheetsHandler({ engine: sheetsEngine }));
 
   const runScopedDocumentOp = <T>(
     expectedScope: StudioScope | undefined,
@@ -831,6 +841,7 @@ export const makeStudioFileOperations = (deps: StudioFileOperationsDeps) => {
     enqueueIndexBackfill: (scope: StudioScope) => indexer.enqueueBackfill(scope),
     cancelScopeIndexAndAwait: (scopeKey: string) => indexer.cancelScopeAndAwait(scopeKey),
     disposeIndexer: () => indexer.dispose(),
+    disposeSheetsEngine: () => sheetsEngine.dispose(),
     closeScopeWatchersAndAwait: (scopeKey: string) => externalWatcher.closeScopeAndAwait(scopeKey),
     closeAllWatchersAndAwait: () => externalWatcher.closeAllAndAwait(),
   };
