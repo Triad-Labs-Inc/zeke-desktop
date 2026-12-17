@@ -509,9 +509,10 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
         },
       });
 
-      // 10. In `full_access`, benign `execute` (`ls -la`) is auto-approved with one-shot `allow_once`,
-      // while commands referencing protected roots (`studio.sqlite`, `library/`, symlink escape) are
-      // rejected outright, and pathless `"other"` still prompts (never auto-approved).
+      // 10. In `full_access` with `protectedRoots` active, unsandboxed `execute` (`ls -la`)
+      // MUST prompt for mediated one-shot user approval (never auto-approve arbitrary scripts),
+      // while commands referencing protected roots (`studio.sqlite`, `library/`, symlink escape)
+      // are rejected outright without prompting, and pathless `"other"` still prompts.
       serverRef.current?.send({
         jsonrpc: "2.0",
         id: 411,
@@ -622,18 +623,15 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       );
       assert.strictEqual(
         promptCount,
-        2,
-        "only pathless write (#406) and pathless other (#412) should prompt",
+        3,
+        "only pathless write (#406), unsandboxed execute with protectedRoots (#411), and pathless other (#412) should prompt",
       );
-      for (const promptedDeniedId of [406, 412]) {
+      for (const promptedDeniedId of [406, 411, 412]) {
         assert.deepStrictEqual(responses.get(promptedDeniedId)?.result, {
           outcome: { outcome: "selected", optionId: "deny-1" },
         });
       }
       assert.deepStrictEqual(responses.get(407)?.result, {
-        outcome: { outcome: "selected", optionId: "allow-1" },
-      });
-      assert.deepStrictEqual(responses.get(411)?.result, {
         outcome: { outcome: "selected", optionId: "allow-1" },
       });
       assert.deepStrictEqual(responses.get(413)?.result, { outcome: { outcome: "cancelled" } });
@@ -878,7 +876,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
     mkdirSync(libraryDir, { recursive: true });
     mkdirSync(storeDir, { recursive: true });
 
-    for (const mode of ["supervised", "allow_edits"] as const) {
+    for (const mode of ["supervised", "allow_edits", "full_access"] as const) {
       const prompted: Array<AdapterApprovalRequest> = [];
       let count = 0;
       const execSession = await startPermSession({

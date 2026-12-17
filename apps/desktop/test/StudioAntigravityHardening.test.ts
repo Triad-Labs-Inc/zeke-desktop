@@ -320,9 +320,45 @@ describe("PR 18.5 Antigravity Permissions, Handoff Isolation & Scoped Ref Harden
     });
     assert.strictEqual(approvalRequests.length, 0);
 
-    // 6. Commandless / unrecognized execute request in full_access fails closed to mediated approval.
-    const opaqueResp = await handleAcpPermissionRequest(baseInput, controller.signal, {
+    // 6. Arbitrary script (`node build.js`) in full_access MUST prompt when protectedRoots are active,
+    //    and commandless/unrecognized execute requests ALSO fail closed to mediated approval even without protectedRoots.
+    const scriptResp = await handleAcpPermissionRequest(baseInput, controller.signal, {
       id: 2,
+      method: "session/request_permission",
+      params: {
+        options: [
+          { optionId: "allow-once", kind: "allow_once" },
+          { optionId: "reject-once", kind: "reject_once" },
+        ],
+        toolCall: {
+          kind: "execute",
+          title: "Run build script",
+          rawInput: { command: "node build.js" },
+        },
+      },
+    });
+    assert.strictEqual(approvalRequests.length, 1);
+    assert.include(approvalRequests[0]?.plainSummary ?? "", "unsandboxed");
+    assert.deepStrictEqual(scriptResp, {
+      outcome: { outcome: "selected", optionId: "reject-once" },
+    });
+
+    const unprotectedInput = makeBaseInput({
+      workDir,
+      protectedRoots: [],
+      target: {
+        provider: "antigravity",
+        providerInstanceId: "default",
+        model: "gemini-3.1-pro",
+        options: { permissionMode: "full_access" },
+      },
+      onApproval: async (req) => {
+        approvalRequests.push(req);
+        return { decision: "denied", decisionNote: null };
+      },
+    });
+    const opaqueResp = await handleAcpPermissionRequest(unprotectedInput, controller.signal, {
+      id: 3,
       method: "session/request_permission",
       params: {
         options: [
@@ -336,9 +372,35 @@ describe("PR 18.5 Antigravity Permissions, Handoff Isolation & Scoped Ref Harden
         },
       },
     });
-    assert.strictEqual(approvalRequests.length, 1);
+    assert.strictEqual(approvalRequests.length, 2);
     assert.deepStrictEqual(opaqueResp, {
       outcome: { outcome: "selected", optionId: "reject-once" },
+    });
+
+    // Without protectedRoots, inspectable benign execute in full_access auto-approves one-shot.
+    const safeUnprotectedResp = await handleAcpPermissionRequest(
+      unprotectedInput,
+      controller.signal,
+      {
+        id: 4,
+        method: "session/request_permission",
+        params: {
+          options: [
+            { optionId: "always-1", kind: "allow_always" },
+            { optionId: "allow-once", kind: "allow_once" },
+            { optionId: "reject-once", kind: "reject_once" },
+          ],
+          toolCall: {
+            kind: "execute",
+            title: "List files",
+            rawInput: { command: "ls -la" },
+          },
+        },
+      },
+    );
+    assert.strictEqual(approvalRequests.length, 2);
+    assert.deepStrictEqual(safeUnprotectedResp, {
+      outcome: { outcome: "selected", optionId: "allow-once" },
     });
   });
 

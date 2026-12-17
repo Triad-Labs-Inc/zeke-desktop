@@ -36,9 +36,13 @@ import type { JsonRpcServerRequest } from "./jsonRpcTransport.ts";
  *   `studio_document_*` tool names with zero filesystem/command targets.
  * - Rejects `execute` commands referencing or enclosing any protected root
  *   (`library/`, `imports/`, SQLite store dir, other account scopes) across ALL
- *   permission modes (including `full_access`), while allowing non-protected
- *   commands via one-shot approval in `full_access` and mediated user approval
- *   (with an explicit unsandboxed warning) in `supervised` / `allow_edits`.
+ *   permission modes (including `full_access`). Because `agy acp` does not provide
+ *   an OS-level filesystem sandbox, non-protected `execute` commands ALWAYS route
+ *   through mediated one-shot user approval (with an explicit unsandboxed warning)
+ *   whenever `protectedRoots` are active — even in `full_access` — so an agent-written
+ *   script (e.g. `node build.js`) can never silently overwrite protected folders.
+ *   One-shot `full_access` auto-approval of inspectable `execute` commands applies
+ *   only when no `protectedRoots` are active.
  */
 
 export interface AcpPermissionContext {
@@ -878,16 +882,22 @@ export const handleAcpPermissionRequest = async (
     return rejectResult();
   }
 
+  const hasProtectedRoots = input.protectedRoots.some((root) => root.trim().length > 0);
   // In `full_access`:
   // - Auto-approve read-only / network tools (`read`, `search`, `think`, `fetch`).
-  // - Auto-approve non-protected `execute` commands ONLY when inspectable command text
-  //   was present in `rawInput` (strictly one-shot `allow_once`); uninspectable commands
-  //   fail closed to mediated user approval.
+  // - Auto-approve inspectable `execute` commands ONLY when no protected roots are active:
+  //   unlike Claude Code and Codex, `agy acp` has no OS-level filesystem sandbox, so
+  //   arbitrary scripts (`node build.js`) could overwrite protected roots without naming
+  //   them in the command text. When protected roots are active, non-protected `execute`
+  //   commands fail closed to mediated one-shot user approval with an unsandboxed warning.
   // - Never auto-approve pathless writes or unclassified `"other"`/unknown tools.
   // Still cancels if only `allow_always` exists.
   const hasInspectableCommand =
     toolKind === "execute" && extractAcpExecuteCommandText(toolCall).length > 0;
-  if (mode === "full_access" && (isReadOnlyOrNetwork || hasInspectableCommand)) {
+  if (
+    mode === "full_access" &&
+    (isReadOnlyOrNetwork || (!hasProtectedRoots && hasInspectableCommand))
+  ) {
     return allowResult();
   }
 
